@@ -38,8 +38,8 @@ import Testing
                   ])], hasLoadedCatalog: true)
         }
     }
-    private func approval(_ id: String, now: Date) -> CompanionApproval {
-        .init(id: id, toolName: "Edit", summary: "Generated decision \(id)", deadline: now.addingTimeInterval(3_600),
+    private func approval(_ id: String) -> CompanionApproval {
+        .init(id: id, toolName: "Edit", summary: "Generated decision \(id)",
               options: [.init(id: "deny", label: "Deny", kind: .rejectOnce)])
     }
     private func question(_ id: String) -> CompanionQuestion {
@@ -68,21 +68,18 @@ import Testing
         func apply(_ event: CompanionEvent, _ step: String) { store.apply(event); parity(step) }
         apply(.hosts(snapshots), "initial hosts")
 
-        let a = approval("history", now: now), q = question("history-question")
+        let a = approval("history"), q = question("history-question")
         service.historyValue = .init(items: [.approval(a), .question(q)], lastSequence: 10, sessionID: "generated-session")
         await store.load(target, force: true); parity("history replace")
         #expect(store.homeDecisionItems[target]?.count == 2)
         #expect(store.homeAttentionItems(now: now).first { $0.agent.id == target }?.kind == .approval(a))
-        let afterDeadline = now.addingTimeInterval(3_601)
-        assertParity(store, targets: targets, now: afterDeadline, step: "deadline passes without Store traffic")
-        #expect(store.homeAttentionItems(now: afterDeadline).first { $0.agent.id == target }?.kind == .question(q))
 
         apply(.timeline(target, items: [.question(q), .approval(a)], sequence: 20, reset: true, sessionID: "generated-session"), "timeline replace/order")
-        apply(.upsert(target, .approval(approval("stale", now: now)), sequence: 19), "rejected old sequence")
+        apply(.upsert(target, .approval(approval("stale")), sequence: 19), "rejected old sequence")
         #expect(store.homeDecisionItems[target]?.contains { $0.id == "approval:stale" } == false)
-        apply(.upsert(target, .approval(approval("new", now: now)), sequence: 21), "approval upsert")
+        apply(.upsert(target, .approval(approval("new")), sequence: 21), "approval upsert")
         apply(.upsert(target, .question(question("new-question")), sequence: 22), "question upsert")
-        var revisedApproval = approval("new", now: now)
+        var revisedApproval = approval("new")
         revisedApproval.toolName = "Shell"
         revisedApproval.summary = "Changed generated summary"
         revisedApproval.options[0].label = "Changed deny label"
@@ -130,7 +127,7 @@ import Testing
 
         // All remaining resolution variants, replacements, and both identities in one event sequence.
         for (index, other) in targets.enumerated() {
-            var replacement = approval("replacement-\(index)", now: now)
+            var replacement = approval("replacement-\(index)")
             let approvalResolutions: [CompanionApproval.Resolution] = [.pending, .submitting, .allowed, .denied, .expired, .cancelled, .uncertain]
             for resolution in approvalResolutions {
                 replacement.resolution = resolution
@@ -163,7 +160,7 @@ import Testing
         defer { store.shutdown() }
         let snapshots = hosts(), targets = snapshots.flatMap(\.allAgents).map(\.id)
         store.apply(.hosts(snapshots))
-        store.apply(.upsert(targets[0], .approval(approval("pending", now: now)), sequence: nil))
+        store.apply(.upsert(targets[0], .approval(approval("pending")), sequence: nil))
         await confirmation("No transcript dependency", expectedCount: 0) { changed in
             withObservationTracking { _ = store.homeAttentionItems(now: now) } onChange: { changed() }
             for index in 0..<100 {

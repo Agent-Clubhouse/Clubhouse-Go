@@ -9,16 +9,20 @@ import ClubhouseTransport
     nonisolated deinit {
         // Keep owned subtrees alive until a real main-actor task, avoiding the iOS 26.0
         // isolated-deinit task-local runtime bug during UIKit's deferred root destruction.
-        Task { @MainActor [feedback, appTelemetry, feedbackPresenter, store, service, lifecycle] in
+        Task { @MainActor [feedback, appTelemetry, feedbackPresenter, store, service, lifecycle, voice, groupCall, terminationCleanup] in
+            terminationCleanup?()
+            groupCall.shutdown()
+            voice.shutdown()
             feedbackPresenter.stop()
             store.shutdown()
             appTelemetry?.stop()
             await lifecycle.settle()
             await service.shutdown()
-            withExtendedLifetime((feedback, appTelemetry, feedbackPresenter, store, lifecycle)) {}
+            withExtendedLifetime((feedback, appTelemetry, feedbackPresenter, store, lifecycle, voice, groupCall)) {}
         }
     }
 
+    private let terminationNotifications: NotificationCenter
     let telemetryExporter: AnnexOTLPExporter
     /// Owns the exporter's sessions, including the one bounded best-effort flush on entering the background.
     let telemetryPump: CompanionTelemetryPump
@@ -31,10 +35,31 @@ import ClubhouseTransport
     let registry: AnnexTransportRegistry
     let lifecycle: CompanionLifecycle
     let preferences: CompanionPreferences
+    /// Voice calls (#1024). Idle unless the person starts a call from the Dispatcher composer.
+    let voice: CompanionVoiceController
+    /// Group calls (#5189): adds a Dispatcher to the live call. Owns only the added leg; idle until Add.
+    let groupCall: CompanionGroupCallController
+    /// Which computers can take a call now (#1061).
+    let voiceAvailability: CompanionVoiceAvailability
+    var voiceTarget: CompanionTarget?
+    var voiceMinimized = false
+    /// The scene is in the background but a live call keeps the paired connection up for its events.
+    private var backgroundDeferredForVoice = false
+    private var isInBackground = false
+    // Assigned once by guarded MainActor start; the strong method call prevents final release
+    // during the write. The deinit only copies it into the MainActor cleanup task.
+    nonisolated(unsafe) private var terminationCleanup: (@MainActor @Sendable () -> Void)?
     var pairingInvitation: CompanionPairingInvitation?
     func receiveInvitation(_ link: CompanionPairingLink, origin: CompanionPairingInvitation.Origin) {
         pairingInvitation?.cancel()
         pairingInvitation = CompanionPairingInvitation(link: link, origin: origin)
+    }
+    /// A `clubhousego://pair` link opened from outside the app. False for anything else, which is ignored.
+    func openPairingURL(_ url: URL) -> Bool {
+        if let link = CompanionPairingLink(url: url) { receiveInvitation(link, origin: .externalLink) }
+        else if CompanionPairingLink.needsNewerApp(url: url) { pairingLinkNeedsUpdate = true }
+        else { return false }
+        return true
     }
     func cancelInvitation(_ id: UUID? = nil) {
         guard id == nil || pairingInvitation?.id == id else { return }
@@ -44,7 +69,24 @@ import ClubhouseTransport
         guard pairingInvitation?.id == id else { return }
         pairingInvitation?.setComparison(confirmed)
     }
-    var restoreError: String?
+    var restoreError: String? { didSet { settleErrorAlert() } }
+    /// Saving what a computer reported about the network failed; restoring had nothing to do with it.
+    var networkError: String? { didSet { settleErrorAlert() } }
+    private enum ErrorAlert { case restore, network }
+    /// The error whose alert is up. An alert that is up is never swapped for the other one mid-presentation
+    /// (UIKit can't present the replacement in the same pass, so it would never appear); the other error waits
+    /// until the first is acknowledged. When both arrive together the restore failure goes first.
+    private var errorAlert: ErrorAlert?
+    private func settleErrorAlert() {
+        switch errorAlert {
+        case .restore? where restoreError != nil, .network? where networkError != nil: return
+        default: errorAlert = restoreError != nil ? .restore : (networkError != nil ? .network : nil)
+        }
+    }
+    var showsRestoreError: Bool { errorAlert == .restore }
+    var showsNetworkError: Bool { errorAlert == .network }
+    /// A pairing link this version can't read; the pairing sheet shows it.
+    var pairingLinkNeedsUpdate = false
     var isRestoring = false
     private(set) var sessionHosts: Set<String> = []
     private(set) var restoredHostIDs: Set<String>?
@@ -60,19 +102,25 @@ import ClubhouseTransport
     }
     private var externalRestoreFailureAcknowledged = false
     var externalLaunchRestorationReady: Bool {
-        (restoredHostIDs != nil || externalRestoreFailureAcknowledged) && !isRestoring && restoreError == nil
+        (restoredHostIDs != nil || externalRestoreFailureAcknowledged) && !isRestoring && restoreError == nil && networkError == nil
     }
     var externalLaunchRestorationFailed: Bool { externalRestoreFailureAcknowledged && restoredHostIDs == nil }
     func acknowledgeRestoreError() {
         if restoredHostIDs == nil && !isRestoring { externalRestoreFailureAcknowledged = true }
         restoreError = nil
     }
+    func acknowledgeNetworkError() { networkError = nil }
     private var started = false
     private var rediscovering: Set<String> = []
     private var nextRediscovery: [String: Date] = [:]
     private var syncingNetworkRegistrations = false
+    private var reapplyingDeferredNetworkSync = false
+    private var deferredNetworkReapplyRequested = false
+    private let isProtectedDataAvailable: @MainActor () -> Bool
 
-    init(registry: AnnexTransportRegistry = AnnexTransportRegistry(pairings: KeychainAnnexPairingStore()), persistsDrafts: Bool = true) {
+    init(registry: AnnexTransportRegistry = AnnexTransportRegistry(pairings: KeychainAnnexPairingStore()), persistsDrafts: Bool = true, voice: CompanionVoiceController? = nil, voiceAvailability: CompanionVoiceAvailability? = nil, terminationNotifications: NotificationCenter = .default, isProtectedDataAvailable: (@MainActor () -> Bool)? = nil) {
+        self.terminationNotifications = terminationNotifications
+        self.isProtectedDataAvailable = isProtectedDataAvailable ?? { UIApplication.shared.isProtectedDataAvailable }
         let telemetryExporter = AnnexOTLPExporter()
         self.telemetryExporter = telemetryExporter
         self.telemetryPump = CompanionTelemetryPump(exporter: telemetryExporter, backgroundTasks: CompanionUIKitBackgroundTasks())
@@ -96,8 +144,33 @@ import ClubhouseTransport
         #endif
         let service = CompanionLiveService(appearanceCache: self.preferences.appearanceCache)
         self.service = service
+        var liveBroker: CompanionLiveVoiceBroker?
+        #if DEBUG
+        if let voice {
+            self.voice = voice
+        } else if CompanionVoiceMockScenario.isRequested {
+            self.voice = CompanionVoiceMockScenario.makeController()
+        } else {
+            let broker = Self.makeLiveVoiceBroker(service: service)
+            liveBroker = broker
+            self.voice = Self.makeLiveVoice(broker: broker)
+        }
+        let availability = voiceAvailability ?? (CompanionVoiceMockScenario.isRequested
+            ? CompanionVoiceMockScenario.makeAvailability() : Self.makeLiveVoiceAvailability(service: service))
+        #else
+        let broker = Self.makeLiveVoiceBroker(service: service)
+        liveBroker = broker
+        self.voice = Self.makeLiveVoice(broker: broker)
+        let availability = Self.makeLiveVoiceAvailability(service: service)
+        #endif
+        self.voiceAvailability = availability
+        self.groupCall = Self.makeGroupCall(voice: self.voice, service: service, broker: liveBroker, availability: availability)
         self.lifecycle = CompanionLifecycle(backgroundTasks: CompanionUIKitBackgroundTasks()) { active in
-            if active { await service.resume() }
+            if active {
+                await service.resume()
+                // Only now can a computer be asked again (#1061). Cancelled: the app left before this finished.
+                if !Task.isCancelled { availability.foregrounded(enabledLocally: CompanionVoiceSetting.isEnabled) }
+            }
             else { await service.suspend() }
         }
         #if DEBUG
@@ -115,9 +188,193 @@ import ClubhouseTransport
         CompanionSceneTestSupport.didCreateRuntime?(self)
         #endif
     }
+    private static func makeGroupCall(voice: CompanionVoiceController, service: CompanionLiveService,
+                                      broker: CompanionLiveVoiceBroker?, availability: CompanionVoiceAvailability) -> CompanionGroupCallController {
+        #if DEBUG
+        if CompanionVoiceGroupMockScenario.isRequested {
+            return CompanionVoiceGroupMockScenario.makeController(voice: voice, isEnabled: { CompanionVoiceGroupSetting.isEnabled })
+        }
+        #endif
+        // Without the live voice broker (an injected or mock 1:1 call) there is no session pairing to use: unavailable.
+        guard let broker else {
+            return CompanionGroupCallController(voice: voice, transport: CompanionUnavailableGroupCallTransport(),
+                                                makePeer: { CompanionWebRTCVoicePeer() }, isEnabled: { CompanionVoiceGroupSetting.isEnabled })
+        }
+        // The live transport (voice-group-v1 §6) offers Add only with group calls on here AND the host's catalog
+        // advertising availability.group.version ≥ 1 and enabled; otherwise it is as unavailable as before.
+        let transport = CompanionLiveGroupCallTransport(
+            binding: { [weak broker] hostID, sessionID in broker?.pairing(hostID: hostID, sessionID: sessionID) },
+            catalog: { [weak availability] hostID in availability?.groupCapability(hostID: hostID) },
+            isEnabled: { CompanionVoiceGroupSetting.isEnabled }) { [weak service] binding, route, body in
+            guard let service else { throw AnnexTransportError.disconnected }
+            return try await service.voice(binding: binding, route: route, body: body)
+        }
+        service.onVoiceGroupSnapshot = { [weak transport] hostID, payload in transport?.receive(hostID: hostID, payload: payload) }
+        return CompanionGroupCallController(voice: voice, transport: transport,
+                                            makePeer: { CompanionWebRTCVoicePeer() }, isEnabled: { CompanionVoiceGroupSetting.isEnabled })
+    }
+    private static func makeLiveVoiceBroker(service: CompanionLiveService) -> CompanionLiveVoiceBroker {
+        CompanionLiveVoiceBroker(binding: { [weak service] hostID in service?.voiceBinding(hostID: hostID) },
+                                 heartbeat: { [weak service] binding, sessionID, seq, playbackDrained in
+            guard let service else { throw AnnexTransportError.disconnected }
+            try await service.voiceHeartbeat(binding: binding, sessionID: sessionID, seq: seq, playbackDrained: playbackDrained)
+        }) { [weak service] binding, route, body in
+            guard let service else { throw AnnexTransportError.disconnected }
+            return try await service.voice(binding: binding, route: route, body: body)
+        }
+    }
+    private static func makeLiveVoice(broker: CompanionLiveVoiceBroker) -> CompanionVoiceController {
+        CompanionVoiceController(
+            broker: broker,
+            makePeer: { CompanionWebRTCVoicePeer() }, audio: CompanionSystemVoiceAudio(),
+            pathMonitor: CompanionSystemVoicePath(), disclosure: CompanionVoiceDefaultsDisclosure(),
+            // #1040: the system call UI for outgoing calls; off (or a refused start) keeps the in-app-only path.
+            systemCall: CompanionVoiceCallKitSwitch.isEnabled ? CompanionCallKitVoiceCall.shared : nil)
+    }
+
+    private static func makeLiveVoiceAvailability(service: CompanionLiveService) -> CompanionVoiceAvailability {
+        CompanionVoiceAvailability(binding: { [weak service] hostID in service?.voiceBinding(hostID: hostID) },
+                                   fetch: { [weak service] binding in
+            guard let service else { throw AnnexTransportError.disconnected }
+            return try await CompanionVoiceWire.negotiated(binding: binding) { route, body in
+                try await service.voice(binding: binding, route: route, body: body)
+            }
+        })
+    }
+
+    func voiceWillStart() {
+        #if DEBUG
+        if CompanionVoiceMockScenario.isRequested { return }
+        #endif
+        CompanionVoiceNotifications.prepare()
+    }
+
+    /// Notification permission is only useful during a call, so it's asked for here, not at launch; and only once
+    /// the call is live, so nothing comes between the mic tap and the call (#1061).
+    func voiceDidGoLive() {
+        #if DEBUG
+        if CompanionVoiceMockScenario.isRequested { return }
+        #endif
+        CompanionVoiceNotifications.requestPermission()
+    }
+
+    /// SwiftUI can retain presentation values after the root is unmounted. Those values own the
+    /// call graph, but must not extend the app runtime's lifetime or keep its feedback/transport work alive.
+    func makeVoiceHost(enabled: Bool) -> CompanionVoiceHost {
+        CompanionVoiceHost(voice: voice, store: store, enabled: enabled,
+                           target: Binding(get: { [weak self] in self?.voiceTarget },
+                                           set: { [weak self] in self?.voiceTarget = $0 }),
+                           minimized: Binding(get: { [weak self] in self?.voiceMinimized ?? false },
+                                              set: { [weak self] in self?.voiceMinimized = $0 }),
+                           availability: voiceAvailability,
+                           willStart: { [weak self] in self?.voiceWillStart() },
+                           didGoLive: { [weak self] in self?.voiceDidGoLive() },
+                           group: groupCall)
+    }
+
+    private func wireVoice() {
+        voice.deferRelease = CompanionVoiceController.releaseAfterDismissal
+        service.onVoiceEvent = { [weak self] hostID, event in self?.voice.handle(event, hostID: hostID) }
+        // Every registration path (pairing, restore, membership sync, relocation) goes through service.register,
+        // which calls this before installing a transport that does not continue the current pairing.
+        service.onVoicePairingReplaced = { [weak self] hostID in
+            self?.voice.pairingReplaced(hostID)
+            self?.voiceAvailability.pairingChanged(hostID: hostID)
+        }
+        voice.onAttention = { [weak self] item in
+            guard let self, self.isInBackground else { return }
+            let host = self.store.hosts.first { $0.id == item.hostID }
+            let name = host?.allAgents.first { $0.id.agentID == item.agentID }?.displayName ?? "An agent"
+            CompanionVoiceNotifications.approvalNeeded(agentName: name, hostName: host?.name ?? "your computer",
+                                                       hostID: item.hostID, agentID: item.agentID)
+        }
+        voice.onReleased = { [weak self] in
+            // The call kept the connection up in the background; now let the normal suspension run.
+            guard let self, self.backgroundDeferredForVoice else { return }
+            self.backgroundDeferredForVoice = false
+            self.suspendConnections()
+        }
+        CompanionVoiceNotifications.onOpen = { [weak self] in
+            // A tapped approval notification opens straight to the call screen and its card.
+            guard let self, self.voice.isPresented else { return }
+            self.voiceMinimized = false
+        }
+        let terminationObserver = terminationNotifications.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.voice.shutdown() }
+        }
+        let protectedDataObserver = terminationNotifications.addObserver(forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.scheduleDeferredNetworkReapply() }
+        }
+        let notifications = terminationNotifications
+        terminationCleanup = {
+            notifications.removeObserver(terminationObserver)
+            notifications.removeObserver(protectedDataObserver)
+        }
+    }
+
+    /// Locked only: an unlocked app in the background syncs, and reports failures, as in the foreground.
+    private var shouldDeferLockedNetworkSync: Bool {
+        !isProtectedDataAvailable()
+    }
+    /// One re-apply at a time; a trigger that arrives while one runs is served by another pass.
+    private func scheduleDeferredNetworkReapply() {
+        guard isProtectedDataAvailable() else { return }
+        deferredNetworkReapplyRequested = true
+        guard !reapplyingDeferredNetworkSync else { return }
+        reapplyingDeferredNetworkSync = true
+        // Weak between passes, strong only within one.
+        Task { [weak self] in
+            while let runtime = self, runtime.deferredNetworkReapplyRequested, runtime.isProtectedDataAvailable() {
+                runtime.deferredNetworkReapplyRequested = false
+                await runtime.reapplyDeferredNetworkSync()
+            }
+            self?.reapplyingDeferredNetworkSync = false
+        }
+    }
+    private func reapplyDeferredNetworkSync() async {
+        guard isProtectedDataAvailable() else { return }
+        var reapplied = false
+        var syncError: Error?
+        do {
+            reapplied = try await registry.reapplyDeferredNetworkSync()
+        } catch {
+            syncError = error
+            reapplied = true
+        }
+        if reapplied {
+            if syncError == nil { await registry.introduceNetworkMembers() }
+            await syncNetworkRegistrations()
+        }
+        if let syncError {
+            networkError = CompanionLiveService.readableError(syncError)
+        }
+    }
+
+    /// Background: a call the person started keeps running with the paired connection up; never a hang-up.
+    func enterBackground() {
+        isInBackground = true
+        voice.sceneBackgrounded()
+        if voice.keepsConnectionInBackground { backgroundDeferredForVoice = true }
+        else { suspendConnections() }
+    }
+    private func suspendConnections() {
+        voiceAvailability.suspended()
+        lifecycle.update(.background)
+    }
+    func enterForeground() {
+        isInBackground = false
+        voice.sceneForegrounded()
+        // A call kept the connections up, so there is no resume to wait for.
+        if backgroundDeferredForVoice { voiceAvailability.foregrounded(enabledLocally: CompanionVoiceSetting.isEnabled) }
+        backgroundDeferredForVoice = false
+        lifecycle.update(.active)
+        scheduleDeferredNetworkReapply()
+    }
+
     func start() async {
         guard !started else { return }
         started = true; isRestoring = true
+        wireVoice()
         #if DEBUG
         launchKeychainDiagnostic = .probe()
         #endif
@@ -130,20 +387,31 @@ import ClubhouseTransport
         service.onNetwork = { [weak self] hostID, snapshot in
             guard let self else { return }
             do {
-                try await self.registry.reconcileNetwork(snapshot, from: hostID)
-                await self.registry.introduceNetworkMembers()
-                await self.syncNetworkRegistrations()
-            } catch { self.restoreError = CompanionLiveService.readableError(error) }
+                let applied = try await self.registry.reconcileNetwork(snapshot, from: hostID, deferWhenLocked: self.shouldDeferLockedNetworkSync)
+                if applied {
+                    await self.registry.introduceNetworkMembers()
+                    await self.syncNetworkRegistrations()
+                }
+            } catch { self.networkError = CompanionLiveService.readableError(error) }
         }
         service.onNetworkRefusal = { [weak self] hostID in
             guard let self else { return }
             do {
-                try await self.registry.networkPeerNotPaired(hostID: hostID)
-                await self.syncNetworkRegistrations()
-            } catch { self.restoreError = CompanionLiveService.readableError(error) }
+                let applied = try await self.registry.networkPeerNotPaired(hostID: hostID, deferWhenLocked: self.shouldDeferLockedNetworkSync)
+                if applied {
+                    await self.syncNetworkRegistrations()
+                }
+            } catch { self.networkError = CompanionLiveService.readableError(error) }
         }
         service.prepareResume = { [weak self] in await self?.switchToAnsweringRoutes() ?? [] }
+        // An interrupted re-apply, or a sync kept while its computer was busy, retries without
+        // waiting for the next unlock or foreground.
+        await registry.setDeferredNetworkRetryHandler { [weak self] in
+            Task { @MainActor [weak self] in self?.scheduleDeferredNetworkReapply() }
+        }
         defer { isRestoring = false }
+        // Captured before the registry is read: a re-pair during the restore makes these registrations stale.
+        let restoreSnapshot = service.pairingSnapshot()
         do {
             #if DEBUG
             let restored: [AnnexTransportRegistry.Registration]
@@ -156,7 +424,17 @@ import ClubhouseTransport
             #if DEBUG
             launchKeychainDiagnostic?.restored()
             #endif
-            for registration in restored { await service.register(await answeringRoute(for: registration)) }
+            // Each computer probes its routes and connects on its own: one slow or unreachable computer no longer
+            // holds up the ones after it (#1097). Each registers against the snapshot taken before the registry read,
+            // so a re-pair during the restore still makes its registration stale.
+            await withTaskGroup(of: Void.self) { group in
+                for registration in restored {
+                    group.addTask { @MainActor [weak self] in
+                        guard let self else { return }
+                        await self.service.register(await self.answeringRoute(for: registration), observedBefore: restoreSnapshot)
+                    }
+                }
+            }
         } catch {
             #if DEBUG
             launchKeychainDiagnostic?.failed(error)
@@ -171,13 +449,18 @@ import ClubhouseTransport
         // Re-read after every pass: another membership callback or re-pair may
         // replace a registration while service.register is suspended.
         while true {
+            // Captured before the registry is read: a re-pair while this pass suspends makes its reads stale.
+            let snapshot = service.pairingSnapshot()
             let registrations = await registry.all()
             let current = Set(registrations.map { $0.host.hostID })
             let removed = service.registeredHostIDs.subtracting(current)
-            let changed = registrations.filter { !service.hasRegistration($0) }
+            // A host being paired is installed by its pairing (or by the re-sync when that pairing ends).
+            let changed = registrations.filter { !service.hasRegistration($0) && !service.isPairing(hostID: $0.host.hostID) }
             guard !removed.isEmpty || !changed.isEmpty else { return }
             for id in removed {
+                voice.hostRemoved(id)
                 service.remove(hostID: id)
+                voiceAvailability.removed(hostID: id)
                 restoredHostIDs?.remove(id)
                 sessionHosts.remove(id)
                 if store.selection?.hostID == id { store.selection = nil }
@@ -186,7 +469,7 @@ import ClubhouseTransport
                 restoredHostIDs?.insert(registration.host.hostID)
                 // Rebinding the sender cancels its old event/refresh task. The
                 // replacement must connect outside that cancelled caller task.
-                await Task { [service] in await service.register(registration) }.value
+                await Task { [service] in await service.register(registration, observedBefore: snapshot) }.value
             }
         }
     }
@@ -194,39 +477,71 @@ import ClubhouseTransport
     /// the app away from home goes straight to Tailscale instead of waiting out the home address.
     private func answeringRoute(for registration: AnnexTransportRegistry.Registration) async -> AnnexTransportRegistry.Registration {
         let routes = await registry.routes(for: registration.host.hostID)
+        #if DEBUG
+        let probe = CompanionSceneTestSupport.probeRoute ?? { try await AnnexTrustProbe.inspect(endpoint: $0) }
+        #else
+        let probe: @Sendable (AnnexEndpoint) async throws -> AnnexCertificatePin = { try await AnnexTrustProbe.inspect(endpoint: $0) }
+        #endif
         guard !Task.isCancelled, routes.count > 1,
-              let best = await AnnexRediscovery.firstAnswering(registration.host, routes: routes, probe: { try await AnnexTrustProbe.inspect(endpoint: $0) }),
+              let best = await AnnexRediscovery.firstAnswering(registration.host, routes: routes, probe: probe),
               !Task.isCancelled, !best.sameAddress(as: registration.host.endpoint) else { return registration }
         return (try? await registry.relocate(hostID: registration.host.hostID, to: best)) ?? registration
     }
     /// Back in the foreground, maybe on another network: move each desktop to a route that answers.
     // The optional resolver is call-scoped for deterministic route-race tests; production
     // uses the existing pinned route probe and never stores an injected callback.
-    func switchToAnsweringRoutes(resolveRoute: ((AnnexTransportRegistry.Registration) async -> AnnexTransportRegistry.Registration)? = nil) async -> Set<String> {
-        var moved: Set<String> = []
-        for registration in await registry.all() {
-            guard !Task.isCancelled else { return moved }
-            let best = if let resolveRoute { await resolveRoute(registration) } else { await answeringRoute(for: registration) }
-            guard !Task.isCancelled else { return moved }
-            let current = await registry.all().first { $0.host.hostID == best.host.hostID }
-            guard !Task.isCancelled else { return moved }
-            // Route resolution suspends: a newer pairing/relocation may now own this host.
-            guard current?.transportID == best.transportID else { continue }
-            // A cancelled earlier relocation may have committed its new route only in the registry.
-            // The exact transport identity changes with that route; presence alone is insufficient.
-            guard !service.hasRegistration(best) else { continue }
-            await service.register(best)
-            moved.insert(best.host.hostID)
+    func switchToAnsweringRoutes(resolveRoute: (@MainActor (AnnexTransportRegistry.Registration) async -> AnnexTransportRegistry.Registration)? = nil) async -> Set<String> {
+        // Every computer's routes resolve side by side; each still commits only its own current registration (#1097).
+        let registrations = await registry.all()
+        return await withTaskGroup(of: String?.self) { group in
+            for registration in registrations {
+                group.addTask { @MainActor [weak self] in
+                    await self?.switchToAnsweringRoute(registration, resolveRoute: resolveRoute)
+                }
+            }
+            var moved: Set<String> = []
+            for await id in group { if let id { moved.insert(id) } }
+            return moved
         }
-        return moved
+    }
+    /// The host this moved to a new registration, or nil when it stays.
+    private func switchToAnsweringRoute(_ registration: AnnexTransportRegistry.Registration,
+                                        resolveRoute: (@MainActor (AnnexTransportRegistry.Registration) async -> AnnexTransportRegistry.Registration)?) async -> String? {
+        guard !Task.isCancelled else { return nil }
+        let best = if let resolveRoute { await resolveRoute(registration) } else { await answeringRoute(for: registration) }
+        guard !Task.isCancelled else { return nil }
+        let current = await registry.all().first { $0.host.hostID == best.host.hostID }
+        guard !Task.isCancelled else { return nil }
+        // Route resolution suspends: a newer pairing/relocation may now own this host.
+        guard current?.transportID == best.transportID else { return nil }
+        // A cancelled earlier relocation may have committed its new route only in the registry.
+        // The exact transport identity changes with that route; presence alone is insufficient.
+        guard !service.hasRegistration(best) else { return nil }
+        await service.register(best)
+        return best.host.hostID
     }
     /// `name` is the desktop's, shown on this phone. The desktop is told this phone's own name.
     func pair(host: TrustedAnnexHost, pin: String, name: String?, remember: Bool) async throws {
         try await pair(host: host, pin: pin, names: CompanionPairingNames(deviceName: preferences.pairingAlias, desktopName: name), remember: remember)
     }
     private func pair(host: TrustedAnnexHost, pin: String, names: CompanionPairingNames, routes: [AnnexEndpoint] = [], remember: Bool, confirmation: AnnexPairingConfirmation? = nil, invitationID: UUID? = nil) async throws {
+        // The registry may store the new credential before this registration reaches the service, and an
+        // installed transport reads its credential at send time. So the host's installed transport is retired
+        // for the whole pairing, and on every exit (including cancellation or a throw after the registry
+        // committed) the service is re-synchronised from the registry unless the committed registration is the
+        // one installed. That re-sync runs outside this (possibly cancelled) task.
+        service.beginPairing(hostID: host.hostID)
+        var committed: AnnexTransportRegistry.Registration?
+        defer {
+            // The new pairing answers only once the hold is released.
+            defer { voiceAvailability.pairingChanged(hostID: host.hostID) }
+            if service.finishPairing(hostID: host.hostID, committed: committed) {
+                Task { [weak self] in await self?.syncNetworkRegistrations() }
+            }
+        }
         var registration = try await registry.pair(host: host, pin: pin, alias: names.alias, label: names.desktopLabel, routes: routes,
                                                    persistence: remember ? .persistent : .sessionOnly, confirmation: confirmation)
+        if confirmation == nil { committed = registration }
         try confirmation?.check(host)
         try Task.checkCancellation()
         if let confirmation {
@@ -234,6 +549,7 @@ import ClubhouseTransport
             try confirmation.complete(host)
             pairingInvitation = nil
             registration = try await registry.approveInvitationPairing(hostID: host.hostID, confirmation: confirmation)
+            committed = registration
         }
         store.invalidateFileStatsForPairing(hostID: host.hostID, inProgress: true)
         defer { store.invalidateFileStatsForPairing(hostID: host.hostID) }
@@ -246,7 +562,7 @@ import ClubhouseTransport
         // Start with this verified host only; cached identities remain untrusted.
         if restoredHostIDs == nil { restoredHostIDs = [] }
         restoredHostIDs?.insert(host.hostID)
-        await service.register(registration)
+        await service.register(registration, duringPairing: true)
     }
     /// Uses only the currently presented, app-owned invitation decision.
     func pair(invitationID: UUID, remember: Bool) async throws {
@@ -300,7 +616,7 @@ import ClubhouseTransport
         defer { discovery.stop() }
         var tried: Set<AnnexEndpoint> = []
         for _ in 0..<16 {
-            try? await Task.sleep(for: .milliseconds(500))
+            try? await Task.sleep(for: .milliseconds(500)) // poll: moving to AnnexDiscovery.states() changes the window (#854)
             let fresh = discovery.discovered.filter { !tried.contains($0.endpoint) }
             tried.formUnion(fresh.map(\.endpoint))
             guard !fresh.isEmpty, let endpoint = await AnnexRediscovery.locate(host, in: fresh, probe: {
@@ -314,17 +630,24 @@ import ClubhouseTransport
         }
     }
     func forget(hostID: String) async throws {
+        voice.hostRemoved(hostID)
         try await registry.remove(hostID: hostID)
+        // Before the service reports the computer gone, while its unsent messages can still be found.
+        store.discardUnsent(hostID: hostID)
+        store.discardFinished(hostID: hostID)
         sessionHosts.remove(hostID)
         restoredHostIDs?.remove(hostID)
         service.remove(hostID: hostID)
+        voiceAvailability.removed(hostID: hostID)
         if store.selection?.hostID == hostID { store.selection = nil }
     }
     func endSession(hostID: String) async throws {
+        voice.hostRemoved(hostID)
         try await registry.revokeSessionAndRemove(hostID: hostID)
         sessionHosts.remove(hostID)
         restoredHostIDs?.remove(hostID)
         service.remove(hostID: hostID)
+        voiceAvailability.removed(hostID: hostID)
         if store.selection?.hostID == hostID { store.selection = nil }
     }
 }
@@ -337,6 +660,7 @@ struct CompanionAppRoot: View {
     @State private var diagnostics = AnnexDiagnosticSettings.shared
     @AppStorage(CompanionFeedback.shakePreferenceKey) private var shakeFeedbackEnabled = true
     @AppStorage(CompanionFeedback.shakeScreenshotPreferenceKey) private var shakeAttachesScreenshot = true
+    @AppStorage(CompanionVoiceSetting.key) private var voiceEnabled = CompanionVoiceSetting.defaultValue
     /// Set once someone moves past the welcome screen; deleting the app shows it again.
     @AppStorage("companion.welcomeDone") private var welcomeDone = false
     @State private var showDemo = false
@@ -347,6 +671,14 @@ struct CompanionAppRoot: View {
         .init(phase: scenePhase == .active ? .active : scenePhase == .background ? .background : .inactive,
               consent: .init(destination: diagnostics.destination, enabled: diagnostics.remoteEnabled && diagnostics.mode != .off,
                              revision: diagnostics.revision))
+    }
+
+    private static var voiceMockEnabled: Bool {
+        #if DEBUG
+        CompanionVoiceMockScenario.isRequested
+        #else
+        false
+        #endif
     }
 
     init(runtimeLifetime: CompanionStateLifetime<CompanionRuntime>) {
@@ -367,6 +699,7 @@ struct CompanionAppRoot: View {
                                 && settingsCapture == nil && !showPairing && !showDemo && !externalLaunchDismissal,
                               externalLaunchRestoreFailed: runtime.externalLaunchRestorationFailed)
                 .environment(\.companionDispatcherLaunchDiagnostics, runtime.externalLaunchDiagnosticJSON)
+                .modifier(runtime.makeVoiceHost(enabled: voiceEnabled || Self.voiceMockEnabled))
                 .companionFeedbackEntryPoints(runtime.feedbackPresenter)
             if showsWelcome && !welcomeDone && runtime.store.hosts.isEmpty && !runtime.isRestoring {
                 CompanionWelcomeView(onPair: { welcomeDone = true; showPairing = true }, onDemo: { showDemo = true })
@@ -378,7 +711,7 @@ struct CompanionAppRoot: View {
                 CompanionDemoView(onPair: { showDemo = false; welcomeDone = true; showPairing = true }, onClose: { showDemo = false })
                     .companionTheme(runtime.preferences.sharedTheme(hosts: runtime.store.hosts))
             }
-            .sheet(isPresented: $showPairing, onDismiss: { runtime.cancelInvitation(); externalLaunchDismissal = false }) {
+            .sheet(isPresented: $showPairing, onDismiss: { runtime.cancelInvitation(); runtime.pairingLinkNeedsUpdate = false; externalLaunchDismissal = false }) {
                 CompanionPairingSheet(runtime: runtime).companionTheme(runtime.preferences.sharedTheme(hosts: runtime.store.hosts))
             }
             .onChange(of: CompanionDispatcherLaunchInbox.shared.pending, initial: true) { _, pending in
@@ -389,9 +722,8 @@ struct CompanionAppRoot: View {
                 showDemo = false
             }
             .onOpenURL { url in
-                guard let link = CompanionPairingLink(url: url) else { return }
+                guard runtime.openPairingURL(url) else { return }
                 $settingsCapture.releasingFeedbackScreenshot.wrappedValue = nil
-                runtime.receiveInvitation(link, origin: .externalLink)
                 showPairing = true
             }
             .sheet(item: $settingsCapture.releasingFeedbackScreenshot, onDismiss: { externalLaunchDismissal = false }) { capture in
@@ -399,7 +731,7 @@ struct CompanionAppRoot: View {
                     .companionTheme(runtime.preferences.sharedTheme(hosts: runtime.store.hosts))
             }
             .companionFeedbackShake(runtime.feedbackPresenter, enabled: shakeFeedbackEnabled,
-                                    suppressed: showPairing || runtime.restoreError != nil || runtime.isRestoring,
+                                    suppressed: showPairing || runtime.restoreError != nil || runtime.networkError != nil || runtime.isRestoring,
                                     captureScreen: shakeAttachesScreenshot)
             .overlay(alignment: .top) {
                 // Cached computers, or a cached Dispatcher on the visible Dispatch tab, already show their own state;
@@ -412,9 +744,13 @@ struct CompanionAppRoot: View {
                         .accessibilityIdentifier("restoring-computers")
                 }
             }
-            .alert("Could not restore computers", isPresented: Binding(get: { runtime.restoreError != nil }, set: { if !$0 { runtime.acknowledgeRestoreError() } })) {
-                Button("OK", action: runtime.acknowledgeRestoreError)
+            // One alert per error, each acknowledged in one place (its dismissal), so one OK can't clear both.
+            .alert("Could not restore computers", isPresented: Binding(get: { runtime.showsRestoreError }, set: { if !$0 { runtime.acknowledgeRestoreError() } })) {
+                Button("OK") {}
             } message: { Text(runtime.restoreError ?? "") }
+            .alert("Couldn't update your computers", isPresented: Binding(get: { runtime.showsNetworkError }, set: { if !$0 { runtime.acknowledgeNetworkError() } })) {
+                Button("OK") {}
+            } message: { Text(runtime.networkError ?? "") }
             .task {
                 await runtime.start()
                 #if DEBUG
@@ -451,7 +787,7 @@ struct CompanionAppRoot: View {
                 while !Task.isCancelled {
                     await feedback.tick()
                     runtime.appTelemetry?.tick()
-                    do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                    do { try await AnnexClock.live.sleep(.seconds(15)) } catch { return }
                 }
             }
             // A recreated root must apply its current phase to the surviving runtime,
@@ -462,13 +798,13 @@ struct CompanionAppRoot: View {
                     #if DEBUG
                     AnnexTelemetry.shared.record(.foreground, event: .scenePhaseObserved)
                     #endif
-                    runtime.lifecycle.update(.active)
+                    runtime.enterForeground()
                 case .background:
                     runtime.store.flushDrafts()
                     #if DEBUG
                     AnnexTelemetry.shared.record(.background, event: .scenePhaseObserved)
                     #endif
-                    runtime.lifecycle.update(.background)
+                    runtime.enterBackground()
                 default: runtime.lifecycle.update(.inactive)
                 }
             }
@@ -515,6 +851,7 @@ struct CompanionSettingsSheet: View {
                     feedback: runtime.feedback, initialCapture: initialCapture, exporter: runtime.telemetryExporter,
                     sessionHosts: runtime.sessionHosts, removingHostID: removingHostID, operationError: error, pair: pair,
                     forget: { hostToForget = $0 }, endSession: { hostToEnd = $0 })
+                    .environment(\.companionVoiceController, runtime.voice)
                 if let error { Section { Text(error).foregroundStyle(.red) } }
                 CompanionBuildInfoSection()
             }
@@ -539,7 +876,7 @@ struct CompanionSettingsSheet: View {
                     }
                 }
             }
-        } message: { Text("This removes access from this device. Computer trust remains until you disconnect this device in computer settings or stop Annex for a session-only pairing. Running agents are unaffected.") }
+        } message: { Text("This removes access from this device. Unsent messages and attachments for it, and its finished list, are discarded. Computer trust remains until you disconnect this device in computer settings or stop Annex for a session-only pairing. Running agents are unaffected.") }
         .confirmationDialog("End this session pairing?", isPresented: Binding(get: { hostToEnd != nil }, set: { if !$0 { hostToEnd = nil } }), titleVisibility: .visible) {
             if let host = hostToEnd {
                 Button("End session pairing", role: .destructive) {

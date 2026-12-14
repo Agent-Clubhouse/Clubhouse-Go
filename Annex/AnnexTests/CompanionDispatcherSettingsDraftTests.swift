@@ -328,8 +328,7 @@ import SwiftUI
     }
 
     private func waitUntil(_ condition: @escaping () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
-        let reached = expectation(for: NSPredicate { _, _ in condition() }, evaluatedWith: nil)
-        await fulfillment(of: [reached], timeout: 5)
+        await waitForCondition(timeout: 5, file: file, line: line) { condition() }
         XCTAssertTrue(condition(), "The hosted settings form must reach the expected state", file: file, line: line)
     }
 }

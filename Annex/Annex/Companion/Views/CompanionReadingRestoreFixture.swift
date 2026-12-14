@@ -26,7 +26,7 @@ struct CompanionReadingRestoreFixture: View {
                 Task {
                     refuse = false
                     mounted = false
-                    try? await Task.sleep(for: .milliseconds(100))
+                    try? await AnnexClock.live.sleep(.milliseconds(100))
                     mounted = true
                 }
             }.accessibilityIdentifier("reading-restore-remount")
@@ -58,7 +58,7 @@ struct CompanionReadingRestoreFixture: View {
                 // AX-only data keeps the existing visible diagnostic text and offered viewport unchanged.
                 let nextEntry = "entry=\(bookmark.position.entryID ?? "nil") lower=\(frame?.lowerBound ?? .nan) upper=\(frame?.upperBound ?? .nan) distance=\(distance ?? .nan) visible=\(visible ? 1 : 0)"
                 if nextEntry != entrySample { entrySample = nextEntry }
-                do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                do { try await AnnexClock.live.sleep(.milliseconds(50)) } catch { return }
             }
         }
     }
@@ -161,7 +161,7 @@ struct CompanionReadingPrefixTrimFixture: View {
             ready = true
             while !Task.isCancelled {
                 publish()
-                do { try await Task.sleep(for: .milliseconds(20)) } catch { return }
+                do { try await AnnexClock.live.sleep(.milliseconds(20)) } catch { return }
             }
         }
     }

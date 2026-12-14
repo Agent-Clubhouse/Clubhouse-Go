@@ -109,8 +109,8 @@ import Testing
             let request = try #require(h.host?.helperRequests.first)
             await h.transport.enqueue(.receipt(receipt))
             await h.store.answer(request, approve: true)
-            if receipt.status == .rejected { #expect(h.store.helperRequestNotice == receipt.error?.message) }
-            else { try await h.waitUntil { h.store.helperStartWarning?.message == receipt.result?["warning"]?["message"]?.string } }
+            if receipt.status == .rejected { #expect(h.store.notices[.helperRequestRefused] == receipt.error?.message) }
+            else { try await h.waitUntil { h.store.notices.notice(.helperStartWarning)?.helperStartWarning?.message == receipt.result?["warning"]?["message"]?.string } }
             #expect(!h.store.canAnswer(request))
             await h.store.answer(request, approve: true)
             #expect(await h.transport.executed.count == 1)

@@ -690,7 +690,8 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
     /// above the approval/composer dock, and drag within the transcript rather than across that dock.
     private func bringCaptionIntoView(_ caption: XCUIElement, in app: XCUIApplication,
                                       file: StaticString = #filePath, line: UInt = #line) {
-        let placed = scrollIntoClearArea(caption, in: app, maxDrags: 20, file: file, line: line)
+        // The long first part starts well above the end of the chat; captions are short enough for long drags.
+        let placed = scrollIntoClearArea(caption, in: app, maxDrags: 20, travel: 0.7, file: file, line: line)
         let clear = clearTranscriptArea(in: app)
         XCTAssertTrue(placed && clear.contains(caption.frame),
                       "Sender caption must be inside the transcript: \(caption.frame), clear \(clear)", file: file, line: line)
@@ -706,12 +707,10 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         XCTFail("Sender part must expand")
     }
 
-    /// One native fold round trip: collapse, leave and reopen the chat, tap Refresh, find the same row still collapsed,
-    /// then expand it to the correct body. Refresh starts an asynchronous load this test doesn't observe being applied;
-    /// the refresh itself and the part/conversation/session permutations are proven at the Store level by
-    /// CompanionRoutedFoldPersistenceTests (and CompanionHelperMessagePresentationTests).
-    func testSenderMessagesStartExpandedAndExplicitFoldsSurviveRefreshAndNavigation() {
-        let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-dispatch"], allowance: 360)
+    /// River's chat on the preview desktop, which ends with one message of several helper replies. Returns River's
+    /// Home row, for coming back to the chat.
+    private func openSenderChat() -> (app: XCUIApplication, river: XCUIElement) {
+        let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-dispatch"])
         closeCompanionDispatcherIfPresented(in: app)
         let home = tab(app, "Home")
         XCTAssertTrue(home.waitForExistence(timeout: 15))
@@ -719,6 +718,25 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         let river = element(app, "agent-preview-studio-river")
         XCTAssertTrue(scrollUntilExists(river, in: app) && scrollTo(river, in: app))
         waitAndTap(river, until: element(app, "companion-chat-header"))
+        return (app, river)
+    }
+
+    /// Brings the long first part's caption into view, collapses it and returns it.
+    private func collapseFirstSender(in app: XCUIApplication) -> XCUIElement {
+        let first = app.buttons["companion-routed-sender-preview-0"]
+        bringCaptionIntoView(first, in: app)
+        first.tap()
+        XCTAssertTrue(waitFor(first, NSPredicate(format: "value == %@", "Collapsed"), timeout: 5))
+        return first
+    }
+
+    // One native fold round trip, split by phase so each fits its allowance on a hosted runner (#727): parts start
+    // open, an explicit fold survives leaving the chat, and it survives Refresh and expands to its own body. The
+    // refresh itself and the part/conversation/session permutations are proven at the Store level by
+    // CompanionRoutedFoldPersistenceTests (and CompanionHelperMessagePresentationTests).
+
+    func testSenderMessagesStartExpandedWithTheirSenderAndSource() {
+        let (app, _) = openSenderChat()
         let short = element(app, "companion-routed-sender-preview-2")
         bringCaptionIntoView(short, in: app)
         XCTAssertEqual(short.label, "Maple: Short helper update.")
@@ -726,23 +744,29 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         XCTAssertTrue(shortValue.contains("Mission") && shortValue.contains("Steered into the running turn"))
         XCTAssertTrue(shortValue.contains(":"), "The source and steer value also keeps the timestamp")
         let first = app.buttons["companion-routed-sender-preview-0"]
-        let body = element(app, "companion-routed-body-sender-preview-0")
         bringCaptionIntoView(first, in: app)
         XCTAssertTrue(first.label.hasPrefix("Cedar: ## Helper report"), "Long helper replies start readable with the live name")
         let openValue = first.value as? String ?? ""
         XCTAssertTrue(openValue.hasPrefix("Expanded") && openValue.contains("Mission") && openValue.contains("Steered into the running turn"))
         XCTAssertTrue(openValue.contains(":"), "Open long parts keep their timestamp with the source and steer metadata")
         XCTAssertTrue(element(app, "companion-sender-avatar-sender-preview-0").exists)
-        first.tap()
-        XCTAssertTrue(waitFor(first, NSPredicate(format: "value == %@", "Collapsed"), timeout: 5))
+    }
 
+    func testAnExplicitSenderFoldSurvivesLeavingTheChat() {
+        let (app, river) = openSenderChat()
+        let first = collapseFirstSender(in: app)
         // Leave the conversation and reopen it from Home.
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(scrollTo(river, in: app))
         waitAndTap(river, until: element(app, "companion-chat-header"))
         bringCaptionIntoView(first, in: app)
         XCTAssertEqual(first.value as? String, "Collapsed", "Leaving the conversation keeps its fold")
+    }
 
+    func testAnExplicitSenderFoldSurvivesRefreshAndExpandsToItsOwnBody() {
+        let (app, _) = openSenderChat()
+        let first = collapseFirstSender(in: app)
+        let body = element(app, "companion-routed-body-sender-preview-0")
         // After tapping Refresh (its load is asynchronous and not observed here), the same row is still collapsed.
         let actions = app.navigationBars.buttons["Conversation actions"]
         let refresh = app.buttons["Refresh conversation"]

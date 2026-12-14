@@ -351,10 +351,7 @@ struct CompanionDispatcherSettingsSections: View {
                 .disabled(resetting || settings.forgetEverything.expectedState == nil)
                 .accessibilityIdentifier("dispatcher-forget-everything")
             if resetting { ProgressView().frame(maxWidth: .infinity) }
-            if let notice = store.dispatcherResetNotices[hostID] {
-                Text(notice).font(.subheadline).foregroundStyle(Color(palette.secondaryLabel))
-                    .accessibilityIdentifier("dispatcher-reset-notice")
-            }
+            CompanionNoticeLabel.at(.dispatcherReset(hostID: hostID), in: store, style: .outcome, identifier: "dispatcher-reset-notice")
         } header: { Text("Start over") } footer: {
             Text("Clear chat starts its conversation over; it keeps its memory. Forget everything clears its memory and can’t be undone; its chat stays. Each asks first.")
         }

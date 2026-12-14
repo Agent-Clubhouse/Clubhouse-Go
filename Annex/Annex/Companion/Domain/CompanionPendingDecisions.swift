@@ -29,11 +29,10 @@ enum CompanionPendingDecision: Equatable, Identifiable, Sendable {
         case .question(let value): value.requestedAt
         }
     }
-    static func pending(in items: [CompanionTimelineItem], at date: Date = .now) -> [Self] {
+    static func pending(in items: [CompanionTimelineItem]) -> [Self] {
         let pending: [Self] = items.compactMap { item in
             switch item {
-            case .approval(let value) where value.resolution == .submitting
-                || (value.resolution == .pending && !value.isExpired(at: date)): .approval(value)
+            case .approval(let value) where value.resolution == .pending || value.resolution == .submitting: .approval(value)
             case .question(let value) where value.resolution == .pending || value.resolution == .submitting: .question(value)
             default: nil
             }

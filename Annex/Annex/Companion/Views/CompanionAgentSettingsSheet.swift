@@ -100,10 +100,10 @@ extension EnvironmentValues {
 /// Agent details, and Agent settings when its desktop offers them.
 struct CompanionAgentMenu: ViewModifier {
     let target: CompanionTarget
+    #if DEBUG
     @Environment(\.companionAgentSettings) private var settings
     @Environment(\.companionAgentWake) private var wake
     @Environment(\.companionTerminal) private var terminal
-    #if DEBUG
     @Environment(\.companionHomeBuildCounting) private var countsHomeBuilds
     #endif
     func body(content: Content) -> some View {
@@ -116,14 +116,10 @@ struct CompanionAgentMenu: ViewModifier {
             }
         }()
         #endif
-        let hasSettingsItems = settings.map { $0.openDetails != nil || $0.canOpen(target) } ?? false
-        // Details already guarantees a menu. Do not subscribe the row modifier to live
-        // Wake/Terminal availability merely to draw it; those values belong to the menu.
-        if hasSettingsItems || !(wake?.choices(target) ?? []).isEmpty || terminal?.availability(.agentShell(target)).isShown == true {
-            content.contextMenu { CompanionAgentContextMenu(target: target) }
-        } else {
-            content
-        }
+        // Apply this to the row's link or button, never its label, and always: a menu that comes and goes replaces
+        // the pressed view, and one on the label can lose the long press to the link (#838, #247). With nothing to
+        // offer the menu is empty and nothing is presented.
+        content.contextMenu { CompanionAgentContextMenu(target: target) }
     }
 }
 
@@ -344,10 +340,10 @@ struct CompanionAgentSettingsForm: View {
                 if store.canSleep(target) || store.sleepRequests.contains(target) {
                     Section {
                         CompanionSleepControl(store: store, target: target)
-                        if let error = store.operationErrors[target] { Text(error).foregroundStyle(.red) }
+                        CompanionNoticeLabel.at(.operation(target), in: store, style: .red)
                     }
-                } else if let error = store.operationErrors[target] {
-                    Section { Text(error).foregroundStyle(.red) }
+                } else if store.notices[.operation(target)] != nil {
+                    Section { CompanionNoticeLabel.at(.operation(target), in: store, style: .red) }
                 }
             }
             .navigationTitle(agent?.name ?? "Agent settings")
@@ -363,6 +359,8 @@ struct CompanionAgentSettingsForm: View {
             .task(id: settings != nil) {
                 if focusContext, settings != nil { proxy.scrollTo("agent-context-section", anchor: .top) }
             }
+            // On the form, not the section: a Form drops sections scrolled out of view.
+            .onDisappear { if isDispatcher { store.leaveDispatcherReset() } }
             .confirmationDialog("Use \(pendingAccess?.label ?? "elevated Access")?", isPresented: $confirmAccess, titleVisibility: .visible) {
                 Button("Use \(pendingAccess?.label ?? "elevated Access")", role: .destructive) {
                     if let pendingAccess { save(.init(access: pendingAccess), control: .confirm) }
@@ -1020,10 +1018,7 @@ struct CompanionDispatcherSwitch: View {
                 Text(note(dispatcher)).font(.caption).foregroundStyle(Color(palette.secondaryLabel))
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("dispatcher-enabled-note-\(hostID)")
-                if let error = store.dispatcherErrors[hostID] {
-                    Text(error).font(.caption).foregroundStyle(Color(palette.error)).fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("dispatcher-enabled-error-\(hostID)")
-                }
+                CompanionNoticeLabel.at(.dispatcher(hostID: hostID), in: store, style: .caption, identifier: "dispatcher-enabled-error-\(hostID)")
             }
         }
     }

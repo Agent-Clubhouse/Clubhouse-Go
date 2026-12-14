@@ -57,7 +57,7 @@ import Testing
         await h.store.confirmDispatcherRecoveryNewChat(claim)
         let sent = await h.transport.executed
         #expect(sent.count == 1 && sent.first?.kind == .clearDispatcherChat(expectedState: prompt.expectedState))
-        #expect(h.store.dispatcherResetNotices[target.hostID] == "Its conversation started over.")
+        #expect(h.store.notices[.dispatcherReset(hostID: target.hostID)] == "Its conversation started over.")
     }
 
     @Test func lostNewChatLocksReopenEqualReadsAndEveryRecoveryMutation() async throws {
@@ -108,7 +108,7 @@ import Testing
         let claim = try #require(h.store.claimDispatcherRecoveryNewChat(prompt, target: target))
         await h.transport.enqueue(.rejected(code: "dispatcher_off", message: "The Dispatcher is turned off."))
         await h.store.confirmDispatcherRecoveryNewChat(claim)
-        #expect(h.store.dispatcherResetNotices[target.hostID] == "The Dispatcher is turned off on the computer. Turn it on first.")
+        #expect(h.store.notices[.dispatcherReset(hostID: target.hostID)] == "The Dispatcher is turned off on the computer. Turn it on first.")
         #expect(h.store.dispatcherResetPrompt == nil)
         #expect(!h.store.dispatcherRecoveryUnknown.contains(target))
         #expect(!h.store.pendingCommands.contains(target) && !h.store.dispatcherResetting.contains(target.hostID))
@@ -117,7 +117,7 @@ import Testing
         #expect(await h.transport.executed.count == 1)
         await h.store.askDispatcherRecoveryNewChat(target)
         let fresh = try #require(h.store.dispatcherResetPrompt)
-        #expect(h.store.dispatcherResetNotices[target.hostID] == nil)
+        #expect(h.store.notices[.dispatcherReset(hostID: target.hostID)] == nil)
         #expect(await h.transport.executed.count == 1, "A fresh confirmation read must not repeat a refused mutation")
         // The prompt identifies the desktop state; the claim identifies this human confirmation.
         let freshClaim = try #require(h.store.claimDispatcherRecoveryNewChat(fresh, target: target))
@@ -131,7 +131,7 @@ import Testing
         await h.store.confirmDispatcherRecoveryNewChat(freshClaim)
         let sent = await h.transport.executed
         #expect(sent.count == 2 && sent.last?.kind == .clearDispatcherChat(expectedState: fresh.expectedState))
-        #expect(h.store.dispatcherResetNotices[target.hostID] == "Its conversation started over.")
+        #expect(h.store.notices[.dispatcherReset(hostID: target.hostID)] == "Its conversation started over.")
         #expect(!h.store.pendingCommands.contains(target) && !h.store.dispatcherResetting.contains(target.hostID))
         #expect(!h.store.dispatcherRecoveryUnknown.contains(target))
     }
@@ -151,7 +151,7 @@ import Testing
         #expect(await h.transport.executed.isEmpty)
         #expect(!h.store.pendingCommands.contains(target) && !h.store.dispatcherResetting.contains(target.hostID))
         #expect(!h.store.dispatcherRecoveryUnknown.contains(target))
-        #expect(h.store.dispatcherResetNotices[target.hostID] == "This Dispatcher changed. Review its current state before starting a new chat.")
+        #expect(h.store.notices[.dispatcherReset(hostID: target.hostID)] == "This Dispatcher changed. Review its current state before starting a new chat.")
         await h.store.confirmDispatcherRecoveryNewChat(claim)
         #expect(await h.transport.executed.isEmpty)
     }
@@ -166,7 +166,7 @@ import Testing
         await h.store.load(target, force: true)
         await h.store.confirmDispatcherChatAction(claim)
         #expect(await h.transport.executed.isEmpty)
-        #expect(h.store.operationErrors[target]?.contains("changed") == true)
+        #expect(h.store.notices[.operation(target)]?.contains("changed") == true)
     }
 
     @Test func stopTargetsOnlyTheVisibleChatAndAcknowledgementIsNotSleepProof() async throws {

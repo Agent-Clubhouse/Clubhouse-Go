@@ -33,6 +33,9 @@ struct CompanionStreamingTimelineRender: ViewModifier {
                 for await update in updates {
                     guard !Task.isCancelled else { break }
                     snapshots = .init(scope: scope, value: update)
+                    #if DEBUG
+                    CompanionConversationBuildProbe.recordRenderReceipt?(scope.target, update.snapshots.mapValues(\.key))
+                    #endif
                 }
                 await local.close()
                 if session === local { session = nil }

@@ -136,6 +136,8 @@ struct CompanionReadingPosition: Equatable, Sendable {
     var restoreOffset: Double?
     var restoration: CompanionReadingRestoration?
     var preserveBookmarkUntilUserAction = false
+    /// The mounted window stops short of the newest entry, so its bottom is not the latest.
+    var hasLaterEntries = false
 
     func finishRestoration(_ outcome: CompanionReadingRestoration.Outcome, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         guard var value = restoration, value.outcome == nil else {
@@ -151,6 +153,23 @@ struct CompanionReadingPosition: Equatable, Sendable {
         #if DEBUG
         print("READING_RESTORE outcome=\(outcome.rawValue) attempts=\(value.attempts) durationMs=\((now - value.startedAt) * 1_000)")
         #endif
+    }
+
+    private var scrollHold: UUID?
+
+    /// Waits for a scroll that has no `restoration` of its own, for no longer than a restoration may take. A dropped
+    /// or equal `scrollTo(y:)` produces no geometry change, which left the flag set until a touch (#833).
+    func holdForScroll(timeout: Duration = .seconds(CompanionReadingRestoration.maximumDuration)) {
+        guard !isRestoring else { return }
+        isRestoring = true
+        let hold = UUID()
+        scrollHold = hold
+        Task { [weak self] in
+            try? await Task.sleep(for: timeout)
+            guard let self, scrollHold == hold, restoration == nil || restoration?.outcome != nil else { return }
+            isRestoring = false
+            restoreOffset = nil
+        }
     }
 
     /// Geometry belongs to one mounted transcript; the entry-relative bookmark survives unmounting.
@@ -216,5 +235,21 @@ struct CompanionReadingRestoration {
         guard attempts < Self.maximumAttempts else { return .finish(.exhausted) }
         attempts += 1
         return .scroll(offset)
+    }
+}
+
+/// The blank run after the last row keeps it clear of the floating controls. It grows with the text
+/// size, so in a short viewport it could be taller than the viewport, which put the latest message
+/// above the visible strip and made the chat look empty (#1066).
+enum CompanionTranscriptEnd {
+    static let viewportShare = 0.25
+
+    /// The most the end run may take, or nil when all of `fullHeight` fits. Only accessibility text
+    /// sizes are limited; the other sizes keep their spacing.
+    static func heightLimit(fullHeight: Double, viewport: Double, isAccessibilitySize: Bool) -> Double? {
+        guard isAccessibilitySize else { return nil }
+        // Whole points, and never zero: the end row is the "latest" scroll target.
+        let limit = max(1, (viewport * viewportShare).rounded(.down))
+        return limit < fullHeight ? limit : nil
     }
 }

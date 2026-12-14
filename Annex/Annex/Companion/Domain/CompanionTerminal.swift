@@ -343,11 +343,7 @@ enum CompanionTerminalChannelEvent: Equatable, Sendable {
         let window = outputTail + text
         outputTail = String(window.suffix(8))
         guard linkRefresh == nil, !links.isEmpty || window.localizedCaseInsensitiveContains("http") || window.contains("\u{1B}]8;") else { return }
-        linkRefresh = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled else { return }
-            self?.refreshLinks()
-        }
+        linkRefresh = AnnexClock.live.after(.milliseconds(250)) { [weak self] in self?.refreshLinks() }
     }
 
     /// Shows a link in the in-app browser. The app stays in front, so the desktop keeps this shell: the person

@@ -418,11 +418,11 @@ private let dispatcherTarget = CompanionTarget(hostID: fixtureHostID, projectID:
         await harness.store.setDispatcher(enabled: true, hostID: LiveServiceHarness.hostID)
         #expect(await harness.transport.executed.map(\.kind) == [.setDispatcherEnabled(true)])
         try await harness.waitUntil { harness.host?.dispatcher?.isLoading == true }
-        #expect(harness.store.dispatcherErrors.isEmpty)
+        #expect(!harness.store.notices.contains { if case .dispatcher = $0 { true } else { false } })
 
         await harness.transport.enqueue(.rejected(code: "dispatcher_layout_off", message: "dispatcher_layout_off"))
         await harness.store.setDispatcher(enabled: false, hostID: LiveServiceHarness.hostID)
-        #expect(harness.store.dispatcherErrors[LiveServiceHarness.hostID] == CompanionDispatcher.layoutOffNote)
+        #expect(harness.store.notices[.dispatcher(hostID: LiveServiceHarness.hostID)] == CompanionDispatcher.layoutOffNote)
     }
 
 

@@ -293,7 +293,7 @@ struct CompanionHandoffsPage: View {
         .task {
             await load()
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(15)) } catch { break }
+                do { try await AnnexClock.live.sleep(.seconds(15)) } catch { break }
                 if visible { await load() }
             }
         }

@@ -270,8 +270,12 @@ final class CompanionAnimatedImageUIView: UIView {
         }
         if mayPlay, link == nil {
             let link = CADisplayLink(target: CompanionAnimatedImageTarget(view: self), selector: #selector(CompanionAnimatedImageTarget.tick))
-            let shortest = zip(schedule, [0] + schedule).map { $0 - $1 }.filter { $0 > 0 }.min() ?? CompanionAnimatedImage.defaultDelay
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: 30, preferred: Float(min(30, max(8, 1 / shortest))))
+            // Typed steps: as one expression this took seconds to type-check.
+            let starts: [Double] = [0] + schedule
+            let delays: [Double] = zip(schedule, starts).map { (end: Double, start: Double) -> Double in end - start }
+            let shortest: Double = delays.filter { (delay: Double) -> Bool in delay > 0 }.min() ?? CompanionAnimatedImage.defaultDelay
+            let rate: Double = min(30, max(8, 1 / shortest))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: 30, preferred: Float(rate))
             resumedAt = CACurrentMediaTime()
             link.add(to: .main, forMode: .common)
             self.link = link

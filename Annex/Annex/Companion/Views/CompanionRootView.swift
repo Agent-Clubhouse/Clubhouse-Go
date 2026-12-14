@@ -4,6 +4,10 @@ import ClubhouseTransport
 /// Home, Needs you and ordinary Search, with a separate Dispatcher launch slot and iPad sidebar.
 /// Each tab keeps its own navigation stack; `store.selection` mirrors the agent on screen.
 struct CompanionRootView: View {
+    @Environment(\.companionVoiceReturn) private var voiceReturn
+    #if DEBUG
+    @Environment(\.companionLayoutProbe) private var layoutProbe
+    #endif
     @Bindable var store: CompanionStore
     var preferences: CompanionPreferences
     var onPair: () -> Void
@@ -80,6 +84,7 @@ struct CompanionRootView: View {
                 open(target)
             }
             .companionTheme(preferences.sharedTheme(hosts: store.hosts))
+            .environment(\.companionVoiceReturn, nil)
         }
         .sheet(item: $spawnLaunch, onDismiss: resumeDispatcherLaunch) { launch in
             CompanionSpawnSheet(store: store, initialProject: launch.project, initialHostID: launch.hostID)
@@ -114,7 +119,7 @@ struct CompanionRootView: View {
         .overlay {
             if navigation.hasDispatcher {
                 CompanionDispatcherPresentation(content: AnyView(rootActions(dispatcherContent())),
-                    warmupContent: dispatcherWarmupKey.map { _ in AnyView(rootActions(dispatcherContent(warming: true))) },
+                    warmupContent: dispatcherWarmupKey.map { _ in AnyView(rootActions(dispatcherContent(warming: true)).environment(\.companionVoiceReturn, nil)) },
                     warmupKey: dispatcherWarmupKey,
                     presented: navigation.isDispatcherPresented, reduceMotion: dispatcherReduceMotion,
                     ready: dispatcherPresentationReady, active: scenePhase == .active,
@@ -206,7 +211,7 @@ struct CompanionRootView: View {
             mirrorSelection()
         })) {
             Tab("Home", systemImage: "house", value: CompanionTab.home) {
-                stack(.home) { homeRoot }
+                stack(.home) { homeRoot.companionVoiceReturnInset() }
                     .toolbar(navigation.isDispatcherPresented ? .hidden : .automatic, for: .tabBar)
             }
             Tab("Needs you", systemImage: "tray", value: CompanionTab.needsYou) {
@@ -215,7 +220,7 @@ struct CompanionRootView: View {
             }
             .badge(store.needsYouCount)
             Tab("Search", systemImage: "magnifyingglass", value: CompanionTab.search) {
-                stack(.search) { CompanionSearchView(store: store, recentAgents: preferences.recentAgents) }
+                stack(.search) { CompanionSearchView(store: store, recentAgents: preferences.recentAgents).companionVoiceReturnInset() }
                     .toolbar(navigation.isDispatcherPresented ? .hidden : .automatic, for: .tabBar)
             }
             if navigation.hasDispatcher {
@@ -249,6 +254,10 @@ struct CompanionRootView: View {
         .environment(\.companionAgentWake, wake)
         .environment(\.companionOpenReview) { review = $0 }
         .environment(\.companionTerminal, terminalAction)
+        .environment(\.companionVoiceReturn, voiceReturn)
+        #if DEBUG
+        .environment(\.companionLayoutProbe, layoutProbe)
+        #endif
     }
 
     private var dispatcherReduceMotion: Bool {
@@ -313,7 +322,7 @@ struct CompanionRootView: View {
         let isPushed = !(navigation.paths[.home] ?? []).isEmpty
         return CompanionHomeView(store: store, preferences: preferences, onPair: pair, onSettings: settings,
                                  onNewAgent: newAgent, isPreview: isPreview, onInteraction: { navigation.interact() },
-                                 isVisible: navigation.tab == .home, isPushed: isPushed)
+                                 isVisible: navigation.tab == .home, isPushed: isPushed, path: navigation.paths[.home] ?? [])
     }
 
     private func stack<Content: View>(_ which: CompanionTab, readOnly: Bool = false, @ViewBuilder _ content: () -> Content) -> some View {
@@ -330,6 +339,7 @@ struct CompanionRootView: View {
                 case .project(let project):
                     CompanionProjectPage(store: store, preferences: preferences, project: project, onNewAgent: { spawnLaunch = .init(project: $0) })
                         .companionTheme(preferences.theme(forHost: project.hostID, hosts: store.hosts))
+                        .companionVoiceReturnInset()
                 }
             }
         }
@@ -386,7 +396,7 @@ struct CompanionRootView: View {
     }
 
     private func open(_ target: CompanionTarget) {
-        navigation.open(target, hosts: store.hosts)
+        navigation.open(target, hosts: store.hosts, projects: store.projectEntries)
         mirrorSelection()
         preferences.lastHostID = target.hostID
     }
@@ -435,6 +445,7 @@ struct CompanionRootView: View {
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .companionBackground()
+                        .companionVoiceReturnInset(active: !warming && visible)
                         .accessibilityIdentifier("dispatcher-cached-loading")
                     }
                 }
@@ -490,20 +501,25 @@ struct CompanionRootView: View {
             .toolbar(.hidden, for: .tabBar)
             .id(target)
         } else if store.isAgentLoading(target), let host = store.host(for: target) {
-            switch host.connection {
-            case .offline, .failed:
-                ContentUnavailableView(host.connection.label, systemImage: "wifi.exclamationmark",
-                                       description: Text(host.connection.detail))
-            case .connected:
-                ProgressView("Loading agent…")
-            default:
-                ProgressView(host.connection.label)
+            Group {
+                switch host.connection {
+                case .offline, .failed:
+                    ContentUnavailableView(host.connection.label, systemImage: "wifi.exclamationmark",
+                                           description: Text(host.connection.detail))
+                case .connected:
+                    ProgressView("Loading agent…")
+                default:
+                    ProgressView(host.connection.label)
+                }
             }
+            .companionVoiceReturnInset(active: visible)
         } else if store.isDispatcher(target) {
             CompanionDispatcherUnavailableView(store: store, hostID: target.hostID)
+                .companionVoiceReturnInset(active: visible)
         } else {
             ContentUnavailableView("Agent unavailable", systemImage: "sparkle",
                                    description: Text("This agent is no longer on its computer."))
+                .companionVoiceReturnInset(active: visible)
         }
     }
 }
@@ -545,6 +561,7 @@ struct CompanionHomeView: View {
     var onInteraction: () -> Void = {}
     var isVisible = true
     var isPushed = false
+    var path: [CompanionRoute] = []
     #if DEBUG
     var hostedProjectMenu: ((CompanionLinkedProjectStateMenuItems) -> Void)? = nil
     #endif
@@ -589,7 +606,7 @@ struct CompanionHomeView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     private var renderHosts: [CompanionHost] { display?.hosts ?? contentValues?.hosts ?? store.hosts }
-    private var renderEntries: [CompanionProjectEntry] { display?.entries ?? contentValues?.entries ?? store.projectEntries }
+    private var renderCatalog: CompanionProjectCatalog { display?.catalog ?? contentValues?.catalog ?? store.projectCatalog }
     private func renderFinished(_ target: CompanionProjectTarget) -> [CompanionFinishedRun] {
         if let display { return display.finished[target] ?? [] }
         if let contentValues { return contentValues.finished[target] ?? [] }
@@ -661,10 +678,7 @@ struct CompanionHomeView: View {
             CompanionHomeBuildProbe.visibility?(visible)
             #endif
         }
-        .onChange(of: isPushed, initial: true) { wasPushed, pushed in
-            // Project pages already expose this inline; Back must not replay it as a Home alert.
-            if wasPushed && !pushed { store.projectStateError = nil }
-        }
+        .onChange(of: path) { previous, next in store.homeStackChanged(from: previous, to: next) }
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .background { hold = nil; holdGeneration &+= 1 }
             #if DEBUG
@@ -674,9 +688,8 @@ struct CompanionHomeView: View {
         .onChange(of: desktopSelection) { _, _ in hold = nil; holdGeneration &+= 1 }
         .onChange(of: preferences.projectSort) { _, _ in hold = nil; holdGeneration &+= 1 }
         .navigationTitle("Clubhouse")
-        .alert("Couldn't change the project", isPresented: Binding(get: { isVisible && !isPushed && frozenInputs == nil && store.projectStateError != nil }, set: { if !$0 { store.projectStateError = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: { Text(store.projectStateError ?? "") }
+        .companionNoticeAlert("Couldn't change the project", .projectState, store: store,
+                              when: isVisible && !isPushed && frozenInputs == nil)
         .toolbar { homeToolbar }
         .sheet(isPresented: $arranging) {
             CompanionArrangeProjectsView(preferences: preferences, entries: arrangingEntries)
@@ -789,7 +802,7 @@ struct CompanionHomeView: View {
                 dispatchers
                 projects(layout)
                 if let error = finishedActionError ?? (display != nil ? display?.finishedError : contentValues?.finishedError) {
-                    Text(error).foregroundStyle(Color(palette.warning))
+                    CompanionNoticeLabel(error, style: .warning)
                         .accessibilityIdentifier("home-finished-error")
                 }
             }
@@ -847,10 +860,9 @@ struct CompanionHomeView: View {
         #if DEBUG
         CompanionHomeBuildProbe.record?(.contentInputs)
         #endif
-        let hosts = store.hosts, entries = store.projectEntries
+        let hosts = store.hosts, catalog = store.projectCatalog
         let attention = store.homeAttentionItems()
         let shown = layout.projects + (preferences.idleExpanded ? layout.idle : [])
-        let full = Dictionary(entries.map { ($0.orderKey, $0) }, uniquingKeysWith: { first, _ in first })
         var finished: [CompanionProjectTarget: [CompanionFinishedRun]] = [:]
         var states: [CompanionProjectTarget: CompanionProjectMenuDisplay] = [:]
         var linked: [String: CompanionProjectMenuDisplay] = [:]
@@ -860,16 +872,16 @@ struct CompanionHomeView: View {
             for member in group.entry.members { states[member.id] = .init(state: store.sharedProjectState(member.id)) }
         }
         for group in shown {
-            let entry = group.entry, catalog = full[group.entry.orderKey] ?? group.entry
-            linked[entry.orderKey] = .init(state: store.linkedProjectState(catalog),
-                canChange: store.canChangeLinkedProjectState(catalog), connectionHint: store.linkedProjectStateConnectionHint(catalog))
+            let entry = group.entry, full = catalog.entry(containing: group.id) ?? group.entry
+            linked[entry.orderKey] = .init(state: store.linkedProjectState(full),
+                canChange: store.canChangeLinkedProjectState(full), connectionHint: store.linkedProjectStateConnectionHint(full))
             for member in entry.members {
                 finished[member.id] = store.finished(in: member.id)
                 activity[member.id] = projectActivity(member.id)
             }
         }
-        return .init(hosts: hosts, entries: entries, attention: attention,
-            finished: finished, finishedError: store.finishedError, states: states, linkedStates: linked,
+        return .init(hosts: hosts, catalog: catalog, attention: attention,
+            finished: finished, finishedError: store.notices[.finished], states: states, linkedStates: linked,
             projectActivity: activity)
     }
 
@@ -880,24 +892,23 @@ struct CompanionHomeView: View {
         #endif
         let layout = layout, scoped = scope
         let values = makeContentValues(layout: layout)
-        let hosts = values.hosts, entries = values.entries
+        let hosts = values.hosts, catalog = values.catalog
         let attention = values.attention.filter { scoped.contains($0.agent.id) }
         let shown = layout.projects + (preferences.idleExpanded ? layout.idle : [])
         var states = values.states
         var terminals: [CompanionTerminalScope: CompanionTerminalAvailability] = [:]
         var wakeProjects: Set<CompanionProjectTarget> = []
         var dispatcherActivity: [CompanionTarget: CompanionCapturedActivity] = [:]
-        let full = Dictionary(entries.map { ($0.orderKey, $0) }, uniquingKeysWith: { first, _ in first })
         // History and permission predicates are read only at this push-time snapshot,
         // never by the live owner's display projection. Execution still resolves live.
         for host in hosts {
             if let agent = host.dispatcherAgent { dispatcherActivity[agent.id] = .init(date: store.lastActivity(of: agent)) }
         }
         for group in shown {
-            let catalog = full[group.entry.orderKey] ?? group.entry
+            let full = catalog.entry(containing: group.id) ?? group.entry
             for member in group.entry.members {
                 states[member.id] = .init(state: values.states[member.id]?.state,
-                    lastActivity: catalog.isLinked ? nil : store.lastActivity(for: member.id))
+                    lastActivity: full.isLinked ? nil : store.lastActivity(for: member.id))
                 terminals[.project(member.id)] = terminal?.availability(.project(member.id)) ?? .hidden
                 if renderCanWake(member) { wakeProjects.insert(member.id) }
             }
@@ -925,7 +936,7 @@ struct CompanionHomeView: View {
         #endif
         return .init(hosts: hosts, palette: palette,
             helperLabels: Dictionary(hosts.map { ($0.id, $0.helperRoutingLabels) }, uniquingKeysWith: { first, _ in first }),
-            entries: entries, layout: layout, attention: attention,
+            catalog: catalog, layout: layout, attention: attention,
             rowContext: .init(hostNames: Dictionary(hosts.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first }),
                 impliedHostID: scoped.impliedHostID, projectAccessDefaults: store.projectAccessDefaults, agentAccessDefaults: store.agentAccessDefaults),
             finished: values.finished, finishedError: values.finishedError, states: states, linkedStates: values.linkedStates,
@@ -995,6 +1006,7 @@ struct CompanionHomeView: View {
                     CompanionAgentListRow(agent: item.agent, hostTag: multipleHosts ? item.hostName : nil, detail: item.detail)
                 }
                 .accessibilityIdentifier("agent-\(item.agent.id.hostID)-\(item.agent.id.agentID)")
+                .modifier(CompanionAgentMenu(target: item.agent.id))
 
                 .listRowBackground(CompanionCardBackground())
             }
@@ -1008,7 +1020,7 @@ struct CompanionHomeView: View {
         }
     }
 
-    private var listedEntries: [CompanionProjectEntry] { scope.projects(renderEntries).filter { scope.selectedHostID != nil || $0.members.contains { isListed($0.host) } } }
+    private var listedEntries: [CompanionProjectEntry] { scope.projects(renderCatalog.entries).filter { scope.selectedHostID != nil || $0.members.contains { isListed($0.host) } } }
 
     /// Each listed desktop's Dispatcher while it's on: a pinned row above the projects, as on the desktop's sidebar.
     @ViewBuilder private var dispatchers: some View {
@@ -1156,7 +1168,7 @@ struct CompanionHomeView: View {
         #if DEBUG
         // Hosted coverage observes the same pure production value factory; native Menu
         // bodies are lazy. No additional work unless this explicit test observer is set.
-        if hostedProjectMenu != nil { _ = sharedLinkedStateMenu(group) }
+        if hostedProjectMenu != nil { _ = sharedLinkedStateMenu(renderCatalog.entry(containing: entry.id) ?? entry, isIdle: group.isIdle) }
         #endif
         let projectID = "\(entry.host.id)-\(entry.project.id)"
         // Bound the Debug builder's generic value storage. Reuse one erased menu for
@@ -1300,7 +1312,7 @@ struct CompanionHomeView: View {
         finishedActionError = nil
         Task {
             await store.dismissFinished(run.target)
-            finishedActionError = store.finishedError
+            finishedActionError = store.notices[.finished]
         }
     }
 
@@ -1314,7 +1326,7 @@ struct CompanionHomeView: View {
             var firstError: String?
             for target in targets {
                 await store.clearFinished(in: target)
-                if firstError == nil { firstError = store.finishedError }
+                if firstError == nil { firstError = store.notices[.finished] }
             }
             finishedActionError = firstError
         }
@@ -1332,12 +1344,12 @@ struct CompanionHomeView: View {
     /// Home shares Wake/Info with Project; linked state always follows the catalog's group contract.
     @ViewBuilder private func projectContextMenuItems(_ group: CompanionProjectGroup) -> some View {
         let entry = group.entry
-        let catalogEntry = renderEntries.first { $0.members.contains { $0.id == entry.id } } ?? entry
+        let catalogEntry = renderCatalog.entry(containing: entry.id) ?? entry
         CompanionProjectMenuItems(store: store, preferences: preferences, entry: catalogEntry,
             canWake: entry.members.contains { renderCanWake($0) },
             capturedDisplay: display?.states[entry.id],
             onWake: { beginProjectAction(.wake, entry: entry) }, onInfo: { infoProject = entry.id })
-        if let menu = sharedLinkedStateMenu(group) {
+        if let menu = sharedLinkedStateMenu(catalogEntry, isIdle: group.isIdle) {
             menu
         } else if entry.isLinked {
             // Old hosts retain their per-copy state and days-idle rule.
@@ -1363,14 +1375,8 @@ struct CompanionHomeView: View {
         }
     }
 
-    private func sharedLinkedStateMenu(_ group: CompanionProjectGroup) -> CompanionLinkedProjectStateMenuItems? {
-        let entry = group.entry
-        let catalogEntry = renderEntries.first { $0.members.contains { $0.id == entry.id } } ?? entry
-        guard renderLinked(catalogEntry) != nil else { return nil }
-        return linkedStateMenu(entry: catalogEntry, isIdle: group.isIdle)
-    }
-
-    private func linkedStateMenu(entry: CompanionProjectEntry, isIdle: Bool) -> CompanionLinkedProjectStateMenuItems {
+    private func sharedLinkedStateMenu(_ entry: CompanionProjectEntry, isIdle: Bool) -> CompanionLinkedProjectStateMenuItems? {
+        guard renderLinked(entry) != nil else { return nil }
         let menu = CompanionLinkedProjectStateMenuItems(store: store, entry: entry, isIdle: isIdle, capturedDisplay: display?.linkedStates[entry.orderKey])
         #if DEBUG
         hostedProjectMenu?(menu)
@@ -1604,6 +1610,7 @@ private struct CompanionDispatcherRowContent: View, Equatable {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("dispatcher-row-\(host.id)")
+            .modifier(CompanionAgentMenu(target: agent.id))
         } else {
             HStack(spacing: 12) {
                 ProgressView().frame(width: 32, height: 32)
@@ -1641,7 +1648,7 @@ struct CompanionDispatcherUnavailableView: View {
                         .buttonStyle(.glassProminent).companionProminentLabel()
                         .disabled(store.dispatcherSwitching.contains(hostID))
                 }
-                if let error = store.dispatcherErrors[hostID] { Text(error).font(.footnote) }
+                CompanionNoticeLabel.at(.dispatcher(hostID: hostID), in: store, style: .footnote)
             }
         } else {
             ContentUnavailableView {
@@ -1665,17 +1672,10 @@ struct CompanionDecisionNoticesView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(notices) { notice in
-                HStack(alignment: .top) {
-                    Label(notice.message, systemImage: "exclamationmark.circle")
-                        .font(.subheadline).fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 8)
-                    Button("Dismiss", systemImage: "xmark") { store.dismissDecisionNotice(notice) }
-                        .labelStyle(.iconOnly)
-                        .accessibilityLabel("Dismiss \(notice.label) notice")
+                CompanionNoticeCard(notice.message, style: .notSentCard, spacerMinLength: 8, cornerRadius: 12,
+                                    dismissLabel: "Dismiss \(notice.label) notice", identifier: "companion-not-sent-notice") {
+                    store.dismissDecisionNotice(notice)
                 }
-                .padding().background(Color(palette.warning).opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("companion-not-sent-notice")
             }
         }
     }
@@ -1688,6 +1688,7 @@ struct CompanionNeedsYouView: View {
     var decisions: CompanionDecisionQueue
     @Environment(\.companionPalette) private var palette
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.companionVoiceReturn) private var voiceReturn
 
     var body: some View {
         let items = store.attentionItems()
@@ -1745,24 +1746,29 @@ struct CompanionNeedsYouView: View {
         .navigationSubtitle(subtitle(requestCount: items.count))
         .toolbar { ToolbarItem(placement: .topBarTrailing) { CompanionReviewButton(needsYouOnly: true) } }
         .safeAreaBar(edge: .bottom, spacing: 0) {
-            GlassEffectContainer(spacing: 4) {
-                VStack(spacing: 8) {
-                    ForEach(decisions.pending) { pending in
-                        CompanionGlassBanner(systemImage: pending.allows ? "checkmark" : "xmark",
-                                             text: Text("\(pending.allows ? "Allowing" : "Denying") \(CompanionAttentionItem.shortToolName(pending.approval.toolName)) for \(pending.agentName)")) {
-                            Button("Undo") { decisions.undo(pending.id) }
+            VStack(spacing: 0) {
+                GlassEffectContainer(spacing: 4) {
+                    VStack(spacing: 8) {
+                        ForEach(decisions.pending) { pending in
+                            CompanionGlassBanner(systemImage: pending.allows ? "checkmark" : "xmark",
+                                                 text: Text("\(pending.allows ? "Allowing" : "Denying") \(CompanionAttentionItem.shortToolName(pending.approval.toolName)) for \(pending.agentName)")) {
+                                Button("Undo") { decisions.undo(pending.id) }
+                            }
                         }
                     }
+                    .padding(.bottom, decisions.pending.isEmpty ? 0 : 8)
                 }
-                .padding(.bottom, 8)
+                if let voiceReturn {
+                    CompanionVoiceReturnBar(voice: voiceReturn.voice, name: voiceReturn.name, show: voiceReturn.show)
+                        .padding(.vertical, 8)
+                }
             }
         }
         .task(id: items.map(\.id)) {
-            for item in items where !store.conversation(for: item.agent.id).isLoaded { await store.load(item.agent.id) }
+            // A Dispatcher helper has no chat to load.
+            for item in items where item.dispatcherHelperPermission == nil && !store.conversation(for: item.agent.id).isLoaded { await store.load(item.agent.id) }
         }
-        .alert("Request no longer waiting", isPresented: Binding(get: { store.grantRequestNotice != nil }, set: { if !$0 { store.grantRequestNotice = nil } })) {
-            Button("OK", role: .cancel) { }
-        } message: { Text(store.grantRequestNotice ?? "") }
+        .companionNoticeAlert("Request no longer waiting", .grantRequestGone, store: store, shared: true)
     }
 
     private var connectionSummary: String? {
@@ -1814,29 +1820,6 @@ struct CompanionNeedsYouView: View {
     }
 }
 
-/// How long an approval has before it times out. Within the last two minutes it turns red, and Needs you lists it first.
-struct CompanionApprovalCountdown: View {
-    let deadline: Date
-    @Environment(\.companionPalette) private var palette
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            let remaining = deadline.timeIntervalSince(context.date)
-            let urgent = remaining <= CompanionAttentionItem.urgentWindow
-            Label(Self.text(remaining: remaining), systemImage: urgent ? "exclamationmark.triangle.fill" : "clock")
-                .font(.caption.weight(urgent ? .semibold : .regular).monospacedDigit())
-                .foregroundStyle(Color(urgent ? palette.error : palette.secondaryLabel))
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Self.text(remaining: remaining))
-                .accessibilityIdentifier("companion-approval-countdown")
-        }
-    }
-    static func text(remaining: TimeInterval) -> String {
-        guard remaining > 0 else { return "Timed out" }
-        let seconds = Int(remaining.rounded(.up))
-        return seconds < 60 ? "Times out in \(seconds) s" : "Times out in \(Int((Double(seconds) / 60).rounded(.up))) min"
-    }
-}
-
 struct CompanionAttentionCard: View {
     let item: CompanionAttentionItem
     @Bindable var store: CompanionStore
@@ -1858,15 +1841,11 @@ struct CompanionAttentionCard: View {
             if let prompt = item.cardSupportingText {
                 Text(prompt).font(.subheadline).foregroundStyle(Color(palette.secondaryLabel)).fixedSize(horizontal: false, vertical: true)
             }
-            if item.cardToolName != nil || item.deadline != nil {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    if let tool = item.cardToolName { Text(tool).accessibilityIdentifier("attention-tool-\(item.id)") }
-                    if item.cardToolName != nil && item.deadline != nil { Text("·") }
-                    if let deadline = item.deadline { CompanionApprovalCountdown(deadline: deadline) }
-                }
-                .font(.caption).foregroundStyle(Color(palette.secondaryLabel))
+            if let tool = item.cardToolName {
+                Text(tool).accessibilityIdentifier("attention-tool-\(item.id)")
+                    .font(.caption).foregroundStyle(Color(palette.secondaryLabel))
             }
-            if case .approval(let approval) = item.kind, let detail = approval.detail, !detail.isEmpty {
+            if let approval = Self.approval(of: item), let detail = approval.detail, !detail.isEmpty {
                 Text(detail).font(.caption.monospaced()).lineLimit(4)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(10).background(Color(palette.raisedCard), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -1915,9 +1894,62 @@ struct CompanionAttentionCard: View {
             CompanionHelperRequestActions(request: request, store: store)
         case .grantRequest(let request):
             CompanionGrantRequestActions(request: request, store: store)
+        case .dispatcherHelperPermission(let permission):
+            CompanionDispatcherHelperPermissionActions(permission: permission, store: store)
         default:
             NavigationLink(value: item.agent.id) { Text(item.kind == .failure ? "Open chat" : "Answer in chat") }
                 .buttonStyle(.bordered).buttonBorderShape(.capsule)
+        }
+    }
+}
+
+extension CompanionAttentionCard {
+    /// The request whose arguments the card shows: an agent's approval, or a Dispatcher helper's.
+    static func approval(of item: CompanionAttentionItem) -> CompanionApproval? {
+        switch item.kind {
+        case .approval(let approval): approval
+        case .dispatcherHelperPermission(let permission): permission.approval
+        default: nil
+        }
+    }
+}
+
+/// Deny and Allow for a Dispatcher helper's permission request, sent with `permission-response`. A cut request is
+/// deny-only (#512): helpers have no full-review route.
+struct CompanionDispatcherHelperPermissionActions: View {
+    let permission: CompanionDispatcherHelperPermission
+    @Bindable var store: CompanionStore
+    @Environment(\.companionPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        let busy = store.dispatcherHelperPermissionsInFlight.contains(permission.slot)
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 8))
+        VStack(alignment: .leading, spacing: 8) {
+            layout {
+                Button { Task { await store.answer(permission, allow: false) } } label: {
+                    Text(permission.denyLabel).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("helper-permission-deny")
+                if permission.canAllow {
+                    Button { Task { await store.answer(permission, allow: true) } } label: {
+                        Text(busy ? "Sending…" : permission.allowLabel).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent).companionProminentLabel()
+                    .accessibilityIdentifier("helper-permission-allow")
+                }
+            }
+            .buttonBorderShape(.capsule).controlSize(.large)
+            .disabled(!store.canAnswer(permission))
+            if !permission.canAllow {
+                Text(CompanionDispatcherHelperPermission.denyOnlyReason).font(.caption).foregroundStyle(Color(palette.secondaryLabel))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("helper-permission-deny-only")
+            }
+            CompanionNoticeLabel.at(.helperAnswer(slot: permission.slot), in: store, style: .caption, identifier: "helper-permission-error")
         }
     }
 }
@@ -1967,10 +1999,7 @@ struct CompanionHelperRequestActions: View {
             }
             .buttonBorderShape(.capsule).controlSize(.large)
             .disabled(!enabled)
-            if let error = store.helperRequestErrors[request.slot] {
-                Text(error).font(.caption).foregroundStyle(Color(palette.error)).fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("helper-request-error")
-            }
+            CompanionNoticeLabel.at(.helperAnswer(slot: request.slot), in: store, style: .caption, identifier: "helper-request-error")
         }
         .confirmationDialog("Dispose of \(request.helperName)?", isPresented: $confirmingDispose, titleVisibility: .visible) {
             Button(request.approveLabel, role: .destructive) { Task { await store.answer(request, approve: true) } }
@@ -2057,10 +2086,7 @@ struct CompanionGrantRequestActions: View {
             }
             .buttonBorderShape(.capsule).controlSize(.large)
             .disabled(!store.canAnswer(request))
-            if let error = store.grantRequestErrors[request.slot] {
-                Text(error).font(.caption).foregroundStyle(Color(palette.error)).fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("grant-request-error")
-            }
+            CompanionNoticeLabel.at(.grantAnswer(slot: request.slot), in: store, style: .caption, identifier: "grant-request-error")
             if showsOpenChat {
                 Group {
                     if store.isDispatcher(request.agentTarget) {
@@ -2193,6 +2219,7 @@ struct CompanionSearchView: View {
                                   detail: store.projectName(for: agent.id), parentLine: parentLine)
         }
         .accessibilityIdentifier(identifier)
+        .modifier(CompanionAgentMenu(target: agent.id))
         .opacity(host?.connection.canOperate == false ? 0.5 : 1)
         .listRowBackground(CompanionCardBackground())
     }

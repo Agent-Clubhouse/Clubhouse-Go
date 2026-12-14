@@ -7,7 +7,7 @@ struct CompanionHomeRenderSnapshot {
     let hosts: [CompanionHost]
     let palette: CompanionPalette
     let helperLabels: [String: CompanionHelperRouting.Labels]
-    let entries: [CompanionProjectEntry]
+    let catalog: CompanionProjectCatalog
     let layout: CompanionHomeLayout
     let attention: [CompanionAttentionItem]
     let rowContext: CompanionAgentRowContext
@@ -39,7 +39,7 @@ struct CompanionProjectMenuDisplay: Equatable {
 /// No Store, action closures, views or per-agent permission projection crosses this boundary.
 struct CompanionHomeContentValues: Equatable {
     let hosts: [CompanionHost]
-    let entries: [CompanionProjectEntry]
+    let catalog: CompanionProjectCatalog
     let attention: [CompanionAttentionItem]
     let finished: [CompanionProjectTarget: [CompanionFinishedRun]]
     let finishedError: String?
@@ -48,16 +48,16 @@ struct CompanionHomeContentValues: Equatable {
     let projectActivity: [CompanionProjectTarget: Date]
 
     init(snapshot: CompanionHomeRenderSnapshot) {
-        self.init(hosts: snapshot.hosts, entries: snapshot.entries, attention: snapshot.attention,
+        self.init(hosts: snapshot.hosts, catalog: snapshot.catalog, attention: snapshot.attention,
                   finished: snapshot.finished, finishedError: snapshot.finishedError, states: snapshot.states,
                   linkedStates: snapshot.linkedStates, projectActivity: snapshot.projectActivity)
     }
 
-    init(hosts: [CompanionHost], entries: [CompanionProjectEntry], attention: [CompanionAttentionItem],
+    init(hosts: [CompanionHost], catalog: CompanionProjectCatalog, attention: [CompanionAttentionItem],
          finished: [CompanionProjectTarget: [CompanionFinishedRun]], finishedError: String?,
          states: [CompanionProjectTarget: CompanionProjectMenuDisplay], linkedStates: [String: CompanionProjectMenuDisplay],
          projectActivity: [CompanionProjectTarget: Date]) {
-        self.hosts = hosts; self.entries = entries; self.attention = attention
+        self.hosts = hosts; self.catalog = catalog; self.attention = attention
         self.finished = finished; self.finishedError = finishedError; self.states = states
         self.linkedStates = linkedStates; self.projectActivity = projectActivity
     }

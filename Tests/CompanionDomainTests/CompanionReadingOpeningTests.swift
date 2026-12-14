@@ -106,6 +106,40 @@ import Testing
         #expect(CompanionTimelineWindow(rows: rows, startingAt: "message:current#999") == nil)
     }
 
+    @Test func showInChatInALongHistoryPreparesOnePageFromItsTarget() throws {
+        let rows = (0..<5_000).map { CompanionTimelineRow.item(.message(.init(id: "row-\($0)", role: .assistant, text: "Row \($0)"))) }
+        let entryID = try #require(CompanionTimelineWindow.jumpEntryID(for: rows[100].id, in: rows))
+        #expect(entryID == rows[100].id)
+        let window = try #require(CompanionTimelineWindow(rows: rows, startingAt: entryID, limit: CompanionTimelineWindow.pageSize))
+        #expect(window.preparedRowCount == CompanionTimelineWindow.pageSize)
+        #expect(window.entries.first?.id == entryID && window.entries.count == CompanionTimelineWindow.pageSize)
+        #expect(window.hiddenCount == 100 && window.laterCount == 5_000 - 100 - CompanionTimelineWindow.pageSize)
+        let nearTail = try #require(CompanionTimelineWindow(rows: rows, startingAt: rows[4_990].id, limit: CompanionTimelineWindow.pageSize))
+        #expect(nearTail.entries.count == 10 && nearTail.laterCount == 0)
+        #expect(CompanionTimelineWindow.jumpEntryID(for: "message:removed", in: rows) == nil)
+    }
+
+    @Test func onlyABookmarkWithMoreThanAPageAfterItReopensBounded() {
+        let rows = (0..<400).map { CompanionTimelineRow.item(.notice(id: "row-\($0)", text: "Row \($0)")) }
+        let page = CompanionTimelineWindow.pageSize
+        #expect(opening(.init(followsLatest: false, entryID: rows[10].id), rows: rows).windowLimit == page)
+        #expect(opening(.init(followsLatest: false, entryID: rows[400 - page].id), rows: rows).windowLimit == nil,
+                "A bookmark within a page of the newest keeps following the tail's growth")
+        #expect(opening(.init(), rows: rows).windowLimit == nil)
+        #expect(opening(.init(followsLatest: false, entryID: "message:removed"), rows: rows).windowLimit == nil)
+    }
+
+    @Test func aReplyAtTheEndOfABoundedWindowStaysWhole() throws {
+        let reply = CompanionTimelineRow.item(.message(.init(id: "long", role: .assistant,
+            text: String(repeating: "A paragraph of reply text.\n\n", count: 500))))
+        let rows: [CompanionTimelineRow] = [.item(.notice(id: "first", text: "First")), reply, .item(.notice(id: "tail", text: "Tail"))]
+        let slices = CompanionTimelineEntry.entries(for: [reply])
+        try #require(slices.count > 2)
+        let window = try #require(CompanionTimelineWindow(rows: rows, startingAt: rows[0].id, limit: 2))
+        #expect(window.entries.count == slices.count + 1)
+        #expect(window.preparedRowCount == 2 && window.laterCount == 1)
+    }
+
     @Test func noPredecessorMeansTheBoundaryIsOldestOrNoLongerExists() throws {
         let rows: [CompanionTimelineRow] = [.item(.notice(id: "first", text: "First")),
                                             .item(.notice(id: "last", text: "Last"))]

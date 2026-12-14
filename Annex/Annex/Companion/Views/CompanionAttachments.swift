@@ -29,7 +29,7 @@ struct CompanionAttachButton: View {
     var body: some View {
         Group {
             if Self.usesSampleImages {
-                Button { Task { await add([CompanionSampleImage.png(index: store.attachmentDrafts[target]?.count ?? 0)]) } } label: { icon }
+                Button { Task { await add([CompanionSampleImage.png(index: store.attachmentDrafts[target]?.count ?? 0)]) { $0 } } } label: { icon }
             } else {
                 PhotosPicker(selection: $selection, maxSelectionCount: max(1, remaining), selectionBehavior: .ordered,
                              matching: .images, preferredItemEncoding: .current) { icon }
@@ -58,19 +58,13 @@ struct CompanionAttachButton: View {
     }
 
     private func load(_ items: [PhotosPickerItem]) async {
-        var data: [Data] = []
-        var unreadable = 0
-        processing = true
-        for item in items.prefix(remaining) {
-            if let value = try? await item.loadTransferable(type: Data.self) { data.append(value) } else { unreadable += 1 }
-        }
-        await add(data, alreadyFailed: unreadable)
+        await add(Array(items.prefix(remaining))) { try? await $0.loadTransferable(type: Data.self) }
     }
 
-    private func add(_ sources: [Data], alreadyFailed: Int = 0) async {
+    private func add<Source>(_ sources: [Source], load: @MainActor (Source) async -> Data?) async {
         processing = true
         defer { processing = false }
-        let processed = await CompanionImageProcessor.processAll(sources, limits: limits, alreadyFailed: alreadyFailed)
+        let processed = await CompanionImageProcessor.processAll(sources, limits: limits, load: load)
         store.addAttachments(processed.images, to: target)
         if let problem = processed.problem { store.reportAttachmentProblem(problem, target: target) }
     }
@@ -221,10 +215,27 @@ struct CompanionImageThumbnail: View {
         return image.companionAnimationOmitted ? CompanionAnimationPolicy.omittedDescription : nil
     }
 
+    /// The image-size policy the other image decoders already apply: positive pixel dimensions within 64 megapixels.
+    nonisolated static let maximumPixels = 64 * 1024 * 1024
+
+    /// Whether `width` × `height` is within `maximumPixels`, checked without overflow.
+    nonisolated static func dimensionsAllowed(width: Int, height: Int, maximumPixels: Int = maximumPixels) -> Bool {
+        width > 0 && height > 0 && width <= maximumPixels / height
+    }
+
     nonisolated static func decode(_ data: Data, maxPixelSize: Int) -> UIImage? {
+        decode(data, maxPixelSize: maxPixelSize, maximumPixels: maximumPixels)
+    }
+
+    nonisolated static func decode(_ data: Data, maxPixelSize: Int, maximumPixels: Int) -> UIImage? {
         // Animated GIFs keep their frames (#1031); everything else stays a single downsampled frame.
         if let animated = CompanionAnimatedImage.decode(data, maxPixelSize: maxPixelSize) { return animated }
+        // Read the declared size first and decode only images within the size policy.
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              dimensionsAllowed(width: width, height: height, maximumPixels: maximumPixels),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,

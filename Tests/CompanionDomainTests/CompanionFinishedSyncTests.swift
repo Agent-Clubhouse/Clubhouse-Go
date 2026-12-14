@@ -169,7 +169,7 @@ struct CompanionFinishedMergeTests {
         #expect(service.sent == ["dismiss:p:a"])
         service.release()
         await task.value
-        #expect(ids(store) == ["b"] && store.finishedError == nil)
+        #expect(ids(store) == ["b"] && store.notices[.finished] == nil)
         #expect(store.pendingFinishedRemovals.isEmpty)
     }
 
@@ -180,7 +180,7 @@ struct CompanionFinishedMergeTests {
         store.apply(.hosts([host(list: [run("a", minutesAgo: 1)])]))
         await store.dismissFinished(.init(hostID: "mac", projectID: "p", agentID: "a"))
         #expect(ids(store) == ["a"])
-        #expect(store.finishedError?.contains("setting up") == true)
+        #expect(store.notices[.finished]?.contains("setting up") == true)
     }
 
     @Test func clearAllSendsOneCommandAndKeepsCatalogAgentsFromComingBack() async {
@@ -204,6 +204,6 @@ struct CompanionFinishedMergeTests {
         store.apply(.hosts([host(list: [run("a", minutesAgo: 1)], connection: .reconnecting)]))
         await store.dismissFinished(.init(hostID: "mac", projectID: "p", agentID: "a"))
         #expect(service.sent.isEmpty && ids(store) == ["a"])
-        #expect(store.finishedError?.contains("Reconnect") == true)
+        #expect(store.notices[.finished]?.contains("Reconnect") == true)
     }
 }

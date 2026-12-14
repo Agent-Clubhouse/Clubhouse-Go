@@ -15,6 +15,11 @@ nonisolated struct CompanionStreamRevision: Sendable, Equatable, Hashable {
         CompanionStreamWork.record?(.scannedBytes(byteCount))
     }
 
+    /// True when `later` is this text with zero or more appends, as recorded where the text changed.
+    func isExtended(by later: Self) -> Bool {
+        generation == later.generation && revision <= later.revision && byteCount <= later.byteCount
+    }
+
     mutating func append(_ text: String) {
         let count = text.utf8.count
         containsCR = containsCR || text.utf8.contains(13)

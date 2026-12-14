@@ -181,8 +181,8 @@ struct CompanionTimelineFoldingTests {
 
 struct CompanionChatActivityTests {
     private let start = Date(timeIntervalSince1970: 1_000)
-    private func approval(_ id: String, title: String?, resolution: CompanionApproval.Resolution = .pending, deadline: Date? = nil) -> CompanionTimelineItem {
-        .approval(.init(id: id, toolName: "Bash", summary: "", title: title, deadline: deadline, resolution: resolution))
+    private func approval(_ id: String, title: String?, resolution: CompanionApproval.Resolution = .pending) -> CompanionTimelineItem {
+        .approval(.init(id: id, toolName: "Bash", summary: "", title: title, resolution: resolution))
     }
 
     @Test func workingMirrorsDesktopElapsedAndToolExceptPhoneGapFallback() {
@@ -281,14 +281,13 @@ struct CompanionChatActivityTests {
     }
 
     @Test func queuePositionCountsOnlyWaitingApprovals() {
-        let now = Date()
-        let items = [approval("done", title: nil, resolution: .denied), approval("expired", title: nil, deadline: now.addingTimeInterval(-1)),
+        let items = [approval("done", title: nil, resolution: .denied), approval("expired", title: nil, resolution: .expired),
                      approval("a", title: nil), approval("b", title: nil)]
         guard case .approval(let first) = items[2], case .approval(let second) = items[3], case .approval(let done) = items[0] else { return }
-        #expect(CompanionChatActivity.queuePosition(of: first, in: items, at: now) == "1 of 2")
-        #expect(CompanionChatActivity.queuePosition(of: second, in: items, at: now) == "2 of 2")
-        #expect(CompanionChatActivity.queuePosition(of: done, in: items, at: now) == nil)
-        #expect(CompanionChatActivity.queuePosition(of: first, in: Array(items.prefix(3)), at: now) == nil, "One waiting approval has no count")
+        #expect(CompanionChatActivity.queuePosition(of: first, in: items) == "1 of 2")
+        #expect(CompanionChatActivity.queuePosition(of: second, in: items) == "2 of 2")
+        #expect(CompanionChatActivity.queuePosition(of: done, in: items) == nil)
+        #expect(CompanionChatActivity.queuePosition(of: first, in: Array(items.prefix(3))) == nil, "One waiting approval has no count")
     }
 
     @Test func elapsedFormatsLikeTheDesktop() {

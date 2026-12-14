@@ -3,6 +3,24 @@ import WebKit
 @testable import ClubhouseGo
 
 @MainActor final class CompanionHTMLLivenessTests: XCTestCase {
+    /// The first page in a test process pays for launching WebKit's WebContent and Networking processes (about a second
+    /// each on a hosted runner, more under load). These tests time native deliveries against seconds-long budgets, so
+    /// launch WebKit once before the first of them instead of relying on an earlier suite having done it (#975: on the
+    /// hosted shard that runs this suite first, the first delivery missed its 5-second wait).
+    private static var webKitLaunched = false
+
+    override func setUp() async throws {
+        try await super.setUp()
+        guard !Self.webKitLaunched else { return }
+        let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { _ in })
+        let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator)
+        let warmup = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator)
+        defer { coordinator.retire(); withExtendedLifetime(warmup) {} }
+        coordinator.update(source: "<p>WebKit launch warm-up</p>", remote: false)
+        try await warmup.waitForFinish()
+        Self.webKitLaunched = true
+    }
+
     func testDelayedIsolationSetupDoesNotConsumeContentResponseBudget() async throws {
         var release: CheckedContinuation<Void, Never>?
         let compiling = expectation(description: "Isolation compiler held")

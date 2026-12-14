@@ -187,6 +187,9 @@ struct CompanionHost: Identifiable, Sendable, Equatable {
     /// Clubhouse permission requests waiting on the user, oldest first, from the desktop's snapshot. A Manage devices
     /// call that names this device is never listed: only the desktop or another device can answer it.
     var grantRequests: [CompanionGrantRequest] = []
+    /// Dispatcher helpers' waiting permission requests, from `agentState` when the desktop advertises
+    /// `agentState.dispatcherHelpers`; empty otherwise. Kept out of `projects`, so helpers never list as agents.
+    var dispatcherHelperPermissions: [CompanionDispatcherHelperPermission] = []
     var controlEpoch: String?
     var canUpdateApp = false
     var canCheckAppUpdate = false
@@ -757,15 +760,16 @@ struct CompanionApproval: Identifiable, Sendable, Equatable {
     /// The request's own title ("Run `npm test`"), when the desktop sends one.
     var title: String?
     var detail: String?
-    var deadline: Date?
     var resolution: Resolution = .pending
     var options: [CompanionApprovalOption] = []
     /// The pending permission can arrive separately from an in-progress tool update.
     var toolCallID: String? = nil
     var eventReference: CompanionEventReference?
     var requestedAt: Date? = nil
-    var isIncomplete: Bool { eventReference?.truncation != nil || summary.hasPrefix("Incomplete input:") }
-    func isExpired(at date: Date) -> Bool { deadline.map { $0 <= date } ?? false }
+    /// The desktop marked the request's payload as cut. Kept apart from `eventReference`, which an event without a
+    /// session or sequence can't have, so a cut request never reads as complete (#512).
+    var sourceTruncated = false
+    var isIncomplete: Bool { sourceTruncated || eventReference?.truncation != nil || summary.hasPrefix("Incomplete input:") }
 }
 
 struct CompanionApprovalOption: Identifiable, Sendable, Equatable {
@@ -818,12 +822,30 @@ enum CompanionAnswer: Sendable, Equatable {
     case choices([String])
 }
 
+/// A voice call's card in the Dispatcher chat: the desktop's `voice_call_summary` notice, display only. One card per call: a
+/// later notice for the same call replaces it where it stands (#1033).
+struct CompanionVoiceCallCard: Sendable, Equatable {
+    var callID: String
+    var title: String
+    /// `pending`, `written` or `unavailable`; anything else reads as pending, as on the desktop.
+    var state: String
+    var summary: String?
+
+    /// The desktop's wording for each state.
+    var text: String {
+        if state == "written", let summary, !summary.isEmpty { return summary }
+        return state == "unavailable" ? "No summary could be written." : "Summary pending."
+    }
+    var isWritten: Bool { state == "written" && summary?.isEmpty == false }
+}
+
 enum CompanionTimelineItem: Identifiable, Sendable, Equatable {
     case message(CompanionMessage)
     case tool(CompanionTool)
     case approval(CompanionApproval)
     case question(CompanionQuestion)
     case notice(id: String, text: String)
+    case voiceCall(CompanionVoiceCallCard)
 
     var id: String {
         switch self {
@@ -832,6 +854,7 @@ enum CompanionTimelineItem: Identifiable, Sendable, Equatable {
         case .approval(let value): "approval:\(value.id)"
         case .question(let value): "question:\(value.id)"
         case .notice(let id, _): "notice:\(id)"
+        case .voiceCall(let card): "voice-call:\(card.callID)"
         }
     }
 }
@@ -878,6 +901,19 @@ struct CompanionConversation: Equatable, Sendable {
                 messageIndices[message.id] = (first, index)
             }
         }
+    }
+
+    /// Every message with this id, without reading unrelated history.
+    func messages(withID id: String) -> [CompanionTimelineItem] {
+        guard let found = messageIndices[id] else { return [] }
+        CompanionStreamWork.record?(.historyItemsRead(found.last - found.first + 1))
+        if found.first == found.last { return [items[found.first]] }
+        return items[found.first...found.last].filter { if case .message(let message) = $0 { message.id == id } else { false } }
+    }
+    /// The role of the message `upsertAssistant` would replace.
+    func lastRole(ofMessage id: String) -> CompanionMessage.Role? {
+        guard let index = messageIndices[id]?.last, case .message(let message) = items[index] else { return nil }
+        return message.role
     }
 
     mutating func appendTextDelta(messageID: String, text: String) {
@@ -1098,6 +1134,8 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
     /// `grant.answer`: answers a Clubhouse grant request. A retry with the same `clientCommandID` replays the desktop's receipt.
     func answerGrantRequest(_ request: CompanionGrantRequest, answer: CompanionGrantRequest.Answer, clientCommandID: String) async throws
     func answerGrantRequest(_ request: CompanionGrantRequest, answer: CompanionGrantRequest.Answer, updateMode: AnnexUpdateMode?, clientCommandID: String) async throws
+    /// Allow or deny a Dispatcher helper's permission request. A gone request throws `CompanionGrantRequestError.gone`.
+    func answerDispatcherHelperPermission(_ permission: CompanionDispatcherHelperPermission, allow: Bool) async throws
     func requestAppUpdate(hostID: String, clientCommandID: String) async throws
     func checkAppUpdate(hostID: String, clientCommandID: String) async throws
     func cancelAppUpdate(hostID: String, requestID: String, clientCommandID: String) async throws
@@ -1151,6 +1189,9 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
         try await respond(to: approvalID, optionID: optionID, target: target, clientCommandID: clientCommandID)
     }
 
+    func answerDispatcherHelperPermission(_ permission: CompanionDispatcherHelperPermission, allow: Bool) async throws {
+        throw CompanionServiceError.unavailable(CompanionDispatcherHelperPermission.updateDesktop)
+    }
     func sleepAndWait(_ target: CompanionTarget, clientCommandID: String) async throws { throw CompanionServiceError.unavailable("Update the computer to confirm Sleep.") }
     func providerV2WitnessIsCurrent(_ witness: CompanionProviderV2Preview, starting: Bool) -> Bool { false }
     func providerPreviewV2(_ target: CompanionTarget, provider: String) async throws -> CompanionProviderV2Preview { throw CompanionServiceError.unavailable("This computer does not offer verified provider Apply v2.") }

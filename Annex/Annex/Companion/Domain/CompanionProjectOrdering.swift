@@ -38,54 +38,6 @@ struct CompanionProjectMember: Identifiable, Sendable, Equatable {
     var id: CompanionProjectTarget { .init(hostID: host.id, projectID: project.id) }
 }
 
-enum CompanionLinkedProjects {
-    static func entries(hosts: [CompanionHost], links: [AnnexProjectLinks.Group]) -> [CompanionProjectEntry] {
-        // Keep large Host/Member values out of nested generic flatMap/compactMap frames.
-        // This runs when Store receives a catalog generation, never while a header builds its menu.
-        var all: [CompanionProjectMember] = []
-        var catalog: [AnnexProjectLinks.Reference: Int] = [:]
-        for host in hosts {
-            for project in host.projects {
-                let key = AnnexProjectLinks.Reference(machine: host.id.lowercased(), projectId: project.id)
-                if catalog[key] == nil { catalog[key] = all.count }
-                all.append(.init(host: host, project: project))
-            }
-        }
-        var groups: [CompanionProjectTarget: Int] = [:]
-        var linkedEntries: [CompanionProjectEntry] = []
-        var claimed: Set<CompanionProjectTarget> = []
-        for link in links {
-            var seen: Set<AnnexProjectLinks.Reference> = []
-            var members: [CompanionProjectMember] = []
-            for ref in link.projects {
-                let key = AnnexProjectLinks.Reference(machine: ref.machine.lowercased(), projectId: ref.projectId)
-                if seen.insert(key).inserted, let index = catalog[key] { members.append(all[index]) }
-            }
-            // Desktop groups are disjoint. Never duplicate a project if a malformed replica overlaps them.
-            guard members.count > 1, members.allSatisfy({ !claimed.contains($0.id) }), let first = members.first else { continue }
-            var project = first.project
-            if let name = link.name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { project.name = name }
-            project.agents = []
-            for member in members { project.agents.append(contentsOf: member.project.agents) }
-            let index = linkedEntries.count
-            linkedEntries.append(.init(host: first.host, project: project, linkedMembers: members, linkID: link.id))
-            for member in members { groups[member.id] = index; claimed.insert(member.id) }
-        }
-        var emitted: Set<CompanionProjectTarget> = []
-        var result: [CompanionProjectEntry] = []
-        result.reserveCapacity(all.count)
-        for member in all {
-            if let index = groups[member.id] {
-                let entry = linkedEntries[index]
-                if emitted.insert(entry.id).inserted { result.append(entry) }
-            } else if emitted.insert(member.id).inserted {
-                result.append(.init(host: member.host, project: member.project))
-            }
-        }
-        return result
-    }
-}
-
 enum CompanionProjectOrdering {
     static func key(_ target: CompanionProjectTarget) -> String { "\(target.hostID)\u{1F}\(target.projectID)" }
 
@@ -146,13 +98,14 @@ enum CompanionAgentOrdering {
 }
 
 extension CompanionStore {
-    var projectEntries: [CompanionProjectEntry] {
+    var projectCatalog: CompanionProjectCatalog {
         // Register the catalog dependency even though the prebuilt cache itself is ignored by Observation.
         _ = projectCatalogRevision
-        return cachedProjectEntries
+        return cachedProjectCatalog
     }
+    var projectEntries: [CompanionProjectEntry] { projectCatalog.entries }
     func projectEntry(containing target: CompanionProjectTarget) -> CompanionProjectEntry? {
-        projectEntries.first { $0.id == target || $0.linkedMembers.contains { $0.id == target } }
+        projectCatalog.entry(containing: target)
     }
     /// A render snapshot is display context, never command authority. Resolve again at the tap.
     func resolveProjectActionEntry(containing target: CompanionProjectTarget, expectedLinkID: String?, hostID: String? = nil) -> CompanionProjectEntry? {

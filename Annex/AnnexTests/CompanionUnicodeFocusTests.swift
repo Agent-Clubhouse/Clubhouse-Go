@@ -44,6 +44,62 @@ import SwiftUI
         }
     }
 
+    /// Observed composer evidence, from the DEBUG probes the product already exposes for hosted focus regressions.
+    /// A person's next keystroke, focus change or Send always follows SwiftUI committing the previous one; a test that
+    /// acts within the same frame can race it. Two such races surfaced once 10 ms condition polling replaced the ~1 s
+    /// predicate gap that had always hidden them (#975): a dismissal right after a focus request was dropped before
+    /// the composer's FocusState committed, and a Send in the same turn as `insertText` left the field holding the
+    /// sent text. So focus steps wait for the committed FocusState and typed edits for the composer's re-render.
+    @MainActor private final class ComposerEvidence {
+        /// The composer's committed FocusState: set on appear, cleared on disappear, updated on each change.
+        var focused: Bool?
+        var renders = 0
+    }
+    private var evidence = ComposerEvidence()
+    private var previousFocusProbe: ((CompanionComposerFocusProbe.Event, CompanionTarget, Bool) -> Void)?
+    private var previousChromeProbe: ((CompanionConversationBuildProbe.ChromeKind, CompanionTarget) -> Void)?
+
+    override func setUp() async throws {
+        try await super.setUp()
+        let evidence = ComposerEvidence()
+        self.evidence = evidence
+        previousFocusProbe = CompanionComposerFocusProbe.record
+        previousChromeProbe = CompanionConversationBuildProbe.recordChrome
+        CompanionComposerFocusProbe.record = { event, _, focused in
+            switch event {
+            case .appeared, .focusChanged: evidence.focused = focused
+            case .disappeared: evidence.focused = nil
+            default: break
+            }
+        }
+        CompanionConversationBuildProbe.recordChrome = { kind, _ in if kind == .composer { evidence.renders += 1 } }
+    }
+
+    override func tearDown() async throws {
+        CompanionComposerFocusProbe.record = previousFocusProbe
+        CompanionConversationBuildProbe.recordChrome = previousChromeProbe
+        try await super.tearDown()
+    }
+
+    /// A requested focus or dismissal has landed only when UIKit's first responder and SwiftUI's FocusState agree.
+    private func waitForFocus(_ focused: Bool, of input: UITextView, file: StaticString = #filePath, line: UInt = #line) async {
+        let evidence = evidence
+        await waitForCondition(timeout: 5, "composer focus \(focused) committed", file: file, line: line) {
+            input.isFirstResponder == focused && evidence.focused == focused
+        }
+    }
+
+    /// Types like the keyboard, then waits for the store to hold the edit and for a composer render that follows it.
+    /// The binding setter runs synchronously inside `insertText`, so any later render reflects the edit.
+    private func type(_ text: String, into input: UITextView, file: StaticString = #filePath, line: UInt = #line,
+                      until condition: @MainActor () -> Bool) async {
+        let evidence = evidence, rendersBefore = evidence.renders
+        input.insertText(text)
+        await waitForCondition(timeout: 5, "typed edit stored and rendered", file: file, line: line) {
+            condition() && evidence.renders > rendersBefore
+        }
+    }
+
     private func findInput(_ view: UIView) -> UITextView? {
         (view as? UITextView) ?? view.subviews.lazy.compactMap(findInput).first
     }
@@ -130,28 +186,25 @@ import SwiftUI
             store.shutdown()
         }
         await fulfillment(of: [appeared], timeout: 5)
-        await fulfillment(of: [expectation(for: NSPredicate { _, _ in
+        await waitForCondition(timeout: 5) {
             self.findInput(window).map { $0.text.utf8.elementsEqual(changed.utf8) } == true
-        }, evaluatedWith: window)], timeout: 5)
+        }
         let input = try XCTUnwrap(findInput(window))
         request.value += 1
-        await fulfillment(of: [expectation(for: NSPredicate { _, _ in input.isFirstResponder }, evaluatedWith: input)], timeout: 5)
+        await waitForFocus(true, of: input)
         XCTAssertEqual(input.selectedRange, NSRange(location: changed.utf16.count, length: 0),
                        "A retired bookmark must not select inside the replacement draft: \(Array(changed.utf8))")
         if let userCaret {
             input.selectedRange = NSRange(location: userCaret, length: 0)
             input.delegate?.textViewDidChangeSelection?(input)
             request.dismissals += 1
-            await fulfillment(of: [expectation(for: NSPredicate { _, _ in !input.isFirstResponder }, evaluatedWith: input)], timeout: 5)
+            await waitForFocus(false, of: input)
             request.value += 1
-            await fulfillment(of: [expectation(for: NSPredicate { _, _ in input.isFirstResponder }, evaluatedWith: input)], timeout: 5)
+            await waitForFocus(true, of: input)
             XCTAssertEqual(input.selectedRange, NSRange(location: userCaret, length: 0))
         }
-        input.insertText("q")
         let expected = userCaret == 0 ? "q" + changed : changed + "q"
-        await fulfillment(of: [expectation(for: NSPredicate { _, _ in
-            (store.drafts[target] ?? "").utf8.elementsEqual(expected.utf8)
-        }, evaluatedWith: store)], timeout: 5)
+        await type("q", into: input) { (store.drafts[target] ?? "").utf8.elementsEqual(expected.utf8) }
         XCTAssertEqual(Array(input.text.utf8), Array(expected.utf8))
         XCTAssertEqual(Array((store.drafts[target] ?? "").utf8), Array(expected.utf8))
         await store.sendDraft(to: target)
@@ -184,39 +237,38 @@ import SwiftUI
             previousWindow?.makeKey()
             store.shutdown()
         }
-        await fulfillment(of: [expectation(for: NSPredicate { _, _ in
+        await waitForCondition(timeout: 5) {
             request.appearances == 1 && self.findInput(window) != nil
-        }, evaluatedWith: window)], timeout: 5)
+        }
         let original = try XCTUnwrap(findInput(window))
         request.mounted = false
-        await fulfillment(of: [expectation(for: NSPredicate { _, _ in
+        await waitForCondition(timeout: 5) {
             request.disappearances == 1 && original.window == nil
-        }, evaluatedWith: original)], timeout: 5)
+        }
         memory.selection = bookmark
         memory.selectionDraft = savedDraft
         request.mounted = true
-        await fulfillment(of: [expectation(for: NSPredicate { _, _ in
+        await waitForCondition(timeout: 5) {
             request.appearances == 2 && self.findInput(window) != nil
-        }, evaluatedWith: window)], timeout: 5)
+        }
         controller.view.layoutIfNeeded()
         let input = try XCTUnwrap(findInput(window))
         XCTAssertFalse(input === original, "Restoration must exercise a new native field")
         XCTAssertEqual(Array(input.text.utf8), Array(draft.utf8))
         XCTAssertEqual(input.selectedRange, expectedSelection, "Restore after native creation, before focus")
         request.value += 1
-        await fulfillment(of: [expectation(for: NSPredicate { _, _ in input.isFirstResponder }, evaluatedWith: input)], timeout: 5)
+        await waitForFocus(true, of: input)
         XCTAssertEqual(input.selectedRange, expectedSelection)
         if let userCaret {
             input.selectedRange = NSRange(location: userCaret, length: 0)
             input.delegate?.textViewDidChangeSelection?(input)
             request.dismissals += 1
-            await fulfillment(of: [expectation(for: NSPredicate { _, _ in !input.isFirstResponder }, evaluatedWith: input)], timeout: 5)
+            await waitForFocus(false, of: input)
             request.value += 1
-            await fulfillment(of: [expectation(for: NSPredicate { _, _ in input.isFirstResponder }, evaluatedWith: input)], timeout: 5)
+            await waitForFocus(true, of: input)
             XCTAssertEqual(input.selectedRange, NSRange(location: userCaret, length: 0))
         }
-        input.insertText("q")
-        await fulfillment(of: [expectation(for: NSPredicate { _, _ in store.drafts[target] != draft }, evaluatedWith: store)], timeout: 5)
+        await type("q", into: input) { store.drafts[target] != draft }
         XCTAssertEqual(Array(input.text.utf8), Array(expectedEdit.utf8))
         XCTAssertEqual(Array((store.drafts[target] ?? "").utf8), Array(expectedEdit.utf8))
         await store.sendDraft(to: target)
@@ -255,42 +307,34 @@ import SwiftUI
             let input = try XCTUnwrap(findInput(window))
             XCTAssertEqual(Array(input.text.utf8), Array(draft.utf8))
             request.value += 1
-            let focused = expectation(for: NSPredicate { _, _ in input.isFirstResponder }, evaluatedWith: input)
-            await fulfillment(of: [focused], timeout: 5)
+            await waitForFocus(true, of: input)
             XCTAssertEqual(input.selectedRange, NSRange(location: draft.utf16.count, length: 0))
-            input.insertText("q")
-            let edited = expectation(for: NSPredicate { _, _ in store.drafts[target] == draft + "q" }, evaluatedWith: store)
-            await fulfillment(of: [edited], timeout: 5)
+            await type("q", into: input) { store.drafts[target] == draft + "q" }
             XCTAssertEqual(Array(input.text.utf8), Array((draft + "q").utf8))
             XCTAssertEqual(Array((store.drafts[target] ?? "").utf8), Array((draft + "q").utf8))
             await store.sendDraft(to: target)
             XCTAssertEqual(service.requests.count, 1)
             XCTAssertEqual(Array(try XCTUnwrap(service.requests.first).text.utf8), Array((draft + "q").utf8))
-            let cleared = expectation(for: NSPredicate { _, _ in input.text.isEmpty }, evaluatedWith: input)
-            await fulfillment(of: [cleared], timeout: 5)
+            await waitForCondition(timeout: 5) { input.text.isEmpty }
             XCTAssertTrue(input.isFirstResponder, "Send retains the existing editing focus")
-            input.insertText(draft)
-            let nextDraft = expectation(for: NSPredicate { _, _ in store.drafts[target] == draft }, evaluatedWith: store)
-            await fulfillment(of: [nextDraft], timeout: 5)
+            await type(draft, into: input) { store.drafts[target] == draft }
             XCTAssertEqual(Array(input.text.utf8), Array(draft.utf8))
             XCTAssertEqual(Array((store.drafts[target] ?? "").utf8), Array(draft.utf8))
             await store.sendDraft(to: target)
             XCTAssertEqual(service.requests.count, 2)
             XCTAssertEqual(Array(try XCTUnwrap(service.requests.last).text.utf8), Array(draft.utf8))
-            await fulfillment(of: [expectation(for: NSPredicate { _, _ in input.text.isEmpty }, evaluatedWith: input)], timeout: 5)
+            await waitForCondition(timeout: 5) { input.text.isEmpty }
             let selectionDraft = "a" + draft + "b"
-            input.insertText(selectionDraft)
-            await fulfillment(of: [expectation(for: NSPredicate { _, _ in store.drafts[target] == selectionDraft }, evaluatedWith: store)], timeout: 5)
+            await type(selectionDraft, into: input) { store.drafts[target] == selectionDraft }
             input.selectedRange = NSRange(location: 1, length: draft.utf16.count)
             input.delegate?.textViewDidChangeSelection?(input)
             request.dismissals += 1
-            await fulfillment(of: [expectation(for: NSPredicate { _, _ in !input.isFirstResponder }, evaluatedWith: input)], timeout: 5)
+            await waitForFocus(false, of: input)
             request.value += 1
-            await fulfillment(of: [expectation(for: NSPredicate { _, _ in input.isFirstResponder }, evaluatedWith: input)], timeout: 5)
+            await waitForFocus(true, of: input)
             XCTAssertEqual(input.selectedRange, NSRange(location: 1, length: draft.utf16.count),
                 "A user-placed grapheme selection survives programmatic refocus")
-            input.insertText("q")
-            await fulfillment(of: [expectation(for: NSPredicate { _, _ in store.drafts[target] == "aqb" }, evaluatedWith: store)], timeout: 5)
+            await type("q", into: input) { store.drafts[target] == "aqb" }
             XCTAssertEqual(Array(input.text.utf8), Array("aqb".utf8))
             XCTAssertEqual(Array((store.drafts[target] ?? "").utf8), Array("aqb".utf8))
         }

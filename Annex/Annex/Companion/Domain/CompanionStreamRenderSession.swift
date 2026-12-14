@@ -6,6 +6,7 @@ import Foundation
 /// for every transport event behind the actor's executor.
 actor CompanionStreamRenderSession {
     private var queue: CompanionDeferredMarkdown.Queue
+    // Actor-isolated frame pacing: elapsed time and the wait use one ContinuousClock, not the shared clock.
     private let clock = ContinuousClock()
     private let origin: ContinuousClock.Instant
     private nonisolated let inbox = CompanionStreamRenderInbox()

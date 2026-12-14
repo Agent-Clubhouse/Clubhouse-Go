@@ -118,7 +118,7 @@ nonisolated enum CompanionGrantRequestError: Error, LocalizedError, Equatable {
     private(set) var error: String?
     private var readID = UUID()
     private(set) var refreshID = UUID()
-    private(set) var receivedAt: ContinuousClock.Instant = .now
+    private(set) var receivedAt: ContinuousClock.Instant = .now // age stamp, not a timer; counts time asleep
     // SwiftUI may discard eager State candidates away from the main actor. This model owns no cleanup resources.
     nonisolated deinit {}
     func load(_ read: () async throws -> CompanionHelperRouting) async {

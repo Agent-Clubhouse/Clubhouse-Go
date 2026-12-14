@@ -112,6 +112,75 @@ private actor GatedCredentials: AnnexCredentialStore {
     #expect(await io.postCount == 1)
 }
 
+/// Holds the first POST until released and records the order commands reached the computer.
+private actor FirstCommandHeldIO: AnnexIO {
+    let entered = Gate()
+    let release = Gate()
+    private(set) var posted: [String] = []
+    func perform(_ request: URLRequest) async throws -> AnnexHTTPResponse {
+        guard request.httpMethod == "POST" else { return AnnexHTTPResponse(status: 200, data: adversarialCapabilities) }
+        let body = try JSONDecoder().decode(AnnexJSON.self, from: request.httpBody!)
+        posted.append(body["commandId"]?.string ?? "")
+        if posted.count == 1 { await entered.release(); await release.wait() }
+        let receipt: AnnexJSON = .object(["version": .integer(1), "commandId": body["commandId"]!, "epoch": body["epoch"]!, "status": .string("completed")])
+        return try AnnexHTTPResponse(status: 200, data: JSONEncoder().encode(receipt))
+    }
+    func openWebSocket(_ request: URLRequest) throws -> any AnnexWebSocket { throw AnnexTransportError.disconnected }
+}
+
+private func queuedSend(_ id: String) -> AnnexCommand {
+    AnnexCommand(commandID: id, epoch: "epoch1", kind: .send(agentID: id, sessionID: "s", text: "once"))
+}
+
+private func holdingTransport() async throws -> (AnnexTransport, FirstCommandHeldIO) {
+    let io = FirstCommandHeldIO()
+    let transport = try AnnexTransport(host: adversarialHost(), credentials: GatedCredentials(), io: io)
+    _ = try await transport.read(.capabilities)
+    return (transport, io)
+}
+
+private func waitForQueue(_ count: Int, in transport: AnnexTransport) async throws {
+    for _ in 0..<2_000 where await transport.waitingCommandCount != count { try await Task.sleep(for: .milliseconds(1)) }
+    #expect(await transport.waitingCommandCount == count)
+}
+
+@Test func commandsSentWhileOneIsInFlightWaitTheirTurnInOrder() async throws {
+    let (transport, io) = try await holdingTransport()
+    let first = Task { try await transport.execute(queuedSend("first")) }
+    await io.entered.wait()
+    let second = Task { try await transport.execute(queuedSend("second")) }
+    try await waitForQueue(1, in: transport)
+    let third = Task { try await transport.execute(queuedSend("third")) }
+    try await waitForQueue(2, in: transport)
+    #expect(await io.posted == ["first"])
+    await io.release.release()
+    #expect(try await first.value.isDispatchAcknowledged)
+    #expect(try await second.value.isDispatchAcknowledged)
+    #expect(try await third.value.isDispatchAcknowledged)
+    #expect(await io.posted == ["first", "second", "third"])
+}
+
+@Test func aCancelledOrDisconnectedWaitingCommandIsNeverSent() async throws {
+    let (transport, io) = try await holdingTransport()
+    let first = Task { try await transport.execute(queuedSend("first")) }
+    await io.entered.wait()
+    let cancelled = Task { try await transport.execute(queuedSend("cancelled")) }
+    try await waitForQueue(1, in: transport)
+    cancelled.cancel()
+    await #expect(throws: CancellationError.self) { try await cancelled.value }
+    let waiting = Task { try await transport.execute(queuedSend("waiting")) }
+    try await waitForQueue(1, in: transport)
+    // The same command as the one on the wire may already have arrived.
+    let duplicate = Task { try await transport.execute(queuedSend("first")) }
+    try await waitForQueue(2, in: transport)
+    await transport.disconnect()
+    await #expect(throws: AnnexTransportError.commandNotSent) { try await waiting.value }
+    await #expect(throws: AnnexTransportError.commandOutcomeUnknown(commandID: "first")) { try await duplicate.value }
+    await io.release.release()
+    #expect(try await first.value.isDispatchAcknowledged)
+    #expect(await io.posted == ["first"])
+}
+
 @Test func refreshSnapshotsCannotRewindCursorOrSkipChatDeltas() {
     var cursor = AnnexReplayCursor()
     #expect(cursor.accept(AnnexEnvelope(type: "snapshot", lastSeq: 10)) == .deliver)

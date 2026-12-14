@@ -196,7 +196,7 @@ struct CompanionNavigation {
         }
     }
 
-    mutating func open(_ target: CompanionTarget, hosts: [CompanionHost]) {
+    mutating func open(_ target: CompanionTarget, hosts: [CompanionHost], projects: [CompanionProjectEntry] = []) {
         interact()
         pendingDispatcherLink = nil
         if isDispatcher(target, hosts: hosts), dispatcherDesktops.contains(where: { $0.id == target.hostID }) {
@@ -205,10 +205,24 @@ struct CompanionNavigation {
             paths[.dispatcher] = []
             tab = .dispatcher
         } else {
-            paths[tab] = [.agent(target)]
+            // An agent started or woken from its project's page goes on top of it, so Back returns there.
+            if case .project(let page)? = paths[tab]?.last, Self.page(page, lists: target, projects: projects) {
+                paths[tab]?.append(.agent(target))
+            } else {
+                paths[tab] = [.agent(target)]
+            }
             if isDispatcher(target, hosts: hosts), !hosts.contains(where: { $0.id == target.hostID && $0.dispatcher != nil }) {
                 pendingDispatcherLink = target
             }
+        }
+    }
+
+    /// Whether the project page for `page` shows `target`: its own project, or a linked copy of it.
+    private static func page(_ page: CompanionProjectTarget, lists target: CompanionTarget, projects: [CompanionProjectEntry]) -> Bool {
+        let own = CompanionProjectTarget(hostID: target.hostID, projectID: target.projectID)
+        return page == own || projects.contains { entry in
+            let members = entry.members.map(\.id) + entry.linkedMembers.map(\.id)
+            return members.contains(page) && members.contains(own)
         }
     }
 
@@ -230,12 +244,19 @@ enum CompanionRoute: Hashable {
     case agent(CompanionTarget)
     case project(CompanionProjectTarget)
     var agent: CompanionTarget? { if case .agent(let target) = self { target } else { nil } }
+    var isProject: Bool { if case .project = self { true } else { false } }
     var hostID: String {
         switch self { case .agent(let target): target.hostID; case .project(let project): project.hostID }
     }
 }
 
 extension CompanionStore {
+    /// A project page shows a failed project change itself, so leaving one clears it rather than replaying it as a
+    /// Home alert. A failure that arrives under any other page stays, and Home shows it on return.
+    func homeStackChanged(from previous: [CompanionRoute], to next: [CompanionRoute]) {
+        if previous.contains(where: \.isProject) && !next.contains(where: \.isProject) { dismissNotice(.projectState) }
+    }
+
     /// The same connected-agent, helper-request and grant-request rule as Needs you, restricted to Dispatchers.
     var dispatcherNeedsYouCount: Int {
         hosts.filter(\.connection.canOperate).reduce(0) { count, host in

@@ -144,7 +144,7 @@ import ClubhouseTransport
         store.apply(.hosts([desktop]))
         #expect(store.sleepRequests.contains(target))
         #expect(!store.canSend(target))
-        #expect(store.operationErrors[target] == (unavailable ? "Catalog unavailable" : "Catalog refused"))
+        #expect(store.notices[.operation(target)] == (unavailable ? "Catalog unavailable" : "Catalog refused"))
         await store.sendDraft(to: target)
         await store.refreshSleepState(target)
         #expect(store.sleepRequests.contains(target) && !store.canSend(target))
@@ -166,7 +166,7 @@ import ClubhouseTransport
         store.apply(.hosts([desktop]))
         await store.sleepAgent(target)
         #expect(store.sleepRequests.contains(target) == uncertain)
-        #expect(store.operationErrors[target] == (uncertain ? "Reply lost" : "Sleep refused"))
+        #expect(store.notices[.operation(target)] == (uncertain ? "Reply lost" : "Sleep refused"))
         #expect(!store.pendingCommands.contains(target))
     }
 
@@ -396,7 +396,8 @@ import ClubhouseTransport
     @Test func expiredPermissionCannotBeApproved() async {
         let service = TestCompanionService()
         let store = makeStore(service: service)
-        let approval = CompanionApproval(id: "permission", toolName: "Shell", summary: "run command", deadline: Date(timeIntervalSince1970: 1), options: [.init(id: "allow", label: "Allow once", kind: .allowOnce)])
+        let approval = CompanionApproval(id: "permission", toolName: "Shell", summary: "run command", resolution: .expired, options: [.init(id: "allow", label: "Allow once", kind: .allowOnce)])
+        store.apply(.upsert(target, .approval(approval), sequence: 1))
         await store.respond(approval, option: .init(id: "allow", label: "Allow once", kind: .allowOnce), target: target)
         #expect(service.responses.isEmpty)
     }

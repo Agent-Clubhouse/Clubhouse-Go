@@ -220,7 +220,7 @@ struct CompanionConversationHeaderFixture: View {
             // Recorder phases pause between gestures/AX commands; keep this test-only stream live until the last
             // phase finishes, rather than letting slow external queries consume its 20 seconds before recording.
             while recordsHeaderReflow ? !reflowRecorder.finished : tick < 80 {
-                try? await Task.sleep(for: .milliseconds(250))
+                try? await AnnexClock.live.sleep(.milliseconds(250))
                 guard !Task.isCancelled else { return }
                 tick += 1
                 store.apply(.textDelta(target, messageID: "header-fixture-stream", text: "Streaming reply chunk. ", sequence: nil))

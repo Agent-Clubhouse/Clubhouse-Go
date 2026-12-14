@@ -894,7 +894,7 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         XCTAssertTrue(app.buttons["Agent settings"].exists)
     }
 
-    /// Needs you leads with the desktop's requested action, with tool and timeout metadata beneath it.
+    /// Needs you leads with the desktop's requested action, with the tool beneath it.
     func testNeedsYouUsesTheDesktopWords() {
         let app = launchApp(["--companion-preview"])
         let tab = app.tabBars.buttons["Needs you"]
@@ -902,9 +902,6 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         waitAndTap(tab, until: app.staticTexts["Run xcodebuild"], timeout: 10)
         XCTAssertTrue(app.staticTexts["Bash"].exists, "The tool is metadata beneath the requested action")
         XCTAssertFalse(app.staticTexts["Needs permission to use Bash"].exists)
-        let countdown = app.descendants(matching: .any).matching(identifier: "companion-approval-countdown").firstMatch
-        XCTAssertTrue(countdown.waitForExistence(timeout: 5))
-        XCTAssertTrue(countdown.label.contains("Times out in"), countdown.label)
     }
 
     /// The sheet is already open. Keep every visibility/hit assertion while resolving each row frame once.

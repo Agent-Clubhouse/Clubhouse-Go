@@ -63,6 +63,7 @@ struct CompanionConversationComposer: View {
     @Environment(\.companionPermissionMenuKeyboardVisible) private var permissionMenuKeyboardVisible
     @Environment(\.companionDispatcherFocus) private var externalDispatcherFocus
     @Environment(\.companionPalette) private var palette
+    @Environment(\.companionVoiceStart) private var voiceStart
     /// A generous estimate of the composer's line height, so one line can be centred in the send row at every text size.
     @ScaledMetric(relativeTo: .body) private var composerLineHeight: CGFloat = 24
 
@@ -171,6 +172,25 @@ struct CompanionConversationComposer: View {
                     }
                     chatControls.frame(height: actionRowHeight)
                     Spacer(minLength: 0)
+                    if let voiceStart, store.isDispatcher(target),
+                       voiceStart.availability.showsCallButton(hostID: target.hostID, enabledLocally: true) {
+                        // Voice calls (#1024): only on the Dispatcher, only with the setting on, and only
+                        // while its computer says it can take the call (#1061).
+                        if let subtitle = voiceStart.availability.callSubtitle(hostID: target.hostID) {
+                            VStack {
+                                CompanionVoiceMicButton(target: target, name: agent.displayName, action: voiceStart)
+                                    .frame(height: actionRowHeight)
+                                Text(verbatim: subtitle).font(.caption).foregroundStyle(.secondary)
+                            }
+                            .disabled(true)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityLabel(Text(verbatim: "Talk to \(agent.displayName). \(subtitle)"))
+                            .accessibilityIdentifier("voice-mic")
+                        } else {
+                            CompanionVoiceMicButton(target: target, name: agent.displayName, action: voiceStart)
+                                .frame(height: actionRowHeight)
+                        }
+                    }
                     HStack(alignment: .bottom, spacing: dynamicTypeSize.isAccessibilitySize ? 0 : 6) {
                         if agent.status == .working {
                             // Interrupt remains a separate confirmed action beside Send, never a replacement for it.
@@ -239,6 +259,11 @@ struct CompanionConversationComposer: View {
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("companion-composer-region")
+        .companionLayoutProbe("companion-composer-region")
+        // Opening a Dispatcher chat, and its connection coming or going, asks whether it can take a call (#1061).
+        .modifier(CompanionVoiceProbeModifier(availability: voiceStart?.availability,
+                                              hostID: store.isDispatcher(target) ? target.hostID : nil,
+                                              watched: connection == .connected))
         .confirmationDialog(pendingLevel.map { "Switch to \($0.label)?" } ?? "", isPresented: Binding(get: { pendingLevel != nil }, set: { if !$0 { pendingLevel = nil } }),
                             titleVisibility: .visible, presenting: pendingLevel) { level in
             Button("Switch to \(level.label)") { Task { await store.setLevel(level, target: target) } }
@@ -323,7 +348,7 @@ struct CompanionConversationComposer: View {
         // Quick refreshes finish before the indicator would appear, so they don't flash.
         .task(id: conversation.isLoading) {
             guard conversation.isLoading else { showRefreshing = false; return }
-            guard (try? await Task.sleep(for: .milliseconds(300))) != nil else { return }
+            guard (try? await AnnexClock.live.sleep(.milliseconds(300))) != nil else { return }
             showRefreshing = true
         }
         .layoutValue(key: CompanionComposerFlexibleHeight.self, value: !matches.isEmpty || fitsGrantFooter)
@@ -896,9 +921,9 @@ struct CompanionComposerApprovalReviewSheet: View {
         return currentApproval.map(CompanionPendingDecision.approval)
     }
 
-    func queuePosition(at date: Date) -> String? {
+    var queuePosition: String? {
         guard let approval = currentApproval else { return nil }
-        return CompanionChatActivity.queuePosition(of: approval, in: store.conversationChrome(for: target).decisionItems, at: date)
+        return CompanionChatActivity.queuePosition(of: approval, in: store.conversationChrome(for: target).decisionItems)
     }
 
     var canRespond: Bool {
@@ -927,7 +952,6 @@ struct CompanionComposerApprovalReviewSheet: View {
     var body: some View {
         NavigationStack {
             GeometryReader { viewport in
-            TimelineView(.periodic(from: .now, by: 1)) { context in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         CompanionDecisionNoticesView(store: store, notices: store.decisionNotices(for: target))
@@ -935,7 +959,7 @@ struct CompanionComposerApprovalReviewSheet: View {
                             let presentation = store.decisionPresentation(decision, target: target)
                             switch decision {
                             case .approval(let approval):
-                            CompanionApprovalCard(approval: approval, queuePosition: queuePosition(at: context.date),
+                            CompanionApprovalCard(approval: approval, queuePosition: queuePosition,
                                 canRespond: canRespond, persistentApprovals: store.canAnswerPersistentApprovals(target),
                                 respond: { option in Task {
                                     if selection?.presentation != nil { await respond(presentation, option: option) }
@@ -955,10 +979,7 @@ struct CompanionComposerApprovalReviewSheet: View {
                             Text("This approval is no longer available.")
                                 .accessibilityIdentifier("companion-approval-review-unavailable")
                         }
-                        if let error = store.operationErrors[target] {
-                            Label(error, systemImage: "exclamationmark.circle")
-                                .foregroundStyle(Color(palette.warning))
-                        }
+                        CompanionNoticeLabel.at(.operation(target), in: store, style: .composerWarning)
                     }
                     .padding()
                     // Keep keyboard-driven detent changes from proposing the error's
@@ -966,7 +987,6 @@ struct CompanionComposerApprovalReviewSheet: View {
                     .frame(width: viewport.size.width, alignment: .leading)
                 }
                 .accessibilityIdentifier("companion-approval-review-scroll")
-            }
             }
             // The card's Allow and full-event review use the same store.canApprove gate as the transcript.
             .companionContentPreviews(store: store, target: target)

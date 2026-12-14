@@ -42,9 +42,12 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
         var csp = ""
         var served = false
         var retiredRuleIdentifiers: [String] = []
-        isolated deinit {
-            // The configuration retains this scheme handler at least as long as its WKWebView.
-            for identifier in retiredRuleIdentifiers { WKContentRuleListStore.default().removeContentRuleList(forIdentifier: identifier) { _ in } }
+        // The configuration retains this scheme handler at least as long as its WKWebView.
+        // Never isolated deinit: iOS 26.0 aborts releasing one inside a task-local scope (#1129).
+        nonisolated deinit {
+            Task { @MainActor [retiredRuleIdentifiers] in
+                for identifier in retiredRuleIdentifiers { WKContentRuleListStore.default().removeContentRuleList(forIdentifier: identifier) { _ in } }
+            }
         }
         func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
             guard !served, let url, urlSchemeTask.request.url == url, urlSchemeTask.request.httpMethod == "GET", let data,
@@ -154,6 +157,7 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
                 } catch { guard !self.retired, self.generation == generation else { return }; self.stop("HTML isolation could not be configured. Source remains available.") }
             }
         }
+        // Both watchdogs stay off `AnnexClock.after`: the deadline is fixed when armed, so a busy main actor can't extend it.
         func armSetupWatchdog() {
             setupWatchdog?.cancel()
             let generation = generation
@@ -187,10 +191,7 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
                 guard error == nil, result as? Bool == true else { self.stop("HTML isolation checks failed. Source remains available."); return }
                 self.pendingProbe = nil
                 self.watchdog?.cancel(); self.watchdog = nil
-                self.heartbeat = Task { [weak self] in
-                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
-                    self?.ping()
-                }
+                self.heartbeat = AnnexClock.live.after(.seconds(1)) { [weak self] in self?.ping() }
             }
         }
         private func isCurrent(_ navigation: WKNavigation?, in webView: WKWebView) -> Bool {

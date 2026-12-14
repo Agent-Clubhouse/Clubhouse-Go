@@ -313,6 +313,10 @@ struct CompanionMarkdownBlocks: View {
                 CompanionMarkdownBlockView(block: block, depth: depth)
             }
         }
+        // Always as tall as its content (#1086). In the conversation SwiftUI can lay a reply out again offering the
+        // height it measured. A stack splits an offered height into equal shares, even one that is enough in total,
+        // which cut long list items to one line while paragraphs took the rest.
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -658,71 +662,62 @@ struct CompanionApprovalCard: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            let expired = approval.isExpired(at: context.date)
-            let live = approval.resolution == .pending && !expired
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .firstTextBaseline) {
-                    // Like the desktop's dock: the request's title, with the warning colour on the icon only.
-                    Label {
-                        Text(live ? requestTitle : title(expired: expired))
-                            .foregroundStyle(live ? Color.primary : Color(palette.warning))
-                    } icon: {
-                        Image(systemName: "hand.raised.fill").foregroundStyle(Color(palette.warning))
-                    }
-                    .font(.headline)
-                    .accessibilityIdentifier("companion-approval-title")
-                    if live, let queuePosition {
-                        Spacer(minLength: 8)
-                        Text(queuePosition).font(.caption).foregroundStyle(.secondary).fixedSize()
-                            .accessibilityLabel("Request \(queuePosition)")
-                            .accessibilityIdentifier("companion-approval-position")
-                    }
+        let live = approval.resolution == .pending
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .firstTextBaseline) {
+                // Like the desktop's dock: the request's title, with the warning colour on the icon only.
+                Label {
+                    Text(title)
+                        .foregroundStyle(live ? Color.primary : Color(palette.warning))
+                } icon: {
+                    Image(systemName: "hand.raised.fill").foregroundStyle(Color(palette.warning))
                 }
-                if !live { Text(requestTitle).font(.subheadline.weight(.semibold)) }
-                if approval.summary != requestTitle { Text(approval.summary).font(.body).textSelection(.enabled) }
-                if let detail = approval.detail, !detail.isEmpty {
-                    DisclosureGroup("Review details", isExpanded: $showDetails) {
-                        ScrollView(.horizontal) {
-                            Text(detail).font(.callout.monospaced()).textSelection(.enabled).padding(.vertical, 8)
-                        }
-                    }.font(.subheadline)
-                }
-                if let reference = approval.eventReference, approval.isIncomplete || fullEventPresenter?.reason(approval) != nil {
-                    CompanionFullEventButton(reference: reference)
-                }
-                if let reason = fullEventPresenter?.reason(approval) ?? (approval.isIncomplete && !canAllow ? "Review the full request before allowing it, or deny it here." : nil) {
-                    Text(reason).font(.caption).foregroundStyle(.secondary)
-                }
-                if let deadline = approval.deadline, !expired, approval.resolution == .pending {
-                    HStack(spacing: 4) {
-                        Text("Expires")
-                        Text(deadline, style: .relative)
-                    }.font(.caption).foregroundStyle(.secondary)
-                }
-                if live {
-                    if actionsArePinned {
-                        Label("Answer below", systemImage: "arrow.down").font(.subheadline).foregroundStyle(.secondary)
-                    } else {
-                        CompanionApprovalActions(approval: approval, canRespond: canRespond, canAllow: canAllow,
-                                                 persistentApprovals: persistentApprovals, respond: respond)
-                    }
-                } else if approval.resolution == .submitting {
-                    ProgressView("Sending decision…").font(.subheadline)
+                .font(.headline)
+                .accessibilityIdentifier("companion-approval-title")
+                if live, let queuePosition {
+                    Spacer(minLength: 8)
+                    Text(queuePosition).font(.caption).foregroundStyle(.secondary).fixedSize()
+                        .accessibilityLabel("Request \(queuePosition)")
+                        .accessibilityIdentifier("companion-approval-position")
                 }
             }
-            .padding(18).frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(palette.card), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(live ? Color(palette.warning).opacity(0.7) : Color(palette.separator), lineWidth: 1.5))
-            .accessibilityElement(children: .contain)
+            if !live { Text(requestTitle).font(.subheadline.weight(.semibold)) }
+            if approval.summary != requestTitle { Text(approval.summary).font(.body).textSelection(.enabled) }
+            if let detail = approval.detail, !detail.isEmpty {
+                DisclosureGroup("Review details", isExpanded: $showDetails) {
+                    ScrollView(.horizontal) {
+                        Text(detail).font(.callout.monospaced()).textSelection(.enabled).padding(.vertical, 8)
+                    }
+                }.font(.subheadline)
+            }
+            if let reference = approval.eventReference, approval.isIncomplete || fullEventPresenter?.reason(approval) != nil {
+                CompanionFullEventButton(reference: reference)
+            }
+            if let reason = fullEventPresenter?.reason(approval) ?? (approval.isIncomplete && !canAllow ? "Review the full request before allowing it, or deny it here." : nil) {
+                Text(reason).font(.caption).foregroundStyle(.secondary)
+            }
+            if live {
+                if actionsArePinned {
+                    Label("Answer below", systemImage: "arrow.down").font(.subheadline).foregroundStyle(.secondary)
+                } else {
+                    CompanionApprovalActions(approval: approval, canRespond: canRespond, canAllow: canAllow,
+                                             persistentApprovals: persistentApprovals, respond: respond)
+                }
+            } else if approval.resolution == .submitting {
+                ProgressView("Sending decision…").font(.subheadline)
+            }
         }
+        .padding(18).frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(palette.card), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+            .stroke(live ? Color(palette.warning).opacity(0.7) : Color(palette.separator), lineWidth: 1.5))
+        .accessibilityElement(children: .contain)
     }
     /// The request's own title, else the tool asking.
     private var requestTitle: String { approval.title ?? approval.toolName }
-    private func title(expired: Bool) -> String {
+    private var title: String {
         switch approval.resolution {
-        case .pending: expired ? "Request expired" : "Your approval is needed"
+        case .pending: requestTitle
         case .submitting: "Sending your decision"
         case .allowed: "Allowed"
         case .denied: "Denied"
@@ -741,6 +736,9 @@ struct CompanionApprovalActions: View {
     let persistentApprovals: Bool
     let respond: (CompanionApprovalOption) -> Void
     @State private var confirming: CompanionApprovalOption?
+    /// The bordered styles pad a label by about 7 points above and below. Inside the label, so the tap target grows
+    /// with it; with room for a sheet that scales its content, every decision button renders at least 44 points tall.
+    private static let minimumLabelHeight: CGFloat = 32
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -767,12 +765,12 @@ struct CompanionApprovalActions: View {
         ForEach(primaryOptions) { option in
             if option.kind == .allowOnce {
                 Button { respond(option) } label: {
-                    Label(option.label, systemImage: "checkmark")
+                    Label(option.label, systemImage: "checkmark").frame(minHeight: Self.minimumLabelHeight)
                 }
                 .buttonStyle(.borderedProminent).companionProminentLabel().disabled(!canAllow)
             } else {
                 Button(role: .destructive) { respond(option) } label: {
-                    Label(option.label, systemImage: "xmark")
+                    Label(option.label, systemImage: "xmark").frame(minHeight: Self.minimumLabelHeight)
                 }
                 .buttonStyle(.bordered)
             }
@@ -796,6 +794,7 @@ struct CompanionApprovalActions: View {
                             Text(option.label)
                             if let scope = option.scope { Text(scope).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1) }
                         }
+                        .frame(minHeight: Self.minimumLabelHeight)
                     }
                     .buttonStyle(.bordered).font(.subheadline).disabled(option.allows && !canAllow)
                     .accessibilityIdentifier("companion-approval-option-\(option.id)")
@@ -826,5 +825,31 @@ struct CompanionApprovalActions: View {
     }
     private func choose(_ option: CompanionApprovalOption) {
         if option.needsConfirmation { confirming = option } else { respond(option) }
+    }
+}
+
+/// A voice call's card in the Dispatcher chat, as the desktop shows it: the call's title and its summary, or that the
+/// summary is pending or couldn't be written. Display only. The desktop offers View transcript only on the computer
+/// that ran the call, so this card has none (#1033).
+struct CompanionVoiceCallCardView: View {
+    let card: CompanionVoiceCallCard
+    @Environment(\.companionPalette) private var palette
+    var body: some View {
+        #if DEBUG
+        let _ = CompanionConversationBuildProbe.recordVoiceCall?(card)
+        #endif
+        VStack(alignment: .leading, spacing: 4) {
+            Text(card.title).font(.subheadline.weight(.medium))
+                .accessibilityIdentifier("companion-voice-call-title")
+            Text(card.text).font(.subheadline)
+                .foregroundStyle(card.isWritten ? .secondary : .tertiary)
+                .accessibilityIdentifier("companion-voice-call-summary")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(Color(palette.card), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.primary.opacity(0.07)))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("companion-voice-call-card-\(card.callID)")
     }
 }

@@ -18,8 +18,8 @@ private func agent(_ id: String, _ status: CompanionAgentStatus, host: String = 
     .init(id: .init(hostID: host, projectID: project, agentID: id), name: id, subtitle: "", status: status, capabilities: [.chat, .approve])
 }
 
-private func approval(_ id: String, deadline: Date?) -> CompanionApproval {
-    .init(id: id, toolName: "Edit", summary: "Edit Package.swift", deadline: deadline,
+private func approval(_ id: String) -> CompanionApproval {
+    .init(id: id, toolName: "Edit", summary: "Edit Package.swift",
           options: [.init(id: "allow", label: "Allow once", kind: .allowOnce), .init(id: "deny", label: "Deny", kind: .rejectOnce)])
 }
 
@@ -115,20 +115,6 @@ struct CompanionThemeTests {
 }
 
 @MainActor struct CompanionAttentionTests {
-    @Test func approvalAboutToTimeOutComesFirst() {
-        let late = agent("late", .approval), soon = agent("soon", .approval), broken = agent("broken", .failed), idle = agent("idle", .working)
-        let store = store([late, broken, soon, idle])
-        let now = Date()
-        store.apply(.timeline(late.id, items: [.approval(approval("a1", deadline: now.addingTimeInterval(300)))], sequence: 1, reset: true))
-        store.apply(.timeline(soon.id, items: [.approval(approval("a2", deadline: now.addingTimeInterval(60)))], sequence: 1, reset: true))
-        let items = store.attentionItems(now: now)
-        #expect(items.map(\.agent.name) == ["soon", "late", "broken"])
-        #expect(items.first?.isUrgent(at: now) == true)
-        #expect(items[1].isUrgent(at: now) == false)
-        #expect(items.last?.kind == .failure)
-        #expect(store.needsYouCount == 3)
-    }
-
     @Test func oldestRequestFirstAsOnTheDesktop() {
         let now = Date()
         func waiting(_ id: String, _ status: CompanionAgentStatus, since seconds: TimeInterval?) -> CompanionAgent {
@@ -138,11 +124,13 @@ struct CompanionThemeTests {
         }
         let store = store([waiting("new", .approval, since: 10), waiting("old", .waiting, since: 600),
                            waiting("mid", .failed, since: 120), waiting("unknown", .approval, since: nil)])
-        // A far-off deadline doesn't jump the queue; an unknown start sorts oldest, like the desktop's 0.
-        store.apply(.timeline(.init(hostID: "mac", projectID: "p1", agentID: "new"), items: [.approval(approval("a", deadline: now.addingTimeInterval(900)))], sequence: 1, reset: true))
-        #expect(store.attentionItems(now: now).map(\.agent.name) == ["unknown", "old", "mid", "new"])
-        // Within two minutes of timing out, it goes first.
-        #expect(store.attentionItems(now: now.addingTimeInterval(800)).first?.agent.name == "new")
+        // A loaded approval keeps its place; an unknown start sorts oldest, like the desktop's 0.
+        store.apply(.timeline(.init(hostID: "mac", projectID: "p1", agentID: "new"), items: [.approval(approval("a"))], sequence: 1, reset: true))
+        let items = store.attentionItems(now: now)
+        #expect(items.map(\.agent.name) == ["unknown", "old", "mid", "new"])
+        #expect(items.last?.kind == .approval(approval("a")))
+        #expect(items.first { $0.agent.name == "mid" }?.kind == .failure)
+        #expect(store.needsYouCount == 4)
     }
 
     @Test func offlineDesktopsAreLeftToTheirReconnectCard() {
@@ -169,9 +157,9 @@ struct CompanionThemeTests {
         #expect(item(.waiting, .question(question)).detail == "Has a question for you")
         #expect(item(.waiting, .question(question)).prompt == "Which branch?")
         #expect(item(.waiting, .unreviewed).detail == "Has a question for you")
-        #expect(item(.approval, .approval(approval("x", deadline: nil))).detail == "Needs permission to use Edit")
-        #expect(item(.approval, .approval(approval("x", deadline: nil))).prompt == "Edit Package.swift")
-        var mcp = approval("m", deadline: nil); mcp.toolName = "mcp__clubhouse__message_parent"; mcp.summary = "Review the requested action"
+        #expect(item(.approval, .approval(approval("x"))).detail == "Needs permission to use Edit")
+        #expect(item(.approval, .approval(approval("x"))).prompt == "Edit Package.swift")
+        var mcp = approval("m"); mcp.toolName = "mcp__clubhouse__message_parent"; mcp.summary = "Review the requested action"
         #expect(item(.approval, .approval(mcp)).detail == "Needs permission to use message_parent")
         #expect(item(.approval, .approval(mcp)).prompt == nil)
         mcp.title = "Message the orchestrator"
@@ -195,8 +183,11 @@ struct CompanionThemeTests {
     @Test func expiredApprovalIsNotPinned() {
         let waiting = agent("waiting", .approval)
         let store = store([waiting])
-        store.apply(.timeline(waiting.id, items: [.approval(approval("old", deadline: Date().addingTimeInterval(-5)))], sequence: 1, reset: true))
+        var expired = approval("old"); expired.resolution = .expired
+        let question = CompanionQuestion(id: "q", prompts: [.init(id: "p", text: "Which branch?", options: [], allowsMultiple: false, allowsFreeText: true)])
+        store.apply(.timeline(waiting.id, items: [.approval(expired), .question(question)], sequence: 1, reset: true))
         #expect(store.pinnedApproval(for: waiting.id) == nil)
+        #expect(store.attentionItems().first?.kind == .question(question))
     }
 
     @Test func needsYouAgentsListFirst() {
@@ -243,7 +234,7 @@ struct CompanionThemeTests {
 
 @MainActor struct CompanionDecisionQueueTests {
     private func pending(_ id: String) -> CompanionDecisionQueue.Pending {
-        let approval = approval(id, deadline: nil)
+        let approval = approval(id)
         return .init(approval: approval, option: approval.options[0], target: .init(hostID: "mac", projectID: "p1", agentID: "a"), agentName: "a", epoch: nil, sessionID: nil)
     }
 

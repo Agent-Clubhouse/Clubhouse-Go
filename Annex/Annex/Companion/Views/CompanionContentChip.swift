@@ -2,7 +2,7 @@ import SwiftUI
 import ImageIO
 
 /// Only metadata and a <=64 KiB thumbnail survive an explicit file read.
-struct CompanionContentChipDetails {
+struct CompanionContentChipDetails: Equatable {
     var type: String
     var status: String
     var thumbnail: Data?

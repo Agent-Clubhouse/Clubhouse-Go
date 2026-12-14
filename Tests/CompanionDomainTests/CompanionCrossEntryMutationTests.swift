@@ -104,7 +104,7 @@ import Testing
         }
         let before = await h.transport.executed.map(\.commandID)
         try await retain("recovery/\(provider)/\(recovery)/before", h)
-        let notice = h.store.dispatcherResetNotices[target.hostID]
+        let notice = h.store.notices[.dispatcherReset(hostID: target.hostID)]
         let held = h.store.dispatcherResetPrompt
         let error = await serviceErrorKind { _ = try await h.store.updateSettings(.init(model: "default"), target: target) }
         #expect(error != .none)
@@ -114,7 +114,7 @@ import Testing
         #expect(await h.transport.executed.map(\.commandID) == before, "Blocked paths create no additional command IDs")
         _ = try await h.store.settings(for: target)
         #expect(await serviceErrorKind { _ = try await h.store.loadDispatcherSettings(hostID: target.hostID) } == .none)
-        #expect(h.store.dispatcherResetNotices[target.hostID] == notice && h.store.dispatcherResetPrompt == held)
+        #expect(h.store.notices[.dispatcherReset(hostID: target.hostID)] == notice && h.store.dispatcherResetPrompt == held)
         // The same host's unrelated agent is not locked by this Dispatcher's action.
         _ = try await h.store.updateSettings(.init(model: "default"), target: h.target)
         #expect(await h.transport.executed.last?.type == "agent.update")
@@ -207,7 +207,7 @@ import Testing
                 : .object(["removed": .integer(2), "heldNews": .integer(0)])
             await h.transport.enqueue(.completed(outcome))
             await h.store.confirmDispatcherReset(prompt)
-            #expect(h.store.dispatcherResetNotices[target.hostID] == (reset == .clearChat ? "Its conversation started over." : "Its memory was cleared."))
+            #expect(h.store.notices[.dispatcherReset(hostID: target.hostID)] == (reset == .clearChat ? "Its conversation started over." : "Its memory was cleared."))
         }
         #expect(await h.transport.executed.map(\.type) == ["agent.update", "dispatcher.update", "dispatcher.setModels", "dispatcher.clearChat", "dispatcher.forgetEverything"])
         try await select(provider, h)
@@ -446,7 +446,7 @@ import Testing
         await h.transport.resumeRead("dispatcherSettings")
         await asking.value
         #expect(h.store.dispatcherResetPrompt == nil)
-        #expect(h.store.dispatcherResetNotices[target.hostID] == "This Dispatcher changed. Reopen its recovery controls and review it again.")
+        #expect(h.store.notices[.dispatcherReset(hostID: target.hostID)] == "This Dispatcher changed. Reopen its recovery controls and review it again.")
         #expect(!h.store.dispatcherRecoveryPreparing.contains(target) && !h.store.pendingCommands.contains(target))
         #expect(await h.transport.executed.isEmpty)
         await h.transport.setRead("dispatcherSettings", try dispatcherSettings())
@@ -468,7 +468,7 @@ import Testing
         await h.transport.setRead("dispatcherSettings", missing)
         await h.store.askDispatcherReset(reset, hostID: target.hostID)
         #expect(h.store.dispatcherResetPrompt == nil)
-        #expect(h.store.dispatcherResetNotices[target.hostID] == "This computer didn't offer a confirmation for \(reset.action). Try again.")
+        #expect(h.store.notices[.dispatcherReset(hostID: target.hostID)] == "This computer didn't offer a confirmation for \(reset.action). Try again.")
         #expect(await h.transport.executed.isEmpty)
         await h.transport.setRead("dispatcherSettings", try dispatcherSettings())
         await h.store.askDispatcherReset(reset, hostID: target.hostID)
@@ -522,7 +522,7 @@ import Testing
         #expect(await serviceErrorText { _ = try await h.service.setDispatcherModels(.byHand(true), hostID: target.hostID, clientCommandID: "blocked-models") } == CompanionDispatcherSettings.updateDesktop)
         #expect(await serviceErrorText { _ = try await h.service.resetDispatcher(held, clientCommandID: "blocked-reset") } == CompanionDispatcherSettings.updateDesktop)
         await h.store.confirmDispatcherReset(held)
-        #expect(h.store.dispatcherResetNotices[target.hostID] == CompanionDispatcherSettings.updateDesktop)
+        #expect(h.store.notices[.dispatcherReset(hostID: target.hostID)] == CompanionDispatcherSettings.updateDesktop)
         #expect(!h.store.dispatcherResetting.contains(target.hostID) && !h.store.pendingCommands.contains(target))
         #expect(await h.transport.executed.map(\.commandID) == sent)
         try await retain("coverage/revoked-settings-capability", h)

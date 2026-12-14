@@ -97,7 +97,7 @@ nonisolated struct CompanionWakeFocusRecord: Encodable, Sendable {
         nonisolated deinit {}
         private let presentation: Int
         private let trace: CompanionDiagnosticTrace
-        private let started: ContinuousClock.Instant = .now
+        private let started: ContinuousClock.Instant = .now // measurement only
         private var samples: Int = 0
 
         init(presentation: Int, trace: CompanionDiagnosticTrace) {

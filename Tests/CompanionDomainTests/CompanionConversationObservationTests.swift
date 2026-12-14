@@ -7,6 +7,34 @@ import Testing
     private let a = CompanionTarget(hostID: "host", projectID: "project", agentID: "a")
     private let b = CompanionTarget(hostID: "host", projectID: "project", agentID: "b")
 
+    @Test func orderingByActivityIgnoresStreamedChunksButSeesANewerMessage() {
+        let store = CompanionStore(service: CompanionPreviewService())
+        defer { store.stop() }
+        let agents = [a, b].map { CompanionAgent(id: $0, name: $0.agentID, subtitle: "", status: .working) }
+        let project = CompanionProject(id: "project", name: "Project", agents: agents)
+        store.apply(.hosts([.init(id: "host", name: "Mac", endpoint: "", connection: .connected, projects: [project])]))
+        let early = Date(timeIntervalSince1970: 100), later = Date(timeIntervalSince1970: 200)
+        store.apply(.upsert(a, .message(.init(id: "a-reply", role: .assistant, text: "A", timestamp: early, isStreaming: true)), sequence: 1))
+        store.apply(.upsert(b, .message(.init(id: "b-reply", role: .assistant, text: "B", timestamp: later, isStreaming: true)), sequence: 1))
+        func order() -> [String] {
+            CompanionAgentTree.build(agents, sort: .recent, lastActivity: store.lastActivity(of:)).all.map(\.agent.name)
+        }
+        let changes = ConversationInvalidations()
+        // What the project page sorts by, and what Search lists.
+        withObservationTracking { _ = order(); _ = store.agentsNeedsYouFirst() } onChange: { changes.record() }
+        store.apply(.textDelta(a, messageID: "a-reply", text: " chunk", sequence: 2))
+        store.apply(.upsert(a, .message(.init(id: "a-reply", role: .assistant, text: "A chunk more", timestamp: early, isStreaming: true)), sequence: 3))
+        store.apply(.streamFinished(a, messageID: "a-reply", sequence: 4))
+        #expect(changes.count == 0)
+        #expect(order() == ["b", "a"])
+        store.apply(.upsert(a, .message(.init(id: "a-next", role: .assistant, text: "Done", timestamp: Date(timeIntervalSince1970: 300))), sequence: 5))
+        #expect(changes.count == 1)
+        #expect(order() == ["a", "b"])
+        // A reset drops back to what the history holds now.
+        store.apply(.timeline(a, items: [.message(.init(id: "old", role: .user, text: "Earlier", timestamp: early))], sequence: 6, reset: true))
+        #expect(store.lastActivity(of: agents[0]) == early)
+    }
+
     @Test func targetAndChromeObservationsIgnoreUnrelatedStreamText() {
         let store = CompanionStore(service: CompanionPreviewService())
         defer { store.stop() }
@@ -72,6 +100,35 @@ import Testing
             #expect(CompanionChatActivity.line(status: status, turnStartedAt: nil, snapshot: store.conversationChrome(for: a).activity)
                 == CompanionChatActivity.line(status: status, turnStartedAt: nil, items: store.conversation(for: a).items))
         }
+    }
+
+    @Test func streamedUpsertsKeepControlsEqualToAFullProjectionOfTheirOwnConversation() {
+        let store = CompanionStore(service: CompanionPreviewService())
+        defer { store.stop() }
+        func reply(_ id: String, _ text: String, streaming: Bool) -> CompanionTimelineItem {
+            .message(.init(id: id, role: .assistant, text: text, isStreaming: streaming))
+        }
+        let approval = CompanionApproval(id: "approval", toolName: "Command", summary: "Run", options: [])
+        store.apply(.timeline(a, items: [.message(.init(id: "shared", role: .user, text: "Go")), .approval(approval),
+            .tool(.init(id: "tool", name: "Run", summary: "Run", state: .running))], sequence: 1, reset: true, sessionID: "a"))
+        store.apply(.timeline(b, items: [reply("other", "B", streaming: true)], sequence: 1, reset: true, sessionID: "b"))
+        let untouched = store.conversationChrome(for: b), contexts = store.fileStatContexts[b]
+        let events: [CompanionEvent] = [
+            .upsert(a, reply("one", "First", streaming: true), sequence: 2),
+            .upsert(a, reply("one", "First chunk", streaming: true), sequence: 3),
+            .upsert(a, reply("two", "Second", streaming: true), sequence: 4),
+            .upsert(a, reply("one", "First chunk", streaming: false), sequence: 5),
+            .upsert(a, reply("two", "Second", streaming: false), sequence: 6),
+            // An assistant message taking a user message's id changes where the current turn starts.
+            .upsert(a, reply("shared", "Taken over", streaming: false), sequence: 7)
+        ]
+        for event in events {
+            store.apply(event)
+            #expect(store.conversationChrome(for: a) == CompanionConversationChrome(store.conversation(for: a)))
+        }
+        #expect(store.conversationChrome(for: a).latestAssistantID == "two")
+        #expect(store.conversationChrome(for: b) == untouched)
+        #expect(store.fileStatContexts[b] == contexts && store.fileStatContexts[a]?.sessionID == "a")
     }
 
     @Test func duplicateMessageIDsUseTheFullProjectionForCorrectStreamingState() {

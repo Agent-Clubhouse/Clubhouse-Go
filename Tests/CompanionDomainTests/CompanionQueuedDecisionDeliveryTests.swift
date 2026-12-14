@@ -309,7 +309,7 @@ import Testing
         await clock.waitForSleepers()
         await queue.send(pending().id)
         #expect(queue.pending.isEmpty && service.responses.count == 1)
-        #expect(store.operationErrors[target] != nil)
+        #expect(store.notices[.operation(target)] != nil)
         clock.advance(by: .seconds(30))
         await queue.send(pending().id)
         #expect(service.responses.count == 1)
@@ -343,7 +343,7 @@ import Testing
         store.shutdown()
         await queue.send(pending().id)
         #expect(queue.pending.isEmpty && service.responses.isEmpty)
-        #expect(store.decisionNotices.isEmpty)
+        #expect(!store.notices.contains { if case .notSent = $0 { true } else { false } })
     }
 
     @Test func aDirectAnswerThatWinsDuringDeferralIsNotSentAgain() async {
@@ -670,8 +670,8 @@ import Testing
         #expect(store.pendingCommands.contains(target), "A cannot release B's command reservation")
         #expect(store.fullReviews[target]?[fresh.id]?.reference == review?.reference)
         #expect(store.fullReviews[target]?[fresh.id]?.digest == review?.digest)
-        #expect(store.fullReviewFailures[target]?[fresh.id] == nil)
-        #expect(store.operationErrors[target] == nil)
+        #expect(store.notices[.fullReview(target, approvalID: fresh.id)] == nil)
+        #expect(store.notices[.operation(target)] == nil)
         #expect(!store.conversation(for: target).requiresResync)
         service.finishResponse(secondID)
         #expect(await second.value == .attempted)
@@ -694,8 +694,8 @@ import Testing
         service.finishResponse(id, error: oldAnswerError(outcome))
         #expect(await answer.value == .attempted)
         #expect(store.conversation(for: target).items == retired)
-        #expect(store.operationErrors[target] == nil)
-        #expect(store.fullReviewFailures[target]?[approval.id] == nil)
+        #expect(store.notices[.operation(target)] == nil)
+        #expect(store.notices[.fullReview(target, approvalID: approval.id)] == nil)
         #expect(!store.conversation(for: target).requiresResync)
         #expect(!store.pendingCommands.contains(target))
         #expect(service.responses.count == 1)
@@ -718,8 +718,8 @@ import Testing
         service.finishResponse(id, error: oldAnswerError(outcome))
         #expect(await answer.value == .attempted)
         #expect(store.conversation(for: target).items == authoritative)
-        #expect(store.operationErrors[target] == nil)
-        #expect(store.fullReviewFailures[target]?[fresh.id] == nil)
+        #expect(store.notices[.operation(target)] == nil)
+        #expect(store.notices[.fullReview(target, approvalID: fresh.id)] == nil)
         #expect(!store.conversation(for: target).requiresResync)
         #expect(!store.pendingCommands.contains(target), "The original owner still releases its own obsolete reservation")
         #expect(store.canApprove(fresh, target: target))
@@ -757,7 +757,7 @@ import Testing
         if kind == "cancel" { service.finishCancel() } else { service.finishSend() }
         await old.value
         #expect(store.pendingCommands.contains(target), "Retired cleanup must not remove B's barrier")
-        #expect(store.operationErrors[target] == nil)
+        #expect(store.notices[.operation(target)] == nil)
         #expect(store.drafts[target] == "New typing")
         let competing = heldAnswer(store, service: service, request: c)
         if case .invoked(let unexpectedID) = await calls.next() {
@@ -798,7 +798,7 @@ import Testing
         await old.value
         #expect(store.pendingCommands.isEmpty)
         #expect(store.conversation(for: target).items == retired)
-        #expect(store.operationErrors[target] == nil)
+        #expect(store.notices[.operation(target)] == nil)
         service.holdSend = false
         store.setDraft("Keep this closed draft", for: target)
         #expect(!store.canSend(target))

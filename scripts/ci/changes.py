@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Decide which CI lanes a change needs, from the changed paths on stdin.
 
-Prints `swift=true|false` and `app=true|false` for $GITHUB_OUTPUT:
-  swift  the SwiftPM lane (`swift test` for the transport and Framebriar packages, vendor check)
-  app    the Xcode build, the Release build and the UI shards
+Prints `swift=true|false`, `app=true|false` and `framebriar=true|false` for $GITHUB_OUTPUT:
+  swift       the SwiftPM lane (`swift test` for the transport package, vendor check)
+  app         the Xcode build, the Release build and the UI shards
+  framebriar  the vendored Framebriar package's own tests, in the SwiftPM lane
 
 A path is classified by the first rule that matches; a path no rule names runs
 everything, so a new kind of file is never silently untested.
@@ -40,10 +41,12 @@ RULES = [
     ("scripts/ci/rolling/*", DOCS),
     ("scripts/ci/linux/*", DOCS),
     ("scripts/ci/fast/*", DOCS),
+    ("scripts/ci/repeat/*", DOCS),
     (".github/workflows/ci-nightly.yml", DOCS),
     (".github/workflows/ci-rolling.yml", DOCS),
     (".github/workflows/ci-linux.yml", DOCS),
     (".github/workflows/ci-fast.yml", DOCS),
+    (".github/workflows/ci-repeat.yml", DOCS),
     # SwiftPM-only test targets: the app's Xcode project never builds them.
     ("Tests/*", SWIFT),
     (".nvmrc", SWIFT),
@@ -70,9 +73,13 @@ def lanes(paths):
 
 
 def main(argv, stdin):
-    needed = {"swift", "app"} if "--all" in argv else lanes(line.strip() for line in stdin if line.strip())
+    everything = "--all" in argv
+    paths = [] if everything else [line.strip() for line in stdin if line.strip()]
+    needed = {"swift", "app"} if everything else lanes(paths)
     for lane in ("swift", "app"):
         print(f"{lane}={'true' if lane in needed else 'false'}")
+    vendored = everything or any(path.startswith("Vendor/Framebriar/") for path in paths)
+    print(f"framebriar={'true' if vendored else 'false'}")
 
 
 if __name__ == "__main__":

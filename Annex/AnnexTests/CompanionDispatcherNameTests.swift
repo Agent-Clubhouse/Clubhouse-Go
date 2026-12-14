@@ -110,7 +110,9 @@ import ClubhouseTransport
         let window = UIWindow(windowScene: scene)
         window.frame = scene.screen.bounds
         window.rootViewController = UIHostingController(rootView: CompanionRootView(store: store, preferences: preferences,
-                                                                                   onPair: {}, onSettings: {}))
+                                                                                   onPair: {}, onSettings: {})
+            // The full-screen Dispatcher only admits in an active scene, like the app's real root (#937).
+            .environment(\.scenePhase, .active))
         window.makeKeyAndVisible()
         defer {
             store.stop()
@@ -118,11 +120,19 @@ import ClubhouseTransport
             window.rootViewController = nil
             defaults.removePersistentDomain(forName: suite)
         }
-        func title(in controller: UIViewController) -> String? {
+        // Since #937 the Dispatcher opens full screen in its own hosting controller above the tab root, whose
+        // first navigation bar is Home ("Clubhouse"). Read the bar inside the shown Dispatcher presentation.
+        func navigationTitle(in controller: UIViewController) -> String? {
             if let navigation = controller as? UINavigationController, navigation.viewIfLoaded?.window != nil {
                 return navigation.navigationBar.topItem?.title
             }
-            return controller.children.lazy.compactMap { title(in: $0) }.first
+            return controller.children.lazy.compactMap { navigationTitle(in: $0) }.first
+        }
+        func title(in root: UIViewController) -> String? {
+            let dispatcher = root.children.last { child in
+                child is UIHostingController<AnyView> && child.viewIfLoaded?.window != nil && child.view.isHidden == false
+            }
+            return dispatcher.flatMap { navigationTitle(in: $0) }
         }
         func awaitTitle(_ expected: String) async throws {
             for _ in 0..<100 {

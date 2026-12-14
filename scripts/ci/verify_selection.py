@@ -50,6 +50,18 @@ def code_only(text):
                   lambda m: re.sub(r"[^\n]", " ", m.group(0)), text)
 
 
+def blocks(text, header):
+    """Every brace-delimited body whose header matches, in order (a type can have several extensions in one file)."""
+    found = []
+    for match in re.finditer(header, text):
+        depth, index = 1, match.end()
+        while depth and index < len(text):
+            depth += {"{": 1, "}": -1}.get(text[index], 0)
+            index += 1
+        found.append(text[match.end():index])
+    return found
+
+
 def bodies(text, header):
     """{name: body} for each function whose header matches, braces counted in code only."""
     found = {}
@@ -63,16 +75,21 @@ def bodies(text, header):
 
 
 def declared(root, bundle, suite):
-    """{method: has documented skip guard} for the class's zero-argument test methods, or None if not found."""
+    """{method: has documented skip guard} for the class's zero-argument test methods, or None if not found.
+
+    Only the class's own body and its same-named extensions count: a test file also declares fixture classes (services,
+    spies, hosts), and the file's test methods are not theirs (#975).
+    """
     directory = root / SOURCES.get(bundle, "")
-    for source in directory.glob("*.swift"):
-        text = code_only(source.read_text(errors="replace"))
-        if not re.search(rf"\bclass\s+{suite}\s*:", text):
-            continue
-        guarded = lambda body: any(guard in body for guard in SKIP_GUARDS)
-        setup = any(guarded(body) for body in bodies(text, r"\boverride\s+func\s+(setUp(?:WithError)?)\s*\(\s*\)[^{]*\{").values())
-        return {name: setup or guarded(body) for name, body in bodies(text, r"\bfunc\s+(test\w+)\s*\(\s*\)[^{]*\{").items()}
-    return None
+    sources = [code_only(source.read_text(errors="replace")) for source in sorted(directory.glob("*.swift"))]
+    owned = lambda header: [block for text in sources for block in blocks(text, header)]
+    classes = owned(rf"\bclass\s+{re.escape(suite)}\s*:[^{{]*\{{")
+    if not classes:
+        return None
+    scope = "\n".join(classes + owned(rf"\bextension\s+{re.escape(suite)}\s*(?::[^{{]*)?\{{"))
+    guarded = lambda body: any(guard in body for guard in SKIP_GUARDS)
+    setup = any(guarded(body) for body in bodies(scope, r"\boverride\s+func\s+(setUp(?:WithError)?)\s*\(\s*\)[^{]*\{").values())
+    return {name: setup or guarded(body) for name, body in bodies(scope, r"\bfunc\s+(test\w+)\s*\(\s*\)[^{]*\{").items()}
 
 
 def problems(selection, tests_json, root, quarantine_registry=None):

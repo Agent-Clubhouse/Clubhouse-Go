@@ -22,6 +22,7 @@ struct CompanionStatusTests {
         ("working", "Editing App.tsx", .working),
         ("needs_permission", "Needs permission", .approval),
         ("needs_permission", "Has a question", .waiting),
+        ("needs_permission", "Edit docs/questions.md", .approval),
         ("tool_error", "Bash failed", .failed),
     ])
     func runningAgentFollowsDetailedState(state: String, message: String, expected: CompanionAgentStatus) {

@@ -37,7 +37,7 @@ struct CompanionFeedbackRenewalFixture: View {
                 fixture = prepared
                 while !Task.isCancelled {
                     evidence = try prepared.evidence()
-                    try await Task.sleep(for: .milliseconds(100))
+                    try await AnnexClock.live.sleep(.milliseconds(100))
                 }
             } catch is CancellationError {
                 return

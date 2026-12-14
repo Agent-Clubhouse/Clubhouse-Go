@@ -317,3 +317,66 @@ private func connected(terminal: Bool, maxInputLength: Int = 4, shellReattach: A
         await transport.disconnect()
     }
 }
+
+// MARK: Voice heartbeat (same event socket)
+
+/// The real transport puts exactly the desktop's frame on the connected /ws socket (voice-broker-v1 §7):
+/// envelope {type, payload}; payload EXACTLY {type, sessionId, seq}.
+@Test func voiceHeartbeatGoesOnTheEventSocketInTheExactShape() async throws {
+    let (transport, io, _, _) = try await connected(terminal: false)
+    let session = "vb_" + String(repeating: "0a", count: 16)
+    try await transport.sendVoiceHeartbeat(sessionID: session, seq: 1)
+    try await transport.sendVoiceHeartbeat(sessionID: session, seq: 2_147_483_647)
+    let beats = await io.socket.sent.filter { $0["type"]?.string == "voice.heartbeat" }
+    #expect(beats.count == 2)
+    for beat in beats { guard case .object(let envelope) = beat else { Issue.record("not an object"); continue }
+        #expect(Set(envelope.keys) == ["type", "payload"])
+        guard case .object(let payload)? = envelope["payload"] else { Issue.record("no payload"); continue }
+        #expect(Set(payload.keys) == ["type", "sessionId", "seq"])
+        #expect(payload["type"] == .string("voice.heartbeat") && payload["sessionId"] == .string(session))
+    }
+    #expect(beats.map { $0["payload"]?["seq"] } == [.integer(1), .integer(2_147_483_647)])
+    // Out of the host's range, or not a plain token: nothing is sent.
+    for (id, seq) in [(session, 0), (session, 2_147_483_648), (session, -1), ("", 1), ("vb_x\"}", 1), (String(repeating: "a", count: 129), 1)] {
+        await #expect(throws: AnnexTransportError.commandNotSent) { try await transport.sendVoiceHeartbeat(sessionID: id, seq: seq) }
+    }
+    #expect(await io.socket.sent.filter { $0["type"]?.string == "voice.heartbeat" }.count == 2)
+    // Not connected: refused, never queued for later.
+    await transport.disconnect()
+    await #expect(throws: AnnexTransportError.disconnected) { try await transport.sendVoiceHeartbeat(sessionID: session, seq: 3) }
+    #expect(await io.socket.sent.filter { $0["type"]?.string == "voice.heartbeat" }.count == 2)
+}
+
+/// #1062: the single post-goodbye drain beat uses the same `voice.heartbeat` frame and event socket, adding
+/// only `playbackDrained: true` to the payload while normal heartbeats keep the exact three-key shape.
+@Test func voiceHeartbeatPlaybackDrainedAddsOnlyPlaybackDrainedTrue() async throws {
+    let (transport, io, _, _) = try await connected(terminal: false)
+    let session = "vb_" + String(repeating: "1b", count: 16)
+    try await transport.sendVoiceHeartbeat(sessionID: session, seq: 1)
+    try await transport.sendVoiceHeartbeat(sessionID: session, seq: 2, playbackDrained: true)
+    let beats = await io.socket.sent.filter { $0["type"]?.string == "voice.heartbeat" }
+    #expect(beats.count == 2)
+
+    guard case .object(let normalPayload)? = beats[0]["payload"] else { Issue.record("missing normal payload"); return }
+    #expect(Set(normalPayload.keys) == ["type", "sessionId", "seq"])
+    #expect(normalPayload["playbackDrained"] == nil)
+
+    guard case .object(let drainEnvelope) = beats[1],
+          case .object(let drainPayload)? = drainEnvelope["payload"] else { Issue.record("missing drain payload"); return }
+    #expect(Set(drainEnvelope.keys) == ["type", "payload"])
+    #expect(Set(drainPayload.keys) == ["type", "sessionId", "seq", "playbackDrained"])
+    #expect(drainPayload["type"] == .string("voice.heartbeat"))
+    #expect(drainPayload["sessionId"] == .string(session))
+    #expect(drainPayload["seq"] == .integer(2))
+    #expect(drainPayload["playbackDrained"] == .bool(true))
+
+    // Validation and disconnected checks still apply identically when playbackDrained is true.
+    await #expect(throws: AnnexTransportError.commandNotSent) {
+        try await transport.sendVoiceHeartbeat(sessionID: "", seq: 3, playbackDrained: true)
+    }
+    await transport.disconnect()
+    await #expect(throws: AnnexTransportError.disconnected) {
+        try await transport.sendVoiceHeartbeat(sessionID: session, seq: 3, playbackDrained: true)
+    }
+    #expect(await io.socket.sent.filter { $0["type"]?.string == "voice.heartbeat" }.count == 2)
+}

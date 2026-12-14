@@ -129,7 +129,7 @@ struct CompanionReadingOpeningFixture: View {
                 let sample = ReadingOpeningRecording.last
                 let next = "case=\(scenario) mounted=\(mounted ? 1 : 0) visible=\(visible ? 1 : 0) target=\(target?.agentID ?? "nil") start=\(sample?.windowStartID ?? "nil") follow=\(bookmark?.position.followsLatest == true ? 1 : 0) entry=\(bookmark?.position.entryID ?? "nil") outcome=\(bookmark?.viewport.restoration?.outcome?.rawValue ?? "none") mount=\(sample?.mountID.uuidString ?? "none") user=\(sample?.positionedByUser == true ? 1 : 0) handoffs=\(ReadingOpeningRecording.handoffs)"
                 if status != next { status = next }
-                do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                do { try await AnnexClock.live.sleep(.milliseconds(50)) } catch { return }
             }
         }
     }
@@ -149,7 +149,7 @@ struct CompanionReadingOpeningFixture: View {
             guard let prior else { scenario = "unmount-not-observed"; return false }
             let deadline = ProcessInfo.processInfo.systemUptime + 3
             while !ReadingOpeningRecording.unmounted.contains(prior), ProcessInfo.processInfo.systemUptime < deadline {
-                do { try await Task.sleep(for: .milliseconds(10)) } catch { return false }
+                do { try await AnnexClock.live.sleep(.milliseconds(10)) } catch { return false }
             }
             guard ReadingOpeningRecording.unmounted.contains(prior) else { scenario = "unmount-not-observed"; return false }
             // Explicit removal of a managed fixture root is not a production root-navigation path.

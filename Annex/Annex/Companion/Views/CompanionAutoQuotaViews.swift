@@ -6,7 +6,7 @@ struct CompanionQuotaView: View {
     let quota: CompanionHelperQuota
     let labels: CompanionHelperRouting.Labels
     var serverTime: Date? = nil
-    var receivedAt: ContinuousClock.Instant? = nil
+    var receivedAt: ContinuousClock.Instant? = nil // age stamp, not a timer
     /// Explicit reference time for historical snapshots (such as saved routing decisions).
     var referenceDate: Date? = nil
     var showsProgress = false
@@ -19,7 +19,7 @@ struct CompanionQuotaView: View {
     var body: some View {
         if let receivedAt, let serverTime {
             TimelineView(.periodic(from: .now, by: 30)) { _ in
-                let instant = ContinuousClock.Instant.now
+                let instant = ContinuousClock.Instant.now // age stamp, not a timer
                 let now = CompanionHelperQuota.serverNow(serverTime: serverTime, receivedAt: receivedAt, currentInstant: instant) ?? serverTime
                 content(now: now, instant: instant)
             }
@@ -28,6 +28,7 @@ struct CompanionQuotaView: View {
         }
     }
 
+    // `instant` ages the reading; nothing waits on it.
     @ViewBuilder private func content(now: Date, instant: ContinuousClock.Instant) -> some View {
         let grouped = quota.groupedPlanBars(now: now)
         let timestamp = CompanionHelperQuota.timestampLine(
@@ -136,14 +137,8 @@ struct CompanionHelperStartAlerts: ViewModifier {
     @Bindable var store: CompanionStore
     func body(content: Content) -> some View {
         content
-            .alert("Helper couldn't start", isPresented: Binding(get: { store.helperRequestNotice != nil }, set: { if !$0 { store.helperRequestNotice = nil } })) {
-                Button("OK", role: .cancel) { }
-            } message: { Text(store.helperRequestNotice ?? "") }
-            .alert("Helper start warning", isPresented: Binding(get: { store.helperStartWarning != nil }, set: { if !$0 { store.helperStartWarning = nil } })) {
-                Button("OK", role: .cancel) { }
-            } message: {
-                Text(store.helperStartWarning.map { "At approval: \($0.message)\n\($0.knownAtText)" } ?? "")
-            }
+            .companionNoticeAlert("Helper couldn't start", .helperRequestRefused, store: store)
+            .companionNoticeAlert("Helper start warning", .helperStartWarning, store: store)
     }
 }
 

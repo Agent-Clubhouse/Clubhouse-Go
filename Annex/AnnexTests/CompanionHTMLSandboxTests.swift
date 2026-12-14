@@ -136,16 +136,26 @@ import WebKit
         }
     }
     func testBusyLoopRetiresFromNativeWatchdogAndReleasesGuest() async throws {
+        // The window below and the stop reason's "5 seconds" both rely on this constant.
+        XCTAssertEqual(CompanionHTMLPreviewPolicy.watchdogSeconds, 5)
         for remote in [false, true] {
             let stopped = expectation(description: "Native watchdog retires the runaway view, remote=\(remote)")
-            let started = Date()
+            let started = ContinuousClock.now
+            let retiredAt = WatchdogRetireInstant()
             _ = start(CompanionHTMLTestFixtures.sources["busy-loop.html"]!, remote: remote) { reason in
+                retiredAt.at = retiredAt.at ?? ContinuousClock.now
                 XCTAssertTrue(reason.contains("5 seconds")); self.webView = nil; stopped.fulfill()
             }
             let probe = try XCTUnwrap(loadProbe)
             try await probe.waitForCommit(requireActive: false)
             await fulfillment(of: [stopped], timeout: 8)
-            XCTAssertLessThan(Date().timeIntervalSince(started), 8)
+            // The product's claim: the watchdog armed at native commit retires an unresponsive guest after 5 s.
+            // Setup and WebKit process launch before the commit are not part of it, so they are only logged.
+            let committedAt = try XCTUnwrap(probe.committedAt), retired = try XCTUnwrap(retiredAt.at)
+            let retireSeconds = (retired - committedAt) / .seconds(1)
+            print("HTML_WATCHDOG remote=\(remote) setupMS=\(Int((committedAt - started) / .milliseconds(1))) commitToRetireMS=\(Int(retireSeconds * 1_000))")
+            XCTAssertGreaterThanOrEqual(retireSeconds, 4.9, "The watchdog must not retire a guest before its 5 s response window")
+            XCTAssertLessThan(retireSeconds, 6.5, "The watchdog armed at commit must retire the busy guest promptly after 5 s")
             XCTAssertTrue(coordinator?.retired == true)
             XCTAssertNil(coordinator?.document.data)
             coordinator = nil; webView = nil
@@ -221,4 +231,9 @@ import WebKit
         XCTAssertEqual(probe.finishCount, 1)
         if !coordinator.retired { XCTAssertNotNil(view.uiDelegate) }
     }
+}
+
+/// When the sandbox's stop callback retired the guest.
+@MainActor private final class WatchdogRetireInstant {
+    var at: ContinuousClock.Instant?
 }

@@ -6,6 +6,18 @@ The app links the local `ClubhouseTransport` Swift package, so the transport isn
 
 These run in CI (`.github/workflows/ci.yml`) and need no physical device or signing identity.
 
+Pull requests and merge-queue groups run the package tests and the Debug build; `CI result` is the one required check.
+A merge group plans from the files between the commit it was queued on and its head, and runs nothing beyond that fast
+gate. A pull request that is not a draft also runs the two hosted unit test shards (marking it ready starts a new run),
+about 32 more macOS runner-minutes per push that changes the app. There they are advisory: `CI result` waits for them and
+then warns instead of failing, so read a red shard before approving or merging. Under `ci:full`, and on pushes to
+`main`, the daily run and manual runs, they gate.
+
+The Release build (for release-sensitive changes) and the package coverage ratchet run on pushes to `main`, the daily
+run, manual runs and `ci:full` (then push, or Re-run all jobs — not Re-run failed jobs); check them locally with
+`scripts/coverage.sh --check` before landing a change that could move them. UI and iPad tests run in those runs too. The
+vendored Framebriar tests run when `Vendor/Framebriar` changes, and in the daily and manual runs.
+
 ```sh
 swift test                                   # ClubhouseTransportTests, CompanionDomainTests
 swift test --package-path Vendor/Framebriar  # vendored Framebriar SDK
@@ -13,6 +25,15 @@ xcodebuild -project Annex/Annex.xcodeproj -scheme ClubhouseGo \
   -destination 'platform=iOS Simulator,name=<iPhone simulator>' \
   -derivedDataPath /tmp/clubhouse-go-dd CODE_SIGNING_ALLOWED=NO test
 ```
+
+`AnnexNetworkLockedSyncTests` and hosted `CompanionNetworkTests` cover locked-only pairing-store
+deferral, retained revocations and unlock/foreground retries. Unlocked background failures and
+credential-store failures still surface. Option A applies locked revocations after unlock, not
+immediately; immediate in-memory retirement is tracked in #1057. The package races cover
+snapshots, re-pairing, forgetting, restore and route-only changes during a retry, drain order in
+both directions, revocations from several desktops, the bounded union, a leave interrupted
+partway and a retry once a busy desktop is released; `CompanionDeinitTests` covers an unlock
+observer queued just before its runtime owner is released.
 
 The synthetic `CompanionChatHeaderVisualUITests` matrix checks screen-centered identity with and without a Back
 button, long names and accessibility text, plus light/dark and Catppuccin Latte/Mocha desktop palettes. Header

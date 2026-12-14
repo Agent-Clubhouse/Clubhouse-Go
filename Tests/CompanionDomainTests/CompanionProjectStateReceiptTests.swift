@@ -70,7 +70,7 @@ import Testing
         guard case .hosts(let hosts) = event else { Issue.record("Expected current LiveService hosts"); return }
         #expect(hosts.first?.projectState?["project"] == .init(inactive: true, idle: true, linked: linked))
         #expect(h.store.pendingProjectStates.isEmpty)
-        #expect(h.store.projectStateError == nil)
+        #expect(h.store.notices[.projectState] == nil)
         #expect(await h.transport.executed.count == 1)
     }
 

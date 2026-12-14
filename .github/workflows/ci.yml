@@ -6,9 +6,16 @@ on:
   pull_request:
     # Validate each mobile stack layer before its dependency lands on main.
     branches: [main, 'codex/mobile-*']
+    # ready_for_review: leaving draft adds the hosted unit tests.
+    types: [opened, synchronize, reopened, ready_for_review]
+  # The merge queue's check of a pull request on top of what is ahead of it: the same fast gate, on the files that
+  # differ from the commit it was queued on.
+  merge_group:
+    types: [checks_requested]
   # The coalesced daily run takes every lane, a fast UI core and one rotating slice of the extended UI inventory
-  # (scripts/ci/ui_tiers.py: every UI test at least weekly). Pull requests and pushes to main run a small pre-merge
-  # scope (scripts/ci/ui_scope.py); a `ci:full` label (then push or re-run) or a manual run takes every UI test.
+  # (scripts/ci/ui_tiers.py: every UI test at least weekly). Pushes to main run a small scope
+  # (scripts/ci/ui_scope.py); a `ci:full` label (then push, or Re-run all jobs — not Re-run failed jobs) or a
+  # manual run takes every UI test.
   # Schedules re-registered by re-saving this file (#708: no scheduled run fired after 2026-11-30 23:27 UTC).
   schedule:
     - cron: '23 10 * * *' # 10:23 UTC daily
@@ -17,7 +24,8 @@ on:
 concurrency:
   # The scheduled run has its own group: a push never replaces a queued daily slice, nor the reverse.
   group: ${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'schedule' && '-schedule' || '' }}
-  # Each merge to main used to cancel main's run, so none finished. Let the run in progress finish.
+  # Each merge to main used to cancel main's run, so none finished. Let the run in progress finish. A merge group has
+  # its own ref, so it never cancels or waits for another.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
@@ -28,19 +36,23 @@ env:
   PROJECT: Annex/Annex.xcodeproj
   SCHEME: ClubhouseGo
 
-# Fast gate (user-approved fix-forward, 2026-12-06): pull requests run Plan, Swift packages, Build for testing and
-# Release build only. UI scopes, hosted and iPad tests run on pushes to main, the daily run, manual runs and `ci:full`.
+# Fast gate (user-approved fix-forward, 2026-12-06): pull requests and merge groups run Plan, Swift packages and Build
+# for testing. A pull request that is not a draft also runs the hosted unit tests, so review has them without a local
+# simulator (about 32 more macOS runner-minutes per push that changes the app). They are advisory there: a failed shard
+# shows on the pull request, and CI result ignores it (it gates them on pushes to main, the daily run, manual runs and
+# `ci:full`). UI scopes, iPad tests, the Release build and the coverage ratchet (#1096) run only on those too.
 #
-# changes ─┬─ swift-packages                       (fast lane: vendor check, swift test, coverage ratchet)
-#          ├─ build ── ui-tests × N shards + iPad   (build once, test-without-building)
+# changes ─┬─ swift-packages                       (fast lane: vendor check, swift test; coverage ratchet off PRs)
+#          ├─ build ─┬─ hosted-tests × 2           (build once, test-without-building)
+#          │         └─ ui-tests × N shards + iPad
 #          └─ release-build                         (parallel; not on the critical path)
-# ci-result gathers them into one check.
+# ci-result gathers them into one check, the one the main branch requires.
 #
-# Pull requests and pushes to main run only the lanes their files need (scripts/ci/changes.py) and a small pre-merge
-# UI scope (scripts/ci/ui_scope.py): a fixed native smoke, the classes they edit and the critical journeys of the areas
-# they touch, with a broader tier for hubs and unknown files. The daily run takes every lane with the fast UI core and
-# today's extended slice (scripts/ci/ui_tiers.py); a manual run and the `ci:full` label run every lane and UI class
-# from scripts/ci/ui_shards.py.
+# Pull requests, merge groups and pushes to main run only the lanes their files need (scripts/ci/changes.py); pushes to
+# main add a small UI scope (scripts/ci/ui_scope.py): a fixed native smoke, the classes they edit and the critical
+# journeys of the areas they touch, with a broader tier for hubs and unknown files. The daily run takes every lane with
+# the fast UI core and today's extended slice (scripts/ci/ui_tiers.py); a manual run and the `ci:full` label run every
+# lane and UI class from scripts/ci/ui_shards.py.
 jobs:
   changes:
     name: Plan
@@ -48,20 +60,35 @@ jobs:
     timeout-minutes: 5
     outputs:
       swift: ${{ steps.plan.outputs.swift }}
+      framebriar: ${{ steps.plan.outputs.framebriar }}
       app: ${{ steps.plan.outputs.app }}
       ui-shards: ${{ steps.plan.outputs.ui-shards }}
       ui: ${{ steps.plan.outputs.ui }}
       ipad: ${{ steps.plan.outputs.ipad }}
       release: ${{ steps.plan.outputs.release }}
       unit: ${{ steps.plan.outputs.unit }}
+      full: ${{ steps.plan.outputs.full }}
     steps:
       # Two commits: a pull request's merge commit and its base, or a push and its parent.
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
 
+      # A merge group can be more than one commit past the one it was queued on, so fetch that commit itself.
+      - name: Choose the diff base
+        env:
+          MERGE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: |
+          set -euo pipefail
+          BASE=HEAD^1
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            git fetch --no-tags --depth=1 origin "$MERGE_BASE_SHA"
+            BASE=$MERGE_BASE_SHA
+          fi
+          echo "DIFF_BASE=$BASE" >> "$GITHUB_ENV"
+
       - name: Check new Linux scope dependencies
-        run: python3 scripts/ci/linux_scope_dependencies.py --base HEAD^1
+        run: python3 scripts/ci/linux_scope_dependencies.py --base "$DIFF_BASE"
 
       - name: Test CI scripts
         run: python3 -m unittest discover -s scripts/ci/tests
@@ -102,7 +129,8 @@ jobs:
           SELECT=false
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             # Read the labels now (read-only), not from the event payload: after adding `ci:full`, push a commit or
-            # re-run this workflow and it takes every lane. Adding a label alone starts no run; there is no `labeled`
+            # re-run all jobs and it takes every lane. Jobs gate on this step's `full` output, never on the payload's
+            # labels, which a re-run repeats unchanged. Adding a label alone starts no run; there is no `labeled`
             # trigger, so other labels never start or replace one.
             # A failed lookup fails the plan rather than silently narrowing.
             LABELS=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels" --jq '.[].name')
@@ -111,14 +139,17 @@ jobs:
             else
               SELECT=true
             fi
+          elif [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            SELECT=true
           elif [ "$GITHUB_EVENT_NAME" = push ] && [ "$(echo "$PUSHED_COMMITS" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')" = 1 ]; then
             SELECT=true  # one pushed commit (a squash merge) and its parent; anything else runs everything
           fi
           if [ "$SELECT" = true ]; then
             # Statuses, renames and line hunks come from one immutable local diff: the PR's merge commit against its
-            # base parent, or the pushed commit against its parent. No paginated or racing API file list.
-            git diff --name-status -M HEAD^1 HEAD > changed-files.txt
-            git diff -U0 -M HEAD^1 HEAD > changes.diff
+            # base parent, the merge group's head against its base, or the pushed commit against its parent. No
+            # paginated or racing API file list.
+            git diff --name-status -M "$DIFF_BASE" HEAD > changed-files.txt
+            git diff -U0 -M "$DIFF_BASE" HEAD > changes.diff
             echo "Changed files:"; cat changed-files.txt
             cut -f2- changed-files.txt | tr '\t' '\n' | python3 scripts/ci/changes.py | tee -a "$GITHUB_OUTPUT"
             python3 scripts/ci/ui_shards.py \
@@ -132,7 +163,7 @@ jobs:
           else
             python3 scripts/ci/changes.py --all | tee -a "$GITHUB_OUTPUT"
             python3 scripts/ci/ui_shards.py >> "$GITHUB_OUTPUT"
-            printf 'ui=true\nipad=true\nrelease=true\nunit=true\n' >> "$GITHUB_OUTPUT"
+            printf 'ui=true\nipad=true\nrelease=true\nunit=true\nfull=true\n' >> "$GITHUB_OUTPUT"
             echo '{"decision": {"full": true, "reason": "manual, ci:full or multi-commit push"}}' > impact-manifest.json
           fi
           # Lanes the selection doesn't need report as skipped; the CI result accepts success or skipped.
@@ -155,6 +186,9 @@ jobs:
     if: needs.changes.outputs.swift == 'true'
     runs-on: macos-26
     timeout-minutes: 12
+    env:
+      # Coverage instrumentation and its ratchet run off pull requests and merge groups (and under `ci:full`).
+      COVERAGE: ${{ (github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.changes.outputs.full == 'true' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -177,19 +211,13 @@ jobs:
       - id: xcode
         uses: ./.github/actions/setup-xcode
 
-      # Keeps the compiled, coverage-instrumented dependencies (swift-markdown, opentelemetry); a fresh
-      # checkout's sources are newer than the cache, so this package's own modules always rebuild.
-      # Coverage data is excluded so the ratchet only ever reads this run's profile.
-      - name: Cache SwiftPM build
+      # Only the resolved dependency clones (14 MB), so nothing is fetched. Caching `.build` moved 208 MB to save about
+      # 15 s of dependency compiling, and a new runner image recompiled it all without ever re-saving (#1096).
+      - name: Cache Swift package clones
         uses: actions/cache@v4
         with:
-          path: |
-            .build
-            !.build/coverage
-            !.build/*/*/codecov
-          key: swiftpm-build-cov-${{ runner.os }}-${{ steps.xcode.outputs.xcode }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
-          restore-keys: |
-            swiftpm-build-cov-${{ runner.os }}-${{ steps.xcode.outputs.xcode }}-
+          path: .build/repositories
+          key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
 
       - name: Report Swift test toolchain
         shell: bash {0}
@@ -205,8 +233,10 @@ jobs:
         shell: bash {0}
         run: |
           set -euo pipefail
+          coverage=--enable-code-coverage
+          [ "$COVERAGE" = false ] && coverage=
           set +e
-          swift test --enable-code-coverage --xunit-output swift-package-results.xml 2>&1 | tee swift-package-tests.log
+          swift test $coverage --xunit-output swift-package-results.xml 2>&1 | tee swift-package-tests.log
           statuses=("${PIPESTATUS[@]}")
           set -e
           # Preserve the test's own failure if the receipt writer also fails.
@@ -217,6 +247,7 @@ jobs:
 
       # Same run as above; fails only if a target drops below coverage-baseline.json.
       - name: Check coverage ratchet
+        if: env.COVERAGE == 'true'
         run: scripts/coverage.sh --skip-tests --check
 
       # These availability-gated tests must run on macOS 26, with a constrained cooperative pool.
@@ -225,11 +256,13 @@ jobs:
         shell: bash {0}
         run: |
           set -euo pipefail
-          BIN_PATH=$(env -u COPILOT_CONNECTION_TOKEN GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=all swift build -c debug -j 2 --show-bin-path)
-          python3 scripts/ci/run_icon_hold_probe.py "$BIN_PATH" 2>&1 | tee icon-hold-tests.log
+          # `.build/debug` is SwiftPM's link to the products `swift test` just built.
+          python3 scripts/ci/run_icon_hold_probe.py .build/debug 2>&1 | tee icon-hold-tests.log
           python3 scripts/ci/check_icon_hold_execution.py icon-hold-tests.log
 
       - name: Test bundled Framebriar package
+        # Its own tests can only change with the vendored copy; the daily and manual runs take them regardless.
+        if: needs.changes.outputs.framebriar == 'true'
         run: swift test --package-path Vendor/Framebriar
 
       - name: Upload original package test receipts
@@ -263,6 +296,18 @@ jobs:
           path: SourcePackages
           key: xcode-spm-${{ hashFiles('Package.resolved', 'Annex/Annex.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
 
+      # Xcode's compilation cache is content-addressed: a compile is replayed only when its command and every input
+      # match, so a restored entry can't be stale. main builds from nothing and publishes what it compiled (which
+      # bounds the entry to one build); other refs restore main's newest and publish nothing (#1096).
+      - name: Restore Xcode compilation cache
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v4
+        with:
+          path: CompilationCache
+          key: xcode-cas-v1-${{ runner.os }}-${{ steps.xcode.outputs.xcode }}-${{ steps.xcode.outputs.build }}-${{ github.sha }}
+          restore-keys: |
+            xcode-cas-v1-${{ runner.os }}-${{ steps.xcode.outputs.xcode }}-${{ steps.xcode.outputs.build }}-
+
       # No simulator needed: build for the generic simulator, Apple-silicon only, like the runners.
       - name: Build for testing
         run: |
@@ -275,7 +320,16 @@ jobs:
             ARCHS=arm64 \
             CODE_SIGNING_ALLOWED=NO \
             ASSETCATALOG_COMPILER_SKIP_MIGRATION_CHECK=YES \
+            COMPILATION_CACHE_ENABLE_CACHING=YES \
+            COMPILATION_CACHE_CAS_PATH="$GITHUB_WORKSPACE/CompilationCache" \
             -quiet
+
+      - name: Save Xcode compilation cache
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: CompilationCache
+          key: xcode-cas-v1-${{ runner.os }}-${{ steps.xcode.outputs.xcode }}-${{ steps.xcode.outputs.build }}-${{ github.sha }}
 
       - name: Check reviewed deinit field-affinity policy
         run: |
@@ -296,7 +350,7 @@ jobs:
   release-build:
     name: Release build
     needs: changes
-    if: needs.changes.outputs.app == 'true' && needs.changes.outputs.release == 'true'
+    if: needs.changes.outputs.app == 'true' && needs.changes.outputs.release == 'true' && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.changes.outputs.full == 'true')
     runs-on: macos-26
     timeout-minutes: 30
     steps:
@@ -326,7 +380,7 @@ jobs:
   ui-tests:
     name: ${{ matrix.name }}
     needs: [changes, build]
-    if: needs.changes.outputs.ui == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full'))
+    if: needs.changes.outputs.ui == 'true' && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.changes.outputs.full == 'true')
     runs-on: macos-26
     # Shards are balanced by measured time (scripts/ci/ui_scope.py pack; the full matrix from ui_shards.py).
     # Keep per-test hang deadlines and retry reporting unchanged.
@@ -449,18 +503,36 @@ jobs:
             xcodebuild-*.log
           retention-days: 7
 
-  # The hosted ClubhouseGoTests bundle in its own job, beside the UI shards instead of ahead of one (it takes 12–18
-  # minutes; as a passenger with a 4-minute budget it pushed its shard past the job limit in 29% of runs).
+  # The hosted ClubhouseGoTests bundle in its own jobs, beside the UI shards instead of ahead of one (as a passenger
+  # with a 4-minute budget it pushed its shard past the job limit in 29% of runs). Serially it outgrew its 22-minute
+  # step (about 17-18 minutes of XCTest, then the Swift Testing run that the deadline cut off, #975), so it runs as two
+  # measured, balanced shards: scripts/ci/hosted_shards.py puts every XCTest class and Swift Testing suite in exactly
+  # one shard, and shard 2 runs the bundle less shard 1's classes, so a class added later still runs.
   hosted-tests:
-    name: Hosted unit tests
+    name: Hosted unit tests (${{ matrix.shard }}/2)
     needs: [changes, build]
-    if: needs.changes.outputs.unit == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full'))
+    # Not on drafts (the payload's draft flag; ready_for_review starts a new run) and not in the merge queue.
+    if: needs.changes.outputs.unit == 'true' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || !github.event.pull_request.draft || needs.changes.outputs.full == 'true')
     runs-on: macos-26
-    # Predicted 7 setup + 17 tests (measured p90). The test step's own deadline is 25 minutes, so verification,
-    # uploads and the 6-minute runtime observation always run inside the job; scripts/ci/tests checks these numbers.
+    # Predicted 7 setup + 12 per shard (9.5 measured test minutes, launch and result bundle). The test step's own
+    # deadline is 22 minutes, so verification, uploads and the 2-minute runtime observation always run inside the
+    # job; scripts/ci/tests checks these numbers.
     timeout-minutes: 34
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    env:
+      HOSTED_SHARD: ${{ matrix.shard }}
+      TEST_LANE: Hosted unit tests (${{ matrix.shard }}/2)
     steps:
       - uses: actions/checkout@v4
+
+      - name: Plan hosted shard
+        run: |
+          python3 scripts/ci/hosted_shards.py check
+          python3 scripts/ci/hosted_shards.py plan
+          echo "TEST_SELECTION=$(python3 scripts/ci/hosted_shards.py selection "$HOSTED_SHARD")" >> "$GITHUB_ENV"
 
       - uses: actions/download-artifact@v4
         with:
@@ -495,13 +567,13 @@ jobs:
           xcodebuild test-without-building \
             -xctestrun "$XCTESTRUN" \
             -destination "$DEST" \
-            -only-testing:ClubhouseGoTests \
+            $TEST_SELECTION \
             -parallel-testing-enabled NO \
             -test-timeouts-enabled YES \
             -default-test-execution-time-allowance 120 \
             -resultBundlePath TestResults/HostedTests.xcresult \
             2>&1 | tee xcodebuild-hosted.log \
-              | python3 scripts/ci/report_test_failures.py --label "Hosted unit tests" --events TestResults/first-failures.jsonl
+              | python3 scripts/ci/report_test_failures.py --label "$TEST_LANE" --events TestResults/first-failures.jsonl
           status=("${PIPESTATUS[@]}")
           set -e
           printf '{"xcodebuild":%s,"tee":%s,"reporter":%s}\n' "${status[@]}" > TestResults/hosted-pipeline-status.json
@@ -510,9 +582,6 @@ jobs:
       - name: Verify hosted test results
         if: ${{ !cancelled() && steps.run-tests.outcome != 'skipped' }}
         shell: bash
-        env:
-          TEST_LANE: Hosted unit tests
-          TEST_SELECTION: -only-testing:ClubhouseGoTests
         run: |
           if [ "${{ steps.run-tests.outcome }}" != success ]; then
             python3 scripts/ci/report_unfinished.py "$TEST_SELECTION" xcodebuild-hosted.log
@@ -532,7 +601,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: test-results-hosted
+          name: test-results-hosted-${{ matrix.shard }}
           path: |
             TestResults
             xcodebuild-hosted.log
@@ -540,13 +609,13 @@ jobs:
 
       # Observation cannot prevent tests/results from running. No OS guard or test-framework task locals.
       - name: Observe installed runtime isolated-deinit control
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.shard == 1 }}
         continue-on-error: true
         timeout-minutes: 2
         run: scripts/probe-isolated-deinit-runtime.sh "$SIMULATOR_UDID"
 
       - name: Upload runtime observation
-        if: always()
+        if: ${{ always() && matrix.shard == 1 }}
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
@@ -562,7 +631,7 @@ jobs:
   ipad-tests:
     name: iPad ${{ matrix.name }}
     needs: [changes, build]
-    if: needs.changes.outputs.ipad == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full'))
+    if: needs.changes.outputs.ipad == 'true' && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.changes.outputs.full == 'true')
     runs-on: macos-26
     # Setup (simulator creation and boot included) + the test step's deadline + verification and upload.
     timeout-minutes: ${{ matrix.job-minutes }}
@@ -687,7 +756,8 @@ jobs:
           xcrun simctl shutdown "$SIMULATOR_UDID"
           xcrun simctl delete "$SIMULATOR_UDID"
 
-  # One check that is green when every lane this change needs passed (skipped lanes are fine).
+  # One check that is green when every gating lane this change needs passed (skipped lanes are fine). It still waits for
+  # the advisory hosted shards, so a ready pull request's evidence is complete when it turns green.
   ci-result:
     name: CI result
     needs: [changes, linux, swift-packages, build, release-build, ui-tests, hosted-tests, ipad-tests]
@@ -698,10 +768,15 @@ jobs:
       - name: Check lane results
         env:
           RESULTS: ${{ toJSON(needs) }}
+          # On pull requests and merge groups the hosted shards are evidence for review, not a gate; `ci:full` gates them.
+          ADVISORY: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.changes.outputs.full != 'true' && 'hosted-tests' || '' }}
         run: |
           echo "$RESULTS" | python3 -c "
-          import json, sys
+          import json, os, sys
           bad = {job: n['result'] for job, n in json.load(sys.stdin).items() if n['result'] not in ('success', 'skipped')}
-          print('Lanes:', 'all passed or not needed' if not bad else bad)
+          advisory = os.environ['ADVISORY']
+          if advisory in bad:
+              print(f'::warning::{advisory} did not pass ({bad.pop(advisory)}); advisory here, so read it before merging')
+          print('Lanes:', 'all gating lanes passed or not needed' if not bad else bad)
           sys.exit(1 if bad else 0)
           "

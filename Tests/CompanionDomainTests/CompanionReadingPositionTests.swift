@@ -244,6 +244,18 @@ struct CompanionReadingPositionTests {
         #expect(CompanionAssistantNavigation.next(in: targets, after: targets.last) == nil)
     }
 
+    @Test func navigationSkipsRepliesWithNothingVisibleAndKeepsEachOtherOnce() {
+        let rows: [CompanionTimelineRow] = [
+            .item(.message(.init(id: "blank", role: .assistant, text: " \n\t\u{A0}\u{2003}"))),
+            .item(.message(.init(id: "marker", role: .assistant, text: "TASK_RESULT:abc  \n"))),
+            .item(.message(.init(id: "marked", role: .assistant, text: "TASK_RESULT:abc done"))),
+            .item(.message(.init(id: "late", role: .assistant, text: "\n\n  .")))
+        ]
+        let entries = CompanionTimelineEntry.entries(for: rows)
+        #expect(CompanionAssistantNavigation.targets(in: entries + entries)
+            == entries.filter { ["message:marked", "message:late"].contains($0.rowID) }.map(\.id))
+    }
+
     @Test(arguments: [400.0, 740]) func nextResumesFollowingForAVisibleOrClampedDestination(offset: Double) {
         let metrics = CompanionScrollMetrics(offset: offset, contentHeight: 1_000, containerHeight: 300, topInset: 20, bottomInset: 40)
         let targets = ["a", "b", "c"]
