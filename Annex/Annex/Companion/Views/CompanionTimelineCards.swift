@@ -776,7 +776,7 @@ struct CompanionApprovalActions: View {
             }
         }
         if approval.options.isEmpty {
-            Text("Review this request on computer.").font(.caption).foregroundStyle(.secondary)
+            Text("Review this request on your computer.").font(.caption).foregroundStyle(.secondary)
         }
     }
     /// Options that change the agent's permissions for good ("Allow always"). The desktop lists them with the rest, numbered.

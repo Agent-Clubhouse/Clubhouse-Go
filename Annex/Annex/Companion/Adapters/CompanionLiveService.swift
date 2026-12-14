@@ -1771,7 +1771,7 @@ import ClubhouseTransport
     }
 
     private func execute(_ kind: AnnexCommand.Kind, id: String, hostID: String, validateReceipt: Bool = true, expectedEpoch: String? = nil) async throws -> AnnexCommandReceipt {
-        guard let caps = capabilities[hostID] else { throw CompanionServiceError.unavailable("This computer does not support mobile control. Update Clubhouse on computer and reconnect.") }
+        guard let caps = capabilities[hostID] else { throw CompanionServiceError.unavailable("This computer does not support mobile control. Update Clubhouse on your computer and reconnect.") }
         let key = CompanionCommandKey(hostID: hostID, commandID: id)
         guard !expiredCommandIDs.contains(key) else {
             throw CompanionServiceError.uncertain("The computer restarted. Refresh the conversation to check the previous command.")
