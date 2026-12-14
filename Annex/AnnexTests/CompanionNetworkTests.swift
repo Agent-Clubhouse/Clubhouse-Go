@@ -260,6 +260,49 @@ extension CompanionNetworkTests {
         await registry.disconnectAll()
     }
 
+    @Test func overlappingSyncNetworkRegistrationsRebindsReplacementWithoutDroppingTrigger() async throws {
+        let a = try AnnexClientIdentity.ephemeral()
+        let memberA = AnnexNetworkMember(
+            fingerprint: try a.fingerprint, publicKey: a.pairingIdentity.publicKeyBase64, name: "Desktop",
+            icon: "computer", color: "indigo", kind: "desktop", hosts: ["127.0.0.1"], port: 7432,
+            certFingerprint: a.certificateFingerprint,
+            certPem: "-----BEGIN CERTIFICATE-----\n" + a.certificateDER.base64EncodedString() + "\n-----END CERTIFICATE-----\n",
+            online: true, isSelf: true, joinedAt: "2026-11-08T10:00:00.000Z", pairingId: "desktop"
+        )
+        let initial = AnnexNetworkSnapshot(version: 1, joined: true, members: [memberA], removals: [])
+        let ioA = try NetworkRuntimeIO(desktop: a, view: initial)
+        let registry = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: MemoryAnnexPairingStore(),
+                                              pairingIO: { _, _ in ioA })
+        let runtime = CompanionRuntime(registry: registry, persistsDrafts: false)
+        defer { CompanionSceneTestSupport.afterSyncNetworkRegistrationsRead = nil }
+        await runtime.start()
+        try await runtime.pair(host: memberA.trustedHost(), pin: "123456", name: "Studio", remember: true)
+        #expect(await eventually { runtime.store.hosts.first?.connection == .connected })
+
+        let readsBefore = await ioA.identityReads
+        var replacement: AnnexTransportRegistry.Registration?
+        CompanionSceneTestSupport.afterSyncNetworkRegistrationsRead = {
+            // Interleave a replacement pairing + overlapping sync trigger right after pass 1 read
+            // the stale registry snapshot (when removed.isEmpty && changed.isEmpty for pass 1).
+            CompanionSceneTestSupport.afterSyncNetworkRegistrationsRead = nil
+            do {
+                replacement = try await registry.pair(host: memberA.trustedHost(), pin: "123456", alias: "Phone", persistence: .persistent)
+            } catch {
+                Issue.record(error)
+            }
+            await runtime.syncNetworkRegistrations()
+        }
+
+        await runtime.syncNetworkRegistrations()
+        let current = try #require(replacement)
+        #expect(runtime.service.hasRegistration(current), "Coalesced pass must bind a replacement paired while pass 1 was suspended")
+        #expect(await eventually { await ioA.identityReads > readsBefore })
+
+        await runtime.service.suspend()
+        runtime.store.stop()
+        await registry.disconnectAll()
+    }
+
     @Test func runtimeConnectsLearnedMembersAndRemovesThemWithoutAnotherPairing() async throws {
         let a = try AnnexClientIdentity.ephemeral()
         let b = try AnnexClientIdentity.ephemeral()

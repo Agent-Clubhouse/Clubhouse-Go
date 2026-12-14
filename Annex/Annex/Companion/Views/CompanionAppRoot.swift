@@ -190,6 +190,7 @@ import ClubhouseTransport
     private var rediscovering: Set<String> = []
     private var nextRediscovery: [String: Date] = [:]
     private var syncingNetworkRegistrations = false
+    private var networkRegistrationSyncRequested = false
     private var reapplyingDeferredNetworkSync = false
     private var deferredNetworkReapplyRequested = false
     private let isProtectedDataAvailable: @MainActor () -> Bool
@@ -520,21 +521,31 @@ import ClubhouseTransport
             restoreError = CompanionLiveService.readableError(error)
         }
     }
-    private func syncNetworkRegistrations() async {
+    /// Synchronizes live service registrations with the registry; concurrent triggers arriving while
+    /// a pass is suspended are coalesced into another pass until the registry stays clean (#1238).
+    func syncNetworkRegistrations() async {
+        networkRegistrationSyncRequested = true
         guard !syncingNetworkRegistrations else { return }
         syncingNetworkRegistrations = true
         defer { syncingNetworkRegistrations = false }
-        // Re-read after every pass: another membership callback or re-pair may
-        // replace a registration while service.register is suspended.
+        // Re-read after every pass, and whenever another membership callback or re-pair
+        // triggered a sync while this pass was suspended at registry.all() or service.register.
         while true {
+            networkRegistrationSyncRequested = false
             // Captured before the registry is read: a re-pair while this pass suspends makes its reads stale.
             let snapshot = service.pairingSnapshot()
             let registrations = await registry.all()
+            #if DEBUG
+            if let hook = CompanionSceneTestSupport.afterSyncNetworkRegistrationsRead { await hook() }
+            #endif
             let current = Set(registrations.map { $0.host.hostID })
             let removed = service.registeredHostIDs.subtracting(current)
             // A host being paired is installed by its pairing (or by the re-sync when that pairing ends).
             let changed = registrations.filter { !service.hasRegistration($0) && !service.isPairing(hostID: $0.host.hostID) }
-            guard !removed.isEmpty || !changed.isEmpty else { return }
+            if removed.isEmpty && changed.isEmpty {
+                if networkRegistrationSyncRequested { continue }
+                return
+            }
             for id in removed {
                 voice.hostRemoved(id)
                 service.remove(hostID: id)

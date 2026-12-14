@@ -229,6 +229,9 @@ nonisolated final class CompanionDiagnosticTrace: @unchecked Sendable {
     static var makeStoreAndPreferences: (() -> (store: CompanionStore, preferences: CompanionPreferences))?
     static var feedbackPumpChanged: ((Bool) -> Void)?
     static var didCreateRuntime: ((CompanionRuntime) -> Void)?
+    /// Runs right after `CompanionRuntime.syncNetworkRegistrations()` reads `registry.all()`,
+    /// letting tests deterministically interleave an overlapping registration change (#1238).
+    static var afterSyncNetworkRegistrationsRead: (() async -> Void)?
 }
 
 struct CompanionSceneTestRoot: View {
