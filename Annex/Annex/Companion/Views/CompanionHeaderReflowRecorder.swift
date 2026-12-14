@@ -68,11 +68,18 @@ import UIKit
     var finished: Bool { completedPhases == 3 }
     @ObservationIgnored var streamedChunk = 0
     @ObservationIgnored private var views: [Part: WeakView] = [:]
-    @ObservationIgnored private var phases = [Phase](repeating: Phase(), count: 3)
-    @ObservationIgnored private var chunks = [Set<Int>](repeating: [], count: 3)
-    @ObservationIgnored private var displayLink: CADisplayLink?
+    @ObservationIgnored private var phases: [Phase] = [Phase](repeating: Phase(), count: 3)
+    @ObservationIgnored private var chunks: [Set<Int>] = [Set<Int>](repeating: [], count: 3)
+    @ObservationIgnored private(set) var displayLink: CADisplayLink?
     @ObservationIgnored private var beganAt: CFTimeInterval = 0
     @ObservationIgnored private var seenFull = false
+
+    // Never isolated deinit: iOS 26.0 aborts releasing one inside a task-local scope (#1144).
+    nonisolated deinit {
+        Task { @MainActor [displayLink] in
+            displayLink?.invalidate()
+        }
+    }
 
     func register(_ view: UIView, part: Part) { views[part] = WeakView(view) }
 
