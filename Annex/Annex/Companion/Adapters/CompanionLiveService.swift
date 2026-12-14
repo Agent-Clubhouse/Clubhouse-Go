@@ -1659,8 +1659,16 @@ import ClubhouseTransport
         guard eventGenerations[hostID] == generation else { return nil }
         eventTasks[hostID] = Task { [weak self] in
             do {
+                var sawFirstEvent = false
                 for try await event in stream {
                     guard !Task.isCancelled, self?.eventGenerations[hostID] == generation else { return }
+                    // `AnnexTransport.events()` replays its pre-connect `.disconnected` state before
+                    // `register`/`reconnect` calls `connect()`. Ignore only that leading replay so startup and
+                    // reconnect do not transiently broadcast `.offline` and a spurious `.resyncRequired` (#1179).
+                    if !sawFirstEvent {
+                        sawFirstEvent = true
+                        if case .connection(.disconnected) = event { continue }
+                    }
                     self?.enqueue(event, hostID: hostID, generation: generation)
                 }
                 await self?.eventDrainTasks[hostID]?.value
