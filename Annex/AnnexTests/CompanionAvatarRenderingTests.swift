@@ -67,7 +67,7 @@ import ClubhouseTransport
             let content = VStack(alignment: .leading, spacing: 20) {
                 CompanionDispatcherRow(store: store, host: host)
                     .frame(height: 64, alignment: .leading)
-                CompanionMessageView(message: message, canRetry: false, retry: {}, expansion: CompanionTranscriptExpansion())
+                CompanionMessageView(message: message, expansion: CompanionTranscriptExpansion())
                     .environment(\.companionSenderResolver, CompanionSenderResolver(agents: host.allAgents))
                     .frame(height: 96, alignment: .topLeading)
             }

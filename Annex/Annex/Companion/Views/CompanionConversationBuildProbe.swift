@@ -6,6 +6,8 @@
     enum ChromeKind: Equatable { case composer, header }
     static var recordChrome: ((ChromeKind, CompanionTarget) -> Void)?
     static var recordMessage: ((String) -> Void)?
+    /// Fires when the settled-prefix transcript section evaluates its body (#1229).
+    static var recordSettledSection: ((CompanionTarget, Int) -> Void)?
     /// A row's content links body: they follow the conversation's content presenter (#1127).
     static var recordContentLinks: (() -> Void)?
     /// A voice call card's body, with the text it shows (#1033).

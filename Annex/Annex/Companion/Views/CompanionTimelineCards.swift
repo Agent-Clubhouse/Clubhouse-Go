@@ -12,16 +12,29 @@ extension EnvironmentValues {
 }
 
 struct CompanionMessageView: View, Equatable {
+    /// Closure-free action wiring so SwiftUI structural diffing sees unchanged rows as equal even before
+    /// `AttributeGraph` constructs `EquatableView` descriptors (#1149, #1229).
+    enum Actions: Equatable {
+        case readOnly
+        case live(store: CompanionStore, target: CompanionTarget, hasRemoveQueuedAction: Bool)
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            switch (lhs, rhs) {
+            case (.readOnly, .readOnly): return true
+            case (.live(let ls, let lt, let lr), .live(let rs, let rt, let rr)):
+                return ls === rs && lt == rt && lr == rr
+            default: return false
+            }
+        }
+    }
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.message == rhs.message && lhs.slice == rhs.slice && lhs.canRetry == rhs.canRetry
-            && lhs.canRemoveQueued == rhs.canRemoveQueued && (lhs.removeQueued == nil) == (rhs.removeQueued == nil)
+            && lhs.canRemoveQueued == rhs.canRemoveQueued && lhs.actions == rhs.actions
             && lhs.expansion === rhs.expansion
     }
     let message: CompanionMessage
-    var canRetry: Bool
-    var retry: () -> Void
+    var canRetry: Bool = false
     var canRemoveQueued = false
-    var removeQueued: (() -> Void)?
+    var actions: Actions = .readOnly
     /// In the conversation, a long reply is shown a slice per row (#188); the archive shows it whole.
     var slice: CompanionMessageSlice?
     var expansion: CompanionTranscriptExpansion
@@ -117,9 +130,11 @@ struct CompanionMessageView: View, Equatable {
             VStack(alignment: .trailing, spacing: 8) {
                 Label(queueLabel(state), systemImage: state == .removed ? "minus.circle" : "clock.arrow.circlepath")
                     .font(.caption).foregroundStyle(.secondary)
-                if state == .queued, let removeQueued {
-                    Button("Remove from queue", systemImage: "minus.circle", action: removeQueued)
-                        .font(.subheadline).disabled(!canRemoveQueued)
+                if state == .queued, case .live(let store, let target, true) = actions {
+                    Button("Remove from queue", systemImage: "minus.circle") {
+                        Task { await store.removeQueuedMessage(message.id, target: target) }
+                    }
+                    .font(.subheadline).disabled(!canRemoveQueued)
                 }
             }
         }
@@ -132,7 +147,12 @@ struct CompanionMessageView: View, Equatable {
                 switch message.delivery {
                 case .failed(let detail):
                     Text(detail).font(.caption).foregroundStyle(.secondary)
-                    Button("Try sending again", action: retry).font(.subheadline.weight(.semibold)).disabled(!canRetry)
+                    Button("Try sending again") {
+                        if case .live(let store, let target, _) = actions {
+                            Task { await store.retry(messageID: message.id, target: target) }
+                        }
+                    }
+                    .font(.subheadline.weight(.semibold)).disabled(!canRetry)
                 case .uncertain(let detail):
                     Text("\(detail) Refresh the conversation before sending this again to avoid running it twice.")
                         .font(.caption).foregroundStyle(.secondary)
