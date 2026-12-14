@@ -151,18 +151,12 @@ struct CompanionConversationPendingDecisions: View {
     }
 
     private func decisionTool(_ decision: CompanionPendingDecision) -> String {
-        if case .approval(let approval) = decision { return approval.toolName }
-        return "Question"
+        decision.kindLabel
     }
 
     private func identity(_ decision: CompanionPendingDecision, presentation: CompanionDecisionPresentation, index: Int, queue: [CompanionPendingDecision]) -> some View {
         let count = queue.count
-        let kind: String
-        switch decision {
-        case .approval(let approval): kind = approval.toolName
-        case .question: kind = "Question"
-        }
-        let subtitle = "\(index + 1) of \(count) waiting · \(kind)"
+        let subtitle = "\(index + 1) of \(count) waiting · \(decision.kindLabel)"
         return CompanionPendingDecisionTitle(key: .init(storeIdentity: ObjectIdentifier(store), presentation: presentation,
             queue: queue, index: index, title: decision.summary, subtitle: subtitle,
             reviewLabel: "Review \(isApproval(decision) ? "approval" : "question"): \(decision.summary), \(index + 1) of \(count)",

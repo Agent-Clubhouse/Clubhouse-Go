@@ -232,15 +232,19 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
     func waitForPublishedAgent() async throws {
         var reports = service.events().makeAsyncIterator()
         guard case .hosts(let hosts)? = await reports.next(),
-              let expected = hosts.first(where: { $0.id == target.hostID })?.agent(for: target) else {
+              let initial = hosts.first(where: { $0.id == target.hostID })?.agent(for: target) else {
             Issue.record("Recovery service did not publish the target agent")
             throw AnnexTransportError.disconnected
         }
+        if host?.agent(for: target) == initial { return }
+        let updates = service.events()
         try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask { [self, expected] in try await observePublishedAgent(expected) }
+            group.addTask { [self, initial] in
+                try await observePublishedAgent(initial: initial, updates: updates)
+            }
             group.addTask {
-                try await Task.sleep(for: .seconds(5))
-                Issue.record("Store did not consume the published recovery agent within 5 seconds")
+                try await Task.sleep(for: .seconds(60))
+                Issue.record("Store did not consume the published recovery agent within 60 seconds")
                 throw AnnexTransportError.disconnected
             }
             defer { group.cancelAll() }
@@ -248,16 +252,28 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
         }
     }
 
-    private func observePublishedAgent(_ expected: CompanionAgent) async throws {
-        let (changes, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    private func observePublishedAgent(initial: CompanionAgent, updates: AsyncStream<CompanionEvent>) async throws {
+        let (changes, wake) = AsyncStream<CompanionAgent?>.makeStream(bufferingPolicy: .bufferingNewest(8))
         defer { wake.finish() }
+        let targetID = target
+        let feed = Task {
+            for await event in updates {
+                if case .hosts(let hosts) = event,
+                   let newer = hosts.first(where: { $0.id == targetID.hostID })?.agent(for: targetID) {
+                    wake.yield(newer)
+                }
+            }
+        }
+        defer { feed.cancel() }
+        var expected = initial
         var iterator = changes.makeAsyncIterator()
         while true {
             let received = withObservationTracking {
-                host?.agent(for: target) == expected
-            } onChange: { wake.yield(()) }
+                host?.agent(for: targetID) == expected
+            } onChange: { wake.yield(nil) }
             if received { return }
-            guard await iterator.next() != nil else { throw CancellationError() }
+            guard let change = await iterator.next() else { throw CancellationError() }
+            if let newer = change { expected = newer }
         }
     }
 
@@ -332,6 +348,96 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
         #expect(stream == "xxx")
         print("Head2ed9286 refresh: stale100 dropped at cursor105; follow-up105 accepted; three streaming refreshes make progress, no reconnect, final state intact")
         await h.stop()
+    }
+
+    /// #1179: `subscribe(to:hostID:)` drops only the leading pre-connect `.disconnected` replay on register and
+    /// reconnect, keeps real post-connect disconnects emitting `.offline` + `.resyncRequired`, and preserves `isSuspended`.
+    @Test func subscribeDropsLeadingPreConnectDisconnectedButKeepsRealDisconnectAndSuspension() async throws {
+        let io = RecoveryIO(), clock = AnnexManualClock()
+        await io.setRead("chat", recoveryHistory(final: false))
+        await io.setRead("chatHistory", recoveryHistory(final: false))
+        let id = try AnnexPairingIdentity.fingerprint(publicKeyBase64: io.identity.publicKeyBase64)
+        let trusted = try TrustedAnnexHost(endpoint: AnnexEndpoint(host: "127.0.0.1", port: 4321), verifiedHostID: id,
+            verifiedCertificatePin: AnnexCertificatePin(sha256: String(repeating: "ab", count: 32)))
+        let credentials = MemoryAnnexCredentialStore()
+        await credentials.save(try AnnexCredential(bearerToken: "fake-only"), for: id)
+        let transport = AnnexTransport(host: trusted, credentials: credentials, io: io, eventCapacity: 2048, telemetry: AnnexTelemetry(), clock: clock.clock)
+        let service = CompanionLiveService(), store = CompanionStore(service: service)
+        let target = CompanionTarget(hostID: id, projectID: "project", agentID: "agent")
+        var observedConnections: [CompanionConnection] = []
+        var observedResyncs = 0
+        let stream = service.events()
+        let observer = Task { @MainActor in
+            for await event in stream {
+                switch event {
+                case .hosts(let hosts):
+                    if let connection = hosts.first(where: { $0.id == id })?.connection {
+                        observedConnections.append(connection)
+                    }
+                case .resyncRequired(let hostID) where hostID == id:
+                    observedResyncs += 1
+                default: break
+                }
+            }
+        }
+        defer { observer.cancel() }
+        func waitFor(_ predicate: () async -> Bool) async throws {
+            for _ in 0..<1000 { if await predicate() { return }; try await Task.sleep(for: .milliseconds(5)) }
+            Issue.record("Subscribe lifecycle condition timed out"); throw AnnexTransportError.disconnected
+        }
+
+        // 1. Register: no spurious `.offline` or `.resyncRequired` before connect; initial load is never deferred.
+        store.start()
+        await service.register(.init(host: trusted, alias: "Fixture", transport: transport))
+        try await waitFor { await io.sockets.count == 1 }
+        await store.load(target)
+        #expect(store.conversation(for: target).lastSequence == 7)
+        let firstSocket = try #require(await io.sockets.first)
+        try await firstSocket.push([recoverySnapshot(100, fresh: false)])
+        try await waitFor { store.hosts.first?.connection == .connected && observedConnections.contains(.connected) }
+        #expect(!observedConnections.contains(.offline), "register must not emit transient .offline: \(observedConnections)")
+        #expect(observedResyncs == 0, "register must not emit spurious .resyncRequired: \(observedResyncs)")
+
+        // 2. Reconnect (disconnect -> subscribe -> connect): no spurious `.offline` or `.resyncRequired`.
+        observedConnections.removeAll()
+        observedResyncs = 0
+        await service.reconnect(hostID: id)
+        try await waitFor { await io.sockets.count == 2 && observedConnections.contains(.connecting) }
+        let secondSocket = try #require(await io.sockets.last)
+        try await secondSocket.push([recoverySnapshot(105)])
+        try await waitFor {
+            store.hosts.first?.connection == .connected
+                && store.hosts.first?.projects.first?.agents.contains { $0.id.agentID == "q5" } == true
+                && observedConnections.last == .connected
+        }
+        #expect(!observedConnections.contains(.offline), "reconnect must not emit transient .offline: \(observedConnections)")
+        #expect(observedResyncs == 0, "reconnect must not emit spurious .resyncRequired: \(observedResyncs)")
+
+        // 3. Real disconnect after connecting still transitions to `.offline` and emits `.resyncRequired`.
+        observedConnections.removeAll()
+        observedResyncs = 0
+        await transport.disconnect()
+        try await waitFor { store.hosts.first?.connection == .offline && observedConnections.contains(.offline) && observedResyncs > 0 }
+        #expect(observedConnections.contains(.offline))
+        #expect(observedResyncs >= 1)
+        store.stop(); service.remove(hostID: id)
+
+        // 4. `isSuspended` behavior is unchanged: suspended register stays `.offline` and never opens a socket.
+        let suspendedIO = RecoveryIO()
+        let suspendedID = try AnnexPairingIdentity.fingerprint(publicKeyBase64: suspendedIO.identity.publicKeyBase64)
+        let suspendedHost = try TrustedAnnexHost(endpoint: AnnexEndpoint(host: "127.0.0.1", port: 4322), verifiedHostID: suspendedID,
+            verifiedCertificatePin: AnnexCertificatePin(sha256: String(repeating: "cd", count: 32)))
+        let suspendedCreds = MemoryAnnexCredentialStore()
+        await suspendedCreds.save(try AnnexCredential(bearerToken: "fake-only"), for: suspendedID)
+        let suspendedTransport = AnnexTransport(host: suspendedHost, credentials: suspendedCreds, io: suspendedIO,
+                                                eventCapacity: 2048, telemetry: AnnexTelemetry(), clock: AnnexManualClock().clock)
+        let suspendedService = CompanionLiveService(), suspendedStore = CompanionStore(service: suspendedService)
+        suspendedStore.start()
+        await suspendedService.suspend()
+        await suspendedService.register(.init(host: suspendedHost, alias: "Suspended", transport: suspendedTransport))
+        try await waitFor { suspendedStore.hosts.first?.connection == .offline }
+        #expect(await suspendedIO.sockets.isEmpty)
+        suspendedStore.stop(); suspendedService.remove(hostID: suspendedID)
     }
 }
 

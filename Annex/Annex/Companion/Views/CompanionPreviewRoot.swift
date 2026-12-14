@@ -75,6 +75,7 @@ struct CompanionPreviewRoot: View {
     @State private var voiceMinimized = false
     /// `--voice-group-mock`: group calls against the DEBUG mock primary (#5189).
     @State private var groupCall: CompanionGroupCallController?
+    @State private var rootSettings = CompanionRootSettings()
     var body: some View {
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-html-gallery") {
             CompanionHTMLFixtureGallery()
@@ -95,7 +96,7 @@ struct CompanionPreviewRoot: View {
             if let voice {
                 normalPreview
                     .modifier(CompanionVoiceHost(voice: voice, store: store, enabled: true, target: $voiceTarget, minimized: $voiceMinimized,
-                                                 availability: voiceAvailability, group: groupCall))
+                                                 availability: voiceAvailability, group: groupCall, groupEnabled: rootSettings.voiceGroupEnabled))
                     .preferredColorScheme(Self.forcedColorScheme)
                     .onAppear {
                         if groupCall == nil, CompanionVoiceGroupMockScenario.isRequested {
