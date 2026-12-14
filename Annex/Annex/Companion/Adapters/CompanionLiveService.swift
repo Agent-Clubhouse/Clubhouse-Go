@@ -44,6 +44,9 @@ import ClubhouseTransport
     private var catalogRefreshRequired: Set<String> = []
     /// The `snapshotRevision` for which `receive("snapshot")` applied a complete catalog (#1210).
     private var completeSnapshotRevision: [String: UUID] = [:]
+    /// The `snapshotRevision` already covered by a REST fallback after a pending snapshot stalled past
+    /// `pendingSnapshotWaitBound`, so a late-arriving snapshot for that same revision keeps fresher REST rows (#1210).
+    private var restFallbackSnapshotRevision: [String: UUID] = [:]
     /// Hosts whose in-flight refresh will still run its `agentState` helper-permission step (#1210).
     private var refreshIncludesHelperRead: Set<String> = []
     /// Preserves `takeConnectCapabilities()` across a snapshot token bump on the same connection generation (#1210).
@@ -1608,6 +1611,7 @@ import ClubhouseTransport
         pendingCatalogRebuilds.remove(hostID)
         statusPatches.removeValue(forKey: hostID)
         completeSnapshotRevision.removeValue(forKey: hostID)
+        restFallbackSnapshotRevision.removeValue(forKey: hostID)
         pendingConnectCapabilities.removeValue(forKey: hostID)
         signalSnapshotSettled(hostID: hostID)
         cancelRefresh(hostID: hostID)
@@ -2027,12 +2031,12 @@ import ClubhouseTransport
                 hosts[hostID]?.snapshotTruncationNotice = CompanionIconCatalog.omissionNotice(envelope)
                 let currentRevision = projectionOrder[hostID]?.snapshotRevision
                 let alreadyCoveredByRest = currentRevision != nil
-                    && completeSnapshotRevision[hostID] == currentRevision
+                    && restFallbackSnapshotRevision[hostID] == currentRevision
                     && hosts[hostID]?.hasLoadedCatalog == true
                 if alreadyCoveredByRest {
-                    // A REST fallback (or forced refresh) already applied a fresher catalog for this
-                    // `snapshotRevision` after the pending-snapshot bound expired; keep those project/agent
-                    // rows intact while refreshing icons and snapshot-only metadata (#1210).
+                    // A REST fallback already applied a fresher catalog for this `snapshotRevision` after
+                    // the pending-snapshot bound expired; keep those project/agent rows intact while
+                    // refreshing icons and snapshot-only metadata (#1210).
                     if let existingCatalog = lastCatalog[hostID] {
                         applyCatalog(existingCatalog, hostID: hostID)
                     }
@@ -2383,13 +2387,14 @@ import ClubhouseTransport
                 }
             }
             let snapshotRevision = projectionOrder[hostID]?.snapshotRevision
-            // Only skip REST `projects` + `agents` once a complete WebSocket snapshot has actually applied
-            // for this exact `snapshotRevision` and no caller/event requires a REST pass (#1210).
+            // Only skip REST `projects` + `agents` once a complete WebSocket snapshot (or prior REST fallback)
+            // has already covered this exact `snapshotRevision` and no caller/event requires a REST pass (#1210).
             let snapshotCoversCatalog = !forceCatalogRead
                 && !catalogRefreshRequired.contains(hostID)
                 && hosts[hostID]?.hasLoadedCatalog == true
                 && snapshotRevision != nil
-                && completeSnapshotRevision[hostID] == snapshotRevision
+                && (completeSnapshotRevision[hostID] == snapshotRevision
+                    || restFallbackSnapshotRevision[hostID] == snapshotRevision)
             if !snapshotCoversCatalog {
                 // Only clear dirty status projects and trailing safety refresh when a full REST pass actually runs.
                 lastCatalogPass[hostID] = statusRefreshClock.now()
@@ -2413,10 +2418,10 @@ import ClubhouseTransport
                         catalog = Self.patching(catalog, agentID: agentID, fields: patch.fields) ?? catalog
                     }
                     applyCatalog(catalog, hostID: hostID)
-                    // Mark this `snapshotRevision` covered by the fresher REST catalog so a late-arriving
-                    // stalled snapshot for the same revision does not regress rows or double-apply (#1210).
+                    // Record that a fresher REST catalog already covered this stalled `snapshotRevision` so a
+                    // late-arriving snapshot for the same revision does not regress rows or double-apply (#1210).
                     if let snapshotRevision, hasPendingSnapshot(hostID: hostID) {
-                        completeSnapshotRevision[hostID] = snapshotRevision
+                        restFallbackSnapshotRevision[hostID] = snapshotRevision
                     }
                 }
             }
