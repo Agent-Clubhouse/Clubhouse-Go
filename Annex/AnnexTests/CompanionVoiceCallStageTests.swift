@@ -1,5 +1,6 @@
 import XCTest
 import SwiftUI
+import Vision
 @testable import ClubhouseGo
 
 /// #1043: the call screen owns a fixed-size Cosmic stage. Sustained streaming, long lines and new turns never
@@ -269,5 +270,115 @@ import SwiftUI
         XCTExpectFailure("The old in-scroll stage moves with the transcript") {
             XCTAssertLessThanOrEqual(worst, 1)
         }
+    }
+
+    private static func renderedText(in window: UIWindow) throws -> String {
+        window.layoutIfNeeded()
+        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        let cgImage = try XCTUnwrap(image.cgImage)
+        try VNImageRequestHandler(cgImage: cgImage).perform([request])
+        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+    }
+
+    /// #1195 / #1196: voice approval cards never show a raw internal agent ID; Dispatcher helpers show their label,
+    /// humanized approval title, deduplicated summary, and Allow/Deny honouring `canAllow` with no "Open in chat";
+    /// unknown agents fall back to "An agent"; normal agents keep all actions.
+    func testApprovalCardCoversHelperUnknownAndNormalAgent() async throws {
+        let options: [CompanionApprovalOption] = [
+            .init(id: "allow", label: "Allow once", kind: .allowOnce),
+            .init(id: "deny", label: "Deny", kind: .rejectOnce)
+        ]
+        let helperApproval = CompanionApproval(id: "req-helper", toolName: "Bash", summary: "Run helper check",
+                                               title: "Run helper check", options: options)
+        let mcpHelperApproval = CompanionApproval(id: "req-mcp-helper", toolName: "mcp__clubhouse__message_parent",
+                                                  summary: "mcp__clubhouse__message_parent", title: nil, options: options)
+        var cutApproval = CompanionApproval(id: "req-cut", toolName: "Bash", summary: "Truncated input",
+                                            title: "Run cut check", options: options)
+        cutApproval.sourceTruncated = true
+        let normalApproval = CompanionApproval(id: "req-normal", toolName: "Bash", summary: "Run preview build",
+                                               title: "Run preview build", options: options)
+        let normalTarget = CompanionTarget(hostID: "fixture", projectID: "proj", agentID: "durable_normal_1")
+        let normalAgent = CompanionAgent(id: normalTarget, name: "River", subtitle: "", status: .approval)
+        var host = CompanionHost(id: "fixture", name: "Studio", endpoint: "", connection: .connected,
+                                 projects: [.init(id: "proj", name: "Repo", agents: [normalAgent])])
+        host.dispatcherHelperPermissions = [
+            .init(hostID: "fixture", agentID: "durable_helper_allow", label: "Helper worker", approval: helperApproval),
+            .init(hostID: "fixture", agentID: "durable_helper_mcp", label: "Helper worker", approval: mcpHelperApproval),
+            .init(hostID: "fixture", agentID: "durable_helper_cut", label: "Helper worker", approval: cutApproval)
+        ]
+
+        func renderCard(agentID: String, waitingFor expected: String) async throws -> String {
+            let voice = await makeVoice()
+            let store = CompanionStore(service: CompanionPreviewService())
+            store.apply(.hosts([host]))
+            await store.load(normalTarget)
+            store.apply(.timeline(normalTarget, items: [.approval(normalApproval)], sequence: 1, reset: true, sessionID: "voice-approval-test"))
+            let item = CompanionVoiceAttention(hostID: "fixture", agentID: agentID)
+            let view = CompanionVoiceApprovalCard(voice: voice, store: store, item: item, openChat: { _ in })
+                .padding()
+                .background(Color.white)
+                .environment(\.colorScheme, .light)
+            let (window, _, close) = try CompanionMediaRouteHarness.host(view, size: CGSize(width: 402, height: 360))
+            defer { close(); voice.shutdown(); store.shutdown() }
+            var text = ""
+            let started = ContinuousClock.now
+            var polls = 0
+            while true {
+                polls += 1
+                text = (try? Self.renderedText(in: window)) ?? ""
+                if text.contains(expected) { break }
+                let elapsed = started.duration(to: .now)
+                if (polls >= 3 && elapsed >= .seconds(3)) || elapsed >= .seconds(12) { break }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            return text
+        }
+
+        // 1. Dispatcher helper with full request: label + title, duplicate summary suppressed, Allow & Deny, no Open in chat, no raw ID.
+        let helper = try await renderCard(agentID: "durable_helper_allow", waitingFor: "Helper worker")
+        XCTAssertTrue(helper.contains("Helper worker asks: Run helper check"), "OCR=\(helper)")
+        XCTAssertEqual(helper.components(separatedBy: "Run helper check").count - 1, 1,
+                       "Duplicate summary must be suppressed: \(helper)")
+        XCTAssertFalse(helper.contains("durable_helper"), "Never show raw agent ID: \(helper)")
+        XCTAssertTrue(helper.contains("Allow once"), "OCR=\(helper)")
+        XCTAssertTrue(helper.contains("Deny"), "OCR=\(helper)")
+        XCTAssertFalse(helper.contains("Open in chat"), "Helpers have no chat: \(helper)")
+        XCTAssertFalse(helper.contains("cut short"), "Full helper request must not show deny-only notice: \(helper)")
+
+        // 1b. Dispatcher helper with nil-title MCP tool and duplicate raw summary: humanized title, no raw MCP string.
+        let mcpHelper = try await renderCard(agentID: "durable_helper_mcp", waitingFor: "Clubhouse")
+        XCTAssertTrue(mcpHelper.contains("Helper worker asks:"), "OCR=\(mcpHelper)")
+        XCTAssertTrue(mcpHelper.contains("Clubhouse"), "OCR=\(mcpHelper)")
+        XCTAssertTrue(mcpHelper.contains("message parent"), "OCR=\(mcpHelper)")
+        XCTAssertFalse(mcpHelper.contains("mcp__") || mcpHelper.contains("mcp_") || mcpHelper.contains("durable_helper"),
+                       "Never show raw MCP identifier or agent ID: \(mcpHelper)")
+
+        // 2. Dispatcher helper with truncated request: Deny only + reason, distinct summary kept, no Allow, no Open in chat.
+        let cut = try await renderCard(agentID: "durable_helper_cut", waitingFor: "Run cut check")
+        XCTAssertTrue(cut.contains("Helper worker asks: Run cut check"), "OCR=\(cut)")
+        XCTAssertTrue(cut.contains("Truncated input"), "Distinct summary must stay visible: \(cut)")
+        XCTAssertTrue(cut.contains("cut short"), "Cut helper request must show deny-only reason: \(cut)")
+        XCTAssertFalse(cut.contains("durable_helper"), "Never show raw agent ID: \(cut)")
+        XCTAssertFalse(cut.contains("Allow once"), "Cut helper requests are deny-only: \(cut)")
+        XCTAssertTrue(cut.contains("Deny"), "OCR=\(cut)")
+        XCTAssertFalse(cut.contains("Open in chat"), "Helpers have no chat: \(cut)")
+
+        // 3. Unknown / unlisted agent: generic fallback name, never raw internal ID.
+        let unknown = try await renderCard(agentID: "durable_1793551471435_unlisted", waitingFor: "An agent")
+        XCTAssertTrue(unknown.contains("An agent needs your approval"), "OCR=\(unknown)")
+        XCTAssertFalse(unknown.contains("durable_1793551471435"), "Never show raw agent ID: \(unknown)")
+
+        // 4. Normal agent: display name + approval title, Allow & Deny, and Open in chat.
+        let normal = try await renderCard(agentID: "durable_normal_1", waitingFor: "River")
+        XCTAssertTrue(normal.contains("River asks: Run preview build"), "OCR=\(normal)")
+        XCTAssertFalse(normal.contains("durable_normal"), "Never show raw agent ID: \(normal)")
+        XCTAssertTrue(normal.contains("Allow once"), "OCR=\(normal)")
+        XCTAssertTrue(normal.contains("Deny"), "OCR=\(normal)")
+        XCTAssertTrue(normal.contains("Open in chat"), "Normal agents keep Open in chat: \(normal)")
     }
 }

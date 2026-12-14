@@ -362,7 +362,7 @@ import ClubhouseTransport
         voice.onAttention = { [weak self] item in
             guard let self, self.isInBackground else { return }
             let host = self.store.hosts.first { $0.id == item.hostID }
-            let name = host?.allAgents.first { $0.id.agentID == item.agentID }?.displayName ?? "An agent"
+            let name = item.resolve(on: host).agentName
             CompanionVoiceNotifications.approvalNeeded(agentName: name, hostName: host?.name ?? "your computer",
                                                        hostID: item.hostID, agentID: item.agentID)
         }

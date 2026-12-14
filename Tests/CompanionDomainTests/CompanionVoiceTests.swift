@@ -644,6 +644,63 @@ import Testing
         #expect(h.controller.phase == .live)
     }
 
+    @Test func attentionResolutionCoversNormalAgentHelperAndUnknownWithoutLeakingIDs() {
+        let projectTarget = CompanionTarget(hostID: "host-a", projectID: "proj-1", agentID: "durable_builder_1")
+        let builder = CompanionAgent(id: projectTarget, name: "Builder", subtitle: "", status: .approval)
+        let dispatcherTarget = CompanionTarget(hostID: "host-a", projectID: CompanionDispatcher.defaultProjectID, agentID: "durable_disp_1")
+        let dispatcher = CompanionAgent(id: dispatcherTarget, name: "Coordinator", subtitle: "", status: .working, isDispatcher: true)
+        let helperApproval = CompanionApproval(id: "req-1", toolName: "Bash", summary: "Run tests", title: "Run tests",
+                                               options: [.init(id: "allow", label: "Allow", kind: .allowOnce),
+                                                         .init(id: "deny", label: "Deny", kind: .rejectOnce)])
+        let helper = CompanionDispatcherHelperPermission(hostID: "host-a", agentID: "durable_helper_1", label: "Build helper", approval: helperApproval)
+        let blankLabelHelper = CompanionDispatcherHelperPermission(hostID: "host-a", agentID: "durable_helper_blank", label: "   ", approval: helperApproval)
+        let lifecycleHelper = CompanionHelperRequest(id: "hreq-1", hostID: "host-a", projectID: "proj-1", kind: .dispose,
+                                                     requesterID: "durable_builder_1", requesterName: "Builder",
+                                                     helperID: "durable_lifecycle_helper", helperName: "Audit helper", summary: "Dispose helper")
+        var host = CompanionHost(id: "host-a", name: "Studio", endpoint: "", connection: .connected,
+                                 projects: [.init(id: "proj-1", name: "Repo", agents: [builder])])
+        host.dispatcher = .init(enabled: true, agent: dispatcher)
+        host.dispatcherHelperPermissions = [helper, blankLabelHelper]
+        host.helperRequests = [lifecycleHelper]
+
+        let normal = CompanionVoiceAttention(hostID: "host-a", agentID: "durable_builder_1").resolve(on: host)
+        #expect(normal.target == projectTarget)
+        #expect(normal.helperPermission == nil)
+        #expect(normal.agentName == "Builder")
+
+        let disp = CompanionVoiceAttention(hostID: "host-a", agentID: "durable_disp_1").resolve(on: host)
+        #expect(disp.target == dispatcherTarget)
+        #expect(disp.helperPermission == nil)
+        #expect(disp.agentName == "Coordinator")
+
+        let resolvedHelper = CompanionVoiceAttention(hostID: "host-a", agentID: "durable_helper_1").resolve(on: host)
+        #expect(resolvedHelper.target == nil)
+        #expect(resolvedHelper.helperPermission == helper)
+        #expect(resolvedHelper.agentName == "Build helper")
+
+        let resolvedBlankHelper = CompanionVoiceAttention(hostID: "host-a", agentID: "durable_helper_blank").resolve(on: host)
+        #expect(resolvedBlankHelper.target == nil)
+        #expect(resolvedBlankHelper.helperPermission == blankLabelHelper)
+        #expect(resolvedBlankHelper.agentName == "Dispatcher helper")
+
+        let resolvedLifecycle = CompanionVoiceAttention(hostID: "host-a", agentID: "durable_lifecycle_helper").resolve(on: host)
+        #expect(resolvedLifecycle.target == nil)
+        #expect(resolvedLifecycle.helperPermission == nil)
+        #expect(resolvedLifecycle.agentName == "Audit helper")
+
+        let unknown = CompanionVoiceAttention(hostID: "host-a", agentID: "durable_1793551471435_unlisted").resolve(on: host)
+        #expect(unknown.target == nil)
+        #expect(unknown.helperPermission == nil)
+        #expect(unknown.agentName == CompanionVoiceAttention.fallbackAgentName)
+        #expect(!unknown.agentName.contains("durable_"))
+
+        let wrongHost = CompanionVoiceAttention(hostID: "host-other", agentID: "durable_builder_1").resolve(on: host)
+        #expect(wrongHost.target == nil && wrongHost.helperPermission == nil && wrongHost.agentName == CompanionVoiceAttention.fallbackAgentName)
+
+        let noHost = CompanionVoiceAttention(hostID: "host-a", agentID: "durable_builder_1").resolve(on: nil)
+        #expect(noHost.target == nil && noHost.helperPermission == nil && noHost.agentName == CompanionVoiceAttention.fallbackAgentName)
+    }
+
     @Test func teardownOnSettingOffUnpairBackgroundAndTermination() async {
         for stop in 0..<4 {
             let h = VoiceHarness()
