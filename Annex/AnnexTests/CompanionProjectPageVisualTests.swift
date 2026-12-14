@@ -21,7 +21,32 @@ import ClubhouseTransport
         }
     }
 
+    /// #623: negative-path remote callback counting must never use an inverted XCTestExpectation, whose
+    /// over-fulfill raises an Objective-C exception inside Swift async and aborts the test runner.
+    func testNegativePathRemoteSpyCountsMultipleUnexpectedCallbacksWithoutCrashing() async throws {
+        let observed = try await observeRemoteCallbacks(expectedCount: 0) { record in
+            Task { @MainActor in record() }
+            Task { @MainActor in record() }
+        }
+        XCTAssertEqual(observed, 2, "Both unexpected callbacks are counted cleanly with no expectation crash")
+    }
+
     private enum StateMenuTransition { case unlink, relink, migrate, currentSingle, currentLegacy }
+
+    private func observeRemoteCallbacks(expectedCount: Int, schedule: (@escaping @MainActor () -> Void) -> Void) async throws -> Int {
+        var count = 0
+        schedule { count += 1 }
+        if expectedCount > 0 {
+            for _ in 0..<250 where count < expectedCount {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            for _ in 0..<5 { await Task.yield() }
+        } else {
+            try await Task.sleep(for: .milliseconds(100))
+            for _ in 0..<5 { await Task.yield() }
+        }
+        return count
+    }
 
     private func assertStateMenuAction(_ transition: StateMenuTransition, shared: Bool) async throws {
         let store = CompanionStore(service: CompanionPreviewService())
@@ -62,15 +87,11 @@ import ClubhouseTransport
         let permitsChange = transition == .currentSingle || transition == .currentLegacy
         let expectedLocal = permitsChange && !shared ? 2 : 0
         let expectedRemote = permitsChange && shared ? 2 : 0
-        var localChanges = 0, remoteChanges = 0
-        let remote = expectation(description: "Only the current menu's shared-state callbacks may run")
-        remote.isInverted = expectedRemote == 0
-        remote.expectedFulfillmentCount = max(1, expectedRemote)
-        menu.change(local: { localChanges += 1; preferences.togglePinned(key) },
-                    remote: { remoteChanges += 1; remote.fulfill() })
-        menu.change(local: { localChanges += 1; preferences.markInactive(key) },
-                    remote: { remoteChanges += 1; remote.fulfill() })
-        await fulfillment(of: [remote], timeout: expectedRemote == 0 ? 0.1 : 5)
+        var localChanges = 0
+        let remoteChanges = try await observeRemoteCallbacks(expectedCount: expectedRemote) { record in
+            menu.change(local: { localChanges += 1; preferences.togglePinned(key) }, remote: { record() })
+            menu.change(local: { localChanges += 1; preferences.markInactive(key) }, remote: { record() })
+        }
         XCTAssertEqual(localChanges, expectedLocal, "\(transition), shared=\(shared)")
         XCTAssertEqual(remoteChanges, expectedRemote, "\(transition), shared=\(shared)")
         if !permitsChange {
