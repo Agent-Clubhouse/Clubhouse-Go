@@ -10,9 +10,10 @@ import Vision
         cardWidth: CGFloat = 311,
         dynamicType: DynamicTypeSize,
         colorScheme: ColorScheme = .light,
-        theme: CompanionDesktopTheme = .clubhouse,
+        theme: CompanionDesktopTheme? = nil,
         attachmentName: String
     ) throws -> (fittedSize: CGSize, ocrText: String) {
+        let theme = theme ?? .clubhouse
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previous = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene)
@@ -30,7 +31,8 @@ import Vision
             content
                 .frame(width: cardWidth, alignment: .leading)
                 .padding(16)
-                .background(CompanionCardBackground(), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .background(CompanionCardBackground())
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             Spacer()
         }
         .padding(.horizontal, max(0, (windowSize.width - cardWidth) / 2 - 16))
