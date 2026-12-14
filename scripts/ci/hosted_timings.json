@@ -5,6 +5,7 @@
   "CompanionAgentDefaultCacheTests": 0.2,
   "CompanionAgentRowTests": 12.8,
   "CompanionAnimatedGIFRouteTests": 35.0,
+  "CompanionAppRootIsolationTests": 3.0,
   "CompanionAppUpdateViewTests": 8.3,
   "CompanionArtifactExportTests": 0.4,
   "CompanionAvatarRenderingTests": 0.8,
