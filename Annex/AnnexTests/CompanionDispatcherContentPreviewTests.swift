@@ -11,6 +11,7 @@ import AVKit
     override func tearDown() { teardown.reversed().forEach { $0() }; teardown = []; super.tearDown() }
 
     @Observable final class RootChurn {
+        nonisolated deinit {}
         var tick = 0
         var size = CGSize(width: 393, height: 852)
     }
@@ -193,7 +194,7 @@ import AVKit
         try XCTUnwrap(capturedPresenter).open(.image("video"))
 
         let presented = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(15)) {
-            controller.presentedViewController != nil && service.contentReads == 1
+            !CompanionMediaRouteHarness.playerViewControllers(from: controller).isEmpty && service.contentReads == 1
         }
         XCTAssertTrue(presented, "Preview sheet must present at root")
 
@@ -202,7 +203,7 @@ import AVKit
         store.apply(.hosts(hosts))
 
         let dismissed = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(10)) {
-            controller.presentedViewController == nil
+            CompanionMediaRouteHarness.playerViewControllers(from: controller).isEmpty
         }
         XCTAssertTrue(dismissed, "Disabling rich content must still dismiss the root-owned preview sheet")
     }
