@@ -91,6 +91,11 @@ import ClubhouseTransport
         guard start != 0, let counter = counter(for: target) else { return }
         counter.measured(work, nanoseconds: synchronousActivity(work == .transcriptProjection ? .transcriptProjection : .eventApply, since: start))
     }
+    static func endProjection(counter: AnnexPerformanceCounter?, since start: UInt64) {
+        guard start != 0, enabled, foreground else { return }
+        let duration = synchronousActivity(.transcriptProjection, since: start)
+        counter?.measured(.transcriptProjection, nanoseconds: duration)
+    }
     static func incoming(target: CompanionTarget, kind: Record.Event) { counter(for: target)?.incoming(kind) }
     static func applied(_ event: CompanionEvent, since start: UInt64) {
         let target: CompanionTarget

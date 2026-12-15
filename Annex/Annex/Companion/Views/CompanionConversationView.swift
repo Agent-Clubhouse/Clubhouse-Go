@@ -878,7 +878,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
         let _ = CompanionConversationBuildProbe.record?(.timeline, target)
         #endif
         let _ = performanceCounter?.redraw(.transcript)
-        let rows = store.transcriptTimelineRows(for: target)
+        let rows = store.transcriptTimelineRows(for: target, performanceCounter: performanceCounter)
         let viewport = readingViewport
         let renderScope = CompanionStreamRenderIntent.Scope(target: target, sessionID: conversation.sessionID)
         let renderPresentation = renderIntent.beginFrame(scope: renderScope, receipt: renderedSnapshots)

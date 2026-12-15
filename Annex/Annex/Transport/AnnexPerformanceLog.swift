@@ -295,10 +295,11 @@ nonisolated public final class AnnexPerformanceCounter: @unchecked Sendable {
     /// No lookup, hashing, allocation, publication or disk work. Buffers are uniquely owned here.
     @MainActor public func setEnabled(_ value: Bool) { enabled = value }
     @MainActor public func redraw(_ part: AnnexPerformanceRecord.Part) { if enabled { redraws[part.rawValue] += 1; dirty = true } }
-    @MainActor public func incoming(_ kind: AnnexPerformanceRecord.Event) { events[kind.rawValue] += 1; dirty = true }
-    @MainActor public func measured(_ kind: AnnexPerformanceRecord.Work, nanoseconds: UInt64) { work[kind.rawValue].add(nanoseconds: nanoseconds); dirty = true }
+    @MainActor public func incoming(_ kind: AnnexPerformanceRecord.Event) { if enabled { events[kind.rawValue] += 1; dirty = true } }
+    @MainActor public func measured(_ kind: AnnexPerformanceRecord.Work, nanoseconds: UInt64) { if enabled { work[kind.rawValue].add(nanoseconds: nanoseconds); dirty = true } }
     @MainActor public var hasActivity: Bool { dirty }
     @MainActor public func stalled(_ value: AnnexPerformanceRecord.Stall) {
+        guard enabled else { return }
         dirty = true
         if stalls.count < 20 { stalls.append(value) } else { droppedStalls += 1 }
     }

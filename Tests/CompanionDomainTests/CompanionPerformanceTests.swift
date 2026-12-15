@@ -46,6 +46,25 @@ import ClubhouseTransport
         await CompanionPerformance.activate(false)
     }
 
+    @Test func projectionOfAnUnopenedChatCannotPrepareACounterInsideBody() async throws {
+        let store = CompanionStore(service: CompanionPreviewService())
+        let a = CompanionTarget(hostID: "projection-host", projectID: "project", agentID: "open-a")
+        let b = CompanionTarget(hostID: "projection-host", projectID: "project", agentID: "unopened-b")
+        await CompanionPerformance.activate(true)
+        _ = try #require(await CompanionPerformance.open(a))
+        _ = CompanionPerformance.drain(store: store, lowPower: false, thermal: 0)
+        _ = store.timelineRows(for: b)
+        _ = store.transcriptTimelineRows(for: b)
+        _ = store.transcriptTimelineRows(for: b, performanceCounter: nil)
+        #expect(CompanionPerformance.drain(store: store, lowPower: false, thermal: 0).isEmpty)
+        let prepared = try #require(await CompanionPerformance.open(b))
+        _ = store.transcriptTimelineRows(for: b, performanceCounter: prepared)
+        let record = try #require(CompanionPerformance.drain(store: store, lowPower: false, thermal: 0).first)
+        #expect(record.work[AnnexPerformanceRecord.Work.transcriptProjection.rawValue].count == 1)
+        await CompanionPerformance.activate(false)
+        store.stop()
+    }
+
     @Test func firstRedrawAfterCaptureAndClearUsesFreshPreparedState() async throws {
         let store = CompanionStore(service: CompanionPreviewService())
         let target = CompanionTarget(hostID: "clear-host", projectID: "clear-project", agentID: "clear-agent")
@@ -62,6 +81,7 @@ import ClubhouseTransport
         try await CompanionPerformance.persist(stale)
         #expect(try await AnnexPerformanceLog.shared.export().isEmpty)
         original.redraw(.card)
+        _ = store.transcriptTimelineRows(for: target, performanceCounter: original)
         #expect(original.take() == nil)
         let fresh = try #require(await CompanionPerformance.open(target))
         fresh.redraw(.card)
