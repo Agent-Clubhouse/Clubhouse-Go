@@ -80,6 +80,48 @@ nonisolated public struct AnnexDetailedPerformanceRecord: Codable, Sendable {
             self.decodeMicroseconds = decodeMicroseconds; self.queueMicroseconds = queueMicroseconds
             self.elapsedMicroseconds = elapsedMicroseconds
         }
+        private static let kinds: [UpdateKind] = [.snapshot, .chatEvent, .status, .catalog, .grant, .network, .other]
+        private static let positions: [ChunkPosition] = [.notChunk, .untrackedChunk, .firstAfterObservedTurnStart, .firstObservedChunk, .laterChunk]
+        /// Private fixed-width field order reduces repeated JSON key/match overhead.
+        /// Export remains the separate named-field schema; no field is dropped.
+        public func encode(to encoder: Encoder) throws {
+            guard projection.maxMicroseconds <= projection.totalMicroseconds,
+                  application.maxMicroseconds <= application.totalMicroseconds,
+                  let kind = Self.kinds.firstIndex(of: kind), let position = Self.positions.firstIndex(of: chunkPosition) else { throw AnnexDiagnosticsFailure.corrupt }
+            var values = encoder.unkeyedContainer()
+            try values.encode(kind); try values.encode(event.rawValue); try values.encode(receipt)
+            try values.encode(bytes); try values.encode(decodeMicroseconds); try values.encode(queueMicroseconds); try values.encode(elapsedMicroseconds)
+            try values.encode(projection.count); try values.encode(projection.totalMicroseconds)
+            try values.encode(projection.totalMicroseconds - projection.maxMicroseconds)
+            try values.encode(application.count); try values.encode(application.totalMicroseconds)
+            try values.encode(application.totalMicroseconds - application.maxMicroseconds)
+            try values.encode(projectionObservation == .measured ? 1 : 0); try values.encode(applicationObservation == .measured ? 1 : 0)
+            try values.encode(applicationExpected); try values.encode(position)
+        }
+        public init(from decoder: Decoder) throws {
+            var values = try decoder.unkeyedContainer()
+            guard values.count == 17 else { throw AnnexDiagnosticsFailure.corrupt }
+            let kind = try values.decode(Int.self), event = try values.decode(Int.self)
+            guard Self.kinds.indices.contains(kind), let event = AnnexPerformanceRecord.Event(rawValue: event) else { throw AnnexDiagnosticsFailure.corrupt }
+            self.init(kind: Self.kinds[kind], event: event, receipt: try values.decodeIfPresent(AnnexDiagnosticsLocalCorrelation.self),
+                bytes: try values.decode(UInt64.self), decodeMicroseconds: try values.decode(UInt64.self),
+                queueMicroseconds: try values.decode(UInt64.self), elapsedMicroseconds: try values.decode(UInt64.self))
+            projection.count = try values.decode(Int.self); projection.totalMicroseconds = try values.decode(UInt64.self)
+            let projectionDifference = try values.decode(UInt64.self)
+            application.count = try values.decode(Int.self); application.totalMicroseconds = try values.decode(UInt64.self)
+            let applicationDifference = try values.decode(UInt64.self)
+            guard projectionDifference <= projection.totalMicroseconds, applicationDifference <= application.totalMicroseconds else { throw AnnexDiagnosticsFailure.corrupt }
+            projection.maxMicroseconds = projection.totalMicroseconds - projectionDifference
+            application.maxMicroseconds = application.totalMicroseconds - applicationDifference
+            let projectionState = try values.decode(Int.self), applicationState = try values.decode(Int.self)
+            guard (0...1).contains(projectionState), (0...1).contains(applicationState) else { throw AnnexDiagnosticsFailure.corrupt }
+            projectionObservation = projectionState == 1 ? .measured : .notObservedAtCapture
+            applicationObservation = applicationState == 1 ? .measured : .notObservedAtCapture
+            applicationExpected = try values.decode(Bool.self)
+            let position = try values.decode(Int.self)
+            guard Self.positions.indices.contains(position), values.isAtEnd else { throw AnnexDiagnosticsFailure.corrupt }
+            chunkPosition = Self.positions[position]
+        }
     }
     public struct Work: Codable, Sendable {
         public var activity: Activity
@@ -197,7 +239,7 @@ nonisolated public struct AnnexDetailedPerformanceRecord: Codable, Sendable {
         public init() {}
         public var isEmpty: Bool { coalesced == 0 && updates == 0 && critical == 0 && phaseJoins == 0 }
     }
-    public var schema: UInt16 = 2
+    public var schema: UInt16 = 3
     public var session: Label
     public internal(set) var sequence: UInt64 = 0
     public let captureGeneration: AnnexDiagnosticsCaptureGeneration

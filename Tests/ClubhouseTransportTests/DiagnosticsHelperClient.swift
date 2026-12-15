@@ -46,3 +46,23 @@ struct DiagnosticsHelperClient {
         process.waitUntilExit(); try? output.fileHandleForReading.close()
     }
 }
+
+/// Pipe reads must stop at newline, not wait to fill an arbitrary read length
+/// while the deliberately stopped crash fixture still owns its stdout pipe.
+func diagnosticsFixtureLine(_ pipe: Pipe) throws -> String {
+    let descriptor = pipe.fileHandleForReading.fileDescriptor
+    let deadline = DispatchTime.now().uptimeNanoseconds + 10_000_000_000
+    var bytes = Data()
+    while bytes.count < 32 {
+        let now = DispatchTime.now().uptimeNanoseconds
+        guard now < deadline else { throw AnnexDiagnosticsFailure.unavailable }
+        var state = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
+        let milliseconds = Int32(max(1, (deadline - now) / 1_000_000))
+        guard poll(&state, 1, milliseconds) > 0 else { throw AnnexDiagnosticsFailure.unavailable }
+        var byte: UInt8 = 0
+        guard Darwin.read(descriptor, &byte, 1) == 1 else { throw AnnexDiagnosticsFailure.corrupt }
+        bytes.append(byte)
+        if byte == 10 { return String(decoding: bytes, as: UTF8.self) }
+    }
+    throw AnnexDiagnosticsFailure.oversized
+}

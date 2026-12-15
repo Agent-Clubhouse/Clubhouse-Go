@@ -187,7 +187,7 @@ nonisolated public struct AnnexDiagnosticsExportTransform {
                      session: nil, chat: label, screen: value.screen, agentKind: value.agentKind, provider: value.provider, payload: .interval(payload))
     }
     public mutating func transform(_ value: AnnexDetailedPerformanceRecord) throws -> AnnexDiagnosticsExportRecord {
-        guard value.schema == 2 else { throw AnnexDiagnosticsFailure.unsupportedSchema }
+        guard value.schema == 3 else { throw AnnexDiagnosticsFailure.unsupportedSchema }
         let payload: AnnexDiagnosticsExportRecord.Payload
         switch value.payload {
         case .lifecycle(let phase, let build): payload = .lifecycle(phase, build)

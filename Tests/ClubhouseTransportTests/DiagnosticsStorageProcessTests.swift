@@ -16,13 +16,7 @@ struct DiagnosticsStorageProcessTests {
         process.standardInput = FileHandle.nullDevice; process.standardOutput = output; process.standardError = FileHandle.nullDevice
         try process.run(); return (process, output)
     }
-    private func fixedLine(_ pipe: Pipe) throws -> String {
-        let descriptor = pipe.fileHandleForReading.fileDescriptor
-        var state = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
-        guard poll(&state, 1, 10_000) > 0 else { throw AnnexDiagnosticsFailure.unavailable }
-        let bytes = try pipe.fileHandleForReading.read(upToCount: 32) ?? Data()
-        return String(decoding: bytes, as: UTF8.self)
-    }
+    private func fixedLine(_ pipe: Pipe) throws -> String { try diagnosticsFixtureLine(pipe) }
     private func stop(_ process: Process) {
         if process.isRunning { kill(process.processIdentifier, SIGKILL) }
         process.waitUntilExit()
@@ -40,9 +34,11 @@ struct DiagnosticsStorageProcessTests {
         let oldSalt = try Data(contentsOf: saltURL)
         let (interrupted, checkpoint) = try start(["interrupt", root.path, String(phase)])
         defer { stop(interrupted) }
-        #expect(try fixedLine(checkpoint) == "READY\n")
+        let ready = try fixedLine(checkpoint)
+        try #require(ready == "READY\n")
         // Kill the exact stopped fixture process. No application, simulator,
         // device, host process or named agent is restarted by this test.
+        kill(interrupted.processIdentifier, SIGKILL)
         stop(interrupted)
         #expect(interrupted.terminationReason == .uncaughtSignal)
         if phase == 0 { #expect(try Data(contentsOf: saltURL) == oldSalt) }

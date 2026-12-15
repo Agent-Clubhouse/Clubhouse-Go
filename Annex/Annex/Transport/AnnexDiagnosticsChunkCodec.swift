@@ -2,6 +2,9 @@ import Foundation
 #if canImport(Compression)
 import Compression
 #endif
+#if canImport(zlib)
+import zlib
+#endif
 
 /// Strict fixed framing shared by persistence and the Mac helper. Private stored
 /// headers contain generation/time bounds for metadata-only scans. Export headers
@@ -35,15 +38,25 @@ nonisolated public enum AnnexDiagnosticsChunkCodec {
         public let endOffset: UInt64
     }
     private static func payload(_ plain: Data) -> (Data, UInt8) {
-        #if canImport(Compression)
-        var compressed = Data(count: plain.count + 64)
-        let count = compressed.withUnsafeMutableBytes { output in
-            plain.withUnsafeBytes { input in
-                compression_encode_buffer(output.baseAddress!.assumingMemoryBound(to: UInt8.self), output.count,
-                    input.baseAddress!.assumingMemoryBound(to: UInt8.self), input.count, nil, COMPRESSION_ZLIB)
+        #if canImport(zlib)
+        var stream = z_stream()
+        guard deflateInit2_(&stream, Z_BEST_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY,
+            zlibVersion(), Int32(MemoryLayout<z_stream>.size)) == Z_OK else { return (plain, 0) }
+        defer { deflateEnd(&stream) }
+        // A result that cannot fit below the plain size is stored uncompressed.
+        // This bounds the output allocation without trusting compressBound input.
+        var compressed = Data(count: plain.count)
+        let status = compressed.withUnsafeMutableBytes { destination in
+            plain.withUnsafeBytes { source in
+                stream.next_in = UnsafeMutablePointer(mutating: source.baseAddress!.assumingMemoryBound(to: UInt8.self))
+                stream.avail_in = uInt(source.count)
+                stream.next_out = destination.baseAddress!.assumingMemoryBound(to: UInt8.self)
+                stream.avail_out = uInt(destination.count)
+                return deflate(&stream, Z_FINISH)
             }
         }
-        if count > 0 && count < plain.count { compressed.count = count; return (compressed, 1) }
+        let count = Int(stream.total_out)
+        if status == Z_STREAM_END, stream.avail_in == 0, count > 0, count < plain.count { compressed.count = count; return (compressed, 1) }
         #endif
         return (plain, 0)
     }
@@ -106,26 +119,26 @@ nonisolated public enum AnnexDiagnosticsChunkCodec {
         try handle.seek(toOffset: header.payloadOffset)
         guard let payload = try handle.read(upToCount: header.encodedBytes), payload.count == header.encodedBytes else { throw AnnexDiagnosticsFailure.corrupt }
         if !header.compressed { return payload }
-        #if canImport(Compression)
-        // The raw-buffer API silently truncates when dst is too small. One guard
-        // byte plus the stream END/source-consumed checks reject that case and
-        // trailing compressed data, while allocation stays <=512KiB+1.
-        let stream = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
-        guard compression_stream_init(stream, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else { stream.deallocate(); throw AnnexDiagnosticsFailure.corrupt }
-        defer { compression_stream_destroy(stream); stream.deallocate() }
+        #if canImport(zlib)
+        // libCompression may consume a suffix beyond the deflate end marker.
+        // zlib exposes exact input/output counters; one guard byte distinguishes
+        // an oversized expansion from a correctly sized, fully consumed stream.
+        var stream = z_stream()
+        guard inflateInit2_(&stream, -MAX_WBITS, zlibVersion(), Int32(MemoryLayout<z_stream>.size)) == Z_OK else { throw AnnexDiagnosticsFailure.corrupt }
+        defer { inflateEnd(&stream) }
         var output = Data(count: header.decodedBytes + 1)
         let status = output.withUnsafeMutableBytes { destination in
             payload.withUnsafeBytes { source in
-                stream.pointee.dst_ptr = destination.baseAddress!.assumingMemoryBound(to: UInt8.self)
-                stream.pointee.dst_size = destination.count
-                stream.pointee.src_ptr = source.baseAddress!.assumingMemoryBound(to: UInt8.self)
-                stream.pointee.src_size = source.count
-                return compression_stream_process(stream, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
+                stream.next_in = UnsafeMutablePointer(mutating: source.baseAddress!.assumingMemoryBound(to: UInt8.self))
+                stream.avail_in = uInt(source.count)
+                stream.next_out = destination.baseAddress!.assumingMemoryBound(to: UInt8.self)
+                stream.avail_out = uInt(destination.count)
+                return inflate(&stream, Z_FINISH)
             }
         }
-        guard stream.pointee.dst_size > 0 else { throw AnnexDiagnosticsFailure.oversized }
-        guard status == COMPRESSION_STATUS_END, stream.pointee.src_size == 0,
-              output.count - stream.pointee.dst_size == header.decodedBytes else { throw AnnexDiagnosticsFailure.corrupt }
+        guard UInt64(stream.total_out) <= UInt64(header.decodedBytes) else { throw AnnexDiagnosticsFailure.oversized }
+        guard status == Z_STREAM_END, stream.avail_in == 0,
+              UInt64(stream.total_out) == UInt64(header.decodedBytes) else { throw AnnexDiagnosticsFailure.corrupt }
         output.count = header.decodedBytes
         return output
         #else

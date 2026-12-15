@@ -164,7 +164,10 @@ they are never passed through or silently assigned to the current generation.
 Stored DLG3 headers are 61 bytes: fixed magic/flags, encoded/decoded lengths, local
 first/last ordinals, private wall-time bounds and private generation. Export DGE3
 headers are 29 bytes, with no slots for private wall clocks or generation. Streaming
-inflation uses at most 512 KiB plus one guard byte and requires exact end-of-stream,
+raw-deflate encoding uses zlib level 9 off main. Private record schema 3 stores each
+update as a fixed 17-field numeric/enum array, with total-minus-max deltas that
+reconstruct the exact phase maxima. Public export keeps named fields. Older private
+payload schemas fail closed. Inflation uses at most 512 KiB plus one guard byte and requires exact end-of-stream,
 consumed input and decoded length, rejecting bombs, suffixes and truncation.
 
 Scan numeric chunk headers at restart; do not inflate the whole ring to discover
@@ -181,7 +184,9 @@ The observed pre-consolidation fixture (three records per update) used 5301.58 B
 joins projection/application phases only for the SAME locally minted incoming
 update, without adding overlapping wall and synchronous timings. Missing phases
 remain explicitly unobserved; a phase after drain/drop remains a separate correlated
-latePhase record; failed joins are counted. The new retention result is pending.
+latePhase record; failed joins are counted. The first consolidation measured 3781.38 B/s: 16 MiB 73.95 min (1.23 hours).
+This remains below target. The compact private schema and level-9 encoding result
+is pending; these changes preserve all distinct updates and all measured fields.
 Aim >=2 hours; reduce low-value coalesced frequency first. If still below 2 hours,
 report the real duration rather than increase beyond 16 MiB or silently drop waves.
 

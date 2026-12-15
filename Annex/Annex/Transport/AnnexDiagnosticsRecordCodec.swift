@@ -17,12 +17,17 @@ nonisolated public enum AnnexDiagnosticsRecordCodec {
             }
         }
     }
+    private struct Version: Decodable { let v: UInt16 }
     public static func decode(_ bytes: Data) throws -> AnnexDetailedPerformanceRecord {
         guard bytes.count <= recordBytes else { throw AnnexDiagnosticsFailure.oversized }
+        let version: Version
+        do { version = try JSONDecoder().decode(Version.self, from: bytes) }
+        catch { throw AnnexDiagnosticsFailure.corrupt }
+        guard version.v == 3 else { throw AnnexDiagnosticsFailure.unsupportedSchema }
         let value: AnnexDetailedPerformanceRecord
         do { value = try JSONDecoder().decode(AnnexDetailedPerformanceRecord.self, from: bytes) }
         catch { throw AnnexDiagnosticsFailure.corrupt }
-        guard value.schema == 2 else { throw AnnexDiagnosticsFailure.unsupportedSchema }
+        guard value.schema == 3 else { throw AnnexDiagnosticsFailure.unsupportedSchema }
         guard value.unixMilliseconds >= 0, value.unixMilliseconds <= 253_402_300_799_999 else { throw AnnexDiagnosticsFailure.corrupt }
         switch value.payload {
         case .interval(let base): try AnnexDiagnosticsExportTransform.validate(base)

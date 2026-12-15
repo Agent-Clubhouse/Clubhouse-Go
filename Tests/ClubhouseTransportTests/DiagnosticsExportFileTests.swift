@@ -158,9 +158,35 @@ struct DiagnosticsExportFileTests {
             let header = try #require(try AnnexDiagnosticsChunkCodec.header(handle: reader, offset: 0, limit: UInt64(bytes.count), kind: .stored))
             #expect(throws: expected) { try AnnexDiagnosticsChunkCodec.decode(header, handle: reader) }
         }
-        var trailing = valid; trailing.append(0)
-        set(trailing.count - 61, at: 5, in: &trailing)
-        try reject(trailing, expected: .corrupt)
+        let suffixes: [[UInt8]] = [[0], [1], [255], [0, 0, 0], [68, 76, 71, 51]]
+        for suffix in suffixes {
+            var trailing = valid; trailing.append(contentsOf: suffix)
+            set(trailing.count - 61, at: 5, in: &trailing)
+            try reject(trailing, expected: .corrupt)
+        }
+        var concatenated = valid; concatenated.append(valid.dropFirst(61))
+        set(concatenated.count - 61, at: 5, in: &concatenated)
+        try reject(concatenated, expected: .corrupt)
+        var tooSmall = valid; set(plain.count - 1, at: 9, in: &tooSmall)
+        try reject(tooSmall, expected: .oversized)
+        var tooLarge = valid; set(plain.count + 1, at: 9, in: &tooLarge)
+        try reject(tooLarge, expected: .corrupt)
+        // Every incomplete header/payload boundary remains uncommitted. It may
+        // be discarded, but can never become a decoded/public record.
+        for boundary in 0..<valid.count {
+            let file = directory.appendingPathComponent(UUID().uuidString)
+            try valid.prefix(boundary).write(to: file)
+            let reader = try FileHandle(forReadingFrom: file); defer { try? reader.close() }
+            let header = try AnnexDiagnosticsChunkCodec.header(handle: reader, offset: 0, limit: UInt64(boundary), kind: .stored)
+            #expect(header == nil)
+        }
+        var shortDeclaration = valid; set(valid.count - 62, at: 5, in: &shortDeclaration)
+        try reject(shortDeclaration, expected: .corrupt)
+        var longDeclaration = valid; set(valid.count - 60, at: 5, in: &longDeclaration)
+        let mismatchedFile = directory.appendingPathComponent(UUID().uuidString)
+        try longDeclaration.write(to: mismatchedFile)
+        let mismatchedReader = try FileHandle(forReadingFrom: mismatchedFile); defer { try? mismatchedReader.close() }
+        #expect(try AnnexDiagnosticsChunkCodec.header(handle: mismatchedReader, offset: 0, limit: UInt64(longDeclaration.count), kind: .stored) == nil)
         var truncated = valid; truncated.removeLast()
         set(truncated.count - 61, at: 5, in: &truncated)
         try reject(truncated, expected: .corrupt)

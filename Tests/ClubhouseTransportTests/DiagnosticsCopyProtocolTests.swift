@@ -117,10 +117,8 @@ struct DiagnosticsCopyProtocolTests {
                 if process.isRunning { kill(process.processIdentifier, SIGKILL) }
                 process.waitUntilExit(); try? output.fileHandleForReading.close()
             }
-            var state = pollfd(fd: output.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0)
-            guard poll(&state, 1, 10_000) > 0 else { throw AnnexDiagnosticsFailure.unavailable }
-            let response = try output.fileHandleForReading.read(upToCount: 32) ?? Data()
-            #expect(String(decoding: response, as: UTF8.self) == expected)
+            let line = try diagnosticsFixtureLine(output)
+            try #require(line == expected)
             if killAtCheckpoint { kill(process.processIdentifier, SIGKILL) }
             process.waitUntilExit()
             if !killAtCheckpoint { #expect(process.terminationStatus == 0) }
@@ -133,6 +131,26 @@ struct DiagnosticsCopyProtocolTests {
         #expect(throws: AnnexDiagnosticsFailure.changedDuringRead) { try fixture.step(client, phase: "transform", slot: 0) }
         client.process.waitUntilExit()
         #expect(!FileManager.default.fileExists(atPath: fixture.root.appendingPathComponent("review.diagnostics").path))
+    }
+    @Test func malformedCompressedPayloadCannotPublishAliasesOrLeaveAPreparedArtifact() async throws {
+        let fixture = try await Fixture.make()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let file = fixture.deepDirectory.appendingPathComponent("timeline-0.bin")
+        var data = try Data(contentsOf: file)
+        try #require(data[4] == 1)
+        data.append(contentsOf: [0, 255, 0])
+        let encoded = data.count - 61
+        for index in 0..<4 { data[5 + index] = UInt8(truncatingIfNeeded: encoded >> (index * 8)) }
+        try data.write(to: file, options: .atomic)
+        let client = try DiagnosticsHelperClient(root: fixture.root); defer { client.stop() }
+        try fixture.pass(client, "scan")
+        for slot in 0..<4 { try fixture.step(client, phase: "transform", slot: slot) }
+        #expect(throws: AnnexDiagnosticsFailure.corrupt) { try fixture.step(client, phase: "transform", slot: 4) }
+        client.process.waitUntilExit()
+        #expect(!FileManager.default.fileExists(atPath: fixture.root.appendingPathComponent("review.diagnostics").path))
+        let scope = AnnexDiagnosticsCaptureFence(), snapshot = try await fixture.base.localSnapshot()
+        await #expect(throws: AnnexDiagnosticsFailure.corrupt) { try await fixture.deep.export(base: snapshot, fence: scope.captureToken()) }
+        #expect(!FileManager.default.fileExists(atPath: fixture.deepDirectory.appendingPathComponent("export.diagnostics").path))
     }
     @Test func replacedCommittedPrefixIsNotMistakenForAnAppend() async throws {
         let fixture = try await Fixture.make()
