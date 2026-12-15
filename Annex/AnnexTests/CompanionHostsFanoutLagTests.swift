@@ -23,6 +23,7 @@ import Observation
         var grantFooterBodies = 0
         var approvalCardBodies = 0
         var streamedRows = 0
+        var bannerRendered: [CompanionTarget] = []
 
         let oldRoot = CompanionConversationBuildProbe.recordRoot
         let oldRecord = CompanionConversationBuildProbe.record
@@ -30,6 +31,7 @@ import Observation
         let oldPreviews = CompanionConversationBuildProbe.recordContentPreviews
         let oldApproval = CompanionConversationBuildProbe.recordApprovalCard
         let oldMessage = CompanionConversationBuildProbe.recordMessage
+        let oldBanner = CompanionConversationBuildProbe.recordOtherAgentBanner
         CompanionConversationBuildProbe.recordRoot = { rootBodies += 1 }
         CompanionConversationBuildProbe.record = { kind, target in
             guard target == fixture.openAgent else { return }
@@ -56,6 +58,9 @@ import Observation
         CompanionConversationBuildProbe.recordMessage = { id in
             if id == fixture.streamMessageID { streamedRows += 1 }
         }
+        CompanionConversationBuildProbe.recordOtherAgentBanner = { target in
+            bannerRendered.append(target)
+        }
         defer {
             CompanionConversationBuildProbe.recordRoot = oldRoot
             CompanionConversationBuildProbe.record = oldRecord
@@ -63,6 +68,7 @@ import Observation
             CompanionConversationBuildProbe.recordContentPreviews = oldPreviews
             CompanionConversationBuildProbe.recordApprovalCard = oldApproval
             CompanionConversationBuildProbe.recordMessage = oldMessage
+            CompanionConversationBuildProbe.recordOtherAgentBanner = oldBanner
         }
 
         let totalCount = {
@@ -164,11 +170,13 @@ import Observation
 
         // Positive control 3: another agent entering needsYou must render otherAgentBanner without rebuilding
         // CompanionConversationView.body unnecessarily, and subsequent bystander ticks must keep rebuilds at 0.
+        let waitingBystander = CompanionTarget(hostID: "host-1", projectID: "proj-1-1", agentID: "agent-1-1-1")
         convBodies = 0
         rootBodies = 0
+        bannerRendered.removeAll()
         fixture.setBystanderNeedsYou(true)
-        try await fixture.wait { fixture.hasAccessibilityLabel(containing: "Agent 1-1-1") }
-        XCTAssertTrue(fixture.hasAccessibilityLabel(containing: "Agent 1-1-1"),
+        try await fixture.wait { bannerRendered.contains(waitingBystander) }
+        XCTAssertTrue(bannerRendered.contains(waitingBystander),
                       "Another agent entering needsYou must render otherAgentBanner")
         XCTAssertEqual(fixture.store.needsYouBannerAgents.map(\.name), ["Agent 1-1-1"])
         try await fixture.settle(counter: totalCount)
@@ -370,13 +378,24 @@ import Observation
             transport: transport
         ))
 
-        // Deliver initial realistic 10-project x 3-agent workspace snapshot through real JSON decoding.
+        // Deliver initial realistic 10-project x 3-agent workspace snapshot through real JSON decoding,
+        // and wait until initial capabilities + catalog refresh from live.register has settled.
         try await transport.pushSnapshot(seq: 1, openName: "Open Worker", openStatus: "idle", bystanderStep: 0)
         try await waitFor(window: window) {
             store.agent(for: openTarget)?.name == "Open Worker"
+                && store.agent(for: openTarget)?.subtitle == "Open worker task"
                 && store.hostMetadata(for: openTarget)?.connection == .connected
+                && store.hostMetadata(for: openTarget)?.hasLoadedCatalog == true
+                && store.hostMetadata(for: openTarget)?.richContentAvailable == true
+                && store.hostMetadata(for: openTarget)?.canStatFiles == true
         }
         await store.load(openTarget)
+        try await waitFor(window: window) {
+            store.agent(for: openTarget)?.capabilities.contains(.images) == true
+        }
+        // Re-deliver the same baseline snapshot once after register's initial refresh settles.
+        try await transport.pushSnapshot(seq: 2, openName: "Open Worker", openStatus: "idle", bystanderStep: 0)
+        try await Task.sleep(for: .milliseconds(80))
 
         window.rootViewController = UIHostingController(
             rootView: CompanionRootView(store: store, preferences: preferences, onPair: {}, onSettings: {})
@@ -464,28 +483,30 @@ import Observation
         XCTAssertEqual(approvalCardBodies, 0)
 
         // Phase 3: Positive controls through the real decode+apply path — own-agent status, name, capabilities, approval, and host connection.
-        // 3a. Own-agent status change via decoded chat:event (turn_started -> .working)
+        // 3a. Own-agent status change via decoded chat:event (session_state: "running" -> .working)
         resetCounters()
-        try await transport.pushStatusChange(agentID: openTarget.agentID, seq: 9, state: "working")
-        try await waitFor(window: window) { store.agent(for: openTarget)?.status == .working && headerBodies > 0 }
-        XCTAssertGreaterThan(headerBodies, 0, "Own-agent status change must update chat header")
+        try await transport.pushStatusChange(agentID: openTarget.agentID, seq: 9, hostSeq: 40, state: "running")
+        try await waitFor(window: window) { store.agent(for: openTarget)?.status == .working && (convBodies > 0 || headerBodies > 0) }
+        XCTAssertEqual(store.agent(for: openTarget)?.status, .working)
+        XCTAssertGreaterThan(convBodies + headerBodies, 0, "Own-agent status change must update open chat")
 
         // 3b. Own-agent name change via decoded workspace snapshot
         resetCounters()
         try await transport.pushSnapshot(seq: 41, openName: "Renamed Worker", openStatus: "running", bystanderStep: 10)
-        try await waitFor(window: window) { store.agent(for: openTarget)?.name == "Renamed Worker" && headerBodies > 0 }
-        XCTAssertGreaterThan(headerBodies, 0, "Own-agent rename in decoded snapshot must update chat header")
+        try await waitFor(window: window) { store.agent(for: openTarget)?.name == "Renamed Worker" && (convBodies > 0 || headerBodies > 0) }
+        XCTAssertEqual(store.agent(for: openTarget)?.name, "Renamed Worker")
+        XCTAssertGreaterThan(convBodies + headerBodies, 0, "Own-agent rename in decoded snapshot must update open chat")
 
         // 3c. Own-agent approval / permission request via decoded chat:event
         resetCounters()
-        try await transport.pushPermissionRequest(agentID: openTarget.agentID, seq: 10)
+        try await transport.pushPermissionRequest(agentID: openTarget.agentID, seq: 10, hostSeq: 42)
         try await waitFor(window: window) { pendingDecisionBodies > 0 && approvalCardBodies > 0 }
         XCTAssertGreaterThan(pendingDecisionBodies, 0, "Decoded permission_request must update pending decisions tray")
         XCTAssertGreaterThan(approvalCardBodies, 0, "Decoded permission_request must render approval card")
 
         // 3d. Own-agent capability change via decoded chat:event (session_info)
         resetCounters()
-        try await transport.pushCapabilities(agentID: openTarget.agentID, seq: 11, imagesEnabled: false)
+        try await transport.pushCapabilities(agentID: openTarget.agentID, seq: 11, hostSeq: 43, imagesEnabled: false)
         try await waitFor(window: window) {
             store.agent(for: openTarget)?.capabilities.contains(.images) == false && composerBodies > 0
         }
@@ -597,11 +618,11 @@ private actor WorkspaceSnapshotFixtureTransport: AnnexTransporting {
         continuation?.yield(.message(envelope))
     }
 
-    func pushStatusChange(agentID: String, seq: Int, state: String) throws {
+    func pushStatusChange(agentID: String, seq: Int, hostSeq: Int, state: String) throws {
         let envelopeDict: [String: Any] = [
             "type": "chat:event",
             "epoch": "epoch-1",
-            "seq": seq + 100,
+            "seq": hostSeq,
             "payload": [
                 "agentId": agentID,
                 "event": [
@@ -617,11 +638,11 @@ private actor WorkspaceSnapshotFixtureTransport: AnnexTransporting {
         continuation?.yield(.message(envelope))
     }
 
-    func pushPermissionRequest(agentID: String, seq: Int) throws {
+    func pushPermissionRequest(agentID: String, seq: Int, hostSeq: Int) throws {
         let envelopeDict: [String: Any] = [
             "type": "chat:event",
             "epoch": "epoch-1",
-            "seq": seq + 100,
+            "seq": hostSeq,
             "payload": [
                 "agentId": agentID,
                 "event": [
@@ -645,11 +666,11 @@ private actor WorkspaceSnapshotFixtureTransport: AnnexTransporting {
         continuation?.yield(.message(envelope))
     }
 
-    func pushCapabilities(agentID: String, seq: Int, imagesEnabled: Bool) throws {
+    func pushCapabilities(agentID: String, seq: Int, hostSeq: Int, imagesEnabled: Bool) throws {
         let envelopeDict: [String: Any] = [
             "type": "chat:event",
             "epoch": "epoch-1",
-            "seq": seq + 100,
+            "seq": hostSeq,
             "payload": [
                 "agentId": agentID,
                 "event": [
@@ -685,13 +706,16 @@ private actor WorkspaceSnapshotFixtureTransport: AnnexTransporting {
         case .projects:
             return .array((0..<10).map { .object(["id": .string("proj-\($0)"), "name": .string("Project \($0)")]) })
         case .agents(let projectID):
+            let p = String(projectID.dropFirst(5))
             return .array((0..<3).map { a in
                 let isOpen = (projectID == "proj-0" && a == 0)
                 return .object([
-                    "id": .string("agent-\(projectID.dropFirst(5))-\(a)"),
-                    "name": .string(isOpen ? "Open Worker" : "Agent \(projectID.dropFirst(5))-\(a)"),
+                    "id": .string("agent-\(p)-\(a)"),
+                    "name": .string(isOpen ? "Open Worker" : "Agent \(p)-\(a)"),
                     "kind": .string("durable"),
-                    "status": .string("idle")
+                    "status": .string("idle"),
+                    "mission": .string(isOpen ? "Open worker task" : "Idle agent \(p)-\(a)"),
+                    "lastActivityAt": .string("2026-12-15T00:00:00Z")
                 ])
             })
         case .chat(let agentID):

@@ -535,6 +535,9 @@ struct CompanionConversationView: View, Equatable {
     @ViewBuilder private var otherAgentBanner: some View {
         // Compare by agent, not list entry: a desktop can list one agent under more than one project.
         if let other = store.needsYouBannerAgents.first(where: { $0.id.agentID != target.agentID || $0.id.hostID != target.hostID }) {
+            #if DEBUG
+            let _ = CompanionConversationBuildProbe.recordOtherAgentBanner?(other.id)
+            #endif
             if compactAccessibilityHeader {
                 // Keep the other chat actionable without letting its banner consume this chat's viewport.
                 Button { openAgent(other.id) } label: {
