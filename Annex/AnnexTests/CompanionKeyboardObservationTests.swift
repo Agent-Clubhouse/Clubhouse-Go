@@ -4,6 +4,114 @@ import Combine
 @testable import ClubhouseGo
 
 @MainActor final class CompanionKeyboardObservationTests: XCTestCase {
+    func testReentrantLayoutPublicationLeavesBothMountedReadersAtCommittedValue() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let host = UIHostingController(rootView: AnyView(Color.clear))
+        window.frame = scene.screen.bounds; window.rootViewController = host; window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+        func render() async throws {
+            for _ in 0..<5 { window.layoutIfNeeded(); try await Task.sleep(for: .milliseconds(20)) }
+        }
+        // Either subscriber may receive the outer event first. Each ordering must finish at the owner.
+        for iteration in 0..<8 {
+            let layout = CompanionTranscriptLayoutState(atLatest: true)
+            var received: [Int: CompanionTranscriptLayoutState.Value] = [:]
+            var triggered = false
+            func reenter(_ sample: CompanionTranscriptLayoutState.Value) {
+                if !triggered && !sample.atLatest && sample.limit == nil {
+                    triggered = true
+                    layout.limit = 123
+                }
+            }
+            let first = layout.changes.sink(receiveValue: reenter)
+            defer { first.cancel() }
+            host.rootView = AnyView(HStack {
+                CompanionTranscriptLayoutReader(layout: layout) { sample in
+                    let _ = received[0] = sample
+                    Color.clear.frame(width: 1, height: 1)
+                }
+                CompanionTranscriptLayoutReader(layout: layout) { sample in
+                    let _ = received[1] = sample
+                    Color.clear.frame(width: 1, height: 1)
+                }
+            }.id(iteration))
+            try await render()
+            XCTAssertEqual(received[0], layout.value, "First real reader mounted")
+            XCTAssertEqual(received[1], layout.value, "Second real reader mounted")
+            let second = layout.changes.sink(receiveValue: reenter)
+            defer { second.cancel() }
+            layout.recordAtLatest(false)
+            try await render()
+            XCTAssertTrue(triggered)
+            XCTAssertEqual(layout.value.limit, 123)
+            XCTAssertEqual(received[0], layout.value, "First reader rejects an older outer signal")
+            XCTAssertEqual(received[1], layout.value, "Second reader rejects an older outer signal")
+            // The equality guard deliberately emits nothing for a repeated measurement; no rescue event.
+            layout.limit = 123
+            layout.recordAtLatest(false)
+            try await render()
+            XCTAssertEqual(received[0], layout.value)
+            XCTAssertEqual(received[1], layout.value)
+        }
+    }
+
+    func testReentrantKeyboardPublicationLeavesBothMenusAtCommittedVisibility() async throws {
+        let owner = CompanionKeyboardVisibility.shared
+        NotificationCenter.default.post(name: UIResponder.keyboardWillHideNotification, object: nil)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let host = UIHostingController(rootView: AnyView(Color.clear))
+        let oldProbe = CompanionConversationBuildProbe.recordKeyboardConsumer
+        var received: [String: Bool] = [:]
+        CompanionConversationBuildProbe.recordKeyboardConsumer = { kind, target, value in
+            if case .menus = kind, target.hostID == "reentrant-keyboard" { received[target.agentID] = value }
+        }
+        window.frame = scene.screen.bounds; window.rootViewController = host; window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey()
+            CompanionConversationBuildProbe.recordKeyboardConsumer = oldProbe
+            NotificationCenter.default.post(name: UIResponder.keyboardWillHideNotification, object: nil)
+        }
+        func render() async throws {
+            for _ in 0..<5 { window.layoutIfNeeded(); try await Task.sleep(for: .milliseconds(20)) }
+        }
+        for iteration in 0..<8 {
+            var triggered = false
+            func reenter(_ visible: Bool) {
+                if visible && !triggered {
+                    triggered = true
+                    NotificationCenter.default.post(name: UIResponder.keyboardWillHideNotification, object: nil)
+                }
+            }
+            let first = owner.changes.sink(receiveValue: reenter)
+            defer { first.cancel() }
+            let a = CompanionTarget(hostID: "reentrant-keyboard", projectID: "p", agentID: "first-\(iteration)")
+            let b = CompanionTarget(hostID: "reentrant-keyboard", projectID: "p", agentID: "second-\(iteration)")
+            host.rootView = AnyView(HStack {
+                CompanionKeyboardMenuEnvironment(target: a) { Color.clear.frame(width: 1, height: 1) }
+                CompanionKeyboardMenuEnvironment(target: b) { Color.clear.frame(width: 1, height: 1) }
+            }.id(iteration))
+            try await render()
+            XCTAssertEqual(received[a.agentID], false, "First real menu mounted")
+            XCTAssertEqual(received[b.agentID], false, "Second real menu mounted")
+            let second = owner.changes.sink(receiveValue: reenter)
+            defer { second.cancel() }
+            NotificationCenter.default.post(name: UIResponder.keyboardWillShowNotification, object: nil)
+            try await render()
+            XCTAssertTrue(triggered)
+            XCTAssertFalse(owner.isVisible)
+            XCTAssertEqual(received[a.agentID], owner.isVisible)
+            XCTAssertEqual(received[b.agentID], owner.isVisible)
+            NotificationCenter.default.post(name: UIResponder.keyboardWillHideNotification, object: nil)
+            try await render()
+            XCTAssertEqual(received[a.agentID], owner.isVisible, "An identical notification cannot be needed to repair a reader")
+            XCTAssertEqual(received[b.agentID], owner.isVisible)
+        }
+    }
+
     func testAKeyboardAlreadyVisibleBeforeFirstChatConsumerAttaches() async throws {
         try await exerciseColdAttachment(duringTransition: false)
     }

@@ -55,6 +55,9 @@ struct CompanionTranscriptLayoutReader<Content: View>: View {
     }
 
     var body: some View {
-        content(value).onReceive(layout.changes) { value = $0 }
+        content(value).onReceive(layout.changes) { _ in
+            // A reader can publish again during delivery. Always pull the latest committed value.
+            value = layout.value
+        }
     }
 }

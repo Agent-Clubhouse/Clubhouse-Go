@@ -49,6 +49,9 @@ struct CompanionKeyboardMenuEnvironment<Content: View>: View {
         let _ = CompanionConversationBuildProbe.recordKeyboardConsumer?(.menus, target, visible)
         #endif
         content.environment(\.companionPermissionMenuKeyboardVisible, visible)
-            .onReceive(CompanionKeyboardVisibility.shared.changes) { visible = $0 }
+            .onReceive(CompanionKeyboardVisibility.shared.changes) { _ in
+                // Nested notifications can deliver an older payload after the newer signal.
+                visible = CompanionKeyboardVisibility.shared.isVisible
+            }
     }
 }

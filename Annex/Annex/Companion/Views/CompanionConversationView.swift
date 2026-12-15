@@ -1648,7 +1648,9 @@ private struct CompanionConversationOtherAgentBanner: View {
 
     var body: some View {
         Group { banner }
-            .onReceive(CompanionKeyboardVisibility.shared.changes) { keyboardVisible = $0 }
+            .onReceive(CompanionKeyboardVisibility.shared.changes) { _ in
+                keyboardVisible = CompanionKeyboardVisibility.shared.isVisible
+            }
     }
 
     @ViewBuilder private var banner: some View {
