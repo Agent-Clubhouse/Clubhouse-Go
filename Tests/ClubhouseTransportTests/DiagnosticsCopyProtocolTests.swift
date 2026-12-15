@@ -134,7 +134,13 @@ struct DiagnosticsCopyProtocolTests {
                     var bounds = AnnexDiagnosticsChunkCodec.Bounds(first: .max, last: 0); bounds.include(stored)
                     let frame = try AnnexDiagnosticsChunkCodec.encodeStored(plain, first: 1, last: 1, bounds: bounds, generation: fixture.generation)
                     try frame.write(to: fixture.deepDirectory.appendingPathComponent("timeline-0.bin"), options: .atomic)
-                } else { try await fixture.base.append([invalid]) }
+                } else {
+                    // Both production writers reject invalid metrics. Seed a
+                    // malformed on-disk fixture without bypassing export checks.
+                    var bytes = try AnnexDiagnosticsBaseStorage.encodedHeader(fixture.generation)
+                    bytes.append(try JSONEncoder().encode(AnnexDiagnosticsBaseStorage.Line.record(invalid))); bytes.append(10)
+                    try bytes.write(to: fixture.baseDirectory.appendingPathComponent(AnnexDiagnosticsBaseStorage.filename(0)), options: .atomic)
+                }
                 let scope = AnnexDiagnosticsCaptureFence()
                 await #expect(throws: AnnexDiagnosticsFailure.corrupt) {
                     let snapshot = try await fixture.base.localSnapshot()
