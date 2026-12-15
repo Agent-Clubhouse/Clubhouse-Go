@@ -64,6 +64,7 @@
                 Transport/AnnexAppTelemetry.swift,
                 Transport/AnnexUIAction.swift,
                 Transport/AnnexFeedbackDiagnostics.swift,
+                Transport/AnnexPerformanceLog.swift,
             );
             target = ACF46E212F4A5C73007272FE /* ClubhouseGo */;
         };

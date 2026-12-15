@@ -15,7 +15,7 @@ extension EnvironmentValues {
 extension View {
     /// Shared row menus inherit their actual originating screen. An unadopted surface records no guessed screen.
     func companionTelemetryScreen(_ screen: AnnexUIAction.Screen) -> some View {
-        environment(\.companionTelemetryScreen, screen)
+        environment(\.companionTelemetryScreen, screen).modifier(CompanionPerformanceScreen(screen: screen))
     }
 }
 

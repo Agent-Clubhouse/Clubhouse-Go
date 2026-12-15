@@ -2011,6 +2011,7 @@ import ClubhouseTransport
                     await onNetwork?(hostID, snapshot)
                 }
             case "snapshot":
+                let performanceSnapshotStart = CompanionPerformance.begin()
                 let work = UUID()
                 snapshotWork[hostID] = work
                 defer {
@@ -2028,8 +2029,10 @@ import ClubhouseTransport
                 if payload["ptyHost"]?["platform"]?.string == "win32" { windowsHosts.insert(hostID) } else { windowsHosts.remove(hostID) }
                 let generation = eventGenerations[hostID]
                 let token = projectionOrder[hostID]?.token
+                let performanceFirstSegment = CompanionPerformance.synchronousActivity(.snapshotApply, since: performanceSnapshotStart)
                 let icons = await (iconCatalog[hostID] ?? .init()).applyingSnapshot(envelope, host: hostID, store: iconStore)
                 guard eventGenerations[hostID] == generation, projectionOrder[hostID]?.token == token, hosts[hostID] != nil else { return }
+                let performanceSnapshotResume = CompanionPerformance.begin()
                 iconCatalog[hostID] = icons
                 hosts[hostID]?.snapshotTruncationNotice = CompanionIconCatalog.omissionNotice(envelope)
                 let currentRevision = projectionOrder[hostID]?.snapshotRevision
@@ -2084,6 +2087,7 @@ import ClubhouseTransport
                 if !refreshIncludesHelperRead.contains(hostID) {
                     scheduleDispatcherHelperPermissionRead(hostID: hostID)
                 }
+                AnnexPerformanceIngress.shared.snapshotApplied(nanoseconds: performanceFirstSegment + CompanionPerformance.synchronousActivity(.snapshotApply, since: performanceSnapshotResume))
                 if dispatcherChanged { await refreshDispatcherSettings(hostID: hostID) }
             case "project-links:changed":
                 applyProjectLinks(payload, hostID: hostID)
@@ -2405,6 +2409,7 @@ import ClubhouseTransport
                 trailingStatusRefresh.removeValue(forKey: hostID)?.cancel()
                 dirtyStatusProjects.removeValue(forKey: hostID)
                 let patchMark = statusPatchSequence
+                AnnexPerformanceIngress.shared.restRefresh()
                 let rawProjects = try await transport.read(.projects)
                 let projects = rawProjects["projects"] ?? rawProjects
                 let agents = try await Self.readAgents(Optional(projects).arrayValue, transport: transport)
@@ -2800,6 +2805,7 @@ import ClubhouseTransport
     }
 
     @discardableResult private func applyCatalog(_ payload: AnnexJSON, hostID: String) -> Bool {
+        let performanceStart = CompanionPerformance.begin(); defer { AnnexPerformanceIngress.shared.catalogRebuilt(nanoseconds: CompanionPerformance.synchronousActivity(.snapshotApply, since: performanceStart)) }
         guard var host = hosts[hostID] else { return false }
         var cached: [String: AnnexJSON] = [:]
         for key in ["projects", "agents", "quickAgents", "agentsMeta"] { if let value = payload[key] { cached[key] = value } }
@@ -2937,6 +2943,8 @@ import ClubhouseTransport
         hosts[hostID]?.allAgents.first { $0.id.agentID == agentID }?.id
     }
     private func project(_ event: AnnexJSON, target: CompanionTarget, hostSequence: Int64? = nil, alreadyAdmitted: Bool = false) {
+        let performanceStart = CompanionPerformance.begin(); defer { CompanionPerformance.end(.wireProjection, target: target, since: performanceStart) }
+        CompanionPerformance.incoming(target: target, kind: .init(wireKind: event["type"]?.string))
         if !alreadyAdmitted {
             guard projectionOrder[target.hostID, default: .init()].admitChat(event, target: target, projectedSession: projections[target]?.sessionID, hostSequence: hostSequence) else { return }
         }
