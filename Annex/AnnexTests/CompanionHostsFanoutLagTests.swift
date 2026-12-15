@@ -1,6 +1,7 @@
 import XCTest
 import SwiftUI
 import Observation
+import Vision
 @testable import ClubhouseTransport
 @testable import ClubhouseGo
 
@@ -735,6 +736,8 @@ import Observation
         )
         storeWithReport.apply(.hosts(hostsWithReport))
         storeWithoutReport.apply(.hosts(hostsWithoutReport))
+        XCTAssertEqual(storeWithReport.projectEntries.first?.isLinked, true, "Expected linked project entry for withReport")
+        XCTAssertEqual(storeWithoutReport.projectEntries.first?.isLinked, true, "Expected linked project entry for withoutReport")
 
         var sawLayoutA = false
         var sawLayoutB = false
@@ -822,54 +825,63 @@ import Observation
         hostsWithoutReport[1].connection = .offline
         storeWithReport.apply(.hosts(hostsWithReport))
         storeWithoutReport.apply(.hosts(hostsWithoutReport))
+        XCTAssertEqual(storeWithReport.projectEntries.first?.isLinked, true, "Expected linked project entry for withReport")
+        XCTAssertEqual(storeWithoutReport.projectEntries.first?.isLinked, true, "Expected linked project entry for withoutReport")
 
-        let idWithReport = "project-machine-offline-a-shared"
-        let idWithoutReport = "project-machine-offline-b-shared"
+        let withReportNeedle = "Workstation A offline"
+        let withoutReportNeedle = "Workstation B offline"
 
         windowA.makeKeyAndVisible()
-        try await waitForRow(identifier: idWithReport, in: windowA)
-        let labelWithReport = Self.renderedLabel(forIdentifier: idWithReport, in: windowA)
-        if labelWithReport == nil {
-            print("HOME_LAST_SEEN_DIAG window=A visibleIDs=\(Self.visibleIdentifiers(in: windowA)) visibleTexts=\(Self.visibleTexts(in: windowA))")
-        }
-        let resolvedWithReport = try XCTUnwrap(labelWithReport, "Expected rendered offline row \(idWithReport) in windowA")
+        let renderedWithReport = try await waitForRenderedText(containing: withReportNeedle, in: windowA)
 
         windowB.makeKeyAndVisible()
-        try await waitForRow(identifier: idWithoutReport, in: windowB)
-        let labelWithoutReport = Self.renderedLabel(forIdentifier: idWithoutReport, in: windowB)
-        if labelWithoutReport == nil {
-            print("HOME_LAST_SEEN_DIAG window=B visibleIDs=\(Self.visibleIdentifiers(in: windowB)) visibleTexts=\(Self.visibleTexts(in: windowB))")
-        }
-        let resolvedWithoutReport = try XCTUnwrap(labelWithoutReport, "Expected rendered offline row \(idWithoutReport) in windowB")
+        let renderedWithoutReport = try await waitForRenderedText(containing: withoutReportNeedle, in: windowB)
 
-        print("HOME_LAST_SEEN withReport=\"\(resolvedWithReport)\" withoutReport=\"\(resolvedWithoutReport)\"")
+        print("HOME_LAST_SEEN withReport=\"\(renderedWithReport)\" withoutReport=\"\(renderedWithoutReport)\"")
 
         XCTAssertTrue(
-            resolvedWithReport.contains("Workstation A offline, seen just now"),
-            "Receipt-only report at T1 must advance last-seen to T1 (expected 'seen just now', got '\(resolvedWithReport)')"
+            renderedWithReport.contains("Workstation A offline, seen just now"),
+            "Receipt-only report at T1 must advance last-seen to T1 (expected 'seen just now', got '\(renderedWithReport)')"
         )
         XCTAssertTrue(
-            resolvedWithoutReport.contains("Workstation B offline, seen 1m ago"),
-            "Negative control: without a report at T1, last-seen must stay at T0 (expected 'seen 1m ago', got '\(resolvedWithoutReport)')"
+            renderedWithoutReport.contains("Workstation B offline, seen 1m ago"),
+            "Negative control: without a report at T1, last-seen must stay at T0 (expected 'seen 1m ago', got '\(renderedWithoutReport)')"
         )
     }
 
-    private func waitForRow(identifier: String, in window: UIWindow, timeout: Duration = .seconds(10)) async throws {
+    private func waitForRenderedText(containing needle: String, in window: UIWindow, timeout: Duration = .seconds(10)) async throws -> String {
         let deadline = ContinuousClock.now + timeout
         var scrolled = false
-        while Self.renderedLabel(forIdentifier: identifier, in: window) == nil {
-            if ContinuousClock.now >= deadline {
-                print("HOME_LAST_SEEN_TIMEOUT id=\(identifier) visibleIDs=\(Self.visibleIdentifiers(in: window)) visibleTexts=\(Self.visibleTexts(in: window))")
-                XCTFail("Row \(identifier) not rendered within \(timeout)")
-                return
-            }
+        var lastText = ""
+        while true {
+            await Task.yield()
             window.layoutIfNeeded()
+            lastText = try Self.renderedText(in: window)
+            if lastText.contains(needle) {
+                return lastText
+            }
+            if ContinuousClock.now >= deadline {
+                print("HOME_LAST_SEEN_TIMEOUT needle=\"\(needle)\" visibleIDs=\(Self.visibleIdentifiers(in: window)) renderedText=\"\(lastText)\"")
+                XCTFail("Rendered text containing '\(needle)' not found within \(timeout): '\(lastText)'")
+                return lastText
+            }
             if !scrolled {
                 Self.scrollListsToBottom(in: window)
                 scrolled = true
             }
-            try await Task.sleep(for: .milliseconds(32))
+            try await Task.sleep(for: .milliseconds(50))
         }
+    }
+
+    private static func renderedText(in window: UIWindow) throws -> String {
+        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([request])
+        return (request.results?.compactMap { $0.topCandidates(1).first?.string } ?? []).joined(separator: " ")
     }
 
     private static func scrollListsToBottom(in root: UIView) {
@@ -910,31 +922,6 @@ import Observation
         return ids
     }
 
-    private static func visibleTexts(in root: UIView) -> [String] {
-        var texts: [String] = []
-        var visited: Set<ObjectIdentifier> = []
-        func visit(_ element: NSObject) {
-            guard visited.insert(ObjectIdentifier(element)).inserted else { return }
-            if let label = element.accessibilityLabel, !label.isEmpty { texts.append(label) }
-            else if let uiLabel = element as? UILabel, let text = uiLabel.text, !text.isEmpty { texts.append(text) }
-            if let view = element as? UIView {
-                for child in view.subviews { visit(child) }
-            }
-            if let children = element.accessibilityElements as? [NSObject] {
-                for child in children { visit(child) }
-            } else {
-                let count = element.accessibilityElementCount()
-                if count != NSNotFound && count > 0 {
-                    for index in 0..<count {
-                        if let child = element.accessibilityElement(at: index) as? NSObject { visit(child) }
-                    }
-                }
-            }
-        }
-        visit(root)
-        return texts
-    }
-
     private static func accessibilityIdentifier(of element: NSObject) -> String? {
         if let identifiable = element as? UIAccessibilityIdentification {
             return identifiable.accessibilityIdentifier
@@ -944,65 +931,6 @@ import Observation
             return value
         }
         return nil
-    }
-
-    private static func renderedLabel(forIdentifier identifier: String, in root: UIView) -> String? {
-        func text(of element: NSObject) -> String? {
-            if let label = element.accessibilityLabel, !label.isEmpty { return label }
-            if let uiLabel = element as? UILabel, let text = uiLabel.text, !text.isEmpty { return text }
-            if let view = element as? UIView {
-                for subview in view.subviews {
-                    if let found = text(of: subview) { return found }
-                }
-            }
-            if let children = element.accessibilityElements as? [NSObject] {
-                for child in children {
-                    if let found = text(of: child) { return found }
-                }
-            } else {
-                let count = element.accessibilityElementCount()
-                if count != NSNotFound && count > 0 {
-                    for index in 0..<count {
-                        if let child = element.accessibilityElement(at: index) as? NSObject,
-                           let found = text(of: child) {
-                            return found
-                        }
-                    }
-                }
-            }
-            return nil
-        }
-
-        var visited: Set<ObjectIdentifier> = []
-        func search(_ element: NSObject) -> String? {
-            guard visited.insert(ObjectIdentifier(element)).inserted else { return nil }
-            if accessibilityIdentifier(of: element) == identifier {
-                return text(of: element)
-            }
-            if let view = element as? UIView {
-                for child in view.subviews {
-                    if let found = search(child) { return found }
-                }
-            }
-            if let children = element.accessibilityElements as? [NSObject] {
-                for child in children {
-                    if let found = search(child) { return found }
-                }
-            } else {
-                let count = element.accessibilityElementCount()
-                if count != NSNotFound && count > 0 {
-                    for index in 0..<count {
-                        if let child = element.accessibilityElement(at: index) as? NSObject,
-                           let found = search(child) {
-                            return found
-                        }
-                    }
-                }
-            }
-            return nil
-        }
-
-        return search(root)
     }
 
     private static func hasActiveTransition(in controller: UIViewController?) -> Bool {
