@@ -42,7 +42,7 @@ struct CompanionSleepConfirmation: ViewModifier {
             }
             Button("Cancel", role: .cancel) { CompanionUIActions.record(.cancel, on: screen) }
         } message: {
-            Text("This stops the agent's session on \(store.host(for: target)?.name ?? "the computer"). Wait for Sleeping before changing its provider. Starting again is a separate action.")
+            Text("This stops the agent's session on \(store.hostMetadata(for: target)?.name ?? "the computer"). Wait for Sleeping before changing its provider. Starting again is a separate action.")
         }
     }
 }

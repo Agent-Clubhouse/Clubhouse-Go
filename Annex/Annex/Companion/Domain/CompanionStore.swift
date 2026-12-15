@@ -7,17 +7,26 @@ import Observation
 @MainActor @Observable final class CompanionStore {
     // Concrete service/persistence ownership is reviewed in docs/isolated-deinit.md.
     nonisolated deinit {}
-    var hosts: [CompanionHost] = [] {
-        didSet {
-            rawHosts = hosts
-            let present = !hosts.isEmpty
+    var hosts: [CompanionHost] {
+        get { access(keyPath: \.hosts); return rawHosts }
+        set { setHosts(newValue, publish: true) }
+    }
+    /// Non-observable storage for `hosts` so lazy per-host/per-agent slices seed without subscribing to `hosts`
+    /// and receipt-only revision updates on identical snapshots do not trigger monolithic `store.hosts` invalidations.
+    @ObservationIgnored private var rawHosts: [CompanionHost] = []
+
+    private func setHosts(_ next: [CompanionHost], publish: Bool) {
+        let oldValue = rawHosts
+        if publish {
+            withMutation(keyPath: \.hosts) { rawHosts = next }
+            let present = !rawHosts.isEmpty
             if hasHosts != present { hasHosts = present }
             reconcileFileStatHosts(previous: oldValue); rebuildProjectCatalog()
             synchronizeHostObservationStates()
+        } else {
+            rawHosts = next
         }
     }
-    /// Non-observable mirror of `hosts` so lazy per-host/per-agent slices seed without subscribing to `hosts`.
-    @ObservationIgnored private var rawHosts: [CompanionHost] = []
     @ObservationIgnored private var hostStates: [String: CompanionHostState] = [:]
     @ObservationIgnored private var agentStates: [CompanionTarget: CompanionAgentState] = [:]
     /// Narrow presence flag so root overlays do not re-evaluate on every agent status or catalog update (#1204).
@@ -58,9 +67,19 @@ import Observation
         hostState(forHostID: target.hostID).senderResolver
     }
 
-    private static func exactHostsEqual(_ lhs: [CompanionHost], _ rhs: [CompanionHost]) -> Bool {
-        guard lhs == rhs else { return false }
+    /// Compares all rendered host state while ignoring local receipt-fencing revision UUIDs that
+    /// `CompanionLiveService` rotates on every snapshot (`projectStateRevision`, `appUpdateRevision`,
+    /// `appUpdateEventRevision`), preserving exact UTF-8 equality on editable Dispatcher settings.
+    private static func exactVisibleHostsEqual(_ lhs: [CompanionHost], _ rhs: [CompanionHost]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
         for (a, b) in zip(lhs, rhs) {
+            var normalizedA = a
+            var normalizedB = b
+            normalizedA.projectStateRevision = nil
+            normalizedB.projectStateRevision = nil
+            normalizedA.appUpdateRevision = b.appUpdateRevision
+            normalizedA.appUpdateEventRevision = b.appUpdateEventRevision
+            guard normalizedA == normalizedB else { return false }
             if !CompanionHostState.exactSettingsEqual(a.dispatcherSettings, b.dispatcherSettings) {
                 return false
             }
@@ -121,7 +140,7 @@ import Observation
 
     /// Build at snapshot mutation time, outside SwiftUI's deep List/context-menu accumulation.
     private func rebuildProjectCatalog() {
-        cachedProjectCatalog = .init(hosts: hosts, links: projectLinks?.projectLinks ?? [])
+        cachedProjectCatalog = .init(hosts: rawHosts, links: projectLinks?.projectLinks ?? [])
         projectCatalogRevision &+= 1
     }
     var projectLinks: AnnexProjectLinks? {
@@ -2855,8 +2874,8 @@ import Observation
                 }
                 let previous = hosts.first { $0.id == host.id }
                 if previous?.controlEpoch != host.controlEpoch || !host.canCheckAppUpdate {
-                    appUpdateCheckAttempts[host.id] = nil
-                    appUpdateChecksAlreadyRunning[host.id] = nil
+                    if appUpdateCheckAttempts[host.id] != nil { appUpdateCheckAttempts[host.id] = nil }
+                    if appUpdateChecksAlreadyRunning[host.id] != nil { appUpdateChecksAlreadyRunning[host.id] = nil }
                     notices[.appUpdateCheck(hostID: host.id)] = nil
                 } else if let revision = appUpdateChecksAlreadyRunning[host.id],
                           revision != host.appUpdateRevision || previous?.connection != host.connection {
@@ -2897,8 +2916,10 @@ import Observation
                 return host
             }
             clearRemovedChats(in: hosts)
-            if !Self.exactHostsEqual(self.hosts, hosts) {
-                self.hosts = hosts
+            if Self.exactVisibleHostsEqual(rawHosts, hosts) {
+                setHosts(hosts, publish: false)
+            } else {
+                setHosts(hosts, publish: true)
             }
             let linkSources = hosts.filter { $0.canLinkProjects && $0.projectLinks != nil }
             let connectedLinkSources = linkSources.filter { $0.connection.canOperate }

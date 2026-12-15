@@ -49,7 +49,6 @@ struct CompanionConversationView: View, Equatable {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.companionPalette) private var palette
-    @Environment(\.companionOpenAgent) private var openAgent
     @Environment(\.companionAgentSettings) private var agentSettings
     @Environment(\.companionSendFeedback) private var sendFeedback
     @Environment(\.companionVoiceReturn) private var voiceReturn
@@ -253,7 +252,13 @@ struct CompanionConversationView: View, Equatable {
                     }
                     .frame(maxWidth: .infinity)
                     .clipped()
-                    VStack(spacing: 0) { otherAgentBanner }
+                    VStack(spacing: 0) {
+                        CompanionConversationOtherAgentBanner(
+                            store: store,
+                            target: target,
+                            compactAccessibilityHeader: compactAccessibilityHeader
+                        )
+                    }
                         .frame(maxWidth: .infinity)
                 }
                 .padding(.top, verticalSizeClass == .compact ? 0 : Self.headerPillClearance)
@@ -529,35 +534,6 @@ struct CompanionConversationView: View, Equatable {
         #endif
         // Reset only recovery presentation when a retained page becomes inactive; never reset transcript identity.
         return banner.id(CompanionRecoveryPresentationID(target: presentedTarget, isActive: showsActions && isVisible != false))
-    }
-
-    /// While the app is open there are no system banners, so another agent that needs you shows here.
-    @ViewBuilder private var otherAgentBanner: some View {
-        // Compare by agent, not list entry: a desktop can list one agent under more than one project.
-        if let other = store.needsYouBannerAgents.first(where: { $0.id.agentID != target.agentID || $0.id.hostID != target.hostID }) {
-            #if DEBUG
-            let _ = CompanionConversationBuildProbe.recordOtherAgentBanner?(other.id)
-            #endif
-            if compactAccessibilityHeader {
-                // Keep the other chat actionable without letting its banner consume this chat's viewport.
-                Button { openAgent(other.id) } label: {
-                    Label("\(other.name) \(other.status == .failed ? "hit an error" : "needs you")", systemImage: other.status.symbol)
-                        .font(.caption).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 16).frame(minHeight: 44)
-                        .companionFloatingSurface(interactive: true)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("View \(other.name), \(other.status == .failed ? "hit an error" : "needs you")")
-                .padding(.horizontal, 16).padding(.bottom, 6)
-            } else {
-                CompanionGlassBanner(systemImage: other.status.symbol,
-                                     text: Text("**\(other.name)** \(other.status == .failed ? "hit an error" : "needs you")")) {
-                    Button("View") { openAgent(other.id) }
-                        .accessibilityLabel("View \(other.name)")
-                }
-                .padding(.bottom, 6)
-            }
-        }
     }
 
     /// Read here, in this view's body, so the transcript's body never observes `store.hosts` (#1127).
@@ -1656,6 +1632,44 @@ private struct CompanionConversationActivityLine: View {
                 .accessibilityLabel("\(agent.displayName), \(live ? (rawActivity(at: context.date, snapshot: chrome.activity) ?? activity) : "Last seen \(agent.status.label.lowercased())")")
                 .accessibilityAddTraits(.isStaticText)
                 .accessibilityIdentifier("companion-chat-activity")
+            }
+        }
+    }
+}
+
+/// While the app is open there are no system banners, so another agent that needs you shows here.
+/// Isolated from `CompanionConversationView.body` so `store.needsYouBannerAgents` updates render immediately
+/// without rebuilding the conversation, composer, or content previews.
+private struct CompanionConversationOtherAgentBanner: View {
+    @Bindable var store: CompanionStore
+    let target: CompanionTarget
+    let compactAccessibilityHeader: Bool
+    @Environment(\.companionOpenAgent) private var openAgent
+
+    var body: some View {
+        // Compare by agent, not list entry: a desktop can list one agent under more than one project.
+        if let other = store.needsYouBannerAgents.first(where: { $0.id.agentID != target.agentID || $0.id.hostID != target.hostID }) {
+            #if DEBUG
+            let _ = CompanionConversationBuildProbe.recordOtherAgentBanner?(other.id)
+            #endif
+            if compactAccessibilityHeader {
+                // Keep the other chat actionable without letting its banner consume this chat's viewport.
+                Button { openAgent(other.id) } label: {
+                    Label("\(other.name) \(other.status == .failed ? "hit an error" : "needs you")", systemImage: other.status.symbol)
+                        .font(.caption).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16).frame(minHeight: 44)
+                        .companionFloatingSurface(interactive: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("View \(other.name), \(other.status == .failed ? "hit an error" : "needs you")")
+                .padding(.horizontal, 16).padding(.bottom, 6)
+            } else {
+                CompanionGlassBanner(systemImage: other.status.symbol,
+                                     text: Text("**\(other.name)** \(other.status == .failed ? "hit an error" : "needs you")")) {
+                    Button("View") { openAgent(other.id) }
+                        .accessibilityLabel("View \(other.name)")
+                }
+                .padding(.bottom, 6)
             }
         }
     }

@@ -405,8 +405,11 @@ import Observation
         window.makeKeyAndVisible()
         try await waitFor(window: window) { navigation != nil }
         navigation?.wrappedValue.open(openTarget, hosts: store.hosts, projects: store.projectEntries)
-        try await waitFor(window: window) { convBodies > 0 && composerBodies > 0 && contentPreviewsBodies > 0 }
-        try await settleCounter(window: window) {
+        try await waitFor(window: window) {
+            convBodies > 0 && composerBodies > 0 && contentPreviewsBodies > 0
+                && headerBodies > 0 && timelineBodies > 0 && pendingDecisionBodies > 0
+        }
+        try await settleCounter(window: window, requiredQuietFrames: 30) {
             rootBodies + convBodies + contentPreviewsBodies + composerBodies + timelineBodies + headerBodies + pendingDecisionBodies + grantFooterBodies
         }
 
@@ -431,7 +434,7 @@ import Observation
             unchangedHostsInvalidations += 1
         }
         for step in 1...10 {
-            try await transport.pushSnapshot(seq: step + 1, openName: "Open Worker", openStatus: "idle", bystanderStep: 0)
+            try await transport.pushSnapshot(seq: step + 2, openName: "Open Worker", openStatus: "idle", bystanderStep: 0)
             window.layoutIfNeeded()
             try await Task.sleep(for: .milliseconds(25))
         }
@@ -533,14 +536,14 @@ import Observation
         }
     }
 
-    private func settleCounter(window: UIWindow, counter: () -> Int) async throws {
+    private func settleCounter(window: UIWindow, requiredQuietFrames: Int = 8, counter: () -> Int) async throws {
         var last = counter(), quiet = 0
-        for _ in 0..<120 {
+        for _ in 0..<180 {
             window.layoutIfNeeded()
             try await Task.sleep(for: .milliseconds(16))
             let current = counter()
             if current == last { quiet += 1 } else { quiet = 0; last = current }
-            if quiet >= 8 { return }
+            if quiet >= requiredQuietFrames { return }
         }
     }
 }
@@ -700,8 +703,15 @@ private actor WorkspaceSnapshotFixtureTransport: AnnexTransporting {
                 "controlAuth": .string("mtls-pinned-client"),
                 "controlAvailable": .bool(true),
                 "idempotency": .object(["scope": .string("client"), "maxEntries": .integer(256), "ttlMs": .integer(60000)]),
-                "commands": .array(["chat.send", "chat.approve", "chat.cancel", "agent.start"].map(AnnexJSON.string)),
-                "chatContent": .object(["version": .integer(1), "enabled": .bool(true), "stat": .bool(true)])
+                "commands": .array(["chat.send", "chat.permission", "chat.question", "chat.interrupt", "agent.start"].map(AnnexJSON.string)),
+                "richContent": .object(["enabled": .bool(true)]),
+                "chatStat": .object(["version": .integer(1), "path": .string("/api/v1/mobile/agents/{agentId}/stat")]),
+                "attachments": .object([
+                    "version": .integer(1),
+                    "imageTypes": .array([.string("image/png"), .string("image/jpeg")]),
+                    "maxImageBytes": .integer(5_000_000),
+                    "maxCount": .integer(4)
+                ])
             ])
         case .projects:
             return .array((0..<10).map { .object(["id": .string("proj-\($0)"), "name": .string("Project \($0)")]) })
@@ -723,17 +733,24 @@ private actor WorkspaceSnapshotFixtureTransport: AnnexTransporting {
                 "agentId": .string(agentID),
                 "sessionId": .string("live-session"),
                 "lastSeq": .integer(3),
-                "capabilities": .object(["images": .bool(true), "interrupt": .bool(true)]),
                 "events": .array([
                     .object([
                         "sessionId": .string("live-session"),
                         "seq": .integer(1),
+                        "type": .string("session_started"),
+                        "data": .object([
+                            "capabilities": .object(["images": .bool(true), "interrupt": .bool(true)])
+                        ])
+                    ]),
+                    .object([
+                        "sessionId": .string("live-session"),
+                        "seq": .integer(2),
                         "type": .string("user_message"),
                         "data": .object(["id": .string("u-1"), "text": .string("Inspect workspace")])
                     ]),
                     .object([
                         "sessionId": .string("live-session"),
-                        "seq": .integer(2),
+                        "seq": .integer(3),
                         "type": .string("assistant_message"),
                         "data": .object(["id": .string("a-1"), "text": .string("Standing by.")])
                     ])

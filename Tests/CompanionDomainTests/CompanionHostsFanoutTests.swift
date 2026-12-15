@@ -158,10 +158,21 @@ import Testing
             hostsFired += 1
         }
 
+        var latestProjectRevision: UUID?
+        var latestAppUpdateRevision = hosts[0].appUpdateRevision
         for _ in 0..<10 {
+            let projectRevision = UUID()
+            let updateRevision = UUID()
+            hosts[0].projectStateRevision = projectRevision
+            hosts[0].appUpdateRevision = updateRevision
+            hosts[0].appUpdateEventRevision = UUID()
+            latestProjectRevision = projectRevision
+            latestAppUpdateRevision = updateRevision
             store.apply(.hosts(hosts))
         }
-        #expect(hostsFired == 0, "Re-applying an identical hosts snapshot must not publish store.hosts or metadata")
+        #expect(hostsFired == 0, "Re-applying an identical hosts snapshot (even with rotated receipt revisions) must not publish store.hosts or metadata")
+        #expect(store.hosts.first?.projectStateRevision == latestProjectRevision, "Receipt-fencing projectStateRevision must still advance on identical snapshots")
+        #expect(store.hosts.first?.appUpdateRevision == latestAppUpdateRevision, "Receipt-fencing appUpdateRevision must still advance on identical snapshots")
 
         // Negative control: a real change in the snapshot DOES publish store.hosts.
         hosts[0].projects[0].agents[1].status = .working

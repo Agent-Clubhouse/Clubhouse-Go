@@ -120,7 +120,6 @@
           "helperRequestsInFlight": "Set < String >",
           "historyGenerations": "[ CompanionTarget : HistoryLoadOwner ]",
           "homeDecisionItems": "[ CompanionTarget : [ CompanionTimelineItem ] ]",
-          "hosts": "[ CompanionHost ]",
           "imagesRefused": "[ CompanionTarget : String ]",
           "isShutDown": "Bool",
           "justCreated": "CompanionTarget ?",
