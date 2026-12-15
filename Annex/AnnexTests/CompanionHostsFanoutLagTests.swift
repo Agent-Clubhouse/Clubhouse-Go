@@ -1,7 +1,7 @@
 import XCTest
 import SwiftUI
 import Observation
-import ClubhouseTransport
+@testable import ClubhouseTransport
 @testable import ClubhouseGo
 
 /// Regression tests and simulator hitch measurements for monolithic `store.hosts` fanout into the open chat:
