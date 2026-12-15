@@ -189,6 +189,9 @@ jobs:
     env:
       # Coverage instrumentation and its ratchet run off pull requests and merge groups (and under `ci:full`).
       COVERAGE: ${{ (github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.changes.outputs.full == 'true' }}
+      # Experimental Swift Testing parallelization cap (verified in swift-testing release/6.3 / Xcode 26.5, Testing Library 1902).
+      # Keeps concurrent test cases at 2x the 3-core macos-26 runner so queued tests wait outside .timeLimit and fixture storms (#1234).
+      SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: "6"
     steps:
       - uses: actions/checkout@v4
 
@@ -227,6 +230,7 @@ jobs:
             swift --version
             xcodebuild -version
             sw_vers
+            printf 'SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=%s\n' "${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-unset}"
           } 2>&1 | tee swift-test-toolchain.log
 
       - name: Test transport package
