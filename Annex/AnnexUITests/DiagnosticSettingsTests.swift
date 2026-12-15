@@ -108,6 +108,53 @@ import XCTest
         app.terminate()
     }
 
+    func testLocalPerformanceRequiresReviewAndCancelShareClearReleaseTheLease() {
+        continueAfterFailure = false
+        let app = launchReadyApplication(arguments: ["--companion-root-ui-testing", "--ui-testing-fast"])
+        app.buttons["Settings"].tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10))
+        let diagnostics = app.buttons["settings-connection-diagnostics"]
+        for _ in 0..<6 { if diagnostics.isHittable { break }; app.swipeUp() }
+        XCTAssertTrue(diagnostics.isHittable); diagnostics.tap()
+        XCTAssertTrue(app.navigationBars["Diagnostics"].waitForExistence(timeout: 5))
+        let detailed = app.switches["diagnostics.detailed-capture"]
+        for _ in 0..<6 { if detailed.isHittable { break }; app.swipeUp() }
+        XCTAssertTrue(detailed.isHittable)
+        if detailed.value as? String != "1" { detailed.tap() }
+        let review = app.buttons["Review local performance log"]
+        let summary = app.descendants(matching: .any).matching(identifier: "diagnostics-performance-review").firstMatch
+        let share = app.buttons["diagnostics-performance-share"]
+        let native = app.descendants(matching: .any).matching(identifier: "diagnostics-performance-native-share").firstMatch
+        func openReview() {
+            for _ in 0..<3 { if review.isHittable { break }; app.swipeUp() }
+            XCTAssertTrue(review.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+            review.tap()
+            XCTAssertTrue(summary.waitForExistence(timeout: 10))
+            XCTAssertTrue(share.exists)
+            XCTAssertFalse(native.exists, "Preparing/reviewing never automatically opens sharing")
+        }
+        openReview()
+        app.buttons["Close"].tap()
+        XCTAssertTrue(summary.waitForNonExistence(timeout: 5))
+        openReview() // A cancelled review releases its one temporary artifact.
+        share.tap()
+        XCTAssertTrue(native.waitForExistence(timeout: 10))
+        let close = app.buttons.matching(NSPredicate(format: "label == 'Close'")).firstMatch
+        XCTAssertTrue(close.isHittable); close.tap()
+        XCTAssertTrue(native.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(summary.waitForNonExistence(timeout: 10))
+        openReview() // A cancelled native share also releases the lease.
+        app.buttons["Close"].tap()
+        let clear = app.buttons["Clear captured diagnostics"]
+        XCTAssertTrue(clear.waitForExistence(timeout: 5)); clear.tap()
+        openReview() // Clear renews identities without leaving an exportBusy lease.
+        app.buttons["Close"].tap()
+        if detailed.value as? String == "1" { detailed.tap() }
+        openReview() // Frozen post-Clear records remain exportable after capture stops.
+        app.buttons["Close"].tap()
+        app.terminate()
+    }
+
     private func exportedRecords(_ app: XCUIApplication) throws -> [[String: Any]] {
         let text = app.staticTexts["diagnostics-export-json"]
         XCTAssertTrue(text.waitForExistence(timeout: 5))

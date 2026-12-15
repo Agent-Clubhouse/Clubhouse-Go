@@ -434,3 +434,9 @@ constructors isolate fixture stores from each other's Clear probes. The detailed
 writer remains an actor, and its export file writer is a value holding a file
 handle with explicit finish/cancel on the owning off-main caller. No new
 actor-isolated app class or UI teardown waiver is added.
+
+`AnnexDetailedPerformanceAdmissionState` is a nonisolated transport owner. Its
+NSLock protects scalar admission state, opaque numeric identity metadata and a
+bounded value-record buffer. It retains no UI owner, callback, task or IO handle.
+Its empty nonisolated deinit requires no executor hop or teardown side effect;
+production owns one static instance and package fixtures own separate instances.

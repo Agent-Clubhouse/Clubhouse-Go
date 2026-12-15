@@ -4,6 +4,7 @@ import Testing
 
 @Suite("Detailed performance privacy and staging", .serialized)
 struct DetailedPerformanceTests {
+    private let admission = AnnexDetailedPerformanceAdmissionState()
     private let fixtures = ["DISTINCTIVE_CHAT_CONTENT_7429", "DISTINCTIVE_TOOL_OUTPUT_8591", "user_private_1297",
         "host_private_7503", "project_private_5219", "agent_private_7781", "/private/distinctive/file.secret",
         "https://distinctive.invalid/private", "TOKEN_DO_NOT_LOG_2251", "RAW_ERROR_DO_NOT_LOG_5383"]
@@ -63,10 +64,13 @@ struct DetailedPerformanceTests {
         #expect(other.chat != exportedDeep.chat && other.session != exportedDeep.session)
     }
     @Test func localReceiptNeverEntersWireAndDecodeDoesNotIncludeAdmissionDelay() throws {
-        AnnexDetailedPerformanceAdmission.setActive(true)
-        defer { AnnexDetailedPerformanceAdmission.setActive(false) }
-        let receipt = try #require(AnnexDetailedPerformanceAdmission.receipt(bytes: 42, receivedNanoseconds: 100, decodedNanoseconds: 500))
+        admission.setActive(true)
+        defer { admission.setActive(false) }
+        let receipt = try #require(admission.receipt(bytes: 42, receivedNanoseconds: 100, decodedNanoseconds: 500))
         #expect(receipt.decodeNanoseconds == 400)
+        #expect(admission.isCurrent(receipt))
+        admission.configure(session: .random(), generation: .random(), originNanoseconds: DispatchTime.now().uptimeNanoseconds)
+        #expect(!admission.isCurrent(receipt))
         var envelope = AnnexEnvelope(type: "snapshot")
         envelope.performanceReceipt = receipt
         let encoded = String(decoding: try JSONEncoder().encode(envelope), as: UTF8.self)
@@ -74,9 +78,9 @@ struct DetailedPerformanceTests {
         #expect(try JSONDecoder().decode(AnnexEnvelope.self, from: Data(encoded.utf8)).performanceReceipt == nil)
     }
     @Test func localCorrelationsJoinWithinExportOnly() throws {
-        AnnexDetailedPerformanceAdmission.setActive(true)
-        defer { AnnexDetailedPerformanceAdmission.setActive(false) }
-        let receipt = try #require(AnnexDetailedPerformanceAdmission.receipt(bytes: 42, receivedNanoseconds: DispatchTime.now().uptimeNanoseconds))
+        admission.setActive(true)
+        defer { admission.setActive(false) }
+        let receipt = try #require(admission.receipt(bytes: 42, receivedNanoseconds: DispatchTime.now().uptimeNanoseconds))
         let update = record(.update(.init(kind: .chatEvent, receipt: receipt.ordinal)))
         var work = record(.work(.init(.wireProjection, receipt: receipt.ordinal, elapsedMicroseconds: 55)))
         work.session = update.session
@@ -127,9 +131,9 @@ struct DetailedPerformanceTests {
         #expect(buffer.count == 0 && buffer.pendingBytes == 0 && buffer.dropped.isEmpty)
     }
     @Test func sameUpdatePhasesJoinWithoutAddingOverlappingDurationsAndLatePhaseIsExplicit() throws {
-        AnnexDetailedPerformanceAdmission.setActive(true)
-        defer { AnnexDetailedPerformanceAdmission.setActive(false) }
-        let receipt = try #require(AnnexDetailedPerformanceAdmission.receipt(bytes: 200, receivedNanoseconds: DispatchTime.now().uptimeNanoseconds)).ordinal
+        admission.setActive(true)
+        defer { admission.setActive(false) }
+        let receipt = try #require(admission.receipt(bytes: 200, receivedNanoseconds: DispatchTime.now().uptimeNanoseconds)).ordinal
         var update = AnnexDetailedPerformanceRecord.Update(kind: .chatEvent, receipt: receipt, elapsedMicroseconds: 500)
         update.projection.add(nanoseconds: 300_000); update.projectionObservation = .measured; update.applicationExpected = true
         var buffer = AnnexDetailedPerformanceBuffer()
@@ -150,28 +154,28 @@ struct DetailedPerformanceTests {
         #expect(result.delivery == .latePhase && result.correlation != nil)
     }
     @Test func networkScopesPauseFenceOldGenerationsAndFlattenSensitiveRoutes() throws {
-        defer { AnnexDetailedPerformanceAdmission.setActive(false) }
+        defer { admission.setActive(false) }
         let origin = DispatchTime.now().uptimeNanoseconds
-        AnnexDetailedPerformanceAdmission.configure(session: .random(), generation: .random(), originNanoseconds: origin)
-        AnnexDetailedPerformanceAdmission.setActive(true)
-        let beforeBackground = try #require(AnnexDetailedPerformanceAdmission.beginNetwork(.catalog))
-        AnnexDetailedPerformanceAdmission.setActive(false)
-        AnnexDetailedPerformanceAdmission.finishNetwork(beforeBackground, phase: .completed)
-        #expect(AnnexDetailedPerformanceAdmission.drainTransport().records.isEmpty)
-        AnnexDetailedPerformanceAdmission.configure(session: .random(), generation: .random(), originNanoseconds: origin)
-        AnnexDetailedPerformanceAdmission.setActive(true)
-        let beforeClear = try #require(AnnexDetailedPerformanceAdmission.beginNetwork(.history))
-        AnnexDetailedPerformanceAdmission.configure(session: .random(), generation: .random(), originNanoseconds: origin)
-        AnnexDetailedPerformanceAdmission.finishNetwork(beforeClear, phase: .completed)
-        #expect(AnnexDetailedPerformanceAdmission.drainTransport().records.isEmpty)
+        admission.configure(session: .random(), generation: .random(), originNanoseconds: origin)
+        admission.setActive(true)
+        let beforeBackground = try #require(admission.beginNetwork(.catalog))
+        admission.setActive(false)
+        admission.finishNetwork(beforeBackground, phase: .completed)
+        #expect(admission.drainTransport().records.isEmpty)
+        admission.configure(session: .random(), generation: .random(), originNanoseconds: origin)
+        admission.setActive(true)
+        let beforeClear = try #require(admission.beginNetwork(.history))
+        admission.configure(session: .random(), generation: .random(), originNanoseconds: origin)
+        admission.finishNetwork(beforeClear, phase: .completed)
+        #expect(admission.drainTransport().records.isEmpty)
         let routes: [AnnexReadRoute] = [.chatContent(agentID: fixtures[5], mediaRef: nil, filePath: fixtures[6]),
             .chatLink(agentID: fixtures[5], href: fixtures[7]), .gitDiff(projectID: fixtures[4], filePath: fixtures[6], staged: false)]
         for route in routes {
             #expect(route.localPerformanceEndpoint == .other)
-            let scope = AnnexDetailedPerformanceAdmission.beginNetwork(route.localPerformanceEndpoint)
-            AnnexDetailedPerformanceAdmission.finishNetwork(scope, phase: .completed, bytes: 123)
+            let scope = admission.beginNetwork(route.localPerformanceEndpoint)
+            admission.finishNetwork(scope, phase: .completed, bytes: 123)
         }
-        let records = AnnexDetailedPerformanceAdmission.drainTransport().records
+        let records = admission.drainTransport().records
         #expect(records.count == routes.count)
         for record in records {
             #expect(record.uptimeMicroseconds < 10_000_000)
@@ -201,8 +205,8 @@ struct DetailedPerformanceTests {
         let writer = AnnexDetailedPerformanceLog(directory: directory)
         let generation = AnnexDiagnosticsCaptureGeneration.random(), session = AnnexPerformanceRecord.ChatID.random()
         let chats = (0..<8).map { _ in AnnexPerformanceRecord.ChatID.random() }
-        AnnexDetailedPerformanceAdmission.setActive(true)
-        defer { AnnexDetailedPerformanceAdmission.setActive(false) }
+        admission.setActive(true)
+        defer { admission.setActive(false) }
         var random = SystemRandomNumberGenerator(), ordinal = 0, modelSecond = 0, offsetMicroseconds = 0
         func item(_ payload: AnnexDetailedPerformanceRecord.Payload, chat: AnnexPerformanceRecord.ChatID? = nil) -> AnnexDetailedPerformanceRecord {
             ordinal += 1
@@ -217,7 +221,7 @@ struct DetailedPerformanceTests {
             var batch: [AnnexDetailedPerformanceRecord] = []
             for index in 0..<60 {
                 offsetMicroseconds = index * 1_000_000 / 60
-                let receipt = try #require(AnnexDetailedPerformanceAdmission.receipt(bytes: 0, receivedNanoseconds: DispatchTime.now().uptimeNanoseconds)).ordinal
+                let receipt = try #require(admission.receipt(bytes: 0, receivedNanoseconds: DispatchTime.now().uptimeNanoseconds)).ordinal
                 let chat = chats[Int.random(in: 0..<chats.count, using: &random)]
                 let event: AnnexPerformanceRecord.Event = index % 10 == 0 ? .toolOutput : .textDelta
                 var update = AnnexDetailedPerformanceRecord.Update(kind: .chatEvent, event: event, receipt: receipt,

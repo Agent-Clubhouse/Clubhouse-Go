@@ -101,6 +101,39 @@ struct DiagnosticsCopyProtocolTests {
             #expect(!FileManager.default.fileExists(atPath: fixture.root.appendingPathComponent("review.diagnostics").path))
         }
     }
+    @Test func clearAndProcessRestartDuringPullCannotMixIdentityEpochs() async throws {
+        let fixture = try await Fixture.make()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let client = try DiagnosticsHelperClient(root: fixture.root); defer { client.stop() }
+        try fixture.pass(client, "scan")
+        let executable = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent(".build/debug/diagnostics-storage-probe")
+        func probe(_ arguments: [String], expected: String, killAtCheckpoint: Bool) throws {
+            let process = Process(), output = Pipe()
+            process.executableURL = executable; process.arguments = arguments
+            process.standardInput = FileHandle.nullDevice; process.standardOutput = output; process.standardError = FileHandle.nullDevice
+            try process.run()
+            defer {
+                if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+                process.waitUntilExit(); try? output.fileHandleForReading.close()
+            }
+            var state = pollfd(fd: output.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0)
+            guard poll(&state, 1, 10_000) > 0 else { throw AnnexDiagnosticsFailure.unavailable }
+            let response = try output.fileHandleForReading.read(upToCount: 32) ?? Data()
+            #expect(String(decoding: response, as: UTF8.self) == expected)
+            if killAtCheckpoint { kill(process.processIdentifier, SIGKILL) }
+            process.waitUntilExit()
+            if !killAtCheckpoint { #expect(process.terminationStatus == 0) }
+        }
+        let source = fixture.root.appendingPathComponent("source").path
+        // Kill only the owned fixture process immediately after durable authority
+        // changes, with its old salt deliberately still on disk.
+        try probe(["interrupt", source, "0"], expected: "READY\n", killAtCheckpoint: true)
+        try probe(["recover", source], expected: "RECOVERED\n", killAtCheckpoint: false)
+        #expect(throws: AnnexDiagnosticsFailure.changedDuringRead) { try fixture.step(client, phase: "transform", slot: 0) }
+        client.process.waitUntilExit()
+        #expect(!FileManager.default.fileExists(atPath: fixture.root.appendingPathComponent("review.diagnostics").path))
+    }
     @Test func replacedCommittedPrefixIsNotMistakenForAnAppend() async throws {
         let fixture = try await Fixture.make()
         defer { try? FileManager.default.removeItem(at: fixture.root) }

@@ -179,19 +179,18 @@ import UIKit
         let sessionID: String?
     }
     static func beginUpdate(_ envelope: AnnexEnvelope, target: CompanionTarget?) -> Update? {
-        guard let span = begin() else { return nil }
-        let now = span.start, receipt = envelope.performanceReceipt
-        if let receipt {
-            if activeUpdates.count < 256 { activeUpdates.insert(receipt.ordinal) } else { phaseJoinsDropped &+= 1 }
-        }
-        let received = min(now, receipt?.receivedNanoseconds ?? now), queued = now - received
+        guard let span = begin(), let receipt = envelope.performanceReceipt,
+              AnnexDetailedPerformanceAdmission.isCurrent(receipt) else { return nil }
+        let now = span.start
+        if activeUpdates.count < 256 { activeUpdates.insert(receipt.ordinal) } else { phaseJoinsDropped &+= 1 }
+        let received = min(now, receipt.receivedNanoseconds), queued = now - received
         return Update(span: span, target: target,
             unixMilliseconds: Int64(Date().timeIntervalSince1970 * 1_000) - Int64(queued / 1_000_000),
             relativeMicroseconds: received >= sessionOrigin ? (received - sessionOrigin) / 1_000 : 0,
             value: .init(kind: .init(wireKind: envelope.type),
-                event: .init(wireKind: envelope.payload?["event"]?["type"]?.string), receipt: receipt?.ordinal,
-                bytes: receipt?.bytes ?? 0, decodeMicroseconds: (receipt?.decodeNanoseconds ?? 0) / 1_000,
-                queueMicroseconds: (queued - min(queued, receipt?.decodeNanoseconds ?? 0)) / 1_000),
+                event: .init(wireKind: envelope.payload?["event"]?["type"]?.string), receipt: receipt.ordinal,
+                bytes: receipt.bytes, decodeMicroseconds: receipt.decodeNanoseconds / 1_000,
+                queueMicroseconds: (queued - min(queued, receipt.decodeNanoseconds)) / 1_000),
             sequence: envelope.payload?["event"]?["seq"]?.integer.flatMap(Int.init(exactly:)),
             sessionID: envelope.payload?["event"]?["sessionId"]?.string)
     }

@@ -185,7 +185,11 @@ prepared/export artifact; writer checks generation before committing final outpu
 Late completion cannot publish/write a pre-Clear export or recreate old data.
 Overlapping Clear/export calls serialize or coalesce; review/share uses a leased
 artifact released on completion/cancel. Fresh salt/session material is admitted
-only after Clear completes. No automatic Framebriar attachment/upload, SDK or report
+only after Clear completes. Local receipts also carry an in-memory admission
+owner/epoch; queued pre-Clear or pre-background envelopes cannot be relabeled
+into a later capture. These fields are not Codable wire keys or persisted records.
+Leaving Diagnostics cancels preparation; every write checks task cancellation and
+the shared Clear fence. Share completion is tied to its exact artifact lease. No automatic Framebriar attachment/upload, SDK or report
 format change; the user explicitly reviews/shares/attaches through existing controls.
 
 Mac extraction enumerates ONLY fixed base/deep segment basenames (no salt or
@@ -219,7 +223,9 @@ cleanup paths; corruption/decompression bombs/truncation; count/byte/decoded-wor
 bounds; rotation/restart/order/retention; backup/requested protection; idle/background
 pause; forced stalls with honest activity; exact UI export/lease/cancel path; safe
 script allowlist/argv/generation/cleanup/error tests; simulator extraction round trip;
-paired mounted-chat CPU/frame/input measurements; required full package/hosted/Release/
+an isolated helper peak-resident-memory observation on a full-size ring (numeric
+control reply only, never an exported identity); paired mounted-chat CPU/frame/input
+measurements; required full package/hosted/Release/
 deinit checks and independent privacy/security review of the exact final head.
 
 ## Clear durability and ownership clarification (second design delta)

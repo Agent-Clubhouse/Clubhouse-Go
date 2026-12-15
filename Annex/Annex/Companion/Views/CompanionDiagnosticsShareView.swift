@@ -8,6 +8,7 @@ struct CompanionDiagnosticsShareView: UIViewControllerRepresentable {
     let completed: @MainActor () -> Void
     func makeUIViewController(context: Context) -> UIActivityViewController {
         let controller = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+        controller.view.accessibilityIdentifier = "diagnostics-performance-native-share"
         controller.completionWithItemsHandler = { _, _, _, _ in Task { @MainActor in completed() } }
         return controller
     }

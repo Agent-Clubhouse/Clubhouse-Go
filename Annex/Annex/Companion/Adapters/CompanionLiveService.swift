@@ -2023,7 +2023,7 @@ import ClubhouseTransport
                     await onNetwork?(hostID, snapshot)
                 }
             case "snapshot":
-                let performanceSnapshotStart = CompanionPerformance.begin()
+                let performanceSnapshotStart = CompanionPerformance.begin(), performanceSnapshotFence = AnnexDiagnosticsCaptureFence.capture()
                 let work = UUID()
                 snapshotWork[hostID] = work
                 defer {
@@ -2100,7 +2100,7 @@ import ClubhouseTransport
                     scheduleDispatcherHelperPermissionRead(hostID: hostID)
                 }
                 let detailedApplyDuration = performanceFirstSegment + CompanionPerformance.synchronousActivity(.snapshotApply, since: performanceSnapshotResume)
-                AnnexPerformanceIngress.shared.snapshotApplied(nanoseconds: detailedApplyDuration)
+                if AnnexDiagnosticsCaptureFence.isCurrent(performanceSnapshotFence) { AnnexPerformanceIngress.shared.snapshotApplied(nanoseconds: detailedApplyDuration) }
                 CompanionDetailedPerformance.snapshotApplied(detailedUpdate, nanoseconds: detailedApplyDuration)
                 if dispatcherChanged { await refreshDispatcherSettings(hostID: hostID) }
             case "project-links:changed":
