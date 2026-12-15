@@ -33,7 +33,8 @@ import ClubhouseTransport
         let store = CompanionStore(service: CompanionPreviewService())
         let target = CompanionTarget(hostID: "fixture", projectID: "fixture", agentID: "fixture")
         await CompanionPerformance.activate(true)
-        defer { CompanionPerformance.enabled = true; store.stop() }
+        CompanionPerformance.visibleTarget = target
+        defer { CompanionPerformance.enabled = true; CompanionPerformance.visibleTarget = nil; store.stop() }
         let iterations = 2_000
         func cpu() -> Double {
             var time = timespec()
@@ -51,6 +52,7 @@ import ClubhouseTransport
                 store.apply(.textDelta(target, messageID: "stream", text: " chunk", sequence: i + 2))
                 CompanionPerformance.redraw(.card, target: target)
                 CompanionPerformance.redraw(.transcript, target: target)
+                if i % 600 == 599 { _ = CompanionPerformance.drain(store: store, lowPower: false, thermal: 0) }
             }
             return cpu() - start
         }

@@ -508,6 +508,7 @@ struct CompanionToolTitle: View {
 
 /// No child view, content link scan or Markdown parse exists until this row opens.
 struct CompanionActivityCard: View, Equatable {
+    @Environment(\.companionPerformanceTarget) private var performanceTarget
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.parts == rhs.parts && lhs.expansion === rhs.expansion }
     let parts: [CompanionActivityPart]
     let expansion: CompanionTranscriptExpansion
@@ -515,6 +516,7 @@ struct CompanionActivityCard: View, Equatable {
     @Environment(\.companionPalette) private var palette
     private var state: CompanionPartExpansion { expansion.state(key: "activity:\(parts.first?.id ?? "")") }
     var body: some View {
+        let _ = CompanionPerformance.redraw(.card, target: performanceTarget)
         let open = state.open == true
         let avatars = open ? [] : CompanionActivityPart.avatars(parts, resolver: resolver)
         VStack(alignment: .leading, spacing: 12) {
@@ -602,6 +604,7 @@ struct CompanionRoutedFragmentView: View {
 /// A run of read-only tool calls folded into one "Explored 3 files, 2 searches" row, expanded on tap.
 /// Each call's content links stay reachable inside; previews open from the conversation, not from this row.
 struct CompanionToolGroupCard: View, Equatable {
+    @Environment(\.companionPerformanceTarget) private var performanceTarget
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.tools == rhs.tools
             && zip(lhs.tools, rhs.tools).allSatisfy { $0.hasRawEqualFileInputs(to: $1) }
@@ -614,6 +617,7 @@ struct CompanionToolGroupCard: View, Equatable {
     @Environment(\.companionPalette) private var palette
 
     var body: some View {
+        let _ = CompanionPerformance.redraw(.card, target: performanceTarget)
         VStack(alignment: .leading, spacing: 10) {
             Button { expanded.toggle() } label: {
                 HStack(spacing: 10) {
