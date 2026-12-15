@@ -1761,7 +1761,7 @@
         "bases": [],
         "nestedValueProperties": {},
         "properties": {
-          "dispatcherSettings": "CompanionDispatcherSettings ?",
+          "storedDispatcherSettings": "CompanionDispatcherSettings ?",
           "metadata": "CompanionHostMetadata ?",
           "projectNames": "[ String : String ]",
           "senderDirectoryFingerprint": "CompanionSenderDirectoryFingerprint ?",
