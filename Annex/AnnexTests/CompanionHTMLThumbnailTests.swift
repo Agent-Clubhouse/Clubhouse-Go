@@ -484,10 +484,11 @@ import ClubhouseTransport
         defer { window.isHidden = true; window.rootViewController = nil }
         controller.view.layoutIfNeeded()
         try? await Task.sleep(for: .milliseconds(150))
-        // Flush any post-makeKeyAndVisible scene/window environment activation before measuring steady-state rebuilds.
+        // Prime one warm-up layout tick so UIWindow scene activation settles before measuring 40 steady-state rebuilds.
+        driver.tick = 1
         controller.view.setNeedsLayout()
         controller.view.layoutIfNeeded()
-        try? await Task.sleep(for: .milliseconds(50))
+        try? await Task.sleep(for: .milliseconds(100))
 
         XCTAssertFalse(counters.openURLTicks.isEmpty)
         XCTAssertFalse(counters.markdownPresenterTicks.isEmpty)
@@ -499,7 +500,7 @@ import ClubhouseTransport
 
         for step in 1...40 {
             counters.currentTick = step
-            driver.tick = step
+            driver.tick = 1 + step
             var updatedHost = host
             updatedHost.projects[0].agents[1].status = step.isMultiple(of: 2) ? .idle : .working
             store.apply(.hosts([updatedHost]))
@@ -1325,6 +1326,13 @@ import ClubhouseTransport
         }
 
         let box = ActionBox()
+        let connectedHost = CompanionHost(id: "host-a", name: "Desktop A", endpoint: "127.0.0.1:8443", connection: .connected, projects: [
+            .init(id: "proj-0", name: "Project 0", agents: [
+                .init(id: target, name: "Worker", subtitle: "Agent", status: .working)
+            ])
+        ], richContentAvailable: true, canStatFiles: true)
+        store.apply(.hosts([connectedHost]))
+        store.apply(.timeline(target, items: [], sequence: 1, reset: true, sessionID: "sess"))
         let sampleApproval = CompanionApproval(
             id: "appr-unmount", toolName: "Bash", summary: "ls", title: "List", detail: nil,
             options: [.init(id: "allow", label: "Allow once", kind: .allowOnce)]
