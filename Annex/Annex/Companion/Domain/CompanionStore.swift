@@ -392,6 +392,16 @@ import Observation
     func transcriptTimelineRows(for target: CompanionTarget) -> [CompanionTimelineRow] {
         timelineProjection(for: target).rows(for: transcriptConversation(for: target))
     }
+    /// Untracked rows for one-shot mount seeding (`CompanionReadingSeed`) so `@StateObject`
+    /// autoclosure evaluation never subscribes its enclosing view to `liveRevision` (Refs #1149).
+    func untrackedTimelineRows(for target: CompanionTarget) -> [CompanionTimelineRow] {
+        timelineProjection(for: target).rows(for: untrackedConversation(for: target))
+    }
+    /// Entry-list rows that stay quiet across streaming deltas and text-only streaming snapshot
+    /// upserts so the settled-row `ForEach` container never re-evaluates mid-stream (Refs #1149).
+    func transcriptEntriesTimelineRows(for target: CompanionTarget) -> [CompanionTimelineRow] {
+        timelineProjection(for: target).rows(for: transcriptEntriesConversation(for: target))
+    }
 
     @ObservationIgnored private var readingBookmarks: [CompanionTarget: CompanionReadingBookmark] = [:]
     func readingBookmark(for target: CompanionTarget) -> CompanionReadingBookmark {
@@ -408,7 +418,9 @@ import Observation
     }
 
     func conversation(for target: CompanionTarget) -> CompanionConversation { conversationState(for: target).snapshot }
+    func untrackedConversation(for target: CompanionTarget) -> CompanionConversation { conversationState(for: target).untrackedSnapshot }
     func transcriptConversation(for target: CompanionTarget) -> CompanionConversation { conversationState(for: target).transcriptSnapshot }
+    func transcriptEntriesConversation(for target: CompanionTarget) -> CompanionConversation { conversationState(for: target).transcriptEntriesSnapshot }
     func liveConversationRevision(for target: CompanionTarget) -> UInt64 { conversationState(for: target).liveRevision }
     #if DEBUG
     func setStructuralStreamingBypassDisabled(_ disabled: Bool, for target: CompanionTarget) {

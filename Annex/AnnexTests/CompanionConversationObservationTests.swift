@@ -665,6 +665,333 @@ import SwiftUI
         XCTAssertGreaterThan(messageCounts["live-b", default: 0], 0, "Live row after mid-stream reconnect must render new deltas")
         XCTAssertEqual(messageCounts["live-a", default: 0], 0, "Recovered settled row must stay quiet after reconnect")
     }
+
+    /// Guard for #1149: the single-`ForEach` section and its row slot must remain pure POD structs
+    /// so `AttributeGraph` compares unchanged rows synchronously via `memcmp` even when
+    /// `TypeDescriptorCache::drain_queue` is cold.
+    func testTranscriptSectionAndRowSlotArePurePOD() {
+        XCTAssertTrue(CompanionConversationView.debugTranscriptSectionIsPOD,
+                      "CompanionTranscriptEntrySection must remain pure POD (_isPOD == true)")
+        XCTAssertTrue(CompanionConversationView.debugTranscriptRowSlotIsPOD,
+                      "CompanionTranscriptRowSlot must remain pure POD (_isPOD == true)")
+    }
+
+    /// Missed-update coverage for #1149: rows added, reordered, removed, and finished, plus
+    /// streaming slice count growing (1 -> 2+) and shrinking (2+ -> 1) mid-stream, and mid-stream
+    /// approvals arriving while earlier settled rows remain at 0 rebuilds.
+    func testRowLifecycleSliceGrowthAndMidStreamApprovalsUpdateWithoutRebuildingSettledRows() async throws {
+        let service = CompanionPreviewService()
+        let store = CompanionStore(service: service)
+        let target = CompanionPreviewService.target
+        var hosts = CompanionPreviewService.hosts(now: .now)
+        for h in hosts.indices {
+            for p in hosts[h].projects.indices {
+                for a in hosts[h].projects[p].agents.indices where hosts[h].projects[p].agents[a].id == target {
+                    hosts[h].projects[p].agents[a].capabilities.insert(.approve)
+                    hosts[h].projects[p].agents[a].capabilities.insert(.removeQueued)
+                }
+            }
+        }
+        store.apply(.hosts(hosts))
+        await store.load(target)
+        let agent = try XCTUnwrap(store.agent(for: target))
+
+        let rowA = CompanionMessage(id: "life-row-a", role: .assistant, text: "Row A settled content.")
+        let rowB = CompanionMessage(id: "life-row-b", role: .assistant, text: "Row B settled content.")
+        let streamMsg = CompanionMessage(id: "life-grow", role: .assistant, text: "Opening line.", isStreaming: true)
+        store.apply(.timeline(target, items: [.message(rowA), .message(rowB), .message(streamMsg)],
+                              sequence: 10_000, reset: true, sessionID: "lifecycle-1149"))
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 430, height: 932)
+        var messageCounts: [String: Int] = [:]
+        var sectionCounts = 0
+        var approvalAvailability: [String: Bool] = [:]
+        let oldMsg = CompanionConversationBuildProbe.recordMessage
+        let oldSec = CompanionConversationBuildProbe.recordSettledSection
+        let oldAction = CompanionTranscriptActionProbe.record
+        CompanionConversationBuildProbe.recordMessage = { messageCounts[$0, default: 0] += 1 }
+        CompanionConversationBuildProbe.recordSettledSection = { observed, _ in
+            if observed == target { sectionCounts += 1 }
+        }
+        CompanionTranscriptActionProbe.record = { observed, itemID, availability in
+            guard observed == target else { return }
+            if case .approval(let canRespond) = availability { approvalAvailability[itemID] = canRespond }
+        }
+        window.rootViewController = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }.environment(\.scenePhase, .active))
+        window.makeKeyAndVisible()
+        defer {
+            CompanionConversationBuildProbe.recordMessage = oldMsg
+            CompanionConversationBuildProbe.recordSettledSection = oldSec
+            CompanionTranscriptActionProbe.record = oldAction
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+        }
+
+        let bookmark = store.readingBookmark(for: target)
+        func waitFor(_ predicate: () -> Bool) async throws {
+            for _ in 0..<120 {
+                window.layoutIfNeeded()
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+        }
+        try await waitFor {
+            bookmark.viewport.frames["message:life-row-a"] != nil
+                && bookmark.viewport.frames["message:life-row-b"] != nil
+                && bookmark.viewport.frames["message:life-grow"] != nil
+        }
+
+        // 1. Streaming row grows from 1 slice to 2+ slices mid-stream: new slices mount vertically,
+        //    while settled rows A and B stay at 0 rebuilds.
+        messageCounts = [:]
+        let multiSliceText = (1...24).map {
+            "Paragraph \($0) expanding the live streaming message well past a single slice budget so a second slice mounts mid-stream."
+        }.joined(separator: "\n\n")
+        store.apply(.textDelta(target, messageID: "life-grow", text: "\n\n" + multiSliceText, sequence: 10_001))
+        try await waitFor {
+            bookmark.viewport.frames.keys.contains { $0.hasPrefix("message:life-grow#") }
+        }
+        let grownSlices = bookmark.viewport.frames.keys
+            .filter { $0 == "message:life-grow" || $0.hasPrefix("message:life-grow#") }
+            .sorted()
+        XCTAssertGreaterThan(grownSlices.count, 1, "Long streaming text must mount additional slice rows mid-stream")
+        var prevUpper: Double = -.infinity
+        for id in grownSlices {
+            let range = try XCTUnwrap(bookmark.viewport.frames[id])
+            XCTAssertGreaterThanOrEqual(range.lowerBound, prevUpper - 1, "Streaming slices must stack vertically without overlap")
+            prevUpper = range.upperBound
+        }
+        XCTAssertEqual(messageCounts["life-row-a", default: 0], 0, "Slice growth must not rebuild settled row A")
+        XCTAssertEqual(messageCounts["life-row-b", default: 0], 0, "Slice growth must not rebuild settled row B")
+
+        // 2. Replacement snapshot shrinks streaming row back to 1 slice: extra slice frames disappear.
+        store.apply(.upsert(target, .message(.init(id: "life-grow", role: .assistant, text: "Short replacement.", isStreaming: true)), sequence: 10_002))
+        try await waitFor {
+            !bookmark.viewport.frames.keys.contains { $0.hasPrefix("message:life-grow#") }
+                && bookmark.viewport.frames["message:life-grow"] != nil
+        }
+        XCTAssertFalse(bookmark.viewport.frames.keys.contains { $0.hasPrefix("message:life-grow#") },
+                       "Shrinking a streaming reply back to 1 slice must remove extra slice rows")
+
+        // 3. Approval arriving mid-stream mounts and reflects live canRespond without rebuilding settled rows.
+        messageCounts = [:]
+        let midApproval = CompanionApproval(id: "mid-stream-ap", toolName: "Bash", summary: "Run check",
+                                            title: "Allow check", detail: nil, resolution: .pending, options: [])
+        store.apply(.upsert(target, .approval(midApproval), sequence: 10_003))
+        try await waitFor {
+            bookmark.viewport.frames["approval:mid-stream-ap"] != nil && approvalAvailability["mid-stream-ap"] == true
+        }
+        XCTAssertNotNil(bookmark.viewport.frames["approval:mid-stream-ap"], "Mid-stream approval must mount")
+        XCTAssertEqual(approvalAvailability["mid-stream-ap"], true, "Mid-stream approval must be actionable")
+        XCTAssertEqual(messageCounts["life-row-a", default: 0], 0, "Mid-stream approval must not rebuild settled row A")
+
+        // 4. Finish streaming row, then verify reordering and removing rows updates frames in exact order.
+        store.apply(.streamFinished(target, messageID: "life-grow", sequence: 10_004))
+        try await waitFor { store.conversation(for: target).lastMessage(withID: "life-grow")?.isStreaming == false }
+        store.apply(.timeline(target, items: [.message(rowB), .message(rowA)],
+                              sequence: 10_005, reset: true, sessionID: "lifecycle-1149"))
+        try await waitFor {
+            guard let frameB = bookmark.viewport.frames["message:life-row-b"],
+                  let frameA = bookmark.viewport.frames["message:life-row-a"] else { return false }
+            return frameB.lowerBound < frameA.lowerBound && bookmark.viewport.frames["approval:mid-stream-ap"] == nil
+        }
+        let frameB = try XCTUnwrap(bookmark.viewport.frames["message:life-row-b"])
+        let frameA = try XCTUnwrap(bookmark.viewport.frames["message:life-row-a"])
+        XCTAssertLessThan(frameB.lowerBound, frameA.lowerBound, "Reordered rows must render in their new vertical order")
+        XCTAssertNil(bookmark.viewport.frames["approval:mid-stream-ap"], "Removed rows must leave the transcript")
+        XCTAssertNil(bookmark.viewport.frames["message:life-grow"], "Removed streaming row must leave the transcript")
+        _ = sectionCounts
+    }
+
+    /// Missed-update coverage for #1149: retry/remove-queued actions, theme changes, older-history
+    /// loading, pinned scrolling during streaming, jump-to-latest, and decision chat jump into POD slots.
+    func testActionsThemeOlderHistoryPinnedStreamAndJumpsPropagateThroughPODSlots() async throws {
+        let service = CompanionPreviewService()
+        let store = CompanionStore(service: service)
+        let target = CompanionPreviewService.target
+        var hosts = CompanionPreviewService.hosts(now: .now)
+        func setRemoveQueued(_ allowed: Bool) {
+            for h in hosts.indices {
+                for p in hosts[h].projects.indices {
+                    for a in hosts[h].projects[p].agents.indices where hosts[h].projects[p].agents[a].id == target {
+                        if allowed { hosts[h].projects[p].agents[a].capabilities.insert(.removeQueued) }
+                        else { hosts[h].projects[p].agents[a].capabilities.remove(.removeQueued) }
+                    }
+                }
+            }
+            store.apply(.hosts(hosts))
+        }
+        setRemoveQueued(false)
+        await store.load(target)
+        let agent = try XCTUnwrap(store.agent(for: target))
+
+        var initialItems: [CompanionTimelineItem] = (0..<24).map { idx in
+            .message(.init(id: "hist-\(idx)", role: .assistant,
+                           text: "History entry \(idx) with enough text to ensure the transcript scrolls beyond one screen height."))
+        }
+        initialItems.append(.message(.init(id: "failed-msg", role: .user, text: "Failed prompt", delivery: .failed("Offline"))))
+        initialItems.append(.message(.init(id: "queued-msg", role: .user, text: "Queued prompt", queueState: .queued)))
+        initialItems.append(.message(.init(id: "pin-stream", role: .assistant, text: "Streaming reply", isStreaming: true)))
+        store.apply(.timeline(target, items: initialItems, sequence: 11_000, reset: true, sessionID: "prop-1149"))
+
+        // Start with a bounded 10-entry window so older history (`hist-0`) is hidden behind "Show earlier".
+        let bookmark = store.readingBookmark(for: target)
+        bookmark.hasMounted = true
+        bookmark.position = .init(followsLatest: true, entryID: nil, offset: 0, shownEntries: 10)
+
+        let paletteHolder = ObservationPaletteHolder(CompanionPalette(theme: .clubhouse, dark: false))
+        let jumpHolder = ObservationJumpHolder()
+        var messageCounts: [String: Int] = [:]
+        var sectionCounts = 0
+        var queuedAvailability: (canRemove: Bool, hasAction: Bool)?
+        var latestAction: (@MainActor () -> Void)?
+        var positionAction: (@MainActor (Double) -> Void)?
+        let oldMsg = CompanionConversationBuildProbe.recordMessage
+        let oldSec = CompanionConversationBuildProbe.recordSettledSection
+        let oldAction = CompanionTranscriptActionProbe.record
+        let oldLatest = CompanionReadingRestoreProbe.latestController
+        let oldPos = CompanionReadingRestoreProbe.positionController
+        CompanionConversationBuildProbe.recordMessage = { messageCounts[$0, default: 0] += 1 }
+        CompanionConversationBuildProbe.recordSettledSection = { observed, _ in
+            if observed == target { sectionCounts += 1 }
+        }
+        CompanionTranscriptActionProbe.record = { observed, itemID, availability in
+            guard observed == target, itemID == "queued-msg" else { return }
+            if case .queued(let canRemove, let hasAction) = availability {
+                queuedAvailability = (canRemove, hasAction)
+            }
+        }
+        CompanionReadingRestoreProbe.latestController = { observed, action in
+            if observed == target { latestAction = action }
+        }
+        CompanionReadingRestoreProbe.positionController = { observed, action in
+            if observed == target { positionAction = action }
+        }
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 430, height: 600)
+        window.rootViewController = UIHostingController(rootView: ObservationDynamicConversationHost(
+            store: store, target: target, fallbackAgent: agent, paletteHolder: paletteHolder, jumpHolder: jumpHolder
+        ))
+        window.makeKeyAndVisible()
+        defer {
+            CompanionConversationBuildProbe.recordMessage = oldMsg
+            CompanionConversationBuildProbe.recordSettledSection = oldSec
+            CompanionTranscriptActionProbe.record = oldAction
+            CompanionReadingRestoreProbe.latestController = oldLatest
+            CompanionReadingRestoreProbe.positionController = oldPos
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+        }
+
+        func waitFor(_ predicate: () -> Bool) async throws {
+            for _ in 0..<120 {
+                window.layoutIfNeeded()
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+        }
+        try await waitFor {
+            bookmark.viewport.frames["message:pin-stream"] != nil
+                && bookmark.viewport.metrics?.isAtTrueBottom == true
+                && queuedAvailability != nil
+        }
+        XCTAssertNil(bookmark.viewport.frames["message:hist-0"], "Precondition: older history starts outside the 10-entry window")
+        XCTAssertEqual(queuedAvailability?.canRemove, false)
+        XCTAssertEqual(queuedAvailability?.hasAction, false)
+
+        // 1. Pinned scrolling during a stream: growing multi-line deltas stay pinned at bottom while
+        //    settled rows and the ForEach container stay at 0 rebuilds.
+        messageCounts = [:]
+        sectionCounts = 0
+        for step in 1...4 {
+            store.apply(.textDelta(target, messageID: "pin-stream",
+                                   text: "\n\nPinned streamed paragraph \(step) growing the transcript viewport.",
+                                   sequence: 11_000 + step))
+            try await Task.sleep(for: .milliseconds(60))
+            window.layoutIfNeeded()
+        }
+        try await waitFor { bookmark.viewport.metrics?.isAtTrueBottom == true }
+        XCTAssertTrue(bookmark.position.followsLatest, "Pinned streaming must remain following latest")
+        XCTAssertEqual(bookmark.viewport.metrics?.isAtTrueBottom, true, "Pinned streaming must stay scrolled to the bottom")
+        XCTAssertEqual(sectionCounts, 0, "Pinned streaming deltas must not re-evaluate the settled-row ForEach container")
+        XCTAssertEqual(messageCounts["hist-20", default: 0], 0, "Pinned streaming must not rebuild settled rows")
+
+        // 2. Toggle remove-queued capability and retry availability (`canRetry` via host connection):
+        //    mounted queued and failed rows update immediately through POD slots.
+        setRemoveQueued(true)
+        try await waitFor { queuedAvailability?.canRemove == true && queuedAvailability?.hasAction == true }
+        XCTAssertEqual(queuedAvailability?.canRemove, true, "Granting removeQueued must update mounted queued row")
+        XCTAssertEqual(queuedAvailability?.hasAction, true, "Granting removeQueued must expose remove action")
+
+        messageCounts = [:]
+        for h in hosts.indices { hosts[h].connection = .offline }
+        store.apply(.hosts(hosts))
+        try await waitFor { messageCounts["failed-msg", default: 0] > 0 }
+        XCTAssertGreaterThan(messageCounts["failed-msg", default: 0], 0,
+                             "Disabling canRetry (host offline) must redraw failed message row through POD slot")
+        messageCounts = [:]
+        for h in hosts.indices { hosts[h].connection = .connected }
+        store.apply(.hosts(hosts))
+        try await waitFor { messageCounts["failed-msg", default: 0] > 0 }
+        XCTAssertGreaterThan(messageCounts["failed-msg", default: 0], 0,
+                             "Re-enabling canRetry (host connected) must redraw failed message row through POD slot")
+
+        // 3. Theme/palette change propagates through POD section and row slots to settled rows.
+        messageCounts = [:]
+        paletteHolder.palette = CompanionPalette(theme: .clubhouse, dark: true)
+        try await waitFor { messageCounts["hist-20", default: 0] > 0 }
+        XCTAssertGreaterThan(messageCounts["hist-20", default: 0], 0,
+                             "Palette environment change must redraw settled rows inside POD slots")
+
+        // 4. Jump to an older entry outside the current 10-entry window (loading older history + ScrollViewReader jump).
+        jumpHolder.jump = .init(itemID: "message:hist-0")
+        try await waitFor { bookmark.viewport.frames["message:hist-0"] != nil && !bookmark.position.followsLatest }
+        XCTAssertNotNil(bookmark.viewport.frames["message:hist-0"], "Jumping to older history must load and mount hidden entries")
+        XCTAssertFalse(bookmark.position.followsLatest, "Jumping to an older message must pause follow-latest")
+
+        // 5. Jump-to-latest returns to following and reaches the true bottom.
+        let triggerLatest = try XCTUnwrap(latestAction, "Latest controller must be wired")
+        triggerLatest()
+        try await waitFor { bookmark.position.followsLatest && bookmark.viewport.metrics?.isAtTrueBottom == true }
+        XCTAssertTrue(bookmark.position.followsLatest, "Jump-to-latest must resume following")
+        XCTAssertEqual(bookmark.viewport.metrics?.isAtTrueBottom, true, "Jump-to-latest must scroll back to the bottom")
+        _ = positionAction
+    }
+}
+
+@MainActor @Observable private final class ObservationPaletteHolder {
+    var palette: CompanionPalette
+    init(_ palette: CompanionPalette) { self.palette = palette }
+}
+
+@MainActor @Observable private final class ObservationJumpHolder {
+    var jump: CompanionDecisionChatJump?
+}
+
+private struct ObservationDynamicConversationHost: View {
+    let store: CompanionStore
+    let target: CompanionTarget
+    let fallbackAgent: CompanionAgent
+    let paletteHolder: ObservationPaletteHolder
+    let jumpHolder: ObservationJumpHolder
+
+    var body: some View {
+        NavigationStack {
+            CompanionConversationView(
+                store: store,
+                agent: store.agent(for: target) ?? fallbackAgent,
+                debugReadingJump: jumpHolder.jump
+            )
+        }
+        .environment(\.companionPalette, paletteHolder.palette)
+        .environment(\.scenePhase, .active)
+    }
 }
 
 @MainActor private final class ObservationContentMockService: CompanionService {

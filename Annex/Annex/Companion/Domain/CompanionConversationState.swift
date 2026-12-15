@@ -97,6 +97,10 @@ nonisolated struct CompanionConversations: Sendable {
     /// staying quiet across in-place streaming text deltas so the transcript waits for the single
     /// off-main markdown receipt pass instead of projecting twice per chunk (Refs #1252).
     private var structuralRevision: UInt64 = 0
+    /// Bumps on transcript entry-list structural changes while staying quiet across both in-place
+    /// streaming text deltas and snapshot-style text-only streaming upserts so the settled-row
+    /// `ForEach` container never re-evaluates during a stream (Refs #1149).
+    private var entriesStructureRevision: UInt64 = 0
     private(set) var chrome: CompanionConversationChrome
     /// The newest message time here, observed apart from the history: ordering a list by activity is not redone for
     /// every streamed chunk, which keeps its message's time (#838).
@@ -154,6 +158,7 @@ nonisolated struct CompanionConversations: Sendable {
     #endif
 
     var snapshot: CompanionConversation { _ = revision; return value ?? .init() }
+    var untrackedSnapshot: CompanionConversation { value ?? .init() }
     var liveRevision: UInt64 { revision }
     var transcriptSnapshot: CompanionConversation {
         #if DEBUG
@@ -162,6 +167,10 @@ nonisolated struct CompanionConversations: Sendable {
         #else
         _ = structuralRevision
         #endif
+        return value ?? .init()
+    }
+    var transcriptEntriesSnapshot: CompanionConversation {
+        _ = entriesStructureRevision
         return value ?? .init()
     }
 
@@ -217,10 +226,12 @@ nonisolated struct CompanionConversations: Sendable {
             && value?.requiresResync == next?.requiresResync
             && value?.sessionID == next?.sessionID
         let isInPlaceStreamingUpdate: Bool
+        let isInPlaceStreamingTextOnlyUpdate: Bool
         if sameMetadata, let value, let next, !chrome.hasDuplicateMessageIDs, next.items.count == value.items.count,
            nextChrome == chrome, nextLatest == latestMessageAt {
             if itemsUnchanged {
                 isInPlaceStreamingUpdate = true
+                isInPlaceStreamingTextOnlyUpdate = true
             } else {
                 let candidateID: String? = switch update {
                 case .delta(let id)? where chrome.assistantStreams[id] == true: id
@@ -230,21 +241,25 @@ nonisolated struct CompanionConversations: Sendable {
                 if let candidateID,
                    let previous = value.lastMessageEntry(withID: candidateID),
                    let updated = next.lastMessageEntry(withID: candidateID),
-                   previous.index == updated.index,
-                   previous.message.isSameLineageTextOnlyAppend(to: updated.message) {
-                    isInPlaceStreamingUpdate = true
+                   previous.index == updated.index {
+                    isInPlaceStreamingUpdate = previous.message.isSameLineageTextOnlyAppend(to: updated.message)
+                    isInPlaceStreamingTextOnlyUpdate = isInPlaceStreamingUpdate
+                        || previous.message.isSameRowStreamingTextOnlyUpdate(to: updated.message)
                 } else {
                     isInPlaceStreamingUpdate = false
+                    isInPlaceStreamingTextOnlyUpdate = false
                 }
             }
         } else {
             isInPlaceStreamingUpdate = false
+            isInPlaceStreamingTextOnlyUpdate = false
         }
         value = next
         if chrome != nextChrome { chrome = nextChrome }
         if latestMessageAt != nextLatest { latestMessageAt = nextLatest }
         revision &+= 1
         if !isInPlaceStreamingUpdate { structuralRevision &+= 1 }
+        if !isInPlaceStreamingTextOnlyUpdate { entriesStructureRevision &+= 1 }
     }
 
     private static func sameUTF8Paths(_ lhs: [String]?, _ rhs: [String]?) -> Bool {

@@ -222,4 +222,66 @@ import Testing
         #expect(labels == expected,
                 "Update CompanionMessage.== and verify isTextOnlyStreamingUpdate(to:) treats any newly added field as structural")
     }
+
+    /// Verifies #1149: untracked mount-seed reads never subscribe to conversation changes, while
+    /// `transcriptEntriesConversation` stays quiet across both text deltas and new-lineage text-only
+    /// streaming snapshot upserts and wakes on every real structural or non-text row change.
+    @Test func untrackedReadsAndEntriesStructureRevisionSeparateStreamingTextFromRowStructure() {
+        let store = CompanionStore(service: CompanionPreviewService())
+        defer { store.stop() }
+        let target = CompanionTarget(hostID: "h", projectID: "p", agentID: "a")
+        let initialTime = Date(timeIntervalSince1970: 1_765_000_000)
+        let settled = CompanionMessage(id: "m-settled", role: .assistant, text: "Settled", timestamp: initialTime)
+        let streaming = CompanionMessage(id: "m-stream", role: .assistant, text: "Hello", timestamp: initialTime, isStreaming: true)
+        store.apply(.timeline(target, items: [.message(settled), .message(streaming)], sequence: 100, reset: true, sessionID: "s-entries"))
+
+        // 1. Untracked mount-seed helpers must never subscribe to deltas, upserts, or timeline resets.
+        let untrackedDelta = track({ _ = store.untrackedTimelineRows(for: target) }) {
+            store.apply(.textDelta(target, messageID: "m-stream", text: " world", sequence: 101))
+        }
+        #expect(!untrackedDelta, "untrackedTimelineRows must never observe textDelta")
+
+        let untrackedTimeline = track({ _ = store.untrackedConversation(for: target) }) {
+            store.apply(.timeline(target, items: [.message(settled), .message(streaming)], sequence: 102, reset: true, sessionID: "s-entries"))
+        }
+        #expect(!untrackedTimeline, "untrackedConversation must never observe timeline resets")
+
+        // 2. textDelta and new-lineage text-only streaming upsert both keep entriesStructureRevision quiet.
+        let deltaWokeEntries = track({ _ = store.transcriptEntriesConversation(for: target) }) {
+            store.apply(.textDelta(target, messageID: "m-stream", text: "!", sequence: 103))
+        }
+        #expect(!deltaWokeEntries, "In-place textDelta must not wake transcriptEntriesConversation")
+
+        let snapshotReplacement = CompanionMessage(id: "m-stream", role: .assistant, text: "Hello! snapshot", timestamp: initialTime, isStreaming: true)
+        let snapshotWokeEntries = track({ _ = store.transcriptEntriesConversation(for: target) }) {
+            store.apply(.upsert(target, .message(snapshotReplacement), sequence: 104))
+        }
+        #expect(!snapshotWokeEntries, "Text-only streaming snapshot upsert must not wake transcriptEntriesConversation")
+        #expect(store.transcriptEntriesConversation(for: target).lastMessage(withID: "m-stream")?.text == "Hello! snapshot")
+
+        // 3. Non-text change on the streaming row MUST wake entriesStructureRevision.
+        let withImage = CompanionMessage(id: "m-stream", role: .assistant, text: "Hello! snapshot", timestamp: initialTime, isStreaming: true,
+                                         images: [.init(id: "img-1", mediaRef: "m1", name: "a.png")])
+        let imageWokeEntries = track({ _ = store.transcriptEntriesConversation(for: target) }) {
+            store.apply(.upsert(target, .message(withImage), sequence: 105))
+        }
+        #expect(imageWokeEntries, "Adding images to a streaming message must wake transcriptEntriesConversation")
+
+        // 4. Approval arriving mid-stream, finishing, removing, and reordering MUST wake entriesStructureRevision.
+        let approval = CompanionApproval(id: "ap-mid", toolName: "Bash", summary: "Run", title: "Run", detail: nil, resolution: .pending, options: [])
+        let approvalWokeEntries = track({ _ = store.transcriptEntriesConversation(for: target) }) {
+            store.apply(.upsert(target, .approval(approval), sequence: 106))
+        }
+        #expect(approvalWokeEntries, "Approval arriving mid-stream must wake transcriptEntriesConversation")
+
+        let finishWokeEntries = track({ _ = store.transcriptEntriesConversation(for: target) }) {
+            store.apply(.streamFinished(target, messageID: "m-stream", sequence: 107))
+        }
+        #expect(finishWokeEntries, "Finishing a streaming row must wake transcriptEntriesConversation")
+
+        let reorderWokeEntries = track({ _ = store.transcriptEntriesConversation(for: target) }) {
+            store.apply(.timeline(target, items: [.approval(approval), .message(settled)], sequence: 108, reset: true, sessionID: "s-entries"))
+        }
+        #expect(reorderWokeEntries, "Reordering or removing rows must wake transcriptEntriesConversation")
+    }
 }

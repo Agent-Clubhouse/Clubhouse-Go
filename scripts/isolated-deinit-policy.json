@@ -1287,12 +1287,27 @@
     "CompanionTranscriptLiveSnapshots": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Views/CompanionConversationView.swift",
-      "reason": "Sendable CompanionDeferredMarkdown.ScopedPresentation value and Observation registrar only; no tasks, callbacks, or UIKit objects.",
+      "reason": "Sendable CompanionDeferredMarkdown.ScopedPresentation values, UInt64 sliceStructureRevision counter, Sendable slice-shape signature, and Observation registrar only; no tasks, callbacks, or UIKit objects.",
       "surface": {
         "bases": [],
-        "nestedValueProperties": {},
+        "nestedValueProperties": {
+          "CompanionTranscriptLiveSnapshots.SliceShape": {
+            "continuesBlock": "Bool",
+            "id": "String",
+            "index": "Int",
+            "isLast": "Bool"
+          },
+          "CompanionTranscriptLiveSnapshots.SliceSignature": {
+            "finalizedKeys": "[ String : CompanionDeferredMarkdown . Input . Key ]",
+            "nonDefaultSlices": "[ String : [ SliceShape ] ]",
+            "scope": "CompanionStreamRenderIntent . Scope ?"
+          }
+        },
         "properties": {
-          "scoped": "CompanionDeferredMarkdown . ScopedPresentation"
+          "lastSliceSignature": "SliceSignature ?",
+          "latestScoped": "CompanionDeferredMarkdown . ScopedPresentation",
+          "scoped": "CompanionDeferredMarkdown . ScopedPresentation",
+          "sliceStructureRevision": "UInt64"
         },
         "storageMacros": [
           "@ Observable"
@@ -1302,16 +1317,42 @@
     "CompanionTranscriptSectionCache": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Views/CompanionConversationView.swift",
-      "reason": "Pure Sendable value snapshot fields (UInt64 revision, CompanionTimelineEntry array, Bool, optional String, and String dictionary); no tasks, callbacks, Observation registrar, or UIKit objects.",
+      "reason": "Value snapshot dictionaries (UInt64 slot IDs/versions, POD slot descriptors, and Sendable/value RowPayload structs) plus weak references to Store, Expansion, and LiveSnapshots; weak references only decrement side-table counts on deinit and never destroy their referents. No strong actor/UIKit references, tasks, callbacks, or Observation registrar.",
       "surface": {
         "bases": [],
-        "nestedValueProperties": {},
+        "nestedValueProperties": {
+          "CompanionTranscriptSectionCache.ResolvedRow": {
+            "expansion": "CompanionTranscriptExpansion",
+            "liveSnapshots": "CompanionTranscriptLiveSnapshots",
+            "payload": "RowPayload",
+            "store": "CompanionStore"
+          },
+          "CompanionTranscriptSectionCache.RowPayload": {
+            "approvalQueuePosition": "String ?",
+            "entry": "CompanionTimelineEntry",
+            "entryCapabilities": "CompanionCapabilities",
+            "entryState": "CompanionTranscriptEntryState",
+            "expansionIdentity": "ObjectIdentifier",
+            "liveSnapshotsIdentity": "ObjectIdentifier",
+            "removesTopPadding": "Bool",
+            "showsContentHint": "Bool",
+            "storeIdentity": "ObjectIdentifier",
+            "target": "CompanionTarget"
+          }
+        },
         "properties": {
-          "entries": "[ CompanionTimelineEntry ]",
-          "hintRowID": "String ?",
-          "queuePositions": "[ String : String ]",
-          "removesLeadingTopPadding": "Bool",
-          "revision": "UInt64"
+          "expansion": "weak CompanionTranscriptExpansion ?",
+          "liveSnapshots": "weak CompanionTranscriptLiveSnapshots ?",
+          "nextRowVersion": "UInt64",
+          "nextSlotID": "UInt64",
+          "ownerID": "UInt64",
+          "payloadsBySlot": "[ UInt64 : RowPayload ]",
+          "revision": "UInt64",
+          "slotIDByEntryID": "[ String : UInt64 ]",
+          "slots": "[ CompanionTranscriptRowSlot ]",
+          "store": "weak CompanionStore ?",
+          "target": "CompanionTarget ?",
+          "versionsBySlot": "[ UInt64 : UInt64 ]"
         },
         "storageMacros": []
       }
@@ -1502,7 +1543,7 @@
     "CompanionConversationState": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Domain/CompanionConversationState.swift",
-      "reason": "Only optional CompanionConversation COW/Sendable value snapshots, UInt64 revision/structuralRevision counters and a value-only chrome projection (metadata, approval/question values, tool-name String and message-ID/Bool dictionary). No UIKit, tasks, closures, mutable native resources or teardown work. Observation bookkeeping follows the existing value-state owner policy. Store constructs and retains the target identity without callback captures; clearing a target publishes an empty snapshot and releases its timeline values. The separately observed newest message time (#838) adds one optional Date. Incremental completed-tool path tracking (#1239) adds only value-type String/array dictionaries and a Bool.",
+      "reason": "Only optional CompanionConversation COW/Sendable value snapshots, UInt64 revision/structuralRevision/entriesStructureRevision counters and a value-only chrome projection (metadata, approval/question values, tool-name String and message-ID/Bool dictionary). No UIKit, tasks, closures, mutable native resources or teardown work. Observation bookkeeping follows the existing value-state owner policy. Store constructs and retains the target identity without callback captures; clearing a target publishes an empty snapshot and releases its timeline values. The separately observed newest message time (#838) adds one optional Date. Incremental completed-tool path tracking (#1239) adds only value-type String/array dictionaries and a Bool.",
       "surface": {
         "bases": [],
         "nestedValueProperties": {},
@@ -1511,6 +1552,7 @@
           "completedToolFileImages": "[ String : [ String ] ]",
           "completedToolFilePaths": "[ String : [ String ] ]",
           "completedToolOutputs": "[ String : String ]",
+          "entriesStructureRevision": "UInt64",
           "hasDuplicateToolIDs": "Bool",
           "latestMessageAt": "Date ?",
           "revision": "UInt64",

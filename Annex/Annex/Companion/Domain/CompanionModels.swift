@@ -661,6 +661,17 @@ struct CompanionMessage: Identifiable, Sendable, Equatable {
         }
         return hasEqualNonTextFields(to: next)
     }
+
+    /// Returns true when `next` is a text-only update to the same in-flight non-user streaming
+    /// message with every non-text field unchanged, including snapshot-style streaming upserts
+    /// carrying a fresh `streamRevision.generation` (Refs #1149).
+    func isSameRowStreamingTextOnlyUpdate(to next: Self) -> Bool {
+        guard isStreaming, next.isStreaming, role != .user, next.role != .user else {
+            return false
+        }
+        guard case .you = display, case .you = next.display else { return false }
+        return hasEqualNonTextFields(to: next)
+    }
     var timestamp: Date?
     var isStreaming = false
     var delivery: Delivery = .confirmed
