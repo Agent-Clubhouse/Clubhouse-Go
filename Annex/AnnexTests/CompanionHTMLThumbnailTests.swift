@@ -549,12 +549,13 @@ import ClubhouseTransport
             let store: CompanionStore
             let target: CompanionTarget
             let roots: CompanionContentRoots
+            let sessionID: String
             let box: ActionBox
             let onExternal: @MainActor (URL) -> Void
             let onRootPreview: @MainActor (CompanionRootContentPreviewRequest) -> Void
             var body: some View {
                 ProbeView(box: box).equatable()
-                    .companionContentPreviews(store: store, target: target, contentRoots: roots)
+                    .companionContentPreviews(store: store, target: target, contentRoots: roots, sessionID: sessionID)
                     .environment(\.openURL, OpenURLAction { url in onExternal(url); return .handled })
                     .environment(\.companionRootContentPreview, CompanionRootContentPreviewAction(
                         open: onRootPreview,
@@ -574,7 +575,7 @@ import ClubhouseTransport
         var previewLog: [(Int, CompanionTarget, CompanionContentRoots?, CompanionContentReference)] = []
 
         let controller = UIHostingController(rootView: HostView(
-            store: store, target: targetA, roots: windowsRoots, box: box,
+            store: store, target: targetA, roots: windowsRoots, sessionID: "sess-1", box: box,
             onExternal: { externalLog.append((0, $0.absoluteString)) },
             onRootPreview: { previewLog.append((0, $0.target, $0.archiveRoots, $0.reference)) }
         ))
@@ -586,30 +587,53 @@ import ClubhouseTransport
         try? await Task.sleep(for: .milliseconds(100))
 
         // Under Windows roots, a file:// URL with percent-encoded backslash (%5C) is rejected as a file link.
-        let cachedOpenURL = try XCTUnwrap(box.openURL)
+        let openURLUnderA = try XCTUnwrap(box.openURL)
         let backslashFileLink = try XCTUnwrap(URL(string: "file:///C:/repo%5Cmain.swift"))
-        cachedOpenURL(backslashFileLink)
+        openURLUnderA(backslashFileLink)
         XCTAssertTrue(previewLog.isEmpty, "Percent-encoded backslash file URL should be rejected under Windows roots")
 
-        // Replace roots (windows -> unix), target, external OpenURLAction, and rootPreview without rebuilding the child probe.
+        // Within the same scope (same store, targetA, sessionID), live roots and handler updates apply to the cached openURL.
         controller.rootView = HostView(
-            store: store, target: targetB, roots: unixRoots, box: box,
+            store: store, target: targetA, roots: unixRoots, sessionID: "sess-1", box: box,
             onExternal: { externalLog.append((1, $0.absoluteString)) },
             onRootPreview: { previewLog.append((1, $0.target, $0.archiveRoots, $0.reference)) }
         )
         controller.view.layoutIfNeeded()
         try? await Task.sleep(for: .milliseconds(100))
 
-        // Invoking the previously captured openURL must observe the new Unix roots, target, and handlers.
-        cachedOpenURL(backslashFileLink)
-        cachedOpenURL(try XCTUnwrap(URL(string: "https://example.com/live")))
+        openURLUnderA(backslashFileLink)
+        openURLUnderA(try XCTUnwrap(URL(string: "https://example.com/live")))
         XCTAssertEqual(previewLog.count, 1)
         XCTAssertEqual(previewLog.first?.0, 1)
-        XCTAssertEqual(previewLog.first?.1, targetB)
+        XCTAssertEqual(previewLog.first?.1, targetA)
         XCTAssertEqual(previewLog.first?.2, unixRoots)
         XCTAssertEqual(previewLog.first?.3, .link("file:///C:/repo%5Cmain.swift"))
         XCTAssertEqual(externalLog.map(\.0), [1])
         XCTAssertEqual(externalLog.map(\.1), ["https://example.com/live"])
+
+        // Switching scope to targetB retires A's relay: an action captured under A must do nothing, while a fresh tap under B works.
+        controller.rootView = HostView(
+            store: store, target: targetB, roots: unixRoots, sessionID: "sess-1", box: box,
+            onExternal: { externalLog.append((2, $0.absoluteString)) },
+            onRootPreview: { previewLog.append((2, $0.target, $0.archiveRoots, $0.reference)) }
+        )
+        controller.view.layoutIfNeeded()
+        try? await Task.sleep(for: .milliseconds(100))
+
+        openURLUnderA(backslashFileLink)
+        openURLUnderA(try XCTUnwrap(URL(string: "https://example.com/stale-from-a")))
+        XCTAssertEqual(previewLog.count, 1, "Action taken under A must do nothing after switching to B")
+        XCTAssertEqual(externalLog.count, 1, "External action taken under A must do nothing after switching to B")
+
+        let freshOpenURLUnderB = try XCTUnwrap(box.openURL)
+        freshOpenURLUnderB(backslashFileLink)
+        freshOpenURLUnderB(try XCTUnwrap(URL(string: "https://example.com/fresh-from-b")))
+        XCTAssertEqual(previewLog.count, 2)
+        XCTAssertEqual(previewLog.last?.0, 2)
+        XCTAssertEqual(previewLog.last?.1, targetB)
+        XCTAssertEqual(previewLog.last?.2, unixRoots)
+        XCTAssertEqual(externalLog.map(\.0), [1, 2])
+        XCTAssertEqual(externalLog.map(\.1), ["https://example.com/live", "https://example.com/fresh-from-b"])
 
         // Live replacement of CompanionMarkdownBlockPresenter (code and table blocks).
         struct PresenterHost: View {
@@ -761,5 +785,455 @@ import ClubhouseTransport
         XCTAssertNil(weakNewExternal, "Tearing down CompanionContentPreviews must release the external OpenURLAction capture")
         XCTAssertNil(weakNewPreview, "Tearing down CompanionContentPreviews must release the companionRootContentPreview capture")
         XCTAssertNil(weakController, "CompanionContentPreviews and CompanionMarkdownBlockPreviews must not retain UIHostingController")
+    }
+
+    func testScopeSwitchRetiresRetainedPresenterAndOpenURLWithoutCrossAgentRouting() async throws {
+        @MainActor final class ActionBox {
+            var openURL: OpenURLAction?
+            var presenter: CompanionContentPresenter?
+        }
+        struct ProbeView: View {
+            let box: ActionBox
+            @Environment(\.openURL) private var openURL
+            @Environment(\.companionContentPresenter) private var presenter
+            var body: some View {
+                let _ = {
+                    box.openURL = openURL
+                    box.presenter = presenter
+                }()
+                Text("ScopeProbe")
+            }
+        }
+        struct HostView: View {
+            let store: CompanionStore
+            let target: CompanionTarget
+            let roots: CompanionContentRoots?
+            let sessionID: String?
+            let box: ActionBox
+            let onExternal: @MainActor (URL) -> Void
+            let onRootPreview: @MainActor (CompanionRootContentPreviewRequest) -> Void
+            var body: some View {
+                ProbeView(box: box)
+                    .companionContentPreviews(store: store, target: target, contentRoots: roots, sessionID: sessionID)
+                    .environment(\.openURL, OpenURLAction { url in onExternal(url); return .handled })
+                    .environment(\.companionRootContentPreview, CompanionRootContentPreviewAction(
+                        open: onRootPreview,
+                        dismissForTarget: { _ in }
+                    ))
+            }
+        }
+
+        let store = CompanionStore(service: CompanionPreviewService())
+        defer { store.stop() }
+        let targetA = CompanionTarget(hostID: "host-a", projectID: "proj-a", agentID: "agent-a")
+        let targetB = CompanionTarget(hostID: "host-b", projectID: "proj-b", agentID: "agent-b")
+        let rootsA = CompanionContentRoots(paths: ["/repo-a"], windows: false)
+        let rootsB = CompanionContentRoots(paths: ["/repo-b"], windows: false)
+        let box = ActionBox()
+        var externalURLs: [URL] = []
+        var previews: [CompanionRootContentPreviewRequest] = []
+
+        let controller = UIHostingController(rootView: HostView(
+            store: store, target: targetA, roots: rootsA, sessionID: "sess-a", box: box,
+            onExternal: { externalURLs.append($0) },
+            onRootPreview: { previews.append($0) }
+        ))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        controller.view.layoutIfNeeded()
+        try? await Task.sleep(for: .milliseconds(100))
+
+        let retainedPresenterA = try XCTUnwrap(box.presenter)
+        let retainedOpenURLA = try XCTUnwrap(box.openURL)
+        XCTAssertEqual(retainedPresenterA.actionSource.target, targetA)
+
+        // Switch modifier from agent A to agent B.
+        controller.rootView = HostView(
+            store: store, target: targetB, roots: rootsB, sessionID: "sess-b", box: box,
+            onExternal: { externalURLs.append($0) },
+            onRootPreview: { previews.append($0) }
+        )
+        controller.view.layoutIfNeeded()
+        try? await Task.sleep(for: .milliseconds(100))
+
+        // Retained presenter and openURL from A must never resolve against B's roots or scope.
+        retainedPresenterA.open(.file("Sources/OnlyInA.swift"))
+        var acceptedFileA: Bool?
+        retainedOpenURLA(try XCTUnwrap(URL(string: "Sources/OnlyInA.swift"))) { acceptedFileA = $0 }
+        var acceptedWebA: Bool?
+        retainedOpenURLA(try XCTUnwrap(URL(string: "https://example.com/a"))) { acceptedWebA = $0 }
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(acceptedFileA, false, "Retired agent A openURL must fail closed for file links")
+        XCTAssertEqual(acceptedWebA, false, "Retired agent A openURL must fail closed for web links")
+        XCTAssertTrue(previews.isEmpty, "Retained agent A presenter and openURL must not present under B")
+        XCTAssertTrue(externalURLs.isEmpty, "Retained agent A openURL must not open external links after retirement")
+
+        // Fresh presenter and openURL under B work normally.
+        let presenterB = try XCTUnwrap(box.presenter)
+        let openURLB = try XCTUnwrap(box.openURL)
+        XCTAssertEqual(presenterB.actionSource.target, targetB)
+        presenterB.open(.file("Sources/InB.swift"))
+        var acceptedFileB: Bool?
+        openURLB(try XCTUnwrap(URL(string: "Sources/LinkInB.swift"))) { acceptedFileB = $0 }
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(acceptedFileB, true)
+        XCTAssertEqual(previews.map(\.target), [targetB, targetB])
+        XCTAssertEqual(previews.map(\.archiveRoots), [rootsB, rootsB])
+
+        // Switching archive session for the same targetB retires the previous session's actions.
+        controller.rootView = HostView(
+            store: store, target: targetB, roots: rootsB, sessionID: "sess-b-2", box: box,
+            onExternal: { externalURLs.append($0) },
+            onRootPreview: { previews.append($0) }
+        )
+        controller.view.layoutIfNeeded()
+        try? await Task.sleep(for: .milliseconds(100))
+
+        presenterB.open(.file("Sources/OldSession.swift"))
+        var acceptedOldSession: Bool?
+        openURLB(try XCTUnwrap(URL(string: "Sources/OldSession.swift"))) { acceptedOldSession = $0 }
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(acceptedOldSession, false, "Switching archive session must retire the previous openURL")
+        XCTAssertEqual(previews.count, 2, "Retained presenter from previous archive session must open nothing")
+
+        // A -> B -> A: switching back to A creates a fresh A relay; old A must remain retired forever.
+        controller.rootView = HostView(
+            store: store, target: targetA, roots: rootsA, sessionID: "sess-a", box: box,
+            onExternal: { externalURLs.append($0) },
+            onRootPreview: { previews.append($0) }
+        )
+        controller.view.layoutIfNeeded()
+        try? await Task.sleep(for: .milliseconds(100))
+
+        retainedPresenterA.open(.file("Sources/StaleOldA.swift"))
+        var acceptedStaleA: Bool?
+        retainedOpenURLA(try XCTUnwrap(URL(string: "Sources/StaleOldA.swift"))) { acceptedStaleA = $0 }
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(acceptedStaleA, false, "Old A openURL must remain retired even after returning to A")
+        XCTAssertEqual(previews.count, 2, "Old A presenter must remain retired even after returning to A")
+
+        let freshA = try XCTUnwrap(box.openURL)
+        var acceptedFreshA: Bool?
+        freshA(try XCTUnwrap(URL(string: "Sources/FreshA.swift"))) { acceptedFreshA = $0 }
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(acceptedFreshA, true)
+        XCTAssertEqual(previews.count, 3)
+        XCTAssertEqual(previews.last?.target, targetA)
+
+        // live(nil) vs archive(nil) via isArchive must create distinct scopes.
+        controller.rootView = HostView(
+            store: store, target: targetA, roots: nil, sessionID: nil, box: box,
+            onExternal: { externalURLs.append($0) },
+            onRootPreview: { previews.append($0) }
+        )
+        controller.view.layoutIfNeeded()
+        try? await Task.sleep(for: .milliseconds(100))
+        let liveOpenURL = try XCTUnwrap(box.openURL)
+        let livePresenter = try XCTUnwrap(box.presenter)
+
+        controller.rootView = HostView(
+            store: store, target: targetA, roots: CompanionContentRoots(), sessionID: nil, box: box,
+            onExternal: { externalURLs.append($0) },
+            onRootPreview: { previews.append($0) }
+        )
+        controller.view.layoutIfNeeded()
+        try? await Task.sleep(for: .milliseconds(100))
+
+        livePresenter.open(.file("Sources/LiveBeforeArchive.swift"))
+        var acceptedLiveAfterArchive: Bool?
+        liveOpenURL(try XCTUnwrap(URL(string: "Sources/LiveBeforeArchive.swift"))) { acceptedLiveAfterArchive = $0 }
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(acceptedLiveAfterArchive, false, "Switching live(nil) to archive(nil) must retire live openURL")
+        XCTAssertEqual(previews.count, 3, "Switching live(nil) to archive(nil) must retire live presenter")
+
+        // Same target in a different CompanionStore instance retires the old store's relay.
+        let archiveOpenURLStore1 = try XCTUnwrap(box.openURL)
+        let archivePresenterStore1 = try XCTUnwrap(box.presenter)
+        let store2 = CompanionStore(service: CompanionPreviewService())
+        defer { store2.stop() }
+        controller.rootView = HostView(
+            store: store2, target: targetA, roots: CompanionContentRoots(), sessionID: nil, box: box,
+            onExternal: { externalURLs.append($0) },
+            onRootPreview: { previews.append($0) }
+        )
+        controller.view.layoutIfNeeded()
+        try? await Task.sleep(for: .milliseconds(100))
+
+        archivePresenterStore1.open(.file("Sources/FromStore1.swift"))
+        var acceptedStore1: Bool?
+        archiveOpenURLStore1(try XCTUnwrap(URL(string: "Sources/FromStore1.swift"))) { acceptedStore1 = $0 }
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(acceptedStore1, false, "Replacing CompanionStore for the same target must retire previous openURL")
+        XCTAssertEqual(previews.count, 3, "Replacing CompanionStore for the same target must retire previous presenter")
+    }
+
+    func testTwoSimultaneousLiveChatsKeepIndependentOpenURLAndPresenters() async throws {
+        @MainActor final class ActionBox {
+            var openURL: OpenURLAction?
+            var presenter: CompanionContentPresenter?
+        }
+        struct ChatProbe: View {
+            let box: ActionBox
+            @Environment(\.openURL) private var openURL
+            @Environment(\.companionContentPresenter) private var presenter
+            var body: some View {
+                let _ = {
+                    box.openURL = openURL
+                    box.presenter = presenter
+                }()
+                Text("Chat")
+            }
+        }
+        struct DualChatHost: View {
+            let store: CompanionStore
+            let targetA: CompanionTarget
+            let targetB: CompanionTarget
+            let boxA: ActionBox
+            let boxB: ActionBox
+            let driver: AncestorRebuildDriver
+            let onRootPreview: @MainActor (CompanionRootContentPreviewRequest) -> Void
+            var body: some View {
+                HStack {
+                    Text("Tick \(driver.tick)")
+                    ChatProbe(box: boxA)
+                        .companionContentPreviews(store: store, target: targetA)
+                    ChatProbe(box: boxB)
+                        .companionContentPreviews(store: store, target: targetB)
+                }
+                .environment(\.companionRootContentPreview, CompanionRootContentPreviewAction(
+                    open: onRootPreview,
+                    dismissForTarget: { _ in }
+                ))
+            }
+        }
+
+        let store = CompanionStore(service: CompanionPreviewService())
+        defer { store.stop() }
+        let targetA = CompanionTarget(hostID: "host-a", projectID: "proj-a", agentID: "agent-a")
+        let targetB = CompanionTarget(hostID: "host-b", projectID: "proj-b", agentID: "agent-b")
+        let boxA = ActionBox()
+        let boxB = ActionBox()
+        let driver = AncestorRebuildDriver()
+        var opened: [(CompanionTarget, CompanionContentReference)] = []
+
+        let controller = UIHostingController(rootView: DualChatHost(
+            store: store, targetA: targetA, targetB: targetB, boxA: boxA, boxB: boxB, driver: driver,
+            onRootPreview: { opened.append(($0.target, $0.reference)) }
+        ))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        controller.view.layoutIfNeeded()
+        try? await Task.sleep(for: .milliseconds(100))
+
+        let openURLA = try XCTUnwrap(boxA.openURL)
+        let openURLB = try XCTUnwrap(boxB.openURL)
+        let presenterA = try XCTUnwrap(boxA.presenter)
+        let presenterB = try XCTUnwrap(boxB.presenter)
+
+        // Rebuild ancestor while both live chats stay mounted.
+        driver.tick = 1
+        controller.view.setNeedsLayout()
+        controller.view.layoutIfNeeded()
+        try? await Task.sleep(for: .milliseconds(50))
+
+        openURLA(try XCTUnwrap(URL(string: "Sources/A.swift")))
+        openURLB(try XCTUnwrap(URL(string: "Sources/B.swift")))
+        presenterA.open(.file("Sources/A2.swift"))
+        presenterB.open(.file("Sources/B2.swift"))
+
+        XCTAssertEqual(opened.count, 4)
+        XCTAssertEqual(opened[0].0, targetA)
+        XCTAssertEqual(opened[0].1, .link("Sources/A.swift"))
+        XCTAssertEqual(opened[1].0, targetB)
+        XCTAssertEqual(opened[1].1, .link("Sources/B.swift"))
+        XCTAssertEqual(opened[2].0, targetA)
+        XCTAssertEqual(opened[2].1, .file("Sources/A2.swift"))
+        XCTAssertEqual(opened[3].0, targetB)
+        XCTAssertEqual(opened[3].1, .file("Sources/B2.swift"))
+
+        // Two separate live modifiers for the SAME target with distinct external/root handlers must not share state.
+        struct SameTargetDualHost: View {
+            let store: CompanionStore
+            let target: CompanionTarget
+            let box1: ActionBox
+            let box2: ActionBox
+            let onExternal1: @MainActor (URL) -> Void
+            let onExternal2: @MainActor (URL) -> Void
+            let onPreview1: @MainActor (CompanionRootContentPreviewRequest) -> Void
+            let onPreview2: @MainActor (CompanionRootContentPreviewRequest) -> Void
+            var body: some View {
+                HStack {
+                    ChatProbe(box: box1)
+                        .companionContentPreviews(store: store, target: target)
+                        .environment(\.openURL, OpenURLAction { url in onExternal1(url); return .handled })
+                        .environment(\.companionRootContentPreview, CompanionRootContentPreviewAction(open: onPreview1, dismissForTarget: { _ in }))
+                    ChatProbe(box: box2)
+                        .companionContentPreviews(store: store, target: target)
+                        .environment(\.openURL, OpenURLAction { url in onExternal2(url); return .handled })
+                        .environment(\.companionRootContentPreview, CompanionRootContentPreviewAction(open: onPreview2, dismissForTarget: { _ in }))
+                }
+            }
+        }
+        let sameBox1 = ActionBox()
+        let sameBox2 = ActionBox()
+        var handlerLog: [String] = []
+        let sameController = UIHostingController(rootView: SameTargetDualHost(
+            store: store, target: targetA, box1: sameBox1, box2: sameBox2,
+            onExternal1: { handlerLog.append("ext1:\($0.absoluteString)") },
+            onExternal2: { handlerLog.append("ext2:\($0.absoluteString)") },
+            onPreview1: { handlerLog.append("prev1:\($0.reference.id)") },
+            onPreview2: { handlerLog.append("prev2:\($0.reference.id)") }
+        ))
+        window.rootViewController = sameController
+        sameController.view.layoutIfNeeded()
+        try? await Task.sleep(for: .milliseconds(100))
+
+        try XCTUnwrap(sameBox1.openURL)(try XCTUnwrap(URL(string: "https://one.example")))
+        try XCTUnwrap(sameBox2.openURL)(try XCTUnwrap(URL(string: "https://two.example")))
+        try XCTUnwrap(sameBox1.presenter).open(.file("One.swift"))
+        try XCTUnwrap(sameBox2.presenter).open(.file("Two.swift"))
+        XCTAssertEqual(handlerLog, [
+            "ext1:https://one.example",
+            "ext2:https://two.example",
+            "prev1:file:One.swift",
+            "prev2:file:Two.swift"
+        ])
+    }
+
+    func testReleasedStoreFailsClosedForFileAndExternalLinksAndPresenter() async throws {
+        let target = CompanionTarget(hostID: "host-a", projectID: "proj-0", agentID: "worker")
+        var externalHits = 0
+        var previewHits = 0
+
+        // 1. Relay with rootPreview fails closed once its weak store is released.
+        weak var weakStoreWithRoot: CompanionStore?
+        let relayWithRoot: CompanionOpenURLRelay = {
+            let store = CompanionStore(service: CompanionPreviewService())
+            defer { store.stop() }
+            weakStoreWithRoot = store
+            let scope = CompanionOpenURLRelay.Scope(
+                storeIdentity: ObjectIdentifier(store), target: target, archiveSessionID: nil, isArchive: false
+            )
+            let relay = CompanionOpenURLRelay(scope: scope)
+            relay.update(
+                store: store,
+                archiveRoots: nil,
+                roots: CompanionContentRoots(paths: ["/repo"], windows: false),
+                openExternalURL: OpenURLAction { _ in externalHits += 1; return .handled },
+                rootPreview: CompanionRootContentPreviewAction(
+                    open: { _ in previewHits += 1 },
+                    dismissForTarget: { _ in }
+                )
+            )
+            return relay
+        }()
+
+        // 2. Relay without rootPreview (local selected fallback) also fails closed once store is released.
+        weak var weakStoreLocal: CompanionStore?
+        let relayLocal: CompanionOpenURLRelay = {
+            let store = CompanionStore(service: CompanionPreviewService())
+            defer { store.stop() }
+            weakStoreLocal = store
+            let scope = CompanionOpenURLRelay.Scope(
+                storeIdentity: ObjectIdentifier(store), target: target, archiveSessionID: nil, isArchive: false
+            )
+            let relay = CompanionOpenURLRelay(scope: scope)
+            relay.update(
+                store: store,
+                archiveRoots: nil,
+                roots: CompanionContentRoots(paths: ["/repo"], windows: false),
+                openExternalURL: OpenURLAction { _ in externalHits += 1; return .handled },
+                rootPreview: nil
+            )
+            return relay
+        }()
+
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while (weakStoreWithRoot != nil || weakStoreLocal != nil), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertNil(weakStoreWithRoot, "Test store (rootPreview) must be released before checking fail-closed behavior")
+        XCTAssertNil(weakStoreLocal, "Test store (local sheet) must be released before checking fail-closed behavior")
+
+        let fileURL = try XCTUnwrap(URL(string: "Sources/App.swift"))
+        let webURL = try XCTUnwrap(URL(string: "https://example.com"))
+
+        // Retained relay actions must report .discarded and perform no presentation or external open.
+        XCTAssertFalse(relayWithRoot.openPreview(.file("Sources/App.swift")))
+        XCTAssertFalse(relayLocal.openPreview(.file("Sources/App.swift")))
+        var acceptedRootFile: Bool?
+        relayWithRoot.action(fileURL) { acceptedRootFile = $0 }
+        var acceptedRootWeb: Bool?
+        relayWithRoot.action(webURL) { acceptedRootWeb = $0 }
+        var acceptedLocalFile: Bool?
+        relayLocal.action(fileURL) { acceptedLocalFile = $0 }
+        var acceptedLocalWeb: Bool?
+        relayLocal.action(webURL) { acceptedLocalWeb = $0 }
+        try? await Task.sleep(for: .milliseconds(50))
+
+        XCTAssertEqual(acceptedRootFile, false, "File link must return .discarded after store release")
+        XCTAssertEqual(acceptedRootWeb, false, "External web link must return .discarded after store release")
+        XCTAssertEqual(acceptedLocalFile, false, "Local fallback file link must return .discarded after store release")
+        XCTAssertEqual(acceptedLocalWeb, false, "Local fallback web link must return .discarded after store release")
+        XCTAssertEqual(previewHits, 0, "rootPreview.open must not be invoked after store release")
+        XCTAssertEqual(externalHits, 0, "openExternalURL must not be invoked after store release")
+        XCTAssertNil(relayWithRoot.selected, "selected must remain nil after store release")
+        XCTAssertNil(relayLocal.selected, "local selected fallback must remain nil after store release")
+    }
+
+    func testHeldLoadedCallbackAfterResetOrScopeSwitchDoesNotPopulateDetails() async throws {
+        let store = CompanionStore(service: CompanionPreviewService())
+        defer { store.stop() }
+        let target = CompanionTarget(hostID: "host-a", projectID: "proj-0", agentID: "worker")
+        let host = CompanionHost(id: "host-a", name: "Desktop A", endpoint: "127.0.0.1:8443", connection: .connected, projects: [
+            .init(id: "proj-0", name: "Project 0", agents: [
+                .init(id: target, name: "Worker", subtitle: "Agent", status: .idle)
+            ])
+        ], richContentAvailable: true, canStatFiles: true)
+        store.apply(.hosts([host]))
+
+        let roots = CompanionContentRoots(paths: ["/repo"], windows: false)
+        let scope = CompanionOpenURLRelay.Scope(
+            storeIdentity: ObjectIdentifier(store), target: target, archiveSessionID: nil, isArchive: true
+        )
+        let relay = CompanionOpenURLRelay(scope: scope)
+        var capturedRequests: [CompanionRootContentPreviewRequest] = []
+        relay.update(
+            store: store,
+            archiveRoots: roots,
+            roots: roots,
+            openExternalURL: OpenURLAction { _ in .handled },
+            rootPreview: CompanionRootContentPreviewAction(
+                open: { capturedRequests.append($0) },
+                dismissForTarget: { _ in }
+            )
+        )
+
+        let ref = CompanionContentReference.file("/repo/app.swift")
+        let sample = CompanionContent(kind: "text", name: "app.swift", mimeType: "text/plain", size: 12, text: "let x = 1\n")
+
+        // 1. Hold a loaded callback across a detailsEpoch reset (e.g. roots refresh / reconnect).
+        XCTAssertTrue(relay.openPreview(ref, expectedScope: scope))
+        let staleAfterReset = try XCTUnwrap(capturedRequests.last)
+        relay.invalidateDetails()
+        await staleAfterReset.loaded(sample)
+        XCTAssertTrue(relay.details.isEmpty, "Loaded callback captured before detailsEpoch reset must not populate current details")
+
+        // 2. Positive control: a fresh preview under the current epoch populates details.
+        XCTAssertTrue(relay.openPreview(ref, expectedScope: scope))
+        let currentRequest = try XCTUnwrap(capturedRequests.last)
+        await currentRequest.loaded(sample)
+        XCTAssertNotNil(relay.details[ref.id], "Fresh preview loaded callback in current epoch should populate details")
+
+        // 3. Hold a loaded callback across retirement (A -> B scope switch).
+        XCTAssertTrue(relay.openPreview(ref, expectedScope: scope))
+        let staleAfterRetire = try XCTUnwrap(capturedRequests.last)
+        relay.retire()
+        await staleAfterRetire.loaded(sample)
+        XCTAssertTrue(relay.details.isEmpty, "Loaded callback held across relay retirement must not populate details")
     }
 }
