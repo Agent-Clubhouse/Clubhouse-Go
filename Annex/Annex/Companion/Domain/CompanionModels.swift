@@ -750,6 +750,16 @@ struct CompanionTool: Identifiable, Sendable, Equatable {
         guard let kind, kind.isReadOnly else { return false }
         return state != .failed && !awaitsApproval && !hasChanges && images.isEmpty
     }
+    /// Exact raw UTF-8 comparison of fields that can supply raw file targets (`output` and `images`),
+    /// avoiding Swift canonical Unicode equivalence conflating distinct file paths (Refs #1241).
+    func hasRawEqualFileInputs(to other: Self) -> Bool {
+        guard (output ?? "").utf8.elementsEqual((other.output ?? "").utf8),
+              images.count == other.images.count else { return false }
+        for (lhs, rhs) in zip(images, other.images) {
+            guard lhs.id.utf8.elementsEqual(rhs.id.utf8) else { return false }
+        }
+        return true
+    }
 }
 
 struct CompanionApproval: Identifiable, Sendable, Equatable {

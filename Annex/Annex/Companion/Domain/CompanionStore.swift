@@ -603,12 +603,12 @@ import Observation
     private static func fileStatToolChanged(previous: CompanionTool?, incoming: CompanionTool) -> Bool {
         if incoming.state == .completed { return previous?.state != .completed }
         if incoming.state == .running {
-            if previous?.state == .running,
-               (previous?.output ?? "").utf8.elementsEqual((incoming.output ?? "").utf8) {
+            if let previous, previous.state == .running, previous.hasRawEqualFileInputs(to: incoming) {
                 return false
             }
             let before = previous.map { Self.filePaths(in: [.tool($0)], completed: false) } ?? []
-            return before != Self.filePaths(in: [.tool(incoming)], completed: false)
+            let after = Self.filePaths(in: [.tool(incoming)], completed: false)
+            return Set(before.map { Array($0.utf8) }) != Set(after.map { Array($0.utf8) })
         }
         return false
     }
@@ -3074,7 +3074,9 @@ import Observation
             return
         }
         if case .tool(let tool) = incoming {
+            narrowConversationUpdate = (target, .tool(tool))
             conversations[target, default: .init()].upsertTool(tool)
+            narrowConversationUpdate = nil
             return
         }
         var items = conversation(for: target).items
@@ -3095,11 +3097,7 @@ import Observation
         }
         if let index = items.firstIndex(where: { $0.id == item.id }) { items[index] = item }
         else { items.append(item) }
-        if case .tool(let tool) = item {
-            narrowConversationUpdate = (target, .tool(tool))
-        }
         conversations[target, default: .init()].items = items
-        narrowConversationUpdate = nil
         switch incoming {
         case .approval, .question: refreshHomeDecisionItems(items, for: target)
         default: break

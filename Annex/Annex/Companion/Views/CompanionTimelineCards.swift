@@ -424,7 +424,7 @@ struct CompanionCodeBlock: View {
 
 struct CompanionToolCard: View, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.tool == rhs.tool && lhs.expansion === rhs.expansion
+        lhs.tool == rhs.tool && lhs.tool.hasRawEqualFileInputs(to: rhs.tool) && lhs.expansion === rhs.expansion
     }
     let tool: CompanionTool
     var expansion: CompanionPartExpansion = CompanionPartExpansion()
@@ -599,7 +599,9 @@ struct CompanionRoutedFragmentView: View {
 /// Each call's content links stay reachable inside; previews open from the conversation, not from this row.
 struct CompanionToolGroupCard: View, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.tools == rhs.tools && lhs.store === rhs.store && lhs.target == rhs.target
+        lhs.tools == rhs.tools
+            && zip(lhs.tools, rhs.tools).allSatisfy { $0.hasRawEqualFileInputs(to: $1) }
+            && lhs.store === rhs.store && lhs.target == rhs.target
     }
     let tools: [CompanionTool]
     @Bindable var store: CompanionStore

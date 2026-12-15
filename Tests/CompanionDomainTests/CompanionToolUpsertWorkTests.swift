@@ -5,7 +5,7 @@ import Testing
 /// Pins #1241: live tool upserts do not scan unrelated history, rebuild message indices,
 /// or re-extract file paths when running output is byte-identical.
 @MainActor struct CompanionToolUpsertWorkTests {
-    private struct Work: Equatable { var items = 0, comparisons = 0, syncs = 0 }
+    private struct Work: Equatable { var items = 0, comparisons = 0, syncs = 0, completedToolPathScans = 0 }
     private final class Meter: @unchecked Sendable {
         private let lock = NSLock()
         private var work = Work()
@@ -15,6 +15,7 @@ import Testing
                 case .historyItemsRead(let count): work.items += count
                 case .messageIDComparison: work.comparisons += 1
                 case .conversationSync: work.syncs += 1
+                case .completedToolPathScan: work.completedToolPathScans += 1
                 case .scannedBytes, .parsedBytes, .fallback: break
                 }
             }
@@ -67,6 +68,9 @@ import Testing
         #expect(large.comparisons == 0)
         // Store sync count is independent of history size (2 writes per upsert: sequence + tool).
         #expect(small.syncs == large.syncs)
+        // Narrow .tool update scans only the single completed tool, never the 250/1,000 existing completed tools (#1247 + #1241).
+        #expect(small.completedToolPathScans == 1)
+        #expect(large.completedToolPathScans == 1)
         // Note: CompanionConversationChrome recomputes activity on tool updates; historyItemsRead
         // is strictly bounded by chrome's own projection, never by CompanionStore.upsert().
         #expect(small.items == 51 * 501)
@@ -113,5 +117,49 @@ import Testing
         // Re-upserting an already-completed tool does NOT advance file stats again.
         store.apply(.upsert(target, .tool(done), sequence: 5))
         #expect(store.fileStatRevision(in: scope) == rev2)
+
+        // Running tool with unchanged nil output whose `.file` image path changes MUST advance file stats.
+        let img1 = CompanionTool(id: "t-img", name: "Edit", summary: "edit", output: nil, state: .running,
+                                 images: [.file("Sources/Old.swift")])
+        store.apply(.upsert(target, .tool(img1), sequence: 6))
+        let rev3 = store.fileStatRevision(in: scope)
+        #expect(rev3 > rev2)
+
+        let img2 = CompanionTool(id: "t-img", name: "Edit", summary: "edit", output: nil, state: .running,
+                                 images: [.file("Sources/New.swift")])
+        store.apply(.upsert(target, .tool(img2), sequence: 7))
+        let rev4 = store.fileStatRevision(in: scope)
+        #expect(rev4 > rev3)
+
+        // Canonically equivalent but raw-UTF-8-distinct `.file` image paths must also advance file stats.
+        let nfc = "docs/\u{e9}e\u{301}.md"
+        let nfd = "docs/e\u{301}\u{e9}.md"
+        let imgNFC = CompanionTool(id: "t-uni", name: "Edit", summary: "edit", output: nil, state: .running,
+                                   images: [.file(nfc)])
+        store.apply(.upsert(target, .tool(imgNFC), sequence: 8))
+        let rev5 = store.fileStatRevision(in: scope)
+        #expect(rev5 > rev4)
+
+        let imgNFD = CompanionTool(id: "t-uni", name: "Edit", summary: "edit", output: nil, state: .running,
+                                   images: [.file(nfd)])
+        store.apply(.upsert(target, .tool(imgNFD), sequence: 9))
+        let rev6 = store.fileStatRevision(in: scope)
+        #expect(rev6 > rev5)
+    }
+
+    @Test func hasRawEqualFileInputsDistinguishesCanonicallyEquivalentPaths() {
+        let nfc = "docs/\u{e9}e\u{301}.md"
+        let nfd = "docs/e\u{301}\u{e9}.md"
+        #expect(nfc == nfd)
+        let outA = CompanionTool(id: "t1", name: "Read", summary: "r", output: "See `\(nfc)`", state: .completed)
+        let outB = CompanionTool(id: "t1", name: "Read", summary: "r", output: "See `\(nfd)`", state: .completed)
+        #expect(outA == outB)
+        #expect(!outA.hasRawEqualFileInputs(to: outB))
+
+        let imgA = CompanionTool(id: "t2", name: "Read", summary: "r", output: nil, state: .completed, images: [.file(nfc)])
+        let imgB = CompanionTool(id: "t2", name: "Read", summary: "r", output: nil, state: .completed, images: [.file(nfd)])
+        #expect(imgA == imgB)
+        #expect(!imgA.hasRawEqualFileInputs(to: imgB))
+        #expect(imgA.hasRawEqualFileInputs(to: imgA))
     }
 }
