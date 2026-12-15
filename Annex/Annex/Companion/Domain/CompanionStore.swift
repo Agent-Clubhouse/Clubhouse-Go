@@ -3095,7 +3095,11 @@ import Observation
         }
         if let index = items.firstIndex(where: { $0.id == item.id }) { items[index] = item }
         else { items.append(item) }
+        if case .tool(let tool) = item {
+            narrowConversationUpdate = (target, .tool(tool))
+        }
         conversations[target, default: .init()].items = items
+        narrowConversationUpdate = nil
         switch incoming {
         case .approval, .question: refreshHomeDecisionItems(items, for: target)
         default: break
