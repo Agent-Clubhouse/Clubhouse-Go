@@ -45,8 +45,8 @@ import UIKit
     private static var coalescedStarted: UInt64 = 0
     static let coalescingNanoseconds: UInt64 = 10_000_000_000
     private static var frameCounts = Record.Frames()
-    private static var typing = Record.InputLatency(.typing)
-    private static var scroll = Record.InputLatency(.scroll)
+    private static var typing = AnnexDetailedPerformanceRecord.InputLatency(.typing)
+    private static var scroll = AnnexDetailedPerformanceRecord.InputLatency(.scroll)
     private static var typingStart: UInt64?
     private static var scrollStart: UInt64?
     private static var typingInputs: UInt64 = 0
@@ -189,7 +189,7 @@ import UIKit
         guard let token = current(token) else { return }
         let duration = DispatchTime.now().uptimeNanoseconds - token.start
         noteActivity(activity, nanoseconds: duration)
-        emit(.work(.init(activity, receipt: receipt, elapsedMicroseconds: duration / 1_000)), target: target)
+        emit(.work(AnnexDetailedPerformanceRecord.Work(activity, receipt: receipt, elapsedMicroseconds: duration / 1_000)), target: target)
     }
     struct Update {
         let span: Span
@@ -264,15 +264,15 @@ import UIKit
         noteActivity(.eventApply, nanoseconds: duration)
         if let receipt {
             if buffer.measuredApplication(receipt: receipt.ordinal, nanoseconds: duration) { return }
-            emit(.work(.init(.eventApply, receipt: receipt.ordinal, elapsedMicroseconds: duration / 1_000, delivery: .latePhase)), target: target)
+            emit(.work(AnnexDetailedPerformanceRecord.Work(.eventApply, receipt: receipt.ordinal, elapsedMicroseconds: duration / 1_000, delivery: .latePhase)), target: target)
         } else {
-            emit(.work(.init(.eventApply, elapsedMicroseconds: duration / 1_000, delivery: .unmatched)), target: target)
+            emit(.work(AnnexDetailedPerformanceRecord.Work(.eventApply, elapsedMicroseconds: duration / 1_000, delivery: .unmatched)), target: target)
         }
     }
     static func snapshotApplied(_ update: Update?, nanoseconds: UInt64) {
         guard let update, current(update.span) != nil else { return }
         lastTrigger = .workspaceUpdate; lastTriggerReceipt = update.value.receipt
-        emit(.work(.init(.snapshotApply, receipt: update.value.receipt, elapsedMicroseconds: nanoseconds / 1_000)))
+        emit(.work(AnnexDetailedPerformanceRecord.Work(.snapshotApply, receipt: update.value.receipt, elapsedMicroseconds: nanoseconds / 1_000)))
     }
     static func endUpdate(_ update: Update?) {
         guard var update, current(update.span) != nil else { return }
@@ -304,7 +304,7 @@ import UIKit
     }
     static func refresh(_ reason: Record.RefreshReason, _ phase: Record.Phase, delayMilliseconds: UInt64 = 0, since token: Span? = nil) {
         if token != nil && current(token) == nil { return }
-        emit(.refresh(.init(reason, phase, delayMilliseconds: delayMilliseconds,
+        emit(.refresh(AnnexDetailedPerformanceRecord.Refresh(reason, phase, delayMilliseconds: delayMilliseconds,
                             elapsedMicroseconds: token.map { (DispatchTime.now().uptimeNanoseconds - $0.start) / 1_000 } ?? 0)))
     }
     /// Read the prepared handle after a run-loop turn. A body only increments
@@ -402,14 +402,14 @@ import UIKit
             let pending = PendingPresentation(generation: generation, start: now, target: target, receipt: nil)
             keyboardBegan = pending; pendingKeyboard = pending; keyboardCycle = generation
             lastTrigger = .keyboardBegin; lastTriggerReceipt = nil
-            emit(.presentation(.init(.keyboardBegin)), target: target)
+            emit(.presentation(AnnexDetailedPerformanceRecord.Presentation(.keyboardBegin)), target: target)
         case .keyboardSettled:
             guard let begin = keyboardBegan, begin.generation == generation else { return }
             completePresentation(begin, kind: .keyboardSettled, now: now, external: true)
             keyboardBegan = nil
         case .keyboardHidden:
             guard keyboardCycle == generation else { return }
-            emit(.presentation(.init(.keyboardHidden)), target: target)
+            emit(.presentation(AnnexDetailedPerformanceRecord.Presentation(.keyboardHidden)), target: target)
             if let pending = pendingKeyboard { interruptPresentation(pending, kind: .keyboardInterrupted) }
             pendingKeyboard = nil; keyboardBegan = nil; keyboardCycle = nil
         default: return
@@ -418,12 +418,12 @@ import UIKit
     private static func completePresentation(_ pending: PendingPresentation, kind: Record.PresentationKind,
                                              now: UInt64, external: Bool = false) {
         guard pending.generation == generation, now >= pending.start else { return }
-        emit(.presentation(.init(kind, receipt: pending.receipt, elapsedMicroseconds: (now - pending.start) / 1_000,
+        emit(.presentation(AnnexDetailedPerformanceRecord.Presentation(kind, receipt: pending.receipt, elapsedMicroseconds: (now - pending.start) / 1_000,
             observation: .measured)), target: pending.target, external: external)
     }
     private static func interruptPresentation(_ pending: PendingPresentation, kind: Record.PresentationKind) {
         guard pending.generation == generation else { return }
-        emit(.presentation(.init(kind, receipt: pending.receipt)), target: pending.target, external: false)
+        emit(.presentation(AnnexDetailedPerformanceRecord.Presentation(kind, receipt: pending.receipt)), target: pending.target, external: false)
     }
     private static func finishPendingPresentations() {
         if let pending = pendingKeyboard { interruptPresentation(pending, kind: .keyboardInterrupted) }
@@ -435,8 +435,8 @@ import UIKit
         guard force || (now >= coalescedStarted && now - coalescedStarted >= coalescingNanoseconds) else { return }
         coalescedStarted = now
         if frameCounts.callbacks > 0 { emit(.frames(frameCounts), target: CompanionPerformance.visibleTarget, external: false); frameCounts = .init() }
-        if typing.count > 0 || typing.unmeasuredInputs > 0 { emit(.interaction(typing), target: CompanionPerformance.visibleTarget, external: false); typing = .init(.typing) }
-        if scroll.count > 0 || scroll.unmeasuredInputs > 0 { emit(.interaction(scroll), target: CompanionPerformance.visibleTarget, external: false); scroll = .init(.scroll) }
+        if typing.count > 0 || typing.unmeasuredInputs > 0 { emit(.interaction(typing), target: CompanionPerformance.visibleTarget, external: false); typing = AnnexDetailedPerformanceRecord.InputLatency(.typing) }
+        if scroll.count > 0 || scroll.unmeasuredInputs > 0 { emit(.interaction(scroll), target: CompanionPerformance.visibleTarget, external: false); scroll = AnnexDetailedPerformanceRecord.InputLatency(.scroll) }
     }
     private static func finishPendingInputs() {
         if typingStart != nil { typing.unmeasuredInputs &+= typingInputs }
@@ -466,7 +466,7 @@ import UIKit
         }
     }
     static func stall(_ value: AnnexPerformanceRecord.Stall, mainThreadMicroseconds: UInt64? = nil) {
-        emit(.stall(.init(value, activity: lastActivity, mainThreadMicroseconds: mainThreadMicroseconds,
+        emit(.stall(AnnexDetailedPerformanceRecord.Stall(value, activity: lastActivity, mainThreadMicroseconds: mainThreadMicroseconds,
             observedTrigger: lastTrigger, triggerReceipt: lastTriggerReceipt)), target: CompanionPerformance.visibleTarget)
     }
     static func resumeAfterClear() async { clearing = false; if enabled && foreground { await prepare() } }
@@ -478,7 +478,7 @@ import UIKit
         buffer = .init(limits: .main); labels.removeAll(); projected.removeAll(); applicationExpected.removeAll(); activeUpdates.removeAll(); phaseJoinsDropped = 0; salt = nil; captureGeneration = nil; session = .random()
         sessionOrigin = DispatchTime.now().uptimeNanoseconds; externalActivity = 0; armedActivity = 0; lastExternal = 0
         lastRedrawHandle = nil; lastRedrawRevision = 0
-        coalescedStarted = 0; frameCounts = .init(); typing = .init(.typing); scroll = .init(.scroll)
+        coalescedStarted = 0; frameCounts = .init(); typing = AnnexDetailedPerformanceRecord.InputLatency(.typing); scroll = AnnexDetailedPerformanceRecord.InputLatency(.scroll)
         typingStart = nil; scrollStart = nil; typingInputs = 0; scrollInputs = 0
         lastUsage = nil; lastMainCPU = 0; lastSample = 0
     }
