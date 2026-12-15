@@ -453,6 +453,9 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     /// What the system call UI names: the agent called, plus the others present on a group call.
     var systemCallerName: String { CompanionVoiceCallIdentity.callerName(primary: targetName, others: groupOtherNames) }
     private(set) var sessionID: String?
+    /// Never-reused per-call identifier rotated on every `reset(...)` so a retained return affordance
+    /// from an earlier call on the same controller can never reopen a later call.
+    private(set) var callInstanceID = UUID()
     private(set) var expiresAt: Date?
     private(set) var isStandby = false
     /// #1062: the host said its goodbye has begun (`voice.ending` for this session); the call ends at `voice.ended`.
@@ -803,6 +806,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     // MARK: Connection
 
     private func reset(hostID: String, hostName: String, targetName: String) {
+        callInstanceID = UUID()
         self.hostID = hostID; self.hostName = hostName; self.targetName = targetName
         groupOtherNames = []
         sessionID = nil; expiresAt = nil; isStandby = false; isMuted = false; isInterrupted = false; isHangingUp = false

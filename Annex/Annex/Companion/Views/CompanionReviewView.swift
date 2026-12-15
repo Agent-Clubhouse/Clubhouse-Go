@@ -6,13 +6,37 @@ struct CompanionReviewLaunch: Identifiable, Hashable {
     var id: Self { self }
 }
 
+/// Opens Review over the current tab. Bridged instances carry a stable identity for SwiftUI environment diffing.
+struct CompanionOpenReviewAction: Equatable {
+    private let handler: @MainActor (CompanionReviewLaunch) -> Void
+    private let identity: CompanionActionIdentity
+
+    init(_ handler: @escaping @MainActor (CompanionReviewLaunch) -> Void) {
+        self.handler = handler
+        self.identity = .instance(UUID())
+    }
+
+    init(identity: UUID, _ handler: @escaping @MainActor (CompanionReviewLaunch) -> Void) {
+        self.handler = handler
+        self.identity = .bridged(identity)
+    }
+
+    @MainActor func callAsFunction(_ launch: CompanionReviewLaunch) {
+        handler(launch)
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.identity == rhs.identity
+    }
+}
+
 private struct CompanionOpenReviewKey: EnvironmentKey {
-    static let defaultValue: (@MainActor (CompanionReviewLaunch) -> Void)? = nil
+    static let defaultValue: CompanionOpenReviewAction? = nil
 }
 
 extension EnvironmentValues {
     /// Opens Review over the current tab. Nil where Review isn't offered.
-    var companionOpenReview: (@MainActor (CompanionReviewLaunch) -> Void)? {
+    var companionOpenReview: CompanionOpenReviewAction? {
         get { self[CompanionOpenReviewKey.self] }
         set { self[CompanionOpenReviewKey.self] = newValue }
     }
@@ -99,9 +123,9 @@ struct CompanionReviewView: View {
             }
         }
         // The chat's "another agent needs you" banner moves within Review when that agent is listed.
-        .environment(\.companionOpenAgent) { target in
+        .environment(\.companionOpenAgent, CompanionOpenAgentAction { target in
             if ids.contains(target) { withAnimation { selection = target } } else { onOpen(target) }
-        }
+        })
         // Review covers the tabs, so it presents a chat's agent settings itself.
         .environment(\.companionAgentSettings, .init(canOpen: { [store] in store.canEditSettings($0) }, open: { settingsTarget = $0 }))
         .sheet(item: $settingsTarget) { target in

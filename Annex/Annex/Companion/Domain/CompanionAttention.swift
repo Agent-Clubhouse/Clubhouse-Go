@@ -210,7 +210,7 @@ struct CompanionAttentionItem: Identifiable, Sendable, Equatable {
     }
 }
 
-struct CompanionAttentionProject: Identifiable {
+struct CompanionAttentionProject: Identifiable, Equatable, Sendable {
     var id: CompanionProjectTarget
     var name: String
     var items: [CompanionAttentionItem]
@@ -420,7 +420,7 @@ extension CompanionStore {
 
     /// The approval to pin above the composer: the oldest pending one the agent can answer from here.
     func pinnedApproval(for target: CompanionTarget) -> CompanionApproval? {
-        Self.pinnedApproval(in: conversation(for: target).items)
+        Self.pinnedApproval(in: conversationDecisions(for: target).decisionItems)
     }
 
     private static func pinnedApproval(in items: [CompanionTimelineItem]) -> CompanionApproval? {
@@ -433,9 +433,9 @@ extension CompanionStore {
 
     /// Needs you, as the desktop lists it: questions, permission requests, failed tools and errored agents on
     /// connected desktops, and helper and Clubhouse grant requests from desktops that send them, oldest first. An
-    /// offline desktop's agents are left to its reconnect card.
+    /// offline desktop's agents are left to its reconnect card. Observes decision changes rather than chat chunks.
     func attentionItems(now: Date = Date()) -> [CompanionAttentionItem] {
-        attentionItems(now: now, decisions: nil)
+        attentionItems(now: now, decisions: homeDecisionItems)
     }
 
     /// Same attention semantics, observing only decision changes instead of all chat chunks. Home lists agents, so
@@ -489,10 +489,12 @@ extension CompanionStore {
 
     /// The Needs you badge: agents waiting on you on a connected desktop, helper and grant requests, and Dispatcher
     /// helpers' permission requests.
-    var needsYouCount: Int {
+    var needsYouCount: Int { needsYouCount(now: clock.now()) }
+
+    func needsYouCount(now: Date) -> Int {
         let operable = hosts.filter(\.connection.canOperate)
         return operable.flatMap(\.allAgents).filter { $0.status.needsYou }.count
-            + operable.reduce(0) { $0 + helperRequests(on: $1).count + grantRequests(on: $1).count + $1.dispatcherHelperPermissions.count }
+            + operable.reduce(0) { $0 + helperRequests(on: $1, now: now).count + grantRequests(on: $1, now: now).count + $1.dispatcherHelperPermissions.count }
     }
 
     /// A desktop's waiting grant requests, when it can take answers: unexpired ones whose agent is listed.
@@ -505,9 +507,11 @@ extension CompanionStore {
     }
 
     /// Chat shows the same waiting rows as Needs you, scoped to this agent's full desktop/project identity.
-    func grantRequests(for target: CompanionTarget, now: Date = Date()) -> [CompanionGrantRequest] {
-        guard let host = host(for: target), host.connection.canOperate else { return [] }
-        return grantRequests(on: host, now: now).filter { $0.agentTarget == target }
+    func grantRequests(for target: CompanionTarget, now: Date? = nil) -> [CompanionGrantRequest] {
+        let state = agentState(for: target)
+        _ = state.grantRequests
+        let currentNow = now ?? clock.now()
+        return state.allGrantRequests.filter { !$0.isExpired(at: currentNow) }
     }
 
     /// A desktop's waiting helper requests, when it can take answers: unexpired ones whose agent is listed.

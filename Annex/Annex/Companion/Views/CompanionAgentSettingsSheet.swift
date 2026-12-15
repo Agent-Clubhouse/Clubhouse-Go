@@ -17,7 +17,7 @@ struct CompanionSleepAction: View {
                 CompanionUIActions.record(.refreshSleepState, on: screen)
                 Task { await store.refreshSleepState(target) }
             }
-                .disabled(store.sleepRefreshes.contains(target) || store.host(for: target)?.connection.canOperate != true)
+                .disabled(store.sleepRefreshes.contains(target) || store.hostMetadata(for: target)?.connection.canOperate != true)
                 .accessibilityIdentifier("agent-sleep-refresh")
         } else if store.canSleep(target) {
             Button(title, systemImage: "moon") {
@@ -42,7 +42,7 @@ struct CompanionSleepConfirmation: ViewModifier {
             }
             Button("Cancel", role: .cancel) { CompanionUIActions.record(.cancel, on: screen) }
         } message: {
-            Text("This stops the agent's session on \(store.host(for: target)?.name ?? "the computer"). Wait for Sleeping before changing its provider. Starting again is a separate action.")
+            Text("This stops the agent's session on \(store.hostMetadata(for: target)?.name ?? "the computer"). Wait for Sleeping before changing its provider. Starting again is a separate action.")
         }
     }
 }
@@ -60,11 +60,35 @@ struct CompanionSleepControl: View {
 }
 
 /// Opens an agent's details, and a durable agent's settings, from anywhere: the chat header, or an agent row's long-press menu.
-struct CompanionAgentSettingsAction {
-    var canOpen: @MainActor (CompanionTarget) -> Bool
-    var open: @MainActor (CompanionTarget) -> Void
+struct CompanionAgentSettingsAction: Equatable {
+    let canOpen: @MainActor (CompanionTarget) -> Bool
+    let open: @MainActor (CompanionTarget) -> Void
     /// Agent details, for any agent. Nil hides the menu item.
-    var openDetails: (@MainActor (CompanionTarget) -> Void)?
+    let openDetails: (@MainActor (CompanionTarget) -> Void)?
+    private let identity: CompanionActionIdentity
+
+    init(canOpen: @escaping @MainActor (CompanionTarget) -> Bool,
+         open: @escaping @MainActor (CompanionTarget) -> Void,
+         openDetails: (@MainActor (CompanionTarget) -> Void)? = nil) {
+        self.canOpen = canOpen
+        self.open = open
+        self.openDetails = openDetails
+        self.identity = .instance(UUID())
+    }
+
+    init(identity: UUID,
+         canOpen: @escaping @MainActor (CompanionTarget) -> Bool,
+         open: @escaping @MainActor (CompanionTarget) -> Void,
+         openDetails: (@MainActor (CompanionTarget) -> Void)? = nil) {
+        self.canOpen = canOpen
+        self.open = open
+        self.openDetails = openDetails
+        self.identity = .bridged(identity)
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.identity == rhs.identity && (lhs.openDetails == nil) == (rhs.openDetails == nil)
+    }
 }
 
 private struct CompanionAgentSettingsActionKey: EnvironmentKey {
@@ -79,10 +103,30 @@ extension EnvironmentValues {
 }
 
 /// Wakes a sleeping durable agent from an agent row's long-press menu.
-struct CompanionAgentWakeAction {
+struct CompanionAgentWakeAction: Equatable {
     /// The ways to wake it, or none when it isn't asleep.
-    var choices: @MainActor (CompanionTarget) -> [CompanionWakeChoice]
-    var wake: @MainActor (CompanionTarget, CompanionWakeChoice) -> Void
+    let choices: @MainActor (CompanionTarget) -> [CompanionWakeChoice]
+    let wake: @MainActor (CompanionTarget, CompanionWakeChoice) -> Void
+    private let identity: CompanionActionIdentity
+
+    init(choices: @escaping @MainActor (CompanionTarget) -> [CompanionWakeChoice],
+         wake: @escaping @MainActor (CompanionTarget, CompanionWakeChoice) -> Void) {
+        self.choices = choices
+        self.wake = wake
+        self.identity = .instance(UUID())
+    }
+
+    init(identity: UUID,
+         choices: @escaping @MainActor (CompanionTarget) -> [CompanionWakeChoice],
+         wake: @escaping @MainActor (CompanionTarget, CompanionWakeChoice) -> Void) {
+        self.choices = choices
+        self.wake = wake
+        self.identity = .bridged(identity)
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.identity == rhs.identity
+    }
 }
 
 private struct CompanionAgentWakeActionKey: EnvironmentKey {
