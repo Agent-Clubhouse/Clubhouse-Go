@@ -2,9 +2,18 @@ import SwiftUI
 
 /// Shared by the chat presenter and hosted lifecycle proofs; reads retain no source after completion.
 @MainActor enum CompanionHTMLThumbnailRequestPipeline {
+    /// A render that times out or is refused admission records nothing, and the visible card's task then ends, so the
+    /// card stayed plain until it scrolled away and back. Renders are serialized, so on a slow device it is the later
+    /// visible cards that run out of budget (#1051). Retry the render a few times, a pause apart, with the source this
+    /// request already read. A read failure or a refusal is not retried. Cancelling the task (scrolling away) ends the
+    /// retries during a pause, and the lease stays with this request throughout, so nothing else re-reads the source.
+    static let transientRenderRetries = 2
+    static let transientRenderRetryDelay: Duration = .seconds(1)
     static func load(reference: CompanionContentReference, dark: Bool, scope: AnyHashable?,
                      state: Binding<CompanionHTMLThumbnailState>,
                      revision: Int? = nil,
+                     renderRetries: Int = transientRenderRetries,
+                     renderRetryDelay: Duration = transientRenderRetryDelay,
                      isCurrent: @MainActor () -> Bool,
                      read: @MainActor () async -> CompanionContent?,
                      didRead: @MainActor (CompanionContent) -> Void = { _ in },
@@ -51,6 +60,14 @@ import SwiftUI
                 result.status = .rejected
             } else if let source = content.text {
                 result.snapshot = await render(reference.id, source, dark)
+                // Only the render is retried, with the source already read: read failures and refusals cost one read.
+                var retries = 0
+                while result.snapshot == nil, retries < renderRetries {
+                    do { try await Task.sleep(for: renderRetryDelay) } catch { return nil }
+                    guard isCurrent(), state.wrappedValue.owns(operation) else { return nil }
+                    retries += 1
+                    result.snapshot = await render(reference.id, source, dark)
+                }
                 result.status = result.snapshot == nil ? .failed : .rendered
             }
         }

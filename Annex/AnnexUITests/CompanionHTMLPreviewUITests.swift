@@ -48,17 +48,19 @@ import CryptoKit
         return chip.exists && chip.isHittable && min(chip.frame.maxY, band.bottom) - max(chip.frame.minY, band.top) >= 44
     }
     private func tapChatChip(_ chip: XCUIElement, until expected: XCUIElement, in app: XCUIApplication) {
-        let band = safeChatBand(in: app)
-        let frame = chip.frame
-        let visibleTop = max(frame.minY, band.top)
-        let visibleBottom = min(frame.maxY, band.bottom)
-        if visibleBottom - visibleTop >= 24 {
+        for _ in 0..<3 {
+            if expected.exists { return }
+            // Another card's thumbnail can arrive after the reveal. Its card grows and the bottom-anchored
+            // chat moves this chip, possibly under the header (#1051). Measure again before every tap.
+            guard revealChatChip(chip, in: app) else { break }
+            let band = safeChatBand(in: app)
+            let frame = chip.frame
+            let visibleTop = max(frame.minY, band.top)
+            let visibleBottom = min(frame.maxY, band.bottom)
+            guard visibleBottom - visibleTop >= 24 else { break }
             let point = CGPoint(x: frame.midX, y: (visibleTop + visibleBottom) / 2)
-            for _ in 0..<3 {
-                if expected.exists { return }
-                app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: point.x, dy: point.y)).tap()
-                if expected.waitForExistence(timeout: 10) { return }
-            }
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: point.x, dy: point.y)).tap()
+            if expected.waitForExistence(timeout: 10) { return }
         }
         waitAndTap(chip, until: expected)
     }
