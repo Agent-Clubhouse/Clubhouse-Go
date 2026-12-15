@@ -662,6 +662,9 @@ struct CompanionApprovalCard: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
+        #if DEBUG
+        let _ = CompanionConversationBuildProbe.recordApprovalCard?(approval.id)
+        #endif
         let live = approval.resolution == .pending
         return VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {

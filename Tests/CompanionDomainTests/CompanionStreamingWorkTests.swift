@@ -239,7 +239,7 @@ private final class StreamWorkCounter: @unchecked Sendable {
         lock.withLock {
             switch event { case .parsedBytes(let n): counts.parsed += n; case .scannedBytes: break
             case .messageIDComparison: counts.comparisons += 1; case .fallback: counts.fallbacks += 1
-            case .historyItemsRead, .conversationSync: break }
+            case .historyItemsRead, .conversationSync, .completedToolPathScan: break }
         }
     }
     var snapshot: Counts { lock.withLock { counts } }

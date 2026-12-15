@@ -1,10 +1,23 @@
 import SwiftUI
 import ClubhouseTransport
 
-struct CompanionFullEventPresenter {
+struct CompanionFullEventPresenter: Equatable {
+    /// Stable value identity for the presenter's backing modifier and target so environment updates
+    /// do not invalidate every approval card and full-event button when the enclosing modifier re-runs (Refs #1239).
+    struct ActionSource: Hashable {
+        var presentationID: UUID
+        var storeIdentity: ObjectIdentifier
+        var target: CompanionTarget
+    }
+    var actionSource: ActionSource? = nil
     var open: @MainActor (CompanionEventReference) -> Void
     var canApprove: @MainActor (CompanionApproval) -> Bool
     var reason: @MainActor (CompanionApproval) -> String?
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        guard let left = lhs.actionSource, let right = rhs.actionSource else { return false }
+        return left == right
+    }
 }
 private struct CompanionFullEventPresenterKey: EnvironmentKey {
     static let defaultValue: CompanionFullEventPresenter? = nil
@@ -20,6 +33,9 @@ struct CompanionFullEventButton: View {
     let reference: CompanionEventReference
     @Environment(\.companionFullEventPresenter) private var presenter
     var body: some View {
+        #if DEBUG
+        let _ = CompanionConversationBuildProbe.recordFullEventButton?()
+        #endif
         if let presenter {
             Button(reference.reviewLabel, systemImage: "doc.text.magnifyingglass") { presenter.open(reference) }
                 .font(.subheadline)

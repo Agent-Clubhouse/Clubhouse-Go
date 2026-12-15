@@ -15,7 +15,7 @@ import Testing
                 case .messageIDComparison: work.comparisons += 1
                 case .scannedBytes(let count): work.scanned += count
                 case .conversationSync: work.syncs += 1
-                case .parsedBytes, .fallback: break
+                case .parsedBytes, .fallback, .completedToolPathScan: break
                 }
             }
         }
