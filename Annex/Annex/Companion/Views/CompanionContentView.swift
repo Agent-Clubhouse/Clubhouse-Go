@@ -22,11 +22,14 @@ struct CompanionContentPresenter: Equatable {
     /// The displayed conversation's own snapshot hints, including negotiated any-path support.
     var contentRoots = CompanionContentRoots()
     var open: @MainActor (CompanionContentReference) -> Void
-    var fileStats = Set<String>()
+    var fileStats = Set<CompanionRawPath>()
     var statScope: CompanionFileStatScope?
     var statRevision: UInt64 = 0
     var requestStats: @MainActor ([String]) async -> Void = { _ in }
-    var details: [String: CompanionContentChipDetails] = [:]
+    var rawDetails: [CompanionRawPath: CompanionContentChipDetails] = [:]
+    var details: [String: CompanionContentChipDetails] {
+        Dictionary(rawDetails.map { ($0.key.string, $0.value) }, uniquingKeysWith: { _, newer in newer })
+    }
     var loadDetails: @MainActor (CompanionContentReference) async -> Void = { _ in }
     /// The bytes for an image in a user message, for its inline thumbnail.
     var loadHTMLThumbnail: @MainActor (CompanionContentReference, Bool) async -> Data? = { _, _ in nil }
@@ -38,7 +41,7 @@ struct CompanionContentPresenter: Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.actionSource == rhs.actionSource && lhs.richContentAvailable == rhs.richContentAvailable && lhs.contentRoots == rhs.contentRoots
             && lhs.fileStats == rhs.fileStats && lhs.statScope == rhs.statScope && lhs.statRevision == rhs.statRevision
-            && lhs.details == rhs.details && lhs.htmlReady == rhs.htmlReady && lhs.htmlRevision == rhs.htmlRevision
+            && lhs.rawDetails == rhs.rawDetails && lhs.htmlReady == rhs.htmlReady && lhs.htmlRevision == rhs.htmlRevision
             && lhs.computerName == rhs.computerName
     }
 }
@@ -120,7 +123,7 @@ private struct CompanionContentPreviews: ViewModifier {
     @Environment(\.companionContentPresenterProbe) private var presenterProbe
     #endif
     @State private var selected: CompanionContentReference?
-    @State private var details: [String: CompanionContentChipDetails] = [:]
+    @State private var details: [CompanionRawPath: CompanionContentChipDetails] = [:]
     @State private var htmlState = CompanionHTMLThumbnailState()
     @State private var detailsLoading = false
     @State private var detailsEpoch = UUID()
@@ -171,7 +174,7 @@ private struct CompanionContentPreviews: ViewModifier {
             catch {
                 guard !Task.isCancelled, epoch == detailsEpoch, store.richContentAvailable(for: target) else { return }
                 if details.count >= 24 { details.removeAll() }
-                details[reference.id] = .init(type: CompanionContentChipDetails.type(for: reference), status: "Details unavailable. Open to retry.") }
+                details[CompanionRawPath(reference.id)] = .init(type: CompanionContentChipDetails.type(for: reference), status: "Details unavailable. Open to retry.") }
         }
         let loadHTMLThumbnail: @MainActor (CompanionContentReference, Bool) async -> Data? = { (reference: CompanionContentReference, dark: Bool) async -> Data? in
             guard !renderOnly else { return nil }
@@ -185,7 +188,7 @@ private struct CompanionContentPreviews: ViewModifier {
                     try? await store.content(reference, target: target, contentRoots: archiveRoots, maximumFileBytes: CompanionHTMLThumbnail.maximumSourceBytes)
                 }, didRead: { content in
                     if details.count >= 24 { details.removeAll() }
-                    details[reference.id] = .init(type: content.typeLabel, status: content.sizeLabel)
+                    details[CompanionRawPath(reference.id)] = .init(type: content.typeLabel, status: content.sizeLabel)
                 })
         }
         let loadImage: @MainActor (CompanionMessageImage) async -> Data? = { (image: CompanionMessageImage) async -> Data? in
@@ -197,9 +200,9 @@ private struct CompanionContentPreviews: ViewModifier {
                                                             archiveSessionID: archiveSessionID, renderOnly: renderOnly)
         return CompanionContentPresenter(actionSource: source, richContentAvailable: store.richContentAvailable(for: target),
             contentRoots: roots, open: open,
-            fileStats: store.confirmedFilePaths(in: scope), statScope: scope,
+            fileStats: store.confirmedRawFilePaths(in: scope), statScope: scope,
             statRevision: store.fileStatRevision(in: scope), requestStats: requestStats,
-            details: details, loadDetails: loadDetails, loadHTMLThumbnail: loadHTMLThumbnail,
+            rawDetails: details, loadDetails: loadDetails, loadHTMLThumbnail: loadHTMLThumbnail,
             htmlReady: htmlState.ready, htmlRevision: htmlState.revision, computerName: computerName, loadImage: loadImage)
     }
     func body(content: Content) -> some View {
@@ -238,9 +241,11 @@ private struct CompanionContentPreviews: ViewModifier {
             }
             .onChange(of: completedHTMLPaths) { previous, current in
                 var keys: [String] = []
-                for (event, paths) in current where previous[event] != paths {
-                    for path in paths {
+                for (event, paths) in current.paths where !CompanionConversationState.sameUTF8Paths(previous.paths[event], paths) {
+                    let affected = paths + (previous.paths[event] ?? [])
+                    for path in affected {
                         for reference in [CompanionContentReference.file(path), .link(path)] {
+                            details.removeValue(forKey: CompanionRawPath(reference.id))
                             for dark in [false, true] {
                                 keys.append(reference.id + ":" + String(dark))
                             }
@@ -262,8 +267,14 @@ private struct CompanionContentPreviews: ViewModifier {
                     .interactiveDismissDisabled(false)
             }
     }
-    private var completedHTMLPaths: [String: [String]] {
-        store.conversationState(for: target).completedToolFilePaths
+    private struct RawCompletedHTMLPaths: Equatable {
+        let paths: [String: [String]]
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            CompanionConversationState.sameUTF8PathMap(lhs.paths, rhs.paths)
+        }
+    }
+    private var completedHTMLPaths: RawCompletedHTMLPaths {
+        RawCompletedHTMLPaths(paths: store.conversationState(for: target).completedToolFilePaths)
     }
     private func invalidateDetails() {
         htmlState.reset()
@@ -279,13 +290,13 @@ private struct CompanionContentPreviews: ViewModifier {
               reference.isOffered(roots: archiveRoots ?? store.contentRoots(for: target)) else { return }
         // Metadata only plus at most 24 small downsampled thumbnails, never full preview bytes.
         if details.count >= 24 { details.removeAll() }
-        details[reference.id] = detail
+        details[CompanionRawPath(reference.id)] = detail
     }
 }
 
 private struct CompanionStatRequest: Hashable {
     var scope: CompanionFileStatScope?
-    var paths: [String]
+    var paths: [CompanionRawPath]
     var revision: UInt64
 }
 /// Explicit taps only: no remote URL fetches, filesystem probing or media prefetch.
@@ -294,11 +305,11 @@ struct CompanionContentLinks: View {
     let references: [CompanionContentReference]
     /// Raw UTF-8 bytes of each reference id so canonically equal but byte-distinct file targets
     /// (e.g. NFC vs NFD) invalidate SwiftUI's field diff instead of short-circuiting on `String.==` (#1229).
-    private let rawReferenceBytes: [Data]
+    private let rawReferences: [CompanionRawPath]
     @Environment(\.companionContentPresenter) private var presenter
     init(references: [CompanionContentReference]) {
         self.references = references
-        self.rawReferenceBytes = references.map { Data($0.id.utf8) }
+        self.rawReferences = references.map { CompanionRawPath($0.id) }
     }
     var body: some View {
         #if DEBUG
@@ -310,20 +321,25 @@ struct CompanionContentLinks: View {
             let confirmed = offered.filter { $0.statConfirmed(confirmedPaths: presenter.fileStats, windows: presenter.contentRoots.windows) }
             if !offered.isEmpty {
                 let paths = offered.flatMap { $0.statPaths(windows: presenter.contentRoots.windows) }
+                let rawPaths = paths.map(CompanionRawPath.init)
                 VStack(alignment: .leading, spacing: 10) {
-                    ForEach(confirmed) { reference in
+                    ForEach(confirmed, id: \.rawPathKey) { reference in
                         CompanionContentChip(reference: reference, presenter: presenter)
                     }
                 }
                 // Only materialized timeline rows request metadata. Pending paths add no AX nodes.
                 .accessibilityHidden(confirmed.isEmpty)
-                .task(id: CompanionStatRequest(scope: presenter.statScope, paths: paths, revision: presenter.statRevision)) {
+                .task(id: CompanionStatRequest(scope: presenter.statScope, paths: rawPaths, revision: presenter.statRevision)) {
                     guard presenter.statScope != nil, !paths.isEmpty else { return }
                     await presenter.requestStats(paths)
                 }
             }
         }
     }
+}
+
+private extension CompanionContentReference {
+    var rawPathKey: CompanionRawPath { CompanionRawPath(id) }
 }
 
 /// One status hint replaces image and file chips while desktop rich previews are unavailable.

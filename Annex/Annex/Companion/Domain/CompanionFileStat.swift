@@ -1,18 +1,71 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 #if canImport(ClubhouseTransport)
 import ClubhouseTransport
 #endif
+
+/// Exact UTF-8 byte key for file paths and reference IDs (#1229).
+/// Prevents Swift canonical Unicode `String` equality/hashing from conflating byte-distinct
+/// paths such as NFC `"caf\u{00E9}.html"` and NFD `"cafe\u{0301}.html"`.
+nonisolated struct CompanionRawPath: Hashable, Sendable {
+    let string: String
+    let utf8Bytes: Data
+
+    init(_ string: String) {
+        self.string = string
+        self.utf8Bytes = Data(string.utf8)
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.utf8Bytes == rhs.utf8Bytes
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(utf8Bytes)
+    }
+
+    /// Exact raw UTF-8 byte equality with an O(1) shared-buffer pointer fast path and `memcmp`
+    /// fallback, avoiding unspecialized byte-by-byte `Sequence.elementsEqual` on long settled
+    /// messages and tool outputs during Debug and streaming passes (#1229).
+    nonisolated static func sameUTF8(_ lhs: String, _ rhs: String) -> Bool {
+        let count = lhs.utf8.count
+        guard count == rhs.utf8.count else { return false }
+        if count == 0 { return true }
+        if let fast = lhs.utf8.withContiguousStorageIfAvailable({ lb -> Bool? in
+            rhs.utf8.withContiguousStorageIfAvailable { rb -> Bool in
+                guard lb.count == rb.count else { return false }
+                if lb.baseAddress == rb.baseAddress { return true }
+                guard let lp = lb.baseAddress, let rp = rb.baseAddress else { return true }
+                return memcmp(lp, rp, lb.count) == 0
+            }
+        }).flatMap({ $0 }) {
+            return fast
+        }
+        return lhs.utf8.elementsEqual(rhs.utf8)
+    }
+
+    /// Collision-free ASCII encoding of the raw UTF-8 bytes for string-keyed caches.
+    var hexKey: String {
+        utf8Bytes.map { String(format: "%02x", $0) }.joined()
+    }
+}
 
 /// Conversation-owned metadata only. Pending, missing and unavailable paths never authorize chips.
 struct CompanionFileStatCache: Sendable {
     static let batchLimit = 200
     static let capacity = 2_000
     private struct Lookup: Sendable { var id: UUID; var revision: UInt64 }
-    private var positives: Set<String> = []
-    private var misses: [String: UInt64] = [:]
-    private var pending: [String: Lookup] = [:]
-    private var attempts: [String: [TimeInterval]] = [:]
-    private var lastAttemptRevision: [String: UInt64] = [:]
+    private var positives: Set<CompanionRawPath> = []
+    private var misses: [CompanionRawPath: UInt64] = [:]
+    private var pending: [CompanionRawPath: Lookup] = [:]
+    private var attempts: [CompanionRawPath: [TimeInterval]] = [:]
+    private var lastAttemptRevision: [CompanionRawPath: UInt64] = [:]
     private var owner = UUID()
     private(set) var revision: UInt64 = 0
 
@@ -26,13 +79,16 @@ struct CompanionFileStatCache: Sendable {
         pending.removeAll(); owner = UUID()
     }
     mutating func advanceRevision() { revision &+= 1 }
-    var confirmedPaths: Set<String> { positives }
+    var confirmedRawPaths: Set<CompanionRawPath> { positives }
+    var confirmedPaths: Set<String> { Set(positives.map(\.string)) }
     func hasAnswer(_ path: String, revision requested: UInt64? = nil) -> Bool {
-        positives.contains(path) || misses[path].map { $0 >= (requested ?? revision) } == true
+        let key = CompanionRawPath(path)
+        return positives.contains(key) || misses[key].map { $0 >= (requested ?? revision) } == true
     }
-    func isConfirmed(_ path: String) -> Bool { positives.contains(path) }
-    func authority(for paths: [String]) -> [String: UUID] {
-        pending.filter { paths.contains($0.key) }.mapValues(\.id)
+    func isConfirmed(_ path: String) -> Bool { positives.contains(CompanionRawPath(path)) }
+    func authority(for paths: [String]) -> [CompanionRawPath: UUID] {
+        let keys = Set(paths.map(CompanionRawPath.init))
+        return pending.filter { keys.contains($0.key) }.mapValues(\.id)
     }
     /// A revision is a demand, not an instruction to retry on a reply. The mounted
     /// request scheduler chooses the revision; this cache only admits bounded work.
@@ -41,15 +97,20 @@ struct CompanionFileStatCache: Sendable {
         guard token == owner else { return [] }
         let requested = requested ?? revision
         var batch: [String] = []
-        for path in paths where !hasAnswer(path, revision: requested) && pending[path] == nil {
-            if lastAttemptRevision[path].map({ $0 >= requested }) == true { continue }
-            let recent = (attempts[path] ?? []).filter { now - $0 < 60 }
+        // Never put two canonically-equal, byte-different paths in the same `Set<String>` reply batch.
+        var batchCanonical: Set<String> = []
+        for path in paths {
+            let key = CompanionRawPath(path)
+            guard !hasAnswer(path, revision: requested) && pending[key] == nil else { continue }
+            guard batchCanonical.insert(path).inserted else { continue }
+            if lastAttemptRevision[key].map({ $0 >= requested }) == true { continue }
+            let recent = (attempts[key] ?? []).filter { now - $0 < 60 }
             guard recent.count < 3 else { continue }
-            if attempts[path] == nil && attempts.count >= Self.capacity { continue }
+            if attempts[key] == nil && attempts.count >= Self.capacity { continue }
             guard batch.count < Self.batchLimit else { break }
-            attempts[path] = recent + [now]
-            lastAttemptRevision[path] = requested
-            pending[path] = .init(id: UUID(), revision: requested)
+            attempts[key] = recent + [now]
+            lastAttemptRevision[key] = requested
+            pending[key] = .init(id: UUID(), revision: requested)
             batch.append(path)
         }
         return batch
@@ -58,20 +119,23 @@ struct CompanionFileStatCache: Sendable {
     /// answered paths and paths already attempted in this revision need no timer.
     func nextAdmissionDeadline(_ paths: [String], revision requested: UInt64, now: TimeInterval) -> TimeInterval? {
         paths.compactMap { path -> TimeInterval? in
-            guard !hasAnswer(path, revision: requested), pending[path] == nil,
-                  lastAttemptRevision[path].map({ $0 < requested }) ?? true else { return nil }
-            let recent = (attempts[path] ?? []).filter { now - $0 < 60 }
+            let key = CompanionRawPath(path)
+            guard !hasAnswer(path, revision: requested), pending[key] == nil,
+                  lastAttemptRevision[key].map({ $0 < requested }) ?? true else { return nil }
+            let recent = (attempts[key] ?? []).filter { now - $0 < 60 }
             guard recent.count >= 3 else { return nil }
             return recent.min().map { $0 + 60 }
         }.min()
     }
-    mutating func complete(_ paths: [String], confirmed: Set<String>, generation token: UUID, authority: [String: UUID]? = nil) {
+    mutating func complete(_ paths: [String], confirmed: Set<String>, generation token: UUID, authority: [CompanionRawPath: UUID]? = nil) {
         guard token == owner else { return }
+        let confirmedRaw = Set(confirmed.map(CompanionRawPath.init))
         for path in paths {
-            guard let lookup = pending[path], authority == nil || authority?[path] == lookup.id else { continue }
-            pending[path] = nil
-            if confirmed.contains(path) { positives.insert(path); misses[path] = nil }
-            else { misses[path] = lookup.revision }
+            let key = CompanionRawPath(path)
+            guard let lookup = pending[key], authority == nil || authority?[key] == lookup.id else { continue }
+            pending[key] = nil
+            if confirmedRaw.contains(key) { positives.insert(key); misses[key] = nil }
+            else { misses[key] = lookup.revision }
         }
     }
 }
@@ -98,9 +162,9 @@ enum CompanionFileStatResponse {
         guard value["version"]?.integer == 1, case .array(let rows)? = value["paths"], rows.count <= 200 else {
             throw AnnexTransportError.malformedResponse
         }
-        let requested = Set(paths)
+        let requested = Set(paths.map(CompanionRawPath.init))
         return Set(rows.compactMap { row in
-            guard let path = row["path"]?.string, requested.contains(path), row["exists"] == .bool(true) else { return nil }
+            guard let path = row["path"]?.string, requested.contains(CompanionRawPath(path)), row["exists"] == .bool(true) else { return nil }
             return path
         })
     }
@@ -132,10 +196,13 @@ struct CompanionFileStatWork: Sendable {
     init() { generation = cache.begin() }
 }
 extension CompanionContentReference {
-    func statConfirmed(confirmedPaths paths: Set<String>, windows: Bool = false) -> Bool {
+    func statConfirmed(confirmedPaths paths: Set<CompanionRawPath>, windows: Bool = false) -> Bool {
         switch self {
         case .image, .localImage: return true
-        case .file, .link: return statPaths(windows: windows).contains { paths.contains($0) }
+        case .file, .link: return statPaths(windows: windows).contains { paths.contains(CompanionRawPath($0)) }
         }
+    }
+    func statConfirmed(confirmedPaths paths: Set<String>, windows: Bool = false) -> Bool {
+        statConfirmed(confirmedPaths: Set(paths.map(CompanionRawPath.init)), windows: windows)
     }
 }

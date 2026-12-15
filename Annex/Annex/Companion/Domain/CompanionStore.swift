@@ -320,7 +320,7 @@ import Observation
     }
     /// Stable metadata projection: streaming text never republishes the preview environment.
     private(set) var fileStatContexts: [CompanionTarget: CompanionFileStatContext] = [:]
-    private var confirmedFileStats: [CompanionFileStatScope: Set<String>] = [:]
+    private var confirmedFileStats: [CompanionFileStatScope: Set<CompanionRawPath>] = [:]
     private var fileStatRevisions: [CompanionFileStatScope: UInt64] = [:]
     private var fileStatTrust: [String: UUID] = [:]
     private var fileStatPairingsInFlight: Set<String> = []
@@ -601,9 +601,12 @@ import Observation
         guard let current = fileStatScope(for: scope.target, roots: scope.roots, sessionID: scope.sessionID) else { return false }
         return current == scope
     }
-    func confirmedFilePaths(in scope: CompanionFileStatScope?) -> Set<String> {
+    func confirmedRawFilePaths(in scope: CompanionFileStatScope?) -> Set<CompanionRawPath> {
         guard let scope, validFileStatScope(scope) else { return [] }
         return confirmedFileStats[scope] ?? []
+    }
+    func confirmedFilePaths(in scope: CompanionFileStatScope?) -> Set<String> {
+        Set(confirmedRawFilePaths(in: scope).map(\.string))
     }
     func fileStatRevision(in scope: CompanionFileStatScope?) -> UInt64 {
         guard let scope, validFileStatScope(scope) else { return 0 }
@@ -622,8 +625,8 @@ import Observation
     /// Visible-row leases share one bounded worker. Cached returns have no debounce or writes.
     func requestFileStats(_ paths: [String], in scope: CompanionFileStatScope) async {
         guard !Task.isCancelled, validFileStatScope(scope), !paths.isEmpty else { return }
-        var seen = Set<String>()
-        let paths = Array(paths.filter { seen.insert($0).inserted }.prefix(CompanionFileStatCache.capacity))
+        var seen = Set<CompanionRawPath>()
+        let paths = Array(paths.filter { seen.insert(CompanionRawPath($0)).inserted }.prefix(CompanionFileStatCache.capacity))
         if let work = fileStatWork[scope], paths.allSatisfy({ work.cache.hasAnswer($0) }) { return }
         if fileStatWork[scope] == nil {
             // Bound all sessions/archives together, not just each individual conversation.
@@ -774,7 +777,7 @@ import Observation
             catch { confirmed = [] } // unavailable remains plain text, without retry storms
             guard !Task.isCancelled, validFileStatScope(scope), fileStatWork[scope]?.generation == generation else { return }
             fileStatWork[scope]?.cache.complete(batch, confirmed: confirmed, generation: generation, authority: authority)
-            let next = fileStatWork[scope]?.cache.confirmedPaths ?? []
+            let next = fileStatWork[scope]?.cache.confirmedRawPaths ?? []
             if (confirmedFileStats[scope] ?? []) != next { confirmedFileStats[scope] = next }
         }
     }

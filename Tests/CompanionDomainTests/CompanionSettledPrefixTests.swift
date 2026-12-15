@@ -1,5 +1,7 @@
 import Foundation
+import Observation
 import Testing
+import ClubhouseTransport
 @testable import CompanionDomain
 
 /// Verifies `CompanionTimelineEntry.structuralNormalized` and `CompanionChatActivity.approvalQueuePositions` (#1229).
@@ -119,5 +121,107 @@ import Testing
         let entryRoutedNFD = CompanionTimelineEntry.row(.routed(routedNFD, 0))
         #expect(entryRoutedNFC == entryRoutedNFD)
         #expect(!entryRoutedNFC.hasRawEqualFileInputs(to: entryRoutedNFD))
+    }
+
+    @Test @MainActor func completedToolFilePathsNotifiesObserversOnNFCtoNFDUpsertAndHistoryReload() {
+        let nfc = "docs/caf\u{00E9}.html"
+        let nfd = "docs/cafe\u{0301}.html"
+        #expect(nfc == nfd)
+        #expect(!nfc.utf8.elementsEqual(nfd.utf8))
+
+        let target = CompanionTarget(hostID: "h1", projectID: "p1", agentID: "a1")
+        let store = CompanionStore(service: CompanionPreviewService())
+        defer { store.stop() }
+
+        let toolNFC = CompanionTool(id: "html-tool", name: "Write", summary: "write", output: "Wrote `\(nfc)`", state: .completed)
+        let toolNFD = CompanionTool(id: "html-tool", name: "Write", summary: "write", output: "Wrote `\(nfd)`", state: .completed)
+        store.apply(.timeline(target, items: [.tool(toolNFC)], sequence: 1, reset: true, sessionID: "s1"))
+        let state = store.conversationState(for: target)
+        #expect(state.completedToolFilePaths["html-tool"]?.first?.utf8.elementsEqual(nfc.utf8) == true)
+
+        // 1. Completed -> completed upsert replacing NFC with NFD must fire @Observable notification.
+        nonisolated(unsafe) var upsertNotified = false
+        withObservationTracking {
+            _ = state.completedToolFilePaths
+        } onChange: {
+            upsertNotified = true
+        }
+        store.apply(.upsert(target, .tool(toolNFD), sequence: 2))
+        #expect(upsertNotified, "completedToolFilePaths must notify observers on NFC -> NFD completed upsert")
+        #expect(state.completedToolFilePaths["html-tool"]?.first?.utf8.elementsEqual(nfd.utf8) == true)
+
+        // 2. History reload (reconcileCompletedToolFilePaths) replacing NFD back with NFC must fire @Observable notification.
+        nonisolated(unsafe) var reloadNotified = false
+        withObservationTracking {
+            _ = state.completedToolFilePaths
+        } onChange: {
+            reloadNotified = true
+        }
+        store.apply(.timeline(target, items: [.tool(toolNFC)], sequence: 3, reset: true, sessionID: "s2"))
+        #expect(reloadNotified, "reconcileCompletedToolFilePaths must notify observers on NFD -> NFC history reload")
+        #expect(state.completedToolFilePaths["html-tool"]?.first?.utf8.elementsEqual(nfc.utf8) == true)
+    }
+
+    @Test func fileStatCacheAndResponseKeepCanonicalEqualByteDifferentPathsDistinct() throws {
+        let nfc = "docs/caf\u{00E9}.html"
+        let nfd = "docs/cafe\u{0301}.html"
+        #expect(nfc == nfd)
+        #expect(!nfc.utf8.elementsEqual(nfd.utf8))
+
+        var cache = CompanionFileStatCache()
+        let owner = cache.begin()
+        let batch1 = cache.nextBatch([nfc, nfd], generation: owner, now: 0)
+        #expect(batch1.count == 1)
+        #expect(batch1[0].utf8.elementsEqual(nfc.utf8))
+        cache.complete(batch1, confirmed: [nfc], generation: owner)
+
+        // Confirming NFC must NOT confirm or answer NFD.
+        #expect(cache.isConfirmed(nfc))
+        #expect(!cache.isConfirmed(nfd))
+        #expect(!cache.hasAnswer(nfd))
+        #expect(CompanionContentReference.file(nfc).statConfirmed(confirmedPaths: cache.confirmedRawPaths))
+        #expect(!CompanionContentReference.file(nfd).statConfirmed(confirmedPaths: cache.confirmedRawPaths))
+
+        // NFD must be admitted in its own batch and tracked independently.
+        let batch2 = cache.nextBatch([nfc, nfd], generation: owner, now: 1)
+        #expect(batch2.count == 1)
+        #expect(batch2[0].utf8.elementsEqual(nfd.utf8))
+        cache.complete(batch2, confirmed: [], generation: owner)
+        #expect(cache.isConfirmed(nfc))
+        #expect(!cache.isConfirmed(nfd))
+        #expect(cache.hasAnswer(nfd))
+
+        // CompanionFileStatResponse must reject an NFD row when only NFC was requested.
+        let json: AnnexJSON = .object([
+            "version": .integer(1),
+            "paths": .array([.object(["path": .string(nfd), "exists": .bool(true)])]),
+        ])
+        let confirmedNFCOnly = try CompanionFileStatResponse.confirmed(json, requested: [nfc])
+        #expect(confirmedNFCOnly.isEmpty, "NFD server path must not satisfy an NFC-only stat request")
+        let confirmedNFD = try CompanionFileStatResponse.confirmed(json, requested: [nfd])
+        #expect(confirmedNFD.count == 1 && confirmedNFD.first?.utf8.elementsEqual(nfd.utf8) == true)
+    }
+
+    @Test func rawPathSameUTF8PreservesByteDistinctionsAcrossSmallLargeAndEqualByteLengthUnicode() {
+        #expect(CompanionRawPath.sameUTF8("", ""))
+        #expect(!CompanionRawPath.sameUTF8("", "a"))
+        // Small strings (inline UTF-8 storage)
+        #expect(CompanionRawPath.sameUTF8("caf\u{00E9}", "caf\u{00E9}"))
+        #expect(!CompanionRawPath.sameUTF8("caf\u{00E9}", "cafe\u{0301}"))
+
+        // Large contiguous strings sharing the same buffer and independently allocated copies
+        let large = String(repeating: "docs/caf\u{00E9}-report.html ", count: 64)
+        let copy = large
+        let independent = String(decoding: Array(large.utf8), as: UTF8.self)
+        #expect(CompanionRawPath.sameUTF8(large, copy))
+        #expect(CompanionRawPath.sameUTF8(large, independent))
+
+        // Large canonically equal strings with equal UTF-8 byte length but different raw bytes
+        let prefix = String(repeating: "x", count: 64)
+        let a = prefix + "\u{00E9}a\u{0301}" + prefix
+        let b = prefix + "e\u{0301}\u{00E1}" + prefix
+        #expect(a == b)
+        #expect(a.utf8.count == b.utf8.count)
+        #expect(!CompanionRawPath.sameUTF8(a, b))
     }
 }

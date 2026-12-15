@@ -666,13 +666,243 @@ import SwiftUI
         XCTAssertGreaterThan(messageCounts["live-b", default: 0], 0, "Live row after mid-stream reconnect must render new deltas")
         XCTAssertEqual(messageCounts["live-a", default: 0], 0, "Recovered settled row must stay quiet after reconnect")
     }
+
+    /// Regression for #1260 review items 1 & 2: when ONLY NFC `.html` metadata/detail/thumbnail is
+    /// confirmed and loaded, a completed -> completed upsert replacing it with NFD must NOT reuse
+    /// NFC's confirmed stat, detail, or HTML thumbnail; it must re-stat NFD and, once confirmed,
+    /// fetch and render NFD's own thumbnail and open exact NFD UTF-8 bytes.
+    func testCompletedHTMLToolNFCtoNFDInvalidatesMetadataDetailAndThumbnail() async throws {
+        let nfcHTML = "docs/caf\u{00E9}.html"
+        let nfdHTML = "docs/cafe\u{0301}.html"
+        XCTAssertEqual(nfcHTML, nfdHTML)
+        XCTAssertFalse(nfcHTML.utf8.elementsEqual(nfdHTML.utf8))
+
+        // Verify HTML thumbnail key & state keep NFC and NFD strictly distinct.
+        let bodyNFC = "<style>body{margin:0;background:#1e40af;color:white}</style><h1>NFC Preview</h1>"
+        let bodyNFD = "<style>body{margin:0;background:#15803d;color:white}</style><h1>NFD Distinct Preview Content</h1>"
+        XCTAssertNotEqual(CompanionHTMLThumbnail.key(path: nfcHTML, source: bodyNFC, dark: false),
+                          CompanionHTMLThumbnail.key(path: nfdHTML, source: bodyNFC, dark: false))
+        var thumbState = CompanionHTMLThumbnailState()
+        thumbState.activate("scope")
+        let opNFC = try XCTUnwrap(thumbState.begin("file:\(nfcHTML):false"))
+        XCTAssertTrue(thumbState.finish(opNFC, result: .init(status: .rendered, snapshot: Data([1]))))
+        XCTAssertNotNil(thumbState.cached("file:\(nfcHTML):false"))
+        XCTAssertNil(thumbState.cached("file:\(nfdHTML):false"), "NFC HTML thumbnail cache entry must not answer for NFD")
+
+        let mock = ObservationContentMockService()
+        // Seed ONLY NFC initially — NFD is NOT confirmed.
+        mock.confirmedPaths = [nfcHTML]
+        mock.htmlBodiesByRawPath = [
+            CompanionRawPath(nfcHTML): bodyNFC,
+            CompanionRawPath(nfdHTML): bodyNFD,
+        ]
+        let store = CompanionStore(service: mock)
+        let target = CompanionPreviewService.target
+        var hosts = CompanionPreviewService.hosts(now: .now)
+        for index in hosts.indices { hosts[index].richContentAvailable = true }
+        store.apply(.hosts(hosts))
+        await store.load(target)
+        let agent = try XCTUnwrap(store.agent(for: target))
+
+        let toolNFC = CompanionTool(id: "html-raw-tool", name: "Write", summary: "write", output: "Wrote `\(nfcHTML)`", state: .completed)
+        store.transcriptExpansion(for: target).state(key: "activity:tool:html-raw-tool").open = true
+        store.apply(.timeline(target, items: [.tool(toolNFC)], sequence: 10_000, reset: true, sessionID: "html-raw-sess"))
+
+        var opened: [CompanionContentReference] = []
+        var latestOpen: (@MainActor () -> Void)?
+        var latestBytes: [UInt8] = []
+        var capturedPresenter: CompanionContentPresenter?
+        let oldChipProbe = CompanionContentChipProbe.record
+        CompanionContentChipProbe.record = { reference, open, _ in
+            if reference.label == nfcHTML {
+                latestOpen = open
+                latestBytes = Array(reference.label.utf8)
+            }
+        }
+        let previewAction = CompanionRootContentPreviewAction(
+            open: { opened.append($0.reference) },
+            dismissForTarget: { _ in }
+        )
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 430, height: 932)
+        window.rootViewController = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }
+        .environment(\.companionRootContentPreview, previewAction)
+        .environment(\.companionContentPresenterProbe, { t, p in if t == target { capturedPresenter = p } })
+        .environment(\.scenePhase, .active))
+        window.makeKeyAndVisible()
+        defer {
+            CompanionContentChipProbe.record = oldChipProbe
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+        }
+
+        // Wait for NFC chip to confirm, fetch HTML thumbnail, and record its detail.
+        for _ in 0..<240 {
+            window.layoutIfNeeded()
+            if latestBytes == Array(nfcHTML.utf8),
+               mock.htmlReadRawPaths.contains(CompanionRawPath(nfcHTML)),
+               capturedPresenter?.rawDetails[CompanionRawPath("file:\(nfcHTML)")] != nil {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(latestBytes, Array(nfcHTML.utf8), "Initial NFC HTML chip must mount")
+        XCTAssertTrue(mock.htmlReadRawPaths.contains(CompanionRawPath(nfcHTML)), "Initial NFC HTML thumbnail must read NFC path")
+        XCTAssertNotNil(capturedPresenter?.rawDetails[CompanionRawPath("file:\(nfcHTML)")], "NFC detail must populate")
+        XCTAssertNil(capturedPresenter?.rawDetails[CompanionRawPath("file:\(nfdHTML)")], "NFD detail must not inherit NFC entry")
+
+        // Step 1: Completed -> completed upsert to NFD while ONLY NFC is confirmed.
+        // NFD must trigger its own stat request and must NOT be authorized by NFC's positive cache entry.
+        mock.statRequestedRawPaths.removeAll()
+        let toolNFD = CompanionTool(id: "html-raw-tool", name: "Write", summary: "write", output: "Wrote `\(nfdHTML)`", state: .completed)
+        store.apply(.upsert(target, .tool(toolNFD), sequence: 10_001))
+        for _ in 0..<100 {
+            window.layoutIfNeeded()
+            if mock.statRequestedRawPaths.contains(CompanionRawPath(nfdHTML)) { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertTrue(mock.statRequestedRawPaths.contains(CompanionRawPath(nfdHTML)),
+                      "Replacing NFC with NFD must trigger a fresh statFiles request for exact NFD bytes")
+        // Give stat miss a few frames to settle and verify NFD is NOT confirmed and NOT read as HTML.
+        for _ in 0..<15 {
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertFalse(capturedPresenter?.fileStats.contains(CompanionRawPath(nfdHTML)) ?? true,
+                       "Unconfirmed NFD path must never be authorized by NFC's cached stat positive")
+        XCTAssertFalse(mock.htmlReadRawPaths.contains(CompanionRawPath(nfdHTML)),
+                       "Unconfirmed NFD path must not fetch HTML thumbnail")
+
+        // Step 2: Now confirm NFD on the desktop and re-deliver the completed NFD tool (or running->completed).
+        mock.confirmedPaths = [nfcHTML, nfdHTML]
+        store.apply(.upsert(target, .tool(.init(id: "html-raw-tool", name: "Write", summary: "write", output: "Writing `\(nfdHTML)`", state: .running)), sequence: 10_002))
+        store.apply(.upsert(target, .tool(toolNFD), sequence: 10_003))
+        for _ in 0..<240 {
+            window.layoutIfNeeded()
+            if latestBytes == Array(nfdHTML.utf8),
+               mock.htmlReadRawPaths.contains(CompanionRawPath(nfdHTML)),
+               capturedPresenter?.rawDetails[CompanionRawPath("file:\(nfdHTML)")] != nil {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(latestBytes, Array(nfdHTML.utf8), "Confirmed NFD HTML chip must mount with NFD bytes")
+        XCTAssertTrue(mock.htmlReadRawPaths.contains(CompanionRawPath(nfdHTML)),
+                      "Confirmed NFD HTML chip must fetch HTML thumbnail using exact NFD UTF-8 path")
+        XCTAssertEqual(capturedPresenter?.rawDetails[CompanionRawPath("file:\(nfdHTML)")]?.status,
+                       CompanionContent(kind: "text", name: nfdHTML, mimeType: "text/html", size: bodyNFD.utf8.count, text: bodyNFD).sizeLabel,
+                       "NFD detail must reflect NFD's own file size rather than NFC's")
+        try XCTUnwrap(latestOpen)()
+        XCTAssertEqual(Array(try XCTUnwrap(opened.last).label.utf8), Array(nfdHTML.utf8),
+                       "Opening the updated HTML chip must pass exact NFD UTF-8 bytes")
+    }
+
+    /// Regression for #1260 review item 3: canonically equal NFC -> NFD links in routed messages
+    /// encode to different percent-encoded URLs (`caf%C3%A9` vs `cafe%CC%81`) and must update on both
+    /// `CompanionRoutedFragmentView -> CompanionSentPartView -> CompanionRichText` and
+    /// `CompanionSentPartsView -> CompanionSentPartView -> CompanionMarkdown.literal`.
+    func testRoutedMessageLinkTargetUpdatesFromNFCtoNFD() async throws {
+        let nfcURL = "https://example.test/caf\u{00E9}"
+        let nfdURL = "https://example.test/cafe\u{0301}"
+        XCTAssertEqual(nfcURL, nfdURL)
+        XCTAssertFalse(nfcURL.utf8.elementsEqual(nfdURL.utf8))
+
+        let mock = ObservationContentMockService()
+        let store = CompanionStore(service: mock)
+        let target = CompanionPreviewService.target
+        store.apply(.hosts(CompanionPreviewService.hosts(now: .now)))
+        await store.load(target)
+        let agent = try XCTUnwrap(store.agent(for: target))
+
+        // Message 1: confirmed routed message -> rendered via CompanionRoutedFragmentView -> CompanionSentPartView -> CompanionRichText (sender != nil) & literal (sender == nil).
+        let sender = CompanionRoutedMessagePart.Sender(agentID: "peer-1", name: "Peer")
+        let routedNFC = CompanionMessage(
+            id: "routed-link-1", role: .user, text: "", delivery: .confirmed, source: "group_project",
+            routed: [
+                .init(sender: sender, text: "Check \(nfcURL)"),
+                .init(sender: nil, text: "Also \(nfcURL)"),
+            ]
+        )
+        // Message 2: sending routed message -> stays as .item(.message) -> rendered via CompanionMessageView -> CompanionSentPartsView -> CompanionSentPartView.
+        let sentPartsNFC = CompanionMessage(
+            id: "routed-link-2", role: .user, text: "", delivery: .sending, source: "group_project",
+            routed: [.init(sender: nil, text: "Pending \(nfcURL)")]
+        )
+        store.apply(.timeline(target, items: [.message(routedNFC), .message(sentPartsNFC)], sequence: 11_000, reset: true, sessionID: "routed-link-sess"))
+
+        var latestURLsByKey: [String: [String]] = [:]
+        let oldLinkProbe = CompanionRoutedLinkProbe.record
+        CompanionRoutedLinkProbe.record = { key, urls in
+            latestURLsByKey[key] = urls
+        }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 430, height: 932)
+        window.rootViewController = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }.environment(\.scenePhase, .active))
+        window.makeKeyAndVisible()
+        defer {
+            CompanionRoutedLinkProbe.record = oldLinkProbe
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+        }
+
+        let keyRich = "routed:routed-link-1:0"
+        let keyLiteral = "literal:routed-link-1:1"
+        let keySentParts = "literal:routed-link-2:0"
+        for _ in 0..<80 {
+            window.layoutIfNeeded()
+            if latestURLsByKey[keyRich] != nil, latestURLsByKey[keyLiteral] != nil, latestURLsByKey[keySentParts] != nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(latestURLsByKey[keyRich], ["https://example.test/caf%C3%A9"])
+        XCTAssertEqual(latestURLsByKey[keyLiteral], ["https://example.test/caf%C3%A9"])
+        XCTAssertEqual(latestURLsByKey[keySentParts], ["https://example.test/caf%C3%A9"])
+
+        // Replace both routed messages with canonically equal NFD URLs.
+        let routedNFD = CompanionMessage(
+            id: "routed-link-1", role: .user, text: "", delivery: .confirmed, source: "group_project",
+            routed: [
+                .init(sender: sender, text: "Check \(nfdURL)"),
+                .init(sender: nil, text: "Also \(nfdURL)"),
+            ]
+        )
+        let sentPartsNFD = CompanionMessage(
+            id: "routed-link-2", role: .user, text: "", delivery: .sending, source: "group_project",
+            routed: [.init(sender: nil, text: "Pending \(nfdURL)")]
+        )
+        store.apply(.upsert(target, .message(routedNFD), sequence: 11_001))
+        store.apply(.upsert(target, .message(sentPartsNFD), sequence: 11_002))
+        for _ in 0..<80 {
+            window.layoutIfNeeded()
+            if latestURLsByKey[keyRich] == ["https://example.test/cafe%CC%81"],
+               latestURLsByKey[keyLiteral] == ["https://example.test/cafe%CC%81"],
+               latestURLsByKey[keySentParts] == ["https://example.test/cafe%CC%81"] {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(latestURLsByKey[keyRich], ["https://example.test/cafe%CC%81"],
+                       "CompanionRoutedFragmentView -> CompanionSentPartView -> CompanionRichText must update NFC -> NFD link URL")
+        XCTAssertEqual(latestURLsByKey[keyLiteral], ["https://example.test/cafe%CC%81"],
+                       "CompanionRoutedFragmentView -> CompanionSentPartView literal text must update NFC -> NFD link URL")
+        XCTAssertEqual(latestURLsByKey[keySentParts], ["https://example.test/cafe%CC%81"],
+                       "CompanionSentPartsView -> CompanionSentPartView must update NFC -> NFD link URL")
+    }
 }
 
 @MainActor private final class ObservationContentMockService: CompanionService {
     nonisolated deinit {}
     let preview = CompanionPreviewService()
     var confirmedPaths: [String] = []
+    var statRequestedRawPaths: [CompanionRawPath] = []
     var htmlBody = "<h1>Preview</h1>"
+    var htmlBodiesByRawPath: [CompanionRawPath: String] = [:]
+    var htmlReadRawPaths: [CompanionRawPath] = []
     var holdNotesDetails = false
     var imageReads = 0
     var htmlReads = 0
@@ -697,11 +927,13 @@ import SwiftUI
         return try await preview.history(for: target)
     }
     func statFiles(_ paths: [String], target: CompanionTarget) async throws -> Set<String> {
-        Set(paths.filter { path in confirmedPaths.contains(where: { $0.utf8.elementsEqual(path.utf8) }) })
+        statRequestedRawPaths.append(contentsOf: paths.map(CompanionRawPath.init))
+        return Set(paths.filter { path in confirmedPaths.contains(where: { $0.utf8.elementsEqual(path.utf8) }) })
     }
     func resolveLink(_ href: String, target: CompanionTarget) async throws -> CompanionLinkTarget {
         if href.hasSuffix(".html") {
-            return .file(path: href, name: href, kind: "text", size: htmlBody.utf8.count)
+            let body = htmlBodiesByRawPath[CompanionRawPath(href)] ?? htmlBody
+            return .file(path: href, name: href, kind: "text", size: body.utf8.count)
         }
         return .file(path: href, name: href, kind: "text", size: 42)
     }
@@ -716,7 +948,9 @@ import SwiftUI
                                     bytes: CompanionSampleImage.png(index: 0))
         case .file(let path) where path.hasSuffix(".html"):
             htmlReads += 1
-            return CompanionContent(kind: "text", name: path, mimeType: "text/html", size: htmlBody.utf8.count, text: htmlBody)
+            htmlReadRawPaths.append(CompanionRawPath(path))
+            let body = htmlBodiesByRawPath[CompanionRawPath(path)] ?? htmlBody
+            return CompanionContent(kind: "text", name: path, mimeType: "text/html", size: body.utf8.count, text: body)
         case .file(let path) where path.hasSuffix("notes.txt"):
             notesReads += 1
             notesInFlight = true

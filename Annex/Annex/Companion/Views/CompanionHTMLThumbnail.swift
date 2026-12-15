@@ -17,7 +17,7 @@ import CryptoKit
         foregroundCoordinator = coordinator
     }
     static func key(path: String, source: String, dark: Bool) -> String {
-        path + ":" + String(dark) + ":" + SHA256.hash(data: Data(source.utf8)).map { String(format: "%02x", $0) }.joined()
+        CompanionRawPath(path).hexKey + ":" + String(dark) + ":" + SHA256.hash(data: Data(source.utf8)).map { String(format: "%02x", $0) }.joined()
     }
     static func remember(_ bytes: Data, for key: String) {
         guard bytes.count <= 64 * 1024 else { return }

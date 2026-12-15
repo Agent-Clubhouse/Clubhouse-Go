@@ -56,17 +56,17 @@ struct CompanionContentChipDetails: Equatable {
 struct CompanionContentChip: View {
     let reference: CompanionContentReference
     let presenter: CompanionContentPresenter
-    /// Raw UTF-8 bytes of `reference.id` so canonically equal but byte-distinct file paths
-    /// (e.g. NFC vs NFD) invalidate SwiftUI's field diff even when `presenter` is unchanged (#1229).
-    private let rawReferenceBytes: Data
+    /// Exact UTF-8 byte key of `reference.id` so canonically equal but byte-distinct file paths
+    /// (e.g. NFC vs NFD) invalidate SwiftUI's field diff and chip task identity (#1229).
+    private let rawReference: CompanionRawPath
     @Environment(\.colorScheme) private var colorScheme
     init(reference: CompanionContentReference, presenter: CompanionContentPresenter) {
         self.reference = reference
         self.presenter = presenter
-        self.rawReferenceBytes = Data(reference.id.utf8)
+        self.rawReference = CompanionRawPath(reference.id)
     }
     private struct ThumbnailRequest: Hashable {
-        var reference: String
+        var reference: CompanionRawPath
         var scope: CompanionFileStatScope?
         var visible: Bool
         var dark: Bool
@@ -74,13 +74,16 @@ struct CompanionContentChip: View {
         var ready: Bool
     }
     @State private var htmlScope: CompanionFileStatScope?
+    @State private var htmlReference: CompanionRawPath?
     @State private var htmlThumbnail: Data?
     @State private var visible = false
     private var isHTML: Bool { ["html", "htm"].contains((reference.label as NSString).pathExtension.lowercased()) }
     @State private var requested = false
     @State private var loading = false
-    private var displayedHTMLThumbnail: Data? { htmlScope == presenter.statScope ? htmlThumbnail : nil }
-    private var detail: CompanionContentChipDetails? { presenter.details[reference.id] }
+    private var displayedHTMLThumbnail: Data? {
+        htmlScope == presenter.statScope && htmlReference == rawReference ? htmlThumbnail : nil
+    }
+    private var detail: CompanionContentChipDetails? { presenter.rawDetails[rawReference] }
     /// The chip's thumbnail is deliberately still; an animated GIF says so in its label (#1031).
     static func accessibilityLabel(reference: CompanionContentReference, detail: CompanionContentChipDetails?, htmlPreview: Bool) -> String {
         if htmlPreview { return "Preview of \(reference.label)" }
@@ -131,17 +134,19 @@ struct CompanionContentChip: View {
             } else if !isHTML { Color.clear.frame(width: 44, height: 44).accessibilityHidden(true) }
         }
         .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
-        .task(id: ThumbnailRequest(reference: reference.id, scope: presenter.statScope, visible: visible,
+        .task(id: ThumbnailRequest(reference: rawReference, scope: presenter.statScope, visible: visible,
                                    dark: colorScheme == .dark, revision: presenter.htmlRevision,
-                                   ready: presenter.htmlReady.contains(reference.id + ":" + String(colorScheme == .dark)))) {
-            guard isHTML, visible else { htmlThumbnail = nil; return }
+                                   ready: presenter.htmlReady.contains(CompanionHTMLThumbnailState.rawKey(reference.id + ":" + String(colorScheme == .dark))))) {
+            guard isHTML, visible else { htmlThumbnail = nil; htmlReference = nil; return }
             htmlThumbnail = nil
+            htmlReference = nil
             let bytes = await presenter.loadHTMLThumbnail(reference, colorScheme == .dark)
             guard !Task.isCancelled else { return }
             htmlScope = presenter.statScope
+            htmlReference = rawReference
             htmlThumbnail = bytes
         }
-        .onDisappear { visible = false; htmlThumbnail = nil }
+        .onDisappear { visible = false; htmlThumbnail = nil; htmlReference = nil }
         // Non-HTML detail reads still require the explicit details action.
         .task(id: requested) {
             guard requested else { return }

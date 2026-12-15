@@ -157,7 +157,7 @@
           "justCreatedContext": "CompanionCreatedContext ?",
           "wakeMessageChoices": "[ CompanionTarget : CompanionWakeChoice ]",
           "pendingPolicyUpdates": "[ CompanionTarget : PendingPolicyUpdate ]",
-          "confirmedFileStats": "[ CompanionFileStatScope : Set < String > ]",
+          "confirmedFileStats": "[ CompanionFileStatScope : Set < CompanionRawPath > ]",
           "fileStatClock": "UInt64",
           "fileStatContexts": "[ CompanionTarget : CompanionFileStatContext ]",
           "fileStatPairingsInFlight": "Set < String >",
@@ -1533,7 +1533,7 @@
         "properties": {
           "chrome": "CompanionConversationChrome",
           "completedToolFileImages": "[ String : [ String ] ]",
-          "completedToolFilePaths": "[ String : [ String ] ]",
+          "storedCompletedToolFilePaths": "[ String : [ String ] ]",
           "completedToolOutputs": "[ String : String ]",
           "decisionState": "CompanionConversationDecisionState",
           "hasDuplicateToolIDs": "Bool",
