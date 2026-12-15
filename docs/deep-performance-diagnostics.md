@@ -3,7 +3,8 @@
 Second PR stacked on #1271 (issue #1276). The base PR stays independently shippable.
 This specification incorporates the complete P1/P2 design review and the parent's
 subsequent decisions. It supersedes the earlier 4 MiB / default-off / JSONL-only /
-export-first pull draft. Implementation is not yet accepted.
+export-first pull draft. The initial candidate is approved with detailed capture
+off; each subsequent integration requires fresh validation and review.
 
 ## Default, activation and overhead
 
@@ -12,7 +13,8 @@ and typing runs show BOTH p95 display-callback gap and main-thread CPU within 2%
 of off, or within measured repeated-run noise, AND no added callback gap >50 ms.
 Publish both modes' CPU, callback distributions, >50 ms gaps, throughput and input
 latency, with repeated/interleaved order. A counter microbenchmark cannot decide.
-Until that evidence exists, implementation stays off behind one Diagnostics switch.
+This build ships off by default behind one Diagnostics switch in Settings. The
+observed keyboard results do not establish a stable default-on gate.
 Existing explicit preferences always override a shipped default. Four interleaved
 base/detailed pairs compare detailed off/on with the independently shipped base
 logger active; two fully-off controls separately expose total logging cost. The
@@ -345,9 +347,18 @@ exceed totals; the same validation covers base files and nested detailed interva
 Target/catalog resolution is lazy and follows enabled/current-receipt admission,
 so disabled capture does not add a per-message agent-array lookup.
 
-Keyboard decision follow-up: after UI/export checks pass, run four additional
-keyboard-only base/detailed pairs with alternating order in a recorded quiet Mac
-window. If degradation repeats, isolate the recorder before recommending the
-build. Preserve every individual keyboard-context stall. The base export API
-captures the shared Clear token at call time by default; independent fixture logs
-supply independent revocable fences, avoiding unrelated parallel-suite Clear races.
+Keyboard decision: the additional quiet four-pair run and a bounded separate
+recorder-ablation experiment are complete. The cold first opening is retained as a
+control, never used to claim that logging improves latency. Four warm experimental
+rounds did not isolate a consistent p95 cause. Disabling stall CPU reads reduced
+full-mode CPU in all four matched rounds (2.20–5.39%, mean 3.30%, about 5.10 ms per
+opening in that instrumented Debug experiment), while its p95 effect was mixed.
+No optimization from that experiment is included. Ship off by default with one
+Settings switch. The ordinary keyboard harness now reports separate cold and first
+base/detailed preparation controls before its four alternating warm pairs; all
+rows remain available. Preserve every individual keyboard-context stall.
+
+The base export API captures the shared Clear token at call time by default;
+independent fixture logs supply independent revocable fences, avoiding unrelated
+parallel-suite Clear races. Hosted/job deadlines use the approved #1293 values of
+24/36 minutes, preserving the reserve and no-retry policy.

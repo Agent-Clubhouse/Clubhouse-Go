@@ -172,6 +172,11 @@ import ClubhouseTransport
     func testPairedKeyboardOnlyMeasurements() async throws {
         AnnexTelemetry.shared.setEnabled(false)
         try await CompanionPerformance.clearAll()
+        // Keep cold UIKit and first recorder preparation separate from the
+        // four warm pairs. These control rows remain in the reported evidence.
+        for mode in [Mode.off, .base, .detailed] {
+            try await sample(mode, repetition: -1, keyboardOnly: true)
+        }
         for repetition in 0..<4 {
             let order: [Mode] = repetition.isMultiple(of: 2) ? [.base, .detailed] : [.detailed, .base]
             for mode in order { try await sample(mode, repetition: repetition, keyboardOnly: true) }

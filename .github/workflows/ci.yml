@@ -518,7 +518,7 @@ jobs:
     # deadline is 23 minutes, so verification, uploads and the 2-minute runtime observation always run inside the
     # job; scripts/ci/tests checks these numbers. The extra minute covers the mounted
     # diagnostics paired measurements while retaining the full five-minute reserve.
-    timeout-minutes: 35
+    timeout-minutes: 36
     strategy:
       fail-fast: false
       matrix:
@@ -560,7 +560,7 @@ jobs:
       # Hosted tests get no retries: they must pass first time. Verify the complete result bundle.
       - name: Run hosted tests
         id: run-tests
-        timeout-minutes: 23
+        timeout-minutes: 24
         shell: bash
         run: |
           mkdir -p TestResults
