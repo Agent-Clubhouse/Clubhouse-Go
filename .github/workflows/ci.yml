@@ -514,10 +514,10 @@ jobs:
     # Not on drafts (the payload's draft flag; ready_for_review starts a new run) and not in the merge queue.
     if: needs.changes.outputs.unit == 'true' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || !github.event.pull_request.draft || needs.changes.outputs.full == 'true')
     runs-on: macos-26
-    # Predicted 7 setup + 12 per shard (9.5 measured test minutes, launch and result bundle). The test step's own
-    # deadline is 22 minutes, so verification, uploads and the 2-minute runtime observation always run inside the
-    # job; scripts/ci/tests checks these numbers.
-    timeout-minutes: 34
+    # Predicted 7 setup + up to 19 per shard (15 measured test minutes, 4 for launch and result bundle). The test step's
+    # own deadline is 24 minutes (leaving a 5-minute reserve), so verification, uploads and the 2-minute runtime
+    # observation always run inside the job; scripts/ci/tests checks these numbers.
+    timeout-minutes: 36
     strategy:
       fail-fast: false
       matrix:
@@ -559,7 +559,7 @@ jobs:
       # Hosted tests get no retries: they must pass first time. Verify the complete result bundle.
       - name: Run hosted tests
         id: run-tests
-        timeout-minutes: 22
+        timeout-minutes: 24
         shell: bash
         run: |
           mkdir -p TestResults
