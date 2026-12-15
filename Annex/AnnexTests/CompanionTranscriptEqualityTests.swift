@@ -123,11 +123,16 @@ import UIKit
         }
     }
 
-    /// Since #959 a streamed row renders a source-stamped snapshot published by the off-main parser worker. A batch
-    /// therefore has exactly two observed projections: one for the coalesced source change, one for its receipt.
-    @Test func pausedStreamingProjectsOnceForTheSourceAndOnceForItsRenderReceiptPerBatch() async throws {
+    /// Since #1252 in-place streaming deltas feed the off-main parser worker directly via `liveConversationRevision`
+    /// without waking `CompanionConversationTranscript.body` until the rendered snapshot receipt arrives, so each
+    /// coalesced streaming batch projects the transcript once instead of twice. Includes a negative control proving
+    /// that disabling the structural bypass reproduces the old 2-pass behavior.
+    @Test func pausedStreamingProjectsOncePerBatchOnRenderReceiptWithNegativeControl() async throws {
         let f = try await Fixture()
-        defer { f.close() }
+        defer {
+            f.store.setStructuralStreamingBypassDisabled(false, for: f.target)
+            f.close()
+        }
         var timeline = 0
         var receipts: [(timeline: Int, key: CompanionDeferredMarkdown.Input.Key?)] = []
         CompanionConversationBuildProbe.record = { kind, target in
@@ -152,16 +157,32 @@ import UIKit
             receipts.removeAll()
             for _ in 0..<10 { f.store.apply(.textDelta(f.target, messageID: "reading-helper", text: " streamed", sequence: nil)) }
             f.window.layoutIfNeeded()
-            #expect(timeline - before == 1, "Ten deltas coalesce into one source projection for streamed batch \(batch)")
+            #expect(timeline - before == 0, "In-place streaming deltas must not run a pre-receipt transcript projection in batch \(batch)")
             let expected = try latest()
             try await f.wait { receipts.contains { $0.key == expected } }
             try await f.settle()
             #expect(receipts.count == 1 && receipts.first?.key == expected,
                     "One worker receipt renders the latest source of streamed batch \(batch)")
-            #expect(receipts.first?.timeline == before + 1, "The receipt follows exactly the source projection")
-            #expect(timeline - before == 2, "Exactly one real observed projection per source change and per receipt in batch \(batch)")
+            #expect(receipts.first?.timeline == before, "The receipt arrives with zero prior source projection")
+            #expect(timeline - before == 1, "Exactly one real observed transcript projection per streamed batch \(batch)")
             #expect(!bookmark.position.followsLatest)
         }
+
+        // Negative control: disabling the structural bypass for this conversation state only
+        // re-subscribes the transcript to raw `revision` and reproduces the legacy 2-pass behavior.
+        f.store.setStructuralStreamingBypassDisabled(true, for: f.target)
+        // Trigger one structural pass so the transcript registers observation on `revision`.
+        try f.capability(.approve, allowed: false)
+        try await f.settle()
+        let beforeNeg = timeline
+        receipts.removeAll()
+        for _ in 0..<10 { f.store.apply(.textDelta(f.target, messageID: "reading-helper", text: " neg", sequence: nil)) }
+        f.window.layoutIfNeeded()
+        #expect(timeline - beforeNeg == 1, "Negative control must project immediately on source delta")
+        let expectedNeg = try latest()
+        try await f.wait { receipts.contains { $0.key == expectedNeg } }
+        try await f.settle()
+        #expect(timeline - beforeNeg == 2, "Negative control must reproduce the legacy 2-pass projection per batch")
     }
 
     @Test func toolToolGroupAndApprovalCardsImplementValueEquality() {
