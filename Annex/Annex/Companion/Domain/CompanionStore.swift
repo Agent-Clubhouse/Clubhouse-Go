@@ -1408,7 +1408,7 @@ import Observation
     func canAnswer(_ request: CompanionHelperRequest) -> Bool {
         guard let host = hosts.first(where: { $0.id == request.hostID }) else { return false }
         return host.connection.canOperate && host.canAnswerHelperRequests && !helperRequestsInFlight.contains(request.slot)
-            && !consumedHelperRequests.contains(request.slot) && host.helperRequests.contains { $0.id == request.id }
+            && !consumedHelperRequests.contains(request.requestKey) && host.helperRequests.contains { $0.id == request.id }
     }
 
     func canApprove(_ request: CompanionHelperRequest) -> Bool {
@@ -1431,12 +1431,14 @@ import Observation
         defer { helperRequestsInFlight.remove(request.slot) }
         do {
             try await service.answerHelperRequest(request, approve: approve, force: force, clientCommandID: UUID().uuidString)
-            // The desktop's next snapshot drops it too; don't leave it answerable until then.
+            // The desktop's next snapshot drops it too; mark this request instance consumed and drop it now
+            // so a stale buffered host report cannot make it answerable again (#1237).
+            consumedHelperRequests.insert(request.requestKey)
             if let index = hosts.firstIndex(where: { $0.id == request.hostID }) {
                 hosts[index].helperRequests.removeAll { $0.id == request.id }
             }
         } catch let error as CompanionHelperRequestConsumed {
-            consumedHelperRequests.insert(request.slot)
+            consumedHelperRequests.insert(request.requestKey)
             notices[.helperRequestRefused] = error.message
             if let index = hosts.firstIndex(where: { $0.id == request.hostID }) { hosts[index].helperRequests.removeAll { $0.id == request.id } }
         } catch {
@@ -2842,6 +2844,9 @@ import Observation
                 var host = host
                 if host.dispatcher == nil, !host.connection.canOperate {
                     host.dispatcher = self.hosts.first { $0.id == host.id }?.dispatcher
+                }
+                if !consumedHelperRequests.isEmpty {
+                    host.helperRequests.removeAll { consumedHelperRequests.contains($0.requestKey) }
                 }
                 return host
             }
