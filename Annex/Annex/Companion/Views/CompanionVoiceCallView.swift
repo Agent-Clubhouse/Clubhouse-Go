@@ -1083,10 +1083,51 @@ struct CompanionVoiceRoutePicker: UIViewRepresentable {
 }
 
 /// Root-owned call state injected into the actual navigation stacks, never a root overlay.
-struct CompanionVoiceReturnAffordance {
+struct CompanionVoiceReturnAffordance: Equatable {
     let voice: CompanionVoiceController
     let name: String
+    /// Per-call token from `CompanionVoiceController.callInstanceID` so two calls served by
+    /// the same controller never share a scope.
+    let callID: UUID
+    /// Per-presentation token rotated whenever the minimized return capsule hides or resets.
+    let presentationID: UUID
     let show: () -> Void
+    private let identity: CompanionActionIdentity
+
+    init(voice: CompanionVoiceController,
+         name: String,
+         callID: UUID? = nil,
+         presentationID: UUID = UUID(),
+         show: @escaping () -> Void) {
+        self.voice = voice
+        self.name = name
+        self.callID = callID ?? voice.callInstanceID
+        self.presentationID = presentationID
+        self.show = show
+        self.identity = .instance(UUID())
+    }
+
+    init(voice: CompanionVoiceController,
+         name: String,
+         callID: UUID,
+         presentationID: UUID,
+         identity: UUID,
+         show: @escaping () -> Void) {
+        self.voice = voice
+        self.name = name
+        self.callID = callID
+        self.presentationID = presentationID
+        self.show = show
+        self.identity = .bridged(identity)
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.voice === rhs.voice
+            && lhs.name == rhs.name
+            && lhs.callID == rhs.callID
+            && lhs.presentationID == rhs.presentationID
+            && lhs.identity == rhs.identity
+    }
 }
 
 /// A bounded capsule in the current stack's bottom safe-area inset, above its tab bar.
@@ -1205,6 +1246,7 @@ struct CompanionVoiceHost: ViewModifier {
     var group: CompanionGroupCallController? = nil
     var groupEnabled: Bool = false
     @State private var coverShown = false
+    @State private var returnPresentationID = UUID()
 
     private var name: String {
         target.flatMap { store.agent(for: $0)?.displayName } ?? voice.targetName
@@ -1214,10 +1256,16 @@ struct CompanionVoiceHost: ViewModifier {
         #if DEBUG
         let _ = CompanionAppRootBuildProbe.recordVoiceHostBody?()
         #endif
+        let showingVoiceReturn = voice.phase.holdsMicrophone && minimized
+        let activeCallID = voice.callInstanceID
+        let activePresentationID = returnPresentationID
+        let presentationBinding = $returnPresentationID
+        let minimizedBinding = $minimized
         content
             .environment(\.companionVoiceStart, enabled ? CompanionVoiceStartAction(availability: availability) { requested in
                 guard !voice.phase.holdsMicrophone else { minimized = false; return }
                 target = requested; minimized = false
+                returnPresentationID = UUID()
                 willStart()
                 let host = store.hosts.first { $0.id == requested.hostID }
                 let agentName = store.agent(for: requested)?.displayName ?? host?.dispatcherDisplayName ?? CompanionDispatcher.name
@@ -1231,8 +1279,20 @@ struct CompanionVoiceHost: ViewModifier {
                                        availability: availability, enabled: enabled)
                     .environment(\.companionGroupCall, group)
             }
-            .environment(\.companionVoiceReturn, voice.phase.holdsMicrophone && minimized
-                ? CompanionVoiceReturnAffordance(voice: voice, name: name, show: { minimized = false }) : nil)
+            .environment(\.companionVoiceReturn, showingVoiceReturn
+                ? CompanionVoiceReturnAffordance(
+                    voice: voice,
+                    name: name,
+                    callID: activeCallID,
+                    presentationID: activePresentationID,
+                    show: {
+                        guard voice.callInstanceID == activeCallID,
+                              presentationBinding.wrappedValue == activePresentationID,
+                              voice.phase.holdsMicrophone,
+                              minimizedBinding.wrappedValue else { return }
+                        minimizedBinding.wrappedValue = false
+                    }
+                ) : nil)
             .environment(\.companionVoiceController, voice)
             // A rename during the call reaches the call screen and the system call UI, like the chat header.
             .onChange(of: name) { _, renamed in voice.updateTargetName(renamed) }
@@ -1243,10 +1303,19 @@ struct CompanionVoiceHost: ViewModifier {
                 // Show how the call ended even if it was running behind the app.
                 if finished { minimized = false }
             }
+            .onChange(of: showingVoiceReturn) { _, showing in
+                if !showing { returnPresentationID = UUID() }
+            }
+            .onChange(of: voice.callInstanceID) { _, _ in
+                returnPresentationID = UUID()
+            }
             .onChange(of: voice.isPresented, initial: true) { _, presented in
                 // The person's End returns straight to idle (#1070): nothing to return to, so no capsule is
                 // left minimized for the next call.
-                if !presented { minimized = false }
+                if !presented {
+                    minimized = false
+                    returnPresentationID = UUID()
+                }
                 // A call starting or ending swaps the screen at once, like a phone call: no slide-in on connect
                 // and no slide-out after End (#1047).
                 syncCover(animated: false)

@@ -69,8 +69,8 @@ struct CompanionHomeFrozenActions {
     let settings: CompanionAgentSettingsAction?
     let wake: CompanionAgentWakeAction?
     let terminal: CompanionTerminalAction?
-    var openAgent: @MainActor (CompanionTarget) -> Void = { _ in }
-    var openReview: (@MainActor (CompanionReviewLaunch) -> Void)? = nil
+    var openAgent: CompanionOpenAgentAction = CompanionOpenAgentAction { _ in }
+    var openReview: CompanionOpenReviewAction? = nil
 }
 
 extension CompanionHomeFrozenActions {

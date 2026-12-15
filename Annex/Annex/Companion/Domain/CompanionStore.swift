@@ -67,6 +67,9 @@ import Observation
     }
 
     func conversationChrome(for target: CompanionTarget) -> CompanionConversationChrome { conversationState(for: target).chrome }
+    func conversationDecisions(for target: CompanionTarget) -> CompanionConversationDecisionState { conversationState(for: target).decisionState }
+    /// Telemetry-only count that does not register an Observation dependency on tool/message inserts.
+    func untrackedItemCount(for target: CompanionTarget) -> Int { conversations[target]?.items.count ?? 0 }
 
     private func synchronizeConversationState(for target: CompanionTarget) {
         CompanionStreamWork.record?(.conversationSync)
@@ -416,7 +419,7 @@ import Observation
     }
     #endif
     func canOperate(_ target: CompanionTarget) -> Bool {
-        !isShutDown && !dispatcherRecoveryUnknown.contains(target) && !hasPendingExecutionPolicyUpdate(target) && settingsMutationOwners[target] == nil && !sleepRequests.contains(target) && !hasPendingProviderAction(target) && host(for: target)?.connection.canOperate == true && !conversationChrome(for: target).requiresResync && !conversationChrome(for: target).isLoading
+        !isShutDown && !dispatcherRecoveryUnknown.contains(target) && !hasPendingExecutionPolicyUpdate(target) && settingsMutationOwners[target] == nil && !sleepRequests.contains(target) && !hasPendingProviderAction(target) && host(for: target)?.connection.canOperate == true && !conversationDecisions(for: target).requiresResync && !conversationDecisions(for: target).isLoading
     }
     func canWake(_ target: CompanionTarget) -> Bool {
         return canOperate(target) && !pendingCommands.contains(target) && agent(for: target)?.capabilities.contains(.wake) == true
@@ -1247,17 +1250,19 @@ import Observation
 
     func canApprove(_ approval: CompanionApproval, target: CompanionTarget) -> Bool {
         guard canOperate(target), approval.resolution == .pending else { return false }
+        let decisions = conversationDecisions(for: target)
         if let reference = approval.eventReference {
-            guard let item = conversation(for: target).items.first(where: { $0.id == "approval:\(approval.id)" }),
-                  case .approval(let current) = item, current.resolution == .pending,
-                  current.eventReference == reference, conversation(for: target).sessionID == reference.sessionID else { return false }
+            guard let current = decisions.approvalsByID[approval.id],
+                  current.resolution == .pending,
+                  current.eventReference == reference,
+                  decisions.sessionID == reference.sessionID else { return false }
         }
         guard notices[.fullReview(target, approvalID: approval.id)] == nil else { return false }
         guard approval.isIncomplete else { return true }
         // A full review is bound to the request's session and sequence; without them there is nothing to review here (#512).
         guard let reference = approval.eventReference else { return false }
         return fullReviews[target]?[approval.id]?.reference == reference
-            && conversation(for: target).sessionID == reference.sessionID
+            && decisions.sessionID == reference.sessionID
     }
     private func clearFullReviews(_ target: CompanionTarget) {
         fullReviews[target] = nil; fetchedReviews[target] = nil; removeFullReviewNotices { $0 == target }
@@ -1283,12 +1288,13 @@ import Observation
         }
     }
     @discardableResult func acknowledgeFullReview(_ full: AnnexFullEvent, reference: CompanionEventReference, target: CompanionTarget) -> Bool {
+        let decisions = conversationDecisions(for: target)
         guard canOperate(target), full.agentID == target.agentID, full.sessionID == reference.sessionID, full.sequence == reference.sequence,
               let id = full.event["data"]?["requestId"]?.string,
               fetchedReviews[target]?[id]?.digest == full.digest, fetchedReviews[target]?[id]?.reference == reference,
-              let item = conversation(for: target).items.first(where: { $0.id == "approval:\(id)" }),
-              case .approval(let pending) = item, pending.resolution == .pending, pending.eventReference == reference,
-              conversation(for: target).sessionID == reference.sessionID else { return false }
+              let pending = decisions.approvalsByID[id],
+              pending.resolution == .pending, pending.eventReference == reference,
+              decisions.sessionID == reference.sessionID else { return false }
         fullReviews[target, default: [:]][id] = .init(reference: reference, digest: full.digest)
         notices[.fullReview(target, approvalID: id)] = nil
         notices[.fullReviewFetch(target, approvalID: id)] = nil
