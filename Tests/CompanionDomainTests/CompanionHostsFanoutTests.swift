@@ -46,7 +46,7 @@ import Testing
     @Test func bystanderStatusTicksDoNotInvalidateNarrowHostAgentOrBannerSlices() {
         var (store, hosts, openTarget, _) = makeFixture()
 
-        var narrowFired = 0
+        nonisolated(unsafe) var narrowFired = 0
         withObservationTracking {
             _ = store.agent(for: openTarget)
             _ = store.hostMetadata(for: openTarget)
@@ -73,7 +73,7 @@ import Testing
         }
 
         // Negative control: monolithic store.hosts observation DOES fire.
-        var monolithicFired = 0
+        nonisolated(unsafe) var monolithicFired = 0
         withObservationTracking {
             _ = store.hosts.count
         } onChange: {
@@ -95,7 +95,7 @@ import Testing
         var (store, hosts, openTarget, _) = makeFixture()
 
         // 1. Open agent own status change invalidates agent(for:).
-        var agentFired = 0
+        nonisolated(unsafe) var agentFired = 0
         withObservationTracking {
             _ = store.agent(for: openTarget)
         } onChange: {
@@ -107,7 +107,7 @@ import Testing
         #expect(store.agent(for: openTarget)?.status == .working)
 
         // 2. Host connection change invalidates hostMetadata(for:).
-        var hostFired = 0
+        nonisolated(unsafe) var hostFired = 0
         withObservationTracking {
             _ = store.hostMetadata(for: openTarget)
         } onChange: {
@@ -121,7 +121,7 @@ import Testing
         // 3. Bystander entering needsYou invalidates needsYouBannerAgents and needsYouBadgeCount.
         hosts[0].connection = .connected
         store.apply(.hosts(hosts))
-        var bannerFired = 0
+        nonisolated(unsafe) var bannerFired = 0
         withObservationTracking {
             _ = store.needsYouBannerAgents
         } onChange: {
@@ -134,7 +134,7 @@ import Testing
         #expect(store.needsYouBadgeCount == 1)
 
         // 4. Renaming a bystander agent invalidates senderResolver(for:) so routed avatars stay current.
-        var resolverFired = 0
+        nonisolated(unsafe) var resolverFired = 0
         withObservationTracking {
             _ = store.senderResolver(for: openTarget)
         } onChange: {
