@@ -850,11 +850,15 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
     // and their parent State wrappers keep the same storage. Own Observation/State/environment updates
     // still invalidate this view; only identical parent-to-child values skip the duplicate projection.
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.store === rhs.store && lhs.target == rhs.target && lhs.opening == rhs.opening
+        let equal = lhs.store === rhs.store && lhs.target == rhs.target && lhs.opening == rhs.opening
             && lhs.isVisibilityManaged == rhs.isVisibilityManaged
             && lhs.readingBookmarkOverride === rhs.readingBookmarkOverride
             && lhs.decisionChatJump?.id == rhs.decisionChatJump?.id
             && lhs.entryCapabilities == rhs.entryCapabilities && lhs.entryState == rhs.entryState
+        #if DEBUG
+        CompanionConversationBuildProbe.recordTranscriptEquatable?(rhs.target, equal)
+        #endif
+        return equal
     }
 
     private var readingBookmark: CompanionReadingBookmark { readingBookmarkOverride ?? store.readingBookmark(for: target) }
@@ -873,6 +877,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
 
     var body: some View {
         #if DEBUG
+        if CompanionConversationBuildProbe.tracePrintChanges { Self._printChanges() }
         let _ = CompanionConversationBuildProbe.record?(.timeline, target)
         #endif
         let rows = store.transcriptTimelineRows(for: target)

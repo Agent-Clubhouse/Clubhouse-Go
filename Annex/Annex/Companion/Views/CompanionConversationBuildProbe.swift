@@ -20,6 +20,11 @@
     static var recordRenderReceipt: ((CompanionTarget, [String: CompanionDeferredMarkdown.Input.Key]) -> Void)?
     /// An explicit `scrollTo("latest")` issued by the transcript lifecycle observer (Refs #1252).
     static var recordScrollToLatest: ((CompanionTarget) -> Void)?
+    /// Temporary #1149 diagnostics: enable `_printChanges()` and `==` call tracing.
+    static var tracePrintChanges = false
+    static var recordMessageEquatable: ((String, Bool) -> Void)?
+    static var recordTranscriptEquatable: ((CompanionTarget, Bool) -> Void)?
+    static var recordSettledSnapshot: ((String, String) -> Void)?
 }
 
 /// Opt-in, read-only evidence of the exact values passed to actual transcript row constructors.

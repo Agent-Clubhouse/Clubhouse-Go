@@ -13,9 +13,13 @@ extension EnvironmentValues {
 
 struct CompanionMessageView: View, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.message == rhs.message && lhs.slice == rhs.slice && lhs.canRetry == rhs.canRetry
+        let equal = lhs.message == rhs.message && lhs.slice == rhs.slice && lhs.canRetry == rhs.canRetry
             && lhs.canRemoveQueued == rhs.canRemoveQueued && (lhs.removeQueued == nil) == (rhs.removeQueued == nil)
             && lhs.expansion === rhs.expansion
+        #if DEBUG
+        CompanionConversationBuildProbe.recordMessageEquatable?(rhs.message.id, equal)
+        #endif
+        return equal
     }
     let message: CompanionMessage
     var canRetry: Bool
@@ -30,6 +34,11 @@ struct CompanionMessageView: View, Equatable {
     /// Like the desktop: agent replies have no author label; your messages sit on the right with their source.
     var body: some View {
         #if DEBUG
+        if CompanionConversationBuildProbe.tracePrintChanges && message.id == "settled-0" {
+            Self._printChanges()
+            let summary = "msg=\(message.id) len=\(message.text.count) streaming=\(message.isStreaming) slice=\(slice?.id ?? "nil") canRetry=\(canRetry) canRemove=\(canRemoveQueued) hasRemove=\(removeQueued != nil) exp=\(ObjectIdentifier(expansion)) palette=\(palette.label.hex)/\(palette.background.hex)"
+            CompanionConversationBuildProbe.recordSettledSnapshot?(message.id, summary)
+        }
         let _ = CompanionConversationBuildProbe.recordMessage?(message.id)
         #endif
         AnnexTelemetry.shared.measurePerformance(.messageBody, messageCount: 1, textBytes: message.text.utf8.count) {
