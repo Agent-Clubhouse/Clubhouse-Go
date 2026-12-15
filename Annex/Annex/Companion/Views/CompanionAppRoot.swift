@@ -548,6 +548,8 @@ import ClubhouseTransport
                 if store.selection?.hostID == id { store.selection = nil }
             }
             for registration in changed {
+                // Another host's registration can suspend this loop; recheck before metadata or install.
+                guard service.isCurrent(snapshot, hostID: registration.host.hostID) else { continue }
                 restoredHostIDs?.insert(registration.host.hostID)
                 // Rebinding the sender cancels its old event/refresh task. The
                 // replacement must connect outside that cancelled caller task.

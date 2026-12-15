@@ -114,17 +114,7 @@ private actor NetworkServiceTransport: AnnexTransporting {
     }
 
     @Test func staleRegistrationReadCannotReinstallAForgottenHost() async throws {
-        let desktop = try AnnexClientIdentity.ephemeral()
-        let io = try NetworkRuntimeIO(desktop: desktop,
-                                      view: .init(version: 1, joined: false, members: [], removals: []))
-        let registry = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: MemoryAnnexPairingStore(),
-                                              pairingIO: { _, _ in io })
-        let host = try TrustedAnnexHost(endpoint: AnnexEndpoint(host: "127.0.0.1", port: 7432),
-                                       verifiedHostID: desktop.fingerprint,
-                                       verifiedCertificatePin: AnnexCertificatePin(sha256: desktop.certificateFingerprint))
-        let paired = try await registry.pair(host: host, pin: "123456", alias: "Forget fixture", persistence: .persistent)
-        let runtime = CompanionRuntime(registry: registry, persistsDrafts: false)
-        await runtime.service.register(paired)
+        let (runtime, registry, paired) = try await installedRegistrationFixture()
         defer { runtime.service.remove(hostID: paired.host.hostID); runtime.store.stop() }
         let reads = NetworkRegistrationReadGate([paired])
         defer { reads.release() }
@@ -140,6 +130,43 @@ private actor NetworkServiceTransport: AnnexTransporting {
         #expect(reads.count == 1, "Forget does not queue a hidden follow-up sync")
         #expect(!runtime.service.registeredHostIDs.contains(paired.host.hostID),
                 "A stale pre-Forget read must not resurrect the forgotten transport")
+    }
+
+    private func installedRegistrationFixture() async throws -> (CompanionRuntime, AnnexTransportRegistry, AnnexTransportRegistry.Registration) {
+        let desktop = try AnnexClientIdentity.ephemeral()
+        let io = try NetworkRuntimeIO(desktop: desktop,
+                                      view: .init(version: 1, joined: false, members: [], removals: []))
+        let registry = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: MemoryAnnexPairingStore(),
+                                              pairingIO: { _, _ in io })
+        let host = try TrustedAnnexHost(endpoint: AnnexEndpoint(host: "127.0.0.1", port: 7432),
+                                       verifiedHostID: desktop.fingerprint,
+                                       verifiedCertificatePin: AnnexCertificatePin(sha256: desktop.certificateFingerprint))
+        let paired = try await registry.pair(host: host, pin: "123456", alias: "Forget fixture", persistence: .persistent)
+        let runtime = CompanionRuntime(registry: registry, persistsDrafts: false)
+        await runtime.service.register(paired)
+        return (runtime, registry, paired)
+    }
+
+    @Test func staleRegistrationReadCannotRollBackARouteContinuation() async throws {
+        let (runtime, registry, initial) = try await installedRegistrationFixture()
+        defer { runtime.service.remove(hostID: initial.host.hostID); runtime.store.stop() }
+        let reads = NetworkRegistrationReadGate([initial])
+        defer { reads.release() }
+        let first = Task { await runtime.syncNetworkRegistrations(readRegistrations: reads.read) }
+        for await _ in reads.entered { break }
+
+        let route = try await registry.relocate(hostID: initial.host.hostID,
+                                               to: AnnexEndpoint(host: "127.0.0.2", port: 7432))
+        #expect(route.continuesPairing(of: initial), "This is a route continuation, not a new pairing")
+        #expect(route.transportID != initial.transportID)
+        await runtime.service.register(route)
+        #expect(runtime.service.hasRegistration(route))
+        reads.latest = [route]
+        reads.release()
+        await first.value
+        #expect(reads.count == 1, "Route installation does not queue a hidden follow-up sync")
+        #expect(runtime.service.hasRegistration(route), "A stale registry read must preserve the newer route")
+        #expect(!runtime.service.hasRegistration(initial))
     }
 
     @Test func authenticatedNetworkEventAndEveryReconnectReadReachMembership() async throws {
