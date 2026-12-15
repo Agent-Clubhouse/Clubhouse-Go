@@ -4,21 +4,87 @@ import ClubhouseTransport
 @testable import CompanionDomain
 
 @MainActor @Suite(.serialized) struct CompanionPerformanceTests {
-    private func withIsolatedLogs(_ body: @MainActor () async throws -> Void) async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let base = AnnexPerformanceLog(directory: directory.appendingPathComponent("base"))
-        let detailed = AnnexDetailedPerformanceLog(directory: directory.appendingPathComponent("deep"))
-        CompanionPerformance.enabled = true
-        CompanionPerformance.useTestingLogs(base: base, detailed: detailed)
-        @MainActor func cleanup() async {
-            await CompanionPerformance.activate(false)
-            try? await CompanionPerformance.clearAll()
-            CompanionPerformance.useTestingLogs(base: nil, detailed: nil)
-            try? FileManager.default.removeItem(at: directory)
+    private func withOwnIngress(_ operation: @MainActor (AnnexPerformanceIngress) async throws -> Void) async rethrows {
+        let previous = CompanionPerformance.testWorkspaceIngress
+        let previousEnabled = CompanionPerformance.enabled
+        let ingress = AnnexPerformanceIngress()
+        CompanionPerformance.testWorkspaceIngress = ingress
+        defer {
+            ingress.setActive(false)
+            CompanionPerformance.testWorkspaceIngress = previous
+            CompanionPerformance.enabled = previousEnabled
         }
-        do { try await CompanionPerformance.clearAll(); try await body() }
-        catch { await cleanup(); throw error }
-        await cleanup()
+        do {
+            try await operation(ingress)
+            await CompanionPerformance.activate(false)
+        } catch {
+            await CompanionPerformance.activate(false)
+            throw error
+        }
+    }
+
+    private func writeForeignSnapshotInParallel() throws {
+        let written = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            AnnexPerformanceIngress.shared.snapshotDecoded(bytes: 48, nanoseconds: 1_000)
+            written.signal()
+        }
+        try #require(written.wait(timeout: .now() + 5) == .success)
+    }
+
+    @Test func parallelTransportWorkspaceCannotContaminateOwnedQuietOrDisabledChecks() async throws {
+        try await withOwnIngress { ingress in
+            let store = CompanionStore(service: CompanionPreviewService())
+            defer { store.stop(); AnnexPerformanceIngress.shared.setActive(false) }
+            await CompanionPerformance.activate(true)
+            _ = CompanionPerformance.drain(store: store, lowPower: false, thermal: 0)
+            AnnexPerformanceIngress.shared.setActive(true)
+            try writeForeignSnapshotInParallel()
+            let quiet = CompanionPerformance.drain(store: store, lowPower: false, thermal: 0)
+            print("PERF_INGRESS_ISOLATION quietRecords=\(quiet.count) workspaceSnapshots=\(quiet.compactMap(\.workspace).reduce(0) { $0 + $1.snapshotCount }) workspaceBytes=\(quiet.compactMap(\.workspace).reduce(0) { $0 + $1.snapshotBytes })")
+            try #require(quiet.isEmpty)
+            let foreign = AnnexPerformanceIngress.shared.drain()
+            #expect(foreign.snapshotCount >= 1 && foreign.snapshotBytes >= 48)
+
+            // Own workspace activity is still required exactly, never filtered away.
+            ingress.snapshotDecoded(bytes: 96, nanoseconds: 2_000)
+            ingress.snapshotApplied(nanoseconds: 3_000)
+            ingress.catalogRebuilt(nanoseconds: 4_000)
+            ingress.restRefresh()
+            let records = CompanionPerformance.drain(store: store, lowPower: false, thermal: 0)
+            try #require(records.count == 1)
+            let own = try #require(records.first?.workspace)
+            #expect(own.snapshotCount == 1 && own.snapshotBytes == 96)
+            #expect(own.decode.count == 1 && own.decode.totalMicroseconds == 2)
+            #expect(own.apply.count == 1 && own.apply.totalMicroseconds == 3)
+            #expect(own.catalog.count == 1 && own.catalog.totalMicroseconds == 4)
+            #expect(own.restRefreshCount == 1)
+            #expect(CompanionPerformance.drain(store: store, lowPower: false, thermal: 0).isEmpty)
+            await CompanionPerformance.activate(false)
+            ingress.snapshotDecoded(bytes: 96, nanoseconds: 1)
+            ingress.snapshotApplied(nanoseconds: 1); ingress.catalogRebuilt(nanoseconds: 1); ingress.restRefresh()
+            #expect(CompanionPerformance.drain(store: store, lowPower: false, thermal: 0).isEmpty)
+            #expect(ingress.drain().isEmpty)
+        }
+    }
+
+    private func withIsolatedLogs(_ body: @MainActor () async throws -> Void) async throws {
+        try await withOwnIngress { _ in
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let base = AnnexPerformanceLog(directory: directory.appendingPathComponent("base"))
+            let detailed = AnnexDetailedPerformanceLog(directory: directory.appendingPathComponent("deep"))
+            CompanionPerformance.enabled = true
+            CompanionPerformance.useTestingLogs(base: base, detailed: detailed)
+            @MainActor func cleanup() async {
+                await CompanionPerformance.activate(false)
+                try? await CompanionPerformance.clearAll()
+                CompanionPerformance.useTestingLogs(base: nil, detailed: nil)
+                try? FileManager.default.removeItem(at: directory)
+            }
+            do { try await CompanionPerformance.clearAll(); try await body() }
+            catch { await cleanup(); throw error }
+            await cleanup()
+        }
     }
 
     @Test func intervalCountsQuietLoopsAndBackgroundPausesWithoutContent() async throws {
