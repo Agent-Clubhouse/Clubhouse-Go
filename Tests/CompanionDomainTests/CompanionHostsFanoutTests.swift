@@ -179,4 +179,107 @@ import Testing
         store.apply(.hosts(hosts))
         #expect(hostsFired == 1)
     }
+
+    private func makeExpiringGrantFixture() -> (
+        clock: AnnexManualClock,
+        store: CompanionStore,
+        hosts: [CompanionHost],
+        expiry: Date
+    ) {
+        let origin = Date(timeIntervalSince1970: 1_800_000_000)
+        let expiry = origin.addingTimeInterval(60)
+        let clock = AnnexManualClock(origin: origin)
+        let store = CompanionStore(service: CompanionPreviewService(), clock: clock.clock)
+
+        let workerTarget = CompanionTarget(hostID: "host-0", projectID: "proj-0", agentID: "worker-1")
+        let dispatcherTarget = CompanionTarget(hostID: "host-0", projectID: CompanionDispatcher.defaultProjectID, agentID: "dispatcher-0")
+        let worker = CompanionAgent(id: workerTarget, name: "Worker", subtitle: "Idle", status: .idle, capabilities: [.chat])
+        var dispatcherAgent = CompanionAgent(id: dispatcherTarget, name: "Dispatcher", subtitle: "Ready", status: .idle, capabilities: [.chat])
+        dispatcherAgent.isDispatcher = true
+
+        let workerGrant = CompanionGrantRequest(
+            id: "grant-worker", hostID: "host-0", projectID: "proj-0", kind: .call,
+            agentID: "worker-1", agentName: "Worker", actionLabels: ["Run tool"],
+            whereLabel: "App", toolName: "bash", summary: "Worker requests permission",
+            detail: nil, arguments: nil, reason: nil, allowEffect: nil,
+            requestedAt: origin, expiresAt: expiry, answers: [.allowOnce, .decline],
+            update: nil, controlEpoch: "epoch-1"
+        )
+        let dispatcherGrant = CompanionGrantRequest(
+            id: "grant-dispatcher", hostID: "host-0", projectID: CompanionDispatcher.defaultProjectID, kind: .call,
+            agentID: "dispatcher-0", agentName: "Dispatcher", actionLabels: ["Manage devices"],
+            whereLabel: "the app", toolName: "pair", summary: "Dispatcher requests permission",
+            detail: nil, arguments: nil, reason: nil, allowEffect: nil,
+            requestedAt: origin, expiresAt: expiry, answers: [.allowOnce, .decline],
+            update: nil, controlEpoch: "epoch-1"
+        )
+
+        var host = CompanionHost(
+            id: "host-0", name: "Workstation", endpoint: "", connection: .connected,
+            projects: [.init(id: "proj-0", name: "App", agents: [worker])],
+            hasLoadedCatalog: true,
+            dispatcher: .init(enabled: true, agent: dispatcherAgent)
+        )
+        host.controlEpoch = "epoch-1"
+        host.canAnswerGrantRequests = true
+        host.grantRequests = [workerGrant, dispatcherGrant]
+
+        let hosts = [host]
+        store.apply(.hosts(hosts))
+        return (clock, store, hosts, expiry)
+    }
+
+    @Test func expiredGrantUpdatesCachedBadgesOnSilentResnapshot() {
+        var (clock, store, hosts, _) = makeExpiringGrantFixture()
+        #expect(store.needsYouBadgeCount == 2)
+        #expect(store.dispatcherNeedsYouBadgeCount == 1)
+        #expect(store.needsYouCount(now: clock.clock.now()) == 2)
+
+        nonisolated(unsafe) var hostsFired = 0
+        nonisolated(unsafe) var badgeFired = 0
+        nonisolated(unsafe) var dispatcherBadgeFired = 0
+        withObservationTracking { _ = store.hosts } onChange: { hostsFired += 1 }
+        withObservationTracking { _ = store.needsYouBadgeCount } onChange: { badgeFired += 1 }
+        withObservationTracking { _ = store.dispatcherNeedsYouBadgeCount } onChange: { dispatcherBadgeFired += 1 }
+
+        // Advance past expiry T and re-apply the identical host snapshot (with rotated receipt revisions).
+        clock.advance(by: .seconds(61))
+        hosts[0].projectStateRevision = UUID()
+        hosts[0].appUpdateRevision = UUID()
+        store.apply(.hosts(hosts))
+
+        #expect(hostsFired == 0, "Identical post-expiry snapshot must still avoid publishing monolithic store.hosts")
+        #expect(badgeFired == 1, "Expired grant must update and publish needsYouBadgeCount")
+        #expect(dispatcherBadgeFired == 1, "Expired dispatcher grant must update and publish dispatcherNeedsYouBadgeCount")
+        #expect(store.needsYouBadgeCount == 0)
+        #expect(store.dispatcherNeedsYouBadgeCount == 0)
+        #expect(store.needsYouCount(now: clock.clock.now()) == 0)
+    }
+
+    @Test func unexpiredGrantResnapshotPublishesNoBadgeOrHostInvalidation() {
+        var (clock, store, hosts, _) = makeExpiringGrantFixture()
+        #expect(store.needsYouBadgeCount == 2)
+        #expect(store.dispatcherNeedsYouBadgeCount == 1)
+
+        nonisolated(unsafe) var hostsFired = 0
+        nonisolated(unsafe) var badgeFired = 0
+        nonisolated(unsafe) var dispatcherBadgeFired = 0
+        withObservationTracking { _ = store.hosts } onChange: { hostsFired += 1 }
+        withObservationTracking { _ = store.needsYouBadgeCount } onChange: { badgeFired += 1 }
+        withObservationTracking { _ = store.dispatcherNeedsYouBadgeCount } onChange: { dispatcherBadgeFired += 1 }
+
+        // Advance within the unexpired window and re-apply identical snapshots.
+        clock.advance(by: .seconds(15))
+        for _ in 0..<5 {
+            hosts[0].projectStateRevision = UUID()
+            hosts[0].appUpdateRevision = UUID()
+            store.apply(.hosts(hosts))
+        }
+
+        #expect(hostsFired == 0)
+        #expect(badgeFired == 0, "Unchanged badge counts must not publish needsYouBadgeCount")
+        #expect(dispatcherBadgeFired == 0, "Unchanged dispatcher badge counts must not publish dispatcherNeedsYouBadgeCount")
+        #expect(store.needsYouBadgeCount == 2)
+        #expect(store.dispatcherNeedsYouBadgeCount == 1)
+    }
 }

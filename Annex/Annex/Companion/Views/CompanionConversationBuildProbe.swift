@@ -25,6 +25,8 @@
     static var recordScrollToLatest: ((CompanionTarget) -> Void)?
     /// The top-bar `otherAgentBanner` rendered for a waiting agent (Refs #1261).
     static var recordOtherAgentBanner: ((CompanionTarget) -> Void)?
+    /// `@State` write in `CompanionConversationView.recordHeaderSide` (header insets/width/span, Refs #1261).
+    static var recordHeaderSideStateWrite: ((CompanionTarget) -> Void)?
 }
 
 /// Opt-in, read-only evidence of the exact values passed to actual transcript row constructors.

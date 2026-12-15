@@ -1771,20 +1771,6 @@
         ]
       }
     },
-    "CompanionRootActionBridge": {
-      "policy": "main_actor_task",
-      "source": "Annex/Annex/Companion/Views/CompanionRootActionBridge.swift",
-      "reason": "Stable-identity reference holder for CompanionRootView's closure-bearing environment actions. Holds a single CompanionRootActionHandlers struct whose closures capture only independent SwiftUI @State bindings and Store/Preferences (never self, CompanionStateLifetime, or this bridge). Environment action wrappers capture self weakly. Nonisolated deinit transfers handlers into a real MainActor Task with withExtendedLifetime so bindings and closures retire on MainActor.",
-      "deinit": "nonisolated deinit { Task { @ MainActor [ handlers ] in withExtendedLifetime ( handlers ) { } } }",
-      "surface": {
-        "bases": [],
-        "nestedValueProperties": {},
-        "properties": {
-          "handlers": "CompanionRootActionHandlers"
-        },
-        "storageMacros": []
-      }
-    },
     "CompanionAgentState": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Domain/CompanionHostObservationState.swift",

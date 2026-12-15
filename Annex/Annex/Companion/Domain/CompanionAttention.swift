@@ -489,10 +489,12 @@ extension CompanionStore {
 
     /// The Needs you badge: agents waiting on you on a connected desktop, helper and grant requests, and Dispatcher
     /// helpers' permission requests.
-    var needsYouCount: Int {
+    var needsYouCount: Int { needsYouCount(now: Date()) }
+
+    func needsYouCount(now: Date) -> Int {
         let operable = hosts.filter(\.connection.canOperate)
         return operable.flatMap(\.allAgents).filter { $0.status.needsYou }.count
-            + operable.reduce(0) { $0 + helperRequests(on: $1).count + grantRequests(on: $1).count + $1.dispatcherHelperPermissions.count }
+            + operable.reduce(0) { $0 + helperRequests(on: $1, now: now).count + grantRequests(on: $1, now: now).count + $1.dispatcherHelperPermissions.count }
     }
 
     /// A desktop's waiting grant requests, when it can take answers: unexpired ones whose agent is listed.

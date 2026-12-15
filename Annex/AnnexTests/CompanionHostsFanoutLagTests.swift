@@ -321,12 +321,14 @@ import Observation
         var pendingDecisionBodies = 0
         var grantFooterBodies = 0
         var approvalCardBodies = 0
+        var headerStateWrites = 0
 
         let oldRoot = CompanionConversationBuildProbe.recordRoot
         let oldRecord = CompanionConversationBuildProbe.record
         let oldChrome = CompanionConversationBuildProbe.recordChrome
         let oldPreviews = CompanionConversationBuildProbe.recordContentPreviews
         let oldApproval = CompanionConversationBuildProbe.recordApprovalCard
+        let oldHeaderStateWrite = CompanionConversationBuildProbe.recordHeaderSideStateWrite
 
         CompanionConversationBuildProbe.recordRoot = { rootBodies += 1 }
         CompanionConversationBuildProbe.record = { kind, target in
@@ -351,6 +353,9 @@ import Observation
         CompanionConversationBuildProbe.recordApprovalCard = { _ in
             approvalCardBodies += 1
         }
+        CompanionConversationBuildProbe.recordHeaderSideStateWrite = { target in
+            if target == openTarget { headerStateWrites += 1 }
+        }
 
         defer {
             CompanionHomeBuildProbe.navigation = oldNav
@@ -359,6 +364,7 @@ import Observation
             CompanionConversationBuildProbe.recordChrome = oldChrome
             CompanionConversationBuildProbe.recordContentPreviews = oldPreviews
             CompanionConversationBuildProbe.recordApprovalCard = oldApproval
+            CompanionConversationBuildProbe.recordHeaderSideStateWrite = oldHeaderStateWrite
             window.isHidden = true
             window.rootViewController = nil
             previousWindow?.makeKeyAndVisible()
@@ -428,6 +434,7 @@ import Observation
             pendingDecisionBodies = 0
             grantFooterBodies = 0
             approvalCardBodies = 0
+            headerStateWrites = 0
         }
 
         // Phase 1: 10 UNCHANGED realistic workspace snapshots decoded & applied via CompanionLiveService.
@@ -446,8 +453,9 @@ import Observation
         try await settleCounter(window: window) {
             rootBodies + convBodies + contentPreviewsBodies + composerBodies + timelineBodies + headerBodies + pendingDecisionBodies + grantFooterBodies + approvalCardBodies
         }
-        print("HOSTS_FANOUT_LIVE_UNCHANGED hostsInvalidations=\(unchangedHostsInvalidations) root=\(rootBodies) conv=\(convBodies) cp=\(contentPreviewsBodies) comp=\(composerBodies) tl=\(timelineBodies) hdr=\(headerBodies) pd=\(pendingDecisionBodies) gf=\(grantFooterBodies) appr=\(approvalCardBodies)")
+        print("HOSTS_FANOUT_LIVE_UNCHANGED hostsInvalidations=\(unchangedHostsInvalidations) headerStateWrites=\(headerStateWrites) root=\(rootBodies) conv=\(convBodies) cp=\(contentPreviewsBodies) comp=\(composerBodies) tl=\(timelineBodies) hdr=\(headerBodies) pd=\(pendingDecisionBodies) gf=\(grantFooterBodies) appr=\(approvalCardBodies)")
         XCTAssertEqual(unchangedHostsInvalidations, 0, "Identical decoded workspace snapshots must not publish store.hosts")
+        XCTAssertEqual(headerStateWrites, 0, "Snapshots must not trigger header-span state writes")
         XCTAssertEqual(rootBodies, 0)
         XCTAssertEqual(convBodies, 0)
         XCTAssertEqual(contentPreviewsBodies, 0)
@@ -478,8 +486,9 @@ import Observation
         try await settleCounter(window: window) {
             rootBodies + convBodies + contentPreviewsBodies + composerBodies + timelineBodies + headerBodies + pendingDecisionBodies + grantFooterBodies + approvalCardBodies
         }
-        print("HOSTS_FANOUT_LIVE_BYSTANDER hostsInvalidations=\(bystanderHostsInvalidations) root=\(rootBodies) conv=\(convBodies) cp=\(contentPreviewsBodies) comp=\(composerBodies) tl=\(timelineBodies) hdr=\(headerBodies) pd=\(pendingDecisionBodies) gf=\(grantFooterBodies) appr=\(approvalCardBodies)")
+        print("HOSTS_FANOUT_LIVE_BYSTANDER hostsInvalidations=\(bystanderHostsInvalidations) headerStateWrites=\(headerStateWrites) root=\(rootBodies) conv=\(convBodies) cp=\(contentPreviewsBodies) comp=\(composerBodies) tl=\(timelineBodies) hdr=\(headerBodies) pd=\(pendingDecisionBodies) gf=\(grantFooterBodies) appr=\(approvalCardBodies)")
         XCTAssertGreaterThan(bystanderHostsInvalidations, 0, "Negative control: decoded bystander snapshots must update store.hosts")
+        XCTAssertEqual(headerStateWrites, 0, "Bystander snapshots must not trigger header-span state writes")
         XCTAssertEqual(rootBodies, 0)
         XCTAssertEqual(convBodies, 0)
         XCTAssertEqual(contentPreviewsBodies, 0)

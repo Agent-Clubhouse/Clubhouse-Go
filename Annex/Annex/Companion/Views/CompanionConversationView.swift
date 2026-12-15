@@ -99,17 +99,21 @@ struct CompanionConversationView: View, Equatable {
 
     private func recordHeaderSide(_ frame: CGRect, barWidth: CGFloat, leading: Bool, settled: Bool) {
         let inset = max(0, leading ? frame.minX : barWidth - frame.maxX)
+        var wroteState = false
         if leading {
-            if abs(headerLeadingOrigin - inset) > 0.25 { headerLeadingOrigin = inset }
-        } else if abs(headerTrailingInset - inset) > 0.25 { headerTrailingInset = inset }
-        if abs(headerBarWidth - barWidth) > 0.25 { headerBarWidth = barWidth }
+            if abs(headerLeadingOrigin - inset) > 0.25 { headerLeadingOrigin = inset; wroteState = true }
+        } else if abs(headerTrailingInset - inset) > 0.25 { headerTrailingInset = inset; wroteState = true }
+        if abs(headerBarWidth - barWidth) > 0.25 { headerBarWidth = barWidth; wroteState = true }
         // The floor only grows, so an item still sliding in during a push would narrow the title for good (#1126).
         // Only this side's own span: the other side's State may still hold the previous bar width's inset.
         if settled {
             var span = headerSpan
             span.record(side: Double(inset), leading: leading, barWidth: Double(barWidth))
-            if span != headerSpan { headerSpan = span }
+            if span != headerSpan { headerSpan = span; wroteState = true }
         }
+        #if DEBUG
+        if wroteState { CompanionConversationBuildProbe.recordHeaderSideStateWrite?(target) }
+        #endif
         headerOverflowMonitor.sampleAccepted()
     }
 

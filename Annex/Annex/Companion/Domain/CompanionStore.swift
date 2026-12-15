@@ -25,6 +25,7 @@ import Observation
             synchronizeHostObservationStates()
         } else {
             rawHosts = next
+            refreshTimeDependentHostBadges()
         }
     }
     @ObservationIgnored private var hostStates: [String: CompanionHostState] = [:]
@@ -102,26 +103,34 @@ import Observation
         let nextLabels = Dictionary(rawHosts.map { ($0.id, $0.helperRoutingLabels) }, uniquingKeysWith: { first, _ in first })
         if helperRoutingLabelsByHost != nextLabels { helperRoutingLabelsByHost = nextLabels }
         var nextBanner: [CompanionNeedsYouBannerAgent] = []
-        var nextBadge = 0
-        var nextDispatcherBadge = 0
-        let now = Date()
         for host in rawHosts {
-            let agents = host.allAgents
-            for agent in agents where agent.status.needsYou {
+            for agent in host.allAgents where agent.status.needsYou {
                 nextBanner.append(.init(id: agent.id, name: agent.name, status: agent.status))
-                if host.connection.canOperate { nextBadge += 1 }
-            }
-            if host.connection.canOperate {
-                let helpers = helperRequests(on: host, now: now)
-                let grants = grantRequests(on: host, now: now)
-                nextBadge += helpers.count + grants.count + host.dispatcherHelperPermissions.count
-                let dispatcherTarget = host.dispatcher?.liveAgent?.id
-                nextDispatcherBadge += (host.dispatcher?.liveAgent?.status.needsYou == true ? 1 : 0)
-                    + helpers.filter { $0.agentTarget == dispatcherTarget }.count
-                    + grants.filter { $0.agentTarget == dispatcherTarget }.count
             }
         }
         if needsYouBannerAgents != nextBanner { needsYouBannerAgents = nextBanner }
+        refreshTimeDependentHostBadges()
+    }
+
+    /// Recomputes time-dependent Needs-you and Dispatcher badge counts (which filter out expired
+    /// helper and grant requests) and publishes only when a count actually changes. Called on both
+    /// full and silent host snapshots so expired requests clear badges without publishing `store.hosts`.
+    private func refreshTimeDependentHostBadges() {
+        let now = clock.now()
+        var nextBadge = 0
+        var nextDispatcherBadge = 0
+        for host in rawHosts where host.connection.canOperate {
+            for agent in host.allAgents where agent.status.needsYou {
+                nextBadge += 1
+            }
+            let helpers = helperRequests(on: host, now: now)
+            let grants = grantRequests(on: host, now: now)
+            nextBadge += helpers.count + grants.count + host.dispatcherHelperPermissions.count
+            let dispatcherTarget = host.dispatcher?.liveAgent?.id
+            nextDispatcherBadge += (host.dispatcher?.liveAgent?.status.needsYou == true ? 1 : 0)
+                + helpers.filter { $0.agentTarget == dispatcherTarget }.count
+                + grants.filter { $0.agentTarget == dispatcherTarget }.count
+        }
         if needsYouBadgeCount != nextBadge { needsYouBadgeCount = nextBadge }
         if dispatcherNeedsYouBadgeCount != nextDispatcherBadge { dispatcherNeedsYouBadgeCount = nextDispatcherBadge }
     }
