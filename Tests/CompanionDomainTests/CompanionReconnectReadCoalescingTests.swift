@@ -1169,14 +1169,16 @@ import Testing
             await transport.setProvideConnectCapabilities(true)
             await transport.setProjects(catalog2.projects)
             for (pid, rows) in catalog2.agents { await transport.setAgents(rows, forProject: pid) }
-            await transport.holdNextRead("projects", returning: catalog2.projects)
             await transport.setSnapshotOnConnect {
-                Self.makeSnapshot(incomplete2, lastSeq: seq.next())
+                Self.makeSnapshot(catalog2.snapshotPayload, lastSeq: seq.next())
             }
         }
         defer { h.stop() }
+        try await h.waitUntil { h.host?.connection == .connected && h.host?.projects.count == 2 }
 
-        // Wait until pass #1 has already evaluated snapshotCoversCatalog and is actively inside REST projects read.
+        // Pause the next REST projects read so pass #1 is actively mid-REST-read (past snapshotCoversCatalog).
+        await h.transport.holdNextRead("projects", returning: catalog2.projects)
+        await h.transport.emit(.message(Self.makeSnapshot(incomplete2, lastSeq: seq.next())))
         try await h.waitUntil { await h.transport.isReadPaused("projects") }
 
         // Now deliver a newer incomplete snapshot while pass #1 is mid-REST-read: pass #1 already passed
