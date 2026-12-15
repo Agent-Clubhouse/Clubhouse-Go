@@ -536,6 +536,359 @@ import Observation
         XCTAssertGreaterThan(composerBodies, 0, "Host connection change must update open chat composer")
     }
 
+    /// Home idle-sorting currency proof: a legacy project (no desktop `projectState.idle`) whose only agent's
+    /// last activity crosses the idle threshold stays active until a receipt-only `.hosts` report arrives
+    /// (negative control), then moves into the rendered `layout.idle` section when only `projectStateRevision`
+    /// and `appUpdateRevision` rotate.
+    func testHomeLegacyProjectMovesToIdleOnReceiptOnlyReportAfterCrossingThreshold() async throws {
+        let suite = "home-idle-currency-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let preferences = CompanionPreferences(defaults: defaults, systemDeviceName: "Synthetic device")
+        preferences.idleDays = 3
+        preferences.projectSort = .recent
+
+        let service = FanoutService()
+        let store = CompanionStore(service: service)
+        let hostID = "legacy-idle-host"
+        let projectID = "legacy-proj"
+        let agentTarget = CompanionTarget(hostID: hostID, projectID: projectID, agentID: "sleeper")
+        let thresholdSeconds = Double(preferences.idleDays) * 86_400
+        let lastActivity = Date().addingTimeInterval(-(thresholdSeconds - 2.0))
+
+        var hosts = [
+            CompanionHost(
+                id: hostID,
+                name: "Legacy Workstation",
+                endpoint: "",
+                connection: .connected,
+                projects: [
+                    CompanionProject(
+                        id: projectID,
+                        name: "Legacy Project",
+                        agents: [
+                            CompanionAgent(
+                                id: agentTarget,
+                                name: "Sleeper",
+                                subtitle: "Resting",
+                                status: .sleeping,
+                                capabilities: [.chat],
+                                lastActivity: lastActivity
+                            )
+                        ]
+                    )
+                ],
+                hasLoadedCatalog: true
+            )
+        ]
+        // Legacy desktop: no desktop-owned projectState so Home applies preferences.idleRule.isIdle(..., now: Date()).
+        hosts[0].projectState = nil
+        store.apply(.hosts(hosts))
+
+        var latestLayout: CompanionHomeLayout?
+        let oldProjection = CompanionHomeBuildProbe.projection
+        CompanionHomeBuildProbe.projection = { layout in latestLayout = layout }
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+
+        defer {
+            CompanionHomeBuildProbe.projection = oldProjection
+            window.isHidden = true
+            window.rootViewController = nil
+            previousWindow?.makeKeyAndVisible()
+            store.shutdown()
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        window.rootViewController = UIHostingController(
+            rootView: NavigationStack {
+                CompanionHomeView(store: store, preferences: preferences, onPair: {}, onSettings: {}, onNewAgent: { _, _ in })
+            }
+            .companionTheme(.clubhouse)
+            .environment(\.scenePhase, .active)
+        )
+        window.makeKeyAndVisible()
+
+        try await waitFor(window: window) { latestLayout != nil }
+        XCTAssertTrue(
+            latestLayout?.projects.contains(where: { $0.entry.project.id == projectID }) == true,
+            "Legacy project inside idle threshold must start in active projects"
+        )
+        XCTAssertTrue(latestLayout?.idle.isEmpty == true, "Legacy project inside idle threshold must not start idle")
+
+        // Cross the idle threshold without sending any host report.
+        while Date().timeIntervalSince(lastActivity) <= thresholdSeconds + 0.5 {
+            try await Task.sleep(for: .milliseconds(100))
+            window.layoutIfNeeded()
+        }
+
+        // Negative control: without a report, Home's rendered layout stays active (old state).
+        for _ in 0..<8 {
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        XCTAssertTrue(
+            latestLayout?.projects.contains(where: { $0.entry.project.id == projectID }) == true,
+            "Negative control: without a .hosts report, Home must keep the previous active classification"
+        )
+        XCTAssertTrue(
+            latestLayout?.idle.isEmpty == true,
+            "Negative control: without a .hosts report, legacy project must not yet move to idle"
+        )
+
+        // Deliver a receipt-only report (only projectStateRevision and appUpdateRevision rotate).
+        hosts[0].projectStateRevision = UUID()
+        hosts[0].appUpdateRevision = UUID()
+        store.apply(.hosts(hosts))
+
+        try await waitFor(window: window) {
+            latestLayout?.idle.contains(where: { $0.entry.project.id == projectID }) == true
+        }
+        XCTAssertTrue(
+            latestLayout?.idle.contains(where: { $0.entry.project.id == projectID }) == true,
+            "Receipt-only .hosts report after crossing threshold must move legacy project to idle"
+        )
+        XCTAssertFalse(
+            latestLayout?.projects.contains(where: { $0.entry.project.id == projectID }) == true,
+            "Legacy project must leave the active projects list once classified idle"
+        )
+    }
+
+    /// Home "last seen" currency proof: a connected host that receives a receipt-only `.hosts` report at T1
+    /// and goes offline at T2 renders `seen just now` (T2 - T1 < 30 s), whereas an identical side-by-side
+    /// control Home that receives no report at T1 renders `seen 1m ago` (T2 - T0 >= 30 s, still using T0).
+    func testHomeOfflineLastSeenUsesReceiptOnlyReportTimestampOverInitialMount() async throws {
+        let suiteA = "home-last-seen-with-report-\(UUID().uuidString)"
+        let suiteB = "home-last-seen-without-report-\(UUID().uuidString)"
+        let defaultsA = try XCTUnwrap(UserDefaults(suiteName: suiteA))
+        let defaultsB = try XCTUnwrap(UserDefaults(suiteName: suiteB))
+        let preferencesA = CompanionPreferences(defaults: defaultsA, systemDeviceName: "Synthetic device A")
+        let preferencesB = CompanionPreferences(defaults: defaultsB, systemDeviceName: "Synthetic device B")
+
+        let serviceA = FanoutService()
+        let serviceB = FanoutService()
+        let storeWithReport = CompanionStore(service: serviceA)
+        let storeWithoutReport = CompanionStore(service: serviceB)
+
+        func makeLinkedHosts(onlineID: String, onlineName: String, offlineID: String, offlineName: String) -> [CompanionHost] {
+            let projectID = "shared"
+            let links = AnnexProjectLinks(projectLinks: [
+                .init(
+                    id: "link-\(onlineID)-\(offlineID)",
+                    projects: [
+                        .init(machine: onlineID, projectId: projectID),
+                        .init(machine: offlineID, projectId: projectID)
+                    ],
+                    name: "Shared Project"
+                )
+            ])
+            let onlineAgent = CompanionAgent(
+                id: CompanionTarget(hostID: onlineID, projectID: projectID, agentID: "worker-online"),
+                name: "Online Worker",
+                subtitle: "Running",
+                status: .working,
+                capabilities: [.chat],
+                lastActivity: Date()
+            )
+            let offlineAgent = CompanionAgent(
+                id: CompanionTarget(hostID: offlineID, projectID: projectID, agentID: "worker-offline"),
+                name: "Cached Worker",
+                subtitle: "Idle",
+                status: .idle,
+                capabilities: [.chat],
+                lastActivity: Date()
+            )
+            var onlineHost = CompanionHost(
+                id: onlineID,
+                name: onlineName,
+                endpoint: "",
+                connection: .connected,
+                projects: [CompanionProject(id: projectID, name: "Shared Project", agents: [onlineAgent])],
+                hasLoadedCatalog: true
+            )
+            onlineHost.canLinkProjects = true
+            onlineHost.projectLinks = links
+
+            var offlineHost = CompanionHost(
+                id: offlineID,
+                name: offlineName,
+                endpoint: "",
+                connection: .connected,
+                projects: [CompanionProject(id: projectID, name: "Shared Project", agents: [offlineAgent])],
+                hasLoadedCatalog: true
+            )
+            offlineHost.canLinkProjects = true
+            offlineHost.projectLinks = links
+
+            return [onlineHost, offlineHost]
+        }
+
+        var hostsWithReport = makeLinkedHosts(
+            onlineID: "online-a", onlineName: "Online A",
+            offlineID: "offline-a", offlineName: "Workstation A"
+        )
+        var hostsWithoutReport = makeLinkedHosts(
+            onlineID: "online-b", onlineName: "Online B",
+            offlineID: "offline-b", offlineName: "Workstation B"
+        )
+        storeWithReport.apply(.hosts(hostsWithReport))
+        storeWithoutReport.apply(.hosts(hostsWithoutReport))
+
+        var sawLayoutA = false
+        var sawLayoutB = false
+        let oldProjection = CompanionHomeBuildProbe.projection
+        CompanionHomeBuildProbe.projection = { layout in
+            if layout.projects.contains(where: { $0.entry.members.contains(where: { $0.host.id == "offline-a" }) }) {
+                sawLayoutA = true
+            }
+            if layout.projects.contains(where: { $0.entry.members.contains(where: { $0.host.id == "offline-b" }) }) {
+                sawLayoutB = true
+            }
+        }
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 393, height: 1200)
+
+        defer {
+            CompanionHomeBuildProbe.projection = oldProjection
+            window.isHidden = true
+            window.rootViewController = nil
+            previousWindow?.makeKeyAndVisible()
+            storeWithReport.shutdown()
+            storeWithoutReport.shutdown()
+            defaultsA.removePersistentDomain(forName: suiteA)
+            defaultsB.removePersistentDomain(forName: suiteB)
+        }
+
+        window.rootViewController = UIHostingController(
+            rootView: VStack(spacing: 0) {
+                NavigationStack {
+                    CompanionHomeView(store: storeWithReport, preferences: preferencesA, onPair: {}, onSettings: {}, onNewAgent: { _, _ in })
+                }
+                NavigationStack {
+                    CompanionHomeView(store: storeWithoutReport, preferences: preferencesB, onPair: {}, onSettings: {}, onNewAgent: { _, _ in })
+                }
+            }
+            .companionTheme(.clubhouse)
+            .environment(\.scenePhase, .active)
+        )
+        window.makeKeyAndVisible()
+
+        try await waitFor(window: window) { sawLayoutA && sawLayoutB }
+        try await Task.sleep(for: .milliseconds(200))
+        window.layoutIfNeeded()
+
+        // T0: both Homes recorded initial observedConnectedAt on mount.
+        let t0 = ContinuousClock.now
+
+        // T1 = T0 + 20 s: send a receipt-only report ONLY to storeWithReport; send nothing to storeWithoutReport.
+        while t0.duration(to: .now) < .seconds(20) {
+            try await Task.sleep(for: .milliseconds(250))
+            window.layoutIfNeeded()
+        }
+        hostsWithReport[1].projectStateRevision = UUID()
+        hostsWithReport[1].appUpdateRevision = UUID()
+        storeWithReport.apply(.hosts(hostsWithReport))
+        for _ in 0..<8 {
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(30))
+        }
+
+        // T2 = T0 + 35 s: T2 - T0 >= 35 s (>= 30 s -> "1m ago"), T2 - T1 <= 15 s (< 30 s -> "just now").
+        while t0.duration(to: .now) < .seconds(35) {
+            try await Task.sleep(for: .milliseconds(250))
+            window.layoutIfNeeded()
+        }
+        hostsWithReport[1].connection = .offline
+        hostsWithoutReport[1].connection = .offline
+        storeWithReport.apply(.hosts(hostsWithReport))
+        storeWithoutReport.apply(.hosts(hostsWithoutReport))
+
+        let idWithReport = "project-machine-offline-a-shared"
+        let idWithoutReport = "project-machine-offline-b-shared"
+        try await waitFor(window: window) {
+            Self.renderedLabel(forIdentifier: idWithReport, in: window) != nil
+                && Self.renderedLabel(forIdentifier: idWithoutReport, in: window) != nil
+        }
+
+        let labelWithReport = try XCTUnwrap(Self.renderedLabel(forIdentifier: idWithReport, in: window))
+        let labelWithoutReport = try XCTUnwrap(Self.renderedLabel(forIdentifier: idWithoutReport, in: window))
+        print("HOME_LAST_SEEN withReport=\"\(labelWithReport)\" withoutReport=\"\(labelWithoutReport)\"")
+
+        XCTAssertTrue(
+            labelWithReport.contains("Workstation A offline, seen just now"),
+            "Receipt-only report at T1 must advance last-seen to T1 (expected 'seen just now', got '\(labelWithReport)')"
+        )
+        XCTAssertTrue(
+            labelWithoutReport.contains("Workstation B offline, seen 1m ago"),
+            "Negative control: without a report at T1, last-seen must stay at T0 (expected 'seen 1m ago', got '\(labelWithoutReport)')"
+        )
+    }
+
+    private static func renderedLabel(forIdentifier identifier: String, in root: UIView) -> String? {
+        func accessibilityIdentifier(of element: NSObject) -> String? {
+            if let identifiable = element as? UIAccessibilityIdentification {
+                return identifiable.accessibilityIdentifier
+            }
+            let sel = NSSelectorFromString("accessibilityIdentifier")
+            if element.responds(to: sel), let value = element.perform(sel)?.takeUnretainedValue() as? String {
+                return value
+            }
+            return nil
+        }
+
+        func text(of element: NSObject) -> String? {
+            if let label = element.accessibilityLabel, !label.isEmpty { return label }
+            if let uiLabel = element as? UILabel, let text = uiLabel.text, !text.isEmpty { return text }
+            if let view = element as? UIView {
+                for subview in view.subviews {
+                    if let found = text(of: subview) { return found }
+                }
+            }
+            if let children = element.accessibilityElements as? [NSObject] {
+                for child in children {
+                    if let found = text(of: child) { return found }
+                }
+            }
+            return nil
+        }
+
+        var visited: Set<ObjectIdentifier> = []
+        func search(_ element: NSObject) -> String? {
+            guard visited.insert(ObjectIdentifier(element)).inserted else { return nil }
+            if accessibilityIdentifier(of: element) == identifier {
+                return text(of: element)
+            }
+            if let view = element as? UIView {
+                for child in view.subviews {
+                    if let found = search(child) { return found }
+                }
+            }
+            if let children = element.accessibilityElements as? [NSObject] {
+                for child in children {
+                    if let found = search(child) { return found }
+                }
+            } else {
+                let count = element.accessibilityElementCount()
+                if count != NSNotFound && count > 0 {
+                    for index in 0..<count {
+                        if let child = element.accessibilityElement(at: index) as? NSObject,
+                           let found = search(child) {
+                            return found
+                        }
+                    }
+                }
+            }
+            return nil
+        }
+
+        return search(root)
+    }
+
     private static func hasActiveTransition(in controller: UIViewController?) -> Bool {
         guard let controller else { return false }
         if controller.transitionCoordinator != nil { return true }
