@@ -145,7 +145,7 @@ private nonisolated struct CompanionSenderDirectoryFingerprint: Equatable, Senda
         }
     }
 
-    private static func exactSettingsEqual(_ lhs: CompanionDispatcherSettings?, _ rhs: CompanionDispatcherSettings?) -> Bool {
+    static func exactSettingsEqual(_ lhs: CompanionDispatcherSettings?, _ rhs: CompanionDispatcherSettings?) -> Bool {
         guard lhs == rhs else { return false }
         guard let lhs, let rhs else { return lhs == nil && rhs == nil }
         return lhs.identity.name.utf8.elementsEqual(rhs.identity.name.utf8)

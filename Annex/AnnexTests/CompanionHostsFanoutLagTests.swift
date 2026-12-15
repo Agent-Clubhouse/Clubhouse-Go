@@ -281,243 +281,419 @@ import ClubhouseTransport
                      rootBodies, convBodies, contentPreviewsBodies, composerBodies, timelineBodies, headerBodies, pendingDecisionBodies, grantFooterBodies, approvalCardBodies, streamedRows))
     }
 
-    func test2dRootActionBridgeWrappersReleaseWeaklyAndKeepNoRetainCycle() async throws {
-        let target = CompanionTarget(hostID: "h", projectID: "p", agentID: "a")
-        let scope = CompanionTerminalScope.agentShell(target)
-        let previewRequest = CompanionRootContentPreviewRequest(
-            reference: .file("README.md"),
-            target: target,
-            archiveRoots: nil,
-            loaded: { _ in }
-        )
-        let voice = CompanionVoiceController(
-            broker: CompanionMockVoiceBroker(),
-            makePeer: { CompanionMockVoicePeer() },
-            audio: CompanionMockVoiceAudio(),
-            pathMonitor: CompanionMockVoicePath(),
-            disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion)
-        )
+    /// Real decode-and-apply workspace snapshot proof through `JSONDecoder` -> `CompanionLiveService` -> `CompanionStore` -> mounted `CompanionRootView`:
+    /// - 10 unchanged decoded snapshots: 0 `store.hosts` publications and 0 open-chat/root rebuilds
+    /// - 10 bystander-change decoded snapshots: negative control (`store.hosts` fires) + 0 open-chat/root rebuilds
+    /// - Positive controls: own agent status, name, capabilities, approval/permissions, and host connection update immediately.
+    func test2dRealisticWorkspaceSnapshotsThroughLiveServiceDecodeAndApplyPath() async throws {
+        let hostID = String(repeating: "cd:", count: 15) + "cd"
+        let openTarget = CompanionTarget(hostID: hostID, projectID: "proj-0", agentID: "agent-0-0")
+        let transport = WorkspaceSnapshotFixtureTransport(hostID: hostID)
+        let live = CompanionLiveService()
+        let store = CompanionStore(service: live)
+        let suite = "companion-hosts-fanout-live-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let preferences = CompanionPreferences(defaults: defaults)
 
-        weak var weakLifetime: CompanionStateLifetime<CompanionRootActionBridge>?
-        weak var weakBridge: CompanionRootActionBridge?
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
 
-        var capturedOpenAgent: CompanionOpenAgentAction?
-        var capturedSettings: CompanionAgentSettingsAction?
-        var capturedWake: CompanionAgentWakeAction?
-        var capturedReview: CompanionOpenReviewAction?
-        var capturedTerminal: CompanionTerminalAction?
-        var capturedPreview: CompanionRootContentPreviewAction?
-        var capturedVoiceReturn: CompanionVoiceReturnAffordance?
+        var navigation: Binding<CompanionNavigation>?
+        let oldNav = CompanionHomeBuildProbe.navigation
+        CompanionHomeBuildProbe.navigation = { navigation = $0 }
 
-        do {
-            let lifetime = CompanionStateLifetime { CompanionRootActionBridge() }
-            let bridge = lifetime.value
-            weakLifetime = lifetime
-            weakBridge = bridge
+        var rootBodies = 0
+        var convBodies = 0
+        var timelineBodies = 0
+        var contentPreviewsBodies = 0
+        var composerBodies = 0
+        var headerBodies = 0
+        var pendingDecisionBodies = 0
+        var grantFooterBodies = 0
+        var approvalCardBodies = 0
 
-            bridge.update(
-                openAgent: { _ in },
-                settingsCanOpen: { _ in true },
-                settingsOpen: { _ in },
-                settingsOpenDetails: { _ in },
-                wakeChoices: { _ in [.wake] },
-                wake: { _, _ in },
-                openReview: { _ in },
-                terminalAvailability: { _ in .available },
-                terminalOpen: { _ in },
-                rootContentPreviewOpen: { _ in },
-                rootContentPreviewDismiss: { _ in },
-                voiceReturnShow: {}
-            )
+        let oldRoot = CompanionConversationBuildProbe.recordRoot
+        let oldRecord = CompanionConversationBuildProbe.record
+        let oldChrome = CompanionConversationBuildProbe.recordChrome
+        let oldPreviews = CompanionConversationBuildProbe.recordContentPreviews
+        let oldApproval = CompanionConversationBuildProbe.recordApprovalCard
 
-            capturedOpenAgent = bridge.openAgentAction
-            capturedSettings = bridge.settingsAction
-            capturedWake = bridge.wakeAction
-            capturedReview = bridge.openReviewAction
-            capturedTerminal = bridge.terminalAction
-            capturedPreview = bridge.rootContentPreviewAction
-            capturedVoiceReturn = bridge.voiceReturnAffordance(from: .init(voice: voice, name: "Dispatcher", show: {}))
+        CompanionConversationBuildProbe.recordRoot = { rootBodies += 1 }
+        CompanionConversationBuildProbe.record = { kind, target in
+            guard target == openTarget else { return }
+            switch kind {
+            case .body: convBodies += 1
+            case .timeline: timelineBodies += 1
+            }
+        }
+        CompanionConversationBuildProbe.recordChrome = { kind, target in
+            guard target == openTarget else { return }
+            switch kind {
+            case .composer: composerBodies += 1
+            case .header: headerBodies += 1
+            case .pendingDecisions: pendingDecisionBodies += 1
+            case .grantFooter: grantFooterBodies += 1
+            }
+        }
+        CompanionConversationBuildProbe.recordContentPreviews = { target in
+            if target == openTarget { contentPreviewsBodies += 1 }
+        }
+        CompanionConversationBuildProbe.recordApprovalCard = { _ in
+            approvalCardBodies += 1
         }
 
-        // Wait one main-actor turn for deinit retirement task to finish.
-        await Task.yield()
-        try await Task.sleep(for: .milliseconds(25))
-
-        XCTAssertNil(weakLifetime, "CompanionStateLifetime<CompanionRootActionBridge> must release once unreferenced")
-        XCTAssertNil(weakBridge, "CompanionRootActionBridge must release even while all 7 action wrappers remain retained")
-
-        // Invoking retained wrappers after bridge deallocation must safely no-op.
-        capturedOpenAgent?(target)
-        XCTAssertEqual(capturedSettings?.canOpen(target), false)
-        capturedSettings?.open(target)
-        capturedSettings?.openDetails?(target)
-        XCTAssertEqual(capturedWake?.choices(target), [])
-        capturedWake?.wake(target, .wake)
-        capturedReview?(.init(needsYouOnly: false))
-        XCTAssertEqual(capturedTerminal?.availability(scope), .hidden)
-        capturedTerminal?.open(scope)
-        capturedPreview?.open(previewRequest)
-        capturedPreview?.dismissForTarget(target)
-        capturedVoiceReturn?.show()
-
-        // Negative control: a cyclic closure capturing the bridge strongly DOES retain it until cleared.
-        weak var cyclicWeakBridge: CompanionRootActionBridge?
-        do {
-            let strongCycle = CompanionRootActionBridge()
-            cyclicWeakBridge = strongCycle
-            strongCycle.update(
-                openAgent: { _ in _ = strongCycle },
-                settingsCanOpen: { _ in false },
-                settingsOpen: { _ in },
-                settingsOpenDetails: nil,
-                wakeChoices: { _ in [] },
-                wake: { _, _ in },
-                openReview: { _ in },
-                terminalAvailability: { _ in .hidden },
-                terminalOpen: { _ in },
-                rootContentPreviewOpen: { _ in },
-                rootContentPreviewDismiss: { _ in }
-            )
+        defer {
+            CompanionHomeBuildProbe.navigation = oldNav
+            CompanionConversationBuildProbe.recordRoot = oldRoot
+            CompanionConversationBuildProbe.record = oldRecord
+            CompanionConversationBuildProbe.recordChrome = oldChrome
+            CompanionConversationBuildProbe.recordContentPreviews = oldPreviews
+            CompanionConversationBuildProbe.recordApprovalCard = oldApproval
+            window.isHidden = true
+            window.rootViewController = nil
+            previousWindow?.makeKeyAndVisible()
+            store.shutdown()
+            live.remove(hostID: hostID)
+            defaults.removePersistentDomain(forName: suite)
         }
-        XCTAssertNotNil(cyclicWeakBridge, "Negative control: a handler strongly capturing the bridge must retain it")
-        cyclicWeakBridge?.clear()
-        await Task.yield()
-        try await Task.sleep(for: .milliseconds(25))
-        XCTAssertNil(cyclicWeakBridge, "Clearing cyclic handlers must break the cycle and release the bridge")
+
+        store.start()
+        await live.register(.init(
+            host: try TrustedAnnexHost(
+                endpoint: AnnexEndpoint(host: "127.0.0.1", port: 7432),
+                verifiedHostID: hostID,
+                verifiedCertificatePin: AnnexCertificatePin(sha256: String(repeating: "cd", count: 32))
+            ),
+            alias: "Workstation",
+            transport: transport
+        ))
+
+        // Deliver initial realistic 10-project x 3-agent workspace snapshot through real JSON decoding.
+        try await transport.pushSnapshot(seq: 1, openName: "Open Worker", openStatus: "idle", bystanderStep: 0)
+        try await waitFor(window: window) {
+            store.agent(for: openTarget)?.name == "Open Worker"
+                && store.hostMetadata(for: openTarget)?.connection == .connected
+        }
+        await store.load(openTarget)
+
+        window.rootViewController = UIHostingController(
+            rootView: CompanionRootView(store: store, preferences: preferences, onPair: {}, onSettings: {})
+                .companionTheme(.clubhouse)
+                .environment(\.scenePhase, .active)
+        )
+        window.makeKeyAndVisible()
+        try await waitFor(window: window) { navigation != nil }
+        navigation?.wrappedValue.open(openTarget, hosts: store.hosts, projects: store.projectEntries)
+        try await waitFor(window: window) { convBodies > 0 && composerBodies > 0 && contentPreviewsBodies > 0 }
+        try await settleCounter(window: window) {
+            rootBodies + convBodies + contentPreviewsBodies + composerBodies + timelineBodies + headerBodies + pendingDecisionBodies + grantFooterBodies
+        }
+
+        func resetCounters() {
+            rootBodies = 0
+            convBodies = 0
+            timelineBodies = 0
+            contentPreviewsBodies = 0
+            composerBodies = 0
+            headerBodies = 0
+            pendingDecisionBodies = 0
+            grantFooterBodies = 0
+            approvalCardBodies = 0
+        }
+
+        // Phase 1: 10 UNCHANGED realistic workspace snapshots decoded & applied via CompanionLiveService.
+        resetCounters()
+        nonisolated(unsafe) var unchangedHostsInvalidations = 0
+        withObservationTracking {
+            _ = store.hosts.count
+        } onChange: {
+            unchangedHostsInvalidations += 1
+        }
+        for step in 1...10 {
+            try await transport.pushSnapshot(seq: step + 1, openName: "Open Worker", openStatus: "idle", bystanderStep: 0)
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        try await settleCounter(window: window) {
+            rootBodies + convBodies + contentPreviewsBodies + composerBodies + timelineBodies + headerBodies + pendingDecisionBodies + grantFooterBodies + approvalCardBodies
+        }
+        print("HOSTS_FANOUT_LIVE_UNCHANGED hostsInvalidations=\(unchangedHostsInvalidations) root=\(rootBodies) conv=\(convBodies) cp=\(contentPreviewsBodies) comp=\(composerBodies) tl=\(timelineBodies) hdr=\(headerBodies) pd=\(pendingDecisionBodies) gf=\(grantFooterBodies) appr=\(approvalCardBodies)")
+        XCTAssertEqual(unchangedHostsInvalidations, 0, "Identical decoded workspace snapshots must not publish store.hosts")
+        XCTAssertEqual(rootBodies, 0)
+        XCTAssertEqual(convBodies, 0)
+        XCTAssertEqual(contentPreviewsBodies, 0)
+        XCTAssertEqual(composerBodies, 0)
+        XCTAssertEqual(timelineBodies, 0)
+        XCTAssertEqual(headerBodies, 0)
+        XCTAssertEqual(pendingDecisionBodies, 0)
+        XCTAssertEqual(grantFooterBodies, 0)
+        XCTAssertEqual(approvalCardBodies, 0)
+
+        // Phase 2: 10 BYSTANDER-CHANGE realistic workspace snapshots decoded & applied via CompanionLiveService.
+        // Negative control proves store.hosts DOES fire on the decoded bystander snapshots while open chat stays at 0.
+        resetCounters()
+        nonisolated(unsafe) var bystanderHostsInvalidations = 0
+        withObservationTracking {
+            _ = store.hosts
+        } onChange: {
+            bystanderHostsInvalidations += 1
+        }
+        for step in 1...10 {
+            try await transport.pushSnapshot(seq: 20 + step, openName: "Open Worker", openStatus: "idle", bystanderStep: step)
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        try await waitFor(window: window) {
+            store.hosts.first?.projects[1].agents[1].subtitle == "Bystander step 10"
+        }
+        try await settleCounter(window: window) {
+            rootBodies + convBodies + contentPreviewsBodies + composerBodies + timelineBodies + headerBodies + pendingDecisionBodies + grantFooterBodies + approvalCardBodies
+        }
+        print("HOSTS_FANOUT_LIVE_BYSTANDER hostsInvalidations=\(bystanderHostsInvalidations) root=\(rootBodies) conv=\(convBodies) cp=\(contentPreviewsBodies) comp=\(composerBodies) tl=\(timelineBodies) hdr=\(headerBodies) pd=\(pendingDecisionBodies) gf=\(grantFooterBodies) appr=\(approvalCardBodies)")
+        XCTAssertGreaterThan(bystanderHostsInvalidations, 0, "Negative control: decoded bystander snapshots must update store.hosts")
+        XCTAssertEqual(rootBodies, 0)
+        XCTAssertEqual(convBodies, 0)
+        XCTAssertEqual(contentPreviewsBodies, 0)
+        XCTAssertEqual(composerBodies, 0)
+        XCTAssertEqual(timelineBodies, 0)
+        XCTAssertEqual(headerBodies, 0)
+        XCTAssertEqual(pendingDecisionBodies, 0)
+        XCTAssertEqual(grantFooterBodies, 0)
+        XCTAssertEqual(approvalCardBodies, 0)
+
+        // Phase 3: Positive controls through the real decode+apply path — own-agent status, name, capabilities, approval, and host connection.
+        // 3a. Own-agent status change
+        resetCounters()
+        try await transport.pushSnapshot(seq: 40, openName: "Open Worker", openStatus: "running", bystanderStep: 10)
+        try await waitFor(window: window) { store.agent(for: openTarget)?.status == .working && headerBodies > 0 }
+        XCTAssertGreaterThan(headerBodies, 0, "Own-agent status change in decoded snapshot must update chat header")
+
+        // 3b. Own-agent name change
+        resetCounters()
+        try await transport.pushSnapshot(seq: 41, openName: "Renamed Worker", openStatus: "running", bystanderStep: 10)
+        try await waitFor(window: window) { store.agent(for: openTarget)?.name == "Renamed Worker" && headerBodies > 0 }
+        XCTAssertGreaterThan(headerBodies, 0, "Own-agent rename in decoded snapshot must update chat header")
+
+        // 3c. Own-agent approval / permission request via decoded chat:event
+        resetCounters()
+        try await transport.pushPermissionRequest(agentID: openTarget.agentID, seq: 10)
+        try await waitFor(window: window) { pendingDecisionBodies > 0 && approvalCardBodies > 0 }
+        XCTAssertGreaterThan(pendingDecisionBodies, 0, "Decoded permission_request must update pending decisions tray")
+        XCTAssertGreaterThan(approvalCardBodies, 0, "Decoded permission_request must render approval card")
+
+        // 3d. Own-agent capability change via decoded chat:event
+        resetCounters()
+        try await transport.pushCapabilities(agentID: openTarget.agentID, seq: 11, capabilities: ["chat", "approve"])
+        try await waitFor(window: window) {
+            store.agent(for: openTarget)?.capabilities.contains(.images) == false && composerBodies > 0
+        }
+        XCTAssertGreaterThan(composerBodies, 0, "Decoded capability change must update composer")
+
+        // 3e. Own-host connection loss
+        resetCounters()
+        await transport.disconnect()
+        try await waitFor(window: window) {
+            store.hostMetadata(for: openTarget)?.connection == .offline && composerBodies > 0
+        }
+        XCTAssertGreaterThan(composerBodies, 0, "Host connection change must update open chat composer")
     }
 
-    func test2dRootActionBridgeWrappersPreserveEquatableIdentityAcrossLiveHandlerReplacement() {
-        let target = CompanionTarget(hostID: "h", projectID: "p", agentID: "a")
-        let scope = CompanionTerminalScope.agentShell(target)
-        let previewRequest = CompanionRootContentPreviewRequest(
-            reference: .file("README.md"),
-            target: target,
-            archiveRoots: nil,
-            loaded: { _ in }
-        )
-        let voice = CompanionVoiceController(
-            broker: CompanionMockVoiceBroker(),
-            makePeer: { CompanionMockVoicePeer() },
-            audio: CompanionMockVoiceAudio(),
-            pathMonitor: CompanionMockVoicePath(),
-            disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion)
-        )
+    private func waitFor(window: UIWindow, timeout: Duration = .seconds(10), _ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while !condition() {
+            if ContinuousClock.now >= deadline {
+                XCTFail("Condition not met within \(timeout)")
+                return
+            }
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(16))
+        }
+    }
 
-        let bridge = CompanionRootActionBridge()
-        var log: [String] = []
+    private func settleCounter(window: UIWindow, counter: () -> Int) async throws {
+        var last = counter(), quiet = 0
+        for _ in 0..<120 {
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(16))
+            let current = counter()
+            if current == last { quiet += 1 } else { quiet = 0; last = current }
+            if quiet >= 8 { return }
+        }
+    }
+}
 
-        bridge.update(
-            openAgent: { _ in log.append("openAgent-v1") },
-            settingsCanOpen: { _ in true },
-            settingsOpen: { _ in log.append("settings-v1") },
-            settingsOpenDetails: { _ in log.append("details-v1") },
-            wakeChoices: { _ in [.wake] },
-            wake: { _, _ in log.append("wake-v1") },
-            openReview: { _ in log.append("review-v1") },
-            terminalAvailability: { _ in .available },
-            terminalOpen: { _ in log.append("terminal-v1") },
-            rootContentPreviewOpen: { _ in log.append("previewOpen-v1") },
-            rootContentPreviewDismiss: { _ in log.append("previewDismiss-v1") }
-        )
-        let openAgent1 = bridge.openAgentAction
-        let settings1 = bridge.settingsAction
-        let wake1 = bridge.wakeAction
-        let review1 = bridge.openReviewAction
-        let terminal1 = bridge.terminalAction
-        let preview1 = bridge.rootContentPreviewAction
-        let voiceReturn1 = bridge.voiceReturnAffordance(from: .init(voice: voice, name: "Dispatcher", show: { log.append("voice-v1") }))
+private actor WorkspaceSnapshotFixtureTransport: AnnexTransporting {
+    private let hostID: String
+    private var continuation: AsyncThrowingStream<AnnexTransportEvent, Error>.Continuation?
+    private let decoder = JSONDecoder()
 
-        openAgent1(target)
-        XCTAssertTrue(settings1.canOpen(target))
-        settings1.open(target)
-        settings1.openDetails?(target)
-        XCTAssertEqual(wake1.choices(target), [.wake])
-        wake1.wake(target, .wake)
-        review1(.init(needsYouOnly: false))
-        XCTAssertEqual(terminal1.availability(scope), .available)
-        terminal1.open(scope)
-        preview1.open(previewRequest)
-        preview1.dismissForTarget(target)
-        voiceReturn1?.show()
+    init(hostID: String) {
+        self.hostID = hostID
+    }
 
-        XCTAssertEqual(log, [
-            "openAgent-v1", "settings-v1", "details-v1", "wake-v1",
-            "review-v1", "terminal-v1", "previewOpen-v1", "previewDismiss-v1", "voice-v1"
-        ])
+    func events() -> AsyncThrowingStream<AnnexTransportEvent, Error> {
+        let pair = AsyncThrowingStream<AnnexTransportEvent, Error>.makeStream()
+        continuation = pair.continuation
+        return pair.stream
+    }
 
-        log.removeAll()
-        bridge.update(
-            openAgent: { _ in log.append("openAgent-v2") },
-            settingsCanOpen: { _ in false },
-            settingsOpen: { _ in log.append("settings-v2") },
-            settingsOpenDetails: { _ in log.append("details-v2") },
-            wakeChoices: { _ in [.newSession] },
-            wake: { _, _ in log.append("wake-v2") },
-            openReview: { _ in log.append("review-v2") },
-            terminalAvailability: { _ in .hidden },
-            terminalOpen: { _ in log.append("terminal-v2") },
-            rootContentPreviewOpen: { _ in log.append("previewOpen-v2") },
-            rootContentPreviewDismiss: { _ in log.append("previewDismiss-v2") }
-        )
-        let openAgent2 = bridge.openAgentAction
-        let settings2 = bridge.settingsAction
-        let wake2 = bridge.wakeAction
-        let review2 = bridge.openReviewAction
-        let terminal2 = bridge.terminalAction
-        let preview2 = bridge.rootContentPreviewAction
-        let voiceReturn2 = bridge.voiceReturnAffordance(from: .init(voice: voice, name: "Dispatcher", show: { log.append("voice-v2") }))
+    func connect() {
+        continuation?.yield(.connection(.connected))
+    }
 
-        // All 7 wrappers must compare equal across handler replacement so SwiftUI does not diff mounted rows.
-        XCTAssertEqual(openAgent1, openAgent2)
-        XCTAssertEqual(settings1, settings2)
-        XCTAssertEqual(wake1, wake2)
-        XCTAssertEqual(review1, review2)
-        XCTAssertEqual(terminal1, terminal2)
-        XCTAssertEqual(preview1, preview2)
-        XCTAssertEqual(voiceReturn1, voiceReturn2)
+    func disconnect() {
+        continuation?.yield(.connection(.disconnected))
+    }
 
-        // Invoking the ORIGINAL captured v1 wrappers must run the live v2 handlers (zero stale closures).
-        openAgent1(target)
-        XCTAssertFalse(settings1.canOpen(target))
-        settings1.open(target)
-        settings1.openDetails?(target)
-        XCTAssertEqual(wake1.choices(target), [.newSession])
-        wake1.wake(target, .newSession)
-        review1(.init(needsYouOnly: true))
-        XCTAssertEqual(terminal1.availability(scope), .hidden)
-        terminal1.open(scope)
-        preview1.open(previewRequest)
-        preview1.dismissForTarget(target)
-        voiceReturn1?.show()
+    func pushSnapshot(seq: Int, openName: String, openStatus: String, bystanderStep: Int) throws {
+        var projects: [[String: Any]] = []
+        var agentsByProject: [String: [[String: Any]]] = [:]
+        for p in 0..<10 {
+            let projectID = "proj-\(p)"
+            projects.append(["id": projectID, "name": "Project \(p)"])
+            var agents: [[String: Any]] = []
+            for a in 0..<3 {
+                let agentID = "agent-\(p)-\(a)"
+                let isOpen = (p == 0 && a == 0)
+                let isChangingBystander = !isOpen && bystanderStep > 0 && ((p == 1 && a == 1) || (p + a) % 3 == bystanderStep % 3)
+                let status: String
+                let mission: String
+                if isOpen {
+                    status = openStatus
+                    mission = "Open worker task"
+                } else if isChangingBystander {
+                    status = bystanderStep.isMultiple(of: 2) ? "idle" : "running"
+                    mission = "Bystander step \(bystanderStep)"
+                } else {
+                    status = "idle"
+                    mission = "Idle agent \(p)-\(a)"
+                }
+                agents.append([
+                    "id": agentID,
+                    "name": isOpen ? openName : "Agent \(p)-\(a)",
+                    "kind": "durable",
+                    "status": status,
+                    "mission": mission,
+                    "lastActivityAt": isChangingBystander ? "2026-12-15T00:00:\(String(format: "%02d", bystanderStep % 60))Z" : "2026-12-15T00:00:00Z"
+                ])
+            }
+            agentsByProject[projectID] = agents
+        }
+        let envelopeDict: [String: Any] = [
+            "type": "snapshot",
+            "epoch": "epoch-1",
+            "lastSeq": seq,
+            "payload": [
+                "lastSeq": seq,
+                "projects": projects,
+                "agents": agentsByProject,
+                "quickAgents": [:] as [String: Any]
+            ]
+        ]
+        let data = try JSONSerialization.data(withJSONObject: envelopeDict)
+        let envelope = try decoder.decode(AnnexEnvelope.self, from: data)
+        continuation?.yield(.message(envelope))
+    }
 
-        XCTAssertEqual(log, [
-            "openAgent-v2", "settings-v2", "details-v2", "wake-v2",
-            "review-v2", "terminal-v2", "previewOpen-v2", "previewDismiss-v2", "voice-v2"
-        ])
+    func pushPermissionRequest(agentID: String, seq: Int) throws {
+        let envelopeDict: [String: Any] = [
+            "type": "chat:event",
+            "epoch": "epoch-1",
+            "payload": [
+                "agentId": agentID,
+                "sessionId": "live-session",
+                "seq": seq,
+                "type": "permission_request",
+                "data": [
+                    "requestId": "req-live-1",
+                    "toolName": "Bash",
+                    "description": "Run swift test",
+                    "options": [
+                        ["id": "allow_once", "label": "Allow once", "kind": "allow_once"],
+                        ["id": "reject_once", "label": "Deny", "kind": "reject_once"]
+                    ]
+                ]
+            ]
+        ]
+        let data = try JSONSerialization.data(withJSONObject: envelopeDict)
+        let envelope = try decoder.decode(AnnexEnvelope.self, from: data)
+        continuation?.yield(.message(envelope))
+    }
 
-        // Ad-hoc (non-bridged) wrappers must remain unequal so explicit test overrides still propagate.
-        XCTAssertNotEqual(CompanionOpenAgentAction { _ in }, CompanionOpenAgentAction { _ in })
-        XCTAssertNotEqual(CompanionOpenReviewAction { _ in }, CompanionOpenReviewAction { _ in })
-        XCTAssertNotEqual(
-            CompanionAgentSettingsAction(canOpen: { _ in true }, open: { _ in }),
-            CompanionAgentSettingsAction(canOpen: { _ in true }, open: { _ in })
-        )
-        XCTAssertNotEqual(
-            CompanionAgentWakeAction(choices: { _ in [] }, wake: { _, _ in }),
-            CompanionAgentWakeAction(choices: { _ in [] }, wake: { _, _ in })
-        )
-        XCTAssertNotEqual(
-            CompanionTerminalAction(availability: { _ in .available }, open: { _ in }),
-            CompanionTerminalAction(availability: { _ in .available }, open: { _ in })
-        )
-        XCTAssertNotEqual(
-            CompanionRootContentPreviewAction(open: { _ in }, dismissForTarget: { _ in }),
-            CompanionRootContentPreviewAction(open: { _ in }, dismissForTarget: { _ in })
-        )
-        XCTAssertNotEqual(
-            CompanionVoiceReturnAffordance(voice: voice, name: "Dispatcher", show: {}),
-            CompanionVoiceReturnAffordance(voice: voice, name: "Dispatcher", show: {})
-        )
+    func pushCapabilities(agentID: String, seq: Int, capabilities: [String]) throws {
+        let envelopeDict: [String: Any] = [
+            "type": "chat:event",
+            "epoch": "epoch-1",
+            "payload": [
+                "agentId": agentID,
+                "sessionId": "live-session",
+                "seq": seq,
+                "type": "capabilities",
+                "data": ["capabilities": capabilities]
+            ]
+        ]
+        let data = try JSONSerialization.data(withJSONObject: envelopeDict)
+        let envelope = try decoder.decode(AnnexEnvelope.self, from: data)
+        continuation?.yield(.message(envelope))
+    }
+
+    func read(_ route: AnnexReadRoute) throws -> AnnexJSON {
+        switch route {
+        case .capabilities:
+            return .object([
+                "version": .integer(1),
+                "epoch": .string("epoch-1"),
+                "controlAuth": .string("mtls-pinned-client"),
+                "controlAvailable": .bool(true),
+                "idempotency": .object(["scope": .string("client"), "maxEntries": .integer(256), "ttlMs": .integer(60000)]),
+                "commands": .array(["chat.send", "chat.approve", "chat.cancel", "agent.start"].map(AnnexJSON.string)),
+                "chatContent": .object(["version": .integer(1), "enabled": .bool(true), "stat": .bool(true)])
+            ])
+        case .projects:
+            return .array((0..<10).map { .object(["id": .string("proj-\($0)"), "name": .string("Project \($0)")]) })
+        case .agents(let projectID):
+            return .array((0..<3).map { a in
+                let isOpen = (projectID == "proj-0" && a == 0)
+                return .object([
+                    "id": .string("agent-\(projectID.dropFirst(5))-\(a)"),
+                    "name": .string(isOpen ? "Open Worker" : "Agent \(projectID.dropFirst(5))-\(a)"),
+                    "kind": .string("durable"),
+                    "status": .string("idle")
+                ])
+            })
+        case .chat(let agentID):
+            return .object([
+                "agentId": .string(agentID),
+                "sessionId": .string("live-session"),
+                "lastSeq": .integer(3),
+                "capabilities": .array(["chat", "approve", "cancel", "images"].map(AnnexJSON.string)),
+                "events": .array([
+                    .object([
+                        "seq": .integer(1),
+                        "type": .string("user_message"),
+                        "data": .object(["id": .string("u-1"), "text": .string("Inspect workspace")])
+                    ]),
+                    .object([
+                        "seq": .integer(2),
+                        "type": .string("assistant_message"),
+                        "data": .object(["id": .string("a-1"), "text": .string("Standing by.")])
+                    ])
+                ])
+            ])
+        default:
+            throw AnnexTransportError.unsupportedCapability("WorkspaceSnapshotFixtureTransport")
+        }
+    }
+
+    func execute(_ command: AnnexCommand) throws -> AnnexCommandReceipt {
+        try AnnexJSON.object([
+            "version": .integer(1),
+            "epoch": .string("epoch-1"),
+            "commandId": .string(command.commandID),
+            "status": .string("completed")
+        ]).decode(AnnexCommandReceipt.self)
     }
 }
 

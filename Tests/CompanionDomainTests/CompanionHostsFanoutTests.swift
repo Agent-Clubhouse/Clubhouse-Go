@@ -144,4 +144,28 @@ import Testing
         store.apply(.hosts(hosts))
         #expect(resolverFired == 1)
     }
+
+    @Test func unchangedHostsSnapshotDoesNotPublishStoreHostsOrMetadata() {
+        var (store, hosts, openTarget, _) = makeFixture()
+
+        nonisolated(unsafe) var hostsFired = 0
+        withObservationTracking {
+            _ = store.hosts
+            _ = store.hasReceivedHostReport
+            _ = store.agent(for: openTarget)
+            _ = store.hostMetadata(for: openTarget)
+        } onChange: {
+            hostsFired += 1
+        }
+
+        for _ in 0..<10 {
+            store.apply(.hosts(hosts))
+        }
+        #expect(hostsFired == 0, "Re-applying an identical hosts snapshot must not publish store.hosts or metadata")
+
+        // Negative control: a real change in the snapshot DOES publish store.hosts.
+        hosts[0].projects[0].agents[1].status = .working
+        store.apply(.hosts(hosts))
+        #expect(hostsFired == 1)
+    }
 }

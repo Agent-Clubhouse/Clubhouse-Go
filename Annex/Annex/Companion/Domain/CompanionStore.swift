@@ -58,6 +58,16 @@ import Observation
         hostState(forHostID: target.hostID).senderResolver
     }
 
+    private static func exactHostsEqual(_ lhs: [CompanionHost], _ rhs: [CompanionHost]) -> Bool {
+        guard lhs == rhs else { return false }
+        for (a, b) in zip(lhs, rhs) {
+            if !CompanionHostState.exactSettingsEqual(a.dispatcherSettings, b.dispatcherSettings) {
+                return false
+            }
+        }
+        return true
+    }
+
     private func synchronizeHostObservationStates() {
         let hostsByID = Dictionary(rawHosts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for (hostID, state) in hostStates {
@@ -1713,6 +1723,7 @@ import Observation
         }
     }
     private func reconcileAppUpdateAttempts(in incoming: [CompanionHost]) {
+        guard !appUpdateAttempts.isEmpty else { return }
         var unresolved: [AppUpdateAttemptKey: AppUpdateAttempt] = [:]
         for (key, var attempt) in appUpdateAttempts {
             guard let host = incoming.first(where: { $0.id == key.hostID && $0.controlEpoch == key.epoch }) else { continue }
@@ -1734,7 +1745,7 @@ import Observation
             }
             unresolved[key] = attempt
         }
-        appUpdateAttempts = unresolved
+        if unresolved != appUpdateAttempts { appUpdateAttempts = unresolved }
     }
 
     func answer(_ question: CompanionQuestion, answers: [String: CompanionAnswer], target: CompanionTarget) async {
@@ -2173,7 +2184,9 @@ import Observation
 
     private func reconcileAccessDefaults(in incoming: [CompanionHost]) {
         let connected = Set(incoming.filter { $0.connection.canOperate }.map(\.id))
-        accessDefaultGenerations = accessDefaultGenerations.filter { connected.contains($0.key) }
+        if accessDefaultGenerations.keys.contains(where: { !connected.contains($0) }) {
+            accessDefaultGenerations = accessDefaultGenerations.filter { connected.contains($0.key) }
+        }
         var unchangedHosts: Set<String> = []
         for host in incoming where host.connection.canOperate {
             let previous = hosts.first { $0.id == host.id }
@@ -2190,8 +2203,12 @@ import Observation
             host.projects.map { CompanionProjectTarget(hostID: host.id, projectID: $0.id) }
         })
         let agents = Set(incoming.flatMap { $0.allAgents.map(\.id) })
-        projectAccessDefaults = projectAccessDefaults.filter { unchangedHosts.contains($0.key.hostID) && projects.contains($0.key) }
-        agentAccessDefaults = agentAccessDefaults.filter { unchangedHosts.contains($0.key.hostID) && agents.contains($0.key) }
+        if projectAccessDefaults.keys.contains(where: { !unchangedHosts.contains($0.hostID) || !projects.contains($0) }) {
+            projectAccessDefaults = projectAccessDefaults.filter { unchangedHosts.contains($0.key.hostID) && projects.contains($0.key) }
+        }
+        if agentAccessDefaults.keys.contains(where: { !unchangedHosts.contains($0.hostID) || !agents.contains($0) }) {
+            agentAccessDefaults = agentAccessDefaults.filter { unchangedHosts.contains($0.key.hostID) && agents.contains($0.key) }
+        }
     }
 
     func reconnect(hostID: String) async {
@@ -2811,7 +2828,7 @@ import Observation
         switch event {
         case .helperStartWarning(let warning): notices.set(CompanionNotice(warning), for: .helperStartWarning)
         case .hosts(let incoming):
-            hasReceivedHostReport = true
+            if !hasReceivedHostReport { hasReceivedHostReport = true }
             reconcileAccessDefaults(in: incoming)
             for host in incoming {
                 if let previous = hosts.first(where: { $0.id == host.id }) {
@@ -2847,8 +2864,12 @@ import Observation
                 }
             }
             let incomingIDs = Set(incoming.map(\.id))
-            appUpdateCheckAttempts = appUpdateCheckAttempts.filter { incomingIDs.contains($0.key) }
-            appUpdateChecksAlreadyRunning = appUpdateChecksAlreadyRunning.filter { incomingIDs.contains($0.key) }
+            if appUpdateCheckAttempts.keys.contains(where: { !incomingIDs.contains($0) }) {
+                appUpdateCheckAttempts = appUpdateCheckAttempts.filter { incomingIDs.contains($0.key) }
+            }
+            if appUpdateChecksAlreadyRunning.keys.contains(where: { !incomingIDs.contains($0) }) {
+                appUpdateChecksAlreadyRunning = appUpdateChecksAlreadyRunning.filter { incomingIDs.contains($0.key) }
+            }
             notices.removeAll { key, _ in if case .appUpdateCheck(let hostID) = key { !incomingIDs.contains(hostID) } else { false } }
             reconcileAppUpdateAttempts(in: incoming)
             for host in incoming where !host.connection.canOperate
@@ -2876,7 +2897,9 @@ import Observation
                 return host
             }
             clearRemovedChats(in: hosts)
-            self.hosts = hosts
+            if !Self.exactHostsEqual(self.hosts, hosts) {
+                self.hosts = hosts
+            }
             let linkSources = hosts.filter { $0.canLinkProjects && $0.projectLinks != nil }
             let connectedLinkSources = linkSources.filter { $0.connection.canOperate }
             let eligibleLinkSources = connectedLinkSources.isEmpty ? linkSources : connectedLinkSources
@@ -2884,7 +2907,9 @@ import Observation
                 projectLinksSourceID = eligibleLinkSources.first?.id
             }
             let currentLinks = Set(projectEntries.compactMap(\.linkID))
-            linkedProjectStateSources = linkedProjectStateSources.filter { currentLinks.contains($0.key) }
+            if linkedProjectStateSources.keys.contains(where: { !currentLinks.contains($0) }) {
+                linkedProjectStateSources = linkedProjectStateSources.filter { currentLinks.contains($0.key) }
+            }
             for target in sleepRequests {
                 guard confirmedSleepCommands[target] == nil else { continue }
                 guard let host = host(for: target), host.connection.canOperate else { continue }
