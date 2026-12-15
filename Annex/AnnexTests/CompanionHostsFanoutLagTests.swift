@@ -170,7 +170,7 @@ import Observation
 
         // Positive control 3: another agent entering needsYou must render otherAgentBanner without rebuilding
         // CompanionConversationView.body unnecessarily, and subsequent bystander ticks must keep rebuilds at 0.
-        let waitingBystander = CompanionTarget(hostID: "host-1", projectID: "proj-1-1", agentID: "agent-1-1-1")
+        let waitingBystander = fixture.hosts[1].projects[1].agents[1].id
         convBodies = 0
         rootBodies = 0
         bannerRendered.removeAll()
