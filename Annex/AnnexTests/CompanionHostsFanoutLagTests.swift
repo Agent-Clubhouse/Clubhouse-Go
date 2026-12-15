@@ -162,21 +162,30 @@ import ClubhouseTransport
         fixture.setOpenHostConnection(.connected)
         try await fixture.settle { convBodies + composerBodies }
 
-        // Positive control 3: another agent entering needsYou must update the open chat to show otherAgentBanner,
-        // and subsequent activity ticks while it stays in approval must not rebuild the chat again.
+        // Positive control 3: another agent entering needsYou must render otherAgentBanner without rebuilding
+        // CompanionConversationView.body unnecessarily, and subsequent bystander ticks must keep rebuilds at 0.
         convBodies = 0
+        rootBodies = 0
         fixture.setBystanderNeedsYou(true)
-        try await fixture.wait { convBodies > 0 }
-        XCTAssertGreaterThan(convBodies, 0, "Another agent entering needsYou must update otherAgentBanner")
-        try await fixture.settle { convBodies }
+        try await fixture.wait { fixture.hasAccessibilityLabel(containing: "Agent 1-1-1") }
+        XCTAssertTrue(fixture.hasAccessibilityLabel(containing: "Agent 1-1-1"),
+                      "Another agent entering needsYou must render otherAgentBanner")
+        XCTAssertEqual(fixture.store.needsYouBannerAgents.map(\.name), ["Agent 1-1-1"])
+        try await fixture.settle(counter: totalCount)
 
+        rootBodies = 0
         convBodies = 0
+        contentPreviewsBodies = 0
+        composerBodies = 0
         for step in 100..<110 {
             fixture.tickBystander(step: step)
             if step.isMultiple(of: 2) { try await fixture.turn() }
         }
-        try await fixture.settle { convBodies }
+        try await fixture.settle(counter: totalCount)
+        XCTAssertEqual(rootBodies, 0, "Bystander activity ticks while another agent stays in approval must not rebuild root")
         XCTAssertEqual(convBodies, 0, "Bystander activity ticks while another agent stays in approval must not rebuild the chat")
+        XCTAssertEqual(contentPreviewsBodies, 0, "Bystander activity ticks while another agent stays in approval must not rebuild previews")
+        XCTAssertEqual(composerBodies, 0, "Bystander activity ticks while another agent stays in approval must not rebuild composer")
     }
 
     func test2dSimulatorHitchBenchmark550Items84BystanderStatusTicks() async throws {
@@ -710,6 +719,23 @@ import ClubhouseTransport
     func setBystanderNeedsYou(_ needsYou: Bool) {
         hosts[1].projects[1].agents[1].status = needsYou ? .approval : .idle
         store.apply(.hosts(hosts))
+    }
+
+    func hasAccessibilityLabel(containing needle: String) -> Bool {
+        func search(_ object: Any) -> Bool {
+            if let view = object as? UIView {
+                if let label = view.accessibilityLabel, label.contains(needle) { return true }
+                if let text = (view as? UILabel)?.text, text.contains(needle) { return true }
+                if let elements = view.accessibilityElements {
+                    for element in elements where search(element) { return true }
+                }
+                for subview in view.subviews where search(subview) { return true }
+            } else if let element = object as? UIAccessibilityElement {
+                if let label = element.accessibilityLabel, label.contains(needle) { return true }
+            }
+            return false
+        }
+        return search(window)
     }
 
     func turn() async throws {
