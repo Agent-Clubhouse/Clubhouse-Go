@@ -127,7 +127,7 @@ import ClubhouseTransport
         try await fixture.wait { fixture.store.selection == fixture.dispatcher }
         try await fixture.turn()
 
-        print("PENDING_DECISIONS_TRACE PHASE=2B_PUSH_START")
+        print("PENDING_DECISIONS_TRACE PHASE=2B_PUSH_START t=\(ProcessInfo.processInfo.systemUptime)")
         fixture.openAgent(fixture.worker)
         try await fixture.wait {
             fixture.navigation?.wrappedValue.tab == .dispatcher
@@ -136,7 +136,7 @@ import ClubhouseTransport
                 && streamedRowBodies > 0
         }
         try await fixture.settle { hostedRootUpdates + pendingDecisionBodies + streamedRowBodies }
-        print("PENDING_DECISIONS_TRACE PHASE=2B_SETTLE_DONE pending=\(pendingDecisionBodies) stream=\(streamedRowBodies)")
+        print("PENDING_DECISIONS_TRACE PHASE=2B_SETTLE_DONE pending=\(pendingDecisionBodies) stream=\(streamedRowBodies) t=\(ProcessInfo.processInfo.systemUptime)")
 
         watchLateFooterSlices(fixture)
         hostedRootUpdates = 0
@@ -147,7 +147,7 @@ import ClubhouseTransport
         // (which invalidate CompanionRootView.body via dispatcherReplyCache).
         for batch in 0..<8 {
             let renderedBefore = streamedRowBodies
-            print("PENDING_DECISIONS_TRACE PHASE=2B_BATCH_\(batch)_START")
+            print("PENDING_DECISIONS_TRACE PHASE=2B_BATCH_\(batch)_START t=\(ProcessInfo.processInfo.systemUptime)")
             for chunk in 0..<5 {
                 fixture.store.apply(.textDelta(fixture.worker, messageID: fixture.streamMessageID, text: " d\(batch)-\(chunk)", sequence: fixture.nextSequence()))
             }
@@ -155,7 +155,7 @@ import ClubhouseTransport
             try await fixture.wait { streamedRowBodies > renderedBefore }
         }
         try await fixture.settle { hostedRootUpdates + pendingDecisionBodies + streamedRowBodies }
-        print("PENDING_DECISIONS_TRACE PHASE=2B_STREAM_END pending=\(pendingDecisionBodies)")
+        print("PENDING_DECISIONS_TRACE PHASE=2B_STREAM_END pending=\(pendingDecisionBodies) t=\(ProcessInfo.processInfo.systemUptime)")
         print("APPROVAL_LAG_2B_STREAM hostedRootUpdates=\(hostedRootUpdates) pendingDecisionBodies=\(pendingDecisionBodies) streamedRowBodies=\(streamedRowBodies)")
 
         XCTAssertGreaterThan(streamedRowBodies, 0, "The pushed agent's stream must render")
@@ -253,7 +253,11 @@ import ClubhouseTransport
         try await fixture.mountRoot(); fixture.selectTab(.dispatcher)
         try await fixture.wait { fixture.store.selection == fixture.dispatcher }; try await fixture.turn()
         fixture.openAgent(fixture.worker)
-        try await fixture.wait { pending > 0 && stream > 0 }
+        try await fixture.wait {
+            fixture.navigation?.wrappedValue.tab == .dispatcher
+                && fixture.navigation?.wrappedValue.paths[.dispatcher] == [.agent(fixture.worker)]
+                && pending > 0 && stream > 0
+        }
         try await fixture.settle { pending + stream }
         watchLateFooterSlices(fixture)
         pending = 0; grant = 0; composer = 0; conversation = 0

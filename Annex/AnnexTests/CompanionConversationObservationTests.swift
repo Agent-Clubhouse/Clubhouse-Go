@@ -82,6 +82,7 @@ import Observation
         print("LATE_FOOTER t=\(ProcessInfo.processInfo.systemUptime) tag=observationSettleDone")
         counts = [:]
         for seq in 5_001...5_003 {
+            print("LATE_FOOTER t=\(ProcessInfo.processInfo.systemUptime) tag=otherDelta sequence=\(seq)")
             store.apply(.textDelta(b, messageID: "b-stream", text: " x", sequence: seq))
             try await settle()
         }

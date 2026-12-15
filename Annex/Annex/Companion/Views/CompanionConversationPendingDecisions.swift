@@ -42,7 +42,7 @@ struct CompanionConversationPendingDecisions: View, Equatable {
         #if DEBUG
         let _ = CompanionConversationBuildProbe.recordChrome?(.pendingDecisions, target)
         let _ = CompanionConversationBuildProbe.tracePendingDecisions ? Self._printChanges() : ()
-        let _ = CompanionConversationBuildProbe.tracePendingDecisions ? print("PENDING_DECISIONS_TRACE where=pendingDecisions agent=\(target.agentID) maxH=\(maximumHeight) compact=\(compactHeight) naturalH=\(naturalRowsHeight) captionH=\(captionLineHeight) reviewOnly=\(reviewOnly)") : ()
+        let _ = CompanionConversationBuildProbe.tracePendingDecisions ? print("PENDING_DECISIONS_TRACE t=\(ProcessInfo.processInfo.systemUptime) where=pendingDecisions agent=\(target.agentID) maxH=\(maximumHeight) compact=\(compactHeight) naturalH=\(naturalRowsHeight) captionH=\(captionLineHeight) reviewOnly=\(reviewOnly)") : ()
         #endif
         let queue = CompanionPendingDecision.pending(in: store.conversationDecisions(for: target).decisionItems)
         // Keep the sheet host mounted when the final pending request leaves the queue.
