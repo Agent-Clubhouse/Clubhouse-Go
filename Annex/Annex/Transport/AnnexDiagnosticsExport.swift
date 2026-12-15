@@ -38,6 +38,8 @@ nonisolated public struct AnnexDiagnosticsExportRecord: Codable, Sendable {
         public let screen: AnnexPerformanceRecord.Screen
         public let activity: AnnexDetailedPerformanceRecord.Activity
         public let mainThreadMicroseconds: UInt64?
+        public let observedTrigger: AnnexDetailedPerformanceRecord.Trigger
+        public let correlation: AnnexDiagnosticsCorrelationAlias?
     }
     public struct Interval: Codable, Sendable {
         public let intervalMilliseconds: Int
@@ -62,12 +64,19 @@ nonisolated public struct AnnexDiagnosticsExportRecord: Codable, Sendable {
         public let projectionObservation: AnnexDetailedPerformanceRecord.Observation
         public let applicationObservation: AnnexDetailedPerformanceRecord.Observation
         public let applicationExpected: Bool
+        public let chunkPosition: AnnexDetailedPerformanceRecord.ChunkPosition
     }
     public struct Work: Codable, Sendable {
         public let activity: AnnexDetailedPerformanceRecord.Activity
         public let correlation: AnnexDiagnosticsCorrelationAlias?
         public let elapsedMicroseconds: UInt64
         public let delivery: AnnexDetailedPerformanceRecord.Delivery
+    }
+    public struct Presentation: Codable, Sendable {
+        public let kind: AnnexDetailedPerformanceRecord.PresentationKind
+        public let correlation: AnnexDiagnosticsCorrelationAlias?
+        public let elapsedMicroseconds: UInt64
+        public let observation: AnnexDetailedPerformanceRecord.Observation
     }
     public enum Payload: Codable, Sendable {
         case lifecycle(AnnexDetailedPerformanceRecord.Lifecycle, AnnexDetailedPerformanceRecord.Build?)
@@ -81,6 +90,7 @@ nonisolated public struct AnnexDiagnosticsExportRecord: Codable, Sendable {
         case frames(AnnexDetailedPerformanceRecord.Frames)
         case interaction(AnnexDetailedPerformanceRecord.InputLatency)
         case overflow(AnnexDetailedPerformanceRecord.Overflow)
+        case presentation(Presentation)
     }
     public let sequence: UInt64
     public let millisecondsSinceStart: UInt64
@@ -143,7 +153,7 @@ nonisolated public struct AnnexDiagnosticsExportTransform {
         return .init(intervalMilliseconds: value.intervalMilliseconds, redraws: value.redraws, events: value.events,
                      work: value.work, state: value.state, stalls: value.stalls.map {
                          .init(millisecondsSinceStart: relative($0.unixMilliseconds), durationMilliseconds: $0.durationMilliseconds,
-                               screen: $0.screen, activity: Self.activity($0.activity), mainThreadMicroseconds: nil)
+                               screen: $0.screen, activity: Self.activity($0.activity), mainThreadMicroseconds: nil, observedTrigger: .unknown, correlation: nil)
                      }, droppedStalls: value.droppedStalls, workspace: value.workspace)
     }
     private static func activity(_ value: AnnexPerformanceRecord.Activity) -> AnnexDetailedPerformanceRecord.Activity {
@@ -185,17 +195,21 @@ nonisolated public struct AnnexDiagnosticsExportTransform {
             correlation: try correlation(update.receipt, session: value.session), bytes: update.bytes,
             decodeMicroseconds: update.decodeMicroseconds, queueMicroseconds: update.queueMicroseconds, elapsedMicroseconds: update.elapsedMicroseconds,
             projection: update.projection, application: update.application,
-            projectionObservation: update.projectionObservation, applicationObservation: update.applicationObservation, applicationExpected: update.applicationExpected))
+            projectionObservation: update.projectionObservation, applicationObservation: update.applicationObservation, applicationExpected: update.applicationExpected, chunkPosition: update.chunkPosition))
         case .work(let work): payload = .work(.init(activity: work.activity, correlation: try correlation(work.receipt, session: value.session), elapsedMicroseconds: work.elapsedMicroseconds, delivery: work.delivery))
         case .network(let network): payload = .network(network)
         case .refresh(let refresh): payload = .refresh(refresh)
         case .stall(let stall): payload = .stall(.init(millisecondsSinceStart: relative(stall.startMilliseconds),
-            durationMilliseconds: stall.durationMilliseconds, screen: value.screen, activity: stall.activity, mainThreadMicroseconds: stall.mainThreadMicroseconds))
+            durationMilliseconds: stall.durationMilliseconds, screen: value.screen, activity: stall.activity, mainThreadMicroseconds: stall.mainThreadMicroseconds,
+            observedTrigger: stall.observedTrigger, correlation: try correlation(stall.triggerReceipt, session: value.session)))
         case .interval(let base): payload = .interval(try interval(base))
         case .resources(let resources): payload = .resources(resources)
         case .frames(let frames): payload = .frames(frames)
         case .interaction(let input): payload = .interaction(input)
         case .overflow(let overflow): payload = .overflow(overflow)
+        case .presentation(let presentation): payload = .presentation(.init(kind: presentation.kind,
+            correlation: try correlation(presentation.receipt, session: value.session), elapsedMicroseconds: presentation.elapsedMicroseconds,
+            observation: presentation.observation))
         }
         let label = try chat(value.chat), session = try session(value.session)
         nextSequence += 1

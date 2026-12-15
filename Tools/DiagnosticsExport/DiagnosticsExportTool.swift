@@ -113,8 +113,10 @@ private struct Session {
             } else {
                 guard decodedWork + header.decodedBytes <= AnnexDiagnosticsRecordCodec.decodedWorkBytes else { throw AnnexDiagnosticsFailure.oversized }
                 decodedWork += header.decodedBytes
-                let data = try AnnexDiagnosticsChunkCodec.decode(header, handle: handle)
-                for record in try AnnexDiagnosticsRecordCodec.records(data, header: header) { try append(record) }
+                try autoreleasepool {
+                    let data = try AnnexDiagnosticsChunkCodec.decode(header, handle: handle)
+                    for record in try AnnexDiagnosticsRecordCodec.records(data, header: header) { try append(record) }
+                }
             }
             offset = header.endOffset; previous = header.lastOrdinal; chunks += 1
         }

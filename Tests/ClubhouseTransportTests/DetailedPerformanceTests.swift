@@ -41,7 +41,8 @@ struct DetailedPerformanceTests {
             .update(.init(kind: .snapshot)), .work(.init(.snapshotApply, elapsedMicroseconds: 1)),
             .network(.init(endpoint: .socket, phase: .started)), .refresh(.init(.safety, .scheduled)),
             .stall(.init(.init(milliseconds: 150, screen: .chat), activity: .unknown)), .interval(base),
-            .resources(.init()), .frames(.init()), .interaction(.init(.typing)), .overflow(.init())]
+            .resources(.init()), .frames(.init()), .interaction(.init(.typing)), .overflow(.init()),
+            .presentation(.init(.keyboardBegin))]
         var transform = AnnexDiagnosticsExportTransform(origin: 0)
         for payload in payloads { let value = record(payload); inspect(value); inspect(try transform.transform(value)) }
         inspect(AnnexDiagnosticsExportLine.header(.init(origin: 60_000, end: 61_000)))
@@ -88,6 +89,15 @@ struct DetailedPerformanceTests {
         guard case .update(let a) = try first.transform(update).payload,
               case .work(let b) = try first.transform(work).payload else { Issue.record("Wrong fixed payload case"); return }
         #expect(a.correlation != nil && a.correlation == b.correlation)
+        var presentation = record(.presentation(.init(.firstStreamCallback, receipt: receipt.ordinal, elapsedMicroseconds: 150_000, observation: .measured)))
+        presentation.session = update.session
+        var stall = record(.stall(.init(.init(milliseconds: 150, screen: .chat), activity: .unknown,
+            observedTrigger: .firstStreamChunk, triggerReceipt: receipt.ordinal)))
+        stall.session = update.session
+        guard case .presentation(let p) = try first.transform(presentation).payload,
+              case .stall(let s) = try first.transform(stall).payload else { Issue.record("Wrong fixed timing payload case"); return }
+        #expect(p.correlation == a.correlation && s.correlation == a.correlation)
+        #expect(s.observedTrigger == .firstStreamChunk)
         var second = AnnexDiagnosticsExportTransform(origin: 0)
         guard case .update(let c) = try second.transform(update).payload else { Issue.record("Wrong fixed payload case"); return }
         #expect(c.correlation != a.correlation)

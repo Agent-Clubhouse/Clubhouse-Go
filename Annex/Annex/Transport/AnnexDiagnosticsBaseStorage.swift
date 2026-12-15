@@ -17,6 +17,7 @@ nonisolated public enum AnnexDiagnosticsBaseStorage {
     public struct Snapshot: Sendable {
         public let generation: AnnexDiagnosticsCaptureGeneration
         public let records: [AnnexPerformanceRecord]
+        public let decodedBytes: Int
     }
     public static func filename(_ index: Int) -> String { "performance-\(index).jsonl" }
     static func header(_ url: URL) throws -> Header {
@@ -60,7 +61,7 @@ nonisolated public enum AnnexDiagnosticsBaseStorage {
         let authority = try header(directory.appendingPathComponent(filename(0)))
         guard authority.phase == .ready else { throw AnnexDiagnosticsFailure.cancelled }
         let generation = authority.generation
-        var records: [AnnexPerformanceRecord] = []
+        var records: [AnnexPerformanceRecord] = [], decodedBytes = 0
         let decoder = JSONDecoder()
         for index in 0..<AnnexPerformanceLog.segments {
             let url = directory.appendingPathComponent(filename(index))
@@ -69,12 +70,14 @@ nonisolated public enum AnnexDiagnosticsBaseStorage {
             guard let segmentHeader = try? header(url), segmentHeader.generation == generation else { continue }
             let bytes = try Data(contentsOf: url)
             guard let end = bytes.lastIndex(of: 10) else { continue }
+            // Include complete base JSON in the shared export work budget.
+            decodedBytes += end + 1
             for line in bytes.prefix(through: end).split(separator: 10).dropFirst() {
                 guard line.count <= 32 * 1_024 else { throw AnnexDiagnosticsFailure.oversized }
                 guard case .record(let value) = try decoder.decode(Line.self, from: Data(line)) else { throw AnnexDiagnosticsFailure.corrupt }
                 try AnnexDiagnosticsExportTransform.validate(value); records.append(value)
             }
         }
-        return .init(generation: generation, records: records.sorted { $0.unixMilliseconds < $1.unixMilliseconds })
+        return .init(generation: generation, records: records.sorted { $0.unixMilliseconds < $1.unixMilliseconds }, decodedBytes: decodedBytes)
     }
 }

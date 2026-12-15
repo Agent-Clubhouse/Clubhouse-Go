@@ -82,9 +82,11 @@ public actor AnnexDetailedPerformanceLog {
             info.decodedBytes += header.decodedBytes
             if let consume {
                 try preflight?(header.decodedBytes)
-                let plain = try AnnexDiagnosticsChunkCodec.decode(header, handle: handle)
-                let records = try AnnexDiagnosticsRecordCodec.records(plain, header: header)
-                try consume(records, header.firstOrdinal, header.lastOrdinal)
+                try autoreleasepool {
+                    let plain = try AnnexDiagnosticsChunkCodec.decode(header, handle: handle)
+                    let records = try AnnexDiagnosticsRecordCodec.records(plain, header: header)
+                    try consume(records, header.firstOrdinal, header.lastOrdinal)
+                }
             }
             offset = header.endOffset; info.committed = Int(offset); info.last = header.lastOrdinal; chunks += 1
         }
@@ -166,7 +168,7 @@ public actor AnnexDetailedPerformanceLog {
             if last > 0 { indices.append((index, last)) }
         }
         indices.sort { $0.last < $1.last }
-        var decodedWork = 0
+        var decodedWork = base.decodedBytes
         func preflight(_ bytes: Int) throws {
             guard !Task.isCancelled, AnnexDiagnosticsCaptureFence.isCurrent(fence) else { throw AnnexDiagnosticsFailure.cancelled }
             guard decodedWork + bytes <= AnnexDiagnosticsRecordCodec.decodedWorkBytes else { throw AnnexDiagnosticsFailure.oversized }
@@ -175,7 +177,7 @@ public actor AnnexDetailedPerformanceLog {
         var origin = base.records.map(\.unixMilliseconds).min() ?? Int64.max
         var end = base.records.map(\.unixMilliseconds).max() ?? 0
         for value in base.records { for stall in value.stalls { origin = min(origin, stall.unixMilliseconds) } }
-        var totalDecoded = 0
+        var totalDecoded = base.decodedBytes
         for entry in indices {
             let info = try frames(file(entry.index))
             guard info.generation == base.generation else { throw AnnexDiagnosticsFailure.mixedGeneration }

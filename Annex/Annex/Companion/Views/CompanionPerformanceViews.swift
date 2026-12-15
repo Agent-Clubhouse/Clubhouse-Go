@@ -149,8 +149,19 @@ private struct CompanionPerformanceLifecycle: ViewModifier {
             }
         }
         .onDisappear { CompanionPerformanceSampler.stop(); CompanionPerformanceRunLoop.setActive(false); CompanionPerformance.pauseImmediately(); Task { await CompanionDetailedPerformance.activate(false, store: store); await CompanionPerformance.activate(false) } }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in CompanionPerformance.keyboardOpen = true }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in CompanionPerformance.keyboardOpen = false }
+        .companionPerformanceKeyboard()
+    }
+}
+
+
+/// Shared with the mounted measurement harness, so keyboard sampling uses the
+/// production notification handlers without installing a second lifecycle owner.
+private struct CompanionPerformanceKeyboard: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in CompanionDetailedPerformance.keyboard(.keyboardBegin) }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in CompanionPerformance.keyboardOpen = true; CompanionDetailedPerformance.keyboard(.keyboardSettled) }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in CompanionPerformance.keyboardOpen = false; CompanionDetailedPerformance.keyboard(.keyboardHidden) }
     }
 }
 
@@ -200,6 +211,7 @@ struct CompanionPerformanceRow: ViewModifier {
 }
 
 extension View {
+    func companionPerformanceKeyboard() -> some View { modifier(CompanionPerformanceKeyboard()) }
     func companionPerformanceLifecycle(store: CompanionStore) -> some View { modifier(CompanionPerformanceLifecycle(store: store)) }
     func companionPerformanceChat(store: CompanionStore, target: CompanionTarget, visible: Bool, counter: Binding<AnnexPerformanceCounter?>) -> some View { modifier(CompanionPerformanceChat(store: store, target: target, visible: visible, counter: counter)) }
 }

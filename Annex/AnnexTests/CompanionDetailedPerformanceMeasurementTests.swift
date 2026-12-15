@@ -14,11 +14,14 @@ import ClubhouseTransport
     private var scrollStart: UInt64?
     private var typingLatency: [Double] = []
     private var scrollLatency: [Double] = []
+    private var keyboardStart: UInt64?
+    private var keyboardFirstCallback: Double?
     @objc private func frame(_ link: CADisplayLink) {
         guard measuring else { return }
         let now = DispatchTime.now().uptimeNanoseconds
         if let previousFrame { frameGaps.append(Double(now - previousFrame) / 1_000_000) }
         previousFrame = now
+        if let start = keyboardStart { keyboardFirstCallback = Double(now - start) / 1_000_000; keyboardStart = nil }
         if let start = typingStart { typingLatency.append(Double(now - start) / 1_000_000); typingStart = nil }
         if let start = scrollStart { scrollLatency.append(Double(now - start) / 1_000_000); scrollStart = nil }
     }
@@ -71,17 +74,27 @@ import ClubhouseTransport
         window.frame = scene.screen.bounds
         window.rootViewController = UIHostingController(rootView: NavigationStack {
             CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active))
+        }.environment(\.scenePhase, .active).companionPerformanceKeyboard())
         window.makeKeyAndVisible()
         let link = CADisplayLink(target: self, selector: #selector(frame(_:)))
         link.add(to: .main, forMode: .common)
         do {
             try await Task.sleep(for: .milliseconds(350))
             let input = try XCTUnwrap(nativeInput(in: window))
+            if input.isFirstResponder { input.resignFirstResponder(); try await Task.sleep(for: .milliseconds(350)) }
+            CompanionPerformanceRunLoop.setActive(mode != .off)
+            frameGaps = []; typingLatency = []; scrollLatency = []
+            previousFrame = DispatchTime.now().uptimeNanoseconds; keyboardStart = previousFrame; keyboardFirstCallback = nil
+            let keyboardCPU = cpu(), keyboardWall = DispatchTime.now().uptimeNanoseconds
+            measuring = true
             XCTAssertTrue(input.becomeFirstResponder())
             try await Task.sleep(for: .milliseconds(350))
+            measuring = false
+            let keyboardElapsed = Double(DispatchTime.now().uptimeNanoseconds - keyboardWall) / 1_000_000_000
+            XCTAssertFalse(frameGaps.isEmpty)
+            let firstKeyboardCallback = try XCTUnwrap(keyboardFirstCallback)
+            print("DIAGNOSTICS_KEYBOARD mode=\(mode.rawValue) repetition=\(repetition) seconds=\(keyboardElapsed) mainMs=\(cpu() - keyboardCPU) firstCallbackMs=\(firstKeyboardCallback) callbacks=\(frameGaps.count) p95GapMs=\(percentile(frameGaps, 0.95)) maxGapMs=\(frameGaps.max() ?? 0) gapsOver50=\(frameGaps.filter { $0 > 50 }.count)")
             let scroll = try XCTUnwrap(transcriptScroll(in: window))
-            CompanionPerformanceRunLoop.setActive(mode != .off)
             frameGaps = []; typingLatency = []; scrollLatency = []; previousFrame = nil
             typingStart = nil; scrollStart = nil; measuring = true
             let start = DispatchTime.now().uptimeNanoseconds, mainStart = cpu()

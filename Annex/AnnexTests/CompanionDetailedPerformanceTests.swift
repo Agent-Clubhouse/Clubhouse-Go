@@ -63,6 +63,21 @@ import ClubhouseTransport
             counter.redraw(.footer)
             CompanionDetailedPerformance.observeRedrawActivity()
             XCTAssertGreaterThan(CompanionDetailedPerformance.testingActivity, observed)
+            await CompanionDetailedPerformance.flush()
+            CompanionDetailedPerformance.keyboard(.keyboardBegin)
+            XCTAssertTrue(CompanionDetailedPerformance.frameObservationRequested, "Keyboard begins before any edit or stream and wakes a dormant observer")
+            let activity = CompanionDetailedPerformance.testingActivity
+            try await Task.sleep(for: .milliseconds(120))
+            CompanionDetailedPerformance.frame(now: DispatchTime.now().uptimeNanoseconds, previous: nil, expectedMicroseconds: 16_667)
+            let keyboard = CompanionDetailedPerformance.testingRecords.compactMap { value -> AnnexDetailedPerformanceRecord.Presentation? in
+                if case .presentation(let presentation) = value.payload { return presentation }; return nil
+            }
+            XCTAssertTrue(keyboard.contains { $0.kind == .keyboardBegin })
+            let first = try XCTUnwrap(keyboard.first { $0.kind == .keyboardFirstCallback })
+            XCTAssertEqual(first.observation, .measured)
+            XCTAssertGreaterThanOrEqual(first.elapsedMicroseconds, 115_000, "A first callback after dormancy must retain the begin-to-frame delay")
+            XCTAssertEqual(CompanionDetailedPerformance.testingActivity, activity, "A frame-derived measurement is not new activity")
+            CompanionDetailedPerformance.keyboard(.keyboardSettled)
         }
     }
     func testProjectionAndStorePhasesJoinExactLocalReceiptsWithoutPrivateText() async throws {
@@ -96,6 +111,8 @@ import ClubhouseTransport
                 if case .update(let update) = value.payload { return update }; return nil
             }
             XCTAssertEqual(updates.count, 2)
+            XCTAssertEqual(updates.first { $0.receipt == first.performanceReceipt?.ordinal }?.chunkPosition, .firstObservedChunk)
+            XCTAssertEqual(updates.first { $0.receipt == duplicateSequence.performanceReceipt?.ordinal }?.chunkPosition, .laterChunk)
             for delivery in [first, duplicateSequence] {
                 let joined = try XCTUnwrap(updates.first { $0.receipt == delivery.performanceReceipt?.ordinal })
                 XCTAssertTrue(joined.applicationExpected)
@@ -161,6 +178,7 @@ import ClubhouseTransport
             XCTAssertGreaterThanOrEqual(stall.durationMilliseconds, 145)
             XCTAssertLessThan(stall.durationMilliseconds, 400)
             XCTAssertEqual(stall.activity, .snapshotApply)
+            XCTAssertEqual(stall.observedTrigger, .workspaceUpdate)
             let cpu = try XCTUnwrap(stall.mainThreadMicroseconds)
             XCTAssertLessThan(cpu, 80_000, "Sleeping blocks the main thread without burning a full core")
             await CompanionDetailedPerformance.activate(false, store: store)

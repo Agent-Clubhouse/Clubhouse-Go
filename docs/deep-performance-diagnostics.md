@@ -72,12 +72,13 @@ an export and must not become the user's output artifact.
 | work | Closed struct | Fixed synchronous processing activity, elapsed microseconds, locally minted optional correlation token and standalone/latePhase/unmatched enum; suspended waits excluded from synchronous scopes |
 | network | Closed struct | Fixed socket/catalog/history/agentState/other endpoint and phase; elapsed microseconds, optional-known byte count represented by sizeObservation, attempt count and delay; no endpoint strings, addresses, headers or errors |
 | refresh | Closed struct | Fixed reason (snapshot/safety/fullCatalog/dirtyProject/helperPermission/history/wakePermission/reconnect/other), phase, delay and elapsed; routine completion does not claim HTTP success |
-| stall | Closed struct | Relative start, duration, fixed screen/activity, optional main-thread CPU microseconds across the busy span; unknown honestly; individual record |
+| stall | Closed struct | Relative start, duration, fixed screen/activity, optional main-thread CPU microseconds, fixed observed-trigger context and optional fresh correlation alias; context is not a claimed cause; unknown honestly; individual record |
+| presentation | Closed struct | Individual keyboard begin/first-callback/settled/hidden/interrupted and first-stream callback/interrupted markers, numeric elapsed time, observation enum and optional fresh correlation alias; no keyboard type, locale, geometry or content |
 | interval | Closed base metric projection | Bounded arrays: per-view redraws, fixed-event counts, count/total/max work; streaming/pending/scroll/keyboard/mountedRows/lowPower/thermal flags, transcript/tool counts and UTF-8 sizes only; nested stalls transformed onto same relative clock |
 | resources | Closed struct | Process resident/physical footprint bytes; CPU user/system/main deltas and sample duration; separate CPU/memory observation enums distinguish missing baseline/failure from measured zero; low-power and fixed thermal state; no process list, identifiers or machine model |
 | frames | Closed struct | Duration, callback count, expected interval, maximum gap, >20/34/50/100ms buckets; coalesced, not per-frame records |
 | interaction | Closed struct | typing/scroll enum; input callback→next display callback count/total/max microseconds, coalesced count and unmeasured-input count when capture ends before a callback; no text, keystrokes, selections, lengths, positions, offsets, row IDs or coordinates |
-| overflow | Closed numeric struct | Counts lost by coalesced/update/critical priority, phase-join losses, and a fixed 11-entry loss-by-payload-kind array; no raw errors |
+| overflow | Closed numeric struct | Counts lost by coalesced/update/critical priority, phase-join losses, and a fixed 12-entry loss-by-payload-kind array; no raw errors |
 | export header | Fixed version, minute-rounded start time, numeric retained duration and 12-bit unavailable-segment mask (absent and unreadable copies are both unavailable) | No salt, persisted labels/ordinals/uptime or local filesystem metadata |
 
 
@@ -90,12 +91,15 @@ are unsigned microseconds unless their names explicitly say milliseconds.
 | update.bytes / decodeMicroseconds / queueMicroseconds / elapsedMicroseconds | UInt64 each | Sizes and durations only; elapsed may contain waits and must not be summed with synchronous phases |
 | update.projection / application | Timing each | Distinct synchronous phase totals for this one update |
 | update.projectionObservation / applicationObservation / applicationExpected | Observation / Observation / Bool | Missing is explicit; observed zero duration remains measured with a positive count |
+| update.chunkPosition | ChunkPosition | notChunk/untrackedChunk/firstAfterObservedTurnStart/firstObservedChunk/laterChunk; a first observation after capture begins does not claim the actual stream began then |
 | Timing.count / totalMicroseconds / maxMicroseconds | Int / UInt64 / UInt64 | Nonnegative counts and numeric duration totals/maxima |
 | work.activity / receipt / elapsedMicroseconds / delivery | Activity / optional local correlation / UInt64 / Delivery | No server IDs; missing/late joins remain explicit |
 | network.endpoint / phase / sizeObservation | Endpoint / Phase / Observation | Closed enums; an unknown size is not claimed as measured zero |
 | network.elapsedMicroseconds / bytes / delayMilliseconds / attempt | UInt64 / UInt64 / UInt64 / UInt32 | Numeric client timing/size/retry data only |
 | refresh.reason / phase / delayMilliseconds / elapsedMicroseconds | RefreshReason / Phase / UInt64 / UInt64 | Timer category and numeric timing; no host/route/error |
 | stall.startMilliseconds / durationMilliseconds / activity / mainThreadMicroseconds | Private Int64 / Int / Activity / optional UInt64 | Start becomes export-relative UInt64; CPU distinguishes blocking from CPU use without claiming a cause |
+| stall.observedTrigger / triggerReceipt | Trigger / optional local correlation | keyboardBegin/firstStreamChunk/workspaceUpdate/unknown describes an observed trigger or active explicit presentation transition; receipt is freshly aliased on export, never a server ID |
+| presentation.kind / receipt / elapsedMicroseconds / observation | PresentationKind / optional local correlation / UInt64 / Observation | Begin-to-next-callback or settled-notification timing; missing completion is explicitly interrupted, not fabricated |
 | resources.residentBytes / physicalFootprintBytes | UInt64 each | Current app process only; no process identifiers/list |
 | resources.userMicroseconds / systemMicroseconds / mainThreadMicroseconds / elapsedMicroseconds | UInt64 each | Sample deltas, not absolute OS uptime |
 | resources.cpuObservation / memoryObservation / lowPower / thermal | Observation / Observation / Bool / Int[-1...3] | Unknown states are explicit fixed values |
@@ -103,7 +107,7 @@ are unsigned microseconds unless their names explicitly say milliseconds.
 | frames.gapsOver20ms / gapsOver34ms / gapsOver50ms / gapsOver100ms | UInt64 each | Fixed bucket counts, never per-frame identities |
 | interaction.kind / count / totalMicroseconds / maxMicroseconds / coalescedInputs / unmeasuredInputs | Interaction / UInt64 each numeric field | No keystrokes, text lengths, scroll offsets or coordinates |
 | overflow.coalesced / updates / critical / phaseJoins | UInt64 each | Explicit loss counters; finite storage cannot retain unbounded critical storms |
-| overflow.byKind | Exactly11 UInt64 values | Indices fixed by LossKind, never input strings |
+| overflow.byKind | Exactly12 UInt64 values | Indices fixed by LossKind, never input strings |
 | interval.intervalMilliseconds / redraws / events / work / droppedStalls | Int / exactly4 Int / exactly31 Int / exactly3 Timing / Int | Nonnegative fixed metric arrays; field positions are source enums |
 | interval.state.streaming / approvalPending / questionPending / scrolledUp / keyboardOpen / lowPower | Bool each | Screen state only |
 | interval.state.mountedRows / transcriptItems / transcriptBytes / toolOutputs / toolOutputBytes / largestItemBytes | Int each | Nonnegative counts/UTF-8 sizes only; no item values or identifiers |
@@ -123,6 +127,22 @@ are evicted first, updates/work/resources second, critical last. Resources are n
 combined with another sample. Each completed/failed REST read has one individual
 start-timestamped duration record; socket connection phases remain individual. Critical overflow is explicitly
 counted; bounded storage cannot promise unlimited retention under event storms.
+
+Keyboard will-show is external activity even before any key or stream arrives. A
+pending begin measures time to its first display callback even when that observer
+was dormant, rather than depending on a previous frame timestamp. The production
+keyboard notification modifier is also mounted by the paired benchmark. That
+benchmark reports keyboard opening separately from the steady stream/typing/scroll
+phase, with both logging modes. Notification userInfo is never inspected.
+
+First-chunk position is tracked only by the bounded opaque chat-label cache.
+Observed turn start, first observation mid-capture and continuation are distinct.
+Only the visible chat requests a first-stream callback observation; every chat still
+retains individual incoming-update timing. Pause, chat change and Clear invalidate
+pending observations. Derived callback markers do not create external activity.
+Stall context resets at a new busy span, retaining only a still-active explicit
+keyboard-opening/first-stream presentation scope. Workspace context also comes from
+measured snapshot/catalog scopes. These are timing contexts, never inferred causes.
 
 ## Ring, framing, retention and memory
 

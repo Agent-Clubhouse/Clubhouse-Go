@@ -42,6 +42,24 @@ nonisolated public struct AnnexDetailedPerformanceRecord: Codable, Sendable {
     }
     public enum Observation: String, Codable, Sendable { case notObservedAtCapture, measured }
     public enum Delivery: String, Codable, Sendable { case standalone, latePhase, unmatched }
+    /// Explicit timing context, never an inferred cause. Stalls reset this at
+    /// each recovered main-loop span; unknown remains a meaningful result.
+    public enum Trigger: String, Codable, Sendable { case unknown, keyboardBegin, firstStreamChunk, workspaceUpdate }
+    public enum ChunkPosition: String, Codable, Sendable { case notChunk, untrackedChunk, firstAfterObservedTurnStart, firstObservedChunk, laterChunk }
+    public enum PresentationKind: String, Codable, Sendable {
+        case keyboardBegin, keyboardFirstCallback, keyboardSettled, keyboardHidden, keyboardInterrupted
+        case firstStreamCallback, streamInterrupted
+    }
+    public struct Presentation: Codable, Sendable {
+        public let kind: PresentationKind
+        public let receipt: AnnexDiagnosticsLocalCorrelation?
+        public let elapsedMicroseconds: UInt64
+        public let observation: Observation
+        public init(_ kind: PresentationKind, receipt: AnnexDiagnosticsLocalCorrelation? = nil,
+                    elapsedMicroseconds: UInt64 = 0, observation: Observation = .notObservedAtCapture) {
+            self.kind = kind; self.receipt = receipt; self.elapsedMicroseconds = elapsedMicroseconds; self.observation = observation
+        }
+    }
     public struct Update: Codable, Sendable {
         public var kind: UpdateKind
         public var event: AnnexPerformanceRecord.Event
@@ -55,6 +73,7 @@ nonisolated public struct AnnexDetailedPerformanceRecord: Codable, Sendable {
         public var projectionObservation: Observation = .notObservedAtCapture
         public var applicationObservation: Observation = .notObservedAtCapture
         public var applicationExpected = false
+        public var chunkPosition: ChunkPosition = .notChunk
         public init(kind: UpdateKind, event: AnnexPerformanceRecord.Event = .other, receipt: AnnexDiagnosticsLocalCorrelation? = nil,
                     bytes: UInt64 = 0, decodeMicroseconds: UInt64 = 0, queueMicroseconds: UInt64 = 0, elapsedMicroseconds: UInt64 = 0) {
             self.kind = kind; self.event = event; self.receipt = receipt; self.bytes = bytes
@@ -146,9 +165,12 @@ nonisolated public struct AnnexDetailedPerformanceRecord: Codable, Sendable {
         public let durationMilliseconds: Int
         public let activity: Activity
         public let mainThreadMicroseconds: UInt64?
-        public init(_ value: AnnexPerformanceRecord.Stall, activity: Activity, mainThreadMicroseconds: UInt64? = nil) {
+        public let observedTrigger: Trigger
+        public let triggerReceipt: AnnexDiagnosticsLocalCorrelation?
+        public init(_ value: AnnexPerformanceRecord.Stall, activity: Activity, mainThreadMicroseconds: UInt64? = nil,
+                    observedTrigger: Trigger = .unknown, triggerReceipt: AnnexDiagnosticsLocalCorrelation? = nil) {
             startMilliseconds = value.unixMilliseconds; durationMilliseconds = value.durationMilliseconds; self.activity = activity
-            self.mainThreadMicroseconds = mainThreadMicroseconds
+            self.mainThreadMicroseconds = mainThreadMicroseconds; self.observedTrigger = observedTrigger; self.triggerReceipt = triggerReceipt
         }
     }
     public enum Payload: Codable, Sendable {
@@ -163,8 +185,9 @@ nonisolated public struct AnnexDetailedPerformanceRecord: Codable, Sendable {
         case frames(Frames)
         case interaction(InputLatency)
         case overflow(Overflow)
+        case presentation(Presentation)
     }
-    public enum LossKind: Int, CaseIterable, Codable, Sendable { case lifecycle, update, work, network, refresh, stall, interval, resources, frames, interaction, overflow }
+    public enum LossKind: Int, CaseIterable, Codable, Sendable { case lifecycle, update, work, network, refresh, stall, interval, resources, frames, interaction, overflow, presentation }
     public struct Overflow: Codable, Sendable {
         public var coalesced: UInt64 = 0
         public var updates: UInt64 = 0
@@ -225,9 +248,9 @@ nonisolated public struct AnnexDetailedPerformanceBuffer: Sendable {
     private func priority(_ payload: AnnexDetailedPerformanceRecord.Payload) -> Int {
         switch payload {
         case .interval, .frames, .interaction: 0
-        case .update(let update): update.kind == .snapshot ? 2 : 1
+        case .update(let update): update.kind == .snapshot || update.chunkPosition == .firstAfterObservedTurnStart || update.chunkPosition == .firstObservedChunk ? 2 : 1
         case .work, .resources: 1
-        case .lifecycle, .network, .refresh, .stall, .overflow: 2
+        case .lifecycle, .network, .refresh, .stall, .overflow, .presentation: 2
         }
     }
     private mutating func discard(_ record: AnnexDetailedPerformanceRecord) {
@@ -248,6 +271,7 @@ nonisolated public struct AnnexDetailedPerformanceBuffer: Sendable {
         case .frames: .frames
         case .interaction: .interaction
         case .overflow: .overflow
+        case .presentation: .presentation
         }
         dropped.byKind[kind.rawValue] &+= 1
     }

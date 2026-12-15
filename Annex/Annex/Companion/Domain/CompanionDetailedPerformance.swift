@@ -22,6 +22,20 @@ import UIKit
     private static var epoch: UInt64 = 0
     private static var clearing = false
     private static var lastActivity: Record.Activity = .unknown
+    private static var lastTrigger: Record.Trigger = .unknown
+    private static var lastTriggerReceipt: AnnexDiagnosticsLocalCorrelation?
+    private enum StreamPhase { case waiting, observed, ended }
+    private static var streamPhases: [Record.Label: StreamPhase] = [:]
+    private struct PendingPresentation {
+        let generation: UInt64
+        let start: UInt64
+        let target: CompanionTarget
+        let receipt: AnnexDiagnosticsLocalCorrelation?
+    }
+    private static var pendingKeyboard: PendingPresentation?
+    private static var keyboardBegan: PendingPresentation?
+    private static var keyboardCycle: UInt64?
+    private static var pendingStream: PendingPresentation?
     private static var session = Record.Label.random()
     private static var sessionOrigin = DispatchTime.now().uptimeNanoseconds
     private static var externalActivity: UInt64 = 0
@@ -58,7 +72,7 @@ import UIKit
         return true
     }
     static var frameObservationRequested: Bool {
-        canObserveChat && (typingStart != nil || scrollStart != nil
+        canObserveChat && (typingStart != nil || scrollStart != nil || pendingKeyboard != nil || pendingStream != nil
             || (lastExternal != 0 && DispatchTime.now().uptimeNanoseconds - lastExternal < 1_000_000_000))
     }
     static var hasPendingRecords: Bool { buffer.count > 0 || !buffer.dropped.isEmpty || AnnexDetailedPerformanceAdmission.hasTransportActivity }
@@ -79,9 +93,10 @@ import UIKit
         guard value != enabled else { return }
         var final: Capture?
         if enabled && ready {
-            finishPendingInputs(); emit(.lifecycle(.captureStopped, nil)); final = takeCapture()
+            finishPendingInputs(); finishPendingPresentations(); emit(.lifecycle(.captureStopped, nil)); final = takeCapture()
         }
         generation &+= 1; flushTask?.cancel(); flushTask = nil
+        streamPhases.removeAll(keepingCapacity: true); pendingKeyboard = nil; keyboardBegan = nil; keyboardCycle = nil; pendingStream = nil
         enabled = value; ready = false
         AnnexDetailedPerformanceAdmission.setActive(false); resetPhaseJoins()
         if let final { await persist(final) }
@@ -92,11 +107,12 @@ import UIKit
         self.store = store
         var final: Capture?
         if !value && foreground {
-            finishPendingInputs(); emit(.lifecycle(.background, nil)); final = takeCapture()
+            finishPendingInputs(); finishPendingPresentations(); emit(.lifecycle(.background, nil)); final = takeCapture()
         }
         // Admission and task cancellation happen before the first await. Final
         // foreground records may finish persisting, but background work is refused.
         foreground = value
+        streamPhases.removeAll(keepingCapacity: true); pendingKeyboard = nil; keyboardBegan = nil; keyboardCycle = nil; pendingStream = nil
         generation &+= 1; flushTask?.cancel(); flushTask = nil; ready = false
         AnnexDetailedPerformanceAdmission.setActive(false); resetPhaseJoins()
         lastUsage = nil; lastMainCPU = 0; lastSample = 0
@@ -130,7 +146,10 @@ import UIKit
     private static func label(_ target: CompanionTarget) -> Record.Label? {
         guard let salt else { return nil }
         if let label = labels[target] { return label }
-        if labels.count >= 128, let victim = labels.keys.first(where: { $0 != CompanionPerformance.visibleTarget }) { labels[victim] = nil }
+        if labels.count >= 128, let victim = labels.keys.first(where: { $0 != CompanionPerformance.visibleTarget }) {
+            if let old = labels[victim] { streamPhases[old] = nil }
+            labels[victim] = nil
+        }
         let value = Record.Label(salt: salt, host: target.hostID, project: target.projectID, agent: target.agentID)
         labels[target] = value; return value
     }
@@ -182,13 +201,38 @@ import UIKit
         let now = span.start
         if activeUpdates.count < 256 { activeUpdates.insert(receipt.ordinal) } else { phaseJoinsDropped &+= 1 }
         let received = min(now, receipt.receivedNanoseconds), queued = now - received
-        return Update(span: span, target: target,
+        var value = Update(span: span, target: target,
             unixMilliseconds: Int64(Date().timeIntervalSince1970 * 1_000) - Int64(queued / 1_000_000),
             relativeMicroseconds: received >= sessionOrigin ? (received - sessionOrigin) / 1_000 : 0,
             value: .init(kind: .init(wireKind: envelope.type),
                 event: .init(wireKind: envelope.payload?["event"]?["type"]?.string), receipt: receipt.ordinal,
                 bytes: receipt.bytes, decodeMicroseconds: receipt.decodeNanoseconds / 1_000,
                 queueMicroseconds: (queued - min(queued, receipt.decodeNanoseconds)) / 1_000))
+        value.value.chunkPosition = chunkPosition(event: value.value.event, target: target)
+        if value.value.kind == .snapshot { lastTrigger = .workspaceUpdate; lastTriggerReceipt = receipt.ordinal }
+        else if value.value.chunkPosition == .firstAfterObservedTurnStart || value.value.chunkPosition == .firstObservedChunk {
+            lastTrigger = .firstStreamChunk; lastTriggerReceipt = receipt.ordinal
+            if canObserveChat, let target, target == CompanionPerformance.visibleTarget {
+                if let previous = pendingStream { interruptPresentation(previous, kind: .streamInterrupted) }
+                pendingStream = .init(generation: generation, start: received, target: target, receipt: receipt.ordinal)
+            }
+        }
+        return value
+    }
+    private static func chunkPosition(event: AnnexPerformanceRecord.Event, target: CompanionTarget?) -> Record.ChunkPosition {
+        guard let target, let label = label(target) else { return event == .textDelta ? .untrackedChunk : .notChunk }
+        switch event {
+        case .turnStarted, .sessionStarted: streamPhases[label] = .waiting; return .notChunk
+        case .turnEnded, .sessionEnded, .streamFinished: streamPhases[label] = .ended; return .notChunk
+        case .textDelta:
+            let previous = streamPhases[label]; streamPhases[label] = .observed
+            switch previous {
+            case .some(.waiting): return .firstAfterObservedTurnStart
+            case .some(.observed): return .laterChunk
+            case .some(.ended), .none: return .firstObservedChunk
+            }
+        default: return .notChunk
+        }
     }
     static func expectApplication(_ receipt: AnnexDiagnosticsLocalCorrelation?) {
         guard let receipt, ready, enabled, foreground, activeUpdates.contains(receipt) else { return }
@@ -223,6 +267,7 @@ import UIKit
     }
     static func snapshotApplied(_ update: Update?, nanoseconds: UInt64) {
         guard let update, current(update.span) != nil else { return }
+        lastTrigger = .workspaceUpdate; lastTriggerReceipt = update.value.receipt
         emit(.work(.init(.snapshotApply, receipt: update.value.receipt, elapsedMicroseconds: nanoseconds / 1_000)))
     }
     static func endUpdate(_ update: Update?) {
@@ -326,6 +371,12 @@ import UIKit
     }
     static func frame(now: UInt64, previous: UInt64?, expectedMicroseconds: UInt64) {
         guard frameObservationRequested else { return }
+        if let pending = pendingKeyboard {
+            completePresentation(pending, kind: .keyboardFirstCallback, now: now); pendingKeyboard = nil
+        }
+        if let pending = pendingStream {
+            completePresentation(pending, kind: .firstStreamCallback, now: now); pendingStream = nil
+        }
         if let previous, now >= previous { frameCounts.add(gapMicroseconds: (now - previous) / 1_000, expectedMicroseconds: expectedMicroseconds) }
         if let start = typingStart, now >= start {
             typing.add(microseconds: (now - start) / 1_000, coalesced: typingInputs > 0 ? typingInputs - 1 : 0)
@@ -335,6 +386,46 @@ import UIKit
             scroll.add(microseconds: (now - start) / 1_000, coalesced: scrollInputs > 0 ? scrollInputs - 1 : 0)
             scrollStart = nil; scrollInputs = 0
         }
+    }
+    /// Notification categories only. No notification userInfo, keyboard geometry,
+    /// input mode, locale, content or selection is inspected or retained.
+    static func keyboard(_ kind: Record.PresentationKind) {
+        guard canObserveChat, let target = CompanionPerformance.visibleTarget else { return }
+        let now = DispatchTime.now().uptimeNanoseconds
+        switch kind {
+        case .keyboardBegin:
+            if let previous = pendingKeyboard { interruptPresentation(previous, kind: .keyboardInterrupted) }
+            let pending = PendingPresentation(generation: generation, start: now, target: target, receipt: nil)
+            keyboardBegan = pending; pendingKeyboard = pending; keyboardCycle = generation
+            lastTrigger = .keyboardBegin; lastTriggerReceipt = nil
+            emit(.presentation(.init(.keyboardBegin)), target: target)
+        case .keyboardSettled:
+            guard let begin = keyboardBegan, begin.generation == generation else { return }
+            completePresentation(begin, kind: .keyboardSettled, now: now, external: true)
+            keyboardBegan = nil
+        case .keyboardHidden:
+            guard keyboardCycle == generation else { return }
+            emit(.presentation(.init(.keyboardHidden)), target: target)
+            if let pending = pendingKeyboard { interruptPresentation(pending, kind: .keyboardInterrupted) }
+            pendingKeyboard = nil; keyboardBegan = nil; keyboardCycle = nil
+        default: return
+        }
+    }
+    private static func completePresentation(_ pending: PendingPresentation, kind: Record.PresentationKind,
+                                             now: UInt64, external: Bool = false) {
+        guard pending.generation == generation, now >= pending.start else { return }
+        emit(.presentation(.init(kind, receipt: pending.receipt, elapsedMicroseconds: (now - pending.start) / 1_000,
+            observation: .measured)), target: pending.target, external: external)
+    }
+    private static func interruptPresentation(_ pending: PendingPresentation, kind: Record.PresentationKind) {
+        guard pending.generation == generation else { return }
+        emit(.presentation(.init(kind, receipt: pending.receipt)), target: pending.target, external: false)
+    }
+    private static func finishPendingPresentations() {
+        if let pending = pendingKeyboard { interruptPresentation(pending, kind: .keyboardInterrupted) }
+        else if let opening = keyboardBegan { interruptPresentation(opening, kind: .keyboardInterrupted) }
+        if let pending = pendingStream { interruptPresentation(pending, kind: .streamInterrupted) }
+        pendingKeyboard = nil; keyboardBegan = nil; keyboardCycle = nil; pendingStream = nil
     }
     private static func flushCoalesced() {
         if frameCounts.callbacks > 0 { emit(.frames(frameCounts), target: CompanionPerformance.visibleTarget, external: false); frameCounts = .init() }
@@ -348,23 +439,36 @@ import UIKit
     }
     static func willChangeVisibleChat(to next: CompanionTarget?) {
         guard next != CompanionPerformance.visibleTarget else { return }
-        finishPendingInputs(); flushCoalesced()
+        finishPendingInputs(); finishPendingPresentations(); flushCoalesced()
         if let previous = CompanionPerformance.visibleTarget { emit(.lifecycle(.chatClosed, nil), target: previous) }
-        lastExternal = 0; lastRedrawHandle = nil; lastRedrawRevision = 0
+        lastExternal = 0; lastRedrawHandle = nil; lastRedrawRevision = 0; resetActivity()
     }
     static func openedVisibleChat(_ target: CompanionTarget) { emit(.lifecycle(.chatOpened, nil), target: target) }
-    static func resetActivity() { lastActivity = .unknown }
+    static func resetActivity() {
+        lastActivity = .unknown
+        if keyboardBegan != nil || pendingKeyboard != nil { lastTrigger = .keyboardBegin; lastTriggerReceipt = nil }
+        else if let pendingStream { lastTrigger = .firstStreamChunk; lastTriggerReceipt = pendingStream.receipt }
+        else { lastTrigger = .unknown; lastTriggerReceipt = nil }
+    }
     static func noteActivity(_ activity: Record.Activity, nanoseconds: UInt64) {
-        if enabled && foreground && ready && nanoseconds >= 100_000_000 { lastActivity = activity }
+        if enabled && foreground && ready && nanoseconds >= 100_000_000 {
+            lastActivity = activity
+            if activity == .snapshotApply || activity == .catalogRebuild {
+                if lastTrigger != .workspaceUpdate { lastTriggerReceipt = nil }
+                lastTrigger = .workspaceUpdate
+            }
+        }
     }
     static func stall(_ value: AnnexPerformanceRecord.Stall, mainThreadMicroseconds: UInt64? = nil) {
-        emit(.stall(.init(value, activity: lastActivity, mainThreadMicroseconds: mainThreadMicroseconds)), target: CompanionPerformance.visibleTarget)
+        emit(.stall(.init(value, activity: lastActivity, mainThreadMicroseconds: mainThreadMicroseconds,
+            observedTrigger: lastTrigger, triggerReceipt: lastTriggerReceipt)), target: CompanionPerformance.visibleTarget)
     }
     static func resumeAfterClear() async { clearing = false; if enabled && foreground { await prepare() } }
     static func invalidateForClear() {
         clearing = true
         generation &+= 1; flushTask?.cancel(); flushTask = nil; ready = false
         AnnexDetailedPerformanceAdmission.setActive(false)
+        pendingKeyboard = nil; keyboardBegan = nil; keyboardCycle = nil; pendingStream = nil; streamPhases.removeAll(); resetActivity()
         buffer = .init(limits: .main); labels.removeAll(); projected.removeAll(); applicationExpected.removeAll(); activeUpdates.removeAll(); phaseJoinsDropped = 0; salt = nil; captureGeneration = nil; session = .random()
         sessionOrigin = DispatchTime.now().uptimeNanoseconds; externalActivity = 0; armedActivity = 0; lastExternal = 0
         lastRedrawHandle = nil; lastRedrawRevision = 0
