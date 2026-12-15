@@ -103,12 +103,14 @@ import ClubhouseTransport
         let oldChrome = CompanionConversationBuildProbe.recordChrome
         let oldMessage = CompanionConversationBuildProbe.recordMessage
         let oldTracePending = CompanionConversationBuildProbe.tracePendingDecisions
-        CompanionConversationBuildProbe.tracePendingDecisions = true
+        CompanionConversationBuildProbe.tracePendingDecisions = false
         CompanionDispatcherPresentationProbe.onContentUpdate = { hostedRootUpdates += 1 }
         CompanionConversationBuildProbe.recordChrome = { kind, target in
             if target == fixture.worker {
                 if kind == .pendingDecisions { pendingDecisionBodies += 1 }
-                print("LATE_FOOTER t=\(ProcessInfo.processInfo.systemUptime) tag=chrome kind=\(kind)")
+                if CompanionConversationBuildProbe.tracePendingDecisions {
+                    print("LATE_FOOTER t=\(ProcessInfo.processInfo.systemUptime) tag=chrome kind=\(kind)")
+                }
             }
         }
         CompanionConversationBuildProbe.recordMessage = { id in
@@ -138,6 +140,7 @@ import ClubhouseTransport
         try await fixture.settle { hostedRootUpdates + pendingDecisionBodies + streamedRowBodies }
         print("PENDING_DECISIONS_TRACE PHASE=2B_SETTLE_DONE pending=\(pendingDecisionBodies) stream=\(streamedRowBodies) t=\(ProcessInfo.processInfo.systemUptime)")
 
+        CompanionConversationBuildProbe.tracePendingDecisions = true
         watchLateFooterSlices(fixture)
         hostedRootUpdates = 0
         pendingDecisionBodies = 0

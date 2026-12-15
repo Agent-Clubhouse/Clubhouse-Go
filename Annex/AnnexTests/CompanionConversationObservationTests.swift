@@ -32,14 +32,16 @@ import Observation
         let oldChrome = CompanionConversationBuildProbe.recordChrome
         let oldMessage = CompanionConversationBuildProbe.recordMessage
         let oldTrace = CompanionConversationBuildProbe.tracePendingDecisions
-        CompanionConversationBuildProbe.tracePendingDecisions = true
+        CompanionConversationBuildProbe.tracePendingDecisions = false
         CompanionConversationBuildProbe.record = { kind, target in
             if target == a { counts[kind == .body ? "parent" : "timeline", default: 0] += 1 }
         }
         CompanionConversationBuildProbe.recordChrome = { kind, target in
             if target == a {
                 counts[kind == .header ? "header" : "composer", default: 0] += 1
-                print("LATE_FOOTER t=\(ProcessInfo.processInfo.systemUptime) tag=observationChrome kind=\(kind)")
+                if CompanionConversationBuildProbe.tracePendingDecisions {
+                    print("LATE_FOOTER t=\(ProcessInfo.processInfo.systemUptime) tag=observationChrome kind=\(kind)")
+                }
             }
         }
         CompanionConversationBuildProbe.recordMessage = { counts[$0, default: 0] += 1 }
@@ -70,6 +72,7 @@ import Observation
         for key in ["parent", "timeline", "header", "composer", "a-stream", "settled-0"] {
             XCTAssertGreaterThan(counts[key, default: 0], 0, "The actual \(key) body must have mounted")
         }
+        CompanionConversationBuildProbe.tracePendingDecisions = true
         withObservationTracking { _ = store.agentState(for: a).agent } onChange: {
             print("LATE_FOOTER t=\(ProcessInfo.processInfo.systemUptime) tag=observationSliceChanged slice=agent")
         }
