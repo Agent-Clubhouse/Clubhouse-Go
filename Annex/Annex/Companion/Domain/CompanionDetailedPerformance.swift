@@ -362,7 +362,7 @@ import UIKit
         guard AnnexDiagnosticsCaptureFence.isCurrent(capture.fence) else { return }
         try? await CompanionPerformance.detailedLog.append(capture.records, epoch: capture.epoch)
     }
-    static func flush() async { if let capture = takeCapture() { await persist(capture) } }
+    static func flush(forceCoalesced: Bool = false) async { if let capture = takeCapture(forceCoalesced: forceCoalesced) { await persist(capture) } }
     static func input(_ kind: Record.Interaction) {
         guard canObserveChat else { return }
         let now = DispatchTime.now().uptimeNanoseconds

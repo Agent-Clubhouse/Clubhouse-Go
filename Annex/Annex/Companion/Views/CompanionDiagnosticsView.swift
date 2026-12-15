@@ -73,7 +73,7 @@ struct CompanionDiagnosticsView: View {
                         }
                         do {
                             guard !Task.isCancelled, generation == exportGeneration else { return }
-                            await CompanionDetailedPerformance.flush()
+                            await CompanionDetailedPerformance.flush(forceCoalesced: true)
                             guard !Task.isCancelled, generation == exportGeneration else { return }
                             let base = try await AnnexPerformanceLog.shared.localSnapshot()
                             guard !Task.isCancelled, generation == exportGeneration else { return }

@@ -236,7 +236,7 @@ struct DetailedPerformanceTests {
         #expect(main.pendingBytes <= 448 * 1_024 && transport.pendingBytes <= 64 * 1_024)
         #expect(main.dropped.coalesced > 0 && transport.dropped.critical > 0)
     }
-    @Test func measuredHighEntropyHeavyStreamRetention() async throws {
+    @Test(arguments: [10, 60]) func measuredHighEntropyStreamRetention(updatesPerSecond: Int) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let writer = AnnexDetailedPerformanceLog(directory: directory)
@@ -259,8 +259,8 @@ struct DetailedPerformanceTests {
         for second in 0..<seconds {
             modelSecond = second; offsetMicroseconds = 0
             var batch: [AnnexDetailedPerformanceRecord] = []
-            for index in 0..<60 {
-                offsetMicroseconds = index * 1_000_000 / 60
+            for index in 0..<updatesPerSecond {
+                offsetMicroseconds = index * 1_000_000 / updatesPerSecond
                 let receipt = try #require(admission.receipt(bytes: 0, receivedNanoseconds: DispatchTime.now().uptimeNanoseconds)).ordinal
                 let chat = chats[Int.random(in: 0..<chats.count, using: &random)]
                 let event: AnnexPerformanceRecord.Event = index % 10 == 0 ? .toolOutput : .textDelta
@@ -334,6 +334,6 @@ struct DetailedPerformanceTests {
         }
         #expect(stored > 0 && decoded > stored)
         let bytesPerSecond = Double(stored) / Double(seconds)
-        print("PERF_DEEP_RETENTION updatesPerSecond=60 modeledSeconds=\(seconds) records=\(ordinal) storedBytes=\(stored) decodedBytes=\(decoded) bytesPerSecond=\(bytesPerSecond) minutesAt4MiB=\(Double(4 * 1_024 * 1_024) / bytesPerSecond / 60) minutesAt16MiB=\(Double(16 * 1_024 * 1_024) / bytesPerSecond / 60)")
+        print("PERF_DEEP_RETENTION updatesPerSecond=\(updatesPerSecond) modeledSeconds=\(seconds) records=\(ordinal) storedBytes=\(stored) decodedBytes=\(decoded) bytesPerSecond=\(bytesPerSecond) minutesAt4MiB=\(Double(4 * 1_024 * 1_024) / bytesPerSecond / 60) minutesAt16MiB=\(Double(16 * 1_024 * 1_024) / bytesPerSecond / 60)")
     }
 }

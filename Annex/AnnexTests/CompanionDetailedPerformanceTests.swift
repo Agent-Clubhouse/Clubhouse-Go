@@ -181,7 +181,16 @@ import ClubhouseTransport
             let measured = self.blockMainThread()
             CompanionDetailedPerformance.noteActivity(.snapshotApply, nanoseconds: measured)
             try await Task.sleep(for: .milliseconds(50))
+            let inputActivities: [AnnexDetailedPerformanceRecord.Activity] = [.scroll, .input]
+            for activity in inputActivities {
+                CompanionDetailedPerformance.input(activity == .scroll ? .scroll : .typing)
+                let duration = self.blockMainThread()
+                CompanionDetailedPerformance.noteActivity(activity, nanoseconds: duration)
+                try await Task.sleep(for: .milliseconds(50))
+            }
             CompanionPerformanceRunLoop.setActive(false)
+            let stallRecords = CompanionDetailedPerformance.testingRecords.filter { if case .stall = $0.payload { true } else { false } }
+            XCTAssertEqual(stallRecords.count, 3, "Input/frame coalescing must never coalesce actual run-loop stalls")
             let stalls = CompanionDetailedPerformance.testingRecords.compactMap { value -> AnnexDetailedPerformanceRecord.Stall? in
                 if case .stall(let stall) = value.payload { return stall }; return nil
             }
@@ -190,12 +199,15 @@ import ClubhouseTransport
             XCTAssertLessThan(stall.durationMilliseconds, 400)
             XCTAssertEqual(stall.activity, .snapshotApply)
             XCTAssertEqual(stall.observedTrigger, .workspaceUpdate)
+            XCTAssertEqual(stalls.map(\.activity), [.snapshotApply, .scroll, .input])
+            XCTAssertEqual(Set(stalls.map(\.startMilliseconds)).count, 3, "Every stall retains its own start time")
+            XCTAssertTrue(stalls.allSatisfy { (145..<400).contains($0.durationMilliseconds) })
             let cpu = try XCTUnwrap(stall.mainThreadMicroseconds)
             XCTAssertLessThan(cpu, 80_000, "Sleeping blocks the main thread without burning a full core")
             await CompanionDetailedPerformance.activate(false, store: store)
             _ = self.blockMainThread()
             XCTAssertFalse(CompanionDetailedPerformance.hasPendingRecords)
-            print("DIAGNOSTICS_STALL blockedMs=\(measured / 1_000_000) recordedMs=\(stall.durationMilliseconds) mainCPUus=\(cpu) backgroundRecords=0")
+            print("DIAGNOSTICS_STALL blockedMs=\(measured / 1_000_000) recordedMs=\(stall.durationMilliseconds) mainCPUus=\(cpu) individualStalls=\(stalls.count) activities=snapshotApply,scroll,input backgroundRecords=0")
         }
     }
 }

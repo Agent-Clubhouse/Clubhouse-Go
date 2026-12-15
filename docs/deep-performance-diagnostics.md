@@ -124,7 +124,9 @@ Frame callbacks are scheduling measurements, NOT proof of pixels reaching the
 screen. Input timings are callback→next-display-callback, NOT touch-to-photon.
 Network byte counts come from received buffers, never a main-thread re-encode.
 Frames and interactions retain count/total/max/buckets in scalar aggregates for
-10 seconds (also flushed on chat change, pause or disable). Resource samples remain
+10 seconds (also flushed on chat change, pause, disable or an explicit export).
+Actual stalls during scrolling or typing remain independent timestamped entries;
+only callback/input latency summaries are aggregated. Resource samples remain
 individual at up to 1 Hz; this reduces low-value entries before sacrificing update
 detail. Every workspace snapshot, refresh, reconnect and stall remains individual and
 timestamped. Coalesce only redraws, frames and interactions. Coalesced buffer kinds
@@ -184,6 +186,8 @@ Publish oldest/newest retained relative times and losses. Measure high-entropy
 heavy-stream fixtures with realistic kinds/sizes/timing variation, not repeated
 zero records, at 60 updates/s plus the 12 s workspace snapshots and refresh cadence.
 Report bytes/update and minutes held by 4 MiB and by the chosen <=16 MiB budget.
+Run the same high-entropy cadence at both 60 updates/s (heavy) and an explicitly
+assumed 10 updates/s (ordinary streaming); neither is a measured phone event rate.
 The observed pre-consolidation fixture (three records per update) used 5301.58 B/s:
 4 MiB 13.19 min / 16 MiB 52.74 min. This baseline remains part of the evidence. New source
 joins projection/application phases only for the SAME locally minted incoming
