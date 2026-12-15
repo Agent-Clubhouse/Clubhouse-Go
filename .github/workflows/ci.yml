@@ -185,7 +185,7 @@ jobs:
     needs: [changes, linux]
     if: needs.changes.outputs.swift == 'true'
     runs-on: macos-26
-    timeout-minutes: 12
+    timeout-minutes: 20
     env:
       # Coverage instrumentation and its ratchet run off pull requests and merge groups (and under `ci:full`).
       COVERAGE: ${{ (github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.changes.outputs.full == 'true' }}
