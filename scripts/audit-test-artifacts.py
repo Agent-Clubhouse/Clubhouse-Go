@@ -41,7 +41,7 @@ def inspect(root):
             text = source.read_text()
             if source.name != 'AnnexContractFixtureUsageTests.swift':
                 references.update(m.group(1) for m in TOKENS.finditer(text) if m.group(1) is not None)
-            if directory == 'Annex/AnnexUITests':
+            if directory in ('Annex/AnnexTests', 'Annex/AnnexUITests'):
                 for expression in skip_expressions(text):
                     flags.update(re.findall(r'"(CLUBHOUSE_[A-Z0-9_]+)"', expression))
     swift_references = set(references)

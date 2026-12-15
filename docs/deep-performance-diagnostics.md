@@ -269,6 +269,37 @@ Run `python3 scripts/audit-test-artifacts.py` before package validation. It must
 report no unowned tests, unloaded fixtures or unset opt-in flags. The process-death
 fixture is an executable under `Tools/DiagnosticsStorageProbe`, not a test target.
 
+Normal hosted coverage applies the same 240 incoming updates, 40 typing actions and
+24 scroll actions with detailed capture off/on. It requires display callbacks,
+identical final transcript/draft results, persisted incoming-update records and a
+content/identity-free decoded export. It makes no minimum frame-rate or CPU/p95
+claim. Recorder fixtures own both workspace ingress and detailed transport
+admission; unrelated process-wide transport callbacks cannot wake a quiet fixture.
+The test-only gates are excluded from Release; Release uses the original shared
+transport admission type directly.
+
+`testPairedKeyboardOnlyMeasurements` and `testQuietMacPairedMountedMeasurements`
+are explicit quiet-Mac opt-ins. The latter retains the original >120 display-gap
+samples, >20 typing observations and >10 scroll observations per workload, all
+four reversed warm pairs and both fully-off controls. They skip in ordinary CI.
+Prepare a separate prebuilt XCTest configuration with
+`python3 scripts/prepare-deep-performance-measurements.py "$ORIGINAL_XCTESTRUN" "$OPTED_XCTESTRUN"`.
+This sets `CLUBHOUSE_DEEP_PERFORMANCE_MEASUREMENTS=1` in the actual hosted-test
+environments, preserves the original configuration and rebases its test-root paths.
+The artifact audit checks hosted opt-in flags as well as UI flags; its fixture test
+rejects an unregistered hosted flag.
+
+Run only the two opt-in methods from the prepared configuration inside one admitted
+quiet simulator session, using `test-without-building -xctestrun` rather than a
+project invocation that may compile/link. Retain the source head and SHA256/size
+of the original/prepared configuration, app executable/debug dylib and test binary.
+Require five quiet baseline samples (load1 <8, load5 <12, idle >=80%, no compiler,
+other xcodebuild or package owner) and monitor the entire invocation for compiler,
+other-owner or package activity. Reject contaminated measurements; do not count a
+successful XCTest result alone as performance evidence. Use the required serial
+Xcode/package-resolution flags and explicit iOS Simulator destination. This helper
+only prepares configuration; it does not run a build, test, simulator or device.
+
 Privacy fixture strings absent from storage schema/exports; strict enum/schema/array
 validation; shared aliases and correlation joins within one export, separation across
 exports, no uptime/persisted ordinals; Clear/export/task/handle races; all artifact

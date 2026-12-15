@@ -394,6 +394,26 @@ nonisolated public enum AnnexDetailedPerformanceAdmission {
     public static func receipt(bytes: Int, receivedNanoseconds: UInt64, decodedNanoseconds: UInt64? = nil) -> AnnexPerformanceReceipt? {
         shared.receipt(bytes: bytes, receivedNanoseconds: receivedNanoseconds, decodedNanoseconds: decodedNanoseconds)
     }
+    #if DEBUG
+    /// Independent numeric admission for recorder fixtures; transport keeps its private process gate.
+    public struct TestFixture: Sendable {
+        private let state = AnnexDetailedPerformanceAdmissionState()
+        public init() {}
+        public func configure(session: AnnexPerformanceRecord.ChatID, generation: AnnexDiagnosticsCaptureGeneration, originNanoseconds: UInt64) {
+            state.configure(session: session, generation: generation, originNanoseconds: originNanoseconds)
+        }
+        public func setActive(_ value: Bool) { state.setActive(value) }
+        public var hasTransportActivity: Bool { state.hasTransportActivity }
+        public func drainTransport() -> (records: [AnnexDetailedPerformanceRecord], dropped: AnnexDetailedPerformanceRecord.Overflow) { state.drainTransport() }
+        public func beginNetwork(_ endpoint: AnnexDetailedPerformanceRecord.Endpoint) -> NetworkScope? { state.beginNetwork(endpoint) }
+        public func finishNetwork(_ scope: NetworkScope?, phase: AnnexDetailedPerformanceRecord.Phase, bytes: UInt64? = nil) { state.finishNetwork(scope, phase: phase, bytes: bytes) }
+        public func isCurrent(_ receipt: AnnexPerformanceReceipt) -> Bool { state.isCurrent(receipt) }
+        public func receipt(bytes: Int, receivedNanoseconds: UInt64, decodedNanoseconds: UInt64? = nil) -> AnnexPerformanceReceipt? {
+            state.receipt(bytes: bytes, receivedNanoseconds: receivedNanoseconds, decodedNanoseconds: decodedNanoseconds)
+        }
+    }
+    #endif
+
 }
 
 /// One locked numeric state per capture gate. Production has one private static

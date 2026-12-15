@@ -3,10 +3,29 @@ import SwiftUI
 import ClubhouseTransport
 @testable import ClubhouseGo
 
-/// Paired observations of the real mounted chat. This reports the default-on
-/// gate's evidence; it never weakens correctness tests to force a cost verdict.
+/// Normal hosted coverage verifies identical mounted work, persisted records and privacy.
+/// Quiet-Mac opt-in methods retain callback sufficiency and CPU/frame comparisons.
 @MainActor final class CompanionDetailedPerformanceMeasurementTests: XCTestCase {
+    private var admissions: CompanionPerformanceTestAdmissions?
+    override func setUp() async throws {
+        try await super.setUp()
+        admissions = CompanionPerformanceTestAdmissions()
+    }
+    override func tearDown() async throws {
+        await admissions?.close()
+        admissions = nil
+        try await super.tearDown()
+    }
+
     private enum Mode: String { case off, base, detailed }
+    private struct Workload: Equatable, Sendable {
+        let updates: Int
+        let typingActions: Int
+        let scrollActions: Int
+        let draftCharacters: Int
+        let streamCharacters: Int
+    }
+    private var displayCallbacks = 0
     private var measuring = false
     private var previousFrame: UInt64?
     private var frameGaps: [Double] = []
@@ -18,6 +37,7 @@ import ClubhouseTransport
     private var keyboardFirstCallback: Double?
     @objc private func frame(_ link: CADisplayLink) {
         guard measuring else { return }
+        displayCallbacks += 1
         let now = DispatchTime.now().uptimeNanoseconds
         if let previousFrame { frameGaps.append(Double(now - previousFrame) / 1_000_000) }
         previousFrame = now
@@ -45,7 +65,8 @@ import ClubhouseTransport
         .object(["v": .integer(2), "sessionId": .string("measurement-session"), "seq": .integer(sequence),
             "type": .string("agent_message_chunk"), "data": .object(["messageId": .string("stream"), "text": .string(" measured chunk")])])
     }
-    private func sample(_ mode: Mode, repetition: Int, keyboardOnly: Bool = false) async throws {
+    @discardableResult private func sample(_ mode: Mode, repetition: Int, keyboardOnly: Bool = false, quietMeasurements: Bool = false) async throws -> Workload? {
+        var workload: Workload?
         CompanionPerformanceRunLoop.setActive(false); CompanionPerformanceSampler.stop()
         await CompanionDetailedPerformance.setEnabled(false, remember: false)
         let store = CompanionStore(service: CompanionPreviewService(showsDispatcher: true))
@@ -93,7 +114,7 @@ import ClubhouseTransport
             CompanionPerformanceRunLoop.setActive(mode != .off)
             frameGaps = []; typingLatency = []; scrollLatency = []
             previousFrame = DispatchTime.now().uptimeNanoseconds; keyboardStart = previousFrame; keyboardFirstCallback = nil
-            let keyboardCPU = cpu(), keyboardWall = DispatchTime.now().uptimeNanoseconds
+            let keyboardCPU = quietMeasurements ? cpu() : 0, keyboardWall = DispatchTime.now().uptimeNanoseconds
             measuring = true
             XCTAssertTrue(input.becomeFirstResponder())
             try await Task.sleep(for: .milliseconds(350))
@@ -101,14 +122,16 @@ import ClubhouseTransport
             let keyboardElapsed = Double(DispatchTime.now().uptimeNanoseconds - keyboardWall) / 1_000_000_000
             XCTAssertFalse(frameGaps.isEmpty)
             let firstKeyboardCallback = try XCTUnwrap(keyboardFirstCallback)
-            print("DIAGNOSTICS_KEYBOARD mode=\(mode.rawValue) repetition=\(repetition) seconds=\(keyboardElapsed) mainMs=\(cpu() - keyboardCPU) firstCallbackMs=\(firstKeyboardCallback) callbacks=\(frameGaps.count) p95GapMs=\(percentile(frameGaps, 0.95)) maxGapMs=\(frameGaps.max() ?? 0) gapsOver50=\(frameGaps.filter { $0 > 50 }.count)")
+            if quietMeasurements { print("DIAGNOSTICS_KEYBOARD mode=\(mode.rawValue) repetition=\(repetition) seconds=\(keyboardElapsed) mainMs=\(cpu() - keyboardCPU) firstCallbackMs=\(firstKeyboardCallback) callbacks=\(frameGaps.count) p95GapMs=\(percentile(frameGaps, 0.95)) maxGapMs=\(frameGaps.max() ?? 0) gapsOver50=\(frameGaps.filter { $0 > 50 }.count)") }
             if !keyboardOnly {
                 let scroll = try XCTUnwrap(transcriptScroll(in: window))
+                displayCallbacks = 0
                 frameGaps = []; typingLatency = []; scrollLatency = []; previousFrame = nil
                 typingStart = nil; scrollStart = nil; measuring = true
-                let start = DispatchTime.now().uptimeNanoseconds, mainStart = cpu()
-                let processStart = CompanionDetailedPerformance.processUsage()
+                let start = DispatchTime.now().uptimeNanoseconds, mainStart = quietMeasurements ? cpu() : 0
+                let processStart = quietMeasurements ? CompanionDetailedPerformance.processUsage() : nil
                 let updates = 240
+                var appliedUpdates = 0, typingActions = 0, scrollActions = 0
                 // Absolute pacing avoids silently lowering the input rate when a
                 // mode takes longer. Lagged iterations catch up and remain observable.
                 for index in 0..<updates {
@@ -119,7 +142,7 @@ import ClubhouseTransport
                         "agentId": .string(target.agentID), "event": event(sequence: Int64(index + 2))])))
                     let received = DispatchTime.now().uptimeNanoseconds
                     var envelope = try JSONDecoder().decode(AnnexEnvelope.self, from: wire)
-                    envelope.performanceReceipt = AnnexDetailedPerformanceAdmission.receipt(bytes: wire.count, receivedNanoseconds: received)
+                    envelope.performanceReceipt = CompanionDetailedPerformance.testTransportAdmission?.receipt(bytes: wire.count, receivedNanoseconds: received)
                     // Match LiveService's eligible-message target resolution. The
                     // autoclosure must not allocate/scan this 80-agent catalog off.
                     let update = CompanionDetailedPerformance.beginUpdate(envelope,
@@ -133,25 +156,41 @@ import ClubhouseTransport
                     let applied = projector.liveUpdate(for: incoming, target: target, previousSessionID: projector.sessionID).recordingPerformance(envelope.performanceReceipt)
                     CompanionDetailedPerformance.endUpdate(update)
                     CompanionPerformance.incoming(target: target, kind: .textDelta)
-                    store.apply(applied)
-                    if index.isMultiple(of: 6) { typingStart = DispatchTime.now().uptimeNanoseconds; input.insertText("x") }
+                    store.apply(applied); appliedUpdates += 1
+                    if index.isMultiple(of: 6) { typingStart = DispatchTime.now().uptimeNanoseconds; input.insertText("x"); typingActions += 1 }
                     if index.isMultiple(of: 10) {
                         scrollStart = DispatchTime.now().uptimeNanoseconds
                         let maximum = max(-scroll.adjustedContentInset.top, scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom)
                         let offset = index.isMultiple(of: 20) ? max(-scroll.adjustedContentInset.top, maximum - 90) : maximum
-                        scroll.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
+                        scroll.setContentOffset(CGPoint(x: 0, y: offset), animated: false); scrollActions += 1
                     }
                 }
                 try await Task.sleep(for: .milliseconds(100))
-                let mainMs = cpu() - mainStart, elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000_000
-                let processEnd = CompanionDetailedPerformance.processUsage()
+                let mainMs = quietMeasurements ? cpu() - mainStart : 0, elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000_000
+                let processEnd = quietMeasurements ? CompanionDetailedPerformance.processUsage() : nil
                 measuring = false
-                XCTAssertGreaterThan(frameGaps.count, 120, "Measure actual display callbacks during the mounted workload")
-                XCTAssertGreaterThan(typingLatency.count, 20)
-                XCTAssertGreaterThan(scrollLatency.count, 10)
+                XCTAssertGreaterThan(displayCallbacks, 0, "The mounted workload must receive display callbacks")
+                XCTAssertFalse(typingLatency.isEmpty)
+                XCTAssertFalse(scrollLatency.isEmpty)
+                XCTAssertEqual(appliedUpdates, 240)
+                XCTAssertEqual(typingActions, 40)
+                XCTAssertEqual(scrollActions, 24)
                 XCTAssertEqual(input.text.count, 40)
-                let processUs = (processEnd.user + processEnd.system) - min(processEnd.user + processEnd.system, processStart.user + processStart.system)
-                print("DIAGNOSTICS_PAIRED mode=\(mode.rawValue) repetition=\(repetition) updates=\(updates) seconds=\(elapsed) mainMs=\(mainMs) mainMsPerSecond=\(mainMs / elapsed) processMsPerSecond=\(Double(processUs) / 1_000 / elapsed) callbacks=\(frameGaps.count) p95GapMs=\(percentile(frameGaps, 0.95)) maxGapMs=\(frameGaps.max() ?? 0) gapsOver50=\(frameGaps.filter { $0 > 50 }.count) typingP95Ms=\(percentile(typingLatency, 0.95)) scrollP95Ms=\(percentile(scrollLatency, 0.95))")
+                let stream = try XCTUnwrap(store.conversation(for: target).items.compactMap { item -> String? in
+                    if case .message(let message) = item, message.id == "stream" { return message.text }; return nil
+                }.first)
+                XCTAssertEqual(stream, "Streaming" + String(repeating: " measured chunk", count: updates))
+                workload = Workload(updates: appliedUpdates, typingActions: typingActions, scrollActions: scrollActions,
+                                    draftCharacters: input.text.count, streamCharacters: stream.count)
+                if quietMeasurements {
+                    XCTAssertGreaterThan(frameGaps.count, 120, "Measure actual display callbacks during the mounted workload")
+                    XCTAssertGreaterThan(typingLatency.count, 20)
+                    XCTAssertGreaterThan(scrollLatency.count, 10)
+                }
+                if quietMeasurements, let processStart, let processEnd {
+                    let processUs = (processEnd.user + processEnd.system) - min(processEnd.user + processEnd.system, processStart.user + processStart.system)
+                    print("DIAGNOSTICS_PAIRED mode=\(mode.rawValue) repetition=\(repetition) updates=\(updates) seconds=\(elapsed) mainMs=\(mainMs) mainMsPerSecond=\(mainMs / elapsed) processMsPerSecond=\(Double(processUs) / 1_000 / elapsed) callbacks=\(frameGaps.count) p95GapMs=\(percentile(frameGaps, 0.95)) maxGapMs=\(frameGaps.max() ?? 0) gapsOver50=\(frameGaps.filter { $0 > 50 }.count) typingP95Ms=\(percentile(typingLatency, 0.95)) scrollP95Ms=\(percentile(scrollLatency, 0.95))")
+                }
             }
         } catch {
             measuring = false; link.invalidate(); window.isHidden = true; window.rootViewController = nil; previous?.makeKey()
@@ -159,6 +198,43 @@ import ClubhouseTransport
         }
         link.invalidate(); window.isHidden = true; window.rootViewController = nil; previous?.makeKey()
         await finish(store)
+        return workload
+    }
+    private func verifyStoredRecordsAndPrivacy() async throws {
+        let snapshot = try await CompanionPerformance.baseLog.localSnapshot()
+        let log = CompanionPerformance.detailedLog
+        let artifact = try await log.export(base: snapshot, fence: AnnexDiagnosticsCaptureFence.capture())
+        do {
+            let counts = try await Task.detached {
+                let handle = try FileHandle(forReadingFrom: artifact.file)
+                defer { try? handle.close() }
+                let limit = try handle.seekToEnd()
+                var offset: UInt64 = 0, records: UInt64 = 0, updates = 0, privateBytes = false
+                let forbidden = ["preview-studio", "durable_dispatcher", "measurement-session", "measurement-bystander-",
+                                 "settled-", "Completed **formatted** fixture", " measured chunk"]
+                while let header = try AnnexDiagnosticsChunkCodec.header(handle: handle, offset: offset, limit: limit, kind: .exported) {
+                    let plain = try AnnexDiagnosticsChunkCodec.decode(header, handle: handle)
+                    for value in forbidden where plain.range(of: Data(value.utf8)) != nil { privateBytes = true }
+                    try AnnexDiagnosticsRecordCodec.lines(plain) { line in
+                        if case .record(let record) = try JSONDecoder().decode(AnnexDiagnosticsExportLine.self, from: line) {
+                            records += 1
+                            if record.source == .detailed, case .update = record.payload { updates += 1 }
+                        }
+                    }
+                    offset = header.endOffset
+                }
+                guard offset == limit else { throw AnnexDiagnosticsFailure.corrupt }
+                return (records, updates, privateBytes)
+            }.value
+            XCTAssertGreaterThan(counts.0, 0, "The paired correctness workload must persist records")
+            XCTAssertEqual(counts.0, artifact.records)
+            XCTAssertGreaterThan(counts.1, 0, "Persist actual incoming update records, not only lifecycle metadata")
+            XCTAssertFalse(counts.2, "Decoded export must omit fixture content and raw identifiers")
+            try await log.release(artifact.lease)
+        } catch {
+            try? await log.release(artifact.lease)
+            throw error
+        }
     }
     private func finish(_ store: CompanionStore) async {
         CompanionPerformanceRunLoop.setActive(false); CompanionPerformanceSampler.stop()
@@ -170,20 +246,36 @@ import ClubhouseTransport
         store.stop()
     }
     func testPairedKeyboardOnlyMeasurements() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["CLUBHOUSE_DEEP_PERFORMANCE_MEASUREMENTS"] == "1", "Opt-in quiet-Mac measurements; use the diagnostics measurement runner")
         AnnexTelemetry.shared.setEnabled(false)
         try await CompanionPerformance.clearAll()
         // Keep cold UIKit and first recorder preparation separate from the
         // four warm pairs. These control rows remain in the reported evidence.
         for mode in [Mode.off, .base, .detailed] {
-            try await sample(mode, repetition: -1, keyboardOnly: true)
+            try await sample(mode, repetition: -1, keyboardOnly: true, quietMeasurements: true)
         }
         for repetition in 0..<4 {
             let order: [Mode] = repetition.isMultiple(of: 2) ? [.base, .detailed] : [.detailed, .base]
-            for mode in order { try await sample(mode, repetition: repetition, keyboardOnly: true) }
+            for mode in order { try await sample(mode, repetition: repetition, keyboardOnly: true, quietMeasurements: true) }
         }
         try await CompanionPerformance.clearAll()
     }
     func testPairedMountedStreamingTypingAndScrollMeasurements() async throws {
+        AnnexTelemetry.shared.setEnabled(false)
+        try await CompanionPerformance.clearAll()
+        do {
+            let off = try await sample(.base, repetition: 0)
+            let on = try await sample(.detailed, repetition: 0)
+            XCTAssertEqual(try XCTUnwrap(off), try XCTUnwrap(on), "Both modes must apply the identical update/typing/scroll workload")
+            try await verifyStoredRecordsAndPrivacy()
+            try await CompanionPerformance.clearAll()
+        } catch {
+            try? await CompanionPerformance.clearAll()
+            throw error
+        }
+    }
+    func testQuietMacPairedMountedMeasurements() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["CLUBHOUSE_DEEP_PERFORMANCE_MEASUREMENTS"] == "1", "Opt-in quiet-Mac measurements; use the diagnostics measurement runner")
         AnnexTelemetry.shared.setEnabled(false)
         try await CompanionPerformance.clearAll()
         // Reverse each pair to expose thermal/order drift rather than treating
@@ -192,10 +284,10 @@ import ClubhouseTransport
         // Two fully-off controls separately show the complete logging cost.
         for repetition in 0..<4 {
             let order: [Mode] = repetition.isMultiple(of: 2) ? [.base, .detailed] : [.detailed, .base]
-            for mode in order { try await sample(mode, repetition: repetition) }
+            for mode in order { try await sample(mode, repetition: repetition, quietMeasurements: true) }
         }
-        try await sample(.off, repetition: 0)
-        try await sample(.off, repetition: 1)
+        try await sample(.off, repetition: 0, quietMeasurements: true)
+        try await sample(.off, repetition: 1, quietMeasurements: true)
         try await CompanionPerformance.clearAll()
     }
 }

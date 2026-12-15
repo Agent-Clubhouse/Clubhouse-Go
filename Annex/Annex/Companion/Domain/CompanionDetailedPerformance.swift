@@ -11,6 +11,30 @@ import UIKit
 /// retained owners are a weak Store and one explicitly cancelled sampling task.
 @MainActor enum CompanionDetailedPerformance {
     typealias Record = AnnexDetailedPerformanceRecord
+    #if DEBUG
+    static var testTransportAdmission: AnnexDetailedPerformanceAdmission.TestFixture?
+    @MainActor private enum TransportAdmission {
+        static func setActive(_ value: Bool) {
+            if let testTransportAdmission = CompanionDetailedPerformance.testTransportAdmission { testTransportAdmission.setActive(value); return }
+            AnnexDetailedPerformanceAdmission.setActive(value)
+        }
+        static func configure(session: Record.Label, generation: AnnexDiagnosticsCaptureGeneration, originNanoseconds: UInt64) {
+            if let testTransportAdmission = CompanionDetailedPerformance.testTransportAdmission { testTransportAdmission.configure(session: session, generation: generation, originNanoseconds: originNanoseconds); return }
+            AnnexDetailedPerformanceAdmission.configure(session: session, generation: generation, originNanoseconds: originNanoseconds)
+        }
+        static var hasTransportActivity: Bool {
+            CompanionDetailedPerformance.testTransportAdmission?.hasTransportActivity ?? AnnexDetailedPerformanceAdmission.hasTransportActivity
+        }
+        static func drainTransport() -> (records: [Record], dropped: Record.Overflow) {
+            CompanionDetailedPerformance.testTransportAdmission?.drainTransport() ?? AnnexDetailedPerformanceAdmission.drainTransport()
+        }
+        static func isCurrent(_ receipt: AnnexPerformanceReceipt) -> Bool {
+            CompanionDetailedPerformance.testTransportAdmission?.isCurrent(receipt) ?? AnnexDetailedPerformanceAdmission.isCurrent(receipt)
+        }
+    }
+    #else
+    private typealias TransportAdmission = AnnexDetailedPerformanceAdmission
+    #endif
     static let preference = "localDetailedPerformanceCapture"
     // Remains opt-in unless exact-head paired smoothness/CPU evidence meets the
     // documented threshold. An explicit preference always wins over this default.
@@ -77,7 +101,7 @@ import UIKit
         canObserveChat && (typingStart != nil || scrollStart != nil || pendingKeyboard != nil || pendingStream != nil
             || (lastExternal != 0 && DispatchTime.now().uptimeNanoseconds - lastExternal < 1_000_000_000))
     }
-    static var hasPendingRecords: Bool { buffer.count > 0 || !buffer.dropped.isEmpty || AnnexDetailedPerformanceAdmission.hasTransportActivity }
+    static var hasPendingRecords: Bool { buffer.count > 0 || !buffer.dropped.isEmpty || TransportAdmission.hasTransportActivity }
 
     #if DEBUG
     static var testingScheduledCapture: Bool { flushTask != nil }
@@ -100,7 +124,7 @@ import UIKit
         generation &+= 1; flushTask?.cancel(); flushTask = nil
         streamPhases.removeAll(keepingCapacity: true); pendingKeyboard = nil; keyboardBegan = nil; keyboardCycle = nil; pendingStream = nil
         enabled = value; ready = false
-        AnnexDetailedPerformanceAdmission.setActive(false); resetPhaseJoins()
+        TransportAdmission.setActive(false); resetPhaseJoins()
         if let final { await persist(final) }
         if value && foreground { await prepare() }
     }
@@ -116,7 +140,7 @@ import UIKit
         foreground = value
         streamPhases.removeAll(keepingCapacity: true); pendingKeyboard = nil; keyboardBegan = nil; keyboardCycle = nil; pendingStream = nil
         generation &+= 1; flushTask?.cancel(); flushTask = nil; ready = false
-        AnnexDetailedPerformanceAdmission.setActive(false); resetPhaseJoins()
+        TransportAdmission.setActive(false); resetPhaseJoins()
         lastUsage = nil; lastMainCPU = 0; lastSample = 0
         if let final { await persist(final) }
         if value && enabled { await prepare() }
@@ -133,8 +157,8 @@ import UIKit
         guard !Task.isCancelled, admission == generation, enabled, foreground, !clearing, let material else { return }
         salt = material.salt; captureGeneration = material.captureGeneration; epoch = writerEpoch; ready = true
         coalescedStarted = DispatchTime.now().uptimeNanoseconds
-        AnnexDetailedPerformanceAdmission.configure(session: session, generation: material.captureGeneration, originNanoseconds: sessionOrigin)
-        AnnexDetailedPerformanceAdmission.setActive(true)
+        TransportAdmission.configure(session: session, generation: material.captureGeneration, originNanoseconds: sessionOrigin)
+        TransportAdmission.setActive(true)
         #if DEBUG
         let configuration: Record.Build.Configuration = .debug
         #else
@@ -200,7 +224,7 @@ import UIKit
     }
     static func beginUpdate(_ envelope: AnnexEnvelope, target resolveTarget: @autoclosure @MainActor () -> CompanionTarget?) -> Update? {
         guard let span = begin(), let receipt = envelope.performanceReceipt,
-              AnnexDetailedPerformanceAdmission.isCurrent(receipt) else { return nil }
+              TransportAdmission.isCurrent(receipt) else { return nil }
         let target = resolveTarget()
         let now = span.start
         if activeUpdates.count < 256 { activeUpdates.insert(receipt.ordinal) } else { phaseJoinsDropped &+= 1 }
@@ -259,7 +283,7 @@ import UIKit
         default: target = nil
         }
         let receipt = event.performanceReceipt
-        if let receipt, !AnnexDetailedPerformanceAdmission.isCurrent(receipt) { return }
+        if let receipt, !TransportAdmission.isCurrent(receipt) { return }
         let duration = DispatchTime.now().uptimeNanoseconds - token.start
         noteActivity(.eventApply, nanoseconds: duration)
         if let receipt {
@@ -318,7 +342,7 @@ import UIKit
     }
     static func armIfNeeded() {
         guard flushTask == nil, enabled, foreground, ready,
-              externalActivity != armedActivity || AnnexDetailedPerformanceAdmission.hasTransportActivity else { return }
+              externalActivity != armedActivity || TransportAdmission.hasTransportActivity else { return }
         armedActivity = externalActivity
         flushSequence &+= 1
         let admission = generation, sequence = flushSequence
@@ -342,7 +366,7 @@ import UIKit
     private static func takeCapture(forceCoalesced: Bool = false) -> Capture? {
         guard ready else { return nil }
         flushCoalesced(force: forceCoalesced)
-        let incoming = AnnexDetailedPerformanceAdmission.drainTransport()
+        let incoming = TransportAdmission.drainTransport()
         for record in incoming.records { buffer.insert(record) }
         var captured = buffer.take()
         captured.dropped.coalesced &+= incoming.dropped.coalesced
@@ -473,7 +497,7 @@ import UIKit
     static func invalidateForClear() {
         clearing = true
         generation &+= 1; flushTask?.cancel(); flushTask = nil; ready = false
-        AnnexDetailedPerformanceAdmission.setActive(false)
+        TransportAdmission.setActive(false)
         pendingKeyboard = nil; keyboardBegan = nil; keyboardCycle = nil; pendingStream = nil; streamPhases.removeAll(); resetActivity()
         buffer = .init(limits: .main); labels.removeAll(); projected.removeAll(); applicationExpected.removeAll(); activeUpdates.removeAll(); phaseJoinsDropped = 0; salt = nil; captureGeneration = nil; session = .random()
         sessionOrigin = DispatchTime.now().uptimeNanoseconds; externalActivity = 0; armedActivity = 0; lastExternal = 0

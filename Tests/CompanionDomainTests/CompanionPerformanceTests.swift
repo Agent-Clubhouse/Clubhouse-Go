@@ -7,10 +7,14 @@ import ClubhouseTransport
     private func withOwnIngress(_ operation: @MainActor (AnnexPerformanceIngress) async throws -> Void) async rethrows {
         let previous = CompanionPerformance.testWorkspaceIngress
         let previousEnabled = CompanionPerformance.enabled
+        let previousTransport = CompanionDetailedPerformance.testTransportAdmission
+        let transport = AnnexDetailedPerformanceAdmission.TestFixture()
+        CompanionDetailedPerformance.testTransportAdmission = transport
         let ingress = AnnexPerformanceIngress()
         CompanionPerformance.testWorkspaceIngress = ingress
         defer {
-            ingress.setActive(false)
+            ingress.setActive(false); transport.setActive(false)
+            CompanionDetailedPerformance.testTransportAdmission = previousTransport
             CompanionPerformance.testWorkspaceIngress = previous
             CompanionPerformance.enabled = previousEnabled
         }

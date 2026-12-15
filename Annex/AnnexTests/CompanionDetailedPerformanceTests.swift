@@ -3,6 +3,17 @@ import ClubhouseTransport
 @testable import ClubhouseGo
 
 @MainActor final class CompanionDetailedPerformanceTests: XCTestCase {
+    private var admissions: CompanionPerformanceTestAdmissions?
+    override func setUp() async throws {
+        try await super.setUp()
+        admissions = CompanionPerformanceTestAdmissions()
+    }
+    override func tearDown() async throws {
+        await admissions?.close()
+        admissions = nil
+        try await super.tearDown()
+    }
+
     private func blockMainThread() -> UInt64 {
         let start = DispatchTime.now().uptimeNanoseconds
         Thread.sleep(forTimeInterval: 0.15)
@@ -38,6 +49,16 @@ import ClubhouseTransport
     }
     func testSamplesDoNotRearmAndFirstRedrawAfterDrainWakesOutsideBody() async throws {
         try await withCapture { _, _, counter in
+            AnnexDetailedPerformanceAdmission.configure(session: .random(), generation: .random(), originNanoseconds: DispatchTime.now().uptimeNanoseconds)
+            AnnexDetailedPerformanceAdmission.setActive(true)
+            defer { AnnexDetailedPerformanceAdmission.setActive(false) }
+            let foreignWritten = await Task.detached {
+                let scope = AnnexDetailedPerformanceAdmission.beginNetwork(.catalog)
+                AnnexDetailedPerformanceAdmission.finishNetwork(scope, phase: .completed, bytes: 48)
+                return scope != nil
+            }.value
+            XCTAssertTrue(foreignWritten)
+            XCTAssertTrue(AnnexDetailedPerformanceAdmission.hasTransportActivity)
             try await Task.sleep(for: .milliseconds(1_500))
             XCTAssertFalse(CompanionDetailedPerformance.testingScheduledCapture)
             XCTAssertFalse(CompanionDetailedPerformance.hasPendingRecords)
@@ -89,6 +110,21 @@ import ClubhouseTransport
             XCTAssertEqual(frames.first?.callbacks, 1)
             XCTAssertEqual(frames.first?.maxGapMicroseconds, 16_667)
             XCTAssertEqual(CompanionDetailedPerformance.testingActivity, beforeDrain, "Coalesced drains cannot create external activity")
+            // Foreign activity must remain outside this capture, while own activity is never filtered.
+            XCTAssertTrue(AnnexDetailedPerformanceAdmission.hasTransportActivity)
+            let foreign = AnnexDetailedPerformanceAdmission.drainTransport()
+            XCTAssertTrue(foreign.records.contains { if case .network(let value) = $0.payload { value.endpoint == .catalog && value.bytes == 48 } else { false } })
+            await CompanionDetailedPerformance.flush()
+            XCTAssertFalse(CompanionDetailedPerformance.hasPendingRecords)
+            let owned = try XCTUnwrap(CompanionDetailedPerformance.testTransportAdmission)
+            let scope = try XCTUnwrap(owned.beginNetwork(.history))
+            owned.finishNetwork(scope, phase: .completed, bytes: 96)
+            XCTAssertTrue(CompanionDetailedPerformance.hasPendingRecords)
+            let ownRecords = owned.drainTransport()
+            XCTAssertEqual(ownRecords.records.count, 1)
+            XCTAssertTrue(ownRecords.dropped.isEmpty)
+            XCTAssertTrue(ownRecords.records.allSatisfy { if case .network(let value) = $0.payload { value.endpoint == .history && value.bytes == 96 } else { false } })
+            XCTAssertFalse(CompanionDetailedPerformance.hasPendingRecords)
         }
     }
     func testProjectionAndStorePhasesJoinExactLocalReceiptsWithoutPrivateText() async throws {
@@ -99,7 +135,7 @@ import ClubhouseTransport
                     "messageId": .string("PRIVATE_MESSAGE_7319"), "text": .string("PRIVATE_CHAT_TEXT_8234")])])
             @MainActor func incoming() throws -> CompanionEvent {
                 var envelope = AnnexEnvelope(type: "chat:event", payload: .object(["agentId": .string(target.agentID), "event": event]))
-                envelope.performanceReceipt = AnnexDetailedPerformanceAdmission.receipt(bytes: 420, receivedNanoseconds: DispatchTime.now().uptimeNanoseconds)
+                envelope.performanceReceipt = CompanionDetailedPerformance.testTransportAdmission?.receipt(bytes: 420, receivedNanoseconds: DispatchTime.now().uptimeNanoseconds)
                 let update = CompanionDetailedPerformance.beginUpdate(envelope, target: target)
                 let scope = CompanionDetailedPerformance.begin(), previousSession = projector.sessionID
                 projector.apply(event)
@@ -165,7 +201,7 @@ import ClubhouseTransport
             await CompanionDetailedPerformance.activate(true, store: store)
             let beforeClear = CompanionDetailedPerformance.begin()
             var oldEnvelope = AnnexEnvelope(type: "snapshot")
-            oldEnvelope.performanceReceipt = AnnexDetailedPerformanceAdmission.receipt(bytes: 1_700_000, receivedNanoseconds: DispatchTime.now().uptimeNanoseconds)
+            oldEnvelope.performanceReceipt = CompanionDetailedPerformance.testTransportAdmission?.receipt(bytes: 1_700_000, receivedNanoseconds: DispatchTime.now().uptimeNanoseconds)
             let oldFence = AnnexDiagnosticsCaptureFence.capture()
             try await CompanionPerformance.clearAll()
             XCTAssertFalse(AnnexDiagnosticsCaptureFence.isCurrent(oldFence))
@@ -173,7 +209,7 @@ import ClubhouseTransport
             XCTAssertNil(CompanionDetailedPerformance.beginUpdate(oldEnvelope, target: resolveTarget()), "Queued pre-Clear receipts cannot be relabeled into the new identity epoch")
             XCTAssertEqual(targetResolutions, 0, "A stale pre-Clear receipt cannot resolve its target")
             var admitted = AnnexEnvelope(type: "chat:event")
-            admitted.performanceReceipt = AnnexDetailedPerformanceAdmission.receipt(bytes: 42, receivedNanoseconds: DispatchTime.now().uptimeNanoseconds)
+            admitted.performanceReceipt = CompanionDetailedPerformance.testTransportAdmission?.receipt(bytes: 42, receivedNanoseconds: DispatchTime.now().uptimeNanoseconds)
             let update = CompanionDetailedPerformance.beginUpdate(admitted, target: resolveTarget())
             XCTAssertNotNil(update); XCTAssertEqual(targetResolutions, 1)
             CompanionDetailedPerformance.endUpdate(update)
