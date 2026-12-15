@@ -72,8 +72,11 @@ struct CompanionRootActionHandlers {
     }
 
     var settingsAction: CompanionAgentSettingsAction {
-        let openDetails: (@MainActor (CompanionTarget) -> Void)? = handlers.settingsOpenDetails == nil ? nil : { [weak self] target in
-            self?.handlers.settingsOpenDetails?(target)
+        var openDetails: (@MainActor (CompanionTarget) -> Void)? = nil
+        if handlers.settingsOpenDetails != nil {
+            openDetails = { [weak self] target in
+                self?.handlers.settingsOpenDetails?(target)
+            }
         }
         return CompanionAgentSettingsAction(
             identity: ObjectIdentifier(self),

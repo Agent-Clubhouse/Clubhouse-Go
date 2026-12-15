@@ -111,8 +111,11 @@ struct CompanionDispatcherHostedDebugProbes {
 
     var settingsAction: CompanionAgentSettingsAction? {
         guard let settings = actions.settings else { return nil }
-        let openDetails: (@MainActor (CompanionTarget) -> Void)? = settings.openDetails == nil ? nil : { [weak self] target in
-            self?.actions.settings?.openDetails?(target)
+        var openDetails: (@MainActor (CompanionTarget) -> Void)? = nil
+        if settings.openDetails != nil {
+            openDetails = { [weak self] target in
+                self?.actions.settings?.openDetails?(target)
+            }
         }
         return CompanionAgentSettingsAction(
             identity: ObjectIdentifier(self),
