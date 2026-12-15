@@ -3,6 +3,16 @@ import XCTest
 @MainActor final class DiagnosticSettingsTests: XCTestCase {
     /// Exercise the actual settings callbacks and reviewed JSON, including returning from a child sheet.
     /// A local mapper-only test could pass while these controls emitted nothing, or double-counted onAppear.
+    private func clearCapturedDiagnostics(_ app: XCUIApplication) {
+        let clear = app.buttons["Clear captured diagnostics"]
+        for _ in 0..<6 { if clear.isHittable { break }; app.swipeUp() }
+        XCTAssertTrue(clear.isHittable, "The existing Clear control must be reachable after scrolling")
+        clear.tap()
+        let capture = app.descendants(matching: .any).matching(identifier: "diagnostics.capture").firstMatch
+        for _ in 0..<6 { if capture.isHittable { break }; app.swipeDown() }
+        XCTAssertTrue(capture.isHittable)
+    }
+
     func testExplicitDiagnosticsActionsAreCountedOnceWithoutAppearanceEvents() throws {
         continueAfterFailure = false
         let app = launchReadyApplication(arguments: ["--diagnostics-ui-testing"])
@@ -58,7 +68,7 @@ import XCTest
         let capture = app.descendants(matching: .any).matching(identifier: "diagnostics.capture").firstMatch
         capture.tap()
         app.buttons["This session"].tap()
-        app.buttons["Clear captured diagnostics"].tap() // Discard the capture-mode configuration event.
+        clearCapturedDiagnostics(app) // Discard the capture-mode configuration event.
         diagnostics.buttons["Settings"].tap()
         XCTAssertTrue(settings.waitForExistence(timeout: 5))
         settings.buttons["settings-close"].tap()
@@ -120,12 +130,23 @@ import XCTest
         let detailed = app.switches["diagnostics.detailed-capture"]
         for _ in 0..<6 { if detailed.isHittable { break }; app.swipeUp() }
         XCTAssertTrue(detailed.isHittable)
-        if detailed.value as? String != "1" { detailed.tap() }
+        @MainActor func setDetailedCapture(_ value: Bool) {
+            let expected = value ? "1" : "0"
+            for _ in 0..<4 { if detailed.isHittable { break }; app.swipeDown() }
+            XCTAssertTrue(detailed.isHittable)
+            if detailed.value as? String != expected {
+                // The row contains a native switch; its label's center is inert.
+                detailed.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+            }
+            let matches = NSPredicate(format: "value == %@", expected)
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: matches, object: detailed)], timeout: 5), .completed)
+        }
+        setDetailedCapture(true)
         let review = app.buttons["Review local performance log"]
         let summary = app.descendants(matching: .any).matching(identifier: "diagnostics-performance-review").firstMatch
         let share = app.buttons["diagnostics-performance-share"]
-        let native = app.descendants(matching: .any).matching(identifier: "diagnostics-performance-native-share").firstMatch
-        func openReview() {
+        let native = app.otherElements["ActivityListView"]
+        @MainActor func openReview() {
             for _ in 0..<3 { if review.isHittable { break }; app.swipeUp() }
             XCTAssertTrue(review.wait(for: \.isEnabled, toEqual: true, timeout: 5))
             review.tap()
@@ -139,17 +160,16 @@ import XCTest
         openReview() // A cancelled review releases its one temporary artifact.
         share.tap()
         XCTAssertTrue(native.waitForExistence(timeout: 10))
-        let close = app.buttons.matching(NSPredicate(format: "label == 'Close'")).firstMatch
+        let close = app.buttons["header.closeButton"]
         XCTAssertTrue(close.isHittable); close.tap()
         XCTAssertTrue(native.waitForNonExistence(timeout: 10))
         XCTAssertTrue(summary.waitForNonExistence(timeout: 10))
         openReview() // A cancelled native share also releases the lease.
         app.buttons["Close"].tap()
-        let clear = app.buttons["Clear captured diagnostics"]
-        XCTAssertTrue(clear.waitForExistence(timeout: 5)); clear.tap()
+        clearCapturedDiagnostics(app)
         openReview() // Clear renews identities without leaving an exportBusy lease.
         app.buttons["Close"].tap()
-        if detailed.value as? String == "1" { detailed.tap() }
+        setDetailedCapture(false)
         openReview() // Frozen post-Clear records remain exportable after capture stops.
         app.buttons["Close"].tap()
         app.terminate()
@@ -189,7 +209,7 @@ import XCTest
         app.buttons["Review diagnostic export"].tap()
         XCTAssertTrue(app.navigationBars["Review export"].waitForExistence(timeout: 5))
         app.buttons["Close"].tap()
-        app.buttons["Clear captured diagnostics"].tap()
+        clearCapturedDiagnostics(app)
         XCTAssertFalse(app.buttons["Review diagnostic export"].isEnabled)
         capture.tap()
         app.buttons["Off"].tap()
