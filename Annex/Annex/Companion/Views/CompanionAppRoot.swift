@@ -534,7 +534,9 @@ import ClubhouseTransport
             let snapshot = service.pairingSnapshot()
             let registrations = if let readRegistrations { await readRegistrations() } else { await registry.all() }
             let current = Set(registrations.map { $0.host.hostID })
-            let removed = service.registeredHostIDs.subtracting(current)
+            // A pairing may have installed a host after this registry snapshot was read.
+            // A stale absence must not retire that newer transport or its voice binding.
+            let removed = service.registeredHostIDs.subtracting(current).filter { service.isCurrent(snapshot, hostID: $0) }
             // A host being paired is installed by its pairing (or by the re-sync when that pairing ends).
             let changed = registrations.filter { !service.hasRegistration($0) && !service.isPairing(hostID: $0.host.hostID) }
             for id in removed {

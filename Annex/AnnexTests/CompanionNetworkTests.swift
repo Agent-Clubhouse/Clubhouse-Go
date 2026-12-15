@@ -92,6 +92,27 @@ private actor NetworkServiceTransport: AnnexTransporting {
         #expect(reads.count == 3)
     }
 
+    @Test func staleEmptyRegistrationReadCannotRemoveACompletedPairing() async throws {
+        let runtime = CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false)
+        let reads = NetworkRegistrationReadGate([])
+        defer { reads.release(); runtime.store.stop() }
+        let first = Task { await runtime.syncNetworkRegistrations(readRegistrations: reads.read) }
+        for await _ in reads.entered { break }
+
+        let paired = try registration(NetworkServiceTransport(offersNetwork: false, network: view()))
+        defer { runtime.service.remove(hostID: paired.host.hostID) }
+        runtime.service.beginPairing(hostID: paired.host.hostID)
+        await runtime.service.register(paired, duringPairing: true)
+        #expect(!runtime.service.finishPairing(hostID: paired.host.hostID, committed: paired),
+                "A successful installed pairing does not queue another sync")
+        #expect(runtime.service.hasRegistration(paired))
+        reads.latest = [paired]
+        reads.release()
+        await first.value
+        #expect(reads.count == 1, "No follow-up trigger was needed for the completed pairing")
+        #expect(runtime.service.hasRegistration(paired), "A stale empty read must preserve the newer pairing")
+    }
+
     @Test func authenticatedNetworkEventAndEveryReconnectReadReachMembership() async throws {
         let service = CompanionLiveService()
         let transport = NetworkServiceTransport(offersNetwork: true, network: view())
