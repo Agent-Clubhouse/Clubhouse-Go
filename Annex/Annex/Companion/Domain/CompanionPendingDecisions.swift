@@ -111,7 +111,7 @@ struct CompanionDecisionPresentation: Equatable, Hashable, Sendable {
 
 extension CompanionStore {
     func decisionPresentation(_ decision: CompanionPendingDecision, target: CompanionTarget) -> CompanionDecisionPresentation {
-        .init(target: target, epoch: host(for: target)?.controlEpoch,
+        .init(target: target, epoch: hostMetadata(for: target)?.controlEpoch,
               sessionID: conversationDecisions(for: target).sessionID, decision: decision,
               attemptID: approvalAttemptID(decision.id, target: target), scopeGeneration: approvalScopeGeneration(for: target),
               connectionGeneration: approvalConnectionGeneration(hostID: target.hostID))
@@ -119,7 +119,7 @@ extension CompanionStore {
 
     func currentDecision(for presentation: CompanionDecisionPresentation) -> CompanionPendingDecision? {
         let decisions = conversationDecisions(for: presentation.target)
-        guard host(for: presentation.target)?.controlEpoch == presentation.epoch,
+        guard hostMetadata(for: presentation.target)?.controlEpoch == presentation.epoch,
               decisions.sessionID == presentation.sessionID,
               approvalScopeGeneration(for: presentation.target) == presentation.scopeGeneration else { return nil }
         return CompanionPendingDecision.pending(in: decisions.decisionItems)

@@ -339,7 +339,7 @@ struct CompanionConversationUsageSheet: View {
                         }
                     }
                     .padding(.vertical, 8)
-                    if store.host(for: target)?.connection.canOperate != true {
+                    if store.hostMetadata(for: target)?.connection.canOperate != true {
                         Text("Computer unavailable. Reported values may be out of date.")
                             .font(.subheadline).foregroundStyle(.secondary)
                             .accessibilityIdentifier("companion-context-offline-note")

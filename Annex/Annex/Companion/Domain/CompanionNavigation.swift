@@ -56,7 +56,7 @@ struct CompanionDispatcherDesktop: Identifiable, Codable, Equatable, Sendable {
 
 /// Each launch restores the last tab, not its navigation stack. Foregrounding keeps the current session.
 /// A saved Dispatch tab with no cached desktop report can resolve once, until any user interaction.
-struct CompanionNavigation {
+struct CompanionNavigation: Equatable {
     private(set) var tab: CompanionTab = .home
     private(set) var baseTab: CompanionTab = .home
     var paths: [CompanionTab: [CompanionRoute]] = [:]
@@ -88,6 +88,10 @@ struct CompanionNavigation {
     /// Resolve from the visible desktop's current catalog, rather than a cached desktop label or another chat.
     func dispatcherTitle(hosts: [CompanionHost]) -> String {
         hosts.first { $0.id == dispatcherHostID }?.dispatcherDisplayName
+            ?? dispatcherDesktops.first { $0.id == dispatcherHostID }?.displayName ?? CompanionDispatcher.name
+    }
+    func dispatcherTitle(metadata: CompanionHostMetadata?) -> String {
+        metadata?.dispatcherDisplayName
             ?? dispatcherDesktops.first { $0.id == dispatcherHostID }?.displayName ?? CompanionDispatcher.name
     }
     var visibleAgent: CompanionTarget? { paths[tab]?.last?.agent ?? (tab == .dispatcher && (paths[tab] ?? []).isEmpty ? dispatcherTarget : nil) }

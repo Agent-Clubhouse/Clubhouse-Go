@@ -516,10 +516,12 @@ extension CompanionStore {
 
     /// The Needs you badge: agents waiting on you on a connected desktop, helper and grant requests, and Dispatcher
     /// helpers' permission requests.
-    var needsYouCount: Int {
+    var needsYouCount: Int { needsYouCount(now: clock.now()) }
+
+    func needsYouCount(now: Date) -> Int {
         let operable = hosts.filter(\.connection.canOperate)
         return operable.flatMap(\.allAgents).filter { $0.status.needsYou }.count
-            + operable.reduce(0) { $0 + helperRequests(on: $1).count + grantRequests(on: $1).count + $1.dispatcherHelperPermissions.count }
+            + operable.reduce(0) { $0 + helperRequests(on: $1, now: now).count + grantRequests(on: $1, now: now).count + $1.dispatcherHelperPermissions.count }
     }
 
     /// A desktop's waiting grant requests, when it can take answers: unexpired ones whose agent is listed.
@@ -532,9 +534,11 @@ extension CompanionStore {
     }
 
     /// Chat shows the same waiting rows as Needs you, scoped to this agent's full desktop/project identity.
-    func grantRequests(for target: CompanionTarget, now: Date = Date()) -> [CompanionGrantRequest] {
-        guard let host = host(for: target), host.connection.canOperate else { return [] }
-        return grantRequests(on: host, now: now).filter { $0.agentTarget == target }
+    func grantRequests(for target: CompanionTarget, now: Date? = nil) -> [CompanionGrantRequest] {
+        let state = agentState(for: target)
+        _ = state.grantRequests
+        let currentNow = now ?? clock.now()
+        return state.allGrantRequests.filter { !$0.isExpired(at: currentNow) }
     }
 
     /// A desktop's waiting helper requests, when it can take answers: unexpired ones whose agent is listed.

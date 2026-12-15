@@ -49,7 +49,6 @@ struct CompanionConversationView: View, Equatable {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.companionPalette) private var palette
-    @Environment(\.companionOpenAgent) private var openAgent
     @Environment(\.companionAgentSettings) private var agentSettings
     @Environment(\.companionSendFeedback) private var sendFeedback
     @Environment(\.companionVoiceReturn) private var voiceReturn
@@ -79,7 +78,7 @@ struct CompanionConversationView: View, Equatable {
     private var target: CompanionTarget { agent.id }
     private var conversation: CompanionConversationChrome { store.conversationChrome(for: target) }
     private var decisions: CompanionConversationDecisionState { store.conversationDecisions(for: target) }
-    private var connection: CompanionConnection { store.host(for: target)?.connection ?? .offline }
+    private var connection: CompanionConnection { store.hostMetadata(for: target)?.connection ?? .offline }
     private var recoveryStatus: CompanionRecoveryStatus {
         .init(connection: connection, isLoading: decisions.isLoading,
               requiresResync: decisions.requiresResync, error: decisions.error)
@@ -100,17 +99,21 @@ struct CompanionConversationView: View, Equatable {
 
     private func recordHeaderSide(_ frame: CGRect, barWidth: CGFloat, leading: Bool, settled: Bool) {
         let inset = max(0, leading ? frame.minX : barWidth - frame.maxX)
+        var wroteState = false
         if leading {
-            if abs(headerLeadingOrigin - inset) > 0.25 { headerLeadingOrigin = inset }
-        } else if abs(headerTrailingInset - inset) > 0.25 { headerTrailingInset = inset }
-        if abs(headerBarWidth - barWidth) > 0.25 { headerBarWidth = barWidth }
+            if abs(headerLeadingOrigin - inset) > 0.25 { headerLeadingOrigin = inset; wroteState = true }
+        } else if abs(headerTrailingInset - inset) > 0.25 { headerTrailingInset = inset; wroteState = true }
+        if abs(headerBarWidth - barWidth) > 0.25 { headerBarWidth = barWidth; wroteState = true }
         // The floor only grows, so an item still sliding in during a push would narrow the title for good (#1126).
         // Only this side's own span: the other side's State may still hold the previous bar width's inset.
         if settled {
             var span = headerSpan
             span.record(side: Double(inset), leading: leading, barWidth: Double(barWidth))
-            if span != headerSpan { headerSpan = span }
+            if span != headerSpan { headerSpan = span; wroteState = true }
         }
+        #if DEBUG
+        if wroteState { CompanionConversationBuildProbe.recordHeaderSideStateWrite?(target) }
+        #endif
         headerOverflowMonitor.sampleAccepted()
     }
 
@@ -215,7 +218,7 @@ struct CompanionConversationView: View, Equatable {
             if let error = store.notices[.operation(target)] {
                 CompanionNoticeCard(text: error, style: .operationCard,
                                     textIdentifier: "companion-operation-error", dismiss: { store.dismissError(for: target) }) {
-                    if let other = store.otherMachineTarget(for: target), let machine = store.host(for: other)?.name {
+                    if let other = store.otherMachineTarget(for: target), let machine = store.hostMetadata(for: other)?.name {
                         Button("Open on \(machine)", systemImage: "arrow.up.right.square") { store.openOnOtherMachine(from: target) }
                             .font(.subheadline.weight(.semibold))
                     }
@@ -224,7 +227,7 @@ struct CompanionConversationView: View, Equatable {
             if showsAgentTerminal { CompanionAgentTerminalPane(store: store, target: target) }
             else {
                 timeline.companionContentPreviews(store: store, target: target, renderOnly: isPrewarming)
-                    .environment(\.companionSenderResolver, CompanionSenderResolver(host: store.host(for: target), hosts: store.hosts))
+                    .environment(\.companionSenderResolver, store.senderResolver(for: target))
             }
         }
         // The bottom bar reserves its real size before this boundary observes the safe region.
@@ -253,7 +256,13 @@ struct CompanionConversationView: View, Equatable {
                     }
                     .frame(maxWidth: .infinity)
                     .clipped()
-                    VStack(spacing: 0) { otherAgentBanner }
+                    VStack(spacing: 0) {
+                        CompanionConversationOtherAgentBanner(
+                            store: store,
+                            target: target,
+                            compactAccessibilityHeader: compactAccessibilityHeader
+                        )
+                    }
                         .frame(maxWidth: .infinity)
                 }
                 .padding(.top, verticalSizeClass == .compact ? 0 : Self.headerPillClearance)
@@ -289,8 +298,8 @@ struct CompanionConversationView: View, Equatable {
                 }
                 // Identity and actions draw their own palette cards, independently of native bar glass.
                 ToolbarItem(placement: .principal) {
-                    CompanionConversationIdentityButton(agent: agent, isExpanded: $showHeaderDetails,
-                                                        accessibilityLabel: headerAccessibilityLabel, reviewPosition: reviewPosition,
+                    CompanionConversationHeaderIdentity(store: store, agent: agent, contextName: contextName,
+                                                        isExpanded: $showHeaderDetails, reviewPosition: reviewPosition,
                                                         detailsLackRoom: headerDetailsLackRoom)
                         // Keep the native 16pt title clearance on both sides of the equal reservations.
                         .modifier(CompanionHeaderPrincipalWidth(maximumWidth: headerPrincipalWidth(available.size.width)))
@@ -428,7 +437,7 @@ struct CompanionConversationView: View, Equatable {
                                 Text(verbatim: "Ag").font(.caption.monospacedDigit()).lineLimit(1)
                                     .hidden().accessibilityHidden(true)
                             }
-                            activityLine
+                            CompanionConversationActivityLine(store: store, agent: agent)
                         }
                     }
                 }
@@ -459,19 +468,6 @@ struct CompanionConversationView: View, Equatable {
     private static let headerPillClearance: CGFloat = 8
 
     private var compactAccessibilityHeader: Bool { dynamicTypeSize.isAccessibilitySize && keyboardVisible }
-
-    private var headerAccessibilityLabel: String {
-        [agent.displayName, contextName, agent.status.label, headerActivityDetails,
-         agent.displayedChatAccess.map { "Access: \($0.label)" }]
-            .compactMap { $0 }.joined(separator: ", ")
-    }
-
-    private var headerActivityDetails: String? {
-        guard agent.status == .working,
-              let line = CompanionChatActivity.line(status: agent.status, turnStartedAt: agent.turnStartedAt,
-                                                    snapshot: conversation.activity, friendlyTools: false), line != agent.status.label else { return nil }
-        return line
-    }
 
     private var contextButton: some View {
         Button { showContextSettings = true } label: {
@@ -511,36 +507,8 @@ struct CompanionConversationView: View, Equatable {
     /// A sleeping agent shows the Wake bar; it holds no blank line above it.
     static func holdsGrace(_ status: CompanionAgentStatus) -> Bool { status != .sleeping }
 
-    /// A slim worker/activity footer stays above the composer; idle chats reserve no footer line.
-    private var activityLine: some View {
-        let live = connection.canOperate && !conversation.requiresResync && !conversation.isLoading
-        let ticking = live && agent.status == .working && agent.turnStartedAt != nil
-        return TimelineView(.periodic(from: .now, by: ticking ? 1 : 60)) { context in
-            if let activity = CompanionChatActivity.line(status: agent.status, turnStartedAt: agent.turnStartedAt, snapshot: conversation.activity, now: context.date) {
-                HStack(spacing: 4) {
-                    Text(agent.displayName).lineLimit(1).truncationMode(.tail).layoutPriority(-1)
-                    Text("·")
-                    Text(live ? activity : "Last seen \(agent.status.label.lowercased())")
-                        .lineLimit(1).truncationMode(.tail)
-                }
-                .font(.caption.monospacedDigit()).foregroundStyle(Color(palette.secondaryLabel))
-                // One element for VoiceOver: who is working and on what, without the separator.
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(agent.displayName), \(live ? (rawActivity(at: context.date) ?? activity) : "Last seen \(agent.status.label.lowercased())")")
-                .accessibilityAddTraits(.isStaticText)
-                .accessibilityIdentifier("companion-chat-activity")
-            }
-        }
-    }
-
-    /// The activity with the tool's full identifier, for VoiceOver; the visible line shows its friendly label.
-    private func rawActivity(at date: Date) -> String? {
-        CompanionChatActivity.line(status: agent.status, turnStartedAt: agent.turnStartedAt, snapshot: conversation.activity,
-                                   now: date, friendlyTools: false)
-    }
-
     private var contextName: String {
-        guard let host = store.host(for: target) else { return "Computer unavailable" }
+        guard let host = store.hostMetadata(for: target) else { return "Computer unavailable" }
         // The Dispatcher has no project; its own name stands in.
         return "\(host.name) / \(store.projectName(for: target) ?? "Project")"
     }
@@ -563,39 +531,13 @@ struct CompanionConversationView: View, Equatable {
     private var connectionBanner: some View {
         let presentedTarget = target
         #if DEBUG
-        let banner = CompanionRecoveryStatusView(status: recoveryStatus, hostName: store.host(for: target)?.name, initiallyShowsDetails: initiallyShowsRecoveryDetails,
+        let banner = CompanionRecoveryStatusView(status: recoveryStatus, hostName: store.hostMetadata(for: target)?.name, initiallyShowsDetails: initiallyShowsRecoveryDetails,
                                                  onRetry: recoveryRetryAction)
         #else
-        let banner = CompanionRecoveryStatusView(status: recoveryStatus, hostName: store.host(for: target)?.name, onRetry: recoveryRetryAction)
+        let banner = CompanionRecoveryStatusView(status: recoveryStatus, hostName: store.hostMetadata(for: target)?.name, onRetry: recoveryRetryAction)
         #endif
         // Reset only recovery presentation when a retained page becomes inactive; never reset transcript identity.
         return banner.id(CompanionRecoveryPresentationID(target: presentedTarget, isActive: showsActions && isVisible != false))
-    }
-
-    /// While the app is open there are no system banners, so another agent that needs you shows here.
-    @ViewBuilder private var otherAgentBanner: some View {
-        // Compare by agent, not list entry: a desktop can list one agent under more than one project.
-        if let other = store.allAgents.first(where: { $0.status.needsYou && ($0.id.agentID != target.agentID || $0.id.hostID != target.hostID) }) {
-            if compactAccessibilityHeader {
-                // Keep the other chat actionable without letting its banner consume this chat's viewport.
-                Button { openAgent(other.id) } label: {
-                    Label("\(other.name) \(other.status == .failed ? "hit an error" : "needs you")", systemImage: other.status.symbol)
-                        .font(.caption).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 16).frame(minHeight: 44)
-                        .companionFloatingSurface(interactive: true)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("View \(other.name), \(other.status == .failed ? "hit an error" : "needs you")")
-                .padding(.horizontal, 16).padding(.bottom, 6)
-            } else {
-                CompanionGlassBanner(systemImage: other.status.symbol,
-                                     text: Text("**\(other.name)** \(other.status == .failed ? "hit an error" : "needs you")")) {
-                    Button("View") { openAgent(other.id) }
-                        .accessibilityLabel("View \(other.name)")
-                }
-                .padding(.bottom, 6)
-            }
-        }
     }
 
     /// Read here, in this view's body, so the transcript's body never observes `store.hosts` (#1127).
@@ -604,7 +546,7 @@ struct CompanionConversationView: View, Equatable {
         return .init(canRetry: store.canSend(target),
                      canRemoveQueued: store.canOperate(target) && agent.capabilities.contains(.removeQueued) && !pending,
                      canRespond: canRespond, persistentApprovals: store.canAnswerPersistentApprovals(target),
-                     hostName: store.host(for: target)?.name,
+                     hostName: store.hostMetadata(for: target)?.name,
                      richContentAvailable: store.richContentAvailable(for: target),
                      richContentUnavailableMessage: store.richContentUnavailableMessage(for: target),
                      recoveryIsVisible: recoveryStatus.isVisible)
@@ -1942,4 +1884,111 @@ private struct CompanionConversationLoadIdentity: Hashable {
 private struct CompanionReadingLayoutIdentity: Hashable {
     let revision: UUID
     let bookmark: ObjectIdentifier
+}
+
+/// Keeps `conversationChrome.activity` observation inside the toolbar identity button so tool/message
+/// activity changes do not invalidate `CompanionConversationView.body` or its footer/composer/previews.
+private struct CompanionConversationHeaderIdentity: View {
+    @Bindable var store: CompanionStore
+    let agent: CompanionAgent
+    let contextName: String
+    @Binding var isExpanded: Bool
+    var reviewPosition: String?
+    var detailsLackRoom: Bool
+
+    private var accessibilityLabel: String {
+        let activityDetails: String? = {
+            guard agent.status == .working,
+                  let line = CompanionChatActivity.line(status: agent.status, turnStartedAt: agent.turnStartedAt,
+                                                        snapshot: store.conversationChrome(for: agent.id).activity,
+                                                        friendlyTools: false),
+                  line != agent.status.label else { return nil }
+            return line
+        }()
+        return [agent.displayName, contextName, agent.status.label, activityDetails,
+                agent.displayedChatAccess.map { "Access: \($0.label)" }]
+            .compactMap { $0 }.joined(separator: ", ")
+    }
+
+    var body: some View {
+        CompanionConversationIdentityButton(agent: agent, isExpanded: $isExpanded,
+                                            accessibilityLabel: accessibilityLabel, reviewPosition: reviewPosition,
+                                            detailsLackRoom: detailsLackRoom)
+    }
+}
+
+/// Keeps `conversationChrome.activity` observation inside the single-line activity caption so tool
+/// and message updates do not invalidate `CompanionConversationView.body` or `CompanionConversationComposer`.
+private struct CompanionConversationActivityLine: View {
+    @Bindable var store: CompanionStore
+    let agent: CompanionAgent
+    @Environment(\.companionPalette) private var palette
+
+    private var target: CompanionTarget { agent.id }
+
+    private func rawActivity(at date: Date, snapshot: CompanionChatActivity.Snapshot) -> String? {
+        CompanionChatActivity.line(status: agent.status, turnStartedAt: agent.turnStartedAt, snapshot: snapshot,
+                                   now: date, friendlyTools: false)
+    }
+
+    var body: some View {
+        let chrome = store.conversationChrome(for: target)
+        let connection = store.hostMetadata(for: target)?.connection ?? .offline
+        let live = connection.canOperate && !chrome.requiresResync && !chrome.isLoading
+        let ticking = live && agent.status == .working && agent.turnStartedAt != nil
+        TimelineView(.periodic(from: .now, by: ticking ? 1 : 60)) { context in
+            if let activity = CompanionChatActivity.line(status: agent.status, turnStartedAt: agent.turnStartedAt, snapshot: chrome.activity, now: context.date) {
+                HStack(spacing: 4) {
+                    Text(agent.displayName).lineLimit(1).truncationMode(.tail).layoutPriority(-1)
+                    Text("·")
+                    Text(live ? activity : "Last seen \(agent.status.label.lowercased())")
+                        .lineLimit(1).truncationMode(.tail)
+                }
+                .font(.caption.monospacedDigit()).foregroundStyle(Color(palette.secondaryLabel))
+                // One element for VoiceOver: who is working and on what, without the separator.
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(agent.displayName), \(live ? (rawActivity(at: context.date, snapshot: chrome.activity) ?? activity) : "Last seen \(agent.status.label.lowercased())")")
+                .accessibilityAddTraits(.isStaticText)
+                .accessibilityIdentifier("companion-chat-activity")
+            }
+        }
+    }
+}
+
+/// While the app is open there are no system banners, so another agent that needs you shows here.
+/// Isolated from `CompanionConversationView.body` so `store.needsYouBannerAgents` updates render immediately
+/// without rebuilding the conversation, composer, or content previews.
+private struct CompanionConversationOtherAgentBanner: View {
+    @Bindable var store: CompanionStore
+    let target: CompanionTarget
+    let compactAccessibilityHeader: Bool
+    @Environment(\.companionOpenAgent) private var openAgent
+
+    var body: some View {
+        // Compare by agent, not list entry: a desktop can list one agent under more than one project.
+        if let other = store.needsYouBannerAgents.first(where: { $0.id.agentID != target.agentID || $0.id.hostID != target.hostID }) {
+            #if DEBUG
+            let _ = CompanionConversationBuildProbe.recordOtherAgentBanner?(other.id)
+            #endif
+            if compactAccessibilityHeader {
+                // Keep the other chat actionable without letting its banner consume this chat's viewport.
+                Button { openAgent(other.id) } label: {
+                    Label("\(other.name) \(other.status == .failed ? "hit an error" : "needs you")", systemImage: other.status.symbol)
+                        .font(.caption).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16).frame(minHeight: 44)
+                        .companionFloatingSurface(interactive: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("View \(other.name), \(other.status == .failed ? "hit an error" : "needs you")")
+                .padding(.horizontal, 16).padding(.bottom, 6)
+            } else {
+                CompanionGlassBanner(systemImage: other.status.symbol,
+                                     text: Text("**\(other.name)** \(other.status == .failed ? "hit an error" : "needs you")")) {
+                    Button("View") { openAgent(other.id) }
+                        .accessibilityLabel("View \(other.name)")
+                }
+                .padding(.bottom, 6)
+            }
+        }
+    }
 }
