@@ -4,6 +4,24 @@ import ClubhouseTransport
 @testable import ClubhouseGo
 
 @MainActor final class CompanionPerformanceTests: XCTestCase {
+    private var previousWorkspaceIngress: AnnexPerformanceIngress?
+    private var previousPerformanceEnabled = true
+
+    override func setUp() async throws {
+        try await super.setUp()
+        previousWorkspaceIngress = CompanionPerformance.testWorkspaceIngress
+        previousPerformanceEnabled = CompanionPerformance.enabled
+        CompanionPerformance.testWorkspaceIngress = AnnexPerformanceIngress()
+    }
+
+    override func tearDown() async throws {
+        await CompanionPerformance.activate(false)
+        CompanionPerformance.testWorkspaceIngress?.setActive(false)
+        CompanionPerformance.testWorkspaceIngress = previousWorkspaceIngress
+        CompanionPerformance.enabled = previousPerformanceEnabled
+        try await super.tearDown()
+    }
+
     /// Synchronous on purpose: this is a real main-thread block, not an async delay.
     private func blockMainThread() -> Double {
         XCTAssertTrue(Thread.isMainThread)

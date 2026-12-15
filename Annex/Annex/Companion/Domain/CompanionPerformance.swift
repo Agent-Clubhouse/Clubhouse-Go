@@ -25,6 +25,9 @@ import ClubhouseTransport
     static var testWorkspaceIngress: AnnexPerformanceIngress?
     #endif
     private static var workspaceIngress: AnnexPerformanceIngress {
+        #if DEBUG
+        if let testWorkspaceIngress { return testWorkspaceIngress }
+        #endif
         return .shared
     }
     private static func updateAdmission() {
