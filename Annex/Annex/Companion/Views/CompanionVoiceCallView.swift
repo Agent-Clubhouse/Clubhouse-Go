@@ -1259,6 +1259,8 @@ struct CompanionVoiceHost: ViewModifier {
         let showingVoiceReturn = voice.phase.holdsMicrophone && minimized
         let activeCallID = voice.callInstanceID
         let activePresentationID = returnPresentationID
+        let presentationBinding = $returnPresentationID
+        let minimizedBinding = $minimized
         content
             .environment(\.companionVoiceStart, enabled ? CompanionVoiceStartAction(availability: availability) { requested in
                 guard !voice.phase.holdsMicrophone else { minimized = false; return }
@@ -1285,9 +1287,10 @@ struct CompanionVoiceHost: ViewModifier {
                     presentationID: activePresentationID,
                     show: {
                         guard voice.callInstanceID == activeCallID,
+                              presentationBinding.wrappedValue == activePresentationID,
                               voice.phase.holdsMicrophone,
-                              minimized else { return }
-                        minimized = false
+                              minimizedBinding.wrappedValue else { return }
+                        minimizedBinding.wrappedValue = false
                     }
                 ) : nil)
             .environment(\.companionVoiceController, voice)
