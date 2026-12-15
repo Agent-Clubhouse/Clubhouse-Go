@@ -8,8 +8,33 @@ private struct CompanionPaletteKey: EnvironmentKey {
     static let defaultValue = CompanionPalette(theme: .clubhouse, dark: true)
 }
 
+/// Opens another agent's conversation from anywhere, replacing the one on screen.
+/// Bridged instances carry a stable identity so ancestor rebuilds do not diff SwiftUI's environment across rows.
+struct CompanionOpenAgentAction: Equatable {
+    private let handler: @MainActor (CompanionTarget) -> Void
+    private let identity: ObjectIdentifier?
+
+    init(_ handler: @escaping @MainActor (CompanionTarget) -> Void) {
+        self.handler = handler
+        self.identity = nil
+    }
+
+    init(identity: ObjectIdentifier, _ handler: @escaping @MainActor (CompanionTarget) -> Void) {
+        self.handler = handler
+        self.identity = identity
+    }
+
+    @MainActor func callAsFunction(_ target: CompanionTarget) {
+        handler(target)
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.identity != nil && lhs.identity == rhs.identity
+    }
+}
+
 private struct CompanionOpenAgentKey: EnvironmentKey {
-    static let defaultValue: @MainActor (CompanionTarget) -> Void = { _ in }
+    static let defaultValue = CompanionOpenAgentAction { _ in }
 }
 
 extension EnvironmentValues {
@@ -18,7 +43,7 @@ extension EnvironmentValues {
         set { self[CompanionPaletteKey.self] = newValue }
     }
     /// Opens another agent's conversation from anywhere, replacing the one on screen.
-    var companionOpenAgent: @MainActor (CompanionTarget) -> Void {
+    var companionOpenAgent: CompanionOpenAgentAction {
         get { self[CompanionOpenAgentKey.self] }
         set { self[CompanionOpenAgentKey.self] = newValue }
     }

@@ -54,6 +54,7 @@ struct CompanionRootView: View {
     @State private var decisionsLifetime: CompanionStateLifetime<CompanionDecisionQueue>
     private var decisions: CompanionDecisionQueue { decisionsLifetime.value }
     @State private var dispatcherHostedLifetime: CompanionStateLifetime<CompanionDispatcherHostedState> = CompanionStateLifetime { CompanionDispatcherHostedState() }
+    @State private var rootActionBridgeLifetime: CompanionStateLifetime<CompanionRootActionBridge> = CompanionStateLifetime { CompanionRootActionBridge() }
 
     init(store: CompanionStore, preferences: CompanionPreferences, onPair: @escaping () -> Void, onSettings: @escaping () -> Void, isPreview: Bool = false, pairedHostIDs: Set<String>? = nil, externalLaunchReady: Bool = false, externalLaunchRestoreFailed: Bool = false) {
         _store = Bindable(store)
@@ -310,19 +311,42 @@ struct CompanionRootView: View {
     }
 
     private func rootActions<Content: View>(_ content: Content) -> some View {
-        let settings = CompanionAgentSettingsAction(canOpen: { [store] in store.canEditSettings($0) },
-            open: { settingsTarget = $0 }, openDetails: { detailsTarget = $0 })
-        let wake = CompanionAgentWakeAction(choices: { [store] in store.mayWake($0) ? store.wakeChoices(for: $0) : [] },
-            wake: { [store] target, choice in Task { await store.wake(target, choice) } })
-        let terminalAction = CompanionTerminalAction(availability: { [store] in store.terminalAvailability($0) }, open: { terminal = $0 })
+        let store = self.store
+        let preferences = self.preferences
+        let navigationBinding = $navigation
+        let settingsBinding = $settingsTarget
+        let detailsBinding = $detailsTarget
+        let reviewBinding = $review
+        let terminalBinding = $terminal
+        let contentPreviewBinding = $contentPreview
+        let bridge = rootActionBridgeLifetime.value
+        bridge.update(
+            openAgent: { target in
+                var current = navigationBinding.wrappedValue
+                current.open(target, hosts: store.hosts, projects: store.projectEntries)
+                navigationBinding.wrappedValue = current
+                Self.mirrorSelection(navigation: current, store: store, preferences: preferences)
+                preferences.lastHostID = target.hostID
+            },
+            settingsCanOpen: { store.canEditSettings($0) },
+            settingsOpen: { settingsBinding.wrappedValue = $0 },
+            settingsOpenDetails: { detailsBinding.wrappedValue = $0 },
+            wakeChoices: { store.mayWake($0) ? store.wakeChoices(for: $0) : [] },
+            wake: { target, choice in Task { await store.wake(target, choice) } },
+            openReview: { reviewBinding.wrappedValue = $0 },
+            terminalAvailability: { store.terminalAvailability($0) },
+            terminalOpen: { terminalBinding.wrappedValue = $0 },
+            rootContentPreviewOpen: { contentPreviewBinding.wrappedValue = $0 },
+            rootContentPreviewDismiss: { target in
+                if contentPreviewBinding.wrappedValue?.target == target { contentPreviewBinding.wrappedValue = nil }
+            },
+            voiceReturnShow: voiceReturn?.show
+        )
         let rootContentPreview: CompanionRootContentPreviewAction? = {
             #if DEBUG
             if contentPreviewUsesLocalPresentation { return nil }
             #endif
-            return CompanionRootContentPreviewAction(
-                open: { contentPreview = $0 },
-                dismissForTarget: { target in if contentPreview?.target == target { contentPreview = nil } }
-            )
+            return bridge.rootContentPreviewAction
         }()
         return content
         .environment(\.scenePhase, scenePhase)
@@ -330,13 +354,13 @@ struct CompanionRootView: View {
         .environment(\.layoutDirection, layoutDirection)
         .companionTheme(preferences.sharedTheme(hostThemes: store.hostThemes))
         .environment(\.companionHelperLabels, store.helperRoutingLabelsByHost)
-        .environment(\.companionOpenAgent) { target in open(target) }
-        .environment(\.companionAgentSettings, settings)
-        .environment(\.companionAgentWake, wake)
-        .environment(\.companionOpenReview) { review = $0 }
-        .environment(\.companionTerminal, terminalAction)
+        .environment(\.companionOpenAgent, bridge.openAgentAction)
+        .environment(\.companionAgentSettings, bridge.settingsAction)
+        .environment(\.companionAgentWake, bridge.wakeAction)
+        .environment(\.companionOpenReview, bridge.openReviewAction)
+        .environment(\.companionTerminal, bridge.terminalAction)
         .environment(\.companionRootContentPreview, rootContentPreview)
-        .environment(\.companionVoiceReturn, voiceReturn)
+        .environment(\.companionVoiceReturn, bridge.voiceReturnAffordance(from: voiceReturn))
         #if DEBUG
         .environment(\.companionLayoutProbe, layoutProbe)
         .environment(\.companionContentPresenterProbe, contentPresenterProbe)
@@ -612,6 +636,10 @@ struct CompanionRootView: View {
     }
 
     private func mirrorSelection() {
+        Self.mirrorSelection(navigation: navigation, store: store, preferences: preferences)
+    }
+
+    private static func mirrorSelection(navigation: CompanionNavigation, store: CompanionStore, preferences: CompanionPreferences) {
         if preferences.lastTab != navigation.tab { preferences.lastTab = navigation.tab }
         let target = navigation.visibleAgent
         if let target, store.agent(for: target) != nil { preferences.recordOpenedAgent(target) }
@@ -1304,7 +1332,7 @@ struct CompanionHomeView: View {
     private func dispatcherRow(for host: CompanionHost) -> some View {
         let hostTag: String? = multipleHosts ? host.name : nil
         let activity: CompanionCapturedActivity? = host.dispatcherAgent.flatMap { display?.dispatcherActivity[$0.id] }
-        let openAgent: (@MainActor (CompanionTarget) -> Void)?
+        let openAgent: CompanionOpenAgentAction?
         if display == nil {
             openAgent = nil
         } else {
@@ -1816,7 +1844,7 @@ struct CompanionDispatcherRow: View {
     var capturedActivity: CompanionCapturedActivity? = nil
     /// Home passes the captured execution handle explicitly. The frozen branch has no
     /// open-agent Environment reader for Root's changing closure to invalidate directly.
-    var capturedOpenAgent: (@MainActor (CompanionTarget) -> Void)? = nil
+    var capturedOpenAgent: CompanionOpenAgentAction? = nil
     #if DEBUG
     @Environment(\.companionHomeBuildCounting) private var countsHomeBuilds
     #endif
@@ -1862,7 +1890,7 @@ private struct CompanionDispatcherRowContent: View, Equatable {
     let host: CompanionHost
     let hostTag: String?
     let detail: String?
-    let openAgent: @MainActor (CompanionTarget) -> Void
+    let openAgent: CompanionOpenAgentAction
     @Environment(\.companionPalette) private var palette
     #if DEBUG
     @Environment(\.companionHomeBuildCounting) private var countsHomeBuilds

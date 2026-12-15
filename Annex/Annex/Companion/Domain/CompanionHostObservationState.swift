@@ -80,6 +80,36 @@ nonisolated struct CompanionNeedsYouBannerAgent: Identifiable, Equatable, Sendab
     var status: CompanionAgentStatus
 }
 
+/// Lightweight identity-only fingerprint for `CompanionSenderResolver`.
+/// Excludes status, subtitle, activity, and capabilities so bystander status ticks skip rebuilding
+/// the 84-agent sender dictionaries altogether.
+private nonisolated struct CompanionSenderDirectoryFingerprint: Equatable, Sendable {
+    struct RemoteHost: Equatable, Sendable {
+        var hostID: String
+        var hostName: String
+        var agents: [CompanionSenderIdentity]
+    }
+
+    var hostID: String
+    var localAgents: [CompanionSenderIdentity]
+    var remoteHosts: [RemoteHost]
+
+    init(host: CompanionHost, hosts: [CompanionHost]) {
+        let ownID = host.id.lowercased()
+        hostID = ownID
+        localAgents = host.allAgents.map(CompanionSenderIdentity.init(agent:))
+        var remotes: [RemoteHost] = []
+        for other in hosts where other.id.lowercased() != ownID {
+            remotes.append(RemoteHost(
+                hostID: other.id.lowercased(),
+                hostName: other.name,
+                agents: other.allAgents.map(CompanionSenderIdentity.init(agent:))
+            ))
+        }
+        remoteHosts = remotes
+    }
+}
+
 /// Per-host observable slice lazily created by `CompanionStore` for open views.
 /// Separates host metadata, project names, Dispatcher settings, and static sender identities from `store.hosts`.
 @MainActor @Observable final class CompanionHostState {
@@ -90,11 +120,13 @@ nonisolated struct CompanionNeedsYouBannerAgent: Identifiable, Equatable, Sendab
     private(set) var projectNames: [String: String]
     private(set) var dispatcherSettings: CompanionDispatcherSettings?
     private(set) var senderResolver: CompanionSenderResolver
+    @ObservationIgnored private var senderDirectoryFingerprint: CompanionSenderDirectoryFingerprint?
 
     init(host: CompanionHost?, allHosts: [CompanionHost]) {
         metadata = host.map(CompanionHostMetadata.init)
         projectNames = Self.makeProjectNames(host)
         dispatcherSettings = host?.dispatcherSettings
+        senderDirectoryFingerprint = host.map { CompanionSenderDirectoryFingerprint(host: $0, hosts: allHosts) }
         senderResolver = CompanionSenderResolver(host: host, hosts: allHosts)
     }
 
@@ -105,8 +137,12 @@ nonisolated struct CompanionNeedsYouBannerAgent: Identifiable, Equatable, Sendab
         if projectNames != nextProjectNames { projectNames = nextProjectNames }
         let nextSettings = host?.dispatcherSettings
         if dispatcherSettings != nextSettings { dispatcherSettings = nextSettings }
-        let nextResolver = CompanionSenderResolver(host: host, hosts: allHosts)
-        if senderResolver != nextResolver { senderResolver = nextResolver }
+        let nextFingerprint = host.map { CompanionSenderDirectoryFingerprint(host: $0, hosts: allHosts) }
+        if senderDirectoryFingerprint != nextFingerprint {
+            senderDirectoryFingerprint = nextFingerprint
+            let nextResolver = CompanionSenderResolver(host: host, hosts: allHosts)
+            if senderResolver != nextResolver { senderResolver = nextResolver }
+        }
     }
 
     private static func makeProjectNames(_ host: CompanionHost?) -> [String: String] {

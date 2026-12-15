@@ -1083,10 +1083,29 @@ struct CompanionVoiceRoutePicker: UIViewRepresentable {
 }
 
 /// Root-owned call state injected into the actual navigation stacks, never a root overlay.
-struct CompanionVoiceReturnAffordance {
+struct CompanionVoiceReturnAffordance: Equatable {
     let voice: CompanionVoiceController
     let name: String
     let show: () -> Void
+    private let identity: ObjectIdentifier?
+
+    init(voice: CompanionVoiceController, name: String, show: @escaping () -> Void) {
+        self.voice = voice
+        self.name = name
+        self.show = show
+        self.identity = nil
+    }
+
+    init(voice: CompanionVoiceController, name: String, identity: ObjectIdentifier, show: @escaping () -> Void) {
+        self.voice = voice
+        self.name = name
+        self.show = show
+        self.identity = identity
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.voice === rhs.voice && lhs.name == rhs.name && lhs.identity != nil && lhs.identity == rhs.identity
+    }
 }
 
 /// A bounded capsule in the current stack's bottom safe-area inset, above its tab bar.

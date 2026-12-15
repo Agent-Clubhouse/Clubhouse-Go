@@ -1755,7 +1755,7 @@
     "CompanionHostState": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Domain/CompanionHostObservationState.swift",
-      "reason": "Per-host @Observable slice storing only Sendable value snapshots (optional CompanionHostMetadata, String projectNames dictionary, optional CompanionDispatcherSettings, and CompanionSenderResolver). No closures, tasks, Store references or UI owners; empty nonisolated deinit releases value storage safely off-main.",
+      "reason": "Per-host @Observable slice storing only Sendable value snapshots (optional CompanionHostMetadata, String projectNames dictionary, optional CompanionDispatcherSettings, CompanionSenderResolver, and an ignored CompanionSenderDirectoryFingerprint value key). No closures, tasks, Store references or UI owners; empty nonisolated deinit releases value storage safely off-main.",
       "surface": {
         "bases": [],
         "nestedValueProperties": {},
@@ -1763,11 +1763,26 @@
           "dispatcherSettings": "CompanionDispatcherSettings ?",
           "metadata": "CompanionHostMetadata ?",
           "projectNames": "[ String : String ]",
+          "senderDirectoryFingerprint": "CompanionSenderDirectoryFingerprint ?",
           "senderResolver": "CompanionSenderResolver"
         },
         "storageMacros": [
           "@ Observable"
         ]
+      }
+    },
+    "CompanionRootActionBridge": {
+      "policy": "main_actor_task",
+      "source": "Annex/Annex/Companion/Views/CompanionRootActionBridge.swift",
+      "reason": "Stable-identity reference holder for CompanionRootView's closure-bearing environment actions. Holds a single CompanionRootActionHandlers struct whose closures capture only independent SwiftUI @State bindings and Store/Preferences (never self, CompanionStateLifetime, or this bridge). Environment action wrappers capture self weakly. Nonisolated deinit transfers handlers into a real MainActor Task with withExtendedLifetime so bindings and closures retire on MainActor.",
+      "deinit": "nonisolated deinit { Task { @ MainActor [ handlers ] in withExtendedLifetime ( handlers ) { } } }",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "handlers": "CompanionRootActionHandlers"
+        },
+        "storageMacros": []
       }
     },
     "CompanionAgentState": {

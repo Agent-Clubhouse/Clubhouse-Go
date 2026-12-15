@@ -29,11 +29,11 @@ struct CompanionNeedsYouRenderSnapshot: Equatable, Sendable {
 /// Captured environment callbacks held only while a route is pushed over Needs you.
 /// Replaces incoming `CompanionRootView.rootActions` closure churn with the same captured values.
 struct CompanionNeedsYouFrozenActions {
-    var openAgent: @MainActor (CompanionTarget) -> Void = { _ in }
+    var openAgent: CompanionOpenAgentAction = CompanionOpenAgentAction { _ in }
     var settings: CompanionAgentSettingsAction? = nil
     var wake: CompanionAgentWakeAction? = nil
     var terminal: CompanionTerminalAction? = nil
-    var openReview: (@MainActor (CompanionReviewLaunch) -> Void)? = nil
+    var openReview: CompanionOpenReviewAction? = nil
     var rootContentPreview: CompanionRootContentPreviewAction? = nil
     var voiceReturn: CompanionVoiceReturnAffordance? = nil
 }

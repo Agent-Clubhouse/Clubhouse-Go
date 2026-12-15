@@ -91,11 +91,62 @@ struct CompanionDispatcherHostedDebugProbes {
 
     var voiceReturn: CompanionVoiceReturnAffordance? {
         _ = voiceReturnKey
-        return storedVoiceReturn
+        guard let stored = storedVoiceReturn else { return nil }
+        return CompanionVoiceReturnAffordance(voice: stored.voice, name: stored.name, identity: ObjectIdentifier(self)) { [weak self] in
+            self?.storedVoiceReturn?.show()
+        }
+    }
+
+    var openAgentAction: CompanionOpenAgentAction {
+        CompanionOpenAgentAction(identity: ObjectIdentifier(self)) { [weak self] target in
+            self?.actions.openAgent(target)
+        }
+    }
+
+    var openReviewAction: CompanionOpenReviewAction {
+        CompanionOpenReviewAction(identity: ObjectIdentifier(self)) { [weak self] launch in
+            self?.actions.openReview(launch)
+        }
+    }
+
+    var settingsAction: CompanionAgentSettingsAction? {
+        guard let settings = actions.settings else { return nil }
+        let openDetails: (@MainActor (CompanionTarget) -> Void)? = settings.openDetails == nil ? nil : { [weak self] target in
+            self?.actions.settings?.openDetails?(target)
+        }
+        return CompanionAgentSettingsAction(
+            identity: ObjectIdentifier(self),
+            canOpen: { [weak self] target in self?.actions.settings?.canOpen(target) ?? false },
+            open: { [weak self] target in self?.actions.settings?.open(target) },
+            openDetails: openDetails
+        )
+    }
+
+    var wakeAction: CompanionAgentWakeAction? {
+        guard actions.wake != nil else { return nil }
+        return CompanionAgentWakeAction(
+            identity: ObjectIdentifier(self),
+            choices: { [weak self] target in self?.actions.wake?.choices(target) ?? [] },
+            wake: { [weak self] target, choice in self?.actions.wake?.wake(target, choice) }
+        )
+    }
+
+    var terminalAction: CompanionTerminalAction? {
+        guard actions.terminal != nil else { return nil }
+        return CompanionTerminalAction(
+            identity: ObjectIdentifier(self),
+            availability: { [weak self] scope in self?.actions.terminal?.availability(scope) ?? .unavailable },
+            open: { [weak self] scope in self?.actions.terminal?.open(scope) }
+        )
     }
 
     var rootContentPreview: CompanionRootContentPreviewAction? {
-        usesLocalContentPreview ? nil : actions.rootContentPreview
+        guard !usesLocalContentPreview, actions.rootContentPreview != nil else { return nil }
+        return CompanionRootContentPreviewAction(
+            identity: ObjectIdentifier(self),
+            open: { [weak self] request in self?.actions.rootContentPreview?.open(request) },
+            dismissForTarget: { [weak self] target in self?.actions.rootContentPreview?.dismissForTarget(target) }
+        )
     }
 
     func clearTransientReferences() {
@@ -182,11 +233,11 @@ struct CompanionDispatcherHostedView: View {
         .environment(\.layoutDirection, state.layoutDirection)
         .companionTheme(state.sharedTheme)
         .environment(\.companionHelperLabels, state.helperLabels)
-        .environment(\.companionOpenAgent) { target in state.actions.openAgent(target) }
-        .environment(\.companionAgentSettings, state.actions.settings)
-        .environment(\.companionAgentWake, state.actions.wake)
-        .environment(\.companionOpenReview) { state.actions.openReview($0) }
-        .environment(\.companionTerminal, state.actions.terminal)
+        .environment(\.companionOpenAgent, state.openAgentAction)
+        .environment(\.companionAgentSettings, state.settingsAction)
+        .environment(\.companionAgentWake, state.wakeAction)
+        .environment(\.companionOpenReview, state.openReviewAction)
+        .environment(\.companionTerminal, state.terminalAction)
         .environment(\.companionRootContentPreview, state.rootContentPreview)
         .environment(\.companionVoiceReturn, state.voiceReturn)
         #if DEBUG

@@ -57,9 +57,29 @@ struct CompanionRootContentPreviewRequest: Identifiable {
     let loaded: @MainActor (CompanionContent) async -> Void
 }
 
-struct CompanionRootContentPreviewAction {
+struct CompanionRootContentPreviewAction: Equatable {
     let open: @MainActor (CompanionRootContentPreviewRequest) -> Void
     let dismissForTarget: @MainActor (CompanionTarget) -> Void
+    private let identity: ObjectIdentifier?
+
+    init(open: @escaping @MainActor (CompanionRootContentPreviewRequest) -> Void,
+         dismissForTarget: @escaping @MainActor (CompanionTarget) -> Void) {
+        self.open = open
+        self.dismissForTarget = dismissForTarget
+        self.identity = nil
+    }
+
+    init(identity: ObjectIdentifier,
+         open: @escaping @MainActor (CompanionRootContentPreviewRequest) -> Void,
+         dismissForTarget: @escaping @MainActor (CompanionTarget) -> Void) {
+        self.open = open
+        self.dismissForTarget = dismissForTarget
+        self.identity = identity
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.identity != nil && lhs.identity == rhs.identity
+    }
 }
 
 extension EnvironmentValues {

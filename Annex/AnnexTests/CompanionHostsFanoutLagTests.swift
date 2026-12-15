@@ -74,7 +74,7 @@ import ClubhouseTransport
         try await fixture.settle(counter: totalCount)
 
         // Negative control: observing monolithic `store.hosts` directly DOES fire on a bystander status tick.
-        var monolithicFired = false
+        nonisolated(unsafe) var monolithicFired = false
         withObservationTracking {
             _ = fixture.store.hosts.count
         } onChange: {
@@ -126,7 +126,7 @@ import ClubhouseTransport
                     summary: "Run check \(chunk)",
                     output: "ok \(chunk)",
                     state: .completed,
-                    kind: .command
+                    kind: .read
                 )), sequence: fixture.nextSequence()))
                 try await fixture.turn()
             }
@@ -271,6 +271,245 @@ import ClubhouseTransport
                      wallMS, stats.hitchMS, stats.maxGapMS, stats.p95GapMS, stats.droppedFrames,
                      rootBodies, convBodies, contentPreviewsBodies, composerBodies, timelineBodies, headerBodies, pendingDecisionBodies, grantFooterBodies, approvalCardBodies, streamedRows))
     }
+
+    func test2dRootActionBridgeWrappersReleaseWeaklyAndKeepNoRetainCycle() async throws {
+        let target = CompanionTarget(hostID: "h", projectID: "p", agentID: "a")
+        let scope = CompanionTerminalScope.agentShell(target)
+        let previewRequest = CompanionRootContentPreviewRequest(
+            reference: .file("README.md"),
+            target: target,
+            archiveRoots: nil,
+            loaded: { _ in }
+        )
+        let voice = CompanionVoiceController(
+            broker: CompanionMockVoiceBroker(),
+            makePeer: { CompanionMockVoicePeer() },
+            audio: CompanionMockVoiceAudio(),
+            pathMonitor: CompanionMockVoicePath(),
+            disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion)
+        )
+
+        weak var weakLifetime: CompanionStateLifetime<CompanionRootActionBridge>?
+        weak var weakBridge: CompanionRootActionBridge?
+
+        var capturedOpenAgent: CompanionOpenAgentAction?
+        var capturedSettings: CompanionAgentSettingsAction?
+        var capturedWake: CompanionAgentWakeAction?
+        var capturedReview: CompanionOpenReviewAction?
+        var capturedTerminal: CompanionTerminalAction?
+        var capturedPreview: CompanionRootContentPreviewAction?
+        var capturedVoiceReturn: CompanionVoiceReturnAffordance?
+
+        do {
+            let lifetime = CompanionStateLifetime { CompanionRootActionBridge() }
+            let bridge = lifetime.value
+            weakLifetime = lifetime
+            weakBridge = bridge
+
+            bridge.update(
+                openAgent: { _ in },
+                settingsCanOpen: { _ in true },
+                settingsOpen: { _ in },
+                settingsOpenDetails: { _ in },
+                wakeChoices: { _ in [.wake] },
+                wake: { _, _ in },
+                openReview: { _ in },
+                terminalAvailability: { _ in .available },
+                terminalOpen: { _ in },
+                rootContentPreviewOpen: { _ in },
+                rootContentPreviewDismiss: { _ in },
+                voiceReturnShow: {}
+            )
+
+            capturedOpenAgent = bridge.openAgentAction
+            capturedSettings = bridge.settingsAction
+            capturedWake = bridge.wakeAction
+            capturedReview = bridge.openReviewAction
+            capturedTerminal = bridge.terminalAction
+            capturedPreview = bridge.rootContentPreviewAction
+            capturedVoiceReturn = bridge.voiceReturnAffordance(from: .init(voice: voice, name: "Dispatcher", show: {}))
+        }
+
+        // Wait one main-actor turn for deinit retirement task to finish.
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(25))
+
+        XCTAssertNil(weakLifetime, "CompanionStateLifetime<CompanionRootActionBridge> must release once unreferenced")
+        XCTAssertNil(weakBridge, "CompanionRootActionBridge must release even while all 7 action wrappers remain retained")
+
+        // Invoking retained wrappers after bridge deallocation must safely no-op.
+        capturedOpenAgent?(target)
+        XCTAssertEqual(capturedSettings?.canOpen(target), false)
+        capturedSettings?.open(target)
+        capturedSettings?.openDetails?(target)
+        XCTAssertEqual(capturedWake?.choices(target), [])
+        capturedWake?.wake(target, .wake)
+        capturedReview?(.init(needsYouOnly: false))
+        XCTAssertEqual(capturedTerminal?.availability(scope), .unavailable)
+        capturedTerminal?.open(scope)
+        capturedPreview?.open(previewRequest)
+        capturedPreview?.dismissForTarget(target)
+        capturedVoiceReturn?.show()
+
+        // Negative control: a cyclic closure capturing the bridge strongly DOES retain it until cleared.
+        weak var cyclicWeakBridge: CompanionRootActionBridge?
+        var strongCycle: CompanionRootActionBridge? = CompanionRootActionBridge()
+        cyclicWeakBridge = strongCycle
+        let retainedRef = strongCycle
+        strongCycle?.update(
+            openAgent: { _ in _ = retainedRef },
+            settingsCanOpen: { _ in false },
+            settingsOpen: { _ in },
+            settingsOpenDetails: nil,
+            wakeChoices: { _ in [] },
+            wake: { _, _ in },
+            openReview: { _ in },
+            terminalAvailability: { _ in .unavailable },
+            terminalOpen: { _ in },
+            rootContentPreviewOpen: { _ in },
+            rootContentPreviewDismiss: { _ in }
+        )
+        strongCycle = nil
+        XCTAssertNotNil(cyclicWeakBridge, "Negative control: a handler strongly capturing the bridge must retain it")
+        cyclicWeakBridge?.clear()
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(25))
+        XCTAssertNil(cyclicWeakBridge, "Clearing cyclic handlers must break the cycle and release the bridge")
+    }
+
+    func test2dRootActionBridgeWrappersPreserveEquatableIdentityAcrossLiveHandlerReplacement() {
+        let target = CompanionTarget(hostID: "h", projectID: "p", agentID: "a")
+        let scope = CompanionTerminalScope.agentShell(target)
+        let previewRequest = CompanionRootContentPreviewRequest(
+            reference: .file("README.md"),
+            target: target,
+            archiveRoots: nil,
+            loaded: { _ in }
+        )
+        let voice = CompanionVoiceController(
+            broker: CompanionMockVoiceBroker(),
+            makePeer: { CompanionMockVoicePeer() },
+            audio: CompanionMockVoiceAudio(),
+            pathMonitor: CompanionMockVoicePath(),
+            disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion)
+        )
+
+        let bridge = CompanionRootActionBridge()
+        var log: [String] = []
+
+        bridge.update(
+            openAgent: { _ in log.append("openAgent-v1") },
+            settingsCanOpen: { _ in true },
+            settingsOpen: { _ in log.append("settings-v1") },
+            settingsOpenDetails: { _ in log.append("details-v1") },
+            wakeChoices: { _ in [.wake] },
+            wake: { _, _ in log.append("wake-v1") },
+            openReview: { _ in log.append("review-v1") },
+            terminalAvailability: { _ in .available },
+            terminalOpen: { _ in log.append("terminal-v1") },
+            rootContentPreviewOpen: { _ in log.append("previewOpen-v1") },
+            rootContentPreviewDismiss: { _ in log.append("previewDismiss-v1") }
+        )
+        let openAgent1 = bridge.openAgentAction
+        let settings1 = bridge.settingsAction
+        let wake1 = bridge.wakeAction
+        let review1 = bridge.openReviewAction
+        let terminal1 = bridge.terminalAction
+        let preview1 = bridge.rootContentPreviewAction
+        let voiceReturn1 = bridge.voiceReturnAffordance(from: .init(voice: voice, name: "Dispatcher", show: { log.append("voice-v1") }))
+
+        openAgent1(target)
+        XCTAssertTrue(settings1.canOpen(target))
+        settings1.open(target)
+        settings1.openDetails?(target)
+        XCTAssertEqual(wake1.choices(target), [.wake])
+        wake1.wake(target, .wake)
+        review1(.init(needsYouOnly: false))
+        XCTAssertEqual(terminal1.availability(scope), .available)
+        terminal1.open(scope)
+        preview1.open(previewRequest)
+        preview1.dismissForTarget(target)
+        voiceReturn1?.show()
+
+        XCTAssertEqual(log, [
+            "openAgent-v1", "settings-v1", "details-v1", "wake-v1",
+            "review-v1", "terminal-v1", "previewOpen-v1", "previewDismiss-v1", "voice-v1"
+        ])
+
+        log.removeAll()
+        bridge.update(
+            openAgent: { _ in log.append("openAgent-v2") },
+            settingsCanOpen: { _ in false },
+            settingsOpen: { _ in log.append("settings-v2") },
+            settingsOpenDetails: { _ in log.append("details-v2") },
+            wakeChoices: { _ in [.newSession] },
+            wake: { _, _ in log.append("wake-v2") },
+            openReview: { _ in log.append("review-v2") },
+            terminalAvailability: { _ in .unavailable },
+            terminalOpen: { _ in log.append("terminal-v2") },
+            rootContentPreviewOpen: { _ in log.append("previewOpen-v2") },
+            rootContentPreviewDismiss: { _ in log.append("previewDismiss-v2") }
+        )
+        let openAgent2 = bridge.openAgentAction
+        let settings2 = bridge.settingsAction
+        let wake2 = bridge.wakeAction
+        let review2 = bridge.openReviewAction
+        let terminal2 = bridge.terminalAction
+        let preview2 = bridge.rootContentPreviewAction
+        let voiceReturn2 = bridge.voiceReturnAffordance(from: .init(voice: voice, name: "Dispatcher", show: { log.append("voice-v2") }))
+
+        // All 7 wrappers must compare equal across handler replacement so SwiftUI does not diff mounted rows.
+        XCTAssertEqual(openAgent1, openAgent2)
+        XCTAssertEqual(settings1, settings2)
+        XCTAssertEqual(wake1, wake2)
+        XCTAssertEqual(review1, review2)
+        XCTAssertEqual(terminal1, terminal2)
+        XCTAssertEqual(preview1, preview2)
+        XCTAssertEqual(voiceReturn1, voiceReturn2)
+
+        // Invoking the ORIGINAL captured v1 wrappers must run the live v2 handlers (zero stale closures).
+        openAgent1(target)
+        XCTAssertFalse(settings1.canOpen(target))
+        settings1.open(target)
+        settings1.openDetails?(target)
+        XCTAssertEqual(wake1.choices(target), [.newSession])
+        wake1.wake(target, .newSession)
+        review1(.init(needsYouOnly: true))
+        XCTAssertEqual(terminal1.availability(scope), .unavailable)
+        terminal1.open(scope)
+        preview1.open(previewRequest)
+        preview1.dismissForTarget(target)
+        voiceReturn1?.show()
+
+        XCTAssertEqual(log, [
+            "openAgent-v2", "settings-v2", "details-v2", "wake-v2",
+            "review-v2", "terminal-v2", "previewOpen-v2", "previewDismiss-v2", "voice-v2"
+        ])
+
+        // Ad-hoc (non-bridged) wrappers must remain unequal so explicit test overrides still propagate.
+        XCTAssertNotEqual(CompanionOpenAgentAction { _ in }, CompanionOpenAgentAction { _ in })
+        XCTAssertNotEqual(CompanionOpenReviewAction { _ in }, CompanionOpenReviewAction { _ in })
+        XCTAssertNotEqual(
+            CompanionAgentSettingsAction(canOpen: { _ in true }, open: { _ in }),
+            CompanionAgentSettingsAction(canOpen: { _ in true }, open: { _ in })
+        )
+        XCTAssertNotEqual(
+            CompanionAgentWakeAction(choices: { _ in [] }, wake: { _, _ in }),
+            CompanionAgentWakeAction(choices: { _ in [] }, wake: { _, _ in })
+        )
+        XCTAssertNotEqual(
+            CompanionTerminalAction(availability: { _ in .available }, open: { _ in }),
+            CompanionTerminalAction(availability: { _ in .available }, open: { _ in })
+        )
+        XCTAssertNotEqual(
+            CompanionRootContentPreviewAction(open: { _ in }, dismissForTarget: { _ in }),
+            CompanionRootContentPreviewAction(open: { _ in }, dismissForTarget: { _ in })
+        )
+        XCTAssertNotEqual(
+            CompanionVoiceReturnAffordance(voice: voice, name: "Dispatcher", show: {}),
+            CompanionVoiceReturnAffordance(voice: voice, name: "Dispatcher", show: {})
+        )
+    }
 }
 
 @MainActor private final class FanoutHitchSampler: NSObject {
@@ -409,11 +648,12 @@ import ClubhouseTransport
                 return .message(.init(id: "a-\(i)", role: .assistant, text: "Verified step **\(i)** in `Sources/Mod\(i % 12).swift`.", timestamp: ts))
             }
         }
-        items.append(.approval(.init(
+        items.append(.approval(CompanionApproval(
             id: "fanout-approval",
-            title: "Run tests",
+            toolName: "Bash",
             summary: "Execute unit test suite",
-            options: [.init(id: "allow", label: "Allow", style: .allow), .init(id: "deny", label: "Deny", style: .deny)],
+            detail: "swift test",
+            options: [.init(id: "allow", label: "Allow once", kind: .allowOnce), .init(id: "deny", label: "Deny", kind: .deny)],
             state: .pending
         )))
         items.append(.message(.init(id: streamMessageID, role: .assistant, text: "Streaming", timestamp: Date(), isStreaming: true)))

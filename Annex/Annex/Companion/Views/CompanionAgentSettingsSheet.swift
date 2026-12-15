@@ -60,11 +60,35 @@ struct CompanionSleepControl: View {
 }
 
 /// Opens an agent's details, and a durable agent's settings, from anywhere: the chat header, or an agent row's long-press menu.
-struct CompanionAgentSettingsAction {
+struct CompanionAgentSettingsAction: Equatable {
     var canOpen: @MainActor (CompanionTarget) -> Bool
     var open: @MainActor (CompanionTarget) -> Void
     /// Agent details, for any agent. Nil hides the menu item.
     var openDetails: (@MainActor (CompanionTarget) -> Void)?
+    private let identity: ObjectIdentifier?
+
+    init(canOpen: @escaping @MainActor (CompanionTarget) -> Bool,
+         open: @escaping @MainActor (CompanionTarget) -> Void,
+         openDetails: (@MainActor (CompanionTarget) -> Void)? = nil) {
+        self.canOpen = canOpen
+        self.open = open
+        self.openDetails = openDetails
+        self.identity = nil
+    }
+
+    init(identity: ObjectIdentifier,
+         canOpen: @escaping @MainActor (CompanionTarget) -> Bool,
+         open: @escaping @MainActor (CompanionTarget) -> Void,
+         openDetails: (@MainActor (CompanionTarget) -> Void)? = nil) {
+        self.canOpen = canOpen
+        self.open = open
+        self.openDetails = openDetails
+        self.identity = identity
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.identity != nil && lhs.identity == rhs.identity && (lhs.openDetails == nil) == (rhs.openDetails == nil)
+    }
 }
 
 private struct CompanionAgentSettingsActionKey: EnvironmentKey {
@@ -79,10 +103,30 @@ extension EnvironmentValues {
 }
 
 /// Wakes a sleeping durable agent from an agent row's long-press menu.
-struct CompanionAgentWakeAction {
+struct CompanionAgentWakeAction: Equatable {
     /// The ways to wake it, or none when it isn't asleep.
     var choices: @MainActor (CompanionTarget) -> [CompanionWakeChoice]
     var wake: @MainActor (CompanionTarget, CompanionWakeChoice) -> Void
+    private let identity: ObjectIdentifier?
+
+    init(choices: @escaping @MainActor (CompanionTarget) -> [CompanionWakeChoice],
+         wake: @escaping @MainActor (CompanionTarget, CompanionWakeChoice) -> Void) {
+        self.choices = choices
+        self.wake = wake
+        self.identity = nil
+    }
+
+    init(identity: ObjectIdentifier,
+         choices: @escaping @MainActor (CompanionTarget) -> [CompanionWakeChoice],
+         wake: @escaping @MainActor (CompanionTarget, CompanionWakeChoice) -> Void) {
+        self.choices = choices
+        self.wake = wake
+        self.identity = identity
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.identity != nil && lhs.identity == rhs.identity
+    }
 }
 
 private struct CompanionAgentWakeActionKey: EnvironmentKey {
