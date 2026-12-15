@@ -464,13 +464,13 @@ import ClubhouseTransport
         XCTAssertEqual(approvalCardBodies, 0)
 
         // Phase 3: Positive controls through the real decode+apply path — own-agent status, name, capabilities, approval, and host connection.
-        // 3a. Own-agent status change
+        // 3a. Own-agent status change via decoded chat:event (turn_started -> .working)
         resetCounters()
-        try await transport.pushSnapshot(seq: 40, openName: "Open Worker", openStatus: "running", bystanderStep: 10)
+        try await transport.pushStatusChange(agentID: openTarget.agentID, seq: 9, state: "working")
         try await waitFor(window: window) { store.agent(for: openTarget)?.status == .working && headerBodies > 0 }
-        XCTAssertGreaterThan(headerBodies, 0, "Own-agent status change in decoded snapshot must update chat header")
+        XCTAssertGreaterThan(headerBodies, 0, "Own-agent status change must update chat header")
 
-        // 3b. Own-agent name change
+        // 3b. Own-agent name change via decoded workspace snapshot
         resetCounters()
         try await transport.pushSnapshot(seq: 41, openName: "Renamed Worker", openStatus: "running", bystanderStep: 10)
         try await waitFor(window: window) { store.agent(for: openTarget)?.name == "Renamed Worker" && headerBodies > 0 }
@@ -483,9 +483,9 @@ import ClubhouseTransport
         XCTAssertGreaterThan(pendingDecisionBodies, 0, "Decoded permission_request must update pending decisions tray")
         XCTAssertGreaterThan(approvalCardBodies, 0, "Decoded permission_request must render approval card")
 
-        // 3d. Own-agent capability change via decoded chat:event
+        // 3d. Own-agent capability change via decoded chat:event (session_info)
         resetCounters()
-        try await transport.pushCapabilities(agentID: openTarget.agentID, seq: 11, capabilities: ["chat", "approve"])
+        try await transport.pushCapabilities(agentID: openTarget.agentID, seq: 11, imagesEnabled: false)
         try await waitFor(window: window) {
             store.agent(for: openTarget)?.capabilities.contains(.images) == false && composerBodies > 0
         }
@@ -597,22 +597,45 @@ private actor WorkspaceSnapshotFixtureTransport: AnnexTransporting {
         continuation?.yield(.message(envelope))
     }
 
+    func pushStatusChange(agentID: String, seq: Int, state: String) throws {
+        let envelopeDict: [String: Any] = [
+            "type": "chat:event",
+            "epoch": "epoch-1",
+            "seq": seq + 100,
+            "payload": [
+                "agentId": agentID,
+                "event": [
+                    "sessionId": "live-session",
+                    "seq": seq,
+                    "type": "session_state",
+                    "data": ["state": state]
+                ]
+            ]
+        ]
+        let data = try JSONSerialization.data(withJSONObject: envelopeDict)
+        let envelope = try decoder.decode(AnnexEnvelope.self, from: data)
+        continuation?.yield(.message(envelope))
+    }
+
     func pushPermissionRequest(agentID: String, seq: Int) throws {
         let envelopeDict: [String: Any] = [
             "type": "chat:event",
             "epoch": "epoch-1",
+            "seq": seq + 100,
             "payload": [
                 "agentId": agentID,
-                "sessionId": "live-session",
-                "seq": seq,
-                "type": "permission_request",
-                "data": [
-                    "requestId": "req-live-1",
-                    "toolName": "Bash",
-                    "description": "Run swift test",
-                    "options": [
-                        ["id": "allow_once", "label": "Allow once", "kind": "allow_once"],
-                        ["id": "reject_once", "label": "Deny", "kind": "reject_once"]
+                "event": [
+                    "sessionId": "live-session",
+                    "seq": seq,
+                    "type": "permission_request",
+                    "data": [
+                        "requestId": "req-live-1",
+                        "toolName": "Bash",
+                        "description": "Run swift test",
+                        "options": [
+                            ["optionId": "allow_once", "label": "Allow once", "kind": "allow_once"],
+                            ["optionId": "reject_once", "label": "Deny", "kind": "reject_once"]
+                        ]
                     ]
                 ]
             ]
@@ -622,16 +645,24 @@ private actor WorkspaceSnapshotFixtureTransport: AnnexTransporting {
         continuation?.yield(.message(envelope))
     }
 
-    func pushCapabilities(agentID: String, seq: Int, capabilities: [String]) throws {
+    func pushCapabilities(agentID: String, seq: Int, imagesEnabled: Bool) throws {
         let envelopeDict: [String: Any] = [
             "type": "chat:event",
             "epoch": "epoch-1",
+            "seq": seq + 100,
             "payload": [
                 "agentId": agentID,
-                "sessionId": "live-session",
-                "seq": seq,
-                "type": "capabilities",
-                "data": ["capabilities": capabilities]
+                "event": [
+                    "sessionId": "live-session",
+                    "seq": seq,
+                    "type": "session_info",
+                    "data": [
+                        "capabilities": [
+                            "images": imagesEnabled,
+                            "interrupt": true
+                        ]
+                    ]
+                ]
             ]
         ]
         let data = try JSONSerialization.data(withJSONObject: envelopeDict)
@@ -668,14 +699,16 @@ private actor WorkspaceSnapshotFixtureTransport: AnnexTransporting {
                 "agentId": .string(agentID),
                 "sessionId": .string("live-session"),
                 "lastSeq": .integer(3),
-                "capabilities": .array(["chat", "approve", "cancel", "images"].map(AnnexJSON.string)),
+                "capabilities": .object(["images": .bool(true), "interrupt": .bool(true)]),
                 "events": .array([
                     .object([
+                        "sessionId": .string("live-session"),
                         "seq": .integer(1),
                         "type": .string("user_message"),
                         "data": .object(["id": .string("u-1"), "text": .string("Inspect workspace")])
                     ]),
                     .object([
+                        "sessionId": .string("live-session"),
                         "seq": .integer(2),
                         "type": .string("assistant_message"),
                         "data": .object(["id": .string("a-1"), "text": .string("Standing by.")])
