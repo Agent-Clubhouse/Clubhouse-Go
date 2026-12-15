@@ -48,7 +48,7 @@ SHARD_TEST_MINUTES = 35.0          # plan-time guard: no shard may plan more (th
 # 22-minute step (#975); scripts/ci/hosted_shards.py balances it to about 9.5 test minutes a shard, plus launch and
 # result-bundle time.
 HOSTED_MINUTES = 12.0  # per shard
-HOSTED_RESERVE_MINUTES = 5.0  # 22m step deadline
+HOSTED_RESERVE_MINUTES = 5.0  # 24m step deadline
 # Measured per test job: runner and Xcode setup, artifact unpack, simulator boot and the time to the first test.
 JOB_SETUP_MINUTES = 7.0
 # What a test step's planned minutes must leave below its deadline, for retries and variance.
