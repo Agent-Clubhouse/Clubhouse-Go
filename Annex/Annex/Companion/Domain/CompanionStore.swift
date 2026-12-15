@@ -165,6 +165,9 @@ import Observation
     func untrackedItemCount(for target: CompanionTarget) -> Int { conversations[target]?.items.count ?? 0 }
 
     private func synchronizeConversationState(for target: CompanionTarget) {
+        #if DEBUG
+        if CompanionConversationBuildProbe.traceKeyboardCause { print("KEYBOARD_CAUSE_STORE t=\(ProcessInfo.processInfo.systemUptime) store=\(ObjectIdentifier(self)) syncTarget=\(target)") }
+        #endif
         CompanionStreamWork.record?(.conversationSync)
         conversationStates[target]?.replace(with: conversations[target],
             update: target == narrowConversationUpdate?.target ? narrowConversationUpdate?.update : nil)
@@ -2773,6 +2776,9 @@ import Observation
     }
 
     func apply(_ event: CompanionEvent) {
+        #if DEBUG
+        if CompanionConversationBuildProbe.traceKeyboardCause { print("KEYBOARD_CAUSE_STORE t=\(ProcessInfo.processInfo.systemUptime) store=\(ObjectIdentifier(self)) event=\(Mirror(reflecting: event).children.first?.label ?? "no-payload")") }
+        #endif
         guard !isShutDown else { return }
         switch event {
         case .textDelta(let target, let id, _, _): narrowConversationUpdate = (target, .delta(id))

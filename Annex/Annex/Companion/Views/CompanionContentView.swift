@@ -463,6 +463,8 @@ private struct CompanionContentPreviews: ViewModifier {
     func body(content: Content) -> some View {
         #if DEBUG
         let _ = CompanionConversationBuildProbe.recordContentPreviews?(target)
+        let _ = CompanionConversationBuildProbe.traceKeyboardCause ? print("KEYBOARD_CAUSE t=\(ProcessInfo.processInfo.systemUptime) body=preview host=\(target.hostID) agent=\(target.agentID) store=\(ObjectIdentifier(store))") : ()
+        let _ = CompanionConversationBuildProbe.traceKeyboardCause ? Self._printChanges() : ()
         #endif
         let roots = archiveRoots ?? store.contentRoots(for: target)
         let scope = store.fileStatScope(for: target, roots: archiveRoots, sessionID: archiveSessionID)

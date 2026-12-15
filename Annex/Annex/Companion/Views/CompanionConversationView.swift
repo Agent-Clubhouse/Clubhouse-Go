@@ -97,6 +97,10 @@ struct CompanionConversationView: View, Equatable {
     var reservesHeaderLeadingAlignment: Bool { !hasExternalLeadingControls }
 
     private func recordHeaderSide(_ frame: CGRect, barWidth: CGFloat, leading: Bool, settled: Bool) {
+        #if DEBUG
+        let causeBefore = "leading=\(headerLeadingOrigin) trailing=\(headerTrailingInset) width=\(headerBarWidth) span=\(headerSpan)"
+        if CompanionConversationBuildProbe.traceKeyboardCause { print("KEYBOARD_CAUSE_HEADER_ENTER t=\(ProcessInfo.processInfo.systemUptime) host=\(target.hostID) leading=\(leading) settled=\(settled) frame=\(frame) bar=\(barWidth) old=\(causeBefore)") }
+        #endif
         let inset = max(0, leading ? frame.minX : barWidth - frame.maxX)
         var wroteState = false
         if leading {
@@ -105,12 +109,18 @@ struct CompanionConversationView: View, Equatable {
         if abs(headerBarWidth - barWidth) > 0.25 { headerBarWidth = barWidth; wroteState = true }
         // The floor only grows, so an item still sliding in during a push would narrow the title for good (#1126).
         // Only this side's own span: the other side's State may still hold the previous bar width's inset.
-        if settled {
+        #if DEBUG
+        let acceptsSettled = settled && !CompanionConversationBuildProbe.deferKeyboardCauseHeaderSettlement
+        #else
+        let acceptsSettled = settled
+        #endif
+        if acceptsSettled {
             var span = headerSpan
             span.record(side: Double(inset), leading: leading, barWidth: Double(barWidth))
             if span != headerSpan { headerSpan = span; wroteState = true }
         }
         #if DEBUG
+        if CompanionConversationBuildProbe.traceKeyboardCause { print("KEYBOARD_CAUSE_HEADER_RETURN t=\(ProcessInfo.processInfo.systemUptime) host=\(target.hostID) wrote=\(wroteState) leading=\(headerLeadingOrigin) trailing=\(headerTrailingInset) width=\(headerBarWidth) span=\(headerSpan)") }
         if wroteState { CompanionConversationBuildProbe.recordHeaderSideStateWrite?(target) }
         #endif
         headerOverflowMonitor.sampleAccepted()
@@ -171,6 +181,8 @@ struct CompanionConversationView: View, Equatable {
     var body: some View {
         #if DEBUG
         let _ = CompanionConversationBuildProbe.record?(.body, target)
+        let _ = CompanionConversationBuildProbe.traceKeyboardCause ? print("KEYBOARD_CAUSE t=\(ProcessInfo.processInfo.systemUptime) body=conversation host=\(target.hostID) agent=\(target.agentID) store=\(ObjectIdentifier(store))") : ()
+        let _ = CompanionConversationBuildProbe.traceKeyboardCause ? Self._printChanges() : ()
         #endif
         Group {
             if isVisible != false || isPrewarming { content }
@@ -808,6 +820,8 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
     var body: some View {
         #if DEBUG
         let _ = CompanionConversationBuildProbe.record?(.timeline, target)
+        let _ = CompanionConversationBuildProbe.traceKeyboardCause ? print("KEYBOARD_CAUSE t=\(ProcessInfo.processInfo.systemUptime) body=timeline host=\(target.hostID) agent=\(target.agentID) store=\(ObjectIdentifier(store))") : ()
+        let _ = CompanionConversationBuildProbe.traceKeyboardCause ? Self._printChanges() : ()
         #endif
         let rows = store.transcriptTimelineRows(for: target)
         let viewport = readingViewport

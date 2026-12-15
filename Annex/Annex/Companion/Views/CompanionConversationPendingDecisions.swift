@@ -36,6 +36,9 @@ struct CompanionConversationPendingDecisions: View, Equatable {
     var body: some View {
         #if DEBUG
         let _ = CompanionConversationBuildProbe.recordChrome?(.pendingDecisions, target)
+        let _ = CompanionConversationBuildProbe.traceKeyboardCause ? print("KEYBOARD_CAUSE t=\(ProcessInfo.processInfo.systemUptime) body=pending host=\(target.hostID) agent=\(target.agentID) store=\(ObjectIdentifier(store))") : ()
+        let _ = CompanionConversationBuildProbe.traceKeyboardCause ? Self._printChanges() : ()
+        let _ = CompanionConversationBuildProbe.traceKeyboardCause ? print("KEYBOARD_CAUSE_PENDING t=\(ProcessInfo.processInfo.systemUptime) max=\(maximumHeight) compact=\(compactHeight)") : ()
         let _ = CompanionConversationBuildProbe.tracePendingDecisions ? Self._printChanges() : ()
         let _ = CompanionConversationBuildProbe.tracePendingDecisions ? print("PENDING_DECISIONS_TRACE where=pendingDecisions agent=\(target.agentID) maxH=\(maximumHeight) compact=\(compactHeight) naturalH=\(naturalRowsHeight) captionH=\(captionLineHeight) reviewOnly=\(reviewOnly)") : ()
         #endif

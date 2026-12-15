@@ -30,8 +30,17 @@ import Combine
                     guard let self, self.isVisible != visible else { return }
                     // A bar host can reevaluate a body synchronously from a will-set observer.
                     // Commit first, then deliver the value into each consumer's private SwiftUI State.
+                    #if DEBUG
+                    if CompanionConversationBuildProbe.traceKeyboardCause { print("KEYBOARD_CAUSE_OWNER_ENTER t=\(ProcessInfo.processInfo.systemUptime) old=\(self.isVisible) next=\(visible)") }
+                    #endif
                     self.isVisible = visible
+                    #if DEBUG
+                    if CompanionConversationBuildProbe.traceKeyboardCause { print("KEYBOARD_CAUSE_OWNER_COMMITTED t=\(ProcessInfo.processInfo.systemUptime) visible=\(self.isVisible)") }
+                    #endif
                     self.values.send(visible)
+                    #if DEBUG
+                    if CompanionConversationBuildProbe.traceKeyboardCause { print("KEYBOARD_CAUSE_OWNER_RETURN t=\(ProcessInfo.processInfo.systemUptime) visible=\(self.isVisible)") }
+                    #endif
                 }
             }.store(in: &subscriptions)
         }

@@ -36,6 +36,9 @@ struct CompanionConversationGrantFooter<Composer: View>: View {
     var body: some View {
         #if DEBUG
         let _ = CompanionConversationBuildProbe.recordChrome?(.grantFooter, target)
+        let _ = CompanionConversationBuildProbe.traceKeyboardCause ? print("KEYBOARD_CAUSE t=\(ProcessInfo.processInfo.systemUptime) body=footer host=\(target.hostID) agent=\(target.agentID) store=\(ObjectIdentifier(store))") : ()
+        let _ = CompanionConversationBuildProbe.traceKeyboardCause ? Self._printChanges() : ()
+        let _ = CompanionConversationBuildProbe.traceKeyboardCause ? print("KEYBOARD_CAUSE_FOOTER t=\(ProcessInfo.processInfo.systemUptime) max=\(maximumHeight) ideal=\(idealComposerHeight) footer=\(footerHeight)") : ()
         let _ = CompanionConversationBuildProbe.recordFooterAvailableHeight?(target, Double(maximumHeight))
         let _ = CompanionConversationBuildProbe.tracePendingDecisions ? Self._printChanges() : ()
         let _ = CompanionConversationBuildProbe.tracePendingDecisions ? print("PENDING_DECISIONS_TRACE where=grantFooter agent=\(target.agentID) maxH=\(maximumHeight) idealComposerH=\(idealComposerHeight) footerH=\(footerHeight) showsActivity=\(showsWorkingActivity)") : ()

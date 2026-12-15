@@ -37,6 +37,9 @@ import Combine
     private func publish(_ next: Value) {
         guard value != next else { return }
         // Layout can reenter a body during notification. Consumers must read the committed sample.
+        #if DEBUG
+        if CompanionConversationBuildProbe.traceKeyboardCause { print("KEYBOARD_CAUSE_LAYOUT t=\(ProcessInfo.processInfo.systemUptime) identity=\(ObjectIdentifier(self)) old=\(value) next=\(next)") }
+        #endif
         value = next
         values.send(next)
     }

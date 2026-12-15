@@ -1,6 +1,8 @@
 #if DEBUG
 /// A non-observable, opt-in hook for hosted rendering regressions. It never records transcript content.
 @MainActor enum CompanionConversationBuildProbe {
+    static var traceKeyboardCause = false
+    static var deferKeyboardCauseHeaderSettlement = false
     enum Kind: Equatable { case body, timeline }
     static var record: ((Kind, CompanionTarget) -> Void)?
     enum ChromeKind: Equatable { case composer, header, grantFooter, pendingDecisions }
