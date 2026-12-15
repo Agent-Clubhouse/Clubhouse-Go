@@ -17,21 +17,53 @@ import Testing
         return result
     }
 
-    private func check(_ source: String, id: String, streaming: Bool, counter: StreamWorkCounter? = nil) throws {
+    private func renderSlices(_ source: String, id: String, streaming: Bool, counter: StreamWorkCounter? = nil) -> [CompanionMessageSlice] {
         let record: (@Sendable (CompanionStreamWork.Event) -> Void)? = counter.map { count in
             { @Sendable event in count.record(event) }
         }
-        let actual = CompanionStreamWork.$record.withValue(record) {
+        return CompanionStreamWork.$record.withValue(record) {
             CompanionMessageSlices.slices(messageID: id, text: source, streaming: streaming, budget: 350)
         }
+    }
+
+    private func expectedOracleSlices(_ source: String, id: String, streaming: Bool) -> [CompanionMessageSlice] {
         let oracle = CompanionMarkdown.parse(source, streaming: streaming)
         let groups = CompanionMessageSlices.split(oracle.blocks, budget: 350)
-        let expected = groups.enumerated().map { index, group in
+        return groups.enumerated().map { index, group in
             CompanionMessageSlice(id: index == 0 ? id : "\(id)#\(index)", index: index, isLast: index == groups.count - 1,
                                   continuesBlock: group.continuesBlock, blocks: group.blocks)
         }
-        #expect(actual == expected)
-        #expect(try streamingBlockBytes(actual.flatMap(\.blocks)) == streamingBlockBytes(expected.flatMap(\.blocks)))
+    }
+
+    private func compareWithOracle(_ actual: [CompanionMessageSlice], source: String, id: String, streaming: Bool) throws -> (equal: Bool, byteEqual: Bool) {
+        let expected = expectedOracleSlices(source, id: id, streaming: streaming)
+        let equal = actual == expected
+        let byteEqual = try streamingBlockBytes(actual.flatMap(\.blocks)) == streamingBlockBytes(expected.flatMap(\.blocks))
+        return (equal, byteEqual)
+    }
+
+    private func assertMatchesOracle(_ actual: [CompanionMessageSlice], source: String, id: String, streaming: Bool) throws {
+        let result = try compareWithOracle(actual, source: source, id: id, streaming: streaming)
+        #expect(result.equal)
+        #expect(result.byteEqual)
+    }
+
+    private func check(_ source: String, id: String, streaming: Bool, counter: StreamWorkCounter? = nil) throws {
+        let actual = renderSlices(source, id: id, streaming: streaming, counter: counter)
+        try assertMatchesOracle(actual, source: source, id: id, streaming: streaming)
+    }
+
+    /// Fixed deterministic prefix sample for the large-stream benchmark: early settlement chunks,
+    /// evenly spaced checkpoints across the stream, and the final streaming prefix. Full every-prefix
+    /// oracle parity is covered separately by `everyIntermediateRenderMatchesAFullParseAcrossAmbiguousBoundaries`.
+    private static func oracleSampleIndices(count: Int) -> Set<Int> {
+        guard count > 0 else { return [] }
+        let last = count - 1
+        var indices: Set<Int> = [0, min(1, last), min(2, last), last]
+        for step in 1..<8 {
+            indices.insert((step * last) / 8)
+        }
+        return indices
     }
 
     @Test func boundedStructuredStreamsParseAtMostThreeTimesTheirFinalBytes() async throws {
@@ -54,13 +86,49 @@ import Testing
             for (name, source) in [("paragraphs", paragraphs), ("structured", structured)] {
                 let counter = StreamWorkCounter(), id = "work-\(name)-\(chunk)"
                 let chunks = prefixes(source, chunk: chunk)
-                for prefix in chunks { try check(prefix, id: id, streaming: true, counter: counter) }
-                try check(source, id: id, streaming: false, counter: counter)
+                let sampled = Self.oracleSampleIndices(count: chunks.count)
+                for (index, prefix) in chunks.enumerated() {
+                    let actual = renderSlices(prefix, id: id, streaming: true, counter: counter)
+                    #expect(!actual.isEmpty)
+                    if sampled.contains(index) {
+                        try assertMatchesOracle(actual, source: prefix, id: id, streaming: true)
+                    }
+                }
+                let finalSettled = renderSlices(source, id: id, streaming: false, counter: counter)
+                try assertMatchesOracle(finalSettled, source: source, id: id, streaming: false)
                 let work = counter.snapshot
                 print("STREAM_PARSE_BENCH kind=\(name) chunk=\(chunk) L=\(source.utf8.count) requests=\(chunks.count + 1) parsed=\(work.parsed) fallbacks=\(work.fallbacks)")
                 #expect(work.parsed > 0)
                 #expect(work.parsed <= 3 * source.utf8.count)
             }
+        }
+    }
+
+    @Test func sampledOracleCatchesDeliberatelyBrokenRenders() throws {
+        let sampled = Self.oracleSampleIndices(count: 401)
+        #expect(sampled.contains(0))
+        #expect(sampled.contains(1))
+        #expect(sampled.contains(2))
+        #expect(sampled.contains(200))
+        #expect(sampled.contains(400))
+
+        let source = "Paragraph 0: **Keep** the caf\u{00E9} text exact.\n\nParagraph 1: done."
+        for streaming in [true, false] {
+            let id = "oracle-neg-\(streaming)"
+            let actual = renderSlices(source, id: id, streaming: streaming)
+            let good = try compareWithOracle(actual, source: source, id: id, streaming: streaming)
+            #expect(good.equal && good.byteEqual)
+
+            // Deliberately drop a block (structural mismatch).
+            let truncated = [CompanionMessageSlice(id: id, index: 0, isLast: true, continuesBlock: false, blocks: Array(actual.flatMap(\.blocks).dropLast()))]
+            let brokenStruct = try compareWithOracle(truncated, source: source, id: id, streaming: streaming)
+            #expect(!brokenStruct.equal && !brokenStruct.byteEqual)
+
+            // Deliberately replace NFC "café" with canonically equal NFD "cafe\u{301}" (byte-signature mismatch).
+            let nfdBlocks = CompanionMarkdown.parse(source.replacingOccurrences(of: "caf\u{00E9}", with: "cafe\u{0301}"), streaming: streaming).blocks
+            let nfdSlices = [CompanionMessageSlice(id: id, index: 0, isLast: true, continuesBlock: false, blocks: nfdBlocks)]
+            let brokenBytes = try compareWithOracle(nfdSlices, source: source, id: id, streaming: streaming)
+            #expect(brokenBytes.equal && !brokenBytes.byteEqual)
         }
     }
 
