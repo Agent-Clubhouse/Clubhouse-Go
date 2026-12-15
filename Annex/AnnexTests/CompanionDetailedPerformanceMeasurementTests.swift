@@ -6,7 +6,7 @@ import ClubhouseTransport
 /// Paired observations of the real mounted chat. This reports the default-on
 /// gate's evidence; it never weakens correctness tests to force a cost verdict.
 @MainActor final class CompanionDetailedPerformanceMeasurementTests: XCTestCase {
-    private enum Mode: String { case off, base, detailed }
+    private enum Mode: String { case off, base, detailed, noFrames, noPump, noStallCPU, noKeyboard }
     private var measuring = false
     private var previousFrame: UInt64?
     private var frameGaps: [Double] = []
@@ -48,6 +48,13 @@ import ClubhouseTransport
     private func sample(_ mode: Mode, repetition: Int, keyboardOnly: Bool = false) async throws {
         CompanionPerformanceRunLoop.setActive(false); CompanionPerformanceSampler.stop()
         await CompanionDetailedPerformance.setEnabled(false, remember: false)
+        CompanionDetailedPerformance.testingSuppressedRecorders = switch mode {
+        case .noFrames: [.frames]
+        case .noPump: [.pump]
+        case .noStallCPU: [.stallCPU]
+        case .noKeyboard: [.keyboard]
+        default: []
+        }
         let store = CompanionStore(service: CompanionPreviewService(showsDispatcher: true))
         await CompanionDetailedPerformance.activate(false, store: store)
         let target = CompanionPreviewService.dispatcherTarget
@@ -75,7 +82,7 @@ import ClubhouseTransport
         CompanionPerformance.visibleTarget = target; CompanionPerformance.currentScreen = .chat
         CompanionPerformanceSampler.prepare(store: store)
         await CompanionDetailedPerformance.activate(true, store: store)
-        if mode == .detailed { await CompanionDetailedPerformance.setEnabled(true, remember: false) }
+        if mode != .off && mode != .base { await CompanionDetailedPerformance.setEnabled(true, remember: false) }
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previous = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene)
@@ -102,6 +109,14 @@ import ClubhouseTransport
             XCTAssertFalse(frameGaps.isEmpty)
             let firstKeyboardCallback = try XCTUnwrap(keyboardFirstCallback)
             print("DIAGNOSTICS_KEYBOARD mode=\(mode.rawValue) repetition=\(repetition) seconds=\(keyboardElapsed) mainMs=\(cpu() - keyboardCPU) firstCallbackMs=\(firstKeyboardCallback) callbacks=\(frameGaps.count) p95GapMs=\(percentile(frameGaps, 0.95)) maxGapMs=\(frameGaps.max() ?? 0) gapsOver50=\(frameGaps.filter { $0 > 50 }.count)")
+            if mode == .noFrames { XCTAssertFalse(CompanionDetailedPerformance.frameObservationRequested) }
+            if mode == .noPump { XCTAssertFalse(CompanionDetailedPerformance.testingScheduledCapture) }
+            if mode == .noStallCPU { XCTAssertFalse(CompanionDetailedPerformance.stallCPUTrackingEnabled) }
+            if mode == .noKeyboard {
+                XCTAssertFalse(CompanionDetailedPerformance.testingRecords.contains { value in
+                    if case .presentation = value.payload { return true }; return false
+                })
+            }
             if !keyboardOnly {
                 let scroll = try XCTUnwrap(transcriptScroll(in: window))
                 frameGaps = []; typingLatency = []; scrollLatency = []; previousFrame = nil
@@ -168,6 +183,20 @@ import ClubhouseTransport
         await CompanionPerformance.activate(false)
         CompanionPerformance.enabled = true
         store.stop()
+        CompanionDetailedPerformance.testingSuppressedRecorders = []
+    }
+    /// Experimental branch only: preserve the cold control as a separate row,
+    /// then compare four warm reversed-order rounds without changing the PR.
+    func testKeyboardRecorderAblation() async throws {
+        AnnexTelemetry.shared.setEnabled(false)
+        try await CompanionPerformance.clearAll()
+        try await sample(.off, repetition: -1, keyboardOnly: true)
+        let modes: [Mode] = [.base, .detailed, .noFrames, .noPump, .noStallCPU, .noKeyboard]
+        for repetition in 0..<4 {
+            let order = repetition.isMultiple(of: 2) ? modes : Array(modes.reversed())
+            for mode in order { try await sample(mode, repetition: repetition, keyboardOnly: true) }
+        }
+        try await CompanionPerformance.clearAll()
     }
     func testPairedKeyboardOnlyMeasurements() async throws {
         AnnexTelemetry.shared.setEnabled(false)

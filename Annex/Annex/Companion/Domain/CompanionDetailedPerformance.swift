@@ -74,10 +74,25 @@ import UIKit
         return true
     }
     static var frameObservationRequested: Bool {
-        canObserveChat && (typingStart != nil || scrollStart != nil || pendingKeyboard != nil || pendingStream != nil
+        #if DEBUG
+        if testingSuppressedRecorders.contains(.frames) { return false }
+        #endif
+        return canObserveChat && (typingStart != nil || scrollStart != nil || pendingKeyboard != nil || pendingStream != nil
             || (lastExternal != 0 && DispatchTime.now().uptimeNanoseconds - lastExternal < 1_000_000_000))
     }
     static var hasPendingRecords: Bool { buffer.count > 0 || !buffer.dropped.isEmpty || AnnexDetailedPerformanceAdmission.hasTransportActivity }
+
+    #if DEBUG
+    enum TestingRecorder: Hashable { case frames, pump, stallCPU, keyboard }
+    static var testingSuppressedRecorders: Set<TestingRecorder> = []
+    #endif
+    static var stallCPUTrackingEnabled: Bool {
+        #if DEBUG
+        return enabled && !testingSuppressedRecorders.contains(.stallCPU)
+        #else
+        return enabled
+        #endif
+    }
 
     #if DEBUG
     static var testingScheduledCapture: Bool { flushTask != nil }
@@ -317,6 +332,9 @@ import UIKit
         externalActivity &+= 1; lastExternal = DispatchTime.now().uptimeNanoseconds
     }
     static func armIfNeeded() {
+        #if DEBUG
+        guard !testingSuppressedRecorders.contains(.pump) else { return }
+        #endif
         guard flushTask == nil, enabled, foreground, ready,
               externalActivity != armedActivity || AnnexDetailedPerformanceAdmission.hasTransportActivity else { return }
         armedActivity = externalActivity
@@ -394,6 +412,9 @@ import UIKit
     /// Notification categories only. No notification userInfo, keyboard geometry,
     /// input mode, locale, content or selection is inspected or retained.
     static func keyboard(_ kind: Record.PresentationKind) {
+        #if DEBUG
+        guard !testingSuppressedRecorders.contains(.keyboard) else { return }
+        #endif
         guard canObserveChat, let target = CompanionPerformance.visibleTarget else { return }
         let now = DispatchTime.now().uptimeNanoseconds
         switch kind {

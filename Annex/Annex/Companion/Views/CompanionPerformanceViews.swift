@@ -20,7 +20,7 @@ extension EnvironmentValues {
         // Installation can happen inside an already-awake main-queue turn. Seed that
         // partial turn immediately; waiting for afterWaiting would miss its first stall.
         busySince = DispatchTime.now().uptimeNanoseconds
-        busyCPU = CompanionDetailedPerformance.enabled ? CompanionDetailedPerformance.mainCPU() : nil
+        busyCPU = CompanionDetailedPerformance.stallCPUTrackingEnabled ? CompanionDetailedPerformance.mainCPU() : nil
         CompanionPerformance.resetActivity()
         let activities = CFRunLoopActivity.entry.rawValue | CFRunLoopActivity.beforeTimers.rawValue
             | CFRunLoopActivity.beforeSources.rawValue | CFRunLoopActivity.afterWaiting.rawValue
@@ -32,7 +32,7 @@ extension EnvironmentValues {
                     if let start = busySince {
                         let clear = CompanionPerformance.clearBoundaryNanoseconds
                         let cpuStart = clear > start ? CompanionPerformance.clearBoundaryCPU : busyCPU
-                        let cpu: UInt64? = CompanionDetailedPerformance.enabled ? cpuStart.map { previous in
+                        let cpu: UInt64? = CompanionDetailedPerformance.stallCPUTrackingEnabled ? cpuStart.map { previous in
                             let now = CompanionDetailedPerformance.mainCPU(); return now >= previous ? now - previous : 0
                         } : nil
                         busySince = nil; busyCPU = nil
@@ -42,7 +42,7 @@ extension EnvironmentValues {
                     // A polling turn may process timers/sources without an afterWaiting
                     // callback. These phase callbacks do not add wakeups or a timer.
                     busySince = DispatchTime.now().uptimeNanoseconds
-                    busyCPU = CompanionDetailedPerformance.enabled ? CompanionDetailedPerformance.mainCPU() : nil
+                    busyCPU = CompanionDetailedPerformance.stallCPUTrackingEnabled ? CompanionDetailedPerformance.mainCPU() : nil
                     CompanionPerformance.resetActivity()
                 }
                 if activity == .beforeWaiting {
