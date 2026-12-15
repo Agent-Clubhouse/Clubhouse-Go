@@ -280,8 +280,8 @@ public actor AnnexPerformanceLog {
     }
     /// Base-only export uses the same typed identity/time transform as the detailed
     /// exporter. The combined UI path shares one transform across both snapshots.
-    public func export() throws -> Data {
-        let fence = AnnexDiagnosticsCaptureFence.capture()
+    public func export(fence: AnnexDiagnosticsCaptureFence.Token = AnnexDiagnosticsCaptureFence.capture()) throws -> Data {
+        guard AnnexDiagnosticsCaptureFence.isCurrent(fence) else { throw AnnexDiagnosticsFailure.cancelled }
         let snapshot = try localSnapshot(), records = snapshot.records
         guard let first = records.first else { return Data() }
         let origin = records.flatMap { [$0.unixMilliseconds] + $0.stalls.map(\.unixMilliseconds) }.min() ?? first.unixMilliseconds

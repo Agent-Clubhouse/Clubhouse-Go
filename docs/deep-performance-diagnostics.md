@@ -200,7 +200,10 @@ update, without adding overlapping wall and synchronous timings. Missing phases
 remain explicitly unobserved; a phase after drain/drop remains a separate correlated
 latePhase record; failed joins are counted. The first consolidation measured 3781.38 B/s: 16 MiB 73.95 min (1.23 hours).
 This remains below target. Compact schema 3 plus level-9 encoding then measured 2709.32 B/s: 16 MiB
-103.21 min (1.72 hours). The 10-second low-value coalescing result is pending.
+103.21 min (1.72 hours). Full two-hour fixtures with 10-second low-value aggregation retained the entire
+ordinary 10/s session. Across heavy 60/s runs, segment-rotation phase left
+93.28–106.62 minutes actually retained; the full-capacity extrapolation was about
+107 minutes. Report the rotation range, not only the nearly-full-ring case.
 These changes preserve all distinct updates and all measured numeric fields.
 Aim >=2 hours; reduce low-value coalesced frequency first. If still below 2 hours,
 report the real duration rather than increase beyond 16 MiB or silently drop waves.
@@ -341,3 +344,10 @@ snapshot. All base/workspace counts are nonnegative and all Timing maxima must n
 exceed totals; the same validation covers base files and nested detailed intervals.
 Target/catalog resolution is lazy and follows enabled/current-receipt admission,
 so disabled capture does not add a per-message agent-array lookup.
+
+Keyboard decision follow-up: after UI/export checks pass, run four additional
+keyboard-only base/detailed pairs with alternating order in a recorded quiet Mac
+window. If degradation repeats, isolate the recorder before recommending the
+build. Preserve every individual keyboard-context stall. The base export API
+captures the shared Clear token at call time by default; independent fixture logs
+supply independent revocable fences, avoiding unrelated parallel-suite Clear races.

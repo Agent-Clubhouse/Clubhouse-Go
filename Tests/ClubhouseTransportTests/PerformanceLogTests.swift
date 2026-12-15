@@ -45,6 +45,7 @@ struct PerformanceLogTests {
     }
 
     @Test func exportsRemapKeysWithinEachExportAndClearRotatesSalt() async throws {
+        let fence = AnnexDiagnosticsCaptureFence()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let log = AnnexPerformanceLog(directory: directory)
@@ -52,19 +53,32 @@ struct PerformanceLogTests {
         let stored = AnnexPerformanceRecord.ChatID(salt: salt, host: "host", agent: "agent")
         let record = AnnexPerformanceRecord(chat: stored)
         try await log.append([record, record])
-        let first = try exportedRecords(await log.export()), second = try exportedRecords(await log.export())
+        let first = try exportedRecords(await log.export(fence: fence.captureToken())), second = try exportedRecords(await log.export(fence: fence.captureToken()))
         #expect(first[0].chat == first[1].chat)
         #expect(first[0].chat != second[0].chat)
         #expect(try JSONEncoder().encode(first[0].chat) != JSONEncoder().encode(stored))
         let oldEpoch = await log.currentEpoch()
         try await log.clear()
         try await log.append([record], epoch: oldEpoch)
-        #expect(try await log.export().isEmpty)
+        #expect(try await log.export(fence: fence.captureToken()).isEmpty)
         #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("salt").path))
         #expect(try await log.salt() != salt)
     }
 
+    @Test func fixtureExportsUseTheirOwnRevocableFence() async throws {
+        let fence = AnnexDiagnosticsCaptureFence()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let log = AnnexPerformanceLog(directory: directory)
+        try await log.append([AnnexPerformanceRecord()])
+        let token = fence.captureToken()
+        #expect(try !exportedRecords(await log.export(fence: token)).isEmpty)
+        fence.advance()
+        await #expect(throws: AnnexDiagnosticsFailure.cancelled) { try await log.export(fence: token) }
+    }
+
     @Test func interruptedTailIsNeverExportedOrJoinedToTheNextRecord() async throws {
+        let fence = AnnexDiagnosticsCaptureFence()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let log = AnnexPerformanceLog(directory: directory)
@@ -78,14 +92,14 @@ struct PerformanceLogTests {
             try handle.seekToEnd(); try handle.write(contentsOf: bytes)
         }
         try interrupt(Data("{\"schema\":1".utf8))
-        #expect(try exportedRecords(await log.export()).count == 1)
+        #expect(try exportedRecords(await log.export(fence: fence.captureToken())).count == 1)
         try await log.append([second])
-        #expect(try exportedRecords(await log.export()).map(\.millisecondsSinceStart) == [0, 1_000])
+        #expect(try exportedRecords(await log.export(fence: fence.captureToken())).map(\.millisecondsSinceStart) == [0, 1_000])
         // Even valid JSON without its final newline is an uncommitted tail.
         try interrupt(JSONEncoder().encode(first))
-        #expect(try exportedRecords(await log.export()).count == 2)
+        #expect(try exportedRecords(await log.export(fence: fence.captureToken())).count == 2)
         try await log.append([second])
-        #expect(try exportedRecords(await log.export()).count == 3)
+        #expect(try exportedRecords(await log.export(fence: fence.captureToken())).count == 3)
         #expect(try await log.localSnapshot().records.count == 3)
         let committed = try Data(contentsOf: file)
         #expect(committed.last == 10)
@@ -93,6 +107,7 @@ struct PerformanceLogTests {
     }
 
     @Test func rotationIsBoundedPersistentAndClearExcludesSaltFromExport() async throws {
+        let fence = AnnexDiagnosticsCaptureFence()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let log = AnnexPerformanceLog(directory: directory)
@@ -108,7 +123,7 @@ struct PerformanceLogTests {
         let total = try files.reduce(0) { try $0 + $1.resourceValues(forKeys: [.fileSizeKey]).fileSize! }
         #expect(files.count <= AnnexPerformanceLog.segments + 1)
         #expect(total <= AnnexPerformanceLog.segmentBytes * AnnexPerformanceLog.segments + 32)
-        let exported = try await log.export()
+        let exported = try await log.export(fence: fence.captureToken())
         let records = try exportedRecords(exported)
         #expect(records.count < 450)
         let snapshot = try await log.localSnapshot()
@@ -116,7 +131,7 @@ struct PerformanceLogTests {
         #expect(records.count == snapshot.records.count)
         #expect(exported.range(of: salt) == nil)
         try await log.clear()
-        #expect(try await log.export().isEmpty)
+        #expect(try await log.export(fence: fence.captureToken()).isEmpty)
         #expect(try await log.salt() != salt)
     }
 }

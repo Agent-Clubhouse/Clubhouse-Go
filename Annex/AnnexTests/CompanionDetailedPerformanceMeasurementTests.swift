@@ -45,7 +45,7 @@ import ClubhouseTransport
         .object(["v": .integer(2), "sessionId": .string("measurement-session"), "seq": .integer(sequence),
             "type": .string("agent_message_chunk"), "data": .object(["messageId": .string("stream"), "text": .string(" measured chunk")])])
     }
-    private func sample(_ mode: Mode, repetition: Int) async throws {
+    private func sample(_ mode: Mode, repetition: Int, keyboardOnly: Bool = false) async throws {
         CompanionPerformanceRunLoop.setActive(false); CompanionPerformanceSampler.stop()
         await CompanionDetailedPerformance.setEnabled(false, remember: false)
         let store = CompanionStore(service: CompanionPreviewService(showsDispatcher: true))
@@ -102,55 +102,57 @@ import ClubhouseTransport
             XCTAssertFalse(frameGaps.isEmpty)
             let firstKeyboardCallback = try XCTUnwrap(keyboardFirstCallback)
             print("DIAGNOSTICS_KEYBOARD mode=\(mode.rawValue) repetition=\(repetition) seconds=\(keyboardElapsed) mainMs=\(cpu() - keyboardCPU) firstCallbackMs=\(firstKeyboardCallback) callbacks=\(frameGaps.count) p95GapMs=\(percentile(frameGaps, 0.95)) maxGapMs=\(frameGaps.max() ?? 0) gapsOver50=\(frameGaps.filter { $0 > 50 }.count)")
-            let scroll = try XCTUnwrap(transcriptScroll(in: window))
-            frameGaps = []; typingLatency = []; scrollLatency = []; previousFrame = nil
-            typingStart = nil; scrollStart = nil; measuring = true
-            let start = DispatchTime.now().uptimeNanoseconds, mainStart = cpu()
-            let processStart = CompanionDetailedPerformance.processUsage()
-            let updates = 240
-            // Absolute pacing avoids silently lowering the input rate when a
-            // mode takes longer. Lagged iterations catch up and remain observable.
-            for index in 0..<updates {
-                let due = start + UInt64(index) * 1_000_000_000 / 60
-                let now = DispatchTime.now().uptimeNanoseconds
-                if due > now { try await Task.sleep(for: .nanoseconds(Int64(due - now))) }
-                let wire = try JSONEncoder().encode(AnnexEnvelope(type: "chat:event", payload: .object([
-                    "agentId": .string(target.agentID), "event": event(sequence: Int64(index + 2))])))
-                let received = DispatchTime.now().uptimeNanoseconds
-                var envelope = try JSONDecoder().decode(AnnexEnvelope.self, from: wire)
-                envelope.performanceReceipt = AnnexDetailedPerformanceAdmission.receipt(bytes: wire.count, receivedNanoseconds: received)
-                // Match LiveService's eligible-message target resolution. The
-                // autoclosure must not allocate/scan this 80-agent catalog off.
-                let update = CompanionDetailedPerformance.beginUpdate(envelope,
-                    target: store.hosts.first { $0.id == target.hostID }?.allAgents.first { $0.id.agentID == target.agentID }?.id)
-                let projection = CompanionDetailedPerformance.begin(), baseProjection = CompanionPerformance.begin()
-                let incoming = try XCTUnwrap(envelope.payload?["event"])
-                projector.apply(incoming)
-                CompanionDetailedPerformance.measuredProjection(since: projection, target: target, receipt: envelope.performanceReceipt?.ordinal)
-                CompanionPerformance.end(.wireProjection, target: target, since: baseProjection)
-                CompanionDetailedPerformance.expectApplication(envelope.performanceReceipt?.ordinal)
-                let applied = projector.liveUpdate(for: incoming, target: target, previousSessionID: projector.sessionID).recordingPerformance(envelope.performanceReceipt)
-                CompanionDetailedPerformance.endUpdate(update)
-                CompanionPerformance.incoming(target: target, kind: .textDelta)
-                store.apply(applied)
-                if index.isMultiple(of: 6) { typingStart = DispatchTime.now().uptimeNanoseconds; input.insertText("x") }
-                if index.isMultiple(of: 10) {
-                    scrollStart = DispatchTime.now().uptimeNanoseconds
-                    let maximum = max(-scroll.adjustedContentInset.top, scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom)
-                    let offset = index.isMultiple(of: 20) ? max(-scroll.adjustedContentInset.top, maximum - 90) : maximum
-                    scroll.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
+            if !keyboardOnly {
+                let scroll = try XCTUnwrap(transcriptScroll(in: window))
+                frameGaps = []; typingLatency = []; scrollLatency = []; previousFrame = nil
+                typingStart = nil; scrollStart = nil; measuring = true
+                let start = DispatchTime.now().uptimeNanoseconds, mainStart = cpu()
+                let processStart = CompanionDetailedPerformance.processUsage()
+                let updates = 240
+                // Absolute pacing avoids silently lowering the input rate when a
+                // mode takes longer. Lagged iterations catch up and remain observable.
+                for index in 0..<updates {
+                    let due = start + UInt64(index) * 1_000_000_000 / 60
+                    let now = DispatchTime.now().uptimeNanoseconds
+                    if due > now { try await Task.sleep(for: .nanoseconds(Int64(due - now))) }
+                    let wire = try JSONEncoder().encode(AnnexEnvelope(type: "chat:event", payload: .object([
+                        "agentId": .string(target.agentID), "event": event(sequence: Int64(index + 2))])))
+                    let received = DispatchTime.now().uptimeNanoseconds
+                    var envelope = try JSONDecoder().decode(AnnexEnvelope.self, from: wire)
+                    envelope.performanceReceipt = AnnexDetailedPerformanceAdmission.receipt(bytes: wire.count, receivedNanoseconds: received)
+                    // Match LiveService's eligible-message target resolution. The
+                    // autoclosure must not allocate/scan this 80-agent catalog off.
+                    let update = CompanionDetailedPerformance.beginUpdate(envelope,
+                        target: store.hosts.first { $0.id == target.hostID }?.allAgents.first { $0.id.agentID == target.agentID }?.id)
+                    let projection = CompanionDetailedPerformance.begin(), baseProjection = CompanionPerformance.begin()
+                    let incoming = try XCTUnwrap(envelope.payload?["event"])
+                    projector.apply(incoming)
+                    CompanionDetailedPerformance.measuredProjection(since: projection, target: target, receipt: envelope.performanceReceipt?.ordinal)
+                    CompanionPerformance.end(.wireProjection, target: target, since: baseProjection)
+                    CompanionDetailedPerformance.expectApplication(envelope.performanceReceipt?.ordinal)
+                    let applied = projector.liveUpdate(for: incoming, target: target, previousSessionID: projector.sessionID).recordingPerformance(envelope.performanceReceipt)
+                    CompanionDetailedPerformance.endUpdate(update)
+                    CompanionPerformance.incoming(target: target, kind: .textDelta)
+                    store.apply(applied)
+                    if index.isMultiple(of: 6) { typingStart = DispatchTime.now().uptimeNanoseconds; input.insertText("x") }
+                    if index.isMultiple(of: 10) {
+                        scrollStart = DispatchTime.now().uptimeNanoseconds
+                        let maximum = max(-scroll.adjustedContentInset.top, scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom)
+                        let offset = index.isMultiple(of: 20) ? max(-scroll.adjustedContentInset.top, maximum - 90) : maximum
+                        scroll.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
+                    }
                 }
+                try await Task.sleep(for: .milliseconds(100))
+                let mainMs = cpu() - mainStart, elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000_000
+                let processEnd = CompanionDetailedPerformance.processUsage()
+                measuring = false
+                XCTAssertGreaterThan(frameGaps.count, 120, "Measure actual display callbacks during the mounted workload")
+                XCTAssertGreaterThan(typingLatency.count, 20)
+                XCTAssertGreaterThan(scrollLatency.count, 10)
+                XCTAssertEqual(input.text.count, 40)
+                let processUs = (processEnd.user + processEnd.system) - min(processEnd.user + processEnd.system, processStart.user + processStart.system)
+                print("DIAGNOSTICS_PAIRED mode=\(mode.rawValue) repetition=\(repetition) updates=\(updates) seconds=\(elapsed) mainMs=\(mainMs) mainMsPerSecond=\(mainMs / elapsed) processMsPerSecond=\(Double(processUs) / 1_000 / elapsed) callbacks=\(frameGaps.count) p95GapMs=\(percentile(frameGaps, 0.95)) maxGapMs=\(frameGaps.max() ?? 0) gapsOver50=\(frameGaps.filter { $0 > 50 }.count) typingP95Ms=\(percentile(typingLatency, 0.95)) scrollP95Ms=\(percentile(scrollLatency, 0.95))")
             }
-            try await Task.sleep(for: .milliseconds(100))
-            let mainMs = cpu() - mainStart, elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000_000
-            let processEnd = CompanionDetailedPerformance.processUsage()
-            measuring = false
-            XCTAssertGreaterThan(frameGaps.count, 120, "Measure actual display callbacks during the mounted workload")
-            XCTAssertGreaterThan(typingLatency.count, 20)
-            XCTAssertGreaterThan(scrollLatency.count, 10)
-            XCTAssertEqual(input.text.count, 40)
-            let processUs = (processEnd.user + processEnd.system) - min(processEnd.user + processEnd.system, processStart.user + processStart.system)
-            print("DIAGNOSTICS_PAIRED mode=\(mode.rawValue) repetition=\(repetition) updates=\(updates) seconds=\(elapsed) mainMs=\(mainMs) mainMsPerSecond=\(mainMs / elapsed) processMsPerSecond=\(Double(processUs) / 1_000 / elapsed) callbacks=\(frameGaps.count) p95GapMs=\(percentile(frameGaps, 0.95)) maxGapMs=\(frameGaps.max() ?? 0) gapsOver50=\(frameGaps.filter { $0 > 50 }.count) typingP95Ms=\(percentile(typingLatency, 0.95)) scrollP95Ms=\(percentile(scrollLatency, 0.95))")
         } catch {
             measuring = false; link.invalidate(); window.isHidden = true; window.rootViewController = nil; previous?.makeKey()
             await finish(store); throw error
@@ -166,6 +168,15 @@ import ClubhouseTransport
         await CompanionPerformance.activate(false)
         CompanionPerformance.enabled = true
         store.stop()
+    }
+    func testPairedKeyboardOnlyMeasurements() async throws {
+        AnnexTelemetry.shared.setEnabled(false)
+        try await CompanionPerformance.clearAll()
+        for repetition in 0..<4 {
+            let order: [Mode] = repetition.isMultiple(of: 2) ? [.base, .detailed] : [.detailed, .base]
+            for mode in order { try await sample(mode, repetition: repetition, keyboardOnly: true) }
+        }
+        try await CompanionPerformance.clearAll()
     }
     func testPairedMountedStreamingTypingAndScrollMeasurements() async throws {
         AnnexTelemetry.shared.setEnabled(false)
