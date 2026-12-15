@@ -163,7 +163,13 @@ struct CompanionToolbarIdentityCenter: UIViewRepresentable {
         private func requestFollowUp() {
             guard !followUpQueued else { return }
             followUpQueued = true
+            #if DEBUG
+            if CompanionConversationBuildProbe.tracePendingDecisions { print("LATE_FOOTER t=\(ProcessInfo.processInfo.systemUptime) tag=headerFollowupScheduled delay=0.6") }
+            #endif
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                #if DEBUG
+                if CompanionConversationBuildProbe.tracePendingDecisions { print("LATE_FOOTER t=\(ProcessInfo.processInfo.systemUptime) tag=headerFollowupFired") }
+                #endif
                 self?.followUpQueued = false
                 self?.requestSample()
             }

@@ -6,6 +6,8 @@
     enum ChromeKind: Equatable { case composer, header, grantFooter, pendingDecisions }
     static var recordChrome: ((ChromeKind, CompanionTarget) -> Void)?
     static var tracePendingDecisions = false
+    // Diagnostic branch only: negative control for a delayed navigation-header State correction.
+    static var suppressedHeaderTarget: CompanionTarget?
     static var recordMessage: ((String) -> Void)?
     /// A row's content links body: they follow the conversation's content presenter (#1127).
     static var recordContentLinks: (() -> Void)?

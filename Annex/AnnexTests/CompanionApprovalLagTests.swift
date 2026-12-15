@@ -1,5 +1,6 @@
 import XCTest
 import SwiftUI
+import Observation
 import ClubhouseTransport
 @testable import ClubhouseGo
 
@@ -105,7 +106,10 @@ import ClubhouseTransport
         CompanionConversationBuildProbe.tracePendingDecisions = true
         CompanionDispatcherPresentationProbe.onContentUpdate = { hostedRootUpdates += 1 }
         CompanionConversationBuildProbe.recordChrome = { kind, target in
-            if target == fixture.worker, kind == .pendingDecisions { pendingDecisionBodies += 1 }
+            if target == fixture.worker {
+                if kind == .pendingDecisions { pendingDecisionBodies += 1 }
+                print("LATE_FOOTER t=\(ProcessInfo.processInfo.systemUptime) tag=chrome kind=\(kind)")
+            }
         }
         CompanionConversationBuildProbe.recordMessage = { id in
             if id == fixture.streamMessageID { streamedRowBodies += 1 }
@@ -134,6 +138,7 @@ import ClubhouseTransport
         try await fixture.settle { hostedRootUpdates + pendingDecisionBodies + streamedRowBodies }
         print("PENDING_DECISIONS_TRACE PHASE=2B_SETTLE_DONE pending=\(pendingDecisionBodies) stream=\(streamedRowBodies)")
 
+        watchLateFooterSlices(fixture)
         hostedRootUpdates = 0
         pendingDecisionBodies = 0
         streamedRowBodies = 0
@@ -198,6 +203,66 @@ import ClubhouseTransport
 
         fixture.pop(tab: .dispatcher)
         try await fixture.wait { fixture.navigation?.wrappedValue.paths[.dispatcher]?.isEmpty == true }
+    }
+
+    // Diagnostic-only controls: no stream/catalog events after the ordinary push/settle boundary.
+    func test2bLateFooterNoInputAfterPush() async throws { try await traceLateFooterNoInput(suppressHeader: false) }
+    func test2bLateFooterNoInputHeaderSuppressed() async throws { try await traceLateFooterNoInput(suppressHeader: true) }
+
+    private func watchLateFooterSlices(_ fixture: BusyApprovalFixture) {
+        withObservationTracking { _ = fixture.store.agentState(for: fixture.worker).agent } onChange: {
+            print("LATE_FOOTER t=\(ProcessInfo.processInfo.systemUptime) tag=sliceChanged slice=workerAgent")
+        }
+        withObservationTracking { _ = fixture.store.hostMetadata(for: fixture.worker) } onChange: {
+            print("LATE_FOOTER t=\(ProcessInfo.processInfo.systemUptime) tag=sliceChanged slice=workerHost")
+        }
+        withObservationTracking { _ = fixture.store.conversationDecisions(for: fixture.worker) } onChange: {
+            print("LATE_FOOTER t=\(ProcessInfo.processInfo.systemUptime) tag=sliceChanged slice=workerDecisions")
+        }
+        withObservationTracking { _ = fixture.store.conversationChrome(for: fixture.worker) } onChange: {
+            print("LATE_FOOTER t=\(ProcessInfo.processInfo.systemUptime) tag=sliceChanged slice=workerChrome")
+        }
+    }
+
+    private func traceLateFooterNoInput(suppressHeader: Bool) async throws {
+        let fixture = try BusyApprovalFixture(itemCount: 520)
+        defer { fixture.close() }
+        await fixture.store.load(fixture.dispatcher); await fixture.store.load(fixture.worker)
+        let oldTrace = CompanionConversationBuildProbe.tracePendingDecisions
+        let oldSuppress = CompanionConversationBuildProbe.suppressedHeaderTarget
+        let oldChrome = CompanionConversationBuildProbe.recordChrome
+        let oldMessage = CompanionConversationBuildProbe.recordMessage
+        let oldBody = CompanionConversationBuildProbe.record
+        var pending = 0, grant = 0, composer = 0, stream = 0, conversation = 0
+        CompanionConversationBuildProbe.tracePendingDecisions = true
+        CompanionConversationBuildProbe.recordChrome = { kind, target in
+            guard target == fixture.worker else { return }
+            switch kind { case .pendingDecisions: pending += 1; case .grantFooter: grant += 1; case .composer: composer += 1; default: break }
+        }
+        CompanionConversationBuildProbe.recordMessage = { if $0 == fixture.streamMessageID { stream += 1 } }
+        CompanionConversationBuildProbe.record = { kind, target in
+            if target == fixture.worker, case .body = kind { conversation += 1 }
+        }
+        defer {
+            CompanionConversationBuildProbe.tracePendingDecisions = oldTrace
+            CompanionConversationBuildProbe.suppressedHeaderTarget = oldSuppress
+            CompanionConversationBuildProbe.recordChrome = oldChrome
+            CompanionConversationBuildProbe.recordMessage = oldMessage
+            CompanionConversationBuildProbe.record = oldBody
+        }
+        try await fixture.mountRoot(); fixture.selectTab(.dispatcher)
+        try await fixture.wait { fixture.store.selection == fixture.dispatcher }; try await fixture.turn()
+        fixture.openAgent(fixture.worker)
+        try await fixture.wait { pending > 0 && stream > 0 }
+        try await fixture.settle { pending + stream }
+        watchLateFooterSlices(fixture)
+        pending = 0; grant = 0; composer = 0; conversation = 0
+        CompanionConversationBuildProbe.suppressedHeaderTarget = suppressHeader ? fixture.worker : nil
+        print("LATE_FOOTER t=\(ProcessInfo.processInfo.systemUptime) tag=noInputBegin headerSuppressed=\(suppressHeader)")
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while ContinuousClock.now < deadline { try await fixture.turn() }
+        print("LATE_FOOTER t=\(ProcessInfo.processInfo.systemUptime) tag=noInputEnd headerSuppressed=\(suppressHeader) pending=\(pending) grant=\(grant) composer=\(composer) conversation=\(conversation)")
+        XCTAssertFalse(fixture.store.conversationDecisions(for: fixture.worker).decisionItems.isEmpty)
     }
 
     func test2bHostedStateAndLifetimeReleaseAfterDispatcherOpenAndUnmount() async throws {

@@ -20,6 +20,11 @@ struct CompanionConversationPendingDecisions: View, Equatable {
     @Environment(\.companionPalette) private var palette
 
     static func == (lhs: Self, rhs: Self) -> Bool {
+        #if DEBUG
+        if CompanionConversationBuildProbe.tracePendingDecisions {
+            print("LATE_FOOTER t=\(ProcessInfo.processInfo.systemUptime) tag=pendingEqual storeSame=\(lhs.store === rhs.store) targetSame=\(lhs.target == rhs.target) oldMax=\(lhs.maximumHeight) newMax=\(rhs.maximumHeight) oldCompact=\(lhs.compactHeight) newCompact=\(rhs.compactHeight)")
+        }
+        #endif
         guard lhs.store === rhs.store, lhs.target == rhs.target, lhs.compactHeight == rhs.compactHeight else { return false }
         let lhsCompact = lhs.compactHeight || lhs.maximumHeight < 120
         let rhsCompact = rhs.compactHeight || rhs.maximumHeight < 120

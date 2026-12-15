@@ -1,5 +1,6 @@
 import XCTest
 import SwiftUI
+import Observation
 @testable import ClubhouseGo
 
 /// Count real mounted bodies rather than timing the scheduler or substituting a miniature view.
@@ -30,11 +31,16 @@ import SwiftUI
         let oldBody = CompanionConversationBuildProbe.record
         let oldChrome = CompanionConversationBuildProbe.recordChrome
         let oldMessage = CompanionConversationBuildProbe.recordMessage
+        let oldTrace = CompanionConversationBuildProbe.tracePendingDecisions
+        CompanionConversationBuildProbe.tracePendingDecisions = true
         CompanionConversationBuildProbe.record = { kind, target in
             if target == a { counts[kind == .body ? "parent" : "timeline", default: 0] += 1 }
         }
         CompanionConversationBuildProbe.recordChrome = { kind, target in
-            if target == a { counts[kind == .header ? "header" : "composer", default: 0] += 1 }
+            if target == a {
+                counts[kind == .header ? "header" : "composer", default: 0] += 1
+                print("LATE_FOOTER t=\(ProcessInfo.processInfo.systemUptime) tag=observationChrome kind=\(kind)")
+            }
         }
         CompanionConversationBuildProbe.recordMessage = { counts[$0, default: 0] += 1 }
         window.rootViewController = UIHostingController(rootView: NavigationStack {
@@ -45,6 +51,7 @@ import SwiftUI
             CompanionConversationBuildProbe.record = oldBody
             CompanionConversationBuildProbe.recordChrome = oldChrome
             CompanionConversationBuildProbe.recordMessage = oldMessage
+            CompanionConversationBuildProbe.tracePendingDecisions = oldTrace
             window.isHidden = true; window.rootViewController = nil; previous?.makeKey()
             store.stop()
         }
@@ -63,6 +70,16 @@ import SwiftUI
         for key in ["parent", "timeline", "header", "composer", "a-stream", "settled-0"] {
             XCTAssertGreaterThan(counts[key, default: 0], 0, "The actual \(key) body must have mounted")
         }
+        withObservationTracking { _ = store.agentState(for: a).agent } onChange: {
+            print("LATE_FOOTER t=\(ProcessInfo.processInfo.systemUptime) tag=observationSliceChanged slice=agent")
+        }
+        withObservationTracking { _ = store.hostMetadata(for: a) } onChange: {
+            print("LATE_FOOTER t=\(ProcessInfo.processInfo.systemUptime) tag=observationSliceChanged slice=host")
+        }
+        withObservationTracking { _ = store.conversationDecisions(for: a) } onChange: {
+            print("LATE_FOOTER t=\(ProcessInfo.processInfo.systemUptime) tag=observationSliceChanged slice=decisions")
+        }
+        print("LATE_FOOTER t=\(ProcessInfo.processInfo.systemUptime) tag=observationSettleDone")
         counts = [:]
         for seq in 5_001...5_003 {
             store.apply(.textDelta(b, messageID: "b-stream", text: " x", sequence: seq))

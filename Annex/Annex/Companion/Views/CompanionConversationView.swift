@@ -99,6 +99,13 @@ struct CompanionConversationView: View, Equatable {
 
     private func recordHeaderSide(_ frame: CGRect, barWidth: CGFloat, leading: Bool, settled: Bool) {
         let inset = max(0, leading ? frame.minX : barWidth - frame.maxX)
+        #if DEBUG
+        if CompanionConversationBuildProbe.suppressedHeaderTarget == target {
+            if CompanionConversationBuildProbe.tracePendingDecisions { print("LATE_FOOTER t=\(ProcessInfo.processInfo.systemUptime) tag=headerSkipped leading=\(leading) inset=\(inset) width=\(barWidth) settled=\(settled)") }
+            return
+        }
+        let oldHeader = (headerLeadingOrigin, headerTrailingInset, headerBarWidth, headerSpan.floor, headerSpan.barWidth)
+        #endif
         var wroteState = false
         if leading {
             if abs(headerLeadingOrigin - inset) > 0.25 { headerLeadingOrigin = inset; wroteState = true }
@@ -112,7 +119,12 @@ struct CompanionConversationView: View, Equatable {
             if span != headerSpan { headerSpan = span; wroteState = true }
         }
         #if DEBUG
-        if wroteState { CompanionConversationBuildProbe.recordHeaderSideStateWrite?(target) }
+        if wroteState {
+            CompanionConversationBuildProbe.recordHeaderSideStateWrite?(target)
+            if CompanionConversationBuildProbe.tracePendingDecisions {
+                print("LATE_FOOTER t=\(ProcessInfo.processInfo.systemUptime) tag=headerWrite agent=\(target.agentID) leading=\(leading) settled=\(settled) oldLeading=\(oldHeader.0) newLeading=\(headerLeadingOrigin) oldTrailing=\(oldHeader.1) newTrailing=\(headerTrailingInset) oldWidth=\(oldHeader.2) newWidth=\(headerBarWidth) oldFloor=\(oldHeader.3) newFloor=\(headerSpan.floor) oldSpanWidth=\(oldHeader.4) newSpanWidth=\(headerSpan.barWidth)")
+            }
+        }
         #endif
         headerOverflowMonitor.sampleAccepted()
     }
@@ -143,6 +155,11 @@ struct CompanionConversationView: View, Equatable {
             compactHeight: verticalSizeClass == .compact, capsuleHeight: voiceReturnBarHeight,
             footerExceedsStack: footerExceedsVoiceStack, forcesStacked: forcesStackedVoiceReturn)
         let footerMaximumHeight = max(44, available.height - placement.reservedHeight)
+        #if DEBUG
+        if CompanionConversationBuildProbe.tracePendingDecisions {
+            print("LATE_FOOTER t=\(ProcessInfo.processInfo.systemUptime) tag=bottomInputs agent=\(target.agentID) availableW=\(available.width) availableH=\(available.height) maximum=\(footerMaximumHeight) keyboard=\(keyboardVisible) headerLeading=\(headerLeadingOrigin) headerTrailing=\(headerTrailingInset) headerWidth=\(headerBarWidth) headerFloor=\(headerSpan.floor) focus=\(composerFocusRequests) dismiss=\(composerDismissals) voice=\(voiceReturn != nil) voiceExceeds=\(footerExceedsVoiceStack) grace=\(activityGraceUntil != nil)")
+        }
+        #endif
         let layout = placement.beside ? AnyLayout(HStackLayout(alignment: .bottom, spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
         return layout {
             GlassEffectContainer(spacing: 4) {
@@ -171,6 +188,7 @@ struct CompanionConversationView: View, Equatable {
     var body: some View {
         #if DEBUG
         let _ = CompanionConversationBuildProbe.record?(.body, target)
+        let _ = CompanionConversationBuildProbe.tracePendingDecisions ? Self._printChanges() : ()
         #endif
         Group {
             if isVisible != false || isPrewarming { content }
