@@ -960,8 +960,12 @@ public actor AnnexTransport: AnnexTransporting {
             diagnostic.fail(.tooLarge); diagnostic.end()
             throw AnnexTransportError.responseTooLarge
         }
+        let performanceDecodeStart = DispatchTime.now().uptimeNanoseconds
         guard var envelope = try? JSONDecoder().decode(AnnexEnvelope.self, from: data) else {
             throw AnnexTransportError.malformedResponse
+        }
+        if envelope.type == "snapshot" {
+            AnnexPerformanceIngress.shared.snapshotDecoded(bytes: data.count, nanoseconds: DispatchTime.now().uptimeNanoseconds - performanceDecodeStart)
         }
         if envelope.type == "telemetry:hello:ack" {
             acceptTelemetryAck(envelope.payload)

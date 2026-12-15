@@ -806,6 +806,7 @@ struct CompanionAppRoot: View {
                     .transition(.opacity)
             }
         }
+            .companionPerformanceLifecycle(store: runtime.store)
             .fullScreenCover(isPresented: $showDemo, onDismiss: { externalLaunchDismissal = false }) {
                 CompanionDemoView(onPair: { showDemo = false; settings.markWelcomeDone(); showPairing = true }, onClose: { showDemo = false })
                     .companionTheme(runtime.preferences.sharedTheme(hosts: runtime.store.hosts))
