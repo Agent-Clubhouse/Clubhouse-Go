@@ -1736,6 +1736,31 @@
           "@ Observable"
         ]
       }
+    },
+    "CompanionOpenURLRelay": {
+      "policy": "main_actor_task",
+      "source": "Annex/Annex/Companion/Views/CompanionContentView.swift",
+      "reason": "Stable OpenURLAction relay owned by CompanionContentPreviews (#1264). Stores plain values (selected, details, detailsEpoch, roots, target, archiveRoots), a weak CompanionStore reference, and three nonisolated(unsafe) optional action values (actionStorage assigned once in init capturing self weakly, plus openExternalURL and rootPreview updated synchronously on MainActor in body). No stored closure captures CompanionContentPreviews or SwiftUI State/Binding boxes. Its nonisolated deinit transfers actionStorage, openExternalURL and rootPreview by value into Task @MainActor without capturing self so caller-owned captures always release on MainActor inside a Swift task, never inside an isolated deinit (#1129).",
+      "deinit": "nonisolated deinit { Task { @ MainActor [ actionStorage , openExternalURL , rootPreview ] in withExtendedLifetime ( ( actionStorage , openExternalURL , rootPreview ) ) { } } }",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "actionStorage": "OpenURLAction ?",
+          "archiveRoots": "CompanionContentRoots ?",
+          "details": "[ String : CompanionContentChipDetails ]",
+          "detailsEpoch": "UUID",
+          "openExternalURL": "OpenURLAction ?",
+          "rootPreview": "CompanionRootContentPreviewAction ?",
+          "roots": "CompanionContentRoots",
+          "selected": "CompanionContentReference ?",
+          "store": "weak CompanionStore ?",
+          "target": "CompanionTarget ?"
+        },
+        "storageMacros": [
+          "@ Observable"
+        ]
+      }
     }
   },
   "captureSites": {
