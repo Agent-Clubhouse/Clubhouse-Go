@@ -265,6 +265,10 @@ a simulator, never the physical phone. Every real pull needs approval through pa
 
 ## Acceptance evidence
 
+Run `python3 scripts/audit-test-artifacts.py` before package validation. It must
+report no unowned tests, unloaded fixtures or unset opt-in flags. The process-death
+fixture is an executable under `Tools/DiagnosticsStorageProbe`, not a test target.
+
 Privacy fixture strings absent from storage schema/exports; strict enum/schema/array
 validation; shared aliases and correlation joins within one export, separation across
 exports, no uptime/persisted ordinals; Clear/export/task/handle races; all artifact

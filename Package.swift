@@ -17,7 +17,7 @@ let package = Package(
     targets: [
         .target(name: "ClubhouseTransport", path: "Annex/Annex/Transport"),
         .executableTarget(name: "DiagnosticsExportTool", dependencies: ["ClubhouseTransport"], path: "Tools/DiagnosticsExport"),
-        .executableTarget(name: "DiagnosticsStorageProbe", dependencies: ["ClubhouseTransport"], path: "Tests/DiagnosticsStorageProbe"),
+        .executableTarget(name: "DiagnosticsStorageProbe", dependencies: ["ClubhouseTransport"], path: "Tools/DiagnosticsStorageProbe"),
         .target(name: "CompanionDomain", dependencies: ["ClubhouseTransport", .product(name: "Markdown", package: "swift-markdown")], path: "Annex/Annex/Companion", exclude: ["Views"], sources: ["Domain", "Adapters"]),
         .target(name: "AnnexTestSupport", dependencies: ["ClubhouseTransport"], path: "Tests/ClubhouseTransportTests/Support"),
         .testTarget(name: "FramebriarAdoptionTests", dependencies: [.product(name: "Framebriar", package: "Framebriar")], path: "Tests/FramebriarAdoption/Tests/AdoptionTests", resources: [.copy("Fixtures")]),
