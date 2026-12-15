@@ -4,13 +4,13 @@ import ClubhouseTransport
 @testable import CompanionDomain
 
 @MainActor @Suite(.serialized) struct CompanionPerformanceTests {
-    private func withIsolatedLogs(_ body: () async throws -> Void) async throws {
+    private func withIsolatedLogs(_ body: @MainActor () async throws -> Void) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let base = AnnexPerformanceLog(directory: directory.appendingPathComponent("base"))
         let detailed = AnnexDetailedPerformanceLog(directory: directory.appendingPathComponent("deep"))
         CompanionPerformance.enabled = true
         CompanionPerformance.useTestingLogs(base: base, detailed: detailed)
-        func cleanup() async {
+        @MainActor func cleanup() async {
             await CompanionPerformance.activate(false)
             try? await CompanionPerformance.clearAll()
             CompanionPerformance.useTestingLogs(base: nil, detailed: nil)
@@ -120,7 +120,7 @@ import ClubhouseTransport
             let target = CompanionTarget(hostID: "benchmark-host", projectID: "benchmark-project", agentID: "benchmark-agent")
             let counter = try #require(await CompanionPerformance.open(target))
             let iterations = 20_000
-            func sample(enabled: Bool) -> Double {
+            @MainActor func sample(enabled: Bool) -> Double {
                 CompanionPerformance.enabled = enabled
                 let start = DispatchTime.now().uptimeNanoseconds
                 for _ in 0..<iterations {
