@@ -134,7 +134,16 @@ import ClubhouseTransport
         }
         let workspace = AnnexPerformanceIngress.shared.drain()
         if !workspace.isEmpty { appRecord.workspace = workspace }
-        if !appRecord.stalls.isEmpty || appRecord.workspace != nil || appRecord.work.contains(where: { $0.count > 0 }) { appRecord.screen = currentScreen; appRecord.unixMilliseconds = Int64(Date().timeIntervalSince1970 * 1_000); appRecord.intervalMilliseconds = elapsed; values.append(appRecord); appRecord = Record() }
+        if !appRecord.stalls.isEmpty || appRecord.workspace != nil || appRecord.work.contains(where: { $0.count > 0 }) {
+            appRecord.screen = currentScreen
+            appRecord.unixMilliseconds = Int64(Date().timeIntervalSince1970 * 1_000)
+            appRecord.intervalMilliseconds = elapsed
+            appRecord.state.keyboardOpen = keyboardOpen
+            appRecord.state.lowPower = lowPower
+            appRecord.state.thermal = thermal
+            values.append(appRecord)
+            appRecord = Record()
+        }
         records.removeAll(keepingCapacity: true); started = now
         return values
     }
