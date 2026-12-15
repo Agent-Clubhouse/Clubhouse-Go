@@ -1754,6 +1754,10 @@
         "nestedValueProperties": {},
         "properties": {
           "actions": "CompanionDispatcherHostedActions",
+          "activeRootScope": "CompanionActionRootScope ?",
+          "activeRootToken": "UUID",
+          "activeVoiceScope": "CompanionVoiceReturnScope ?",
+          "activeVoiceToken": "UUID ?",
           "composerFocus": "CompanionDispatcherComposerFocus ?",
           "debugProbeIdentity": "UInt64",
           "debugProbes": "CompanionDispatcherHostedDebugProbes",
@@ -1768,12 +1772,17 @@
           "isPresented": "Bool",
           "isPreview": "Bool",
           "layoutDirection": "LayoutDirection",
+          "rootContentPreviewToken": "UUID ?",
           "scenePhase": "ScenePhase",
+          "settingsDetailsToken": "UUID ?",
+          "settingsToken": "UUID ?",
           "sharedTheme": "CompanionDesktopTheme",
           "storedVoiceReturn": "CompanionVoiceReturnAffordance ?",
+          "terminalToken": "UUID ?",
           "unreadHostIDs": "Set < String >",
           "usesLocalContentPreview": "Bool",
-          "voiceReturnKey": "CompanionDispatcherHostedSnapshot . VoiceReturnKey ?"
+          "voiceReturnKey": "CompanionDispatcherHostedSnapshot . VoiceReturnKey ?",
+          "wakeToken": "UUID ?"
         },
         "storageMacros": [
           "@ Observable"
@@ -1842,13 +1851,32 @@
     "CompanionRootActionBridge": {
       "policy": "main_actor_task",
       "source": "Annex/Annex/Companion/Views/CompanionRootActionBridge.swift",
-      "reason": "Stable-identity reference holder for CompanionRootView's closure-bearing environment actions. Holds a single CompanionRootActionHandlers struct whose closures capture only independent SwiftUI @State bindings and Store/Preferences (never self, CompanionStateLifetime, or this bridge). Environment action wrappers capture self weakly. Nonisolated deinit transfers handlers into a real MainActor Task with withExtendedLifetime so bindings and closures retire on MainActor.",
+      "reason": "Stable-identity reference holder for CompanionRootView's closure-bearing environment actions. Holds a CompanionRootActionHandlers struct (binding/Store/Preferences closures, never self or this bridge) plus value UUID scope tokens and non-retaining weak scope witnesses. Environment action wrappers capture self weakly and check their never-reused scope UUID. Nonisolated deinit transfers handlers into a real MainActor Task with withExtendedLifetime so bindings and closures retire on MainActor.",
       "deinit": "nonisolated deinit { Task { @ MainActor [ handlers ] in withExtendedLifetime ( handlers ) { } } }",
       "surface": {
         "bases": [],
         "nestedValueProperties": {},
         "properties": {
+          "activeRootContentPreviewToken": "UUID ?",
+          "activeRootScope": "CompanionActionRootScope ?",
+          "activeRootToken": "UUID",
+          "activeSettingsDetailsToken": "UUID ?",
+          "activeVoiceScope": "CompanionVoiceReturnScope ?",
+          "activeVoiceToken": "UUID ?",
           "handlers": "CompanionRootActionHandlers"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionRootActionBridgeDismantleAnchor.Coordinator": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Views/CompanionRootActionBridge.swift",
+      "reason": "UIViewRepresentable coordinator holding only a weak reference to CompanionRootActionBridge so dismantleUIView calls bridge.clear() on MainActor when CompanionRootView unmounts. No strong references, closures, tasks, UI owners, or deinit cleanup.",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "bridge": "weak CompanionRootActionBridge ?"
         },
         "storageMacros": []
       }

@@ -101,6 +101,8 @@ import ClubhouseTransport
         let oldContentUpdate = CompanionDispatcherPresentationProbe.onContentUpdate
         let oldChrome = CompanionConversationBuildProbe.recordChrome
         let oldMessage = CompanionConversationBuildProbe.recordMessage
+        let oldTracePending = CompanionConversationBuildProbe.tracePendingDecisions
+        CompanionConversationBuildProbe.tracePendingDecisions = true
         CompanionDispatcherPresentationProbe.onContentUpdate = { hostedRootUpdates += 1 }
         CompanionConversationBuildProbe.recordChrome = { kind, target in
             if target == fixture.worker, kind == .pendingDecisions { pendingDecisionBodies += 1 }
@@ -112,6 +114,7 @@ import ClubhouseTransport
             CompanionDispatcherPresentationProbe.onContentUpdate = oldContentUpdate
             CompanionConversationBuildProbe.recordChrome = oldChrome
             CompanionConversationBuildProbe.recordMessage = oldMessage
+            CompanionConversationBuildProbe.tracePendingDecisions = oldTracePending
         }
 
         try await fixture.mountRoot()
@@ -120,6 +123,7 @@ import ClubhouseTransport
         try await fixture.wait { fixture.store.selection == fixture.dispatcher }
         try await fixture.turn()
 
+        print("PENDING_DECISIONS_TRACE PHASE=2B_PUSH_START")
         fixture.openAgent(fixture.worker)
         try await fixture.wait {
             fixture.navigation?.wrappedValue.tab == .dispatcher
@@ -128,6 +132,7 @@ import ClubhouseTransport
                 && streamedRowBodies > 0
         }
         try await fixture.settle { hostedRootUpdates + pendingDecisionBodies + streamedRowBodies }
+        print("PENDING_DECISIONS_TRACE PHASE=2B_SETTLE_DONE pending=\(pendingDecisionBodies) stream=\(streamedRowBodies)")
 
         hostedRootUpdates = 0
         pendingDecisionBodies = 0
@@ -137,6 +142,7 @@ import ClubhouseTransport
         // (which invalidate CompanionRootView.body via dispatcherReplyCache).
         for batch in 0..<8 {
             let renderedBefore = streamedRowBodies
+            print("PENDING_DECISIONS_TRACE PHASE=2B_BATCH_\(batch)_START")
             for chunk in 0..<5 {
                 fixture.store.apply(.textDelta(fixture.worker, messageID: fixture.streamMessageID, text: " d\(batch)-\(chunk)", sequence: fixture.nextSequence()))
             }
@@ -144,6 +150,7 @@ import ClubhouseTransport
             try await fixture.wait { streamedRowBodies > renderedBefore }
         }
         try await fixture.settle { hostedRootUpdates + pendingDecisionBodies + streamedRowBodies }
+        print("PENDING_DECISIONS_TRACE PHASE=2B_STREAM_END pending=\(pendingDecisionBodies)")
         print("APPROVAL_LAG_2B_STREAM hostedRootUpdates=\(hostedRootUpdates) pendingDecisionBodies=\(pendingDecisionBodies) streamedRowBodies=\(streamedRowBodies)")
 
         XCTAssertGreaterThan(streamedRowBodies, 0, "The pushed agent's stream must render")
@@ -363,9 +370,7 @@ import ClubhouseTransport
         var streamedRowBodies = 0
         let oldNeedsYou = CompanionNeedsYouBuildProbe.record
         let oldNeedsYouFrozen = CompanionNeedsYouBuildProbe.frozen
-        let oldTrace = CompanionNeedsYouBuildProbe.traceChanges
         let oldMessage = CompanionConversationBuildProbe.recordMessage
-        CompanionNeedsYouBuildProbe.traceChanges = true
         CompanionNeedsYouBuildProbe.record = { kind in
             switch kind {
             case .content: needsYouContent += 1
@@ -380,7 +385,6 @@ import ClubhouseTransport
         defer {
             CompanionNeedsYouBuildProbe.record = oldNeedsYou
             CompanionNeedsYouBuildProbe.frozen = oldNeedsYouFrozen
-            CompanionNeedsYouBuildProbe.traceChanges = oldTrace
             CompanionConversationBuildProbe.recordMessage = oldMessage
         }
 
@@ -392,7 +396,6 @@ import ClubhouseTransport
         // Part 1: even while Needs you is visible (unpushed), spaced streaming chunks into a needsYou agent must not rebuild it.
         needsYouContent = 0
         needsYouCards = 0
-        print("NEEDS_YOU_TRACE PHASE=VISIBLE_START")
         for batch in 0..<6 {
             for i in 0..<5 {
                 fixture.store.apply(.textDelta(fixture.worker, messageID: fixture.streamMessageID, text: " vis\(batch)-\(i)", sequence: fixture.nextSequence()))
@@ -405,7 +408,6 @@ import ClubhouseTransport
         XCTAssertEqual(needsYouCards, 0, "Visible Needs you cards must not re-evaluate on streaming text chunks")
 
         // Part 2: push the agent chat from Needs you (tapping a prompt into chat) and stream + mutate hosts.
-        print("NEEDS_YOU_TRACE PHASE=PUSH_START")
         fixture.push(.agent(fixture.worker), on: .needsYou)
         try await fixture.wait {
             fixture.navigation?.wrappedValue.paths[.needsYou] == [.agent(fixture.worker)]
@@ -417,19 +419,15 @@ import ClubhouseTransport
         needsYouContent = 0
         needsYouCards = 0
         streamedRowBodies = 0
-        print("NEEDS_YOU_TRACE PHASE=PUSHED_STREAM_START")
         for batch in 0..<8 {
             let renderedBefore = streamedRowBodies
-            print("NEEDS_YOU_TRACE PHASE=BATCH_\(batch)_CHUNKS")
             for chunk in 0..<5 {
                 fixture.store.apply(.textDelta(fixture.worker, messageID: fixture.streamMessageID, text: " push\(batch)-\(chunk)", sequence: fixture.nextSequence()))
             }
-            print("NEEDS_YOU_TRACE PHASE=BATCH_\(batch)_BYSTANDER")
             fixture.bumpBystanderActivity(step: batch)
             try await fixture.wait { streamedRowBodies > renderedBefore }
         }
         try await fixture.settle { needsYouContent + needsYouCards + streamedRowBodies }
-        print("NEEDS_YOU_TRACE PHASE=PUSHED_STREAM_END")
         print("APPROVAL_LAG_2C_PUSHED needsYouContent=\(needsYouContent) needsYouCards=\(needsYouCards) streamedRowBodies=\(streamedRowBodies)")
 
         XCTAssertGreaterThan(streamedRowBodies, 0, "The pushed chat's stream must render")
@@ -487,8 +485,7 @@ import ClubhouseTransport
                 terminalAvailability: { _ in .available },
                 terminalOpen: { _ in },
                 rootContentPreviewOpen: { _ in },
-                rootContentPreviewDismiss: { _ in },
-                voiceReturnShow: {}
+                rootContentPreviewDismiss: { _ in }
             )
 
             capturedOpenAgent = bridge.openAgentAction
@@ -564,9 +561,12 @@ import ClubhouseTransport
         )
 
         let bridge = CompanionRootActionBridge()
+        let rootScopeID = UUID()
+        let voicePresentationID = UUID()
         var log: [String] = []
 
         bridge.update(
+            scopeID: rootScopeID,
             openAgent: { _ in log.append("openAgent-v1") },
             settingsCanOpen: { _ in true },
             settingsOpen: { _ in log.append("settings-v1") },
@@ -585,7 +585,12 @@ import ClubhouseTransport
         let review1 = bridge.openReviewAction
         let terminal1 = bridge.terminalAction
         let preview1 = bridge.rootContentPreviewAction
-        let voiceReturn1 = bridge.voiceReturnAffordance(from: .init(voice: voice, name: "Dispatcher", show: { log.append("voice-v1") }))
+        let voiceReturn1 = bridge.voiceReturnAffordance(from: .init(
+            voice: voice,
+            name: "Dispatcher",
+            presentationID: voicePresentationID,
+            show: { log.append("voice-v1") }
+        ))
 
         openAgent1(target)
         XCTAssertTrue(settings1.canOpen(target))
@@ -596,8 +601,8 @@ import ClubhouseTransport
         review1(.init(needsYouOnly: false))
         XCTAssertEqual(terminal1.availability(scope), .available)
         terminal1.open(scope)
-        preview1.open(previewRequest)
-        preview1.dismissForTarget(target)
+        preview1?.open(previewRequest)
+        preview1?.dismissForTarget(target)
         voiceReturn1?.show()
 
         XCTAssertEqual(log, [
@@ -607,6 +612,7 @@ import ClubhouseTransport
 
         log.removeAll()
         bridge.update(
+            scopeID: rootScopeID,
             openAgent: { _ in log.append("openAgent-v2") },
             settingsCanOpen: { _ in false },
             settingsOpen: { _ in log.append("settings-v2") },
@@ -625,7 +631,12 @@ import ClubhouseTransport
         let review2 = bridge.openReviewAction
         let terminal2 = bridge.terminalAction
         let preview2 = bridge.rootContentPreviewAction
-        let voiceReturn2 = bridge.voiceReturnAffordance(from: .init(voice: voice, name: "Dispatcher", show: { log.append("voice-v2") }))
+        let voiceReturn2 = bridge.voiceReturnAffordance(from: .init(
+            voice: voice,
+            name: "Dispatcher",
+            presentationID: voicePresentationID,
+            show: { log.append("voice-v2") }
+        ))
 
         XCTAssertEqual(openAgent1, openAgent2)
         XCTAssertEqual(settings1, settings2)
@@ -645,8 +656,8 @@ import ClubhouseTransport
         review1(.init(needsYouOnly: true))
         XCTAssertEqual(terminal1.availability(scope), .hidden)
         terminal1.open(scope)
-        preview1.open(previewRequest)
-        preview1.dismissForTarget(target)
+        preview1?.open(previewRequest)
+        preview1?.dismissForTarget(target)
         voiceReturn1?.show()
 
         XCTAssertEqual(log, [
@@ -677,6 +688,669 @@ import ClubhouseTransport
             CompanionVoiceReturnAffordance(voice: voice, name: "Dispatcher", show: {}),
             CompanionVoiceReturnAffordance(voice: voice, name: "Dispatcher", show: {})
         )
+    }
+
+    func test2cRetainedScopedActionsNeverRetargetAcrossRootOrVoiceScopes() async throws {
+        let target = CompanionTarget(hostID: "h", projectID: "p", agentID: "a")
+        let scope = CompanionTerminalScope.agentShell(target)
+        let previewRequest = CompanionRootContentPreviewRequest(
+            reference: .file("README.md"),
+            target: target,
+            archiveRoots: nil,
+            loaded: { _ in }
+        )
+
+        let storeA = CompanionStore(service: CompanionPreviewService())
+        let storeB = CompanionStore(service: CompanionPreviewService())
+        let prefsA = CompanionPreferences(defaults: UserDefaults(suiteName: "approval-lag-scope-a-\(UUID().uuidString)")!)
+        let prefsB = CompanionPreferences(defaults: UserDefaults(suiteName: "approval-lag-scope-b-\(UUID().uuidString)")!)
+
+        let voice = CompanionVoiceController(
+            broker: CompanionMockVoiceBroker(),
+            makePeer: { CompanionMockVoicePeer() },
+            audio: CompanionMockVoiceAudio(),
+            pathMonitor: CompanionMockVoicePath(),
+            disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion)
+        )
+
+        // Verify the same CompanionVoiceController rotates callInstanceID across sequential calls.
+        let initialCallID = voice.callInstanceID
+        await voice.start(hostID: "h", hostName: "Desk", targetName: "Call A")
+        let callAID = voice.callInstanceID
+        XCTAssertNotEqual(callAID, initialCallID, "Starting Call A must mint a fresh callInstanceID")
+        voice.end()
+        await voice.start(hostID: "h", hostName: "Desk", targetName: "Call B")
+        let callBID = voice.callInstanceID
+        XCTAssertNotEqual(callBID, callAID, "Starting Call B on the same CompanionVoiceController must mint a fresh callInstanceID")
+        voice.end()
+
+        // Part 1: CompanionRootActionBridge — retained Scope A & Voice A actions must NEVER retarget Scope B or Voice B.
+        let bridge = CompanionRootActionBridge()
+        var logA: [String] = []
+        var logB: [String] = []
+
+        bridge.update(
+            store: storeA,
+            preferences: prefsA,
+            usesRootContentPreview: true,
+            openAgent: { _ in logA.append("openAgent") },
+            settingsCanOpen: { _ in true },
+            settingsOpen: { _ in logA.append("settings") },
+            settingsOpenDetails: { _ in logA.append("details") },
+            wakeChoices: { _ in [.wake] },
+            wake: { _, _ in logA.append("wake") },
+            openReview: { _ in logA.append("review") },
+            terminalAvailability: { _ in .available },
+            terminalOpen: { _ in logA.append("terminal") },
+            rootContentPreviewOpen: { _ in logA.append("previewOpen") },
+            rootContentPreviewDismiss: { _ in logA.append("previewDismiss") }
+        )
+        let presA = UUID()
+        let retainedVoiceA = try XCTUnwrap(bridge.voiceReturnAffordance(from: .init(
+            voice: voice,
+            name: "Call A",
+            callID: callAID,
+            presentationID: presA,
+            show: { logA.append("voiceA") }
+        )))
+        let retainedOpenAgentA = bridge.openAgentAction
+        let retainedSettingsA = bridge.settingsAction
+        let retainedWakeA = bridge.wakeAction
+        let retainedReviewA = bridge.openReviewAction
+        let retainedTerminalA = bridge.terminalAction
+        let retainedPreviewA = try XCTUnwrap(bridge.rootContentPreviewAction)
+
+        // Installing Voice B on the SAME CompanionVoiceController must retire retainedVoiceA (no-op, never opens Call B).
+        let presB = UUID()
+        let voiceB = try XCTUnwrap(bridge.voiceReturnAffordance(from: .init(
+            voice: voice,
+            name: "Call B",
+            callID: callBID,
+            presentationID: presB,
+            show: { logB.append("voiceB") }
+        )))
+        XCTAssertNotEqual(retainedVoiceA, voiceB, "Distinct calls on the same VoiceController must not compare equal")
+        retainedVoiceA.show()
+        XCTAssertTrue(logA.isEmpty && logB.isEmpty, "Retained Voice A affordance must not open Voice B")
+        voiceB.show()
+        XCTAssertEqual(logB, ["voiceB"])
+        logB.removeAll()
+
+        // Re-minimizing the same call with a new presentationID must also retire the previous wrapper.
+        let presB2 = UUID()
+        let voiceB2 = try XCTUnwrap(bridge.voiceReturnAffordance(from: .init(
+            voice: voice,
+            name: "Call B",
+            callID: callBID,
+            presentationID: presB2,
+            show: { logB.append("voiceB2") }
+        )))
+        XCTAssertNotEqual(voiceB, voiceB2)
+        voiceB.show()
+        XCTAssertTrue(logB.isEmpty, "Retained affordance from an earlier minimize presentation must be a no-op")
+        voiceB2.show()
+        XCTAssertEqual(logB, ["voiceB2"])
+        logB.removeAll()
+
+        // Clearing voiceReturn to nil must retire voiceB2 permanently even after another affordance arrives.
+        XCTAssertNil(bridge.voiceReturnAffordance(from: nil))
+        voiceB2.show()
+        XCTAssertTrue(logB.isEmpty)
+
+        // Switching the root bridge to Scope B (storeB / prefsB) must retire ALL 6 Scope A root actions.
+        bridge.update(
+            store: storeB,
+            preferences: prefsB,
+            usesRootContentPreview: true,
+            openAgent: { _ in logB.append("openAgent") },
+            settingsCanOpen: { _ in true },
+            settingsOpen: { _ in logB.append("settings") },
+            settingsOpenDetails: { _ in logB.append("details") },
+            wakeChoices: { _ in [.newSession] },
+            wake: { _, _ in logB.append("wake") },
+            openReview: { _ in logB.append("review") },
+            terminalAvailability: { _ in .available },
+            terminalOpen: { _ in logB.append("terminal") },
+            rootContentPreviewOpen: { _ in logB.append("previewOpen") },
+            rootContentPreviewDismiss: { _ in logB.append("previewDismiss") }
+        )
+        let openAgentB = bridge.openAgentAction
+        let settingsB = bridge.settingsAction
+        let wakeB = bridge.wakeAction
+        let reviewB = bridge.openReviewAction
+        let terminalB = bridge.terminalAction
+        let previewB = try XCTUnwrap(bridge.rootContentPreviewAction)
+
+        XCTAssertNotEqual(retainedOpenAgentA, openAgentB)
+        XCTAssertNotEqual(retainedSettingsA, settingsB)
+        XCTAssertNotEqual(retainedWakeA, wakeB)
+        XCTAssertNotEqual(retainedReviewA, reviewB)
+        XCTAssertNotEqual(retainedTerminalA, terminalB)
+        XCTAssertNotEqual(retainedPreviewA, previewB)
+
+        retainedOpenAgentA(target)
+        XCTAssertFalse(retainedSettingsA.canOpen(target))
+        retainedSettingsA.open(target)
+        retainedSettingsA.openDetails?(target)
+        XCTAssertEqual(retainedWakeA.choices(target), [])
+        retainedWakeA.wake(target, .wake)
+        retainedReviewA(.init(needsYouOnly: false))
+        XCTAssertEqual(retainedTerminalA.availability(scope), .hidden)
+        retainedTerminalA.open(scope)
+        retainedPreviewA.open(previewRequest)
+        retainedPreviewA.dismissForTarget(target)
+
+        XCTAssertTrue(logA.isEmpty && logB.isEmpty, "Retained Scope A root actions must never invoke Scope B handlers")
+
+        // Scope B wrappers remain live.
+        openAgentB(target)
+        XCTAssertTrue(settingsB.canOpen(target))
+        settingsB.open(target)
+        settingsB.openDetails?(target)
+        XCTAssertEqual(wakeB.choices(target), [.newSession])
+        wakeB.wake(target, .newSession)
+        reviewB(.init(needsYouOnly: true))
+        XCTAssertEqual(terminalB.availability(scope), .available)
+        terminalB.open(scope)
+        previewB.open(previewRequest)
+        previewB.dismissForTarget(target)
+        XCTAssertEqual(logB, [
+            "openAgent", "settings", "details", "wake", "review",
+            "terminal", "previewOpen", "previewDismiss"
+        ])
+        logB.removeAll()
+
+        // Toggling usesRootContentPreview off and back on must retire the prior rootContentPreviewAction.
+        bridge.update(
+            store: storeB, preferences: prefsB, usesRootContentPreview: false,
+            openAgent: { _ in }, settingsCanOpen: { _ in false }, settingsOpen: { _ in }, settingsOpenDetails: nil,
+            wakeChoices: { _ in [] }, wake: { _, _ in }, openReview: { _ in },
+            terminalAvailability: { _ in .hidden }, terminalOpen: { _ in },
+            rootContentPreviewOpen: { _ in logB.append("previewOpen-later") },
+            rootContentPreviewDismiss: { _ in logB.append("previewDismiss-later") }
+        )
+        XCTAssertNil(bridge.rootContentPreviewAction)
+        bridge.update(
+            store: storeB, preferences: prefsB, usesRootContentPreview: true,
+            openAgent: { _ in }, settingsCanOpen: { _ in false }, settingsOpen: { _ in }, settingsOpenDetails: { _ in logB.append("details-later") },
+            wakeChoices: { _ in [] }, wake: { _, _ in }, openReview: { _ in },
+            terminalAvailability: { _ in .hidden }, terminalOpen: { _ in },
+            rootContentPreviewOpen: { _ in logB.append("previewOpen-later") },
+            rootContentPreviewDismiss: { _ in logB.append("previewDismiss-later") }
+        )
+        previewB.open(previewRequest)
+        previewB.dismissForTarget(target)
+        settingsB.openDetails?(target)
+        XCTAssertTrue(logB.isEmpty, "Toggling rootContentPreview or openDetails off/on must retire earlier wrappers")
+
+        // Part 2: CompanionDispatcherHostedState — retained Voice A and Scope A actions must NEVER retarget Voice B or Scope B.
+        let hosted = CompanionDispatcherHostedState()
+        var hostedLogA: [String] = []
+        var hostedLogB: [String] = []
+        var snapshot = CompanionDispatcherHostedSnapshot(
+            isPresented: true,
+            isDispatcherTab: true,
+            voiceReturnKey: .init(voiceID: ObjectIdentifier(voice), callID: callAID, presentationID: presA, name: "Call A")
+        )
+        let actionsA = CompanionDispatcherHostedActions(
+            openAgent: { _ in hostedLogA.append("openAgent") },
+            settings: .init(
+                canOpen: { _ in true },
+                open: { _ in hostedLogA.append("settings") },
+                openDetails: { _ in hostedLogA.append("details") }
+            ),
+            wake: .init(choices: { _ in [.wake] }, wake: { _, _ in hostedLogA.append("wake") }),
+            openReview: { _ in hostedLogA.append("review") },
+            terminal: .init(availability: { _ in .available }, open: { _ in hostedLogA.append("terminal") }),
+            rootContentPreview: .init(
+                open: { _ in hostedLogA.append("previewOpen") },
+                dismissForTarget: { _ in hostedLogA.append("previewDismiss") }
+            )
+        )
+        hosted.apply(
+            snapshot,
+            store: storeA,
+            preferences: prefsA,
+            voiceReturn: .init(voice: voice, name: "Call A", callID: callAID, presentationID: presA, show: { hostedLogA.append("voiceA") }),
+            actions: actionsA,
+            debugProbes: .init()
+        )
+        let hostedVoiceA = try XCTUnwrap(hosted.voiceReturn)
+        let hostedOpenAgentA = hosted.openAgentAction
+        let hostedReviewA = hosted.openReviewAction
+        let hostedSettingsA = try XCTUnwrap(hosted.settingsAction)
+        let hostedWakeA = try XCTUnwrap(hosted.wakeAction)
+        let hostedTerminalA = try XCTUnwrap(hosted.terminalAction)
+        let hostedPreviewA = try XCTUnwrap(hosted.rootContentPreview)
+
+        // Same scope & same call refresh keeps equality and refreshes handlers live.
+        var hostedLogAV2: [String] = []
+        hosted.apply(
+            snapshot,
+            store: storeA,
+            preferences: prefsA,
+            voiceReturn: .init(voice: voice, name: "Call A", callID: callAID, presentationID: presA, show: { hostedLogAV2.append("voiceA-v2") }),
+            actions: CompanionDispatcherHostedActions(
+                openAgent: { _ in hostedLogAV2.append("openAgent-v2") },
+                settings: actionsA.settings,
+                wake: actionsA.wake,
+                openReview: { _ in hostedLogAV2.append("review-v2") },
+                terminal: actionsA.terminal,
+                rootContentPreview: actionsA.rootContentPreview
+            ),
+            debugProbes: .init()
+        )
+        XCTAssertEqual(hostedVoiceA, hosted.voiceReturn)
+        XCTAssertEqual(hostedOpenAgentA, hosted.openAgentAction)
+        hostedVoiceA.show()
+        hostedOpenAgentA(target)
+        XCTAssertEqual(hostedLogAV2, ["voiceA-v2", "openAgent-v2"])
+
+        // Install Voice B on the SAME CompanionVoiceController: retained hostedVoiceA must NOT open Voice B.
+        snapshot.voiceReturnKey = .init(voiceID: ObjectIdentifier(voice), callID: callBID, presentationID: presB, name: "Call B")
+        hosted.apply(
+            snapshot,
+            store: storeA,
+            preferences: prefsA,
+            voiceReturn: .init(voice: voice, name: "Call B", callID: callBID, presentationID: presB, show: { hostedLogB.append("voiceB") }),
+            actions: actionsA,
+            debugProbes: .init()
+        )
+        let hostedVoiceB = try XCTUnwrap(hosted.voiceReturn)
+        XCTAssertNotEqual(hostedVoiceA, hostedVoiceB)
+        hostedVoiceA.show()
+        XCTAssertTrue(hostedLogA.isEmpty && hostedLogB.isEmpty, "Retained hosted Voice A affordance must not open Voice B")
+        hostedVoiceB.show()
+        XCTAssertEqual(hostedLogB, ["voiceB"])
+        hostedLogB.removeAll()
+
+        // Switch hosted state to Scope B (storeB / prefsB): all 7 retained Scope A actions must become no-ops.
+        let actionsB = CompanionDispatcherHostedActions(
+            openAgent: { _ in hostedLogB.append("openAgent") },
+            settings: .init(
+                canOpen: { _ in true },
+                open: { _ in hostedLogB.append("settings") },
+                openDetails: { _ in hostedLogB.append("details") }
+            ),
+            wake: .init(choices: { _ in [.newSession] }, wake: { _, _ in hostedLogB.append("wake") }),
+            openReview: { _ in hostedLogB.append("review") },
+            terminal: .init(availability: { _ in .available }, open: { _ in hostedLogB.append("terminal") }),
+            rootContentPreview: .init(
+                open: { _ in hostedLogB.append("previewOpen") },
+                dismissForTarget: { _ in hostedLogB.append("previewDismiss") }
+            )
+        )
+        hosted.apply(
+            snapshot,
+            store: storeB,
+            preferences: prefsB,
+            voiceReturn: .init(voice: voice, name: "Call B", callID: callBID, presentationID: presB, show: { hostedLogB.append("voiceB-scopeB") }),
+            actions: actionsB,
+            debugProbes: .init()
+        )
+        hostedVoiceB.show()
+        hostedOpenAgentA(target)
+        hostedReviewA(.init(needsYouOnly: false))
+        XCTAssertFalse(hostedSettingsA.canOpen(target))
+        hostedSettingsA.open(target)
+        hostedSettingsA.openDetails?(target)
+        XCTAssertEqual(hostedWakeA.choices(target), [])
+        hostedWakeA.wake(target, .wake)
+        XCTAssertEqual(hostedTerminalA.availability(scope), .hidden)
+        hostedTerminalA.open(scope)
+        hostedPreviewA.open(previewRequest)
+        hostedPreviewA.dismissForTarget(target)
+        XCTAssertTrue(hostedLogA.isEmpty && hostedLogB.isEmpty, "Retained hosted Scope A actions must never invoke Scope B handlers")
+
+        // clearTransientReferences() followed by a later apply must keep earlier wrappers permanently retired.
+        let hostedOpenAgentB = hosted.openAgentAction
+        let hostedVoiceBScopeB = try XCTUnwrap(hosted.voiceReturn)
+        hosted.clearTransientReferences()
+        hosted.apply(
+            snapshot,
+            store: storeB,
+            preferences: prefsB,
+            voiceReturn: .init(voice: voice, name: "Call B", callID: callBID, presentationID: presB, show: { hostedLogB.append("voiceB-postClear") }),
+            actions: actionsB,
+            debugProbes: .init()
+        )
+        hostedOpenAgentB(target)
+        hostedVoiceBScopeB.show()
+        XCTAssertTrue(hostedLogB.isEmpty, "Retained wrappers captured before clearTransientReferences must stay no-ops after later apply")
+    }
+
+    func test2cRootActionBridgeRealUnmountRetiresRetainedActionsWithoutManualClear() async throws {
+        let target = CompanionTarget(hostID: "h", projectID: "p", agentID: "a")
+        let scope = CompanionTerminalScope.agentShell(target)
+        let previewRequest = CompanionRootContentPreviewRequest(
+            reference: .file("README.md"),
+            target: target,
+            archiveRoots: nil,
+            loaded: { _ in }
+        )
+        let voice = CompanionVoiceController(
+            broker: CompanionMockVoiceBroker(),
+            makePeer: { CompanionMockVoicePeer() },
+            audio: CompanionMockVoiceAudio(),
+            pathMonitor: CompanionMockVoicePath(),
+            disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion)
+        )
+
+        struct CapturedActions {
+            var openAgent: CompanionOpenAgentAction?
+            var settings: CompanionAgentSettingsAction?
+            var wake: CompanionAgentWakeAction?
+            var review: CompanionOpenReviewAction?
+            var terminal: CompanionTerminalAction?
+            var preview: CompanionRootContentPreviewAction?
+            var voiceReturn: CompanionVoiceReturnAffordance?
+        }
+
+        struct EnvironmentCaptureLeaf: View {
+            let onCapture: (CapturedActions) -> Void
+            @Environment(\.companionOpenAgent) private var openAgent
+            @Environment(\.companionAgentSettings) private var settings
+            @Environment(\.companionAgentWake) private var wake
+            @Environment(\.companionOpenReview) private var review
+            @Environment(\.companionTerminal) private var terminal
+            @Environment(\.companionRootContentPreview) private var preview
+            @Environment(\.companionVoiceReturn) private var voiceReturn
+
+            var body: some View {
+                let _ = onCapture(CapturedActions(
+                    openAgent: openAgent,
+                    settings: settings,
+                    wake: wake,
+                    review: review,
+                    terminal: terminal,
+                    preview: preview,
+                    voiceReturn: voiceReturn
+                ))
+                Text("Leaf")
+            }
+        }
+
+        struct MountedBridgeHost: View {
+            let voice: CompanionVoiceController
+            let useDismantleAnchor: Bool
+            let onBridge: (CompanionStateLifetime<CompanionRootActionBridge>, CompanionRootActionBridge) -> Void
+            let onEvent: (String) -> Void
+            let onCapture: (CapturedActions) -> Void
+            @State private var bridgeLifetime = CompanionStateLifetime { CompanionRootActionBridge() }
+
+            var body: some View {
+                let bridge = bridgeLifetime.value
+                let onEvent = self.onEvent
+                let _ = onBridge(bridgeLifetime, bridge)
+                let _ = bridge.update(
+                    openAgent: { _ in onEvent("openAgent") },
+                    settingsCanOpen: { _ in true },
+                    settingsOpen: { _ in onEvent("settings") },
+                    settingsOpenDetails: { _ in onEvent("details") },
+                    wakeChoices: { _ in [.wake] },
+                    wake: { _, _ in onEvent("wake") },
+                    openReview: { _ in onEvent("review") },
+                    terminalAvailability: { _ in .available },
+                    terminalOpen: { _ in onEvent("terminal") },
+                    rootContentPreviewOpen: { _ in onEvent("previewOpen") },
+                    rootContentPreviewDismiss: { _ in onEvent("previewDismiss") }
+                )
+                let voiceAffordance = bridge.voiceReturnAffordance(from: .init(
+                    voice: voice,
+                    name: "Call A",
+                    show: { onEvent("voice") }
+                ))
+                EnvironmentCaptureLeaf(onCapture: onCapture)
+                    .background {
+                        if useDismantleAnchor {
+                            CompanionRootActionBridgeDismantleAnchor(bridge: bridge)
+                                .frame(width: 0, height: 0)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .environment(\.companionOpenAgent, bridge.openAgentAction)
+                    .environment(\.companionAgentSettings, bridge.settingsAction)
+                    .environment(\.companionAgentWake, bridge.wakeAction)
+                    .environment(\.companionOpenReview, bridge.openReviewAction)
+                    .environment(\.companionTerminal, bridge.terminalAction)
+                    .environment(\.companionRootContentPreview, bridge.rootContentPreviewAction)
+                    .environment(\.companionVoiceReturn, voiceAffordance)
+            }
+        }
+
+        struct ToggleContainer: View {
+            @Binding var mounted: Bool
+            let voice: CompanionVoiceController
+            let useDismantleAnchor: Bool
+            let onBridge: (CompanionStateLifetime<CompanionRootActionBridge>, CompanionRootActionBridge) -> Void
+            let onEvent: (String) -> Void
+            let onCapture: (CapturedActions) -> Void
+
+            var body: some View {
+                if mounted {
+                    MountedBridgeHost(
+                        voice: voice,
+                        useDismantleAnchor: useDismantleAnchor,
+                        onBridge: onBridge,
+                        onEvent: onEvent,
+                        onCapture: onCapture
+                    )
+                } else {
+                    Color.clear
+                }
+            }
+        }
+
+        // Case A: Real mounted host unmount WITH CompanionRootActionBridgeDismantleAnchor (production wiring)
+        // AND Case B: without dismantle anchor (proving pure @State release without manual clear()).
+        for useDismantleAnchor in [true, false] {
+            weak var weakLifetime: CompanionStateLifetime<CompanionRootActionBridge>?
+            weak var weakBridge: CompanionRootActionBridge?
+            var captured = CapturedActions()
+            var events: [String] = []
+            var mounted = true
+            let binding = Binding(get: { mounted }, set: { mounted = $0 })
+
+            let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let previousWindow = scene.windows.first(where: \.isKeyWindow)
+            let window = UIWindow(windowScene: scene)
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+                previousWindow?.makeKeyAndVisible()
+            }
+            window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+            var controller: UIHostingController<ToggleContainer>? = UIHostingController(
+                rootView: ToggleContainer(
+                    mounted: binding,
+                    voice: voice,
+                    useDismantleAnchor: useDismantleAnchor,
+                    onBridge: { lifetime, bridge in
+                        weakLifetime = lifetime
+                        weakBridge = bridge
+                    },
+                    onEvent: { events.append($0) },
+                    onCapture: { captured = $0 }
+                )
+            )
+            window.rootViewController = controller
+            window.makeKeyAndVisible()
+            window.layoutIfNeeded()
+            for _ in 0..<8 {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+                await Task.yield()
+                if captured.openAgent != nil && captured.voiceReturn != nil { break }
+            }
+
+            XCTAssertNotNil(weakLifetime)
+            XCTAssertNotNil(weakBridge)
+            XCTAssertNotNil(captured.openAgent)
+            XCTAssertNotNil(captured.voiceReturn)
+
+            // While mounted, all 7 captured actions fire live.
+            captured.openAgent?(target)
+            XCTAssertEqual(captured.settings?.canOpen(target), true)
+            captured.settings?.open(target)
+            captured.settings?.openDetails?(target)
+            XCTAssertEqual(captured.wake?.choices(target), [.wake])
+            captured.wake?.wake(target, .wake)
+            captured.review?(.init(needsYouOnly: false))
+            XCTAssertEqual(captured.terminal?.availability(scope), .available)
+            captured.terminal?.open(scope)
+            captured.preview?.open(previewRequest)
+            captured.preview?.dismissForTarget(target)
+            captured.voiceReturn?.show()
+            XCTAssertEqual(events, [
+                "openAgent", "settings", "details", "wake", "review",
+                "terminal", "previewOpen", "previewDismiss", "voice"
+            ])
+            events.removeAll()
+
+            // Real unmount — never call bridge.clear() manually!
+            mounted = false
+            controller?.rootView = ToggleContainer(
+                mounted: binding,
+                voice: voice,
+                useDismantleAnchor: useDismantleAnchor,
+                onBridge: { _, _ in },
+                onEvent: { events.append($0) },
+                onCapture: { _ in }
+            )
+            window.layoutIfNeeded()
+            for _ in 0..<10 {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+                await Task.yield()
+            }
+            window.isHidden = true
+            window.rootViewController = nil
+            controller = nil
+            for _ in 0..<25 {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+                await Task.yield()
+                if weakLifetime == nil && weakBridge == nil { break }
+            }
+
+            XCTAssertNil(weakLifetime, "Real unmount (anchor=\(useDismantleAnchor)) must release CompanionStateLifetime<CompanionRootActionBridge>")
+            XCTAssertNil(weakBridge, "Real unmount (anchor=\(useDismantleAnchor)) must release CompanionRootActionBridge")
+
+            // Invoking every retained action after unmount must do nothing.
+            captured.openAgent?(target)
+            XCTAssertEqual(captured.settings?.canOpen(target), false)
+            captured.settings?.open(target)
+            captured.settings?.openDetails?(target)
+            XCTAssertEqual(captured.wake?.choices(target), [])
+            captured.wake?.wake(target, .wake)
+            captured.review?(.init(needsYouOnly: true))
+            XCTAssertEqual(captured.terminal?.availability(scope), .hidden)
+            captured.terminal?.open(scope)
+            captured.preview?.open(previewRequest)
+            captured.preview?.dismissForTarget(target)
+            captured.voiceReturn?.show()
+            XCTAssertTrue(events.isEmpty, "Retained actions must do nothing after real unmount (anchor=\(useDismantleAnchor))")
+        }
+    }
+
+    func test2cNeedsYouRenderSessionInvalidatesFrozenBoxOnStoreOrDecisionsReplacement() {
+        let storeA = CompanionStore(service: CompanionPreviewService())
+        let storeB = CompanionStore(service: CompanionPreviewService())
+        let decisionsA = CompanionDecisionQueue { _ in .attempted }
+        let decisionsB = CompanionDecisionQueue { _ in .attempted }
+        let palette = CompanionPalette(theme: .clubhouse, dark: true)
+        let snapshot = CompanionNeedsYouRenderSnapshot(
+            items: [],
+            projects: [],
+            hosts: [],
+            helperLabels: [:],
+            decisionNotices: [],
+            pendingQueue: [],
+            cardDisplay: [:],
+            connectionSummary: nil,
+            palette: palette
+        )
+
+        func makeBox(store: CompanionStore, decisions: CompanionDecisionQueue, frozen: Bool) -> CompanionNeedsYouRenderBox {
+            CompanionNeedsYouRenderBox(
+                store: store,
+                decisions: decisions,
+                values: snapshot,
+                isFrozen: frozen,
+                dynamicTypeSize: .large,
+                voiceReturn: nil,
+                actions: frozen ? CompanionNeedsYouFrozenActions() : nil
+            )
+        }
+
+        let session = CompanionNeedsYouRenderSession()
+        var captureCount = 0
+
+        // Initial freeze captures Box A for (storeA, decisionsA).
+        session.prepare(visible: true, pushed: true, store: storeA, decisions: decisionsA) {
+            captureCount += 1
+            return makeBox(store: storeA, decisions: decisionsA, frozen: true)
+        }
+        let boxA = session.boxForCurrentPass(
+            store: storeA, decisions: decisionsA, makeValues: { snapshot },
+            dynamicTypeSize: .large, voiceReturn: nil
+        )
+        XCTAssertEqual(captureCount, 1)
+        XCTAssertTrue(boxA.isFrozen)
+        XCTAssertTrue(boxA.store === storeA)
+        XCTAssertTrue(boxA.decisions === decisionsA)
+
+        // Ordinary update with the SAME (storeA, decisionsA) keeps the exact same pointer-identical frozenBox.
+        session.prepare(visible: true, pushed: true, store: storeA, decisions: decisionsA) {
+            captureCount += 1
+            return makeBox(store: storeA, decisions: decisionsA, frozen: true)
+        }
+        let boxAStill = session.boxForCurrentPass(
+            store: storeA, decisions: decisionsA, makeValues: { snapshot },
+            dynamicTypeSize: .large, voiceReturn: nil
+        )
+        XCTAssertEqual(captureCount, 1, "Ordinary updates while pushed must reuse the pointer-identical frozenBox")
+        XCTAssertTrue(boxAStill === boxA)
+
+        // Replacing Store while pushed MUST invalidate frozenBox so a retained card cannot answer through storeA.
+        session.prepare(visible: true, pushed: true, store: storeB, decisions: decisionsA) {
+            captureCount += 1
+            return makeBox(store: storeB, decisions: decisionsA, frozen: true)
+        }
+        let boxB = session.boxForCurrentPass(
+            store: storeB, decisions: decisionsA, makeValues: { snapshot },
+            dynamicTypeSize: .large, voiceReturn: nil
+        )
+        XCTAssertEqual(captureCount, 2, "Replacing Store while pushed must invalidate frozenBox")
+        XCTAssertTrue(boxB !== boxA)
+        XCTAssertTrue(boxB.store === storeB)
+        XCTAssertTrue(boxB.decisions === decisionsA)
+
+        // Replacing DecisionQueue while pushed MUST also invalidate frozenBox.
+        session.prepare(visible: true, pushed: true, store: storeB, decisions: decisionsB) {
+            captureCount += 1
+            return makeBox(store: storeB, decisions: decisionsB, frozen: true)
+        }
+        let boxC = session.boxForCurrentPass(
+            store: storeB, decisions: decisionsB, makeValues: { snapshot },
+            dynamicTypeSize: .large, voiceReturn: nil
+        )
+        XCTAssertEqual(captureCount, 3, "Replacing DecisionQueue while pushed must invalidate frozenBox")
+        XCTAssertTrue(boxC !== boxB)
+        XCTAssertTrue(boxC.store === storeB)
+        XCTAssertTrue(boxC.decisions === decisionsB)
+
+        // Even calling boxForCurrentPass directly with a mismatched Store must never hand back boxC.
+        let directBox = session.boxForCurrentPass(
+            store: storeA, decisions: decisionsB, makeValues: { snapshot },
+            dynamicTypeSize: .large, voiceReturn: nil
+        )
+        XCTAssertTrue(directBox !== boxC)
+        XCTAssertTrue(directBox.store === storeA)
+
+        // Popping clears frozenBox cleanly.
+        session.prepare(visible: true, pushed: false, store: storeB, decisions: decisionsB) {
+            captureCount += 1
+            return makeBox(store: storeB, decisions: decisionsB, frozen: true)
+        }
+        XCTAssertNil(session.frozenBox)
     }
 
     // MARK: - Simulator Hitch & Frame Gap Benchmark (Before/After Path)

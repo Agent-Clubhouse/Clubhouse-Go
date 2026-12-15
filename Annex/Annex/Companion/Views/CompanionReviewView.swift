@@ -16,7 +16,7 @@ struct CompanionOpenReviewAction: Equatable {
         self.identity = .instance(UUID())
     }
 
-    init(identity: ObjectIdentifier, _ handler: @escaping @MainActor (CompanionReviewLaunch) -> Void) {
+    init(identity: UUID, _ handler: @escaping @MainActor (CompanionReviewLaunch) -> Void) {
         self.handler = handler
         self.identity = .bridged(identity)
     }
