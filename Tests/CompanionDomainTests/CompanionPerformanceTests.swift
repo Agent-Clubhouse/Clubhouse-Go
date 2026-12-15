@@ -167,7 +167,7 @@ import ClubhouseTransport
             let target = CompanionTarget(hostID: "benchmark-host", projectID: "benchmark-project", agentID: "benchmark-agent")
             let counter = try #require(await CompanionPerformance.open(target))
             let iterations = 20_000
-            func sample(enabled: Bool) -> Double {
+            @MainActor func sample(enabled: Bool) -> Double {
                 CompanionPerformance.enabled = enabled
                 let start = DispatchTime.now().uptimeNanoseconds
                 for _ in 0..<iterations {
