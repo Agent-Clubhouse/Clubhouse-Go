@@ -1,5 +1,14 @@
 import SwiftUI
 
+/// Reflexive identity for closure-bearing environment action wrappers (Refs #1248, #1261).
+/// - `.instance(UUID)` preserves equality when the exact same frozen wrapper is re-emitted while comparing
+///   unequal across distinct ad-hoc constructions (so explicit test overrides still invalidate).
+/// - `.bridged(ObjectIdentifier)` keeps wrappers equal across live handler replacement on a stable bridge.
+enum CompanionActionIdentity: Equatable, Sendable {
+    case instance(UUID)
+    case bridged(ObjectIdentifier)
+}
+
 /// Live handlers owned by `CompanionRootActionBridge`.
 /// Closures capture only independent `@State` bindings and `store`/`preferences`, never the bridge or view `self`.
 struct CompanionRootActionHandlers {

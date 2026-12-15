@@ -6,13 +6,13 @@ import ClubhouseTransport
 struct CompanionTerminalAction: Equatable {
     var availability: @MainActor (CompanionTerminalScope) -> CompanionTerminalAvailability
     var open: @MainActor (CompanionTerminalScope) -> Void
-    private let identity: ObjectIdentifier?
+    private let identity: CompanionActionIdentity
 
     init(availability: @escaping @MainActor (CompanionTerminalScope) -> CompanionTerminalAvailability,
          open: @escaping @MainActor (CompanionTerminalScope) -> Void) {
         self.availability = availability
         self.open = open
-        self.identity = nil
+        self.identity = .instance(UUID())
     }
 
     init(identity: ObjectIdentifier,
@@ -20,11 +20,11 @@ struct CompanionTerminalAction: Equatable {
          open: @escaping @MainActor (CompanionTerminalScope) -> Void) {
         self.availability = availability
         self.open = open
-        self.identity = identity
+        self.identity = .bridged(identity)
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.identity != nil && lhs.identity == rhs.identity
+        lhs.identity == rhs.identity
     }
 }
 

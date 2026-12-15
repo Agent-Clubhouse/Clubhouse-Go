@@ -9,16 +9,16 @@ struct CompanionReviewLaunch: Identifiable, Hashable {
 /// Opens Review over the current tab. Bridged instances carry a stable identity for SwiftUI environment diffing.
 struct CompanionOpenReviewAction: Equatable {
     private let handler: @MainActor (CompanionReviewLaunch) -> Void
-    private let identity: ObjectIdentifier?
+    private let identity: CompanionActionIdentity
 
     init(_ handler: @escaping @MainActor (CompanionReviewLaunch) -> Void) {
         self.handler = handler
-        self.identity = nil
+        self.identity = .instance(UUID())
     }
 
     init(identity: ObjectIdentifier, _ handler: @escaping @MainActor (CompanionReviewLaunch) -> Void) {
         self.handler = handler
-        self.identity = identity
+        self.identity = .bridged(identity)
     }
 
     @MainActor func callAsFunction(_ launch: CompanionReviewLaunch) {
@@ -26,7 +26,7 @@ struct CompanionOpenReviewAction: Equatable {
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.identity != nil && lhs.identity == rhs.identity
+        lhs.identity == rhs.identity
     }
 }
 

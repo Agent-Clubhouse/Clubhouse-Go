@@ -628,14 +628,38 @@ struct CompanionMessage: Identifiable, Sendable, Equatable {
         streamRevision.append(delta)
     }
 
+    /// Compares every semantic field except `text` and `display` in O(1) without scanning `text`.
+    /// Shared by `==` and `isSameLineageTextOnlyAppend(to:)` so any rendered/semantic property
+    /// participates in both checks and any new property is caught by the schema guard (Refs #1252).
+    func hasEqualNonTextFields(to other: Self) -> Bool {
+        id == other.id && role == other.role && subagentID == other.subagentID
+            && timestamp == other.timestamp && isStreaming == other.isStreaming
+            && delivery == other.delivery && clientCommandID == other.clientCommandID
+            && queueState == other.queueState && source == other.source && isSteered == other.isSteered
+            && routed == other.routed && images == other.images
+    }
+
     // The witness is cache provenance, not message content. Preserve semantic equality for
     // independently decoded copies; render requests compare the witness explicitly.
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.id == rhs.id && lhs.role == rhs.role && lhs.subagentID == rhs.subagentID
-            && lhs.text == rhs.text && lhs.timestamp == rhs.timestamp && lhs.isStreaming == rhs.isStreaming
-            && lhs.delivery == rhs.delivery && lhs.clientCommandID == rhs.clientCommandID
-            && lhs.queueState == rhs.queueState && lhs.source == rhs.source && lhs.isSteered == rhs.isSteered
-            && lhs.routed == rhs.routed && lhs.display == rhs.display && lhs.images == rhs.images
+        lhs.hasEqualNonTextFields(to: rhs) && lhs.text == rhs.text && lhs.display == rhs.display
+    }
+
+    /// Returns true only when `next` is a same-lineage (`streamRevision.isExtended(by:)`),
+    /// strictly longer text-only append of `self` with every non-text field unchanged, in O(1)
+    /// without re-scanning `text`. Replacements with a new `streamRevision.generation` or any
+    /// changed non-text field count as structural by default (Refs #1252).
+    func isSameLineageTextOnlyAppend(to next: Self) -> Bool {
+        guard isStreaming, next.isStreaming, role != .user, next.role != .user else {
+            return false
+        }
+        guard case .you = display, case .you = next.display else { return false }
+        guard streamRevision.isExtended(by: next.streamRevision),
+              next.streamRevision.revision > streamRevision.revision,
+              next.streamRevision.byteCount > streamRevision.byteCount else {
+            return false
+        }
+        return hasEqualNonTextFields(to: next)
     }
     var timestamp: Date?
     var isStreaming = false
@@ -965,6 +989,16 @@ struct CompanionConversation: Equatable, Sendable {
     func lastRole(ofMessage id: String) -> CompanionMessage.Role? {
         guard let index = messageIndices[id]?.last, case .message(let message) = items[index] else { return nil }
         return message.role
+    }
+    /// The latest message with this id and its index, without reading unrelated history (Refs #1252).
+    func lastMessageEntry(withID id: String) -> (index: Int, message: CompanionMessage)? {
+        guard let index = messageIndices[id]?.last, case .message(let message) = items[index] else { return nil }
+        return (index, message)
+    }
+
+    /// The latest message with this id, without reading unrelated history (Refs #1252).
+    func lastMessage(withID id: String) -> CompanionMessage? {
+        lastMessageEntry(withID: id)?.message
     }
 
     mutating func appendTextDelta(messageID: String, text: String) {

@@ -60,13 +60,13 @@ struct CompanionRootContentPreviewRequest: Identifiable {
 struct CompanionRootContentPreviewAction: Equatable {
     let open: @MainActor (CompanionRootContentPreviewRequest) -> Void
     let dismissForTarget: @MainActor (CompanionTarget) -> Void
-    private let identity: ObjectIdentifier?
+    private let identity: CompanionActionIdentity
 
     init(open: @escaping @MainActor (CompanionRootContentPreviewRequest) -> Void,
          dismissForTarget: @escaping @MainActor (CompanionTarget) -> Void) {
         self.open = open
         self.dismissForTarget = dismissForTarget
-        self.identity = nil
+        self.identity = .instance(UUID())
     }
 
     init(identity: ObjectIdentifier,
@@ -74,11 +74,11 @@ struct CompanionRootContentPreviewAction: Equatable {
          dismissForTarget: @escaping @MainActor (CompanionTarget) -> Void) {
         self.open = open
         self.dismissForTarget = dismissForTarget
-        self.identity = identity
+        self.identity = .bridged(identity)
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.identity != nil && lhs.identity == rhs.identity
+        lhs.identity == rhs.identity
     }
 }
 

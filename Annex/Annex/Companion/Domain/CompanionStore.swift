@@ -479,6 +479,11 @@ import Observation
     func timelineRows(for target: CompanionTarget) -> [CompanionTimelineRow] {
         timelineProjection(for: target).rows(for: conversation(for: target))
     }
+    /// Transcript-scoped rows that observe `structuralRevision` so pure in-place streaming deltas
+    /// feed the off-main markdown worker directly and wake the transcript once on receipt (Refs #1252).
+    func transcriptTimelineRows(for target: CompanionTarget) -> [CompanionTimelineRow] {
+        timelineProjection(for: target).rows(for: transcriptConversation(for: target))
+    }
 
     @ObservationIgnored private var readingBookmarks: [CompanionTarget: CompanionReadingBookmark] = [:]
     func readingBookmark(for target: CompanionTarget) -> CompanionReadingBookmark {
@@ -495,6 +500,13 @@ import Observation
     }
 
     func conversation(for target: CompanionTarget) -> CompanionConversation { conversationState(for: target).snapshot }
+    func transcriptConversation(for target: CompanionTarget) -> CompanionConversation { conversationState(for: target).transcriptSnapshot }
+    func liveConversationRevision(for target: CompanionTarget) -> UInt64 { conversationState(for: target).liveRevision }
+    #if DEBUG
+    func setStructuralStreamingBypassDisabled(_ disabled: Bool, for target: CompanionTarget) {
+        conversationState(for: target).setStructuralStreamingBypassDisabled(disabled)
+    }
+    #endif
     func canOperate(_ target: CompanionTarget) -> Bool {
         !isShutDown && !dispatcherRecoveryUnknown.contains(target) && !hasPendingExecutionPolicyUpdate(target) && settingsMutationOwners[target] == nil && !sleepRequests.contains(target) && !hasPendingProviderAction(target) && hostMetadata(for: target)?.connection.canOperate == true && !conversationDecisions(for: target).requiresResync && !conversationDecisions(for: target).isLoading
     }

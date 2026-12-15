@@ -353,23 +353,23 @@ import ClubhouseTransport
 
         // Negative control: a cyclic closure capturing the bridge strongly DOES retain it until cleared.
         weak var cyclicWeakBridge: CompanionRootActionBridge?
-        var strongCycle: CompanionRootActionBridge? = CompanionRootActionBridge()
-        cyclicWeakBridge = strongCycle
-        let retainedRef = strongCycle
-        strongCycle?.update(
-            openAgent: { _ in _ = retainedRef },
-            settingsCanOpen: { _ in false },
-            settingsOpen: { _ in },
-            settingsOpenDetails: nil,
-            wakeChoices: { _ in [] },
-            wake: { _, _ in },
-            openReview: { _ in },
-            terminalAvailability: { _ in .hidden },
-            terminalOpen: { _ in },
-            rootContentPreviewOpen: { _ in },
-            rootContentPreviewDismiss: { _ in }
-        )
-        strongCycle = nil
+        do {
+            let strongCycle = CompanionRootActionBridge()
+            cyclicWeakBridge = strongCycle
+            strongCycle.update(
+                openAgent: { _ in _ = strongCycle },
+                settingsCanOpen: { _ in false },
+                settingsOpen: { _ in },
+                settingsOpenDetails: nil,
+                wakeChoices: { _ in [] },
+                wake: { _, _ in },
+                openReview: { _ in },
+                terminalAvailability: { _ in .hidden },
+                terminalOpen: { _ in },
+                rootContentPreviewOpen: { _ in },
+                rootContentPreviewDismiss: { _ in }
+            )
+        }
         XCTAssertNotNil(cyclicWeakBridge, "Negative control: a handler strongly capturing the bridge must retain it")
         cyclicWeakBridge?.clear()
         await Task.yield()

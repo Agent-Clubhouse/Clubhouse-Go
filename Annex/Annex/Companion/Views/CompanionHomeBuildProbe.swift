@@ -27,6 +27,7 @@ import SwiftUI
     enum Kind: Hashable { case owner, content, card, snapshot }
     static var record: ((Kind) -> Void)?
     static var frozen: ((Bool) -> Void)?
+    nonisolated(unsafe) static var traceChanges = false
 }
 
 private nonisolated struct CompanionHomeBuildCountingKey: EnvironmentKey {

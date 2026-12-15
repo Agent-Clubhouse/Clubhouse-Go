@@ -65,7 +65,7 @@ struct CompanionAgentSettingsAction: Equatable {
     var open: @MainActor (CompanionTarget) -> Void
     /// Agent details, for any agent. Nil hides the menu item.
     var openDetails: (@MainActor (CompanionTarget) -> Void)?
-    private let identity: ObjectIdentifier?
+    private let identity: CompanionActionIdentity
 
     init(canOpen: @escaping @MainActor (CompanionTarget) -> Bool,
          open: @escaping @MainActor (CompanionTarget) -> Void,
@@ -73,7 +73,7 @@ struct CompanionAgentSettingsAction: Equatable {
         self.canOpen = canOpen
         self.open = open
         self.openDetails = openDetails
-        self.identity = nil
+        self.identity = .instance(UUID())
     }
 
     init(identity: ObjectIdentifier,
@@ -83,11 +83,11 @@ struct CompanionAgentSettingsAction: Equatable {
         self.canOpen = canOpen
         self.open = open
         self.openDetails = openDetails
-        self.identity = identity
+        self.identity = .bridged(identity)
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.identity != nil && lhs.identity == rhs.identity && (lhs.openDetails == nil) == (rhs.openDetails == nil)
+        lhs.identity == rhs.identity && (lhs.openDetails == nil) == (rhs.openDetails == nil)
     }
 }
 
@@ -107,13 +107,13 @@ struct CompanionAgentWakeAction: Equatable {
     /// The ways to wake it, or none when it isn't asleep.
     var choices: @MainActor (CompanionTarget) -> [CompanionWakeChoice]
     var wake: @MainActor (CompanionTarget, CompanionWakeChoice) -> Void
-    private let identity: ObjectIdentifier?
+    private let identity: CompanionActionIdentity
 
     init(choices: @escaping @MainActor (CompanionTarget) -> [CompanionWakeChoice],
          wake: @escaping @MainActor (CompanionTarget, CompanionWakeChoice) -> Void) {
         self.choices = choices
         self.wake = wake
-        self.identity = nil
+        self.identity = .instance(UUID())
     }
 
     init(identity: ObjectIdentifier,
@@ -121,11 +121,11 @@ struct CompanionAgentWakeAction: Equatable {
          wake: @escaping @MainActor (CompanionTarget, CompanionWakeChoice) -> Void) {
         self.choices = choices
         self.wake = wake
-        self.identity = identity
+        self.identity = .bridged(identity)
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.identity != nil && lhs.identity == rhs.identity
+        lhs.identity == rhs.identity
     }
 }
 

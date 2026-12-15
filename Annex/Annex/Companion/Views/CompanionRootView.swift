@@ -2007,6 +2007,8 @@ struct CompanionNeedsYouView: View {
     var body: some View {
         #if DEBUG
         let _ = CompanionNeedsYouBuildProbe.record?(.owner)
+        let _ = CompanionNeedsYouBuildProbe.traceChanges ? Self._printChanges() : ()
+        let _ = CompanionNeedsYouBuildProbe.traceChanges ? print("NEEDS_YOU_TRACE where=owner isVisible=\(isVisible) isPushed=\(isPushed) hasDisplay=\(display != nil) session=\(ObjectIdentifier(renderSession))") : ()
         #endif
         let _ = renderSession.prepare(visible: isVisible, pushed: isPushed) {
             let snapshot = makeSnapshot(freezing: true)
@@ -2019,24 +2021,27 @@ struct CompanionNeedsYouView: View {
                 rootContentPreview: rootContentPreview,
                 voiceReturn: voiceReturn
             )
-            return (snapshot, actions)
+            return CompanionNeedsYouRenderBox(
+                store: store,
+                decisions: decisions,
+                values: snapshot,
+                isFrozen: true,
+                dynamicTypeSize: dynamicTypeSize,
+                voiceReturn: actions.voiceReturn,
+                actions: actions
+            )
         }
         VStack(spacing: 0) {
             if isVisible {
-                let isFrozen = isPushed && display != nil
-                let values = display ?? makeSnapshot(freezing: false)
-                CompanionNeedsYouContent(
+                let box = renderSession.boxForCurrentPass(
                     store: store,
                     decisions: decisions,
-                    values: values,
-                    isFrozen: isFrozen,
+                    makeValues: { makeSnapshot(freezing: false) },
                     dynamicTypeSize: dynamicTypeSize,
-                    voiceReturn: isFrozen ? renderSession.actions?.voiceReturn : voiceReturn
-                ).equatable()
-                .modifier(CompanionNeedsYouFrozenInputs(
-                    snapshot: isFrozen ? display : nil,
-                    actions: isFrozen ? renderSession.actions : nil
-                ))
+                    voiceReturn: voiceReturn
+                )
+                CompanionNeedsYouContent(box: box)
+                    .modifier(CompanionNeedsYouFrozenInputs(box: box))
             } else {
                 Color.clear
             }
@@ -2099,31 +2104,24 @@ struct CompanionNeedsYouView: View {
     }
 }
 
-/// On a push install captured display inputs once; subsequent parent updates do not rebuild the List.
-/// Holds only value inputs and stable Store/Queue handles (no `@Environment`/`@StateObject` owner copy).
-private struct CompanionNeedsYouContent: View, Equatable {
-    let store: CompanionStore
-    let decisions: CompanionDecisionQueue
-    let values: CompanionNeedsYouRenderSnapshot
-    let isFrozen: Bool
-    let dynamicTypeSize: DynamicTypeSize
-    let voiceReturn: CompanionVoiceReturnAffordance?
-
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        if lhs.isFrozen && rhs.isFrozen { return true }
-        return lhs.store === rhs.store
-            && lhs.decisions === rhs.decisions
-            && lhs.isFrozen == rhs.isFrozen
-            && lhs.values == rhs.values
-            && lhs.dynamicTypeSize == rhs.dynamicTypeSize
-            && lhs.voiceReturn?.name == rhs.voiceReturn?.name
-            && lhs.voiceReturn.map { ObjectIdentifier($0.voice) } == rhs.voiceReturn.map { ObjectIdentifier($0.voice) }
-    }
+/// On a push install one pointer-identical `CompanionNeedsYouRenderBox` held by `renderSession`.
+/// Because `box` is the only stored input (and no `@Environment`/`@Bindable` is read here),
+/// SwiftUI's bitwise identity check skips `body` across ancestor updates without relying on `.equatable()`.
+private struct CompanionNeedsYouContent: View {
+    let box: CompanionNeedsYouRenderBox
 
     var body: some View {
+        let store = box.store
+        let decisions = box.decisions
+        let values = box.values
+        let isFrozen = box.isFrozen
+        let dynamicTypeSize = box.dynamicTypeSize
+        let voiceReturn = box.voiceReturn
         #if DEBUG
         let _ = CompanionNeedsYouBuildProbe.record?(.content)
         let _ = CompanionNeedsYouBuildProbe.frozen?(isFrozen)
+        let _ = CompanionNeedsYouBuildProbe.traceChanges ? Self._printChanges() : ()
+        let _ = CompanionNeedsYouBuildProbe.traceChanges ? print("NEEDS_YOU_TRACE where=content isFrozen=\(isFrozen) box=\(ObjectIdentifier(box)) items=\(values.items.count) computers=\(values.hosts.count) hasVoice=\(voiceReturn != nil)") : ()
         #endif
         let renderPalette = values.palette
         let items = values.items
@@ -2160,9 +2158,13 @@ private struct CompanionNeedsYouContent: View, Equatable {
             ForEach(projects) { project in
                 Section {
                     ForEach(project.items) { item in
-                        attentionRow(item, multipleHosts: renderHosts.count > 1,
-                                     cardDisplay: values.cardDisplay[item.id] ?? CompanionNeedsYouCardFrozenDisplay(),
-                                     isFrozen: isFrozen, palette: renderPalette)
+                        let cardBox = box.cardBoxes[item.id] ?? CompanionNeedsYouCardBox(
+                            item: item, store: store, decisions: decisions,
+                            multipleHosts: renderHosts.count > 1,
+                            frozen: values.cardDisplay[item.id] ?? CompanionNeedsYouCardFrozenDisplay(),
+                            isFrozen: isFrozen, palette: renderPalette, dynamicTypeSize: dynamicTypeSize
+                        )
+                        attentionRow(cardBox)
                     }
                 } header: {
                     Text(project.name).textCase(nil)
@@ -2221,51 +2223,52 @@ private struct CompanionNeedsYouContent: View, Equatable {
         let count = "\(requestCount) \(requestCount == 1 ? "request" : "requests")"
         // The native subtitle has one line at accessibility sizes. Availability
         // remains visible in the first scrolling row instead of a clipped line.
-        let connection = dynamicTypeSize.isAccessibilitySize ? nil : connectionSummary
+        let connection = box.dynamicTypeSize.isAccessibilitySize ? nil : connectionSummary
         return Text([count, connection].compactMap { $0 }.joined(separator: " · "))
             .foregroundColor(Color(palette.secondaryLabel))
     }
 
-    private func attentionRow(_ item: CompanionAttentionItem, multipleHosts: Bool,
-                              cardDisplay: CompanionNeedsYouCardFrozenDisplay,
-                              isFrozen: Bool, palette: CompanionPalette) -> some View {
-        CompanionAttentionCard(item: item, store: store, decisions: decisions,
-                               multipleHosts: multipleHosts, frozen: cardDisplay, isFrozen: isFrozen)
+    private func attentionRow(_ cardBox: CompanionNeedsYouCardBox) -> some View {
+        CompanionAttentionCard(box: cardBox)
             .listRowBackground(CompanionCardBackground())
             .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                if let option = cardDisplay.allowSwipe {
-                    Button("Allow", systemImage: "checkmark") { schedule(item, option) }.tint(Color(palette.success))
+                if let option = cardBox.frozen.allowSwipe {
+                    Button("Allow", systemImage: "checkmark") { schedule(cardBox.item, option) }.tint(Color(cardBox.palette.success))
                 }
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                if let option = cardDisplay.denySwipe {
-                    Button("Deny", systemImage: "xmark") { schedule(item, option) }.tint(Color(palette.error))
+                if let option = cardBox.frozen.denySwipe {
+                    Button("Deny", systemImage: "xmark") { schedule(cardBox.item, option) }.tint(Color(cardBox.palette.error))
                 }
             }
     }
 
     private func schedule(_ item: CompanionAttentionItem, _ option: CompanionApprovalOption) {
         guard case .approval(let approval) = item.kind else { return }
-        let presentation = store.decisionPresentation(.approval(approval), target: item.agent.id)
-        decisions.schedule(.init(approval: approval, option: option, target: item.agent.id, agentName: item.agent.name,
-                                 epoch: presentation.epoch, sessionID: presentation.sessionID, attemptID: presentation.attemptID,
-                                 scopeGeneration: presentation.scopeGeneration, connectionGeneration: presentation.connectionGeneration))
+        let presentation = box.store.decisionPresentation(.approval(approval), target: item.agent.id)
+        box.decisions.schedule(.init(approval: approval, option: option, target: item.agent.id, agentName: item.agent.name,
+                                     epoch: presentation.epoch, sessionID: presentation.sessionID, attemptID: presentation.attemptID,
+                                     scopeGeneration: presentation.scopeGeneration, connectionGeneration: presentation.connectionGeneration))
     }
 }
 
 struct CompanionAttentionCard: View {
-    let item: CompanionAttentionItem
-    @Bindable var store: CompanionStore
-    var decisions: CompanionDecisionQueue
-    var multipleHosts: Bool
-    var frozen: CompanionNeedsYouCardFrozenDisplay? = nil
-    var isFrozen = false
-    @Environment(\.companionPalette) private var palette
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let box: CompanionNeedsYouCardBox
+
+    private var item: CompanionAttentionItem { box.item }
+    private var store: CompanionStore { box.store }
+    private var decisions: CompanionDecisionQueue { box.decisions }
+    private var multipleHosts: Bool { box.multipleHosts }
+    private var frozen: CompanionNeedsYouCardFrozenDisplay { box.frozen }
+    private var isFrozen: Bool { box.isFrozen }
+    private var palette: CompanionPalette { box.palette }
+    private var dynamicTypeSize: DynamicTypeSize { box.dynamicTypeSize }
 
     var body: some View {
         #if DEBUG
         let _ = CompanionNeedsYouBuildProbe.record?(.card)
+        let _ = CompanionNeedsYouBuildProbe.traceChanges ? Self._printChanges() : ()
+        let _ = CompanionNeedsYouBuildProbe.traceChanges ? print("NEEDS_YOU_TRACE where=card isFrozen=\(isFrozen) box=\(ObjectIdentifier(box)) item=\(item.id)") : ()
         #endif
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: dynamicTypeSize.isAccessibilitySize ? .top : .center, spacing: 8) {
@@ -2304,13 +2307,12 @@ struct CompanionAttentionCard: View {
     @ViewBuilder private var actions: some View {
         switch item.kind {
         case .approval(let approval):
-            let isPending = frozen?.isPendingInQueue ?? decisions.isPending(store.decisionPresentation(.approval(approval), target: item.agent.id))
-            if isPending {
+            if frozen.isPendingInQueue {
                 Label("Sending in a moment…", systemImage: "clock").font(.subheadline).foregroundStyle(Color(palette.secondaryLabel))
             } else {
-                let canRespond = frozen?.canRespond ?? (store.canOperate(item.agent.id) && item.agent.capabilities.contains(.approve))
-                let canApprove = frozen?.canApprove ?? store.canApprove(approval, target: item.agent.id)
-                let reviewReason = frozen != nil ? frozen?.fullReviewReason : store.fullReviewReason(approval, target: item.agent.id)
+                let canRespond = frozen.canRespond
+                let canApprove = frozen.canApprove
+                let reviewReason = frozen.fullReviewReason
                 let layout = dynamicTypeSize.isAccessibilitySize
                     ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
                     : AnyLayout(HStackLayout(spacing: 8))

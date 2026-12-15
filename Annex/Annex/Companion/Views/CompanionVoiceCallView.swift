@@ -1087,24 +1087,24 @@ struct CompanionVoiceReturnAffordance: Equatable {
     let voice: CompanionVoiceController
     let name: String
     let show: () -> Void
-    private let identity: ObjectIdentifier?
+    private let identity: CompanionActionIdentity
 
     init(voice: CompanionVoiceController, name: String, show: @escaping () -> Void) {
         self.voice = voice
         self.name = name
         self.show = show
-        self.identity = nil
+        self.identity = .instance(UUID())
     }
 
     init(voice: CompanionVoiceController, name: String, identity: ObjectIdentifier, show: @escaping () -> Void) {
         self.voice = voice
         self.name = name
         self.show = show
-        self.identity = identity
+        self.identity = .bridged(identity)
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.voice === rhs.voice && lhs.name == rhs.name && lhs.identity != nil && lhs.identity == rhs.identity
+        lhs.voice === rhs.voice && lhs.name == rhs.name && lhs.identity == rhs.identity
     }
 }
 

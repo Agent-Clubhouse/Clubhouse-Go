@@ -363,7 +363,9 @@ import ClubhouseTransport
         var streamedRowBodies = 0
         let oldNeedsYou = CompanionNeedsYouBuildProbe.record
         let oldNeedsYouFrozen = CompanionNeedsYouBuildProbe.frozen
+        let oldTrace = CompanionNeedsYouBuildProbe.traceChanges
         let oldMessage = CompanionConversationBuildProbe.recordMessage
+        CompanionNeedsYouBuildProbe.traceChanges = true
         CompanionNeedsYouBuildProbe.record = { kind in
             switch kind {
             case .content: needsYouContent += 1
@@ -378,6 +380,7 @@ import ClubhouseTransport
         defer {
             CompanionNeedsYouBuildProbe.record = oldNeedsYou
             CompanionNeedsYouBuildProbe.frozen = oldNeedsYouFrozen
+            CompanionNeedsYouBuildProbe.traceChanges = oldTrace
             CompanionConversationBuildProbe.recordMessage = oldMessage
         }
 
@@ -386,19 +389,23 @@ import ClubhouseTransport
         try await fixture.wait { needsYouContent > 0 && needsYouCards > 0 }
         try await fixture.settle { needsYouContent + needsYouCards }
 
-        // Part 1: even while Needs you is visible (unpushed), streaming chunks into a needsYou agent must not rebuild it.
+        // Part 1: even while Needs you is visible (unpushed), spaced streaming chunks into a needsYou agent must not rebuild it.
         needsYouContent = 0
         needsYouCards = 0
-        for i in 0..<30 {
-            fixture.store.apply(.textDelta(fixture.worker, messageID: fixture.streamMessageID, text: " vis\(i)", sequence: fixture.nextSequence()))
+        print("NEEDS_YOU_TRACE PHASE=VISIBLE_START")
+        for batch in 0..<6 {
+            for i in 0..<5 {
+                fixture.store.apply(.textDelta(fixture.worker, messageID: fixture.streamMessageID, text: " vis\(batch)-\(i)", sequence: fixture.nextSequence()))
+            }
+            try await fixture.turn()
         }
-        try await fixture.turn()
         try await fixture.settle { needsYouContent + needsYouCards }
         print("APPROVAL_LAG_2C_VISIBLE needsYouContent=\(needsYouContent) needsYouCards=\(needsYouCards)")
         XCTAssertEqual(needsYouContent, 0, "Visible Needs you must not re-evaluate on streaming text chunks")
         XCTAssertEqual(needsYouCards, 0, "Visible Needs you cards must not re-evaluate on streaming text chunks")
 
         // Part 2: push the agent chat from Needs you (tapping a prompt into chat) and stream + mutate hosts.
+        print("NEEDS_YOU_TRACE PHASE=PUSH_START")
         fixture.push(.agent(fixture.worker), on: .needsYou)
         try await fixture.wait {
             fixture.navigation?.wrappedValue.paths[.needsYou] == [.agent(fixture.worker)]
@@ -410,15 +417,19 @@ import ClubhouseTransport
         needsYouContent = 0
         needsYouCards = 0
         streamedRowBodies = 0
+        print("NEEDS_YOU_TRACE PHASE=PUSHED_STREAM_START")
         for batch in 0..<8 {
             let renderedBefore = streamedRowBodies
+            print("NEEDS_YOU_TRACE PHASE=BATCH_\(batch)_CHUNKS")
             for chunk in 0..<5 {
                 fixture.store.apply(.textDelta(fixture.worker, messageID: fixture.streamMessageID, text: " push\(batch)-\(chunk)", sequence: fixture.nextSequence()))
             }
+            print("NEEDS_YOU_TRACE PHASE=BATCH_\(batch)_BYSTANDER")
             fixture.bumpBystanderActivity(step: batch)
             try await fixture.wait { streamedRowBodies > renderedBefore }
         }
         try await fixture.settle { needsYouContent + needsYouCards + streamedRowBodies }
+        print("NEEDS_YOU_TRACE PHASE=PUSHED_STREAM_END")
         print("APPROVAL_LAG_2C_PUSHED needsYouContent=\(needsYouContent) needsYouCards=\(needsYouCards) streamedRowBodies=\(streamedRowBodies)")
 
         XCTAssertGreaterThan(streamedRowBodies, 0, "The pushed chat's stream must render")
@@ -429,6 +440,243 @@ import ClubhouseTransport
         fixture.pop(tab: .needsYou)
         try await fixture.wait { !needsYouFrozen && needsYouContent > 0 }
         XCTAssertGreaterThan(needsYouContent, 0, "Popping back to Needs you must thaw and refresh it")
+    }
+
+    func test2cRootActionBridgeWrappersReleaseWeaklyAndKeepNoRetainCycle() async throws {
+        let target = CompanionTarget(hostID: "h", projectID: "p", agentID: "a")
+        let scope = CompanionTerminalScope.agentShell(target)
+        let previewRequest = CompanionRootContentPreviewRequest(
+            reference: .file("README.md"),
+            target: target,
+            archiveRoots: nil,
+            loaded: { _ in }
+        )
+        let voice = CompanionVoiceController(
+            broker: CompanionMockVoiceBroker(),
+            makePeer: { CompanionMockVoicePeer() },
+            audio: CompanionMockVoiceAudio(),
+            pathMonitor: CompanionMockVoicePath(),
+            disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion)
+        )
+
+        weak var weakLifetime: CompanionStateLifetime<CompanionRootActionBridge>?
+        weak var weakBridge: CompanionRootActionBridge?
+
+        var capturedOpenAgent: CompanionOpenAgentAction?
+        var capturedSettings: CompanionAgentSettingsAction?
+        var capturedWake: CompanionAgentWakeAction?
+        var capturedReview: CompanionOpenReviewAction?
+        var capturedTerminal: CompanionTerminalAction?
+        var capturedPreview: CompanionRootContentPreviewAction?
+        var capturedVoiceReturn: CompanionVoiceReturnAffordance?
+
+        do {
+            let lifetime = CompanionStateLifetime { CompanionRootActionBridge() }
+            let bridge = lifetime.value
+            weakLifetime = lifetime
+            weakBridge = bridge
+
+            bridge.update(
+                openAgent: { _ in },
+                settingsCanOpen: { _ in true },
+                settingsOpen: { _ in },
+                settingsOpenDetails: { _ in },
+                wakeChoices: { _ in [.wake] },
+                wake: { _, _ in },
+                openReview: { _ in },
+                terminalAvailability: { _ in .available },
+                terminalOpen: { _ in },
+                rootContentPreviewOpen: { _ in },
+                rootContentPreviewDismiss: { _ in },
+                voiceReturnShow: {}
+            )
+
+            capturedOpenAgent = bridge.openAgentAction
+            capturedSettings = bridge.settingsAction
+            capturedWake = bridge.wakeAction
+            capturedReview = bridge.openReviewAction
+            capturedTerminal = bridge.terminalAction
+            capturedPreview = bridge.rootContentPreviewAction
+            capturedVoiceReturn = bridge.voiceReturnAffordance(from: .init(voice: voice, name: "Dispatcher", show: {}))
+        }
+
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(25))
+
+        XCTAssertNil(weakLifetime, "CompanionStateLifetime<CompanionRootActionBridge> must release once unreferenced")
+        XCTAssertNil(weakBridge, "CompanionRootActionBridge must release even while all 7 action wrappers remain retained")
+
+        // Retained wrappers must safely no-op once the bridge has deallocated.
+        capturedOpenAgent?(target)
+        XCTAssertEqual(capturedSettings?.canOpen(target), false)
+        capturedSettings?.open(target)
+        capturedSettings?.openDetails?(target)
+        XCTAssertEqual(capturedWake?.choices(target), [])
+        capturedWake?.wake(target, .wake)
+        capturedReview?(.init(needsYouOnly: false))
+        XCTAssertEqual(capturedTerminal?.availability(scope), .hidden)
+        capturedTerminal?.open(scope)
+        capturedPreview?.open(previewRequest)
+        capturedPreview?.dismissForTarget(target)
+        capturedVoiceReturn?.show()
+
+        // Negative control: a cyclic closure capturing the bridge strongly DOES retain it until cleared.
+        weak var cyclicWeakBridge: CompanionRootActionBridge?
+        do {
+            let strongCycle = CompanionRootActionBridge()
+            cyclicWeakBridge = strongCycle
+            strongCycle.update(
+                openAgent: { _ in _ = strongCycle },
+                settingsCanOpen: { _ in false },
+                settingsOpen: { _ in },
+                settingsOpenDetails: nil,
+                wakeChoices: { _ in [] },
+                wake: { _, _ in },
+                openReview: { _ in },
+                terminalAvailability: { _ in .hidden },
+                terminalOpen: { _ in },
+                rootContentPreviewOpen: { _ in },
+                rootContentPreviewDismiss: { _ in }
+            )
+        }
+        XCTAssertNotNil(cyclicWeakBridge, "Negative control: a handler strongly capturing the bridge must retain it")
+        cyclicWeakBridge?.clear()
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(25))
+        XCTAssertNil(cyclicWeakBridge, "Clearing cyclic handlers must break the cycle and release the bridge")
+    }
+
+    func test2cRootActionBridgeWrappersPreserveEquatableIdentityAcrossLiveHandlerReplacement() {
+        let target = CompanionTarget(hostID: "h", projectID: "p", agentID: "a")
+        let scope = CompanionTerminalScope.agentShell(target)
+        let previewRequest = CompanionRootContentPreviewRequest(
+            reference: .file("README.md"),
+            target: target,
+            archiveRoots: nil,
+            loaded: { _ in }
+        )
+        let voice = CompanionVoiceController(
+            broker: CompanionMockVoiceBroker(),
+            makePeer: { CompanionMockVoicePeer() },
+            audio: CompanionMockVoiceAudio(),
+            pathMonitor: CompanionMockVoicePath(),
+            disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion)
+        )
+
+        let bridge = CompanionRootActionBridge()
+        var log: [String] = []
+
+        bridge.update(
+            openAgent: { _ in log.append("openAgent-v1") },
+            settingsCanOpen: { _ in true },
+            settingsOpen: { _ in log.append("settings-v1") },
+            settingsOpenDetails: { _ in log.append("details-v1") },
+            wakeChoices: { _ in [.wake] },
+            wake: { _, _ in log.append("wake-v1") },
+            openReview: { _ in log.append("review-v1") },
+            terminalAvailability: { _ in .available },
+            terminalOpen: { _ in log.append("terminal-v1") },
+            rootContentPreviewOpen: { _ in log.append("previewOpen-v1") },
+            rootContentPreviewDismiss: { _ in log.append("previewDismiss-v1") }
+        )
+        let openAgent1 = bridge.openAgentAction
+        let settings1 = bridge.settingsAction
+        let wake1 = bridge.wakeAction
+        let review1 = bridge.openReviewAction
+        let terminal1 = bridge.terminalAction
+        let preview1 = bridge.rootContentPreviewAction
+        let voiceReturn1 = bridge.voiceReturnAffordance(from: .init(voice: voice, name: "Dispatcher", show: { log.append("voice-v1") }))
+
+        openAgent1(target)
+        XCTAssertTrue(settings1.canOpen(target))
+        settings1.open(target)
+        settings1.openDetails?(target)
+        XCTAssertEqual(wake1.choices(target), [.wake])
+        wake1.wake(target, .wake)
+        review1(.init(needsYouOnly: false))
+        XCTAssertEqual(terminal1.availability(scope), .available)
+        terminal1.open(scope)
+        preview1.open(previewRequest)
+        preview1.dismissForTarget(target)
+        voiceReturn1?.show()
+
+        XCTAssertEqual(log, [
+            "openAgent-v1", "settings-v1", "details-v1", "wake-v1",
+            "review-v1", "terminal-v1", "previewOpen-v1", "previewDismiss-v1", "voice-v1"
+        ])
+
+        log.removeAll()
+        bridge.update(
+            openAgent: { _ in log.append("openAgent-v2") },
+            settingsCanOpen: { _ in false },
+            settingsOpen: { _ in log.append("settings-v2") },
+            settingsOpenDetails: { _ in log.append("details-v2") },
+            wakeChoices: { _ in [.newSession] },
+            wake: { _, _ in log.append("wake-v2") },
+            openReview: { _ in log.append("review-v2") },
+            terminalAvailability: { _ in .hidden },
+            terminalOpen: { _ in log.append("terminal-v2") },
+            rootContentPreviewOpen: { _ in log.append("previewOpen-v2") },
+            rootContentPreviewDismiss: { _ in log.append("previewDismiss-v2") }
+        )
+        let openAgent2 = bridge.openAgentAction
+        let settings2 = bridge.settingsAction
+        let wake2 = bridge.wakeAction
+        let review2 = bridge.openReviewAction
+        let terminal2 = bridge.terminalAction
+        let preview2 = bridge.rootContentPreviewAction
+        let voiceReturn2 = bridge.voiceReturnAffordance(from: .init(voice: voice, name: "Dispatcher", show: { log.append("voice-v2") }))
+
+        XCTAssertEqual(openAgent1, openAgent2)
+        XCTAssertEqual(settings1, settings2)
+        XCTAssertEqual(wake1, wake2)
+        XCTAssertEqual(review1, review2)
+        XCTAssertEqual(terminal1, terminal2)
+        XCTAssertEqual(preview1, preview2)
+        XCTAssertEqual(voiceReturn1, voiceReturn2)
+
+        // Invoking the ORIGINAL captured v1 wrappers must run the live v2 handlers (zero stale closures).
+        openAgent1(target)
+        XCTAssertFalse(settings1.canOpen(target))
+        settings1.open(target)
+        settings1.openDetails?(target)
+        XCTAssertEqual(wake1.choices(target), [.newSession])
+        wake1.wake(target, .newSession)
+        review1(.init(needsYouOnly: true))
+        XCTAssertEqual(terminal1.availability(scope), .hidden)
+        terminal1.open(scope)
+        preview1.open(previewRequest)
+        preview1.dismissForTarget(target)
+        voiceReturn1?.show()
+
+        XCTAssertEqual(log, [
+            "openAgent-v2", "settings-v2", "details-v2", "wake-v2",
+            "review-v2", "terminal-v2", "previewOpen-v2", "previewDismiss-v2", "voice-v2"
+        ])
+
+        // Ad-hoc (non-bridged) wrappers must remain unequal so explicit test overrides still propagate.
+        XCTAssertNotEqual(CompanionOpenAgentAction { _ in }, CompanionOpenAgentAction { _ in })
+        XCTAssertNotEqual(CompanionOpenReviewAction { _ in }, CompanionOpenReviewAction { _ in })
+        XCTAssertNotEqual(
+            CompanionAgentSettingsAction(canOpen: { _ in true }, open: { _ in }),
+            CompanionAgentSettingsAction(canOpen: { _ in true }, open: { _ in })
+        )
+        XCTAssertNotEqual(
+            CompanionAgentWakeAction(choices: { _ in [] }, wake: { _, _ in }),
+            CompanionAgentWakeAction(choices: { _ in [] }, wake: { _, _ in })
+        )
+        XCTAssertNotEqual(
+            CompanionTerminalAction(availability: { _ in .available }, open: { _ in }),
+            CompanionTerminalAction(availability: { _ in .available }, open: { _ in })
+        )
+        XCTAssertNotEqual(
+            CompanionRootContentPreviewAction(open: { _ in }, dismissForTarget: { _ in }),
+            CompanionRootContentPreviewAction(open: { _ in }, dismissForTarget: { _ in })
+        )
+        XCTAssertNotEqual(
+            CompanionVoiceReturnAffordance(voice: voice, name: "Dispatcher", show: {}),
+            CompanionVoiceReturnAffordance(voice: voice, name: "Dispatcher", show: {})
+        )
     }
 
     // MARK: - Simulator Hitch & Frame Gap Benchmark (Before/After Path)
