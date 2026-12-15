@@ -363,7 +363,9 @@ import ClubhouseTransport
         var streamedRowBodies = 0
         let oldNeedsYou = CompanionNeedsYouBuildProbe.record
         let oldNeedsYouFrozen = CompanionNeedsYouBuildProbe.frozen
+        let oldTrace = CompanionNeedsYouBuildProbe.traceChanges
         let oldMessage = CompanionConversationBuildProbe.recordMessage
+        CompanionNeedsYouBuildProbe.traceChanges = true
         CompanionNeedsYouBuildProbe.record = { kind in
             switch kind {
             case .content: needsYouContent += 1
@@ -378,6 +380,7 @@ import ClubhouseTransport
         defer {
             CompanionNeedsYouBuildProbe.record = oldNeedsYou
             CompanionNeedsYouBuildProbe.frozen = oldNeedsYouFrozen
+            CompanionNeedsYouBuildProbe.traceChanges = oldTrace
             CompanionConversationBuildProbe.recordMessage = oldMessage
         }
 
@@ -386,19 +389,23 @@ import ClubhouseTransport
         try await fixture.wait { needsYouContent > 0 && needsYouCards > 0 }
         try await fixture.settle { needsYouContent + needsYouCards }
 
-        // Part 1: even while Needs you is visible (unpushed), streaming chunks into a needsYou agent must not rebuild it.
+        // Part 1: even while Needs you is visible (unpushed), spaced streaming chunks into a needsYou agent must not rebuild it.
         needsYouContent = 0
         needsYouCards = 0
-        for i in 0..<30 {
-            fixture.store.apply(.textDelta(fixture.worker, messageID: fixture.streamMessageID, text: " vis\(i)", sequence: fixture.nextSequence()))
+        print("NEEDS_YOU_TRACE PHASE=VISIBLE_START")
+        for batch in 0..<6 {
+            for i in 0..<5 {
+                fixture.store.apply(.textDelta(fixture.worker, messageID: fixture.streamMessageID, text: " vis\(batch)-\(i)", sequence: fixture.nextSequence()))
+            }
+            try await fixture.turn()
         }
-        try await fixture.turn()
         try await fixture.settle { needsYouContent + needsYouCards }
         print("APPROVAL_LAG_2C_VISIBLE needsYouContent=\(needsYouContent) needsYouCards=\(needsYouCards)")
         XCTAssertEqual(needsYouContent, 0, "Visible Needs you must not re-evaluate on streaming text chunks")
         XCTAssertEqual(needsYouCards, 0, "Visible Needs you cards must not re-evaluate on streaming text chunks")
 
         // Part 2: push the agent chat from Needs you (tapping a prompt into chat) and stream + mutate hosts.
+        print("NEEDS_YOU_TRACE PHASE=PUSH_START")
         fixture.push(.agent(fixture.worker), on: .needsYou)
         try await fixture.wait {
             fixture.navigation?.wrappedValue.paths[.needsYou] == [.agent(fixture.worker)]
@@ -410,15 +417,19 @@ import ClubhouseTransport
         needsYouContent = 0
         needsYouCards = 0
         streamedRowBodies = 0
+        print("NEEDS_YOU_TRACE PHASE=PUSHED_STREAM_START")
         for batch in 0..<8 {
             let renderedBefore = streamedRowBodies
+            print("NEEDS_YOU_TRACE PHASE=BATCH_\(batch)_CHUNKS")
             for chunk in 0..<5 {
                 fixture.store.apply(.textDelta(fixture.worker, messageID: fixture.streamMessageID, text: " push\(batch)-\(chunk)", sequence: fixture.nextSequence()))
             }
+            print("NEEDS_YOU_TRACE PHASE=BATCH_\(batch)_BYSTANDER")
             fixture.bumpBystanderActivity(step: batch)
             try await fixture.wait { streamedRowBodies > renderedBefore }
         }
         try await fixture.settle { needsYouContent + needsYouCards + streamedRowBodies }
+        print("NEEDS_YOU_TRACE PHASE=PUSHED_STREAM_END")
         print("APPROVAL_LAG_2C_PUSHED needsYouContent=\(needsYouContent) needsYouCards=\(needsYouCards) streamedRowBodies=\(streamedRowBodies)")
 
         XCTAssertGreaterThan(streamedRowBodies, 0, "The pushed chat's stream must render")

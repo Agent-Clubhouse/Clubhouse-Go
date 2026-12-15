@@ -1920,6 +1920,8 @@ struct CompanionNeedsYouView: View {
     var body: some View {
         #if DEBUG
         let _ = CompanionNeedsYouBuildProbe.record?(.owner)
+        let _ = CompanionNeedsYouBuildProbe.traceChanges ? Self._printChanges() : ()
+        let _ = CompanionNeedsYouBuildProbe.traceChanges ? print("NEEDS_YOU_TRACE where=owner isVisible=\(isVisible) isPushed=\(isPushed) hasDisplay=\(display != nil) session=\(ObjectIdentifier(renderSession))") : ()
         #endif
         let _ = renderSession.prepare(visible: isVisible, pushed: isPushed) {
             let snapshot = makeSnapshot(freezing: true)
@@ -2023,20 +2025,32 @@ private struct CompanionNeedsYouContent: View, Equatable {
     let voiceReturn: CompanionVoiceReturnAffordance?
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        if lhs.isFrozen && rhs.isFrozen { return true }
-        return lhs.store === rhs.store
-            && lhs.decisions === rhs.decisions
-            && lhs.isFrozen == rhs.isFrozen
-            && lhs.values == rhs.values
-            && lhs.dynamicTypeSize == rhs.dynamicTypeSize
-            && lhs.voiceReturn?.name == rhs.voiceReturn?.name
-            && lhs.voiceReturn.map { ObjectIdentifier($0.voice) } == rhs.voiceReturn.map { ObjectIdentifier($0.voice) }
+        let equal: Bool
+        if lhs.isFrozen && rhs.isFrozen {
+            equal = true
+        } else {
+            equal = lhs.store === rhs.store
+                && lhs.decisions === rhs.decisions
+                && lhs.isFrozen == rhs.isFrozen
+                && lhs.values == rhs.values
+                && lhs.dynamicTypeSize == rhs.dynamicTypeSize
+                && lhs.voiceReturn?.name == rhs.voiceReturn?.name
+                && lhs.voiceReturn.map { ObjectIdentifier($0.voice) } == rhs.voiceReturn.map { ObjectIdentifier($0.voice) }
+        }
+        #if DEBUG
+        if CompanionNeedsYouBuildProbe.traceChanges {
+            print("NEEDS_YOU_TRACE where=eq lhsFrozen=\(lhs.isFrozen) rhsFrozen=\(rhs.isFrozen) equal=\(equal)")
+        }
+        #endif
+        return equal
     }
 
     var body: some View {
         #if DEBUG
         let _ = CompanionNeedsYouBuildProbe.record?(.content)
         let _ = CompanionNeedsYouBuildProbe.frozen?(isFrozen)
+        let _ = CompanionNeedsYouBuildProbe.traceChanges ? Self._printChanges() : ()
+        let _ = CompanionNeedsYouBuildProbe.traceChanges ? print("NEEDS_YOU_TRACE where=content isFrozen=\(isFrozen) items=\(values.items.count) computers=\(values.hosts.count) hasVoice=\(voiceReturn != nil)") : ()
         #endif
         let renderPalette = values.palette
         let items = values.items
@@ -2179,6 +2193,8 @@ struct CompanionAttentionCard: View {
     var body: some View {
         #if DEBUG
         let _ = CompanionNeedsYouBuildProbe.record?(.card)
+        let _ = CompanionNeedsYouBuildProbe.traceChanges ? Self._printChanges() : ()
+        let _ = CompanionNeedsYouBuildProbe.traceChanges ? print("NEEDS_YOU_TRACE where=card isFrozen=\(isFrozen) hasFrozenDisplay=\(frozen != nil) item=\(item.id)") : ()
         #endif
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: dynamicTypeSize.isAccessibilitySize ? .top : .center, spacing: 8) {
