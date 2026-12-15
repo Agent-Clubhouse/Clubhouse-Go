@@ -1239,10 +1239,53 @@ import ClubhouseTransport
     }
 
     func testImmediateTeardownRetiresRetainedActionsSynchronouslyBeforeNextTurn() async throws {
+        let store = CompanionStore(service: CompanionPreviewService())
+        defer { store.stop() }
+        let target = CompanionTarget(hostID: "host-a", projectID: "proj-0", agentID: "worker")
+        var externalHits = 0
+        var previewHits = 0
+
+        // Part A: Direct CompanionOpenURLRelayBox deinit must retire synchronously BEFORE any Task hop or sleep.
+        let scope = CompanionOpenURLRelay.Scope(
+            storeIdentity: ObjectIdentifier(store), target: target, archiveSessionID: nil, isArchive: false
+        )
+        var relayBox: CompanionOpenURLRelayBox? = CompanionOpenURLRelayBox()
+        let retainedRelay = try XCTUnwrap(relayBox?.relay(for: scope))
+        retainedRelay.update(
+            store: store,
+            archiveRoots: nil,
+            roots: CompanionContentRoots(paths: ["/repo"], windows: false),
+            openExternalURL: OpenURLAction { _ in externalHits += 1; return .handled },
+            rootPreview: CompanionRootContentPreviewAction(
+                open: { _ in previewHits += 1 },
+                dismissForTarget: { _ in }
+            )
+        )
+        let retainedRelayAction = retainedRelay.action
+        let fileURL = try XCTUnwrap(URL(string: "Sources/ImmediateAfterDeinit.swift"))
+        let webURL = try XCTUnwrap(URL(string: "https://example.com/immediate"))
+
+        // Deallocate the box and immediately exercise retained actions with ZERO await / Task.yield / sleep.
+        relayBox = nil
+        XCTAssertTrue(retainedRelay.isRetired, "Relay box deinit must synchronously mark its relay retired")
+        XCTAssertFalse(retainedRelay.openPreview(.file("Sources/ImmediateAfterDeinit.swift"), expectedScope: scope))
+        var syncAcceptedFile: Bool?
+        retainedRelayAction(fileURL) { syncAcceptedFile = $0 }
+        var syncAcceptedWeb: Bool?
+        retainedRelayAction(webURL) { syncAcceptedWeb = $0 }
+        XCTAssertEqual(previewHits, 0, "Immediate post-deinit file call must fail closed with no one-turn window")
+        XCTAssertEqual(externalHits, 0, "Immediate post-deinit external URL call must fail closed with no one-turn window")
+        XCTAssertNil(retainedRelay.selected)
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(syncAcceptedFile, false, "Immediate post-deinit file openURL must report .discarded")
+        XCTAssertEqual(syncAcceptedWeb, false, "Immediate post-deinit web openURL must report .discarded")
+
+        // Part B: Mounted CompanionContentPreviews unmount retires retained presenter and openURL cleanly.
         @MainActor final class ActionBox {
             var openURL: OpenURLAction?
             var presenter: CompanionContentPresenter?
         }
+        final class MountToken {}
         struct ProbeView: View {
             let box: ActionBox
             @Environment(\.openURL) private var openURL
@@ -1260,7 +1303,7 @@ import ClubhouseTransport
             let target: CompanionTarget
             let mounted: Bool
             let box: ActionBox
-            let onExternal: @MainActor (URL) -> Void
+            let externalAction: OpenURLAction
             let onRootPreview: @MainActor (CompanionRootContentPreviewRequest) -> Void
             var body: some View {
                 Group {
@@ -1270,7 +1313,7 @@ import ClubhouseTransport
                         Text("Unmounted")
                     }
                 }
-                .environment(\.openURL, OpenURLAction { url in onExternal(url); return .handled })
+                .environment(\.openURL, externalAction)
                 .environment(\.companionRootContentPreview, CompanionRootContentPreviewAction(
                     open: onRootPreview,
                     dismissForTarget: { _ in }
@@ -1278,18 +1321,17 @@ import ClubhouseTransport
             }
         }
 
-        let store = CompanionStore(service: CompanionPreviewService())
-        defer { store.stop() }
-        let target = CompanionTarget(hostID: "host-a", projectID: "proj-0", agentID: "worker")
         let box = ActionBox()
-        var externalHits = 0
-        var previewHits = 0
-
-        let controller = UIHostingController(rootView: Container(
-            store: store, target: target, mounted: true, box: box,
-            onExternal: { _ in externalHits += 1 },
-            onRootPreview: { _ in previewHits += 1 }
-        ))
+        weak var weakToken: MountToken?
+        let controller: UIHostingController<Container> = {
+            let token = MountToken()
+            weakToken = token
+            return UIHostingController(rootView: Container(
+                store: store, target: target, mounted: true, box: box,
+                externalAction: OpenURLAction { _ in _ = token; externalHits += 1; return .handled },
+                onRootPreview: { _ in previewHits += 1 }
+            ))
+        }()
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = controller
         window.makeKeyAndVisible()
@@ -1300,24 +1342,29 @@ import ClubhouseTransport
         let retainedPresenter = try XCTUnwrap(box.presenter)
         let retainedOpenURL = try XCTUnwrap(box.openURL)
 
-        // Unmount CompanionContentPreviews and synchronously invoke retained actions BEFORE any sleep or Task hop.
         controller.rootView = Container(
             store: store, target: target, mounted: false, box: box,
-            onExternal: { _ in externalHits += 1 },
+            externalAction: OpenURLAction { _ in externalHits += 1; return .handled },
             onRootPreview: { _ in previewHits += 1 }
         )
+        controller.view.setNeedsLayout()
         controller.view.layoutIfNeeded()
+        let unmountDeadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while weakToken != nil, ContinuousClock.now < unmountDeadline {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertNil(weakToken, "Unmounting CompanionContentPreviews must release the old relay and external handler")
 
-        retainedPresenter.open(.file("Sources/ImmediateAfterUnmount.swift"))
+        retainedPresenter.open(.file("Sources/AfterUnmount.swift"))
         var acceptedFile: Bool?
-        retainedOpenURL(try XCTUnwrap(URL(string: "Sources/ImmediateAfterUnmount.swift"))) { acceptedFile = $0 }
+        retainedOpenURL(try XCTUnwrap(URL(string: "Sources/AfterUnmount.swift"))) { acceptedFile = $0 }
         var acceptedWeb: Bool?
-        retainedOpenURL(try XCTUnwrap(URL(string: "https://example.com/immediate"))) { acceptedWeb = $0 }
+        retainedOpenURL(try XCTUnwrap(URL(string: "https://example.com/after-unmount"))) { acceptedWeb = $0 }
 
-        XCTAssertEqual(previewHits, 0, "Immediate post-unmount presenter/file call must fail closed with no one-turn window")
-        XCTAssertEqual(externalHits, 0, "Immediate post-unmount external URL call must fail closed with no one-turn window")
+        XCTAssertEqual(previewHits, 0, "Post-unmount presenter/file call must fail closed")
+        XCTAssertEqual(externalHits, 0, "Post-unmount external URL call must fail closed")
         try? await Task.sleep(for: .milliseconds(50))
-        XCTAssertEqual(acceptedFile, false, "Immediate post-unmount file openURL must report .discarded")
-        XCTAssertEqual(acceptedWeb, false, "Immediate post-unmount web openURL must report .discarded")
+        XCTAssertEqual(acceptedFile, false, "Post-unmount file openURL must report .discarded")
+        XCTAssertEqual(acceptedWeb, false, "Post-unmount web openURL must report .discarded")
     }
 }
