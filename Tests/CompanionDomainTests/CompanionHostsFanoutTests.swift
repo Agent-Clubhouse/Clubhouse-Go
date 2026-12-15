@@ -473,4 +473,53 @@ import Testing
         #expect(store.attentionItems(now: clock.clock.now()).isEmpty)
         #expect(store.homeAttentionItems(now: clock.clock.now()).isEmpty)
     }
+
+    @Test func canonicalEqualByteDifferentDispatcherSettingsNotifiesObserverWhileIdenticalDoesNot() throws {
+        var (store, hosts, _, _) = makeFixture()
+        var settings = try CompanionDispatcherSettings(json: try ContractFixtures.body("dispatcher-settings.json", "on"))
+        let nfc = "Caf\u{00E9}"
+        let nfd = "Cafe\u{0301}"
+        #expect(nfc == nfd, "Precondition: NFC and NFD forms are canonically equal in Swift")
+        #expect(!nfc.utf8.elementsEqual(nfd.utf8), "Precondition: UTF-8 bytes differ")
+
+        settings.identity.name = nfc
+        hosts[0].dispatcherSettings = settings
+        store.apply(.hosts(hosts))
+        #expect(Array((store.dispatcherSettings(hostID: "host-0")?.identity.name ?? "").utf8) == Array(nfc.utf8))
+
+        // Byte-identical report must NOT notify observers of store.dispatcherSettings(hostID:).
+        nonisolated(unsafe) var identicalFired = 0
+        withObservationTracking {
+            _ = store.dispatcherSettings(hostID: "host-0")
+        } onChange: {
+            identicalFired += 1
+        }
+        hosts[0].projectStateRevision = UUID()
+        store.apply(.hosts(hosts))
+        #expect(identicalFired == 0, "Byte-identical dispatcherSettings report must not notify observers")
+
+        // Canonically equal but byte-different report (NFC -> NFD) MUST notify observers.
+        nonisolated(unsafe) var byteDifferentFired = 0
+        withObservationTracking {
+            _ = store.dispatcherSettings(hostID: "host-0")
+        } onChange: {
+            byteDifferentFired += 1
+        }
+        settings.identity.name = nfd
+        hosts[0].dispatcherSettings = settings
+        store.apply(.hosts(hosts))
+        #expect(byteDifferentFired == 1, "Canonically equal, byte-different dispatcherSettings must notify observers")
+        #expect(Array((store.dispatcherSettings(hostID: "host-0")?.identity.name ?? "").utf8) == Array(nfd.utf8))
+
+        // Subsequent byte-identical NFD report must NOT notify again.
+        nonisolated(unsafe) var repeatFired = 0
+        withObservationTracking {
+            _ = store.dispatcherSettings(hostID: "host-0")
+        } onChange: {
+            repeatFired += 1
+        }
+        hosts[0].projectStateRevision = UUID()
+        store.apply(.hosts(hosts))
+        #expect(repeatFired == 0, "Repeating byte-identical NFD dispatcherSettings must not notify observers")
+    }
 }

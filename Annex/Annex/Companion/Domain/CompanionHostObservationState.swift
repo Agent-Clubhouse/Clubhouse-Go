@@ -118,14 +118,21 @@ private nonisolated struct CompanionSenderDirectoryFingerprint: Equatable, Senda
 
     private(set) var metadata: CompanionHostMetadata?
     private(set) var projectNames: [String: String]
-    private(set) var dispatcherSettings: CompanionDispatcherSettings?
+    /// Stored behind `@ObservationIgnored` and published via `withMutation(keyPath:)` so canonically equal
+    /// but UTF-8 byte-different edits (e.g. NFC `"é"` -> NFD `"e\u{301}"`) still notify observers instead
+    /// of being suppressed by `@Observable`'s synthesized `Equatable` check.
+    @ObservationIgnored private var storedDispatcherSettings: CompanionDispatcherSettings?
+    var dispatcherSettings: CompanionDispatcherSettings? {
+        access(keyPath: \.dispatcherSettings)
+        return storedDispatcherSettings
+    }
     private(set) var senderResolver: CompanionSenderResolver
     @ObservationIgnored private var senderDirectoryFingerprint: CompanionSenderDirectoryFingerprint?
 
     init(host: CompanionHost?, allHosts: [CompanionHost], catalog: CompanionProjectCatalog) {
         metadata = host.map(CompanionHostMetadata.init)
         projectNames = Self.makeProjectNames(host, catalog: catalog)
-        dispatcherSettings = host?.dispatcherSettings
+        storedDispatcherSettings = host?.dispatcherSettings
         senderDirectoryFingerprint = host.map { CompanionSenderDirectoryFingerprint(host: $0, hosts: allHosts) }
         senderResolver = CompanionSenderResolver(host: host, hosts: allHosts)
     }
@@ -136,7 +143,11 @@ private nonisolated struct CompanionSenderDirectoryFingerprint: Equatable, Senda
         let nextProjectNames = Self.makeProjectNames(host, catalog: catalog)
         if projectNames != nextProjectNames { projectNames = nextProjectNames }
         let nextSettings = host?.dispatcherSettings
-        if !Self.exactSettingsEqual(dispatcherSettings, nextSettings) { dispatcherSettings = nextSettings }
+        if !Self.exactSettingsEqual(storedDispatcherSettings, nextSettings) {
+            withMutation(keyPath: \.dispatcherSettings) {
+                storedDispatcherSettings = nextSettings
+            }
+        }
         let nextFingerprint = host.map { CompanionSenderDirectoryFingerprint(host: $0, hosts: allHosts) }
         if senderDirectoryFingerprint != nextFingerprint {
             senderDirectoryFingerprint = nextFingerprint
@@ -148,7 +159,8 @@ private nonisolated struct CompanionSenderDirectoryFingerprint: Equatable, Senda
     static func exactSettingsEqual(_ lhs: CompanionDispatcherSettings?, _ rhs: CompanionDispatcherSettings?) -> Bool {
         guard lhs == rhs else { return false }
         guard let lhs, let rhs else { return lhs == nil && rhs == nil }
-        return lhs.identity.name.utf8.elementsEqual(rhs.identity.name.utf8)
+        return lhs.agentID.utf8.elementsEqual(rhs.agentID.utf8)
+            && lhs.identity.name.utf8.elementsEqual(rhs.identity.name.utf8)
             && exactOptionalStringEqual(lhs.identity.emoji, rhs.identity.emoji)
             && exactOptionalStringEqual(lhs.personality?.text, rhs.personality?.text)
     }
