@@ -41,7 +41,9 @@ Snapshot count/bytes/decode timing are recorded at transport decoding. Snapshot
 application sums synchronous segments on either side of the icon-loading await,
 excluding suspended/network time. Catalog timing covers synchronous applyCatalog;
 REST refresh count is an attempted full projects/agents pass, not every HTTP request.
-There are no host identifiers in these app-wide counters.
+There are no host identifiers in these app-wide counters. App-wide work timings
+also include Store host-report/event application, so a slow host report is attributed
+to eventApply even when no individual chat is named.
 
 The observer measures recovered main-run-loop wake-to-sleep spans over 100 ms. It
 adds no timer/display link and is removed while inactive/backgrounded. A scoped

@@ -62,7 +62,10 @@ import ClubhouseTransport
         let target: CompanionTarget
         switch event {
         case .timeline(let value, _, _, _, _), .upsert(let value, _, _), .textDelta(let value, _, _, _), .streamFinished(let value, _, _): target = value
-        default: return
+        default:
+            guard start != 0, enabled, foreground else { return }
+            appRecord.work[Record.Work.eventApplication.rawValue].add(nanoseconds: synchronousActivity(.eventApply, since: start))
+            return
         }
         end(.eventApplication, target: target, since: start)
     }
@@ -131,7 +134,7 @@ import ClubhouseTransport
         }
         let workspace = AnnexPerformanceIngress.shared.drain()
         if !workspace.isEmpty { appRecord.workspace = workspace }
-        if !appRecord.stalls.isEmpty || appRecord.workspace != nil { appRecord.screen = currentScreen; appRecord.unixMilliseconds = Int64(Date().timeIntervalSince1970 * 1_000); appRecord.intervalMilliseconds = elapsed; values.append(appRecord); appRecord = Record() }
+        if !appRecord.stalls.isEmpty || appRecord.workspace != nil || appRecord.work.contains(where: { $0.count > 0 }) { appRecord.screen = currentScreen; appRecord.unixMilliseconds = Int64(Date().timeIntervalSince1970 * 1_000); appRecord.intervalMilliseconds = elapsed; values.append(appRecord); appRecord = Record() }
         records.removeAll(keepingCapacity: true); started = now
         return values
     }
