@@ -105,7 +105,7 @@ private struct Session {
         let handle = try FileHandle(forReadingFrom: url(command)); defer { try? handle.close() }
         var offset: UInt64 = 0, previous: UInt64 = 0, chunks = 0
         while let header = try AnnexDiagnosticsChunkCodec.header(handle: handle, offset: offset, limit: UInt64(limit), kind: .stored) {
-            guard chunks < 4_096, header.firstOrdinal > previous else { throw AnnexDiagnosticsFailure.corrupt }
+            guard chunks < AnnexDiagnosticsChunkCodec.maximumSegmentChunks, header.firstOrdinal > previous else { throw AnnexDiagnosticsFailure.corrupt }
             guard header.generation == generation else { throw AnnexDiagnosticsFailure.mixedGeneration }
             if scanning {
                 guard let bounds = header.bounds else { throw AnnexDiagnosticsFailure.corrupt }

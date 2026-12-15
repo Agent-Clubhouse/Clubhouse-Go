@@ -177,7 +177,8 @@ reconstruct the exact phase maxima. Public export keeps named fields. Older priv
 payload schemas fail closed. Inflation uses at most 512 KiB plus one guard byte and requires exact end-of-stream,
 consumed input and decoded length, rejecting bombs, suffixes and truncation.
 
-Scan numeric chunk headers at restart; do not inflate the whole ring to discover
+Rotate at either the byte bound or the 4,096-chunk bound, so a sparse writer never
+creates a segment its strict reader would reject. Scan numeric chunk headers at restart; do not inflate the whole ring to discover
 order. Stream transform one bounded chunk/record at a time. Overall decoded work
 per export <=256 MiB (stop with a fixed explicit limit failure, not partial success).
 Bound chat/session alias maps (512/256 entries). Correlation aliases use a fresh
@@ -186,7 +187,9 @@ Publish oldest/newest retained relative times and losses. Measure high-entropy
 heavy-stream fixtures with realistic kinds/sizes/timing variation, not repeated
 zero records, at 60 updates/s plus the 12 s workspace snapshots and refresh cadence.
 Report bytes/update and minutes held by 4 MiB and by the chosen <=16 MiB budget.
-Run the same high-entropy cadence at both 60 updates/s (heavy) and an explicitly
+Model a full 7,200-second session and report its actual oldest retained timestamp
+across rotation, plus the all-written-byte rate and capacity extrapolation. Run the
+same high-entropy cadence at both 60 updates/s (heavy) and an explicitly
 assumed 10 updates/s (ordinary streaming); neither is a measured phone event rate.
 The observed pre-consolidation fixture (three records per update) used 5301.58 B/s:
 4 MiB 13.19 min / 16 MiB 52.74 min. This baseline remains part of the evidence. New source

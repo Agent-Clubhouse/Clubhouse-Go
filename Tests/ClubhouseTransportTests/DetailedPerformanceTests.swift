@@ -252,7 +252,9 @@ struct DetailedPerformanceTests {
             value.unixMilliseconds = 1_800_000_000_000 + Int64(modelSecond * 1_000 + offsetMicroseconds / 1_000)
             return value
         }
-        let seconds = 180
+        let seconds = 7_200
+        var totalWritten = 0
+        var previousSizes = Array(repeating: 0, count: AnnexDetailedPerformanceLog.segments)
         var frames = AnnexDetailedPerformanceRecord.Frames()
         var typing = AnnexDetailedPerformanceRecord.InputLatency(.typing)
         var scroll = AnnexDetailedPerformanceRecord.InputLatency(.scroll)
@@ -308,7 +310,7 @@ struct DetailedPerformanceTests {
             if second % 10 == 9 {
                 batch.append(item(.frames(frames))); frames = .init()
                 if typing.count > 0 { batch.append(item(.interaction(typing))); typing = .init(.typing) }
-                if scroll.count > 0 { batch.append(item(.interaction(scroll))); scroll = .init(.scroll)
+                if scroll.count > 0 { batch.append(item(.interaction(scroll))); scroll = .init(.scroll) }
             }
             if second % 10 == 0 {
                 var interval = AnnexPerformanceRecord()
@@ -319,8 +321,16 @@ struct DetailedPerformanceTests {
                 batch.append(item(.interval(interval)))
             }
             try await writer.append(batch, epoch: 0)
+            for index in previousSizes.indices {
+                let path = directory.appendingPathComponent("timeline-\(index).bin")
+                var size = 0
+                if FileManager.default.fileExists(atPath: path.path) { size = try #require(try path.resourceValues(forKeys: [.fileSizeKey]).fileSize) }
+                totalWritten += size >= previousSizes[index] ? size - previousSizes[index] : size
+                previousSizes[index] = size
+            }
         }
-        var stored = 0, decoded = 0
+        var stored = 0, decoded = 0, firstOrdinal = UInt64.max
+        var oldest: Int64 = .max, newest: Int64 = 0
         for index in 0..<AnnexDetailedPerformanceLog.segments {
             let path = directory.appendingPathComponent("timeline-\(index).bin")
             guard let bytes = try? Data(contentsOf: path) else { continue }
@@ -329,11 +339,17 @@ struct DetailedPerformanceTests {
             var offset: UInt64 = 0
             while let header = try AnnexDiagnosticsChunkCodec.header(handle: handle, offset: offset, limit: UInt64(bytes.count), kind: .stored) {
                 decoded += header.decodedBytes; offset = header.endOffset
+                firstOrdinal = min(firstOrdinal, header.firstOrdinal)
+                let bounds = try #require(header.bounds)
+                oldest = min(oldest, bounds.firstMilliseconds); newest = max(newest, bounds.lastMilliseconds)
             }
             try handle.close()
         }
-        #expect(stored > 0 && decoded > stored)
-        let bytesPerSecond = Double(stored) / Double(seconds)
-        print("PERF_DEEP_RETENTION updatesPerSecond=\(updatesPerSecond) modeledSeconds=\(seconds) records=\(ordinal) storedBytes=\(stored) decodedBytes=\(decoded) bytesPerSecond=\(bytesPerSecond) minutesAt4MiB=\(Double(4 * 1_024 * 1_024) / bytesPerSecond / 60) minutesAt16MiB=\(Double(16 * 1_024 * 1_024) / bytesPerSecond / 60)")
+        #expect(stored > 0 && decoded > stored && stored <= 16 * 1_024 * 1_024)
+        #expect(totalWritten >= stored)
+        let actualRetainedMinutes = Double(newest - oldest) / 60_000
+        if updatesPerSecond == 10 { #expect(firstOrdinal == 1 && actualRetainedMinutes > 119) }
+        let bytesPerSecond = Double(totalWritten) / Double(seconds)
+        print("PERF_DEEP_RETENTION updatesPerSecond=\(updatesPerSecond) modeledSeconds=\(seconds) records=\(ordinal) firstRetainedOrdinal=\(firstOrdinal) actualRetainedMinutes=\(actualRetainedMinutes) totalWrittenBytes=\(totalWritten) storedBytes=\(stored) decodedBytes=\(decoded) bytesPerSecond=\(bytesPerSecond) minutesAt4MiB=\(Double(4 * 1_024 * 1_024) / bytesPerSecond / 60) minutesAt16MiB=\(Double(16 * 1_024 * 1_024) / bytesPerSecond / 60)")
     }
 }

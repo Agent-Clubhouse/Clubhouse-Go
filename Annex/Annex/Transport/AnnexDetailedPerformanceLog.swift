@@ -14,6 +14,7 @@ public actor AnnexDetailedPerformanceLog {
     private var sequence: UInt64 = 0
     private var epoch: UInt64 = 0
     private var size = 0
+    private var chunkCount = 0
     private var exportLease: UUID?
     private var cleanedOrphans = false
     public init(directory: URL? = nil) {
@@ -51,11 +52,13 @@ public actor AnnexDetailedPerformanceLog {
             if last > sequence { sequence = last; segment = index }
         }
         size = try repairTail(file(segment))
+        chunkCount = try frames(file(segment)).chunks
         loaded = true
     }
     private static let chunkLimit = AnnexDiagnosticsRecordCodec.chunkBytes
     private struct Metadata {
         var committed = 0
+        var chunks = 0
         var last: UInt64 = 0
         var decodedBytes = 0
         var bounds = AnnexDiagnosticsChunkCodec.Bounds(first: .max, last: 0)
@@ -72,7 +75,7 @@ public actor AnnexDetailedPerformanceLog {
         let handle = try FileHandle(forReadingFrom: url); defer { try? handle.close() }
         var info = Metadata(), offset: UInt64 = 0, chunks = 0
         while let header = try AnnexDiagnosticsChunkCodec.header(handle: handle, offset: offset, limit: UInt64(size), kind: .stored) {
-            guard header.firstOrdinal > info.last, chunks < 4_096 else { throw AnnexDiagnosticsFailure.corrupt }
+            guard header.firstOrdinal > info.last, chunks < AnnexDiagnosticsChunkCodec.maximumSegmentChunks else { throw AnnexDiagnosticsFailure.corrupt }
             if let known = info.generation, known != header.generation { throw AnnexDiagnosticsFailure.mixedGeneration }
             info.generation = header.generation
             if let bounds = header.bounds {
@@ -90,6 +93,7 @@ public actor AnnexDetailedPerformanceLog {
             }
             offset = header.endOffset; info.committed = Int(offset); info.last = header.lastOrdinal; chunks += 1
         }
+        info.chunks = chunks
         return info
     }
     private func repairTail(_ url: URL) throws -> Int {
@@ -128,16 +132,16 @@ public actor AnnexDetailedPerformanceLog {
                              bounds: AnnexDiagnosticsChunkCodec.Bounds, generation: AnnexDiagnosticsCaptureGeneration) throws {
         let chunk = try AnnexDiagnosticsChunkCodec.encodeStored(plain, first: first, last: last, bounds: bounds, generation: generation)
         do {
-            if size + chunk.count > Self.segmentBytes {
+            if size + chunk.count > Self.segmentBytes || chunkCount >= AnnexDiagnosticsChunkCodec.maximumSegmentChunks {
                 segment = (segment + 1) % Self.segments
                 try chunk.write(to: file(segment), options: AnnexPerformanceFilePolicy.writingOptions)
-                try protect(file(segment)); size = chunk.count
+                try protect(file(segment)); size = chunk.count; chunkCount = 1
             } else if FileManager.default.fileExists(atPath: file(segment).path) {
                 let handle = try FileHandle(forWritingTo: file(segment)); defer { try? handle.close() }
-                try handle.seekToEnd(); try handle.write(contentsOf: chunk); size += chunk.count
+                try handle.seekToEnd(); try handle.write(contentsOf: chunk); size += chunk.count; chunkCount += 1
             } else {
                 try chunk.write(to: file(segment), options: AnnexPerformanceFilePolicy.writingOptions)
-                try protect(file(segment)); size = chunk.count
+                try protect(file(segment)); size = chunk.count; chunkCount = 1
             }
             sequence = last
         } catch { loaded = false; throw error }
@@ -226,6 +230,6 @@ public actor AnnexDetailedPerformanceLog {
         let replacement = directory.appendingPathComponent("export.tmp")
         if FileManager.default.fileExists(atPath: replacement.path) { try FileManager.default.removeItem(at: replacement) }
         if FileManager.default.fileExists(atPath: directory.path) { try AnnexDiagnosticsBaseStorage.synchronizeDirectory(directory) }
-        sequence = 0; segment = 0; size = 0; loaded = false
+        sequence = 0; segment = 0; size = 0; chunkCount = 0; loaded = false
     }
 }

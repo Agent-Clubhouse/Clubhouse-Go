@@ -10,6 +10,7 @@ import zlib
 /// headers contain generation/time bounds for metadata-only scans. Export headers
 /// have no slots for those private fields, so they cannot reveal absolute clocks.
 nonisolated public enum AnnexDiagnosticsChunkCodec {
+    public static let maximumSegmentChunks = 4_096
     public enum Kind: Sendable, Equatable { case stored, exported }
     public struct Bounds: Sendable {
         public var firstMilliseconds: Int64

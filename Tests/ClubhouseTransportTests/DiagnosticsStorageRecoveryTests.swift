@@ -81,6 +81,26 @@ struct DiagnosticsStorageRecoveryTests {
         #expect(try await !deep.hasStoredSegments())
         #expect(try await base.identityMaterial().captureGeneration != previous)
     }
+    @Test func smallFramesRotateBeforeTheReaderChunkLimitAndRestartRemainsReadable() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let base = AnnexPerformanceLog(directory: root.appendingPathComponent("base"))
+        let material = try await base.identityMaterial()
+        let directory = root.appendingPathComponent("deep"), writer = AnnexDetailedPerformanceLog(directory: root.appendingPathComponent("deep"))
+        let record = AnnexDetailedPerformanceRecord(session: .random(), captureGeneration: material.captureGeneration, payload: .frames(.init()))
+        for _ in 0..<AnnexDiagnosticsChunkCodec.maximumSegmentChunks { try await writer.append([record], epoch: 0) }
+        let first = directory.appendingPathComponent("timeline-0.bin")
+        let before = try first.resourceValues(forKeys: [.fileSizeKey]).fileSize!
+        #expect(before < AnnexDetailedPerformanceLog.segmentBytes, "This regression reaches the chunk-count bound before the byte bound")
+        let reopened = AnnexDetailedPerformanceLog(directory: directory)
+        try await reopened.append([record], epoch: 0)
+        #expect(try first.resourceValues(forKeys: [.fileSizeKey]).fileSize == before)
+        #expect(FileManager.default.fileExists(atPath: directory.appendingPathComponent("timeline-1.bin").path))
+        let scope = AnnexDiagnosticsCaptureFence(), snapshot = try await base.localSnapshot()
+        let export = try await reopened.export(base: snapshot, fence: scope.captureToken())
+        #expect(export.records == UInt64(AnnexDiagnosticsChunkCodec.maximumSegmentChunks + 1))
+        try await reopened.release(export.lease)
+    }
     @Test func restartKeepsCommittedRecordsAndRepairsTruncatedBatchBeforeAppend() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
