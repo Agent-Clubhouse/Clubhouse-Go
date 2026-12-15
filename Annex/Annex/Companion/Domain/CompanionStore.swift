@@ -254,7 +254,7 @@ import Observation
         var epoch: String?
         var requestID: String?
     }
-    private struct AppUpdateAttempt {
+    private struct AppUpdateAttempt: Equatable {
         var commandID: String
         var previousRequestID: String?
         var requestID: String?
