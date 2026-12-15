@@ -136,12 +136,28 @@ private nonisolated struct CompanionSenderDirectoryFingerprint: Equatable, Senda
         let nextProjectNames = Self.makeProjectNames(host, catalog: catalog)
         if projectNames != nextProjectNames { projectNames = nextProjectNames }
         let nextSettings = host?.dispatcherSettings
-        if dispatcherSettings != nextSettings { dispatcherSettings = nextSettings }
+        if !Self.exactSettingsEqual(dispatcherSettings, nextSettings) { dispatcherSettings = nextSettings }
         let nextFingerprint = host.map { CompanionSenderDirectoryFingerprint(host: $0, hosts: allHosts) }
         if senderDirectoryFingerprint != nextFingerprint {
             senderDirectoryFingerprint = nextFingerprint
             let nextResolver = CompanionSenderResolver(host: host, hosts: allHosts)
             if senderResolver != nextResolver { senderResolver = nextResolver }
+        }
+    }
+
+    private static func exactSettingsEqual(_ lhs: CompanionDispatcherSettings?, _ rhs: CompanionDispatcherSettings?) -> Bool {
+        guard lhs == rhs else { return false }
+        guard let lhs, let rhs else { return lhs == nil && rhs == nil }
+        return lhs.identity.name.utf8.elementsEqual(rhs.identity.name.utf8)
+            && exactOptionalStringEqual(lhs.identity.emoji, rhs.identity.emoji)
+            && exactOptionalStringEqual(lhs.personality?.text, rhs.personality?.text)
+    }
+
+    private static func exactOptionalStringEqual(_ lhs: String?, _ rhs: String?) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil): true
+        case (let a?, let b?): a.utf8.elementsEqual(b.utf8)
+        default: false
         }
     }
 
