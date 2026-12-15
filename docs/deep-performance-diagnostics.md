@@ -187,7 +187,11 @@ Overlapping Clear/export calls serialize or coalesce; review/share uses a leased
 artifact released on completion/cancel. Fresh salt/session material is admitted
 only after Clear completes. Local receipts also carry an in-memory admission
 owner/epoch; queued pre-Clear or pre-background envelopes cannot be relabeled
-into a later capture. These fields are not Codable wire keys or persisted records.
+into a later capture. The immutable receipt reference travels on its exact
+in-memory CompanionEvent delivery; no server sequence/session lookup or FIFO guess
+joins phases. Untagged history/direct application stays explicitly unmatched.
+The numeric ordinal is minted without an initializer accepting a server integer.
+These receipt fields are not Codable wire keys or persisted records.
 Leaving Diagnostics cancels preparation; every write checks task cancellation and
 the shared Clear fence. Share completion is tied to its exact artifact lease. No automatic Framebriar attachment/upload, SDK or report
 format change; the user explicitly reviews/shares/attaches through existing controls.

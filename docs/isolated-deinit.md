@@ -440,3 +440,12 @@ NSLock protects scalar admission state, opaque numeric identity metadata and a
 bounded value-record buffer. It retains no UI owner, callback, task or IO handle.
 Its empty nonisolated deinit requires no executor hop or teardown side effect;
 production owns one static instance and package fixtures own separate instances.
+
+`AnnexPerformanceReceipt` is an immutable nonisolated Sendable transport class,
+allocated only by enabled recorder admission. It holds locally minted numeric
+ordinal/time/size/epoch values and an ObjectIdentifier value, with no reference
+back to the admission state, UI, callback, task or file. Its empty nonisolated deinit
+has no side effect. An optional reference adds one pointer to in-memory event
+cases instead of copying the full receipt into every event while capture is off.
+The event is not Codable; conversation application discards this metadata rather
+than retaining it in transcript state or persistence.

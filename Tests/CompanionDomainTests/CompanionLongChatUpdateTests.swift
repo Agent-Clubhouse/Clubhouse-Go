@@ -40,7 +40,7 @@ import ClubhouseTransport
         #expect(last.id == "q3" && last.clientCommandID == "phone")
         let event = CompanionLongChatPerformanceTests.event("agent_message", 5, ["messageId": .string("reply"), "text": .string("Hello")])
         projector.apply(event)
-        if case .timeline(_, _, _, let reset, _) = projector.liveUpdate(for: event, target: CompanionPreviewService.dispatcherTarget, previousSessionID: "different") {
+        if case .timeline(_, _, _, let reset, _, _) = projector.liveUpdate(for: event, target: CompanionPreviewService.dispatcherTarget, previousSessionID: "different") {
             #expect(reset)
         } else { Issue.record("A new session must reset the timeline") }
     }

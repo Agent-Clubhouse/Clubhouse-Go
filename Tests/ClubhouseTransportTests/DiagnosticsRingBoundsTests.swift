@@ -113,7 +113,7 @@ struct DiagnosticsRingBoundsTests {
             }
             try helper.call("finish_" + phase)
         }
-        let peakMemory = try #require(helper.call("commit"))
+        let peakMemory = try #require(try helper.call("commit"))
         #expect(peakMemory > 0 && peakMemory < 128 * 1_024 * 1_024, "The isolated typed helper must not inflate the whole ring")
         let pulledBytes = try root.appendingPathComponent("review.diagnostics").resourceValues(forKeys: [.fileSizeKey]).fileSize!
         #expect(pulledBytes > 0 && pulledBytes <= 32 * 1_024 * 1_024)

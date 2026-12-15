@@ -105,7 +105,7 @@ import ClubhouseTransport
                 CompanionDetailedPerformance.measuredProjection(since: projection, target: target, receipt: envelope.performanceReceipt?.ordinal)
                 CompanionPerformance.end(.wireProjection, target: target, since: baseProjection)
                 CompanionDetailedPerformance.expectApplication(envelope.performanceReceipt?.ordinal)
-                let applied = projector.liveUpdate(for: incoming, target: target, previousSessionID: projector.sessionID)
+                let applied = projector.liveUpdate(for: incoming, target: target, previousSessionID: projector.sessionID).recordingPerformance(envelope.performanceReceipt)
                 CompanionDetailedPerformance.endUpdate(update)
                 CompanionPerformance.incoming(target: target, kind: .textDelta)
                 store.apply(applied)

@@ -70,7 +70,7 @@ struct DiagnosticsExportFileTests {
         #expect(throws: AnnexDiagnosticsFailure.unsupportedSchema) {
             try AnnexDiagnosticsChunkCodec.header(handle: handle, offset: 0, limit: UInt64(frame.count), kind: .exported)
         }
-        let header = try #require(AnnexDiagnosticsChunkCodec.header(handle: handle, offset: 0, limit: UInt64(frame.count), kind: .stored))
+        let header = try #require(try AnnexDiagnosticsChunkCodec.header(handle: handle, offset: 0, limit: UInt64(frame.count), kind: .stored))
         let decoded = try AnnexDiagnosticsChunkCodec.decode(header, handle: handle)
         #expect(try AnnexDiagnosticsRecordCodec.records(decoded, header: header).count == 1)
     }
@@ -155,7 +155,7 @@ struct DiagnosticsExportFileTests {
             let file = directory.appendingPathComponent(UUID().uuidString)
             try bytes.write(to: file)
             let reader = try FileHandle(forReadingFrom: file); defer { try? reader.close() }
-            let header = try #require(AnnexDiagnosticsChunkCodec.header(handle: reader, offset: 0, limit: UInt64(bytes.count), kind: .stored))
+            let header = try #require(try AnnexDiagnosticsChunkCodec.header(handle: reader, offset: 0, limit: UInt64(bytes.count), kind: .stored))
             #expect(throws: expected) { try AnnexDiagnosticsChunkCodec.decode(header, handle: reader) }
         }
         var trailing = valid; trailing.append(0)

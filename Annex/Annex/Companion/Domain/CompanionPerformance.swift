@@ -138,7 +138,7 @@ import ClubhouseTransport
     static func applied(_ event: CompanionEvent, since start: UInt64) {
         let target: CompanionTarget
         switch event {
-        case .timeline(let value, _, _, _, _), .upsert(let value, _, _), .textDelta(let value, _, _, _), .streamFinished(let value, _, _): target = value
+        case .timeline(let value, _, _, _, _, _), .upsert(let value, _, _, _), .textDelta(let value, _, _, _, _), .streamFinished(let value, _, _, _): target = value
         default:
             guard start != 0, enabled, foreground else { return }
             appRecord.work[Record.Work.eventApplication.rawValue].add(nanoseconds: synchronousActivity(.eventApply, since: start))

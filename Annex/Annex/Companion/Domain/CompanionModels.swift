@@ -1059,10 +1059,10 @@ struct CompanionHistory: Sendable {
 enum CompanionEvent: Sendable {
     case hosts([CompanionHost])
     case helperStartWarning(CompanionHelperStartWarning)
-    case timeline(CompanionTarget, items: [CompanionTimelineItem], sequence: Int, reset: Bool, sessionID: String? = nil)
-    case upsert(CompanionTarget, CompanionTimelineItem, sequence: Int?)
-    case textDelta(CompanionTarget, messageID: String, text: String, sequence: Int?)
-    case streamFinished(CompanionTarget, messageID: String, sequence: Int?)
+    case timeline(CompanionTarget, items: [CompanionTimelineItem], sequence: Int, reset: Bool, sessionID: String? = nil, diagnostics: AnnexPerformanceReceipt? = nil)
+    case upsert(CompanionTarget, CompanionTimelineItem, sequence: Int?, diagnostics: AnnexPerformanceReceipt? = nil)
+    case textDelta(CompanionTarget, messageID: String, text: String, sequence: Int?, diagnostics: AnnexPerformanceReceipt? = nil)
+    case streamFinished(CompanionTarget, messageID: String, sequence: Int?, diagnostics: AnnexPerformanceReceipt? = nil)
     case resyncRequired(hostID: String)
 }
 

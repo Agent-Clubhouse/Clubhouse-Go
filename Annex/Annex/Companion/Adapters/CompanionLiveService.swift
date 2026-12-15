@@ -2137,7 +2137,7 @@ import ClubhouseTransport
                     buffers[target]?.append(event)
                     bufferHostSequences[target, default: []].append(envelope.seq)
                 } else {
-                    project(event, target: target, hostSequence: envelope.seq, alreadyAdmitted: true, performanceReceipt: envelope.performanceReceipt?.ordinal)
+                    project(event, target: target, hostSequence: envelope.seq, alreadyAdmitted: true, performanceReceipt: envelope.performanceReceipt)
                 }
             case "agent:spawned":
                 rememberQuick(payload, hostID: hostID)
@@ -2963,8 +2963,8 @@ import ClubhouseTransport
     private func target(agentID: String, hostID: String) -> CompanionTarget? {
         hosts[hostID]?.allAgents.first { $0.id.agentID == agentID }?.id
     }
-    private func project(_ event: AnnexJSON, target: CompanionTarget, hostSequence: Int64? = nil, alreadyAdmitted: Bool = false, performanceReceipt: AnnexDiagnosticsLocalCorrelation? = nil) {
-        let detailedStart = CompanionDetailedPerformance.begin(); defer { CompanionDetailedPerformance.measuredProjection(since: detailedStart, target: target, receipt: performanceReceipt) }
+    private func project(_ event: AnnexJSON, target: CompanionTarget, hostSequence: Int64? = nil, alreadyAdmitted: Bool = false, performanceReceipt: AnnexPerformanceReceipt? = nil) {
+        let detailedStart = CompanionDetailedPerformance.begin(); defer { CompanionDetailedPerformance.measuredProjection(since: detailedStart, target: target, receipt: performanceReceipt?.ordinal) }
         let performanceStart = CompanionPerformance.begin(); defer { CompanionPerformance.end(.wireProjection, target: target, since: performanceStart) }
         CompanionPerformance.incoming(target: target, kind: .init(wireKind: event["type"]?.string))
         if !alreadyAdmitted {
@@ -2986,8 +2986,8 @@ import ClubhouseTransport
             scheduleStartModelRefresh(for: target, projection: projection)
         }
         let changed = updateAgent(target, projection: projection)
-        CompanionDetailedPerformance.expectApplication(performanceReceipt)
-        emit(projection.liveUpdate(for: event, target: target, previousSessionID: oldSession))
+        CompanionDetailedPerformance.expectApplication(performanceReceipt?.ordinal)
+        emit(projection.liveUpdate(for: event, target: target, previousSessionID: oldSession).recordingPerformance(performanceReceipt))
         if changed { emitHosts() }
     }
     /// The agent a status event names; some desktop status events say `agentId`.

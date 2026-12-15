@@ -40,8 +40,6 @@ import UIKit
     private static var salt: Data?
     private static var labels: [CompanionTarget: Record.Label] = [:]
     private static var buffer = AnnexDetailedPerformanceBuffer(limits: .main)
-    private struct ApplicationKey: Hashable { let target: CompanionTarget; let sequence: Int; let session: String? }
-    private static var pendingApplications: [ApplicationKey: AnnexDiagnosticsLocalCorrelation] = [:]
     private static var projected: [AnnexDiagnosticsLocalCorrelation: UInt64] = [:]
     private static var applicationExpected: Set<AnnexDiagnosticsLocalCorrelation> = []
     private static var activeUpdates: Set<AnnexDiagnosticsLocalCorrelation> = []
@@ -106,7 +104,7 @@ import UIKit
         if value && enabled { await prepare() }
     }
     private static func resetPhaseJoins() {
-        pendingApplications.removeAll(keepingCapacity: true); projected.removeAll(keepingCapacity: true)
+        projected.removeAll(keepingCapacity: true)
         applicationExpected.removeAll(keepingCapacity: true); activeUpdates.removeAll(keepingCapacity: true)
     }
     private static func prepare() async {
@@ -177,8 +175,6 @@ import UIKit
         let unixMilliseconds: Int64
         let relativeMicroseconds: UInt64
         var value: Record.Update
-        let sequence: Int?
-        let sessionID: String?
     }
     static func beginUpdate(_ envelope: AnnexEnvelope, target: CompanionTarget?) -> Update? {
         guard let span = begin(), let receipt = envelope.performanceReceipt,
@@ -192,9 +188,7 @@ import UIKit
             value: .init(kind: .init(wireKind: envelope.type),
                 event: .init(wireKind: envelope.payload?["event"]?["type"]?.string), receipt: receipt.ordinal,
                 bytes: receipt.bytes, decodeMicroseconds: receipt.decodeNanoseconds / 1_000,
-                queueMicroseconds: (queued - min(queued, receipt.decodeNanoseconds)) / 1_000),
-            sequence: envelope.payload?["event"]?["seq"]?.integer.flatMap(Int.init(exactly:)),
-            sessionID: envelope.payload?["event"]?["sessionId"]?.string)
+                queueMicroseconds: (queued - min(queued, receipt.decodeNanoseconds)) / 1_000))
     }
     static func expectApplication(_ receipt: AnnexDiagnosticsLocalCorrelation?) {
         guard let receipt, ready, enabled, foreground, activeUpdates.contains(receipt) else { return }
@@ -210,17 +204,19 @@ import UIKit
     }
     static func applied(_ event: CompanionEvent, since token: Span?) {
         guard let token = current(token) else { return }
-        let target: CompanionTarget?, sequence: Int?
+        let target: CompanionTarget?
         switch event {
-        case .timeline(let value, _, let seq, _, _): target = value; sequence = seq
-        case .upsert(let value, _, let seq), .textDelta(let value, _, _, let seq), .streamFinished(let value, _, let seq): target = value; sequence = seq
-        default: target = nil; sequence = nil
+        case .timeline(let value, _, _, _, _, _), .upsert(let value, _, _, _),
+             .textDelta(let value, _, _, _, _), .streamFinished(let value, _, _, _): target = value
+        default: target = nil
         }
+        let receipt = event.performanceReceipt
+        if let receipt, !AnnexDetailedPerformanceAdmission.isCurrent(receipt) { return }
         let duration = DispatchTime.now().uptimeNanoseconds - token.start
         noteActivity(.eventApply, nanoseconds: duration)
-        if let target, let sequence, let receipt = pendingApplications.removeValue(forKey: .init(target: target, sequence: sequence, session: store?.performanceSessionID(for: target))) {
-            if buffer.measuredApplication(receipt: receipt, nanoseconds: duration) { return }
-            emit(.work(.init(.eventApply, receipt: receipt, elapsedMicroseconds: duration / 1_000, delivery: .latePhase)), target: target)
+        if let receipt {
+            if buffer.measuredApplication(receipt: receipt.ordinal, nanoseconds: duration) { return }
+            emit(.work(.init(.eventApply, receipt: receipt.ordinal, elapsedMicroseconds: duration / 1_000, delivery: .latePhase)), target: target)
         } else {
             emit(.work(.init(.eventApply, elapsedMicroseconds: duration / 1_000, delivery: .unmatched)), target: target)
         }
@@ -237,11 +233,7 @@ import UIKit
             if let duration = projected.removeValue(forKey: receipt) {
                 update.value.projection.add(nanoseconds: duration); update.value.projectionObservation = .measured
             }
-            if applicationExpected.remove(receipt) != nil, let target = update.target, let sequence = update.sequence {
-                update.value.applicationExpected = true
-                if pendingApplications.count >= 256, let victim = pendingApplications.keys.first { pendingApplications[victim] = nil; phaseJoinsDropped &+= 1 }
-                pendingApplications[.init(target: target, sequence: sequence, session: update.sessionID)] = receipt
-            }
+            if applicationExpected.remove(receipt) != nil { update.value.applicationExpected = true }
         }
         emit(.update(update.value), target: update.target, atMilliseconds: update.unixMilliseconds, relativeMicroseconds: update.relativeMicroseconds)
     }
@@ -373,7 +365,7 @@ import UIKit
         clearing = true
         generation &+= 1; flushTask?.cancel(); flushTask = nil; ready = false
         AnnexDetailedPerformanceAdmission.setActive(false)
-        buffer = .init(limits: .main); labels.removeAll(); pendingApplications.removeAll(); projected.removeAll(); applicationExpected.removeAll(); activeUpdates.removeAll(); phaseJoinsDropped = 0; salt = nil; captureGeneration = nil; session = .random()
+        buffer = .init(limits: .main); labels.removeAll(); projected.removeAll(); applicationExpected.removeAll(); activeUpdates.removeAll(); phaseJoinsDropped = 0; salt = nil; captureGeneration = nil; session = .random()
         sessionOrigin = DispatchTime.now().uptimeNanoseconds; externalActivity = 0; armedActivity = 0; lastExternal = 0
         lastRedrawHandle = nil; lastRedrawRevision = 0
         frameCounts = .init(); typing = .init(.typing); scroll = .init(.scroll)

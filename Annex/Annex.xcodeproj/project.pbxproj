@@ -65,6 +65,7 @@
                 Transport/AnnexUIAction.swift,
                 Transport/AnnexFeedbackDiagnostics.swift,
                 Transport/AnnexPerformanceLog.swift,
+                Transport/AnnexPerformanceReceipt.swift,
                 Transport/AnnexDetailedPerformance.swift,
                 Transport/AnnexDetailedPerformanceLog.swift,
                 Transport/AnnexDiagnosticsExport.swift,

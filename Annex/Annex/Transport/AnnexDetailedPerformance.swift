@@ -339,7 +339,7 @@ nonisolated final class AnnexDetailedPerformanceAdmissionState: @unchecked Senda
 
     private let lock = NSLock()
     private var active = false
-    private var ordinal: UInt64 = 0
+    private var ordinal = AnnexDiagnosticsLocalCorrelation.Mint()
     private var epoch: UInt64 = 0
     private var context: AnnexDetailedPerformanceAdmission.Context?
     private var transport: AnnexDetailedPerformanceBuffer?
@@ -381,31 +381,11 @@ nonisolated final class AnnexDetailedPerformanceAdmissionState: @unchecked Senda
         let completed = decodedNanoseconds ?? DispatchTime.now().uptimeNanoseconds
         return lock.withLock {
             guard active else { return nil }
-            ordinal &+= 1
-            return .init(ordinal: .init(value: ordinal), receivedNanoseconds: receivedNanoseconds,
+            return .init(ordinal: ordinal.next(), receivedNanoseconds: receivedNanoseconds,
                          bytes: UInt64(max(0, bytes)), decodeNanoseconds: completed >= receivedNanoseconds ? completed - receivedNanoseconds : 0,
                          admissionEpoch: epoch, owner: ObjectIdentifier(self))
         }
     }
-}
-
-/// Local-only receipt attached to a decoded envelope, never its Codable keys.
-/// Bytes are known before decode; no content traversal/re-encoding is necessary.
-nonisolated public struct AnnexPerformanceReceipt: Sendable, Equatable {
-    public let ordinal: AnnexDiagnosticsLocalCorrelation
-    public let receivedNanoseconds: UInt64, bytes: UInt64, decodeNanoseconds: UInt64
-    fileprivate let admissionEpoch: UInt64
-    fileprivate let owner: ObjectIdentifier
-    fileprivate init(ordinal: AnnexDiagnosticsLocalCorrelation, receivedNanoseconds: UInt64, bytes: UInt64, decodeNanoseconds: UInt64, admissionEpoch: UInt64, owner: ObjectIdentifier) {
-        self.ordinal = ordinal; self.receivedNanoseconds = receivedNanoseconds; self.bytes = bytes; self.decodeNanoseconds = decodeNanoseconds
-        self.admissionEpoch = admissionEpoch; self.owner = owner
-    }
-}
-
-/// Constructed only by local recorder admission, never from server IDs/sequences.
-nonisolated public struct AnnexDiagnosticsLocalCorrelation: Codable, Hashable, Sendable {
-    private let value: UInt64
-    fileprivate init(value: UInt64) { self.value = value }
 }
 
 /// Private persisted generation marker used only to reject mixed-Clear snapshots.

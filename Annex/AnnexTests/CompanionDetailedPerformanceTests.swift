@@ -65,33 +65,47 @@ import ClubhouseTransport
             XCTAssertGreaterThan(CompanionDetailedPerformance.testingActivity, observed)
         }
     }
-    func testActualProjectionAndStorePhasesJoinOneIncomingUpdateWithoutPrivateText() async throws {
+    func testProjectionAndStorePhasesJoinExactLocalReceiptsWithoutPrivateText() async throws {
         try await withCapture { store, target, _ in
             var projector = CompanionChatProjector()
             let event: AnnexJSON = .object(["v": .integer(2), "sessionId": .string("PRIVATE_SESSION_9481"),
                 "seq": .integer(1), "type": .string("agent_message_chunk"), "data": .object([
                     "messageId": .string("PRIVATE_MESSAGE_7319"), "text": .string("PRIVATE_CHAT_TEXT_8234")])])
-            var envelope = AnnexEnvelope(type: "chat:event", payload: .object(["agentId": .string(target.agentID), "event": event]))
-            envelope.performanceReceipt = AnnexDetailedPerformanceAdmission.receipt(bytes: 420, receivedNanoseconds: DispatchTime.now().uptimeNanoseconds)
-            let update = CompanionDetailedPerformance.beginUpdate(envelope, target: target)
-            let scope = CompanionDetailedPerformance.begin()
-            projector.apply(event)
-            CompanionDetailedPerformance.measuredProjection(since: scope, target: target, receipt: envelope.performanceReceipt?.ordinal)
-            CompanionDetailedPerformance.expectApplication(envelope.performanceReceipt?.ordinal)
-            let projected = projector.liveUpdate(for: event, target: target, previousSessionID: nil)
-            CompanionDetailedPerformance.endUpdate(update)
-            store.apply(projected)
+            func incoming() throws -> CompanionEvent {
+                var envelope = AnnexEnvelope(type: "chat:event", payload: .object(["agentId": .string(target.agentID), "event": event]))
+                envelope.performanceReceipt = AnnexDetailedPerformanceAdmission.receipt(bytes: 420, receivedNanoseconds: DispatchTime.now().uptimeNanoseconds)
+                let update = CompanionDetailedPerformance.beginUpdate(envelope, target: target)
+                let scope = CompanionDetailedPerformance.begin(), previousSession = projector.sessionID
+                projector.apply(event)
+                CompanionDetailedPerformance.measuredProjection(since: scope, target: target, receipt: envelope.performanceReceipt?.ordinal)
+                CompanionDetailedPerformance.expectApplication(envelope.performanceReceipt?.ordinal)
+                let projected = projector.liveUpdate(for: event, target: target, previousSessionID: previousSession)
+                    .recordingPerformance(envelope.performanceReceipt)
+                CompanionDetailedPerformance.endUpdate(update)
+                return projected
+            }
+            let first = try incoming(), duplicateSequence = try incoming()
+            XCTAssertNotEqual(first.performanceReceipt?.ordinal, duplicateSequence.performanceReceipt?.ordinal)
+            // An untagged history reconciliation may have the same server seq.
+            // Reordered direct applications must still join their own receipt,
+            // never a server-key dictionary entry or a guessed FIFO position.
+            store.apply(.timeline(target, items: projector.items, sequence: 1, reset: true, sessionID: projector.sessionID))
+            store.apply(duplicateSequence); store.apply(first)
             let records = CompanionDetailedPerformance.testingRecords
             let updates = records.compactMap { value -> AnnexDetailedPerformanceRecord.Update? in
                 if case .update(let update) = value.payload { return update }; return nil
             }
-            XCTAssertEqual(updates.count, 1)
-            let joined = try XCTUnwrap(updates.first)
-            XCTAssertTrue(joined.applicationExpected)
-            XCTAssertEqual(joined.projectionObservation, .measured)
-            XCTAssertEqual(joined.applicationObservation, .measured)
-            XCTAssertEqual(joined.projection.count, 1); XCTAssertEqual(joined.application.count, 1)
-            XCTAssertFalse(records.contains { if case .work = $0.payload { true } else { false } })
+            XCTAssertEqual(updates.count, 2)
+            for delivery in [first, duplicateSequence] {
+                let joined = try XCTUnwrap(updates.first { $0.receipt == delivery.performanceReceipt?.ordinal })
+                XCTAssertTrue(joined.applicationExpected)
+                XCTAssertEqual(joined.projectionObservation, .measured)
+                XCTAssertEqual(joined.applicationObservation, .measured)
+                XCTAssertEqual(joined.projection.count, 1); XCTAssertEqual(joined.application.count, 1)
+            }
+            let unmatched = records.filter { if case .work(let work) = $0.payload { work.delivery == .unmatched } else { false } }
+            XCTAssertEqual(unmatched.count, 1, "The separate untagged history reconciliation stays explicitly unmatched")
+            XCTAssertFalse(records.contains { if case .work(let work) = $0.payload { work.delivery == .latePhase } else { false } })
             let bytes = try JSONEncoder().encode(records)
             for fixture in ["PRIVATE_SESSION_9481", "PRIVATE_MESSAGE_7319", "PRIVATE_CHAT_TEXT_8234", target.hostID, target.projectID, target.agentID] where !fixture.isEmpty {
                 XCTAssertNil(bytes.range(of: Data(fixture.utf8)))
