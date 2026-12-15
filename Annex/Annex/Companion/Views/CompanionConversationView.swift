@@ -22,6 +22,7 @@ struct CompanionConversationView: View, Equatable {
     /// Hosted routing proof only; delivered into the same parent-owned request State as the real action.
     var debugReadingJump: CompanionDecisionChatJump? = nil
     #endif
+    @State private var performanceCounter: AnnexPerformanceCounter?
     @State private var confirmCancel = false
     /// Keeps the activity line's room for a while after a turn ends (#555), so the transcript doesn't drop a line the
     /// moment the agent stops, then rise again when the next turn starts.
@@ -168,6 +169,7 @@ struct CompanionConversationView: View, Equatable {
         #if DEBUG
         let _ = CompanionConversationBuildProbe.record?(.body, target)
         #endif
+        let _ = performanceCounter?.redraw(.chat)
         Group {
             if isVisible != false || isPrewarming { content }
             else { Color.clear }
@@ -175,7 +177,7 @@ struct CompanionConversationView: View, Equatable {
         #if DEBUG
         .transformEnvironment(\.companionLayoutProbe) { $0 = $0?.scoped(isPrewarming ? "warm:\(target.agentID)" : target.agentID) }
         #endif
-        .companionPerformanceChat(store: store, target: target, visible: !isPrewarming && (isVisible ?? true))
+        .companionPerformanceChat(store: store, target: target, visible: !isPrewarming && (isVisible ?? true), counter: $performanceCounter)
         .onChange(of: isVisible) { _, visible in
             if visible == false {
                 store.flushDrafts()

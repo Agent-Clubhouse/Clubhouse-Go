@@ -128,10 +128,9 @@ private struct CompanionPerformanceChat: ViewModifier {
     @Environment(\.scenePhase) private var phase
     @State private var token = UUID()
     @State private var generation = 0
-    @State private var counter: AnnexPerformanceCounter?
+    @Binding var counter: AnnexPerformanceCounter?
     private struct Admission: Hashable { let active: Bool; let generation: Int }
     func body(content: Content) -> some View {
-        let _ = counter?.redraw(.chat)
         content.environment(\.companionPerformanceCounter, counter)
             .onChange(of: visible, initial: true) { _, value in
                 if value { CompanionPerformance.visibleTarget = target; CompanionPerformanceScreens.update(token, screen: .chat) }
@@ -164,5 +163,5 @@ struct CompanionPerformanceRow: ViewModifier {
 
 extension View {
     func companionPerformanceLifecycle(store: CompanionStore) -> some View { modifier(CompanionPerformanceLifecycle(store: store)) }
-    func companionPerformanceChat(store: CompanionStore, target: CompanionTarget, visible: Bool) -> some View { modifier(CompanionPerformanceChat(store: store, target: target, visible: visible)) }
+    func companionPerformanceChat(store: CompanionStore, target: CompanionTarget, visible: Bool, counter: Binding<AnnexPerformanceCounter?>) -> some View { modifier(CompanionPerformanceChat(store: store, target: target, visible: visible, counter: counter)) }
 }
