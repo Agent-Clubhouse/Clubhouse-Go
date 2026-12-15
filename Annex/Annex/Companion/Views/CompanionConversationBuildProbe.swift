@@ -5,6 +5,8 @@
     static var record: ((Kind, CompanionTarget) -> Void)?
     enum ChromeKind: Equatable { case composer, header, grantFooter, pendingDecisions }
     static var recordChrome: ((ChromeKind, CompanionTarget) -> Void)?
+    enum KeyboardConsumer { case menus, header }
+    static var recordKeyboardConsumer: ((KeyboardConsumer, CompanionTarget, Bool) -> Void)?
     static var tracePendingDecisions = false
     static var recordMessage: ((String) -> Void)?
     /// A row's content links body: they follow the conversation's content presenter (#1127).

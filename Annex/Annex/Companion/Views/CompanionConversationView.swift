@@ -37,7 +37,6 @@ struct CompanionConversationView: View, Equatable {
     @State private var headerBarWidth: CGFloat = 0
     @State private var headerSpan = CompanionHeaderSpan()
     @State private var headerOverflowMonitor = CompanionHeaderOverflowMonitor()
-    @State private var keyboardVisible = false
     @State private var decisionChatJumps = CompanionDecisionChatJumps()
     // A stable, lazily created bookmark survives retained-tab content unmounts. Input State lives below.
     @State private var composerMemory = CompanionStateLifetime { CompanionComposerMemory() }
@@ -129,7 +128,7 @@ struct CompanionConversationView: View, Equatable {
             leadingReservation: Double(headerLeadingReservation), principalWidth: Double(headerPrincipalWidth(availableWidth)),
             trailingReservation: Double(headerTrailingReservation))
         headerOverflowMonitor.observe(part, frame: frame, layout: layout, working: agent.status == .working,
-                                      keyboardVisible: keyboardVisible)
+                                      keyboardVisible: CompanionKeyboardVisibility.shared.isVisible)
     }
 
 
@@ -154,7 +153,7 @@ struct CompanionConversationView: View, Equatable {
                     onExceedsStackLimit: { footerExceedsVoiceStack = $0 }) {
                         composerBar(compactHeight: footerMaximumHeight < 360)
                             .environment(\.companionPermissionMenuAvailableHeight, footerMaximumHeight)
-                            .environment(\.companionPermissionMenuKeyboardVisible, keyboardVisible)
+                            .modifier(CompanionKeyboardMenuEnvironment(target: target))
                 }
             }
             if let voiceReturn {
@@ -259,8 +258,7 @@ struct CompanionConversationView: View, Equatable {
                     VStack(spacing: 0) {
                         CompanionConversationOtherAgentBanner(
                             store: store,
-                            target: target,
-                            compactAccessibilityHeader: compactAccessibilityHeader
+                            target: target
                         )
                     }
                         .frame(maxWidth: .infinity)
@@ -397,13 +395,6 @@ struct CompanionConversationView: View, Equatable {
                 AnnexTelemetry.shared.recordMainActorDelay(durationMs: max(0, ms - 250), messageCount: store.untrackedItemCount(for: target))
             }
         }
-        // System keyboard visibility is independent of draft/selection observation in the composer.
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-            if !keyboardVisible { keyboardVisible = true }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            if keyboardVisible { keyboardVisible = false }
-        }
         // The selected conversation's reconnect reload is the store's rule (`CompanionStore.selection`): it starts once
         // the desktop can serve history, before the catalog refresh finishes. Other mounted pages, such as Review's,
         // keep waiting for the connection; skipping the selection here keeps one reload per reconnect.
@@ -466,8 +457,6 @@ struct CompanionConversationView: View, Equatable {
 
     /// How far the identity's name pill hangs below the navigation bar, at most.
     private static let headerPillClearance: CGFloat = 8
-
-    private var compactAccessibilityHeader: Bool { dynamicTypeSize.isAccessibilitySize && keyboardVisible }
 
     private var contextButton: some View {
         Button { showContextSettings = true } label: {
@@ -1647,7 +1636,7 @@ private struct CompanionConversationActivityLine: View {
 private struct CompanionConversationOtherAgentBanner: View {
     @Bindable var store: CompanionStore
     let target: CompanionTarget
-    let compactAccessibilityHeader: Bool
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.companionOpenAgent) private var openAgent
 
     var body: some View {
@@ -1655,6 +1644,10 @@ private struct CompanionConversationOtherAgentBanner: View {
         if let other = store.needsYouBannerAgents.first(where: { $0.id.agentID != target.agentID || $0.id.hostID != target.hostID }) {
             #if DEBUG
             let _ = CompanionConversationBuildProbe.recordOtherAgentBanner?(other.id)
+            #endif
+            let compactAccessibilityHeader = dynamicTypeSize.isAccessibilitySize && CompanionKeyboardVisibility.shared.isVisible
+            #if DEBUG
+            let _ = CompanionConversationBuildProbe.recordKeyboardConsumer?(.header, target, compactAccessibilityHeader)
             #endif
             if compactAccessibilityHeader {
                 // Keep the other chat actionable without letting its banner consume this chat's viewport.
