@@ -1128,7 +1128,7 @@ import Testing
     }
 
     @Test func incompleteSnapshotDuringConnectRunsRestFallbackExactlyOnce() async throws {
-        let catalog = Self.makeCatalog(projects: 2, agentsPerProject: 1)
+        let catalog = Self.multiProjectCatalog(projectCount: 2, agentsPerProject: 1)
         let incompletePayload: AnnexJSON = .object([
             "projects": catalog.projects,
             // Omitting "agents" makes applyCatalog return false so refresh must fall back to REST once (#1253).
@@ -1156,12 +1156,12 @@ import Testing
                 "Incomplete snapshot fallback must read projects exactly once")
         #expect(await Self.count("agents", in: h.transport) == 2,
                 "Incomplete snapshot fallback must read agents once per project (2 total, not 4)")
-        #expect(h.host?.projects.map(\.id) == ["proj-1", "proj-2"])
+        #expect(h.host?.projects.map { $0.id } == ["proj-1", "proj-2"])
     }
 
     @Test func incompleteSnapshotAfterPassOneEvaluatesCatalogStillRunsFollowUpRefresh() async throws {
-        let catalog2 = Self.makeCatalog(projects: 2, agentsPerProject: 1)
-        let catalog3 = Self.makeCatalog(projects: 3, agentsPerProject: 1)
+        let catalog2 = Self.multiProjectCatalog(projectCount: 2, agentsPerProject: 1)
+        let catalog3 = Self.multiProjectCatalog(projectCount: 3, agentsPerProject: 1)
         let incomplete2: AnnexJSON = .object(["projects": catalog2.projects])
         let incomplete3: AnnexJSON = .object(["projects": catalog3.projects])
         let seq = AtomicSeqCounter()
@@ -1189,7 +1189,7 @@ import Testing
         try await h.waitUntil {
             h.host?.connection == .connected && h.host?.projects.count == 3
         }
-        #expect(h.host?.projects.map(\.id) == ["proj-1", "proj-2", "proj-3"])
+        #expect(h.host?.projects.map { $0.id } == ["proj-1", "proj-2", "proj-3"])
         #expect(await Self.count("projects", in: h.transport) >= 2,
                 "A newer incomplete snapshot arriving after pass #1 evaluated catalog must still run a follow-up REST pass")
     }
