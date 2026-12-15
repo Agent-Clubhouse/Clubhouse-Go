@@ -44,7 +44,7 @@
   "CompanionHistoryReadingTests": 12.0,
   "CompanionHomeLinkedRowsTests": 9.3,
   "CompanionHomeVisibilityTests": 153.3,
-  "CompanionHostsFanoutLagTests": 15.0,
+  "CompanionHostsFanoutLagTests": 45.0,
   "CompanionIconDecoderTests": 0.2,
   "CompanionImageThumbnailSizePolicyTests": 0.3,
   "CompanionLargeCatalogTests": 8.2,
