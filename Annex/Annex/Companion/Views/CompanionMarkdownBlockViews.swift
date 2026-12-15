@@ -1,8 +1,16 @@
 import SwiftUI
 
 /// Opens a table or code block full screen.
-struct CompanionMarkdownBlockPresenter {
+struct CompanionMarkdownBlockPresenter: Equatable {
+    /// Stable identity for the enclosing `companionMarkdownBlockPreviews()` modifier so ancestor
+    /// rebuilds do not invalidate settled rows reading this environment value (Refs #1264).
+    var presentationID: UUID? = nil
     var open: @MainActor (CompanionMarkdownBlockPreview) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        guard let left = lhs.presentationID, let right = rhs.presentationID else { return false }
+        return left == right
+    }
 }
 
 private struct CompanionMarkdownBlockPresenterKey: EnvironmentKey {
@@ -24,11 +32,18 @@ extension View {
     }
 }
 
-private struct CompanionMarkdownBlockPreviews: ViewModifier {
+private struct CompanionMarkdownBlockPreviews: ViewModifier, Equatable {
     @State private var selected: CompanionMarkdownBlockPreview?
+    @State private var presentationID = UUID()
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool { true }
+
     func body(content: Content) -> some View {
         content
-            .environment(\.companionMarkdownBlockPresenter, .init(open: { selected = $0 }))
+            .environment(
+                \.companionMarkdownBlockPresenter,
+                CompanionMarkdownBlockPresenter(presentationID: presentationID, open: { selected = $0 })
+            )
             .sheet(item: $selected) { preview in
                 CompanionMarkdownBlockSheet(preview: preview) { selected = nil }
             }
