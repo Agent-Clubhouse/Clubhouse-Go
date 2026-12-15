@@ -394,7 +394,8 @@ import UniformTypeIdentifiers
         let (_, _, close) = try CompanionMediaRouteHarness.host(
             CompanionImageThumbnail(data: hugeCanvas, onStatus: { reported = .some($0) }).frame(width: 96, height: 96))
         teardown.append(close)
-        let done = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) { reported != nil }
+        // Under hosted VM CPU pauses the detached decode can finish past 5 s before resuming on MainActor (#1306).
+        let done = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(15)) { reported != nil }
         XCTAssertTrue(done, "The thumbnail reports its outcome")
         if CompanionImageThumbnail.decode(hugeCanvas, maxPixelSize: 300) == nil {
             XCTAssertEqual(reported, .some(CompanionImageThumbnail.undecodableDescription), "Undecodable: the tile's accessibility value says it couldn't be shown")

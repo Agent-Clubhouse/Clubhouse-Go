@@ -105,22 +105,105 @@ import AVKit
 
         // Phase C: something covers the preview full screen (stand-in for VideoPlayer's own full screen,
         // a system sheet, etc.). H-M1 predicts onDisappear tears playback down and rebuilds a new player.
+        let item = try XCTUnwrap(original.currentItem, "V1: original player kept its item after churn")
+        let duration = try await item.asset.load(.duration).seconds
+        XCTAssertTrue(duration.isFinite && duration >= 3.5, "Precondition: finite clip duration (\(duration))")
+        let timeAfterChurn = original.currentTime().seconds
+        let remainingAfterChurn = duration - timeAfterChurn
+        if remainingAfterChurn > 0.15 {
+            XCTAssertGreaterThan(original.rate, 0, "V1: player must still be playing after churn")
+        }
+        if remainingAfterChurn < 2.5 {
+            // Slow runners can burn past the 4 s clip during Phase A+B so currentTime() is already
+            // at EOF (4.0 s) before Phase C starts. Rewind the same player so the cover phase always
+            // has playback headroom without weakening any cover-continuity check (#1306).
+            await original.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+            if original.rate == 0 { original.play() }
+            let resumed = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) { original.rate > 0 }
+            XCTAssertTrue(resumed, "Precondition: player must resume playing after rewind before cover")
+        }
+        let coverResult = try await presentCoverAndMeasure(
+            original: original, duration: duration, controller: controller, currentPlayer: currentPlayer
+        )
+        log.append("C cover: duration=\(duration) timeAfterChurn=\(timeAfterChurn) timeBefore=\(coverResult.timeBefore) originalItemDuringCover=\(coverResult.itemDuringCover) originalItemAfter=\(original.currentItem != nil)")
+        log.append("C cover: playerAfter=\(coverResult.after.map { String(describing: ObjectIdentifier($0)) } ?? "nil") rebuilt=\(coverResult.rebuilt) controllerSame=\(controllers().first.map { ObjectIdentifier($0) } == originalController) timeAfter=\(coverResult.after?.currentTime().seconds ?? -1) rateAfter=\(coverResult.after?.rate ?? -1) reads=\(service.contentReads)")
+        XCTAssertFalse(coverResult.rebuilt, "V1 H-M1: a cover must not tear down and rebuild the player (it restarts at 0, paused)")
+        XCTAssertNotNil(original.currentItem, "V1 H-M1: the original player keeps its item across a cover")
+        XCTAssertEqual(service.contentReads, 1, "V1 H-M1: a cover must not re-fetch the media")
+        XCTAssertGreaterThan(coverResult.timeAfter, coverResult.timeBefore, "V1 H-M1: playback continues through a cover")
+    }
+
+    /// Negative control for #1306: with ample playback time left before the cover, a paused player
+    /// must still fail the `timeAfter > timeBefore` cover-continuity check.
+    func testV1PausedPlayerFailsCoverContinuityCheck() async throws {
+        let clip = try await steadyClip()
+        let service = CompanionMediaRouteService()
+        service.contents["video"] = CompanionContent(kind: "video", name: "steady.mp4", mimeType: "video/mp4", size: clip.count, bytes: clip)
+        let (store, target) = try await CompanionMediaRouteHarness.store(service)
+        let churn = Churn()
+        let (window, controller, close) = try CompanionMediaRouteHarness.host(Host(churn: churn, store: store, target: target))
+        teardown.append(close)
+
+        func currentPlayer() -> AVPlayer? {
+            CompanionMediaRouteHarness.playerViewControllers(from: controller).first?.player ?? CompanionMediaRouteHarness.playerLayers(in: window.layer).first?.player
+        }
+        let appeared = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(15)) { currentPlayer()?.currentItem != nil }
+        let original = try XCTUnwrap(appeared ? currentPlayer() : nil, "V1: no player appeared")
+        let item = try XCTUnwrap(original.currentItem)
+        let duration = try await item.asset.load(.duration).seconds
+        XCTAssertTrue(duration.isFinite && duration >= 3.5, "Precondition: finite clip duration (\(duration))")
+        original.play()
+        let started = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) { original.currentTime().seconds > 0 }
+        XCTAssertTrue(started, "Precondition: player advanced before pause")
+        original.pause()
+        if duration - original.currentTime().seconds < 2.5 {
+            await original.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+        }
+        let paused = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) { original.rate == 0 }
+        XCTAssertTrue(paused, "Precondition: player is paused before cover")
+
+        let coverResult = try await presentCoverAndMeasure(
+            original: original, duration: duration, controller: controller, currentPlayer: currentPlayer
+        )
+        XCTAssertFalse(coverResult.rebuilt, "Cover does not rebuild the paused player")
+        XCTAssertFalse(coverResult.timeAfter > coverResult.timeBefore,
+                       "Negative control: a paused player with playback time remaining must fail the timeAfter > timeBefore cover-continuity check")
+        XCTAssertEqual(original.rate, 0, "Negative control: paused player remains paused after cover")
+    }
+
+    private struct CoverMeasurement {
+        let timeBefore: Double
+        let timeAfter: Double
+        let itemDuringCover: Bool
+        let after: AVPlayer?
+        let rebuilt: Bool
+    }
+
+    private func presentCoverAndMeasure(
+        original: AVPlayer,
+        duration: Double,
+        controller: UIViewController,
+        currentPlayer: () -> AVPlayer?
+    ) async throws -> CoverMeasurement {
         let timeBefore = original.currentTime().seconds
+        XCTAssertGreaterThanOrEqual(duration - timeBefore, 2.5,
+                                    "Precondition: enough playback time must remain before presenting the cover")
         let cover = UIViewController(); cover.modalPresentationStyle = .fullScreen
         controller.present(cover, animated: false)
         try await Task.sleep(for: .milliseconds(700))
-        let duringCover = (item: original.currentItem != nil, player: currentPlayer().map { ObjectIdentifier($0) })
+        let itemDuringCover = original.currentItem != nil
         cover.dismiss(animated: false)
         _ = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) { currentPlayer()?.currentItem != nil }
         try await Task.sleep(for: .milliseconds(500))
         let after = currentPlayer()
         let rebuilt = after.map { $0 !== original } ?? true
-        log.append("C cover: timeBefore=\(timeBefore) originalItemDuringCover=\(duringCover.item) originalItemAfter=\(original.currentItem != nil)")
-        log.append("C cover: playerAfter=\(after.map { String(describing: ObjectIdentifier($0)) } ?? "nil") rebuilt=\(rebuilt) controllerSame=\(controllers().first.map { ObjectIdentifier($0) } == originalController) timeAfter=\(after?.currentTime().seconds ?? -1) rateAfter=\(after?.rate ?? -1) reads=\(service.contentReads)")
-        XCTAssertFalse(rebuilt, "V1 H-M1: a cover must not tear down and rebuild the player (it restarts at 0, paused)")
-        XCTAssertNotNil(original.currentItem, "V1 H-M1: the original player keeps its item across a cover")
-        XCTAssertEqual(service.contentReads, 1, "V1 H-M1: a cover must not re-fetch the media")
-        XCTAssertGreaterThan(original.currentTime().seconds, timeBefore, "V1 H-M1: playback continues through a cover")
+        return CoverMeasurement(
+            timeBefore: timeBefore,
+            timeAfter: original.currentTime().seconds,
+            itemDuringCover: itemDuringCover,
+            after: after,
+            rebuilt: rebuilt
+        )
     }
 
     private func previewFiles() -> Set<String> {
