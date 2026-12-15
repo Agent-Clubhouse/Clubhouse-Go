@@ -140,8 +140,11 @@ private struct CompanionPerformanceLifecycle: ViewModifier {
                 try? await CompanionPerformance.persist(batch)
             } else {
                 await CompanionPerformance.recoverStorageIfNeeded()
+                guard !Task.isCancelled else { return }
                 await CompanionPerformance.activate(true)
+                guard !Task.isCancelled else { return }
                 await CompanionDetailedPerformance.configure(store: store)
+                guard !Task.isCancelled else { return }
                 await CompanionDetailedPerformance.activate(true, store: store)
             }
         }
@@ -173,8 +176,9 @@ private struct CompanionPerformanceChat: ViewModifier {
             .onDisappear { CompanionPerformanceScreens.update(token, screen: nil); if CompanionPerformance.visibleTarget == target { CompanionDetailedPerformance.willChangeVisibleChat(to: nil); CompanionPerformance.visibleTarget = nil; CompanionPerformanceSampler.stop() } }
             .onReceive(NotificationCenter.default.publisher(for: CompanionPerformance.cleared)) { _ in CompanionPerformanceSampler.stop(); counter = nil; generation += 1 }
             .task(id: Admission(active: visible && phase == .active, generation: generation)) {
-                guard visible && phase == .active else { counter = nil; return }
+                guard !Task.isCancelled, visible && phase == .active else { counter = nil; return }
                 await CompanionPerformance.activate(true)
+                guard !Task.isCancelled else { return }
                 let resolved = await CompanionPerformance.open(target)
                 guard !Task.isCancelled else { return }
                 counter = resolved

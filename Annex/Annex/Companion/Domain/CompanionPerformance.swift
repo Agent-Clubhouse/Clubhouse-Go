@@ -46,6 +46,7 @@ import ClubhouseTransport
         foreground = false; resetActivity(); updateAdmission(); resetCounts()
     }
     static func activate(_ active: Bool) async {
+        guard !active || !Task.isCancelled else { return }
         if active && !foreground { started = DispatchTime.now().uptimeNanoseconds; resetActivity() }
         foreground = active; updateAdmission()
         if !active { resetCounts() }

@@ -89,6 +89,7 @@ import UIKit
         if value && foreground { await prepare() }
     }
     static func activate(_ value: Bool, store: CompanionStore) async {
+        guard !value || !Task.isCancelled else { return }
         self.store = store
         var final: Capture?
         if !value && foreground {
@@ -112,7 +113,7 @@ import UIKit
         let admission = generation
         let material = try? await AnnexPerformanceLog.shared.identityMaterial()
         let writerEpoch = await AnnexDetailedPerformanceLog.shared.currentEpoch()
-        guard admission == generation, enabled, foreground, !clearing, let material else { return }
+        guard !Task.isCancelled, admission == generation, enabled, foreground, !clearing, let material else { return }
         salt = material.salt; captureGeneration = material.captureGeneration; epoch = writerEpoch; ready = true
         AnnexDetailedPerformanceAdmission.configure(session: session, generation: material.captureGeneration, originNanoseconds: sessionOrigin)
         AnnexDetailedPerformanceAdmission.setActive(true)

@@ -108,6 +108,9 @@ import ClubhouseTransport
             XCTAssertFalse(CompanionDetailedPerformance.testingScheduledCapture)
             XCTAssertFalse(CompanionDetailedPerformance.hasPendingRecords)
             XCTAssertFalse(CompanionDetailedPerformance.frameObservationRequested)
+            let abandonedActivation = Task { @MainActor in await CompanionDetailedPerformance.activate(true, store: store) }
+            abandonedActivation.cancel(); await abandonedActivation.value
+            XCTAssertFalse(CompanionDetailedPerformance.foreground, "A cancelled scene task cannot revive background capture")
             await CompanionDetailedPerformance.activate(true, store: store)
             let beforeClear = CompanionDetailedPerformance.begin()
             var oldEnvelope = AnnexEnvelope(type: "snapshot")
