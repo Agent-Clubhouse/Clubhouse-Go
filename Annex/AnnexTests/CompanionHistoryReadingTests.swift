@@ -30,9 +30,9 @@ import UIKit
         history.hasEarlierMessages = hasEarlierMessages
         if hasLongNativeTopEntry {
             history.items = history.items.map { item in
-                guard case .message(var message) = item, message.id == "reading-100" else { return item }
+                guard case .message(var message) = item, message.id == "reading-160" else { return item }
                 // Hard line breaks make one real entry tall on iPad without exceeding the slice budget.
-                message.text = "Reading marker 100.\n\n" + (1...40).map { "Native top line \($0).  " }.joined(separator: "\n")
+                message.text = "Reading marker 160.\n\n" + (1...40).map { "Native top line \($0).  " }.joined(separator: "\n")
                 return .message(message)
             }
         }
@@ -349,7 +349,7 @@ import UIKit
         defer { host.unmount(); window.isHidden = true; window.rootViewController = nil; previousWindow?.makeKey() }
         let bookmark = store.readingBookmark(for: target)
         try await waitUntil(in: window) { bookmark.viewport.hasInitialized && bookmark.viewport.metrics?.isAtTrueBottom == true }
-        let entry = "message:reading-100"
+        let entry = "message:reading-160"
         XCTAssertEqual(CompanionTimelineEntry.entries(for: store.timelineRows(for: target).filter { $0.contains(entryID: entry) }).map(\.id),
                        [entry], "Native travel must stay within the same actual, unsliced semantic entry")
         let frame = try XCTUnwrap(bookmark.viewport.frames[entry])
@@ -637,7 +637,7 @@ import UIKit
         try await Task.sleep(for: .milliseconds(200))
         let activeScroll = try XCTUnwrap(transcript(window))
         print("HISTORY_RAW targetAttached=\(rawScroll.window === window ? 1 : 0) sameTarget=\(rawScroll === activeScroll ? 1 : 0) rawOffset=\(rawScroll.contentOffset.y) activeOffset=\(activeScroll.contentOffset.y) following=\(bookmark.position.followsLatest ? 1 : 0)")
-        let entry = "message:reading-100"
+        let entry = "message:reading-160"
         let frame = try XCTUnwrap(bookmark.viewport.frames[entry])
         let seed = CompanionReadingPosition(followsLatest: false, entryID: entry,
             distanceFromEntry: 8, offset: frame.lowerBound + 8, shownEntries: bookmark.position.shownEntries)

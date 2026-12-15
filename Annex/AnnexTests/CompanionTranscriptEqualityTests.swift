@@ -33,7 +33,7 @@ import UIKit
             #expect(store.conversation(for: target).isLoaded)
             let bookmark = store.readingBookmark(for: target)
             bookmark.hasMounted = true
-            bookmark.position = .init(followsLatest: false, entryID: "message:reading-90", distanceFromEntry: 0,
+            bookmark.position = .init(followsLatest: false, entryID: "message:reading-160", distanceFromEntry: 0,
                                       shownEntries: 300)
             let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
             window = UIWindow(windowScene: scene)

@@ -2,7 +2,9 @@ import Foundation
 import Observation
 
 /// Shared layout budget; this token does not depend on Markdown rendering.
-nonisolated enum CompanionTranscriptWindow { static let pageSize = 150 }
+/// Bounds the plain-`VStack` transcript window on cold open and while pinned (~10+ screens of
+/// immediate scrollback without `LazyVStack` height-re-estimation storms; Refs #188, #1263).
+nonisolated enum CompanionTranscriptWindow { static let pageSize = 48 }
 
 /// Insets participate in the scrollable range, including when the content is shorter than the viewport.
 struct CompanionScrollMetrics: Equatable, Sendable {
