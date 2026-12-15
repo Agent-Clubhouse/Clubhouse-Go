@@ -1079,7 +1079,10 @@ private actor LiveTestTransport: AnnexTransporting {
         await transport.emit(chat(event("new", sequence: 2, text: "ready")))
         await transport.emit(chat(.object(["sessionId": .string("new"), "seq": .integer(3), "type": .string("turn_ended"),
                                            "data": .object(["stopReason": .string("end_turn")])])))
-        try await waitUntil { store.canSend(target) }
+        // The background history reread (seq 1) can fill in chat capabilities (making canSend true)
+        // before the queued turn_ended event (seq 3) drains and transitions status from .sleeping to .idle (#1259).
+        try await waitUntil { store.canSend(target) && store.agent(for: target)?.status == .idle }
+        #expect(store.canSend(target))
         #expect(store.agent(for: target)?.status == .idle)
     }
     @Test func messageWakesThenNextMessageUsesTheLiveSession() async throws {
