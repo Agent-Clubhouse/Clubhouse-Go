@@ -221,10 +221,23 @@ import UIKit
         return hosts.first { $0.id == hostID }?.theme ?? hostID.flatMap { cachedAppearances[$0]?.theme } ?? .clubhouse
     }
 
+    func theme(forHost hostID: String?, metadata: CompanionHostMetadata?) -> CompanionDesktopTheme {
+        if let hostID, let cached = cachedAppearances[hostID], metadata?.connection != .connected { return cached.theme }
+        return metadata?.theme ?? hostID.flatMap { cachedAppearances[$0]?.theme } ?? .clubhouse
+    }
+
     /// The theme for screens that cover every desktop.
     func sharedTheme(hosts: [CompanionHost]) -> CompanionDesktopTheme {
         let preferred = lastTab == .dispatcher ? (lastDispatcherHostID ?? lastHostID) : lastHostID
         let host = preferred.flatMap { id in hosts.contains(where: { $0.id == id }) || cachedAppearances[id] != nil ? id : nil } ?? hosts.first?.id
         return theme(forHost: host, hosts: hosts)
+    }
+
+    func sharedTheme(hostThemes: [CompanionHostThemeEntry]) -> CompanionDesktopTheme {
+        let preferred = lastTab == .dispatcher ? (lastDispatcherHostID ?? lastHostID) : lastHostID
+        let hostID = preferred.flatMap { id in hostThemes.contains(where: { $0.id == id }) || cachedAppearances[id] != nil ? id : nil } ?? hostThemes.first?.id
+        if let hostID, let cached = cachedAppearances[hostID],
+           !hostThemes.contains(where: { $0.id == hostID && $0.isConnected }) { return cached.theme }
+        return hostThemes.first { $0.id == hostID }?.theme ?? hostID.flatMap { cachedAppearances[$0]?.theme } ?? .clubhouse
     }
 }

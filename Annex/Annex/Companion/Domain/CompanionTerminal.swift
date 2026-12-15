@@ -64,7 +64,14 @@ enum CompanionTerminalAvailability: Equatable, Sendable {
     /// Entry points show only when the desktop advertises the capability, and work only while it's connected.
     static func of(_ scope: CompanionTerminalScope, host: CompanionHost?) -> Self {
         guard let host else { return .hidden }
-        if case .agentPTY(let target) = scope, let agent = host.agent(for: target), agent.usesReadOnlyAgentBuffer {
+        return .of(scope, metadata: CompanionHostMetadata(host), agent: scope.agent.flatMap { host.agent(for: $0) },
+                   hasProject: host.projects.contains(where: { $0.id == scope.projectID }))
+    }
+
+    static func of(_ scope: CompanionTerminalScope, metadata host: CompanionHostMetadata?,
+                   agent targetAgent: CompanionAgent?, hasProject: Bool) -> Self {
+        guard let host else { return .hidden }
+        if case .agentPTY = scope, let agent = targetAgent, agent.usesReadOnlyAgentBuffer {
             guard agent.isRunning else { return .unavailable("\(agent.name) isn't running. Start it on your computer to see its terminal.") }
             return host.connection.canOperate ? .available : .unavailable("Reconnect to \(host.name) to read the terminal snapshot.")
         }
@@ -72,9 +79,9 @@ enum CompanionTerminalAvailability: Equatable, Sendable {
         // The Dispatcher has no project: only its own terminal, when it runs in one, can open.
         let isDispatcher = scope.agent.map(host.isDispatcher) == true
         if isDispatcher { guard case .agentPTY = scope else { return .hidden } }
-        else if !host.projects.contains(where: { $0.id == scope.projectID }) { return .hidden }
-        if let target = scope.agent {
-            guard let agent = host.agent(for: target) else { return .hidden }
+        else if !hasProject { return .hidden }
+        if scope.agent != nil {
+            guard let agent = targetAgent else { return .hidden }
             if case .agentPTY = scope {
                 // Chat and headless agents have no PTY to attach to.
                 guard agent.executionMode == "pty" else { return .hidden }
