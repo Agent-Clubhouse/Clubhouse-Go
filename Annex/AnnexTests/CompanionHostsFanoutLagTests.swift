@@ -408,8 +408,13 @@ import Observation
         try await waitFor(window: window) {
             convBodies > 0 && composerBodies > 0 && contentPreviewsBodies > 0
                 && headerBodies > 0 && timelineBodies > 0 && pendingDecisionBodies > 0
+                && !Self.hasActiveTransition(in: window.rootViewController)
         }
-        try await settleCounter(window: window, requiredQuietFrames: 30) {
+        // CompanionToolbarIdentityCenter schedules a one-shot 0.6s post-transition follow-up sample
+        // after a NavigationStack push finishes; let that one-time header settlement complete before
+        // measuring steady-state workspace snapshots.
+        try await Task.sleep(for: .milliseconds(700))
+        try await settleCounter(window: window, requiredQuietFrames: 10) {
             rootBodies + convBodies + contentPreviewsBodies + composerBodies + timelineBodies + headerBodies + pendingDecisionBodies + grantFooterBodies
         }
 
@@ -522,6 +527,13 @@ import Observation
             store.hostMetadata(for: openTarget)?.connection == .offline && composerBodies > 0
         }
         XCTAssertGreaterThan(composerBodies, 0, "Host connection change must update open chat composer")
+    }
+
+    private static func hasActiveTransition(in controller: UIViewController?) -> Bool {
+        guard let controller else { return false }
+        if controller.transitionCoordinator != nil { return true }
+        if let presented = controller.presentedViewController, hasActiveTransition(in: presented) { return true }
+        return controller.children.contains { hasActiveTransition(in: $0) }
     }
 
     private func waitFor(window: UIWindow, timeout: Duration = .seconds(10), _ condition: () -> Bool) async throws {
