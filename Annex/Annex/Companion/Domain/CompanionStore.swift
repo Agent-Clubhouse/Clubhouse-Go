@@ -12,8 +12,8 @@ import Observation
             rawHosts = hosts
             let present = !hosts.isEmpty
             if hasHosts != present { hasHosts = present }
-            synchronizeHostObservationStates()
             reconcileFileStatHosts(previous: oldValue); rebuildProjectCatalog()
+            synchronizeHostObservationStates()
         }
     }
     /// Non-observable mirror of `hosts` so lazy per-host/per-agent slices seed without subscribing to `hosts`.
@@ -33,7 +33,7 @@ import Observation
     func hostState(forHostID hostID: String) -> CompanionHostState {
         if let state = hostStates[hostID] { return state }
         let host = rawHosts.first { $0.id == hostID }
-        let state = CompanionHostState(host: host, allHosts: rawHosts)
+        let state = CompanionHostState(host: host, allHosts: rawHosts, catalog: cachedProjectCatalog)
         hostStates[hostID] = state
         return state
     }
@@ -61,7 +61,7 @@ import Observation
     private func synchronizeHostObservationStates() {
         let hostsByID = Dictionary(rawHosts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for (hostID, state) in hostStates {
-            state.update(host: hostsByID[hostID], allHosts: rawHosts)
+            state.update(host: hostsByID[hostID], allHosts: rawHosts, catalog: cachedProjectCatalog)
         }
         for (target, state) in agentStates {
             state.update(target: target, host: hostsByID[target.hostID])
@@ -101,7 +101,12 @@ import Observation
     @ObservationIgnored private(set) var cachedProjectCatalog: CompanionProjectCatalog = .init()
     private(set) var projectCatalogRevision: UInt64 = 0
     private var projectLinksSourceID: String? {
-        didSet { if oldValue != projectLinksSourceID { rebuildProjectCatalog() } }
+        didSet {
+            if oldValue != projectLinksSourceID {
+                rebuildProjectCatalog()
+                synchronizeHostObservationStates()
+            }
+        }
     }
 
     /// Build at snapshot mutation time, outside SwiftUI's deep List/context-menu accumulation.

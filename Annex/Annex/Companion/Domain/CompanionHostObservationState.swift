@@ -122,18 +122,18 @@ private nonisolated struct CompanionSenderDirectoryFingerprint: Equatable, Senda
     private(set) var senderResolver: CompanionSenderResolver
     @ObservationIgnored private var senderDirectoryFingerprint: CompanionSenderDirectoryFingerprint?
 
-    init(host: CompanionHost?, allHosts: [CompanionHost]) {
+    init(host: CompanionHost?, allHosts: [CompanionHost], catalog: CompanionProjectCatalog) {
         metadata = host.map(CompanionHostMetadata.init)
-        projectNames = Self.makeProjectNames(host)
+        projectNames = Self.makeProjectNames(host, catalog: catalog)
         dispatcherSettings = host?.dispatcherSettings
         senderDirectoryFingerprint = host.map { CompanionSenderDirectoryFingerprint(host: $0, hosts: allHosts) }
         senderResolver = CompanionSenderResolver(host: host, hosts: allHosts)
     }
 
-    func update(host: CompanionHost?, allHosts: [CompanionHost]) {
+    func update(host: CompanionHost?, allHosts: [CompanionHost], catalog: CompanionProjectCatalog) {
         let nextMetadata = host.map(CompanionHostMetadata.init)
         if metadata != nextMetadata { metadata = nextMetadata }
-        let nextProjectNames = Self.makeProjectNames(host)
+        let nextProjectNames = Self.makeProjectNames(host, catalog: catalog)
         if projectNames != nextProjectNames { projectNames = nextProjectNames }
         let nextSettings = host?.dispatcherSettings
         if dispatcherSettings != nextSettings { dispatcherSettings = nextSettings }
@@ -145,9 +145,12 @@ private nonisolated struct CompanionSenderDirectoryFingerprint: Equatable, Senda
         }
     }
 
-    private static func makeProjectNames(_ host: CompanionHost?) -> [String: String] {
+    private static func makeProjectNames(_ host: CompanionHost?, catalog: CompanionProjectCatalog) -> [String: String] {
         guard let host else { return [:] }
-        return Dictionary(host.projects.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        return Dictionary(host.projects.map { project in
+            let name = catalog.entry(containing: .init(hostID: host.id, projectID: project.id))?.project.name ?? project.name
+            return (project.id, name)
+        }, uniquingKeysWith: { first, _ in first })
     }
 }
 
