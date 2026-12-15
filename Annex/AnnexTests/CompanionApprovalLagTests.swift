@@ -1353,6 +1353,114 @@ import ClubhouseTransport
         XCTAssertNil(session.frozenBox)
     }
 
+    func test2cRawVoiceHostReturnAffordanceRetiresWhenCallIsRestoredAndReminimized() async throws {
+        let store = CompanionStore(service: CompanionPreviewService())
+        let voice = CompanionVoiceController(
+            broker: CompanionMockVoiceBroker(),
+            makePeer: { CompanionMockVoicePeer() },
+            audio: CompanionMockVoiceAudio(),
+            pathMonitor: CompanionMockVoicePath(),
+            disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion)
+        )
+        let availability = CompanionVoiceAvailability(binding: { _ in nil }, fetch: { _ in throw CancellationError() })
+        await voice.start(hostID: "h", hostName: "Desk", targetName: "Dispatcher")
+        XCTAssertTrue(voice.phase.holdsMicrophone, "Voice call must be active before testing minimize/restore")
+
+        struct RawVoiceReturnLeaf: View {
+            let onCapture: (CompanionVoiceReturnAffordance?) -> Void
+            @Environment(\.companionVoiceReturn) private var voiceReturn
+
+            var body: some View {
+                let _ = onCapture(voiceReturn)
+                Text(voiceReturn?.name ?? "hidden")
+            }
+        }
+
+        struct RawVoiceHostHarness: View {
+            let voice: CompanionVoiceController
+            let store: CompanionStore
+            let availability: CompanionVoiceAvailability
+            let onMinimizedBinding: (Binding<Bool>) -> Void
+            let onCapture: (CompanionVoiceReturnAffordance?) -> Void
+            @State private var target: CompanionTarget? = nil
+            @State private var minimized = true
+
+            var body: some View {
+                let _ = onMinimizedBinding($minimized)
+                RawVoiceReturnLeaf(onCapture: onCapture)
+                    .modifier(CompanionVoiceHost(
+                        voice: voice,
+                        store: store,
+                        enabled: true,
+                        target: $target,
+                        minimized: $minimized,
+                        availability: availability
+                    ))
+            }
+        }
+
+        var captured: CompanionVoiceReturnAffordance?
+        var minimizedBinding: Binding<Bool>?
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        let controller = UIHostingController(
+            rootView: RawVoiceHostHarness(
+                voice: voice,
+                store: store,
+                availability: availability,
+                onMinimizedBinding: { minimizedBinding = $0 },
+                onCapture: { captured = $0 }
+            )
+        )
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            voice.end()
+            voice.shutdown()
+            window.isHidden = true
+            window.rootViewController = nil
+            previousWindow?.makeKeyAndVisible()
+            store.shutdown()
+        }
+
+        func pumpUntil(_ condition: () -> Bool) async {
+            for _ in 0..<60 {
+                window.layoutIfNeeded()
+                if condition() { return }
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+                await Task.yield()
+            }
+        }
+
+        await pumpUntil { captured != nil && minimizedBinding != nil }
+        let firstAffordance = try XCTUnwrap(captured)
+        let binding = try XCTUnwrap(minimizedBinding)
+        XCTAssertTrue(binding.wrappedValue)
+
+        // Restore/hide the minimized capsule, then minimize the same call again.
+        binding.wrappedValue = false
+        await pumpUntil { captured == nil }
+        XCTAssertNil(captured, "Restoring the call must hide the minimized return affordance")
+
+        binding.wrappedValue = true
+        await pumpUntil { captured != nil }
+        let secondAffordance = try XCTUnwrap(captured)
+        XCTAssertEqual(secondAffordance.callID, firstAffordance.callID, "Must still be the same active call")
+        XCTAssertNotEqual(secondAffordance.presentationID, firstAffordance.presentationID, "Re-minimizing must mint a fresh presentationID")
+
+        // The retained raw affordance from the earlier minimize must do nothing now.
+        firstAffordance.show()
+        await pumpUntil { false }
+        XCTAssertTrue(binding.wrappedValue, "Retained raw source affordance from an earlier minimize must not reopen the call")
+
+        // The current raw affordance must still restore the call.
+        secondAffordance.show()
+        XCTAssertFalse(binding.wrappedValue, "Current raw source affordance must restore the minimized call")
+    }
+
     // MARK: - Simulator Hitch & Frame Gap Benchmark (Before/After Path)
 
     func testSimulatorPathBusyAgent500ItemsPromptApproveAndBackOutHitchMeasurement() async throws {
