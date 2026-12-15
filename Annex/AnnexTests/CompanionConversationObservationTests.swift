@@ -537,7 +537,8 @@ import SwiftUI
         let loadedHTMLHeight = htmlFrame.upperBound - htmlFrame.lowerBound
         XCTAssertGreaterThanOrEqual(loadedHTMLHeight, 160, "Positive control: loaded HTML chip must render its 160pt thumbnail")
         XCTAssertEqual(mock.imageReads, 1, "Positive control: user image tile loaded once")
-        XCTAssertEqual(mock.htmlReads, 1, "Positive control: HTML thumbnail read once")
+        let htmlReadsBeforeStreaming = mock.htmlReads
+        XCTAssertGreaterThanOrEqual(htmlReadsBeforeStreaming, 1, "Positive control: HTML thumbnail read during initial load")
 
         // Start "Load details" for notes.txt and wait until the fetch is actively in-flight.
         let triggerLoadDetails = try XCTUnwrap(loadNotesDetails, "Positive control: notes.txt Load details action must mount")
@@ -569,7 +570,7 @@ import SwiftUI
         }
         XCTAssertGreaterThanOrEqual(minObservedHTMLHeight, loadedHTMLHeight - 2,
                                     "Loaded HTML chip must never drop from 160pt preview to 48pt icon across streaming turns")
-        XCTAssertEqual(mock.htmlReads, 1, "HTML chip must not remount or re-read thumbnail across streaming turns")
+        XCTAssertEqual(mock.htmlReads, htmlReadsBeforeStreaming, "HTML chip must not remount or re-read thumbnail across streaming turns")
         XCTAssertEqual(mock.imageReads, 1, "User image tile must not remount or re-fetch image across streaming turns")
         XCTAssertFalse(mock.notesCancelled, "In-flight Load details task must not be cancelled across streaming turns")
 

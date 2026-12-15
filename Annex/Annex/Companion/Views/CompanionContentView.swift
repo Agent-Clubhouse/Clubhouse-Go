@@ -292,7 +292,14 @@ private struct CompanionStatRequest: Hashable {
 /// Nothing shows when the desktop can't serve content; the conversation shows one hint instead.
 struct CompanionContentLinks: View {
     let references: [CompanionContentReference]
+    /// Raw UTF-8 bytes of each reference id so canonically equal but byte-distinct file targets
+    /// (e.g. NFC vs NFD) invalidate SwiftUI's field diff instead of short-circuiting on `String.==` (#1229).
+    private let rawReferenceBytes: [Data]
     @Environment(\.companionContentPresenter) private var presenter
+    init(references: [CompanionContentReference]) {
+        self.references = references
+        self.rawReferenceBytes = references.map { Data($0.id.utf8) }
+    }
     var body: some View {
         #if DEBUG
         let _ = CompanionConversationBuildProbe.recordContentLinks?()
