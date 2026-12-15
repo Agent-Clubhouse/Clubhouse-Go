@@ -750,13 +750,17 @@ import Observation
 
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previousWindow = scene.windows.first(where: \.isKeyWindow)
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(x: 0, y: 0, width: 393, height: 1200)
+        let windowA = UIWindow(windowScene: scene)
+        windowA.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        let windowB = UIWindow(windowScene: scene)
+        windowB.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
 
         defer {
             CompanionHomeBuildProbe.projection = oldProjection
-            window.isHidden = true
-            window.rootViewController = nil
+            windowA.isHidden = true
+            windowA.rootViewController = nil
+            windowB.isHidden = true
+            windowB.rootViewController = nil
             previousWindow?.makeKeyAndVisible()
             storeWithReport.shutdown()
             storeWithoutReport.shutdown()
@@ -764,23 +768,31 @@ import Observation
             defaultsB.removePersistentDomain(forName: suiteB)
         }
 
-        window.rootViewController = UIHostingController(
-            rootView: VStack(spacing: 0) {
-                NavigationStack {
-                    CompanionHomeView(store: storeWithReport, preferences: preferencesA, onPair: {}, onSettings: {}, onNewAgent: { _, _ in })
-                }
-                NavigationStack {
-                    CompanionHomeView(store: storeWithoutReport, preferences: preferencesB, onPair: {}, onSettings: {}, onNewAgent: { _, _ in })
-                }
+        // Give each Home its own full-height window so neither lazy List is clipped below the fold.
+        windowA.rootViewController = UIHostingController(
+            rootView: NavigationStack {
+                CompanionHomeView(store: storeWithReport, preferences: preferencesA, onPair: {}, onSettings: {}, onNewAgent: { _, _ in })
             }
             .companionTheme(.clubhouse)
             .environment(\.scenePhase, .active)
         )
-        window.makeKeyAndVisible()
+        windowB.rootViewController = UIHostingController(
+            rootView: NavigationStack {
+                CompanionHomeView(store: storeWithoutReport, preferences: preferencesB, onPair: {}, onSettings: {}, onNewAgent: { _, _ in })
+            }
+            .companionTheme(.clubhouse)
+            .environment(\.scenePhase, .active)
+        )
+        windowB.isHidden = false
+        windowA.makeKeyAndVisible()
 
-        try await waitFor(window: window) { sawLayoutA && sawLayoutB }
+        try await waitFor(window: windowA) {
+            windowB.layoutIfNeeded()
+            return sawLayoutA && sawLayoutB
+        }
         try await Task.sleep(for: .milliseconds(200))
-        window.layoutIfNeeded()
+        windowA.layoutIfNeeded()
+        windowB.layoutIfNeeded()
 
         // T0: both Homes recorded initial observedConnectedAt on mount.
         let t0 = ContinuousClock.now
@@ -788,20 +800,23 @@ import Observation
         // T1 = T0 + 20 s: send a receipt-only report ONLY to storeWithReport; send nothing to storeWithoutReport.
         while t0.duration(to: .now) < .seconds(20) {
             try await Task.sleep(for: .milliseconds(250))
-            window.layoutIfNeeded()
+            windowA.layoutIfNeeded()
+            windowB.layoutIfNeeded()
         }
         hostsWithReport[1].projectStateRevision = UUID()
         hostsWithReport[1].appUpdateRevision = UUID()
         storeWithReport.apply(.hosts(hostsWithReport))
         for _ in 0..<8 {
-            window.layoutIfNeeded()
+            windowA.layoutIfNeeded()
+            windowB.layoutIfNeeded()
             try await Task.sleep(for: .milliseconds(30))
         }
 
         // T2 = T0 + 35 s: T2 - T0 >= 35 s (>= 30 s -> "1m ago"), T2 - T1 <= 15 s (< 30 s -> "just now").
         while t0.duration(to: .now) < .seconds(35) {
             try await Task.sleep(for: .milliseconds(250))
-            window.layoutIfNeeded()
+            windowA.layoutIfNeeded()
+            windowB.layoutIfNeeded()
         }
         hostsWithReport[1].connection = .offline
         hostsWithoutReport[1].connection = .offline
@@ -810,37 +825,128 @@ import Observation
 
         let idWithReport = "project-machine-offline-a-shared"
         let idWithoutReport = "project-machine-offline-b-shared"
-        try await waitFor(window: window) {
-            Self.renderedLabel(forIdentifier: idWithReport, in: window) != nil
-                && Self.renderedLabel(forIdentifier: idWithoutReport, in: window) != nil
-        }
 
-        let labelWithReport = try XCTUnwrap(Self.renderedLabel(forIdentifier: idWithReport, in: window))
-        let labelWithoutReport = try XCTUnwrap(Self.renderedLabel(forIdentifier: idWithoutReport, in: window))
-        print("HOME_LAST_SEEN withReport=\"\(labelWithReport)\" withoutReport=\"\(labelWithoutReport)\"")
+        windowA.makeKeyAndVisible()
+        try await waitForRow(identifier: idWithReport, in: windowA)
+        let labelWithReport = Self.renderedLabel(forIdentifier: idWithReport, in: windowA)
+        if labelWithReport == nil {
+            print("HOME_LAST_SEEN_DIAG window=A visibleIDs=\(Self.visibleIdentifiers(in: windowA)) visibleTexts=\(Self.visibleTexts(in: windowA))")
+        }
+        let resolvedWithReport = try XCTUnwrap(labelWithReport, "Expected rendered offline row \(idWithReport) in windowA")
+
+        windowB.makeKeyAndVisible()
+        try await waitForRow(identifier: idWithoutReport, in: windowB)
+        let labelWithoutReport = Self.renderedLabel(forIdentifier: idWithoutReport, in: windowB)
+        if labelWithoutReport == nil {
+            print("HOME_LAST_SEEN_DIAG window=B visibleIDs=\(Self.visibleIdentifiers(in: windowB)) visibleTexts=\(Self.visibleTexts(in: windowB))")
+        }
+        let resolvedWithoutReport = try XCTUnwrap(labelWithoutReport, "Expected rendered offline row \(idWithoutReport) in windowB")
+
+        print("HOME_LAST_SEEN withReport=\"\(resolvedWithReport)\" withoutReport=\"\(resolvedWithoutReport)\"")
 
         XCTAssertTrue(
-            labelWithReport.contains("Workstation A offline, seen just now"),
-            "Receipt-only report at T1 must advance last-seen to T1 (expected 'seen just now', got '\(labelWithReport)')"
+            resolvedWithReport.contains("Workstation A offline, seen just now"),
+            "Receipt-only report at T1 must advance last-seen to T1 (expected 'seen just now', got '\(resolvedWithReport)')"
         )
         XCTAssertTrue(
-            labelWithoutReport.contains("Workstation B offline, seen 1m ago"),
-            "Negative control: without a report at T1, last-seen must stay at T0 (expected 'seen 1m ago', got '\(labelWithoutReport)')"
+            resolvedWithoutReport.contains("Workstation B offline, seen 1m ago"),
+            "Negative control: without a report at T1, last-seen must stay at T0 (expected 'seen 1m ago', got '\(resolvedWithoutReport)')"
         )
     }
 
-    private static func renderedLabel(forIdentifier identifier: String, in root: UIView) -> String? {
-        func accessibilityIdentifier(of element: NSObject) -> String? {
-            if let identifiable = element as? UIAccessibilityIdentification {
-                return identifiable.accessibilityIdentifier
+    private func waitForRow(identifier: String, in window: UIWindow, timeout: Duration = .seconds(10)) async throws {
+        let deadline = ContinuousClock.now + timeout
+        var scrolled = false
+        while Self.renderedLabel(forIdentifier: identifier, in: window) == nil {
+            if ContinuousClock.now >= deadline {
+                print("HOME_LAST_SEEN_TIMEOUT id=\(identifier) visibleIDs=\(Self.visibleIdentifiers(in: window)) visibleTexts=\(Self.visibleTexts(in: window))")
+                XCTFail("Row \(identifier) not rendered within \(timeout)")
+                return
             }
-            let sel = NSSelectorFromString("accessibilityIdentifier")
-            if element.responds(to: sel), let value = element.perform(sel)?.takeUnretainedValue() as? String {
-                return value
+            window.layoutIfNeeded()
+            if !scrolled {
+                Self.scrollListsToBottom(in: window)
+                scrolled = true
             }
-            return nil
+            try await Task.sleep(for: .milliseconds(32))
         }
+    }
 
+    private static func scrollListsToBottom(in root: UIView) {
+        func visit(_ view: UIView) {
+            if let scroll = view as? UIScrollView {
+                let bottomY = max(-scroll.adjustedContentInset.top, scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom)
+                if bottomY > scroll.contentOffset.y + 1 {
+                    scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: bottomY), animated: false)
+                    scroll.layoutIfNeeded()
+                }
+            }
+            for child in view.subviews { visit(child) }
+        }
+        visit(root)
+    }
+
+    private static func visibleIdentifiers(in root: UIView) -> [String] {
+        var ids: [String] = []
+        var visited: Set<ObjectIdentifier> = []
+        func visit(_ element: NSObject) {
+            guard visited.insert(ObjectIdentifier(element)).inserted else { return }
+            if let id = accessibilityIdentifier(of: element), !id.isEmpty { ids.append(id) }
+            if let view = element as? UIView {
+                for child in view.subviews { visit(child) }
+            }
+            if let children = element.accessibilityElements as? [NSObject] {
+                for child in children { visit(child) }
+            } else {
+                let count = element.accessibilityElementCount()
+                if count != NSNotFound && count > 0 {
+                    for index in 0..<count {
+                        if let child = element.accessibilityElement(at: index) as? NSObject { visit(child) }
+                    }
+                }
+            }
+        }
+        visit(root)
+        return ids
+    }
+
+    private static func visibleTexts(in root: UIView) -> [String] {
+        var texts: [String] = []
+        var visited: Set<ObjectIdentifier> = []
+        func visit(_ element: NSObject) {
+            guard visited.insert(ObjectIdentifier(element)).inserted else { return }
+            if let label = element.accessibilityLabel, !label.isEmpty { texts.append(label) }
+            else if let uiLabel = element as? UILabel, let text = uiLabel.text, !text.isEmpty { texts.append(text) }
+            if let view = element as? UIView {
+                for child in view.subviews { visit(child) }
+            }
+            if let children = element.accessibilityElements as? [NSObject] {
+                for child in children { visit(child) }
+            } else {
+                let count = element.accessibilityElementCount()
+                if count != NSNotFound && count > 0 {
+                    for index in 0..<count {
+                        if let child = element.accessibilityElement(at: index) as? NSObject { visit(child) }
+                    }
+                }
+            }
+        }
+        visit(root)
+        return texts
+    }
+
+    private static func accessibilityIdentifier(of element: NSObject) -> String? {
+        if let identifiable = element as? UIAccessibilityIdentification {
+            return identifiable.accessibilityIdentifier
+        }
+        let sel = NSSelectorFromString("accessibilityIdentifier")
+        if element.responds(to: sel), let value = element.perform(sel)?.takeUnretainedValue() as? String {
+            return value
+        }
+        return nil
+    }
+
+    private static func renderedLabel(forIdentifier identifier: String, in root: UIView) -> String? {
         func text(of element: NSObject) -> String? {
             if let label = element.accessibilityLabel, !label.isEmpty { return label }
             if let uiLabel = element as? UILabel, let text = uiLabel.text, !text.isEmpty { return text }
@@ -852,6 +958,16 @@ import Observation
             if let children = element.accessibilityElements as? [NSObject] {
                 for child in children {
                     if let found = text(of: child) { return found }
+                }
+            } else {
+                let count = element.accessibilityElementCount()
+                if count != NSNotFound && count > 0 {
+                    for index in 0..<count {
+                        if let child = element.accessibilityElement(at: index) as? NSObject,
+                           let found = text(of: child) {
+                            return found
+                        }
+                    }
                 }
             }
             return nil
