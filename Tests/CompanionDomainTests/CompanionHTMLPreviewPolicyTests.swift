@@ -84,6 +84,11 @@ import ClubhouseTransport
         #expect(!(persisted.contains("/docs/"))); #expect(!(persisted.contains("report.html")))
         #expect(CompanionHTMLIdentity(hostID: "host", pairingScope: "pairing-a", projectID: "project", desktopPath: nil).fileID == nil)
     }
+    @Test func testHTMLIdentityHashesMatchExactSHA256VectorsAcrossCryptoBackends() {
+        let identity = CompanionHTMLIdentity(hostID: "host-a", pairingScope: "pairing-a", projectID: "project-a", desktopPath: "/docs/report.html")
+        #expect(identity.projectID == "7b41bf6441a81b7a839275dcf90e964c5c6c99b417aa8e68f0feac4b029ea535")
+        #expect(identity.fileID == "b85e834b026d58dceb8e2d865aef899b3770236b32882161854475ff16cbdc5c")
+    }
     @Test func testFullViewCopiesArePrivateAndNeverDeleteEditsOrLinks() throws {
         let copy = try CompanionHTMLTemporaryCopy.create("<h1>Sample</h1>")
         #expect(copy.removeIfUnchanged())
@@ -167,8 +172,9 @@ import ClubhouseTransport
         let copy = try CompanionHTMLTemporaryCopy.create(source)
         defer { copy.removeIfUnchanged() }
         #expect(try Data(contentsOf: copy.url) == Data(source.utf8))
-        let permissions = try FileManager.default.attributesOfItem(atPath: copy.url.path)[.posixPermissions] as? NSNumber
-        #expect(permissions?.intValue == 0o600)
+        let rawPermissions = try FileManager.default.attributesOfItem(atPath: copy.url.path)[.posixPermissions]
+        let permissions = (rawPermissions as? NSNumber)?.intValue ?? (rawPermissions as? Int)
+        #expect(permissions == 0o600)
         #expect(throws: CompanionStructuredPreviewError.self) { try CompanionHTMLPreviewPolicy.document(source + "é") }
         #expect(throws: CompanionStructuredPreviewError.self) { try CompanionHTMLTemporaryCopy.create(source + "é") }
     }

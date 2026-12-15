@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 import Testing
 import ClubhouseTransport
 @testable import CompanionDomain

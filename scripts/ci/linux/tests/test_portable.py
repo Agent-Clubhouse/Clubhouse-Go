@@ -117,6 +117,14 @@ class PortableControls(unittest.TestCase):
     def test_comments_not_declared_and_real_parameterized_names_are(self):
         self.assertEqual(portable.declarations('// @Test func fake() {}\n@Test(arguments: [1,2])\nfunc real(_ a: Int) {}'), ['real'])
 
+    def test_release_only_if_not_debug_declarations_are_excluded_from_debug_discovery(self):
+        source = (
+            '#if !DEBUG\n@Test func releaseOnly() {}\n#else\n@Test func debugBranch() {}\n#endif\n'
+            '#if !DEBUG\n#if os(Linux)\n@Test func nestedReleaseOnly() {}\n#endif\n#endif\n'
+            '#if DEBUG\n@Test func debugOnly() {}\n#endif\n'
+        )
+        self.assertEqual(portable.declarations(source), ['debugBranch', 'debugOnly'])
+
     def test_nonempty_passing_discovered_run_required(self):
         good = {'exit_code': 0, 'test_summaries': [('1', '1', 'passed')]}
         self.assertTrue(portable.test_verdict(good, 'Suite/actual()', ['actual'], '✔ Test actual() passed after 0.001 seconds.')['passed'])

@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 import Observation
 
 /// iOS mapping: desktop docs/html-preview-policy.md at b515840c; the phone renders local HTML in isolation.
