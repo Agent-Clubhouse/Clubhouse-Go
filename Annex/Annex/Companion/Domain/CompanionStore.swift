@@ -7,28 +7,17 @@ import Observation
 @MainActor @Observable final class CompanionStore {
     // Concrete service/persistence ownership is reviewed in docs/isolated-deinit.md.
     nonisolated deinit {}
-    var hosts: [CompanionHost] {
-        get { access(keyPath: \.hosts); return rawHosts }
-        set { setHosts(newValue, publish: true) }
-    }
-    /// Non-observable storage for `hosts` so lazy per-host/per-agent slices seed without subscribing to `hosts`
-    /// and receipt-only revision updates on identical snapshots do not trigger monolithic `store.hosts` invalidations.
-    @ObservationIgnored private var rawHosts: [CompanionHost] = []
-
-    private func setHosts(_ next: [CompanionHost], publish: Bool) {
-        let oldValue = rawHosts
-        if publish {
-            withMutation(keyPath: \.hosts) { rawHosts = next }
-            let present = !rawHosts.isEmpty
+    var hosts: [CompanionHost] = [] {
+        didSet {
+            rawHosts = hosts
+            let present = !hosts.isEmpty
             if hasHosts != present { hasHosts = present }
             reconcileFileStatHosts(previous: oldValue); rebuildProjectCatalog()
             synchronizeHostObservationStates()
-        } else {
-            rawHosts = next
-            refreshTimeDependentHostBadges(publishExpiryRevision: true)
-            refreshTimeDependentAgentGrants()
         }
     }
+    /// Non-observable mirror of `hosts` so lazy per-host/per-agent slices seed without subscribing to `hosts`.
+    @ObservationIgnored private var rawHosts: [CompanionHost] = []
     @ObservationIgnored private var hostStates: [String: CompanionHostState] = [:]
     @ObservationIgnored private var agentStates: [CompanionTarget: CompanionAgentState] = [:]
     /// Narrow presence flag so root overlays do not re-evaluate on every agent status or catalog update (#1204).
@@ -40,10 +29,6 @@ import Observation
     private(set) var needsYouBannerAgents: [CompanionNeedsYouBannerAgent] = []
     private(set) var needsYouBadgeCount: Int = 0
     private(set) var dispatcherNeedsYouBadgeCount: Int = 0
-    /// Bumped only when a previously unexpired helper or grant request expires on a silent host report,
-    /// so `attentionItems()` / `homeAttentionItems()` clear expired cards without publishing `store.hosts`.
-    private(set) var attentionExpiryRevision: UInt64 = 0
-    @ObservationIgnored private var unexpiredAttentionRequestSlots: Set<String> = []
 
     func hostState(forHostID hostID: String) -> CompanionHostState {
         if let state = hostStates[hostID] { return state }
@@ -73,26 +58,6 @@ import Observation
         hostState(forHostID: target.hostID).senderResolver
     }
 
-    /// Compares all rendered host state while ignoring local receipt-fencing revision UUIDs that
-    /// `CompanionLiveService` rotates on every snapshot (`projectStateRevision`, `appUpdateRevision`,
-    /// `appUpdateEventRevision`), preserving exact UTF-8 equality on editable Dispatcher settings.
-    private static func exactVisibleHostsEqual(_ lhs: [CompanionHost], _ rhs: [CompanionHost]) -> Bool {
-        guard lhs.count == rhs.count else { return false }
-        for (a, b) in zip(lhs, rhs) {
-            var normalizedA = a
-            var normalizedB = b
-            normalizedA.projectStateRevision = nil
-            normalizedB.projectStateRevision = nil
-            normalizedA.appUpdateRevision = b.appUpdateRevision
-            normalizedA.appUpdateEventRevision = b.appUpdateEventRevision
-            guard normalizedA == normalizedB else { return false }
-            if !CompanionHostState.exactSettingsEqual(a.dispatcherSettings, b.dispatcherSettings) {
-                return false
-            }
-        }
-        return true
-    }
-
     private func synchronizeHostObservationStates() {
         let hostsByID = Dictionary(rawHosts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for (hostID, state) in hostStates {
@@ -115,53 +80,29 @@ import Observation
             }
         }
         if needsYouBannerAgents != nextBanner { needsYouBannerAgents = nextBanner }
-        refreshTimeDependentHostBadges(publishExpiryRevision: false)
+        refreshTimeDependentHostBadges()
     }
 
     /// Recomputes time-dependent Needs-you and Dispatcher badge counts (which filter out expired
-    /// helper and grant requests) and publishes only when a count actually changes. Called on both
-    /// full and silent host snapshots so expired requests clear badges without publishing `store.hosts`.
-    private func refreshTimeDependentHostBadges(publishExpiryRevision: Bool) {
+    /// helper and grant requests) and publishes only when a count actually changes.
+    private func refreshTimeDependentHostBadges() {
         let now = clock.now()
         var nextBadge = 0
         var nextDispatcherBadge = 0
-        var nextSlots: Set<String> = []
         for host in rawHosts where host.connection.canOperate {
             for agent in host.allAgents where agent.status.needsYou {
                 nextBadge += 1
             }
             let helpers = helperRequests(on: host, now: now)
             let grants = grantRequests(on: host, now: now)
-            for helper in helpers { nextSlots.insert("helper:\(helper.requestKey)") }
-            for grant in grants { nextSlots.insert("grant:\(grant.slot)") }
             nextBadge += helpers.count + grants.count + host.dispatcherHelperPermissions.count
             let dispatcherTarget = host.dispatcher?.liveAgent?.id
             nextDispatcherBadge += (host.dispatcher?.liveAgent?.status.needsYou == true ? 1 : 0)
                 + helpers.filter { $0.agentTarget == dispatcherTarget }.count
                 + grants.filter { $0.agentTarget == dispatcherTarget }.count
         }
-        let expiredSlotsChanged = nextSlots != unexpiredAttentionRequestSlots
-        unexpiredAttentionRequestSlots = nextSlots
-        if publishExpiryRevision && expiredSlotsChanged {
-            attentionExpiryRevision &+= 1
-        }
         if needsYouBadgeCount != nextBadge { needsYouBadgeCount = nextBadge }
         if dispatcherNeedsYouBadgeCount != nextDispatcherBadge { dispatcherNeedsYouBadgeCount = nextDispatcherBadge }
-    }
-
-    /// Refreshes per-agent expiry-filtered grant slices on silent host reports, touching only agents that
-    /// currently hold cached grants and writing only when an agent's visible grant list actually changes.
-    private func refreshTimeDependentAgentGrants() {
-        let now = clock.now()
-        var hostsByID: [String: CompanionHost]?
-        for (target, state) in agentStates where !state.grantRequests.isEmpty {
-            let lookup = hostsByID ?? {
-                let built = Dictionary(rawHosts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-                hostsByID = built
-                return built
-            }()
-            state.refreshGrantRequests(target: target, host: lookup[target.hostID], now: now)
-        }
     }
     /// Initial empty storage is unknown; an actual empty report is authoritative.
     private(set) var hasReceivedHostReport = false
@@ -385,7 +326,7 @@ import Observation
     private var fileStatPairingsInFlight: Set<String> = []
     @ObservationIgnored private var fileStatWork: [CompanionFileStatScope: CompanionFileStatWork] = [:]
     @ObservationIgnored private var fileStatClock: UInt64 = 0
-    @ObservationIgnored private let clock: AnnexClock
+    @ObservationIgnored let clock: AnnexClock
     @ObservationIgnored private var remoteImages: [String: CompanionImageBytes] = [:]
     @ObservationIgnored private var remoteImageOrder: [String] = []
 
@@ -2954,11 +2895,7 @@ import Observation
                 return host
             }
             clearRemovedChats(in: hosts)
-            if Self.exactVisibleHostsEqual(rawHosts, hosts) {
-                setHosts(hosts, publish: false)
-            } else {
-                setHosts(hosts, publish: true)
-            }
+            self.hosts = hosts
             let linkSources = hosts.filter { $0.canLinkProjects && $0.projectLinks != nil }
             let connectedLinkSources = linkSources.filter { $0.connection.canOperate }
             let eligibleLinkSources = connectedLinkSources.isEmpty ? linkSources : connectedLinkSources

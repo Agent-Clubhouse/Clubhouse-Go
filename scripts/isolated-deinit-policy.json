@@ -120,6 +120,7 @@
           "helperRequestsInFlight": "Set < String >",
           "historyGenerations": "[ CompanionTarget : HistoryLoadOwner ]",
           "homeDecisionItems": "[ CompanionTarget : [ CompanionTimelineItem ] ]",
+          "hosts": "[ CompanionHost ]",
           "imagesRefused": "[ CompanionTarget : String ]",
           "isShutDown": "Bool",
           "justCreated": "CompanionTarget ?",
@@ -184,9 +185,7 @@
           "helperRoutingLabelsByHost": "[ String : CompanionHelperRouting . Labels ]",
           "needsYouBannerAgents": "[ CompanionNeedsYouBannerAgent ]",
           "needsYouBadgeCount": "Int",
-          "dispatcherNeedsYouBadgeCount": "Int",
-          "attentionExpiryRevision": "UInt64",
-          "unexpiredAttentionRequestSlots": "Set < String >"
+          "dispatcherNeedsYouBadgeCount": "Int"
         },
         "storageMacros": [
           "@ Observable"

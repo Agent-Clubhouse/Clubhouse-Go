@@ -145,17 +145,30 @@ import Testing
         #expect(resolverFired == 1)
     }
 
-    @Test func unchangedHostsSnapshotDoesNotPublishStoreHostsOrMetadata() {
+    @Test func unchangedHostsSnapshotPublishesStoreHostsWithoutInvalidatingNarrowSlices() {
         var (store, hosts, openTarget, _) = makeFixture()
 
         nonisolated(unsafe) var hostsFired = 0
+        nonisolated(unsafe) var narrowFired = 0
         withObservationTracking {
             _ = store.hosts
+        } onChange: {
+            hostsFired += 1
+        }
+        withObservationTracking {
             _ = store.hasReceivedHostReport
             _ = store.agent(for: openTarget)
             _ = store.hostMetadata(for: openTarget)
+            _ = store.senderResolver(for: openTarget)
+            _ = store.projectName(for: openTarget)
+            _ = store.grantRequests(for: openTarget)
+            _ = store.needsYouBannerAgents
+            _ = store.needsYouBadgeCount
+            _ = store.dispatcherNeedsYouBadgeCount
+            _ = store.hostThemes
+            _ = store.helperRoutingLabelsByHost
         } onChange: {
-            hostsFired += 1
+            narrowFired += 1
         }
 
         var latestProjectRevision: UUID?
@@ -170,14 +183,10 @@ import Testing
             latestAppUpdateRevision = updateRevision
             store.apply(.hosts(hosts))
         }
-        #expect(hostsFired == 0, "Re-applying an identical hosts snapshot (even with rotated receipt revisions) must not publish store.hosts or metadata")
-        #expect(store.hosts.first?.projectStateRevision == latestProjectRevision, "Receipt-fencing projectStateRevision must still advance on identical snapshots")
-        #expect(store.hosts.first?.appUpdateRevision == latestAppUpdateRevision, "Receipt-fencing appUpdateRevision must still advance on identical snapshots")
-
-        // Negative control: a real change in the snapshot DOES publish store.hosts.
-        hosts[0].projects[0].agents[1].status = .working
-        store.apply(.hosts(hosts))
-        #expect(hostsFired == 1)
+        #expect(hostsFired == 1, "Every .hosts report publishes store.hosts as on main")
+        #expect(narrowFired == 0, "Identical/receipt-only snapshots must not invalidate narrow per-host, per-agent, or banner slices")
+        #expect(store.hosts.first?.projectStateRevision == latestProjectRevision)
+        #expect(store.hosts.first?.appUpdateRevision == latestAppUpdateRevision)
     }
 
     private func makeExpiringGrantFixture() -> (
@@ -229,7 +238,7 @@ import Testing
         return (clock, store, hosts, expiry)
     }
 
-    @Test func expiredGrantUpdatesCachedBadgesOnSilentResnapshot() {
+    @Test func expiredGrantUpdatesCachedBadgesOnResnapshot() {
         var (clock, store, hosts, _) = makeExpiringGrantFixture()
         #expect(store.needsYouBadgeCount == 2)
         #expect(store.dispatcherNeedsYouBadgeCount == 1)
@@ -248,7 +257,7 @@ import Testing
         hosts[0].appUpdateRevision = UUID()
         store.apply(.hosts(hosts))
 
-        #expect(hostsFired == 0, "Identical post-expiry snapshot must still avoid publishing monolithic store.hosts")
+        #expect(hostsFired == 1, "Receipt-only host reports publish store.hosts as on main")
         #expect(badgeFired == 1, "Expired grant must update and publish needsYouBadgeCount")
         #expect(dispatcherBadgeFired == 1, "Expired dispatcher grant must update and publish dispatcherNeedsYouBadgeCount")
         #expect(store.needsYouBadgeCount == 0)
@@ -256,7 +265,7 @@ import Testing
         #expect(store.needsYouCount(now: clock.clock.now()) == 0)
     }
 
-    @Test func unexpiredGrantResnapshotPublishesNoBadgeOrHostInvalidation() {
+    @Test func unexpiredGrantResnapshotPublishesNoBadgeInvalidation() {
         var (clock, store, hosts, _) = makeExpiringGrantFixture()
         #expect(store.needsYouBadgeCount == 2)
         #expect(store.dispatcherNeedsYouBadgeCount == 1)
@@ -276,16 +285,14 @@ import Testing
             store.apply(.hosts(hosts))
         }
 
-        #expect(hostsFired == 0)
+        #expect(hostsFired == 1)
         #expect(badgeFired == 0, "Unchanged badge counts must not publish needsYouBadgeCount")
         #expect(dispatcherBadgeFired == 0, "Unchanged dispatcher badge counts must not publish dispatcherNeedsYouBadgeCount")
         #expect(store.needsYouBadgeCount == 2)
         #expect(store.dispatcherNeedsYouBadgeCount == 1)
     }
 
-    @Test func expiredAgentGrantInvalidatesPerAgentQueryOnSilentAndPublishedBystanderReports() {
-        // (a) Silent post-expiry re-snapshot (with rotated receipt revisions, matching LiveService):
-        //     per-agent grantRequests(for:now:) observer fires and returns empty, while store.hosts stays silent.
+    @Test func expiredAgentGrantInvalidatesPerAgentQueryOnReceiptAndBystanderReportsAndFiltersDefaultRead() {
         let origin = Date(timeIntervalSince1970: 1_800_000_000)
         let expiry = origin.addingTimeInterval(60)
         let laterExpiry = origin.addingTimeInterval(300)
@@ -345,37 +352,42 @@ import Testing
             hosts[0].appUpdateRevision = UUID()
             store.apply(.hosts(hosts))
         }
+        #expect(preExpiryHostsFired == 1, "Every .hosts report publishes store.hosts as on main")
         #expect(preExpiryFiredA == 0, "Unexpired identical reports must not invalidate worker A grant observer")
         #expect(preExpiryFiredB == 0, "Unexpired identical reports must not invalidate worker B grant observer")
-        #expect(preExpiryHostsFired == 0)
 
-        // (a) & (d) Advance past worker A's expiry (while worker B is still unexpired) and re-apply identical
-        //           hosts with rotated receipt UUIDs: worker A fires and clears; worker B has 0 invalidations;
-        //           store.hosts stays silent; attentionItems(now:) also invalidates so Home/Needs you clear.
+        // (e) Default query after advancing past T with NO new report must filter at clock.now() and return []
+        //     (for example when reopening a chat after expiry without waiting for a new snapshot).
         nonisolated(unsafe) var firedA = 0
         nonisolated(unsafe) var firedB = 0
-        nonisolated(unsafe) var silentHostsFired = 0
-        nonisolated(unsafe) var attentionFired = 0
         withObservationTracking { _ = store.grantRequests(for: workerA, now: clock.clock.now()) } onChange: { firedA += 1 }
         withObservationTracking { _ = store.grantRequests(for: workerB, now: clock.clock.now()) } onChange: { firedB += 1 }
-        withObservationTracking { _ = store.hosts } onChange: { silentHostsFired += 1 }
-        withObservationTracking { _ = store.attentionItems(now: clock.clock.now()) } onChange: { attentionFired += 1 }
 
         clock.advance(by: .seconds(50)) // t = +65s (> 60s expiry of grantA, < 300s expiry of grantB)
+        #expect(store.grantRequests(for: workerA).isEmpty, "Default grantRequests(for:) must filter at clock.now() even before a new report arrives")
+        #expect(store.grantRequests(for: workerB).map(\.id) == ["grant-b"])
+
+        // (a) & (d) Re-apply identical hosts with rotated receipt UUIDs: worker A fires and clears;
+        //           worker B has 0 invalidations; attentionItems(now:) also updates via store.hosts.
+        nonisolated(unsafe) var hostsFiredAfterA = 0
+        nonisolated(unsafe) var attentionFired = 0
+        withObservationTracking { _ = store.hosts } onChange: { hostsFiredAfterA += 1 }
+        withObservationTracking { _ = store.attentionItems(now: clock.clock.now()) } onChange: { attentionFired += 1 }
+
         hosts[0].projectStateRevision = UUID()
         hosts[0].appUpdateRevision = UUID()
         store.apply(.hosts(hosts))
 
-        #expect(silentHostsFired == 0, "Silent post-expiry snapshot must not publish monolithic store.hosts")
-        #expect(firedA == 1, "Expired grant on silent snapshot must fire worker A grant observer")
+        #expect(hostsFiredAfterA == 1)
+        #expect(firedA == 1, "Post-expiry identical snapshot must fire worker A grant observer")
         #expect(store.grantRequests(for: workerA, now: clock.clock.now()).isEmpty)
         #expect(store.grantRequests(for: workerA).isEmpty)
         #expect(firedB == 0, "Another agent's grant expiring must not invalidate worker B")
         #expect(store.grantRequests(for: workerB, now: clock.clock.now()).map(\.id) == ["grant-b"])
-        #expect(attentionFired == 1, "Silent post-expiry snapshot must invalidate attentionItems so Needs you / Home clear")
+        #expect(attentionFired == 1)
         #expect(store.attentionItems(now: clock.clock.now()).compactMap(\.grantRequest).map(\.id) == ["grant-b"])
 
-        // (b) Now advance past worker B's expiry and deliver a PUBLISHED bystander status tick (raw grant array
+        // (b) Now advance past worker B's expiry and deliver a published bystander status tick (raw grant array
         //     unchanged, bystander agent status changes): worker B's grant observer must still fire and clear,
         //     while worker A (already empty) must NOT invalidate.
         nonisolated(unsafe) var firedAOnBystander = 0
@@ -386,6 +398,7 @@ import Testing
         withObservationTracking { _ = store.hosts } onChange: { publishedHostsFired += 1 }
 
         clock.advance(by: .seconds(250)) // t = +315s (> 300s expiry of grantB)
+        #expect(store.grantRequests(for: workerB).isEmpty, "Default grantRequests(for:) must return [] immediately after expiry")
         hosts[0].projects[0].agents[2].status = .working
         hosts[0].projectStateRevision = UUID()
         hosts[0].appUpdateRevision = UUID()
@@ -398,7 +411,7 @@ import Testing
         #expect(firedAOnBystander == 0, "Worker B expiring must not invalidate worker A")
     }
 
-    @Test func expiredHelperRequestInvalidatesAttentionItemsAndBadgesOnSilentResnapshot() {
+    @Test func expiredHelperRequestUpdatesAttentionItemsAndBadgesOnResnapshot() {
         let origin = Date(timeIntervalSince1970: 1_800_000_000)
         let expiry = origin.addingTimeInterval(60)
         let clock = AnnexManualClock(origin: origin)
@@ -430,38 +443,29 @@ import Testing
         #expect(store.attentionItems(now: clock.clock.now()).compactMap(\.helperRequest).map(\.id) == ["helper-req-1"])
         #expect(store.homeAttentionItems(now: clock.clock.now()).compactMap(\.helperRequest).map(\.id) == ["helper-req-1"])
 
-        // Pre-expiry identical re-snapshots cause 0 invalidations.
-        nonisolated(unsafe) var preAttentionFired = 0
+        // Pre-expiry identical re-snapshots publish store.hosts as on main, while cached badge stays at 0 invalidations.
         nonisolated(unsafe) var preBadgeFired = 0
-        nonisolated(unsafe) var preHostsFired = 0
-        withObservationTracking { _ = store.attentionItems(now: clock.clock.now()) } onChange: { preAttentionFired += 1 }
         withObservationTracking { _ = store.needsYouBadgeCount } onChange: { preBadgeFired += 1 }
-        withObservationTracking { _ = store.hosts } onChange: { preHostsFired += 1 }
 
         clock.advance(by: .seconds(15))
         hosts[0].projectStateRevision = UUID()
         hosts[0].appUpdateRevision = UUID()
         store.apply(.hosts(hosts))
-        #expect(preAttentionFired == 0)
         #expect(preBadgeFired == 0)
-        #expect(preHostsFired == 0)
 
-        // Post-expiry identical re-snapshot clears attentionItems, homeAttentionItems, and badges while keeping store.hosts silent.
+        // Post-expiry re-snapshot clears attentionItems, homeAttentionItems, and badges.
         nonisolated(unsafe) var postAttentionFired = 0
         nonisolated(unsafe) var postHomeAttentionFired = 0
         nonisolated(unsafe) var postBadgeFired = 0
-        nonisolated(unsafe) var postHostsFired = 0
         withObservationTracking { _ = store.attentionItems(now: clock.clock.now()) } onChange: { postAttentionFired += 1 }
         withObservationTracking { _ = store.homeAttentionItems(now: clock.clock.now()) } onChange: { postHomeAttentionFired += 1 }
         withObservationTracking { _ = store.needsYouBadgeCount } onChange: { postBadgeFired += 1 }
-        withObservationTracking { _ = store.hosts } onChange: { postHostsFired += 1 }
 
         clock.advance(by: .seconds(50))
         hosts[0].projectStateRevision = UUID()
         hosts[0].appUpdateRevision = UUID()
         store.apply(.hosts(hosts))
 
-        #expect(postHostsFired == 0)
         #expect(postAttentionFired == 1)
         #expect(postHomeAttentionFired == 1)
         #expect(postBadgeFired == 1)

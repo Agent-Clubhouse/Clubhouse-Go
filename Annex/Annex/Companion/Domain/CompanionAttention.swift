@@ -446,7 +446,6 @@ extension CompanionStore {
 
     private func attentionItems(now: Date, decisions: [CompanionTarget: [CompanionTimelineItem]]?,
                                 includesDispatcherHelpers: Bool = true) -> [CompanionAttentionItem] {
-        _ = attentionExpiryRevision
         var items: [CompanionAttentionItem] = []
         for host in hosts where host.connection.canOperate {
             if includesDispatcherHelpers {
@@ -490,7 +489,7 @@ extension CompanionStore {
 
     /// The Needs you badge: agents waiting on you on a connected desktop, helper and grant requests, and Dispatcher
     /// helpers' permission requests.
-    var needsYouCount: Int { needsYouCount(now: Date()) }
+    var needsYouCount: Int { needsYouCount(now: clock.now()) }
 
     func needsYouCount(now: Date) -> Int {
         let operable = hosts.filter(\.connection.canOperate)
@@ -510,9 +509,9 @@ extension CompanionStore {
     /// Chat shows the same waiting rows as Needs you, scoped to this agent's full desktop/project identity.
     func grantRequests(for target: CompanionTarget, now: Date? = nil) -> [CompanionGrantRequest] {
         let state = agentState(for: target)
-        let current = state.grantRequests
-        guard let now else { return current }
-        return state.allGrantRequests.filter { !$0.isExpired(at: now) }
+        _ = state.grantRequests
+        let currentNow = now ?? clock.now()
+        return state.allGrantRequests.filter { !$0.isExpired(at: currentNow) }
     }
 
     /// A desktop's waiting helper requests, when it can take answers: unexpired ones whose agent is listed.
