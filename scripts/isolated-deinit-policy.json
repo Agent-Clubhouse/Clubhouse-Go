@@ -651,6 +651,37 @@
         "storageMacros": []
       }
     },
+    "CompanionContentReferenceCache": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Domain/CompanionContent.swift",
+      "reason": "Bounded LRU per-item cache for CompanionContentReference.references(in:) (#1223): NSLock plus String-keyed value Entry map (String text, [CompanionContentReference] images/references, Bool streaming, Int cost, UInt64 lastAccess), UInt64 LRU accessClock and Int limits/counters. No view, callback, task, service or transport is retained. Every access is locked; empty nonisolated deinit performs no cleanup or actor work.",
+      "surface": {
+        "bases": [
+          "@ unchecked Sendable"
+        ],
+        "nestedValueProperties": {
+          "CompanionContentReferenceCache.Entry": {
+            "cost": "Int",
+            "images": "[ CompanionContentReference ]",
+            "lastAccess": "UInt64",
+            "references": "[ CompanionContentReference ]",
+            "streaming": "Bool",
+            "text": "String"
+          }
+        },
+        "properties": {
+          "accessClock": "UInt64",
+          "entries": "[ String : Entry ]",
+          "hits": "Int",
+          "lock": "NSLock",
+          "maxBytes": "Int",
+          "maxEntries": "Int",
+          "misses": "Int",
+          "retainedBytes": "Int"
+        },
+        "storageMacros": []
+      }
+    },
     "CompanionStreamingRenderCache": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Domain/CompanionStreamingRenderCache.swift",
