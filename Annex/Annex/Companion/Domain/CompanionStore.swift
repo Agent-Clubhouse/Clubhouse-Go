@@ -430,16 +430,19 @@ import Observation
         approvalAttempts.removeAll()
         grantAnswerAttempts.removeAll()
         grantRequestsInFlight.removeAll()
-        for index in hosts.indices {
-            hosts[index].canUpdateApp = false
-            hosts[index].canCheckAppUpdate = false
-            hosts[index].appUpdate = nil
-            hosts[index].appUpdateError = nil
-            hosts[index].appUpdateOutcome = nil
-            hosts[index].controlEpoch = nil
-            hosts[index].canAnswerGrantRequests = false
-            hosts[index].grantRequests.removeAll()
+        var retiredHosts = hosts
+        for index in retiredHosts.indices {
+            retiredHosts[index].canUpdateApp = false
+            retiredHosts[index].canCheckAppUpdate = false
+            retiredHosts[index].appUpdate = nil
+            retiredHosts[index].appUpdateError = nil
+            retiredHosts[index].appUpdateOutcome = nil
+            retiredHosts[index].controlEpoch = nil
+            retiredHosts[index].canAnswerGrantRequests = false
+            retiredHosts[index].grantRequests.removeAll()
         }
+        // Publish the fully retired snapshot after the shutdown fences and attempt cleanup above.
+        if !retiredHosts.isEmpty { hosts = retiredHosts }
     }
 
     func agentBuffer(for target: CompanionTarget) async throws -> AnnexAgentBuffer {
