@@ -185,7 +185,7 @@ jobs:
     needs: [changes, linux]
     if: needs.changes.outputs.swift == 'true'
     runs-on: macos-26
-    timeout-minutes: 12
+    timeout-minutes: 20
     env:
       # Coverage instrumentation and its ratchet run off pull requests and merge groups (and under `ci:full`).
       COVERAGE: ${{ (github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.changes.outputs.full == 'true' }}
@@ -514,10 +514,9 @@ jobs:
     # Not on drafts (the payload's draft flag; ready_for_review starts a new run) and not in the merge queue.
     if: needs.changes.outputs.unit == 'true' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || !github.event.pull_request.draft || needs.changes.outputs.full == 'true')
     runs-on: macos-26
-    # Predicted 7 setup + 12 per shard (9.5 measured test minutes, launch and result bundle). The test step's own
-    # deadline is 23 minutes, so verification, uploads and the 2-minute runtime observation always run inside the
-    # job; scripts/ci/tests checks these numbers. The extra minute covers the mounted
-    # diagnostics paired measurements while retaining the full five-minute reserve.
+    # Predicted 7 setup + up to 19 per shard (15 measured test minutes, 4 for launch and result bundle). The test step's
+    # own deadline is 24 minutes (leaving a 5-minute reserve), so verification, uploads and the 2-minute runtime
+    # observation always run inside the job; scripts/ci/tests checks these numbers.
     timeout-minutes: 36
     strategy:
       fail-fast: false

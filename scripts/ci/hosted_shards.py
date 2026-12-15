@@ -2,8 +2,8 @@
 """Split the hosted ClubhouseGoTests bundle into two balanced shards, every test exactly once (#975).
 
 The serial bundle (about 17-18 minutes of XCTest, then 2.3 of Swift Testing, plus launch and result-bundle time) no
-longer fit the 22-minute test step, and the Swift Testing run that comes last was the part cut off. Each shard has a 23-minute step deadline, including the mounted diagnostics
-measurements, while retaining the five-minute reserve.
+longer fit the 22-minute test step, and the Swift Testing run that comes last was the part cut off. Each shard now
+has a 24-minute step deadline with a 5-minute reserve.
 
 - Shard 1 runs an explicit `-only-testing` list of XCTest classes.
 - Shard 2 runs the whole bundle with `-skip-testing` for exactly those classes, so every other XCTest class, every
