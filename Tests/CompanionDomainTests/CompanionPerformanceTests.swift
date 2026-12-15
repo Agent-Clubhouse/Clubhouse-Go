@@ -23,13 +23,13 @@ import ClubhouseTransport
         }
     }
 
-    private func writeForeignSnapshotInParallel() throws {
-        let written = DispatchSemaphore(value: 0)
-        DispatchQueue.global().async {
-            AnnexPerformanceIngress.shared.snapshotDecoded(bytes: 48, nanoseconds: 1_000)
-            written.signal()
+    private func writeForeignSnapshotInParallel() async {
+        await withCheckedContinuation { (written: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global().async {
+                AnnexPerformanceIngress.shared.snapshotDecoded(bytes: 48, nanoseconds: 1_000)
+                written.resume()
+            }
         }
-        try #require(written.wait(timeout: .now() + 5) == .success)
     }
 
     @Test func parallelTransportWorkspaceCannotContaminateOwnedQuietOrDisabledChecks() async throws {
@@ -39,7 +39,7 @@ import ClubhouseTransport
             await CompanionPerformance.activate(true)
             _ = CompanionPerformance.drain(store: store, lowPower: false, thermal: 0)
             AnnexPerformanceIngress.shared.setActive(true)
-            try writeForeignSnapshotInParallel()
+            await writeForeignSnapshotInParallel()
             let quiet = CompanionPerformance.drain(store: store, lowPower: false, thermal: 0)
             print("PERF_INGRESS_ISOLATION quietRecords=\(quiet.count) workspaceSnapshots=\(quiet.compactMap(\.workspace).reduce(0) { $0 + $1.snapshotCount }) workspaceBytes=\(quiet.compactMap(\.workspace).reduce(0) { $0 + $1.snapshotBytes })")
             try #require(quiet.isEmpty)
@@ -189,5 +189,4 @@ import ClubhouseTransport
             await CompanionPerformance.activate(false)
         }
     }
-
 }
