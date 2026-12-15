@@ -1,4 +1,5 @@
 import SwiftUI
+import ClubhouseTransport
 
 extension EnvironmentValues {
     @Entry var companionComposerFitsGrantFooter = false

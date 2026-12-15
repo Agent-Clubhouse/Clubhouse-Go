@@ -1,4 +1,5 @@
 import SwiftUI
+import ClubhouseTransport
 
 struct CompanionQuestionCard: View {
     @Environment(\.companionPerformanceCounter) private var performanceCounter
