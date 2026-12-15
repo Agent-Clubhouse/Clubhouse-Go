@@ -117,6 +117,6 @@ extension CompanionStore {
 
     func projectName(for target: CompanionTarget) -> String? {
         if isDispatcher(target) { return CompanionDispatcher.name }
-        return projectEntry(containing: .init(hostID: target.hostID, projectID: target.projectID))?.project.name
+        return hostState(forHostID: target.hostID).projectNames[target.projectID]
     }
 }

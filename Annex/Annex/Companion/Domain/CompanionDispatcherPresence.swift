@@ -64,7 +64,7 @@ struct CompanionDispatcherReplyCheckpoint: Equatable {
     }
 }
 
-struct CompanionDispatcherReplies {
+struct CompanionDispatcherReplies: Equatable {
     private var checkpoints: [String: CompanionDispatcherReplyCheckpoint] = [:]
     private(set) var unreadHostIDs: Set<String> = []
 
