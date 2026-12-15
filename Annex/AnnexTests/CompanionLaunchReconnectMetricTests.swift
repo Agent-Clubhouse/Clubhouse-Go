@@ -9,14 +9,19 @@ import os
 /// probing or reading at once. Each run logs `LAUNCH_METRIC` / `RECONNECT_METRIC` and emits a signpost interval
 /// (subsystem `ClubhouseGo.Tests`, category `LaunchMetrics`) for Instruments.
 private actor MetricSocket: AnnexWebSocket {
+    private let completeSnapshot: Bool
     private var initial = true
     private var pending: CheckedContinuation<Data, Error>?
     private var closed = false
+    init(completeSnapshot: Bool = true) { self.completeSnapshot = completeSnapshot }
     func receive() async throws -> Data {
         guard !closed else { throw AnnexTransportError.disconnected }
         if initial {
             initial = false
-            return Data(#"{"type":"snapshot","payload":{"lastSeq":0,"projects":[],"agents":{}}}"#.utf8)
+            if completeSnapshot {
+                return Data(#"{"type":"snapshot","payload":{"lastSeq":0,"projects":[{"id":"p1","name":"One"},{"id":"p2","name":"Two"}],"agents":{"p1":[],"p2":[]}}}"#.utf8)
+            }
+            return Data(#"{"type":"snapshot","payload":{"lastSeq":0,"projects":[{"id":"p1","name":"One"},{"id":"p2","name":"Two"}]}}"#.utf8)
         }
         return try await withCheckedThrowingContinuation { pending = $0 }
     }
@@ -32,19 +37,23 @@ private actor MetricSocket: AnnexWebSocket {
 private actor MetricNetwork {
     let latency: Duration
     let probeLatency: Duration
+    let completeSnapshot: Bool
     private let identities: [String: AnnexPairingIdentity]
     private let pins: [String: AnnexCertificatePin]
     private(set) var reads: [String: [String: Int]] = [:]
     private(set) var lastActivity = ContinuousClock.now
     private var active: [String: Int] = [:]
+    var hasActiveRequests: Bool { active.values.contains { $0 > 0 } }
     private(set) var mostDesktopsAtOnce = 0
     private var probing: Set<String> = []
     /// Desktops whose saved route was being probed at the same moment: 1 when restore goes one computer at a time.
     private(set) var mostProbingAtOnce = 0
     private var sockets: [MetricSocket] = []
 
-    init(latency: Duration, probeLatency: Duration, identities: [String: AnnexPairingIdentity], pins: [String: AnnexCertificatePin]) {
-        self.latency = latency; self.probeLatency = probeLatency; self.identities = identities; self.pins = pins
+    init(latency: Duration, probeLatency: Duration, completeSnapshot: Bool = true,
+         identities: [String: AnnexPairingIdentity], pins: [String: AnnexCertificatePin]) {
+        self.latency = latency; self.probeLatency = probeLatency; self.completeSnapshot = completeSnapshot
+        self.identities = identities; self.pins = pins
     }
 
     private func begin(_ address: String, _ kind: String) {
@@ -83,7 +92,7 @@ private actor MetricNetwork {
         begin(address, "ws")
         try? await Task.sleep(for: latency)
         end(address)
-        let socket = MetricSocket()
+        let socket = MetricSocket(completeSnapshot: completeSnapshot)
         sockets.append(socket)
         return socket
     }
@@ -121,7 +130,7 @@ private struct MetricIO: AnnexIO {
         let addresses: [String]
     }
 
-    private func makeFixture() async throws -> Fixture {
+    private func makeFixture(completeSnapshot: Bool = true) async throws -> Fixture {
         var identities: [String: AnnexPairingIdentity] = [:]
         var pins: [String: AnnexCertificatePin] = [:]
         let pairings = MemoryAnnexPairingStore()
@@ -138,7 +147,8 @@ private struct MetricIO: AnnexIO {
             await pairings.save(AnnexSavedPairing(host: host, alias: "Desktop \(index)", routes: [try AnnexEndpoint(host: "127.0.0.\(41 + index)", port: 8443)],
                                                   identity: try AnnexClientIdentity.ephemeral(), credential: try AnnexCredential(bearerToken: "fixture-\(index)")))
         }
-        let network = MetricNetwork(latency: .milliseconds(25), probeLatency: .milliseconds(150), identities: identities, pins: pins)
+        let network = MetricNetwork(latency: .milliseconds(25), probeLatency: .milliseconds(150),
+                                    completeSnapshot: completeSnapshot, identities: identities, pins: pins)
         let registry = AnnexTransportRegistry(credentials: credentials, pairings: pairings, pairingIO: { _, _ in MetricIO(network: network) })
         CompanionSceneTestSupport.probeRoute = { try await network.probe($0) }
         let runtime = CompanionRuntime(registry: registry, persistsDrafts: false)
@@ -151,18 +161,56 @@ private struct MetricIO: AnnexIO {
         return .init(runtime: runtime, network: network, addresses: addresses)
     }
 
-    /// Every desktop connected, and no request for `quiet`. Returns when the last request ended.
-    private func waitForQuiet(_ fixture: Fixture, quiet: Duration = .milliseconds(200), timeout: Duration = .seconds(10)) async throws -> ContinuousClock.Instant {
+    /// Wait until every desktop is connected with its catalog loaded and at least the expected reads recorded,
+    /// then confirm no further requests arrive during `quiet` so duplicate reads are still caught (#1244).
+    /// Returns when the last request ended.
+    private func waitForQuiet(_ fixture: Fixture, probes: Int = 1, expectRestCatalog: Bool = false,
+                              quiet: Duration = .milliseconds(200), timeout: Duration = .seconds(15),
+                              file: StaticString = #filePath, line: UInt = #line) async throws -> ContinuousClock.Instant {
+        var expected: [String: Int] = ["identity": 1, "capabilities": 1, "ws": 1, "probe": probes]
+        if expectRestCatalog {
+            expected["projects"] = 1
+            expected["agents"] = 2
+        }
         let deadline = ContinuousClock.now + timeout
+        var reachedExpected = false
         while ContinuousClock.now < deadline {
             let hosts = fixture.runtime.store.hosts
+            let reads = await fixture.network.reads
+            let active = await fixture.network.hasActiveRequests
+            let ready = hosts.count == Self.desktops
+                && hosts.allSatisfy { $0.connection == .connected && $0.projects.count == 2 }
+            let readsComplete = fixture.addresses.allSatisfy { address in
+                let counts = reads[address] ?? [:]
+                return expected.allSatisfy { key, minimum in counts[key, default: 0] >= minimum }
+            }
+            if ready && readsComplete && !active {
+                reachedExpected = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        if !reachedExpected {
+            let hosts = fixture.runtime.store.hosts
+            let reads = await fixture.network.reads
+            let summary = fixture.addresses.map { "\($0)=\(reads[$0] ?? [:])" }.joined(separator: ", ")
+            XCTFail("Desktops never reached expected reads (expected \(expected)); connections=\(hosts.map(\.connection)) projectCounts=\(hosts.map(\.projects.count)) reads=[\(summary)]",
+                    file: file, line: line)
+            throw AnnexTransportError.disconnected
+        }
+        // Short quiet window after expected reads complete so duplicate reads still land before exact assertions.
+        let quietDeadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < quietDeadline {
             let last = await fixture.network.lastActivity
-            if hosts.count == Self.desktops, hosts.allSatisfy({ $0.connection == .connected }), ContinuousClock.now - last >= quiet {
+            let active = await fixture.network.hasActiveRequests
+            if !active, ContinuousClock.now - last >= quiet {
                 return last
             }
             try await Task.sleep(for: .milliseconds(5))
         }
-        XCTFail("Desktops never connected and went quiet: \(fixture.runtime.store.hosts.map(\.connection))")
+        let reads = await fixture.network.reads
+        let summary = fixture.addresses.map { "\($0)=\(reads[$0] ?? [:])" }.joined(separator: ", ")
+        XCTFail("Desktops never went quiet after expected reads; reads=[\(summary)]", file: file, line: line)
         throw AnnexTransportError.disconnected
     }
 
@@ -170,17 +218,29 @@ private struct MetricIO: AnnexIO {
         Int(duration.components.seconds * 1000 + duration.components.attoseconds / 1_000_000_000_000_000)
     }
 
-    /// One connection's reads per desktop: one identity, one capability document, one socket, one project list and
-    /// each project's agents, with no duplicates.
-    private func assertOneConnectionEach(_ fixture: Fixture, probes: Int, file: StaticString = #filePath, line: UInt = #line) async {
+    /// One connection's reads per desktop: one identity, one capability document, one socket, and either
+    /// zero REST catalog reads when the WebSocket snapshot is complete (#1220) or one project list and
+    /// each project's agents when falling back to REST on an incomplete snapshot (#1244).
+    private func assertOneConnectionEach(_ fixture: Fixture, probes: Int, expectRestCatalog: Bool = false,
+                                         file: StaticString = #filePath, line: UInt = #line) async {
+        let hosts = fixture.runtime.store.hosts
+        XCTAssertEqual(hosts.count, Self.desktops, "All saved desktops must appear", file: file, line: line)
+        for host in hosts {
+            XCTAssertEqual(host.projects.map(\.id), ["p1", "p2"], "\(host.name) projects visible", file: file, line: line)
+        }
         let reads = await fixture.network.reads
         for address in fixture.addresses {
             let counts = reads[address] ?? [:]
             XCTAssertEqual(counts["identity"], 1, "\(address) identity", file: file, line: line)
             XCTAssertEqual(counts["capabilities"], 1, "\(address) capabilities: the refresh reuses the connect's", file: file, line: line)
             XCTAssertEqual(counts["ws"], 1, "\(address) sockets", file: file, line: line)
-            XCTAssertEqual(counts["projects"], 1, "\(address) projects", file: file, line: line)
-            XCTAssertEqual(counts["agents"], 2, "\(address) agents", file: file, line: line)
+            if expectRestCatalog {
+                XCTAssertEqual(counts["projects"], 1, "\(address) projects", file: file, line: line)
+                XCTAssertEqual(counts["agents"], 2, "\(address) agents", file: file, line: line)
+            } else {
+                XCTAssertNil(counts["projects"], "\(address) complete snapshot skips redundant REST projects read", file: file, line: line)
+                XCTAssertNil(counts["agents"], "\(address) complete snapshot skips redundant REST agents reads", file: file, line: line)
+            }
             XCTAssertEqual(counts["probe"], probes, "\(address) saved-route probes", file: file, line: line)
         }
     }
@@ -216,6 +276,15 @@ private struct MetricIO: AnnexIO {
         let probing = await fixture.network.mostProbingAtOnce
         print("RECONNECT_METRIC desktops=\(Self.desktops) reconnect_to_quiet_ms=\(elapsed) most_desktops_at_once=\(together) most_probing_at_once=\(probing)")
         await assertOneConnectionEach(fixture, probes: 1)
+        XCTAssertEqual(probing, Self.desktops, "Every desktop probes its routes alongside the others")
+    }
+
+    func testIncompleteSnapshotFallsBackToOneProjectAndTwoAgentReadsPerDesktop() async throws {
+        let fixture = try await makeFixture(completeSnapshot: false)
+        await fixture.runtime.start()
+        _ = try await waitForQuiet(fixture, probes: 1, expectRestCatalog: true)
+        await assertOneConnectionEach(fixture, probes: 1, expectRestCatalog: true)
+        let probing = await fixture.network.mostProbingAtOnce
         XCTAssertEqual(probing, Self.desktops, "Every desktop probes its routes alongside the others")
     }
 }
