@@ -321,6 +321,431 @@ import SwiftUI
         XCTAssertEqual(measuredHeight, collapsedHeight, accuracy: 2,
                        "Collapsing expansion.open must hide child tools on `.equatable()` CompanionToolGroupCard")
     }
+
+    /// Regression for #1260 P2: rotating/resizing from portrait to landscape while following must
+    /// keep multi-slice rows strictly stacked vertically (never overlapping) with the newest slice visible.
+    func testPortraitToLandscapeResizeKeepsMultiSliceRowsNonOverlappingAndNewestVisible() async throws {
+        let service = CompanionPreviewService(showsLongReply: true)
+        let store = CompanionStore(service: service)
+        let target = CompanionPreviewService.target
+        store.apply(.hosts(CompanionPreviewService.hosts(now: .now)))
+        await store.load(target)
+        let agent = try XCTUnwrap(store.agent(for: target))
+
+        let longReply = (1...24).map { "Section \($0) paragraph checking that rotation preserves vertical slice layout across portrait and landscape widths without collapsing sibling rows." }
+            .joined(separator: "\n\n") + "\n\nEnd of the long reply."
+        store.apply(.timeline(target, items: [
+            .message(.init(id: "rot-user", role: .user, text: "Run a long check")),
+            .message(.init(id: "rot-long", role: .assistant, text: longReply)),
+        ], sequence: 6_000, reset: true, sessionID: "rotation-check"))
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 430, height: 932)
+        window.rootViewController = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }.environment(\.scenePhase, .active))
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+        }
+
+        let bookmark = store.readingBookmark(for: target)
+        let sliceIDs = CompanionTimelineEntry.entries(for: store.timelineRows(for: target))
+            .filter { $0.rowID == "message:rot-long" }
+            .map(\.id)
+        XCTAssertGreaterThan(sliceIDs.count, 2, "Precondition: long reply must span multiple slices")
+
+        for _ in 0..<100 {
+            window.layoutIfNeeded()
+            if sliceIDs.allSatisfy({ bookmark.viewport.frames[$0] != nil }),
+               bookmark.viewport.metrics?.isAtTrueBottom == true { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+
+        // Rotate/resize to landscape while following the tail.
+        window.frame = CGRect(x: 0, y: 0, width: 932, height: 430)
+        for _ in 0..<40 {
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(25))
+        }
+
+        var previousUpper: Double = -.infinity
+        for id in sliceIDs {
+            let range = try XCTUnwrap(bookmark.viewport.frames[id], "Missing frame for slice \(id) after landscape resize")
+            XCTAssertGreaterThanOrEqual(range.lowerBound, previousUpper - 1,
+                                        "Slices must remain strictly stacked vertically after rotation (slice \(id): \(range), prevUpper=\(previousUpper))")
+            previousUpper = range.upperBound
+        }
+        let newest = try XCTUnwrap(bookmark.viewport.frames[sliceIDs.last!])
+        let metrics = try XCTUnwrap(bookmark.viewport.metrics)
+        let visibleTop = metrics.normalizedOffset
+        let visibleBottom = visibleTop + max(0, metrics.containerHeight - metrics.topInset - metrics.bottomInset)
+        XCTAssertGreaterThanOrEqual(newest.upperBound, visibleTop, "Newest slice must remain inside landscape viewport")
+        XCTAssertLessThanOrEqual(newest.upperBound, visibleBottom + 2, "Newest slice bottom must stay inside landscape viewport")
+    }
+
+    /// Regression for #1260 P2: a byte-different NFC -> NFD tool file target must bypass outer
+    /// SectionCache, EntryRow, ActivityCard, ToolCard, and chip equality so opening the settled chip
+    /// uses the exact new UTF-8 path (covering both activity-folded tool output and standalone tool file images).
+    func testRawFileInputChangeOnSettledToolOpensExactNewRawPath() async throws {
+        let nfcPath = "docs/caf\u{00E9}.txt"
+        let nfdPath = "docs/cafe\u{0301}.txt"
+        let nfcImgPath = "docs/r\u{00E9}sum\u{00E9}.txt"
+        let nfdImgPath = "docs/re\u{0301}sume\u{0301}.txt"
+        XCTAssertEqual(nfcPath, nfdPath)
+        XCTAssertFalse(nfcPath.utf8.elementsEqual(nfdPath.utf8))
+        XCTAssertEqual(nfcImgPath, nfdImgPath)
+        XCTAssertFalse(nfcImgPath.utf8.elementsEqual(nfdImgPath.utf8))
+
+        let mock = ObservationContentMockService()
+        mock.confirmedPaths = [nfcPath, nfdPath, nfcImgPath, nfdImgPath]
+        let store = CompanionStore(service: mock)
+        let target = CompanionPreviewService.target
+        var hosts = CompanionPreviewService.hosts(now: .now)
+        for index in hosts.indices { hosts[index].richContentAvailable = true }
+        store.apply(.hosts(hosts))
+        await store.load(target)
+        let agent = try XCTUnwrap(store.agent(for: target))
+
+        let toolNFC = CompanionTool(id: "raw-tool", name: "Bash", summary: "write", output: "Wrote `\(nfcPath)`", state: .completed)
+        let imgToolNFC = CompanionTool(id: "raw-img-tool", name: "Bash", summary: "emit", output: nil, state: .completed, images: [.file(nfcImgPath)])
+        // Open the activity group containing `raw-tool` so its child content chip renders alongside the standalone tool row.
+        store.transcriptExpansion(for: target).state(key: "activity:tool:raw-tool").open = true
+        store.apply(.timeline(target, items: [.tool(toolNFC), .tool(imgToolNFC)], sequence: 7_000, reset: true, sessionID: "raw-path-test"))
+
+        var opened: [CompanionContentReference] = []
+        var latestActivityChipOpen: (@MainActor () -> Void)?
+        var latestActivityChipBytes: [UInt8] = []
+        var latestStandaloneChipOpen: (@MainActor () -> Void)?
+        var latestStandaloneChipBytes: [UInt8] = []
+        let oldChipProbe = CompanionContentChipProbe.record
+        CompanionContentChipProbe.record = { reference, open, _ in
+            if reference.label == nfcPath {
+                latestActivityChipOpen = open
+                latestActivityChipBytes = Array(reference.label.utf8)
+            } else if reference.label == nfcImgPath {
+                latestStandaloneChipOpen = open
+                latestStandaloneChipBytes = Array(reference.label.utf8)
+            }
+        }
+        let previewAction = CompanionRootContentPreviewAction(
+            open: { opened.append($0.reference) },
+            dismissForTarget: { _ in }
+        )
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }
+        .environment(\.companionRootContentPreview, previewAction)
+        .environment(\.scenePhase, .active))
+        window.makeKeyAndVisible()
+        defer {
+            CompanionContentChipProbe.record = oldChipProbe
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+        }
+
+        // Wait for both chips to mount and open them -> must carry NFC bytes.
+        for _ in 0..<120 {
+            window.layoutIfNeeded()
+            if latestActivityChipOpen != nil, latestStandaloneChipOpen != nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        try XCTUnwrap(latestActivityChipOpen, "Initial NFC activity-tool chip must mount")()
+        XCTAssertEqual(Array(try XCTUnwrap(opened.last).label.utf8), Array(nfcPath.utf8), "Initial activity chip open must pass exact NFC bytes")
+        try XCTUnwrap(latestStandaloneChipOpen, "Initial NFC standalone-tool chip must mount")()
+        XCTAssertEqual(Array(try XCTUnwrap(opened.last).label.utf8), Array(nfcImgPath.utf8), "Initial standalone chip open must pass exact NFC bytes")
+
+        // Replace both with canonically equal but byte-different NFD paths -> outer cache, row, cards, and chips must update.
+        opened.removeAll()
+        let toolNFD = CompanionTool(id: "raw-tool", name: "Bash", summary: "write", output: "Wrote `\(nfdPath)`", state: .completed)
+        let imgToolNFD = CompanionTool(id: "raw-img-tool", name: "Bash", summary: "emit", output: nil, state: .completed, images: [.file(nfdImgPath)])
+        store.apply(.upsert(target, .tool(toolNFD), sequence: 7_001))
+        store.apply(.upsert(target, .tool(imgToolNFD), sequence: 7_002))
+        for _ in 0..<80 {
+            window.layoutIfNeeded()
+            if latestActivityChipBytes == Array(nfdPath.utf8), latestStandaloneChipBytes == Array(nfdImgPath.utf8) { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        try XCTUnwrap(latestActivityChipOpen, "Updated NFD activity-tool chip must remain mounted")()
+        XCTAssertEqual(Array(try XCTUnwrap(opened.last).label.utf8), Array(nfdPath.utf8),
+                       "Settled activity-tool chip must open the exact new NFD UTF-8 bytes after a byte-different replacement")
+        try XCTUnwrap(latestStandaloneChipOpen, "Updated NFD standalone-tool chip must remain mounted")()
+        XCTAssertEqual(Array(try XCTUnwrap(opened.last).label.utf8), Array(nfdImgPath.utf8),
+                       "Settled standalone-tool chip must open the exact new NFD UTF-8 bytes after a byte-different replacement")
+    }
+
+    /// Rendered verification for #1260 media/chip edge cases: loaded 120x160 HTML chip thumbnail,
+    /// remote user image tile, and an in-flight "Load details" request all survive subsequent replies
+    /// appending, streaming, and settling without remounting, dropping size, re-fetching, or cancelling.
+    func testHTMLChipLoadedThumbnailImageTileAndLoadDetailsInFlightSurviveStreaming() async throws {
+        let mock = ObservationContentMockService()
+        mock.confirmedPaths = ["preview.html", "notes.txt"]
+        mock.htmlBody = "<style>body{margin:0;background:#1e40af;color:white;font:24px sans-serif}</style><h1>Preview</h1>"
+        mock.holdNotesDetails = true
+
+        let store = CompanionStore(service: mock)
+        let target = CompanionPreviewService.target
+        var hosts = CompanionPreviewService.hosts(now: .now)
+        for index in hosts.indices { hosts[index].richContentAvailable = true }
+        store.apply(.hosts(hosts))
+        await store.load(target)
+        let agent = try XCTUnwrap(store.agent(for: target))
+
+        let remoteImg = CompanionMessageImage(id: "remote-1", mimeType: "image/png", mediaRef: String(repeating: "a", count: 64) + ".png", name: "shot.png")
+        store.apply(.timeline(target, items: [
+            .message(.init(id: "m-img", role: .user, text: "Uploaded screenshot", images: [remoteImg])),
+            .message(.init(id: "m-html", role: .assistant, text: "Inspect `preview.html`.")),
+            .message(.init(id: "m-notes", role: .assistant, text: "Check `notes.txt`.")),
+        ], sequence: 8_000, reset: true, sessionID: "media-survival"))
+
+        var loadNotesDetails: (@MainActor () -> Void)?
+        let oldChipProbe = CompanionContentChipProbe.record
+        CompanionContentChipProbe.record = { reference, _, loadDetails in
+            if reference.label == "notes.txt", let loadDetails {
+                loadNotesDetails = loadDetails
+            }
+        }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 430, height: 932)
+        window.rootViewController = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }.environment(\.scenePhase, .active))
+        window.makeKeyAndVisible()
+        defer {
+            CompanionContentChipProbe.record = oldChipProbe
+            mock.releaseNotesDetails()
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+        }
+
+        let bookmark = store.readingBookmark(for: target)
+        // Wait for remote user image load, HTML 120x160 thumbnail render, and "Load details" button.
+        for _ in 0..<240 {
+            window.layoutIfNeeded()
+            let htmlHeight = bookmark.viewport.frames["message:m-html"].map { $0.upperBound - $0.lowerBound } ?? 0
+            if mock.imageReads >= 1, mock.htmlReads >= 1, htmlHeight >= 160, loadNotesDetails != nil {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let htmlFrame = try XCTUnwrap(bookmark.viewport.frames["message:m-html"])
+        let loadedHTMLHeight = htmlFrame.upperBound - htmlFrame.lowerBound
+        XCTAssertGreaterThanOrEqual(loadedHTMLHeight, 160, "Positive control: loaded HTML chip must render its 160pt thumbnail")
+        XCTAssertEqual(mock.imageReads, 1, "Positive control: user image tile loaded once")
+        XCTAssertEqual(mock.htmlReads, 1, "Positive control: HTML thumbnail read once")
+
+        // Start "Load details" for notes.txt and wait until the fetch is actively in-flight.
+        let triggerLoadDetails = try XCTUnwrap(loadNotesDetails, "Positive control: notes.txt Load details action must mount")
+        triggerLoadDetails()
+        for _ in 0..<100 where !mock.notesInFlight {
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertTrue(mock.notesInFlight, "Positive control: Load details fetch must be in flight")
+
+        // Append a streaming reply, stream deltas, settle it, and append another reply while Load details is in flight.
+        let steps: [CompanionEvent] = [
+            .upsert(target, .message(.init(id: "m-stream-1", role: .assistant, text: "First reply", isStreaming: true)), sequence: 8_001),
+            .textDelta(target, messageID: "m-stream-1", text: " chunk A", sequence: 8_002),
+            .textDelta(target, messageID: "m-stream-1", text: " chunk B", sequence: 8_003),
+            .upsert(target, .message(.init(id: "m-stream-1", role: .assistant, text: "First reply chunk A chunk B", isStreaming: false)), sequence: 8_004),
+            .upsert(target, .message(.init(id: "m-stream-2", role: .assistant, text: "Second reply", isStreaming: true)), sequence: 8_005),
+        ]
+        var minObservedHTMLHeight = loadedHTMLHeight
+        for event in steps {
+            store.apply(event)
+            for _ in 0..<8 {
+                window.layoutIfNeeded()
+                if let frame = bookmark.viewport.frames["message:m-html"] {
+                    minObservedHTMLHeight = min(minObservedHTMLHeight, frame.upperBound - frame.lowerBound)
+                }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+        }
+        XCTAssertGreaterThanOrEqual(minObservedHTMLHeight, loadedHTMLHeight - 2,
+                                    "Loaded HTML chip must never drop from 160pt preview to 48pt icon across streaming turns")
+        XCTAssertEqual(mock.htmlReads, 1, "HTML chip must not remount or re-read thumbnail across streaming turns")
+        XCTAssertEqual(mock.imageReads, 1, "User image tile must not remount or re-fetch image across streaming turns")
+        XCTAssertFalse(mock.notesCancelled, "In-flight Load details task must not be cancelled across streaming turns")
+
+        // Release the in-flight Load details read and verify it finishes cleanly once.
+        mock.releaseNotesDetails()
+        for _ in 0..<80 where mock.notesCompleted == 0 {
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(mock.notesReads, 1)
+        XCTAssertEqual(mock.notesCompleted, 1)
+    }
+
+    /// Rendered verification for #1260 streaming lifecycle edge cases: two simultaneous live rows,
+    /// stop mid-stream (`.streamFinished`), error mid-stream, and reconnect mid-stream.
+    func testTwoLiveRowsStopErrorAndReconnectMidStream() async throws {
+        let mock = ObservationContentMockService()
+        let store = CompanionStore(service: mock)
+        let target = CompanionPreviewService.target
+        store.apply(.hosts(CompanionPreviewService.hosts(now: .now)))
+        await store.load(target)
+        let agent = try XCTUnwrap(store.agent(for: target))
+
+        let settled: [CompanionTimelineItem] = (0..<4).map {
+            .message(.init(id: "life-settled-\($0)", role: .assistant, text: "Settled row \($0)."))
+        }
+        store.apply(.timeline(target, items: settled + [
+            .message(.init(id: "live-a", role: .assistant, text: "Live A", isStreaming: true)),
+            .message(.init(id: "live-b", role: .assistant, text: "Live B", isStreaming: true)),
+        ], sequence: 9_000, reset: true, sessionID: "life-sess-1"))
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        var messageCounts: [String: Int] = [:]
+        let oldMessageProbe = CompanionConversationBuildProbe.recordMessage
+        CompanionConversationBuildProbe.recordMessage = { messageCounts[$0, default: 0] += 1 }
+        window.rootViewController = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }.environment(\.scenePhase, .active))
+        window.makeKeyAndVisible()
+        defer {
+            CompanionConversationBuildProbe.recordMessage = oldMessageProbe
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+        }
+        func pump(_ cycles: Int = 15) async throws {
+            for _ in 0..<cycles {
+                window.layoutIfNeeded()
+                try await Task.sleep(for: .milliseconds(25))
+            }
+        }
+        try await pump(20)
+
+        // 1. Two live rows streaming interleaved deltas: both render, settled rows stay 0.
+        messageCounts = [:]
+        store.apply(.textDelta(target, messageID: "live-a", text: " delta-1", sequence: 9_001))
+        store.apply(.textDelta(target, messageID: "live-b", text: " delta-1", sequence: 9_002))
+        try await pump(15)
+        XCTAssertGreaterThan(messageCounts["live-a", default: 0], 0, "First live row must update on delta")
+        XCTAssertGreaterThan(messageCounts["live-b", default: 0], 0, "Second live row must update on delta")
+        for idx in 0..<4 {
+            XCTAssertEqual(messageCounts["life-settled-\(idx)", default: 0], 0, "Settled row \(idx) must stay quiet with two live rows")
+        }
+
+        // 2. Stop first live row mid-stream while second keeps streaming.
+        store.apply(.streamFinished(target, messageID: "live-a", sequence: 9_003))
+        try await pump(15)
+        messageCounts = [:]
+        store.apply(.textDelta(target, messageID: "live-b", text: " delta-2", sequence: 9_004))
+        try await pump(15)
+        XCTAssertGreaterThan(messageCounts["live-b", default: 0], 0, "Remaining live row must continue updating after sibling stops")
+        XCTAssertEqual(messageCounts["live-a", default: 0], 0, "Stopped row must stay settled once finished")
+
+        // 3. Error mid-stream (forced reload fails) sets conversation error without losing rendered transcript.
+        mock.failHistoryError = CompanionServiceError.unavailable("Mid-stream connection drop")
+        await store.load(target, force: true)
+        try await pump(10)
+        XCTAssertEqual(store.conversation(for: target).error, "Mid-stream connection drop")
+        XCTAssertNotNil(store.readingBookmark(for: target).viewport.frames["message:live-a"])
+
+        // 4. Reconnect mid-stream (new session delivers settled recovery + live stream) updates cleanly.
+        mock.failHistoryError = nil
+        mock.overrideHistory = CompanionHistory(items: settled + [
+            .message(.init(id: "live-a", role: .assistant, text: "Recovered A after reconnect", isStreaming: false)),
+            .message(.init(id: "live-b", role: .assistant, text: "Resumed B after reconnect", isStreaming: true)),
+        ], sessionID: "life-sess-2")
+        await store.load(target, force: true)
+        try await pump(15)
+        XCTAssertNil(store.conversation(for: target).error)
+        messageCounts = [:]
+        store.apply(.textDelta(target, messageID: "live-b", text: " post-reconnect", sequence: 9_010))
+        try await pump(15)
+        XCTAssertGreaterThan(messageCounts["live-b", default: 0], 0, "Live row after mid-stream reconnect must render new deltas")
+        XCTAssertEqual(messageCounts["live-a", default: 0], 0, "Recovered settled row must stay quiet after reconnect")
+    }
+}
+
+@MainActor private final class ObservationContentMockService: CompanionService {
+    nonisolated deinit {}
+    let preview = CompanionPreviewService()
+    var confirmedPaths: [String] = []
+    var htmlBody = "<h1>Preview</h1>"
+    var holdNotesDetails = false
+    var imageReads = 0
+    var htmlReads = 0
+    var notesReads = 0
+    var notesInFlight = false
+    var notesCancelled = false
+    var notesCompleted = 0
+    var failHistoryError: Error?
+    var overrideHistory: CompanionHistory?
+    private var notesContinuation: CheckedContinuation<Void, Never>?
+
+    func releaseNotesDetails() {
+        let cont = notesContinuation
+        notesContinuation = nil
+        cont?.resume()
+    }
+
+    func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
+    func history(for target: CompanionTarget) async throws -> CompanionHistory {
+        if let failHistoryError { throw failHistoryError }
+        if let overrideHistory { return overrideHistory }
+        return try await preview.history(for: target)
+    }
+    func statFiles(_ paths: [String], target: CompanionTarget) async throws -> Set<String> {
+        Set(paths.filter { path in confirmedPaths.contains(where: { $0.utf8.elementsEqual(path.utf8) }) })
+    }
+    func resolveLink(_ href: String, target: CompanionTarget) async throws -> CompanionLinkTarget {
+        if href.hasSuffix(".html") {
+            return .file(path: href, name: href, kind: "text", size: htmlBody.utf8.count)
+        }
+        return .file(path: href, name: href, kind: "text", size: 42)
+    }
+    func content(_ reference: CompanionContentReference, target: CompanionTarget) async throws -> CompanionContent {
+        try await content(reference, target: target, maximumBytes: CompanionContent.maximumPreviewBytes)
+    }
+    func content(_ reference: CompanionContentReference, target: CompanionTarget, maximumBytes: Int) async throws -> CompanionContent {
+        switch reference {
+        case .image:
+            imageReads += 1
+            return CompanionContent(kind: "image", name: "shot.png", mimeType: "image/png", size: 64,
+                                    bytes: CompanionSampleImage.png(index: 0))
+        case .file(let path) where path.hasSuffix(".html"):
+            htmlReads += 1
+            return CompanionContent(kind: "text", name: path, mimeType: "text/html", size: htmlBody.utf8.count, text: htmlBody)
+        case .file(let path) where path.hasSuffix("notes.txt"):
+            notesReads += 1
+            notesInFlight = true
+            if holdNotesDetails {
+                await withTaskCancellationHandler {
+                    await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                        notesContinuation = cont
+                    }
+                } onCancel: {
+                    Task { @MainActor in
+                        self.notesCancelled = true
+                        self.releaseNotesDetails()
+                    }
+                }
+            }
+            notesInFlight = false
+            try Task.checkCancellation()
+            notesCompleted += 1
+            return CompanionContent(kind: "text", name: path, mimeType: "text/plain", size: 42, text: "Notes content")
+        default:
+            return try await preview.content(reference, target: target, maximumBytes: maximumBytes)
+        }
+    }
+    func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { try await preview.send(request) }
+    func cancel(_ target: CompanionTarget, clientCommandID: String) async throws { try await preview.cancel(target, clientCommandID: clientCommandID) }
+    func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws {
+        try await preview.respond(to: approvalID, optionID: optionID, target: target, clientCommandID: clientCommandID)
+    }
+    func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { try await preview.spawn(request) }
+    func reconnect(hostID: String) async {}
 }
 
 @MainActor @Observable private final class ApprovalExpansionHolder {

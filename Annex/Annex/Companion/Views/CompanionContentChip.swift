@@ -47,10 +47,24 @@ struct CompanionContentChipDetails: Equatable {
     }
 }
 
+#if DEBUG
+@MainActor enum CompanionContentChipProbe {
+    static var record: (@MainActor (_ reference: CompanionContentReference, _ open: @escaping @MainActor () -> Void, _ loadDetails: (@MainActor () -> Void)?) -> Void)?
+}
+#endif
+
 struct CompanionContentChip: View {
     let reference: CompanionContentReference
     let presenter: CompanionContentPresenter
+    /// Raw UTF-8 bytes of `reference.id` so canonically equal but byte-distinct file paths
+    /// (e.g. NFC vs NFD) invalidate SwiftUI's field diff even when `presenter` is unchanged (#1229).
+    private let rawReferenceBytes: Data
     @Environment(\.colorScheme) private var colorScheme
+    init(reference: CompanionContentReference, presenter: CompanionContentPresenter) {
+        self.reference = reference
+        self.presenter = presenter
+        self.rawReferenceBytes = Data(reference.id.utf8)
+    }
     private struct ThumbnailRequest: Hashable {
         var reference: String
         var scope: CompanionFileStatScope?
@@ -72,8 +86,18 @@ struct CompanionContentChip: View {
         if htmlPreview { return "Preview of \(reference.label)" }
         return reference.label + (detail?.animated == true ? ", Animated GIF" : "")
     }
+    #if DEBUG
+    private func recordChipProbe() {
+        let state = _requested
+        let loadDetails: (@MainActor () -> Void)? = (detail == nil && !isHTML) ? { @MainActor in state.wrappedValue = true } : nil
+        CompanionContentChipProbe.record?(reference, { presenter.open(reference) }, loadDetails)
+    }
+    #endif
     var body: some View {
-        HStack(spacing: 8) {
+        #if DEBUG
+        recordChipProbe()
+        #endif
+        return HStack(spacing: 8) {
             Button { presenter.open(reference) } label: {
                 HStack(spacing: 10) {
                     if let bytes = displayedHTMLThumbnail ?? detail?.thumbnail, let image = UIImage(data: bytes) {

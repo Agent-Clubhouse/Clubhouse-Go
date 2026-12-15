@@ -1553,7 +1553,9 @@ private struct CompanionTranscriptLatest: View {
 
     func update(entries: [CompanionTimelineEntry], removesLeadingTopPadding: Bool,
                 hintRowID: String?, queuePositions: [String: String]) -> UInt64 {
-        if self.entries != entries
+        let entriesMatch = self.entries == entries
+            && zip(self.entries, entries).allSatisfy { $0.hasRawEqualFileInputs(to: $1) }
+        if !entriesMatch
             || self.removesLeadingTopPadding != removesLeadingTopPadding
             || self.hintRowID != hintRowID
             || self.queuePositions != queuePositions {
@@ -1568,10 +1570,11 @@ private struct CompanionTranscriptLatest: View {
 }
 
 /// Single closure-free `Equatable` transcript section (#1149, #1229).
-/// Every settled and streaming row stays in one `ForEach` directly under the `.scrollTargetLayout()`
-/// `VStack` so rows never change structural identity or remount when turns finish or new rows arrive,
-/// while streaming text/render updates leave `revision` and all stored properties bit-for-bit
-/// unchanged so `ForEach` and settled rows do zero work even on a cold `TypeDescriptorCache`.
+/// Wraps the single `ForEach` inside a concrete `VStack(alignment: .leading, spacing: 0)` so
+/// `EquatableView` always owns a single stack layout node across rotation/width changes (a bare
+/// `ForEach` behind `.equatable()` can collapse into overlapping child placement when `==` skips
+/// body evaluation on rotation), while keeping every settled and streaming row inside one `ForEach`
+/// with stable identity and skipping body evaluation on streaming chunks.
 private struct CompanionTranscriptEntrySection: View, Equatable {
     static func filteredQueuePositions(_ all: [String: String], for entries: [CompanionTimelineEntry]) -> [String: String] {
         guard !all.isEmpty else { return [:] }
@@ -1609,21 +1612,23 @@ private struct CompanionTranscriptEntrySection: View, Equatable {
         #if DEBUG
         let _ = CompanionConversationBuildProbe.recordSettledSection?(target, entries.count)
         #endif
-        return ForEach(entries) { entry in
-            CompanionTranscriptEntryRow(
-                store: store,
-                target: target,
-                entry: entry,
-                removesTopPadding: removesLeadingTopPadding && entry.id == entries.first?.id,
-                showsContentHint: entry.endsRow && entry.rowID == hintRowID,
-                entryCapabilities: entryCapabilities,
-                entryState: entryState,
-                expansion: expansion,
-                approvalQueuePosition: entry.approvalID.flatMap { queuePositions[$0] },
-                liveSnapshots: liveSnapshots
-            )
-            .equatable()
-            .id(entry.id)
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(entries) { entry in
+                CompanionTranscriptEntryRow(
+                    store: store,
+                    target: target,
+                    entry: entry,
+                    removesTopPadding: removesLeadingTopPadding && entry.id == entries.first?.id,
+                    showsContentHint: entry.endsRow && entry.rowID == hintRowID,
+                    entryCapabilities: entryCapabilities,
+                    entryState: entryState,
+                    expansion: expansion,
+                    approvalQueuePosition: entry.approvalID.flatMap { queuePositions[$0] },
+                    liveSnapshots: liveSnapshots
+                )
+                .equatable()
+                .id(entry.id)
+            }
         }
     }
 }
@@ -1710,6 +1715,7 @@ private struct CompanionTranscriptEntryRow: View, Equatable {
         lhs.store === rhs.store
             && lhs.target == rhs.target
             && lhs.entry == rhs.entry
+            && lhs.entry.hasRawEqualFileInputs(to: rhs.entry)
             && lhs.removesTopPadding == rhs.removesTopPadding
             && lhs.showsContentHint == rhs.showsContentHint
             && lhs.entryCapabilities == rhs.entryCapabilities

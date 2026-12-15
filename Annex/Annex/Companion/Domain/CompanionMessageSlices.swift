@@ -234,6 +234,14 @@ enum CompanionTimelineEntry: Identifiable, Equatable, Sendable {
         if case .row(.item(.approval(let approval))) = self { return approval.id }
         return nil
     }
+    /// Preserves raw UTF-8 file-target distinctions across cached section/row equality gates (#1229).
+    func hasRawEqualFileInputs(to other: Self) -> Bool {
+        switch (self, other) {
+        case (.row(let a), .row(let b)): a.hasRawEqualFileInputs(to: b)
+        case (.slice(let a, _), .slice(let b, _)): a.hasRawEqualFileInputs(to: b)
+        default: false
+        }
+    }
 
     /// Agent replies and activity become one entry per slice; everything else stays one entry per row.
     static func entries(for rows: [CompanionTimelineRow], budget: Int = CompanionMessageSlices.defaultBudget, deferred: CompanionDeferredMarkdown.Presentation? = nil, intent: CompanionStreamRenderIntent? = nil) -> [CompanionTimelineEntry] {

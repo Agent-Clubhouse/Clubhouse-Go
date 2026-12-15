@@ -71,4 +71,53 @@ import Testing
         // Only one pending approval -> empty map.
         #expect(CompanionChatActivity.approvalQueuePositions(in: [.approval(a1), .approval(a2)]).isEmpty)
     }
+
+    @Test func rawFileInputsDistinguishCanonicallyEqualByteDifferentPathsAcrossToolsGroupsActivitiesAndMessages() {
+        let nfc = "caf\u{00E9}.txt"
+        let nfd = "cafe\u{0301}.txt"
+        #expect(nfc == nfd, "Precondition: Swift canonical String equality treats NFC and NFD as equal")
+        #expect(!nfc.utf8.elementsEqual(nfd.utf8), "Precondition: raw UTF-8 bytes differ")
+
+        // 1. Single tool output
+        let toolNFC = CompanionTool(id: "t1", name: "Bash", summary: "run", output: "Wrote `\(nfc)`", state: .completed)
+        let toolNFD = CompanionTool(id: "t1", name: "Bash", summary: "run", output: "Wrote `\(nfd)`", state: .completed)
+        let entryToolNFC = CompanionTimelineEntry.row(.item(.tool(toolNFC)))
+        let entryToolNFD = CompanionTimelineEntry.row(.item(.tool(toolNFD)))
+        #expect(entryToolNFC == entryToolNFD)
+        #expect(!entryToolNFC.hasRawEqualFileInputs(to: entryToolNFD))
+        #expect(entryToolNFC.hasRawEqualFileInputs(to: entryToolNFC))
+
+        // 2. Single tool file image reference
+        let imgToolNFC = CompanionTool(id: "t2", name: "Bash", summary: "img", output: nil, state: .completed, images: [.file(nfc)])
+        let imgToolNFD = CompanionTool(id: "t2", name: "Bash", summary: "img", output: nil, state: .completed, images: [.file(nfd)])
+        #expect(!CompanionTimelineEntry.row(.item(.tool(imgToolNFC))).hasRawEqualFileInputs(to: .row(.item(.tool(imgToolNFD)))))
+
+        // 3. Tool group row
+        let groupNFC = CompanionTimelineEntry.row(.tools([toolNFC]))
+        let groupNFD = CompanionTimelineEntry.row(.tools([toolNFD]))
+        #expect(groupNFC == groupNFD)
+        #expect(!groupNFC.hasRawEqualFileInputs(to: groupNFD))
+
+        // 4. Activity group row containing a tool part
+        let actNFC = CompanionTimelineEntry.row(.activity([.tool(toolNFC)]))
+        let actNFD = CompanionTimelineEntry.row(.activity([.tool(toolNFD)]))
+        #expect(actNFC == actNFD)
+        #expect(!actNFC.hasRawEqualFileInputs(to: actNFD))
+
+        // 5. Assistant message slice
+        let msgNFC = CompanionMessage(id: "m1", role: .assistant, text: "See `\(nfc)`")
+        let msgNFD = CompanionMessage(id: "m1", role: .assistant, text: "See `\(nfd)`")
+        let sliceNFC = CompanionTimelineEntry.entries(for: [.item(.message(msgNFC))])[0]
+        let sliceNFD = CompanionTimelineEntry.entries(for: [.item(.message(msgNFD))])[0]
+        #expect(sliceNFC == sliceNFD)
+        #expect(!sliceNFC.hasRawEqualFileInputs(to: sliceNFD))
+
+        // 6. Routed message part
+        let routedNFC = CompanionMessage(id: "r1", role: .user, text: "", routed: [.init(text: "Open `\(nfc)`")])
+        let routedNFD = CompanionMessage(id: "r1", role: .user, text: "", routed: [.init(text: "Open `\(nfd)`")])
+        let entryRoutedNFC = CompanionTimelineEntry.row(.routed(routedNFC, 0))
+        let entryRoutedNFD = CompanionTimelineEntry.row(.routed(routedNFD, 0))
+        #expect(entryRoutedNFC == entryRoutedNFD)
+        #expect(!entryRoutedNFC.hasRawEqualFileInputs(to: entryRoutedNFD))
+    }
 }
