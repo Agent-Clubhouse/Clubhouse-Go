@@ -829,7 +829,8 @@ import SwiftUI
         await store.load(target)
         let agent = try XCTUnwrap(store.agent(for: target))
 
-        var initialItems: [CompanionTimelineItem] = (0..<24).map { idx in
+        let totalHistory = CompanionTimelineWindow.pageSize + 10
+        var initialItems: [CompanionTimelineItem] = (0..<totalHistory).map { idx in
             .message(.init(id: "hist-\(idx)", role: .assistant,
                            text: "History entry \(idx) with enough text to ensure the transcript scrolls beyond one screen height."))
         }
@@ -838,10 +839,9 @@ import SwiftUI
         initialItems.append(.message(.init(id: "pin-stream", role: .assistant, text: "Streaming reply", isStreaming: true)))
         store.apply(.timeline(target, items: initialItems, sequence: 11_000, reset: true, sessionID: "prop-1149"))
 
-        // Start with a bounded 10-entry window so older history (`hist-0`) is hidden behind "Show earlier".
+        // With `pageSize + 10` history items, `hist-0` starts hidden outside the initial 150-entry window.
         let bookmark = store.readingBookmark(for: target)
-        bookmark.hasMounted = true
-        bookmark.position = .init(followsLatest: true, entryID: nil, offset: 0, shownEntries: 10)
+        let settledID = "hist-\(totalHistory - 4)"
 
         let paletteHolder = ObservationPaletteHolder(CompanionPalette(theme: .clubhouse, dark: false))
         let jumpHolder = ObservationJumpHolder()
@@ -901,7 +901,8 @@ import SwiftUI
                 && bookmark.viewport.metrics?.isAtTrueBottom == true
                 && queuedAvailability != nil
         }
-        XCTAssertNil(bookmark.viewport.frames["message:hist-0"], "Precondition: older history starts outside the 10-entry window")
+        XCTAssertNil(bookmark.viewport.frames["message:hist-0"], "Precondition: older history starts outside the initial page window")
+        XCTAssertNotNil(bookmark.viewport.frames["message:\(settledID)"], "Precondition: recent settled row must be mounted")
         XCTAssertEqual(queuedAvailability?.canRemove, false)
         XCTAssertEqual(queuedAvailability?.hasAction, false)
 
@@ -920,7 +921,7 @@ import SwiftUI
         XCTAssertTrue(bookmark.position.followsLatest, "Pinned streaming must remain following latest")
         XCTAssertEqual(bookmark.viewport.metrics?.isAtTrueBottom, true, "Pinned streaming must stay scrolled to the bottom")
         XCTAssertEqual(sectionCounts, 0, "Pinned streaming deltas must not re-evaluate the settled-row ForEach container")
-        XCTAssertEqual(messageCounts["hist-20", default: 0], 0, "Pinned streaming must not rebuild settled rows")
+        XCTAssertEqual(messageCounts[settledID, default: 0], 0, "Pinned streaming must not rebuild settled rows")
 
         // 2. Toggle remove-queued capability and retry availability (`canRetry` via host connection):
         //    mounted queued and failed rows update immediately through POD slots.
@@ -945,11 +946,13 @@ import SwiftUI
         // 3. Theme/palette change propagates through POD section and row slots to settled rows.
         messageCounts = [:]
         paletteHolder.palette = CompanionPalette(theme: .clubhouse, dark: true)
-        try await waitFor { messageCounts["hist-20", default: 0] > 0 }
-        XCTAssertGreaterThan(messageCounts["hist-20", default: 0], 0,
-                             "Palette environment change must redraw settled rows inside POD slots")
+        try await waitFor { messageCounts[settledID, default: 0] > 0 && messageCounts["queued-msg", default: 0] > 0 }
+        XCTAssertGreaterThan(messageCounts[settledID, default: 0], 0,
+                             "Palette environment change must redraw settled assistant rows inside POD slots")
+        XCTAssertGreaterThan(messageCounts["queued-msg", default: 0], 0,
+                             "Palette environment change must redraw settled user rows inside POD slots")
 
-        // 4. Jump to an older entry outside the current 10-entry window (loading older history + ScrollViewReader jump).
+        // 4. Jump to an older entry outside the initial page window (loading older history + ScrollViewReader jump).
         jumpHolder.jump = .init(itemID: "message:hist-0")
         try await waitFor { bookmark.viewport.frames["message:hist-0"] != nil && !bookmark.position.followsLatest }
         XCTAssertNotNil(bookmark.viewport.frames["message:hist-0"], "Jumping to older history must load and mount hidden entries")
