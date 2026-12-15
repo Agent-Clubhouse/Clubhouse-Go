@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import AnnexTestSupport
 @testable import ClubhouseTransport
 
 /// The desktop's canonical Annex mobile fixtures, vendored in `Tests/Fixtures/AnnexContract/` by
@@ -10,7 +11,9 @@ enum AnnexContract {
         .appending(path: "Fixtures/AnnexContract", directoryHint: .isDirectory)
 
     static func data(_ name: String) throws -> Data { try Data(contentsOf: directory.appending(path: name)) }
-    static func json(_ name: String) throws -> AnnexJSON { try JSONDecoder().decode(AnnexJSON.self, from: data(name)) }
+    static func json(_ name: String) throws -> AnnexJSON {
+        try AnnexContractFixtureCache.shared.json(at: directory.appending(path: name))
+    }
     /// Every fixture the desktop wrote, from its index.
     static func files() throws -> [String] { try json("index.json")["files"].list.compactMap(\.string) }
     /// The `cases` of a fixture file.
