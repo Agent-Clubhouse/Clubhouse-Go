@@ -1126,6 +1126,73 @@ import Testing
         #expect(await Self.count("projects", in: h.transport) == projectsBeforeFallback + 1,
                 "Non-connected status fallback must run a full REST catalog refresh and recover .connected")
     }
+
+    @Test func incompleteSnapshotDuringConnectRunsRestFallbackExactlyOnce() async throws {
+        let catalog = Self.makeCatalog(projects: 2, agentsPerProject: 1)
+        let incompletePayload: AnnexJSON = .object([
+            "projects": catalog.projects,
+            // Omitting "agents" makes applyCatalog return false so refresh must fall back to REST once (#1253).
+        ])
+        let seq = AtomicSeqCounter()
+        let h = try await LiveServiceHarness.start { transport in
+            await transport.setProvideConnectCapabilities(true)
+            await transport.setProjects(catalog.projects)
+            for (pid, rows) in catalog.agents { await transport.setAgents(rows, forProject: pid) }
+            await transport.setSnapshotOnConnect {
+                Self.makeSnapshot(incompletePayload, lastSeq: seq.next())
+            }
+        }
+        defer { h.stop() }
+
+        try await h.waitUntil {
+            h.host?.connection == .connected && h.host?.projects.count == 2
+        }
+        // Hold a quiet window so any redundant pass #2 scheduled via `refreshAgain` would execute.
+        try await Task.sleep(for: .milliseconds(200))
+
+        #expect(await Self.count("capabilities", in: h.transport) == 0,
+                "Connect capabilities must be reused; no redundant second refresh pass")
+        #expect(await Self.count("projects", in: h.transport) == 1,
+                "Incomplete snapshot fallback must read projects exactly once")
+        #expect(await Self.count("agents", in: h.transport) == 2,
+                "Incomplete snapshot fallback must read agents once per project (2 total, not 4)")
+        #expect(h.host?.projects.map(\.id) == ["proj-1", "proj-2"])
+    }
+
+    @Test func incompleteSnapshotAfterPassOneEvaluatesCatalogStillRunsFollowUpRefresh() async throws {
+        let catalog2 = Self.makeCatalog(projects: 2, agentsPerProject: 1)
+        let catalog3 = Self.makeCatalog(projects: 3, agentsPerProject: 1)
+        let incomplete2: AnnexJSON = .object(["projects": catalog2.projects])
+        let incomplete3: AnnexJSON = .object(["projects": catalog3.projects])
+        let seq = AtomicSeqCounter()
+        let h = try await LiveServiceHarness.start { transport in
+            await transport.setProvideConnectCapabilities(true)
+            await transport.setProjects(catalog2.projects)
+            for (pid, rows) in catalog2.agents { await transport.setAgents(rows, forProject: pid) }
+            await transport.holdNextRead("projects", returning: catalog2.projects)
+            await transport.setSnapshotOnConnect {
+                Self.makeSnapshot(incomplete2, lastSeq: seq.next())
+            }
+        }
+        defer { h.stop() }
+
+        // Wait until pass #1 has already evaluated snapshotCoversCatalog and is actively inside REST projects read.
+        try await h.waitUntil { await h.transport.isReadPaused("projects") }
+
+        // Now deliver a newer incomplete snapshot while pass #1 is mid-REST-read: pass #1 already passed
+        // snapshotCoversCatalog, so a follow-up refresh MUST be scheduled and must not be dropped (#1253).
+        await h.transport.setProjects(catalog3.projects)
+        for (pid, rows) in catalog3.agents { await h.transport.setAgents(rows, forProject: pid) }
+        await h.transport.emit(.message(Self.makeSnapshot(incomplete3, lastSeq: seq.next())))
+
+        await h.transport.resumeRead("projects")
+        try await h.waitUntil {
+            h.host?.connection == .connected && h.host?.projects.count == 3
+        }
+        #expect(h.host?.projects.map(\.id) == ["proj-1", "proj-2", "proj-3"])
+        #expect(await Self.count("projects", in: h.transport) >= 2,
+                "A newer incomplete snapshot arriving after pass #1 evaluated catalog must still run a follow-up REST pass")
+    }
 }
 
 private final class AtomicSeqCounter: @unchecked Sendable {
