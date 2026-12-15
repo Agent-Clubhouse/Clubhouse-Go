@@ -20,8 +20,15 @@ import ClubhouseTransport
     static var mountedRows: [CompanionTarget: Int] = [:]
     private(set) static var stallActivity: Record.Activity = .unknown
     static func resetActivity() { stallActivity = .unknown }
+    #if DEBUG
+    // Test fixtures can own workspace admission without activating process-wide transport ingress.
+    static var testWorkspaceIngress: AnnexPerformanceIngress?
+    #endif
+    private static var workspaceIngress: AnnexPerformanceIngress {
+        return .shared
+    }
     private static func updateAdmission() {
-        AnnexPerformanceIngress.shared.setActive(enabled && foreground)
+        workspaceIngress.setActive(enabled && foreground)
         for counter in counters.values { counter.setEnabled(enabled && foreground) }
     }
     @discardableResult static func synchronousActivity(_ activity: Record.Activity, since start: UInt64) -> UInt64 {
@@ -59,7 +66,7 @@ import ClubhouseTransport
     }
     private static func resetCounts() {
         for counter in counters.values { _ = counter.take() }
-        appRecord = Record(); _ = AnnexPerformanceIngress.shared.drain()
+        appRecord = Record(); _ = workspaceIngress.drain()
         started = DispatchTime.now().uptimeNanoseconds
     }
     static func clearAll() async throws {
@@ -74,7 +81,7 @@ import ClubhouseTransport
     struct Batch { let records: [Record]; let generation: Int; let epoch: UInt64? }
     static var hasActivity: Bool {
         counters.values.contains(where: { $0.hasActivity }) || !appRecord.stalls.isEmpty
-            || appRecord.work.contains(where: { $0.count > 0 }) || AnnexPerformanceIngress.shared.hasActivity
+            || appRecord.work.contains(where: { $0.count > 0 }) || workspaceIngress.hasActivity
     }
     static func capture(store: CompanionStore, lowPower: Bool, thermal: Int) -> Batch {
         Batch(records: drain(store: store, lowPower: lowPower, thermal: thermal), generation: saltGeneration, epoch: logEpoch)
@@ -163,7 +170,7 @@ import ClubhouseTransport
             value.state.keyboardOpen = keyboardOpen; value.state.lowPower = lowPower; value.state.thermal = thermal
             values.append(value)
         }
-        let workspace = AnnexPerformanceIngress.shared.drain()
+        let workspace = workspaceIngress.drain()
         if !workspace.isEmpty { appRecord.workspace = workspace }
         if !appRecord.stalls.isEmpty || appRecord.workspace != nil || appRecord.work.contains(where: { $0.count > 0 }) {
             appRecord.screen = currentScreen; appRecord.unixMilliseconds = Int64(Date().timeIntervalSince1970 * 1_000)
