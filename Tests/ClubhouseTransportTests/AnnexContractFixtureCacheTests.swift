@@ -1,4 +1,5 @@
 import Foundation
+import Dispatch
 import Testing
 import AnnexTestSupport
 import ClubhouseTransport
