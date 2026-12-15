@@ -3,7 +3,7 @@
 @MainActor enum CompanionConversationBuildProbe {
     enum Kind: Equatable { case body, timeline }
     static var record: ((Kind, CompanionTarget) -> Void)?
-    enum ChromeKind: Equatable { case composer, header }
+    enum ChromeKind: Equatable { case composer, header, grantFooter, pendingDecisions }
     static var recordChrome: ((ChromeKind, CompanionTarget) -> Void)?
     static var recordMessage: ((String) -> Void)?
     /// A row's content links body: they follow the conversation's content presenter (#1127).

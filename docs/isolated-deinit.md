@@ -12,6 +12,12 @@ The latest-desktop cleanup (#813) removes the boolean Access mirrors from value-
 
 #1107 moves delayed main-actor actions onto `AnnexClock.after`. Two reviewed classes each lose one value field (`CompanionStore.draftSaveGeneration`, a counter that task cancellation already covered, and `CompanionDispatcherPresentationOwner.clockIsInjected`, the switch between the two warm-up waits). No class gains a stored field or an owner, and no teardown mode changes.
 
+Permission-prompt lag fixes update two reviewed classes and add two reviewed owners:
+- `CompanionConversationState` (**arc_only**) adds `decisionState: CompanionConversationDecisionState`, a Sendable value-only projection (`sessionID`, `isLoading`, `requiresResync`, `decisionItems`, `approvalsByID`) with no closures, tasks or UI owners.
+- `CompanionDispatcherPresentationOwner` (**main_actor_task**) adds two optional `String` keys (`contentKey`, `hostedContentKey`) and two optional `@MainActor` closures (`makeContent`, `commitContent`), both cleared in `stop()` and transferred into the existing MainActor retirement task in `stop()` and `nonisolated deinit`.
+- `CompanionDispatcherHostedState` (**main_actor_task**) is a graph-independent `@Observable` bridge holding SwiftUI/value snapshots plus three UI/closure holders (`storedVoiceReturn`, `actions`, `debugProbes`); `nonisolated deinit` transfers all three into a real MainActor `Task` with `withExtendedLifetime` so root state bindings and voice handles tear down on MainActor.
+- `CompanionNeedsYouRenderSession` (**arc_only**) is an `ObservableObject` holding only an optional Sendable `CompanionNeedsYouRenderSnapshot` value struct (no closures, tasks, Store references or UI owners), with an empty `nonisolated deinit {}`.
+
 ## Production reachability and limits
 
 The source audit of Go plus pinned Framebriar v0.5.0 finds three `withValue` sites: AnnexTelemetry.measure, AnnexTransport.run, and SDK Telemetry.withSpan. All use async operations, so those scopes execute inside a Swift task. measurePerformance and measureRoutine install no task-local scope. No synchronous app-owned no-task scope was found. Re-audit after SDK adoption.
