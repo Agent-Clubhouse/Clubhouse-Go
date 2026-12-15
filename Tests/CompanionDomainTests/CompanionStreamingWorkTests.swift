@@ -66,14 +66,18 @@ import Testing
         return indices
     }
 
-    @Test func boundedStructuredStreamsParseAtMostThreeTimesTheirFinalBytes() async throws {
-        // The full-parse oracle is synchronous CPU work. Give it a dedicated thread
-        // source so small cooperative pools can keep servicing async tests (#1234).
+    /// Runs synchronous parser/oracle CPU work on a `.utility` Dispatch thread so small
+    /// cooperative pools keep servicing async tests and time-limited checks (#1234).
+    private func offCooperativePool(_ label: String, _ work: @escaping @Sendable () throws -> Void) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            DispatchQueue(label: "CompanionStreamingWorkTests.oracle").async {
-                continuation.resume(with: Result { try checkBoundedStructuredStreams() })
+            DispatchQueue(label: "CompanionStreamingWorkTests.\(label)", qos: .utility).async {
+                continuation.resume(with: Result(catching: work))
             }
         }
+    }
+
+    @Test func boundedStructuredStreamsParseAtMostThreeTimesTheirFinalBytes() async throws {
+        try await offCooperativePool("oracle") { try checkBoundedStructuredStreams() }
     }
 
     private func checkBoundedStructuredStreams() throws {
@@ -132,30 +136,32 @@ import Testing
         }
     }
 
-    @Test func everyIntermediateRenderMatchesAFullParseAcrossAmbiguousBoundaries() throws {
-        let sources = [
-            "Intro **bold**.\n\nTitle\n---\n\n| a | b |\n|---|---|\n| é | x |\n\nAfter.",
-            "- one\n\n- two\n\n1. three\n\n1. four\n\n1\n. five\n\nEnd.",
-            "- one\n\n1" + ". two\n\n> quote\n>\n> continued\n\n    code\n\nNext.",
-            "Paragraph\n\n```swift\n\n| not a table |\nlet values = [1, 2]\n```\n\nAfter.",
-            "Intro\n\n```\nx\n```\n| table |\n|---|\n| y |\n\nDone.",
-            "Use [later] and ![image][later].\n\nText.\n\n[later]: https://example.com \"Title\"\n",
-            "First.\n\n> [id]: /path\n\nUse [id].\n\nLast.",
-            "A <details>\n\n<details>\n<summary>More</summary>\n\ninside\n\n</details>\n\nAfter.",
-            "    ```\n\nParagraph.\n\n| a | b |\n|---|---|\n| x | y |\n\nDone.",
-            "<pre>\n```\n</pre>\n\nParagraph.\n\n| a |\n|---|\n| b |\n\nDone.",
-            "    ```\n\nParagraph.\n\n```\n\n| a |\n|---|\n| b |\n\nDone.",
-            "É e\u{301} 👩🏽‍💻 **format**.\r\n\r\nNext _paragraph_ https://example.com/a?x=1&y=2.\r\n",
-            "Links https://example.com/path_(one), **https://example.com/q**.\n\nNext.\n\nEnd.",
-            String(repeating: "A long **open** paragraph without a block boundary. ", count: 380)
-        ]
-        for (index, source) in sources.enumerated() {
-            for chunk in [1, 7, 127] {
-                // The large unbounded fallback uses realistic chunks rather than a quadratic test workload.
-                if source.utf8.count > 4_000 && chunk < 127 { continue }
-                let id = "correct-\(index)-\(chunk)"
-                for prefix in prefixes(source, chunk: chunk) { try check(prefix, id: id, streaming: true) }
-                try check(source, id: id, streaming: false)
+    @Test func everyIntermediateRenderMatchesAFullParseAcrossAmbiguousBoundaries() async throws {
+        try await offCooperativePool("ambiguous-boundaries") {
+            let sources = [
+                "Intro **bold**.\n\nTitle\n---\n\n| a | b |\n|---|---|\n| é | x |\n\nAfter.",
+                "- one\n\n- two\n\n1. three\n\n1. four\n\n1\n. five\n\nEnd.",
+                "- one\n\n1" + ". two\n\n> quote\n>\n> continued\n\n    code\n\nNext.",
+                "Paragraph\n\n```swift\n\n| not a table |\nlet values = [1, 2]\n```\n\nAfter.",
+                "Intro\n\n```\nx\n```\n| table |\n|---|\n| y |\n\nDone.",
+                "Use [later] and ![image][later].\n\nText.\n\n[later]: https://example.com \"Title\"\n",
+                "First.\n\n> [id]: /path\n\nUse [id].\n\nLast.",
+                "A <details>\n\n<details>\n<summary>More</summary>\n\ninside\n\n</details>\n\nAfter.",
+                "    ```\n\nParagraph.\n\n| a | b |\n|---|---|\n| x | y |\n\nDone.",
+                "<pre>\n```\n</pre>\n\nParagraph.\n\n| a |\n|---|\n| b |\n\nDone.",
+                "    ```\n\nParagraph.\n\n```\n\n| a |\n|---|\n| b |\n\nDone.",
+                "É e\u{301} 👩🏽‍💻 **format**.\r\n\r\nNext _paragraph_ https://example.com/a?x=1&y=2.\r\n",
+                "Links https://example.com/path_(one), **https://example.com/q**.\n\nNext.\n\nEnd.",
+                String(repeating: "A long **open** paragraph without a block boundary. ", count: 380)
+            ]
+            for (index, source) in sources.enumerated() {
+                for chunk in [1, 7, 127] {
+                    // The large unbounded fallback uses realistic chunks rather than a quadratic test workload.
+                    if source.utf8.count > 4_000 && chunk < 127 { continue }
+                    let id = "correct-\(index)-\(chunk)"
+                    for prefix in prefixes(source, chunk: chunk) { try check(prefix, id: id, streaming: true) }
+                    try check(source, id: id, streaming: false)
+                }
             }
         }
     }
@@ -214,17 +220,19 @@ import Testing
         }
     }
 
-    @Test func globalAndUnboundedFallbacksAreExercisedAndStayByteIdentical() throws {
-        for (name, source) in [
-            ("reference", "Intro.\n\nUse [later].\n\n[later]: https://example.com\n"),
-            ("unbounded", String(repeating: "Open **compound** paragraph. ", count: 650)),
-            ("crlf", "First.\r\n\r\nSecond.")
-        ] {
-            let counter = StreamWorkCounter()
-            for prefix in prefixes(source, chunk: 127) { try check(prefix, id: "fallback-\(name)", streaming: true, counter: counter) }
-            try check(source, id: "fallback-\(name)", streaming: false, counter: counter)
-            print("STREAM_FALLBACK_BENCH kind=\(name) L=\(source.utf8.count) requests=\(prefixes(source, chunk: 127).count + 1) parsed=\(counter.snapshot.parsed) fallbacks=\(counter.snapshot.fallbacks)")
-            #expect(counter.snapshot.fallbacks > 0)
+    @Test func globalAndUnboundedFallbacksAreExercisedAndStayByteIdentical() async throws {
+        try await offCooperativePool("fallbacks") {
+            for (name, source) in [
+                ("reference", "Intro.\n\nUse [later].\n\n[later]: https://example.com\n"),
+                ("unbounded", String(repeating: "Open **compound** paragraph. ", count: 650)),
+                ("crlf", "First.\r\n\r\nSecond.")
+            ] {
+                let counter = StreamWorkCounter()
+                for prefix in prefixes(source, chunk: 127) { try check(prefix, id: "fallback-\(name)", streaming: true, counter: counter) }
+                try check(source, id: "fallback-\(name)", streaming: false, counter: counter)
+                print("STREAM_FALLBACK_BENCH kind=\(name) L=\(source.utf8.count) requests=\(prefixes(source, chunk: 127).count + 1) parsed=\(counter.snapshot.parsed) fallbacks=\(counter.snapshot.fallbacks)")
+                #expect(counter.snapshot.fallbacks > 0)
+            }
         }
     }
 
@@ -248,27 +256,31 @@ import Testing
         #expect(narrow.flatMap(\.blocks) == wide.flatMap(\.blocks))
     }
 
-    @Test func settledTranscriptWalksDoNotEvictTheLiveParseFrontier() throws {
-        let cache = CompanionStreamingRenderCache(maxBytes: 1_048_576, maxEntries: 2)
-        let source = (0..<80).map { "Paragraph \($0) has **formatted** text and a short second sentence.\n\n" }.joined()
-        let counter = StreamWorkCounter()
-        for prefix in prefixes(source, chunk: 128) {
-            for row in 0..<20 { _ = cache.document(messageID: "settled-\(row)", text: "A settled note \(row).", streaming: false) }
-            let actual = CompanionStreamWork.$record.withValue({ counter.record($0) }) {
-                cache.document(messageID: "live", text: prefix, streaming: true)
+    @Test func settledTranscriptWalksDoNotEvictTheLiveParseFrontier() async throws {
+        try await offCooperativePool("settled-frontier") {
+            let cache = CompanionStreamingRenderCache(maxBytes: 1_048_576, maxEntries: 2)
+            let source = (0..<80).map { "Paragraph \($0) has **formatted** text and a short second sentence.\n\n" }.joined()
+            let counter = StreamWorkCounter()
+            for prefix in prefixes(source, chunk: 128) {
+                for row in 0..<20 { _ = cache.document(messageID: "settled-\(row)", text: "A settled note \(row).", streaming: false) }
+                let actual = CompanionStreamWork.$record.withValue({ counter.record($0) }) {
+                    cache.document(messageID: "live", text: prefix, streaming: true)
+                }
+                let actualBytes = try streamingBlockBytes(actual.blocks)
+                let expectedBytes = try streamingBlockBytes(CompanionMarkdown.parse(prefix, streaming: true).blocks)
+                #expect(actualBytes == expectedBytes)
+                #expect(cache.storage.entries <= 2)
             }
-            #expect(try streamingBlockBytes(actual.blocks) == streamingBlockBytes(CompanionMarkdown.parse(prefix, streaming: true).blocks))
-            #expect(cache.storage.entries <= 2)
+            #expect(counter.snapshot.parsed <= 3 * source.utf8.count)
+            // A settled arrival cannot displace two active entries even when the entry limit is full.
+            _ = cache.document(messageID: "second-live", text: "Still streaming", streaming: true)
+            let before = counter.snapshot.parsed
+            _ = cache.document(messageID: "settled-arrival", text: "Finished", streaming: false)
+            _ = CompanionStreamWork.$record.withValue({ counter.record($0) }) {
+                cache.document(messageID: "live", text: source, streaming: true)
+            }
+            #expect(counter.snapshot.parsed == before)
         }
-        #expect(counter.snapshot.parsed <= 3 * source.utf8.count)
-        // A settled arrival cannot displace two active entries even when the entry limit is full.
-        _ = cache.document(messageID: "second-live", text: "Still streaming", streaming: true)
-        let before = counter.snapshot.parsed
-        _ = cache.document(messageID: "settled-arrival", text: "Finished", streaming: false)
-        _ = CompanionStreamWork.$record.withValue({ counter.record($0) }) {
-            cache.document(messageID: "live", text: source, streaming: true)
-        }
-        #expect(counter.snapshot.parsed == before)
     }
 
     @Test @MainActor func deltasInFiveThousandItemsUseConstantIDWorkAndKeepOldSnapshots() {
