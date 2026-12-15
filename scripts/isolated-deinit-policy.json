@@ -1302,16 +1302,31 @@
     "CompanionTranscriptSectionCache": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Views/CompanionConversationView.swift",
-      "reason": "Pure Sendable value snapshot fields (UInt64 revision, CompanionTimelineEntry array, Bool, optional String, and String dictionary); no tasks, callbacks, Observation registrar, or UIKit objects.",
+      "reason": "Pure Sendable value snapshot fields (UInt64 section/row revisions, CompanionTimelineEntry array, Bool, optional String/Target/EntryState, Capabilities, String arrays/dictionaries, and Sendable RowSnapshot values); no tasks, callbacks, Observation registrar, or UIKit objects.",
       "surface": {
         "bases": [],
-        "nestedValueProperties": {},
+        "nestedValueProperties": {
+          "CompanionTranscriptSectionCache.RowSnapshot": {
+            "approvalQueuePosition": "String ?",
+            "entry": "CompanionTimelineEntry",
+            "id": "String",
+            "removesTopPadding": "Bool",
+            "revision": "UInt64",
+            "showsContentHint": "Bool"
+          }
+        },
         "properties": {
           "entries": "[ CompanionTimelineEntry ]",
+          "entryCapabilities": "CompanionCapabilities",
+          "entryState": "CompanionTranscriptEntryState ?",
           "hintRowID": "String ?",
+          "nextRowRevision": "UInt64",
           "queuePositions": "[ String : String ]",
           "removesLeadingTopPadding": "Bool",
-          "revision": "UInt64"
+          "revision": "UInt64",
+          "rowOrder": "[ String ]",
+          "rowSnapshots": "[ String : RowSnapshot ]",
+          "target": "CompanionTarget ?"
         },
         "storageMacros": []
       }
