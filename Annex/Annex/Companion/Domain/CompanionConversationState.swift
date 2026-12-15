@@ -1,6 +1,30 @@
 import Foundation
 import Observation
 
+/// Decision-scoped projection for approval/question controls and `canApprove`.
+/// Streaming text chunks, new messages, and tool updates leave this value unchanged.
+nonisolated struct CompanionConversationDecisionState: Equatable, Sendable {
+    var sessionID: String?
+    var isLoading: Bool
+    var requiresResync: Bool
+    var error: String?
+    var decisionItems: [CompanionTimelineItem]
+    var approvalsByID: [String: CompanionApproval]
+
+    init(sessionID: String?, isLoading: Bool, requiresResync: Bool, error: String? = nil, decisionItems: [CompanionTimelineItem]) {
+        self.sessionID = sessionID
+        self.isLoading = isLoading
+        self.requiresResync = requiresResync
+        self.error = error
+        self.decisionItems = decisionItems
+        var byID: [String: CompanionApproval] = [:]
+        for case .approval(let approval) in decisionItems where byID[approval.id] == nil {
+            byID[approval.id] = approval
+        }
+        approvalsByID = byID
+    }
+}
+
 /// Values the surrounding controls actually display. Assistant text and stream sequence numbers
 /// do not change these values; a tool/decision, lifecycle or session change still does.
 nonisolated struct CompanionConversationChrome: Equatable, Sendable {
@@ -98,6 +122,8 @@ nonisolated struct CompanionConversations: Sendable {
     /// off-main markdown receipt pass instead of projecting twice per chunk (Refs #1252).
     private var structuralRevision: UInt64 = 0
     private(set) var chrome: CompanionConversationChrome
+    /// Observed apart from `chrome` and `revision` so approval/question controls stay idle during streaming and tool runs.
+    private(set) var decisionState: CompanionConversationDecisionState
     /// The newest message time here, observed apart from the history: ordering a list by activity is not redone for
     /// every streamed chunk, which keeps its message's time (#838).
     private(set) var latestMessageAt: Date?
@@ -113,7 +139,11 @@ nonisolated struct CompanionConversations: Sendable {
 
     init(_ value: CompanionConversation?) {
         self.value = value
-        chrome = .init(value ?? .init())
+        let initialChrome = CompanionConversationChrome(value ?? .init())
+        chrome = initialChrome
+        decisionState = .init(sessionID: initialChrome.sessionID, isLoading: initialChrome.isLoading,
+                              requiresResync: initialChrome.requiresResync, error: initialChrome.error,
+                              decisionItems: initialChrome.decisionItems)
         latestMessageAt = value.flatMap { Self.latestMessageTime(in: $0.items) }
         reconcileCompletedToolFilePaths(in: value?.items ?? [])
     }
@@ -242,6 +272,15 @@ nonisolated struct CompanionConversations: Sendable {
         }
         value = next
         if chrome != nextChrome { chrome = nextChrome }
+        if nextChrome.sessionID != decisionState.sessionID
+            || nextChrome.isLoading != decisionState.isLoading
+            || nextChrome.requiresResync != decisionState.requiresResync
+            || nextChrome.error != decisionState.error
+            || nextChrome.decisionItems != decisionState.decisionItems {
+            decisionState = .init(sessionID: nextChrome.sessionID, isLoading: nextChrome.isLoading,
+                                  requiresResync: nextChrome.requiresResync, error: nextChrome.error,
+                                  decisionItems: nextChrome.decisionItems)
+        }
         if latestMessageAt != nextLatest { latestMessageAt = nextLatest }
         revision &+= 1
         if !isInPlaceStreamingUpdate { structuralRevision &+= 1 }

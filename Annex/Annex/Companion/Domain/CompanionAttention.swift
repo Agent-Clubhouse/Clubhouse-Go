@@ -210,7 +210,7 @@ struct CompanionAttentionItem: Identifiable, Sendable, Equatable {
     }
 }
 
-struct CompanionAttentionProject: Identifiable {
+struct CompanionAttentionProject: Identifiable, Equatable, Sendable {
     var id: CompanionProjectTarget
     var name: String
     var items: [CompanionAttentionItem]
@@ -447,7 +447,7 @@ extension CompanionStore {
 
     /// The approval to pin above the composer: the oldest pending one the agent can answer from here.
     func pinnedApproval(for target: CompanionTarget) -> CompanionApproval? {
-        Self.pinnedApproval(in: conversation(for: target).items)
+        Self.pinnedApproval(in: conversationDecisions(for: target).decisionItems)
     }
 
     private static func pinnedApproval(in items: [CompanionTimelineItem]) -> CompanionApproval? {
@@ -460,9 +460,9 @@ extension CompanionStore {
 
     /// Needs you, as the desktop lists it: questions, permission requests, failed tools and errored agents on
     /// connected desktops, and helper and Clubhouse grant requests from desktops that send them, oldest first. An
-    /// offline desktop's agents are left to its reconnect card.
+    /// offline desktop's agents are left to its reconnect card. Observes decision changes rather than chat chunks.
     func attentionItems(now: Date = Date()) -> [CompanionAttentionItem] {
-        attentionItems(now: now, decisions: nil)
+        attentionItems(now: now, decisions: homeDecisionItems)
     }
 
     /// Same attention semantics, observing only decision changes instead of all chat chunks. Home lists agents, so

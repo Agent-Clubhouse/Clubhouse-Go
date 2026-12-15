@@ -1502,7 +1502,7 @@
     "CompanionConversationState": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Domain/CompanionConversationState.swift",
-      "reason": "Only optional CompanionConversation COW/Sendable value snapshots, UInt64 revision/structuralRevision counters and a value-only chrome projection (metadata, approval/question values, tool-name String and message-ID/Bool dictionary). No UIKit, tasks, closures, mutable native resources or teardown work. Observation bookkeeping follows the existing value-state owner policy. Store constructs and retains the target identity without callback captures; clearing a target publishes an empty snapshot and releases its timeline values. The separately observed newest message time (#838) adds one optional Date. Incremental completed-tool path tracking (#1239) adds only value-type String/array dictionaries and a Bool.",
+      "reason": "Only optional CompanionConversation COW/Sendable value snapshots, UInt64 revision/structuralRevision counters and a value-only chrome projection (metadata, approval/question values, tool-name String and message-ID/Bool dictionary). No UIKit, tasks, closures, mutable native resources or teardown work. Observation bookkeeping follows the existing value-state owner policy. Store constructs and retains the target identity without callback captures; clearing a target publishes an empty snapshot and releases its timeline values. The separately observed newest message time (#838) adds one optional Date. The separately observed decisionState adds a Sendable value projection (sessionID, loading/resync/error flags, decision items and an approval ID map) with no callbacks, tasks or UI owners. Incremental completed-tool path tracking (#1239) adds only value-type String/array dictionaries and a Bool.",
       "surface": {
         "bases": [],
         "nestedValueProperties": {},
@@ -1511,6 +1511,7 @@
           "completedToolFileImages": "[ String : [ String ] ]",
           "completedToolFilePaths": "[ String : [ String ] ]",
           "completedToolOutputs": "[ String : String ]",
+          "decisionState": "CompanionConversationDecisionState",
           "hasDuplicateToolIDs": "Bool",
           "latestMessageAt": "Date ?",
           "revision": "UInt64",
@@ -1549,9 +1550,9 @@
     },
     "CompanionDispatcherPresentationOwner": {
       "policy": "main_actor_task",
-      "reason": "Retained native child-host owner for #805. Strong UI-affine storage is the anchor UIView, UIHostingController<AnyView>, erased SwiftUI content, UIViewPropertyAnimator and UIPanGestureRecognizer. The recognizer target has only a weak owner pointer. A MainActor close callback captures root state bindings, never a reference back to this owner. Nonisolated deinit transfers all strong UI fields, the target, close callback and appearance flag into a real MainActor Task; retirement removes the recognizer, awaits and dismisses child-owned sheets, cancels animation, balances appearance, removes containment and clears hosting content. Explicit dismantle captures the same resources before clearing storage; its task captures no self. Admission and animator callbacks capture self weakly; transitionSource is a weak UIView. Other fields are scalar values and an optional String interaction identity. Animation generations fence stale completions. Ordinary close hides the retained child and disables its hit/AX scope. Sign-out, known host removal, store replacement and scene/root teardown dismantle it. Exact surface and deinit body are gated. The injected AnnexClock is a Sendable value: production uses capture-free live clock closures, and tests use the UI-free manual clock. Missing-parent admission sleeps on that clock with a weak owner and cancels on suspension/retirement. During ordinary close the scheduled sheet-dismissal task retains the existing controller on MainActor, never self, before revalidating owner identity and reconciling. Container admission is capped at 120 clock sleeps; at the cap it clears scheduled for later updates. Explicit retirement and deinit capture and cancel the scheduled handle inside their MainActor cleanup task; no UI-affinity teardown is performed in nonisolated deinit. Idle warm-up stores an optional erased cached-only view, two optional string keys, a Bool and a Task handle. The task captures only a weak owner and the Sendable clock, retains no owner across its 700ms sleep and is cancelled on open, inactivity, identity changes or retirement. MainActor deinit/stop cleanup also retains the warm-up view and cancels its handle. The hidden controller remains noninteractive and AX-hidden. No history preload is performed. Clock provenance is a Bool only: the default constructor chooses AnnexClock.live, while an explicit clock argument marks injection. Opt-in diagnostics compare only numeric clock readings.",
+      "reason": "Retained native child-host owner for #805. Strong UI-affine storage is the anchor UIView, UIHostingController<AnyView>, erased SwiftUI content, UIViewPropertyAnimator and UIPanGestureRecognizer. The recognizer target has only a weak owner pointer. A MainActor close callback captures root state bindings, never a reference back to this owner. Nonisolated deinit transfers all strong UI fields, the target, close callback and appearance flag into a real MainActor Task; retirement removes the recognizer, awaits and dismisses child-owned sheets, cancels animation, balances appearance, removes containment and clears hosting content. Explicit dismantle captures the same resources before clearing storage; its task captures no self. Admission and animator callbacks capture self weakly; transitionSource is a weak UIView. Other fields are scalar values and an optional String interaction identity. Animation generations fence stale completions. Ordinary close hides the retained child and disables its hit/AX scope. Sign-out, known host removal, store replacement and scene/root teardown dismantle it. Exact surface and deinit body are gated. The injected AnnexClock is a Sendable value: production uses capture-free live clock closures, and tests use the UI-free manual clock. Missing-parent admission sleeps on that clock with a weak owner and cancels on suspension/retirement. During ordinary close the scheduled sheet-dismissal task retains the existing controller on MainActor, never self, before revalidating owner identity and reconciling. Container admission is capped at 120 clock sleeps; at the cap it clears scheduled for later updates. Explicit retirement and deinit capture and cancel the scheduled handle inside their MainActor cleanup task; no UI-affinity teardown is performed in nonisolated deinit. Idle warm-up stores an optional erased cached-only view, two optional string keys, a Bool and a Task handle. The task captures only a weak owner and the Sendable clock, retains no owner across its 700ms sleep and is cancelled on open, inactivity, identity changes or retirement. MainActor deinit/stop cleanup also retains the warm-up view and cancels its handle. The hidden controller remains noninteractive and AX-hidden. No history preload is performed. Clock provenance is a Bool only: the default constructor chooses AnnexClock.live, while an explicit clock argument marks injection. Opt-in diagnostics compare only numeric clock readings. Keyed hosted-root updates add two optional String keys (contentKey, hostedContentKey) and two optional MainActor closures (makeContent, commitContent); both closures are cleared in stop() and transferred to the existing MainActor retirement task in stop() and nonisolated deinit. An optional MainActor onStop closure clears hosted bridge references on stop() and deinit, and is cleared and extended in the MainActor teardown task.",
       "source": "Annex/Annex/Companion/Views/CompanionDispatcherPresentation.swift",
-      "deinit": "nonisolated deinit { Task { @ MainActor [ anchor , hosting , content , animator , appearanceInFlight , pan , gestureTarget , closeRequested , scheduled , warmup , warmupContent ] in scheduled ? . cancel ( ) ; warmup ? . cancel ( ) await CompanionDispatcherPresentationOwner . retire ( hosting , animator : animator , finishAppearance : appearanceInFlight , anchor : anchor , pan : pan , target : gestureTarget ) withExtendedLifetime ( ( anchor , hosting , content , animator , pan , gestureTarget , closeRequested , scheduled , warmup , warmupContent ) ) { } } }",
+      "deinit": "nonisolated deinit { Task { @ MainActor [ anchor , hosting , content , makeContent , commitContent , onStop , animator , appearanceInFlight , pan , gestureTarget , closeRequested , scheduled , warmup , warmupContent ] in scheduled ? . cancel ( ) ; warmup ? . cancel ( ) onStop ? ( ) await CompanionDispatcherPresentationOwner . retire ( hosting , animator : animator , finishAppearance : appearanceInFlight , anchor : anchor , pan : pan , target : gestureTarget ) withExtendedLifetime ( ( anchor , hosting , content , makeContent , commitContent , onStop , animator , pan , gestureTarget , closeRequested , scheduled , warmup , warmupContent ) ) { } } }",
       "surface": {
         "bases": [
           "NSObject"
@@ -1565,14 +1566,19 @@
           "canDismiss": "Bool",
           "clock": "AnnexClock",
           "closeRequested": "@ MainActor ( ) -> Bool",
+          "commitContent": "( @ MainActor ( ) -> Void ) ?",
           "content": "AnyView",
+          "contentKey": "String ?",
           "dismissalProgress": "CGFloat",
           "disposed": "Bool",
           "gestureTarget": "CompanionDispatcherPanTarget ?",
           "hasOpened": "Bool",
+          "hostedContentKey": "String ?",
           "hosting": "UIHostingController < AnyView > ?",
           "interactionID": "String ?",
           "lastProgress": "CGFloat",
+          "makeContent": "( @ MainActor ( ) -> AnyView ) ?",
+          "onStop": "( @ MainActor ( ) -> Void ) ?",
           "pan": "UIPanGestureRecognizer ?",
           "presented": "Bool",
           "reduceMotion": "Bool",
@@ -1769,6 +1775,143 @@
           "@ Observable"
         ]
       }
+    },
+    "CompanionDispatcherHostedState": {
+      "policy": "main_actor_task",
+      "source": "Annex/Annex/Companion/Views/CompanionDispatcherHostedState.swift",
+      "reason": "Graph-independent @Observable bridge between CompanionRootView and CompanionDispatcherPresentation. Value fields hold only Sendable/SwiftUI value snapshots (scene/layout/theme/navigation/desktops/labels). The three non-value fields (storedVoiceReturn, actions, debugProbes) can retain voice controllers, root state bindings or debug probe closures; nonisolated deinit transfers all three into a real MainActor Task and extends their lifetime there so teardown stays on MainActor without invoking isolated deinit.",
+      "deinit": "nonisolated deinit { Task { @ MainActor [ storedVoiceReturn , actions , debugProbes ] in withExtendedLifetime ( ( storedVoiceReturn , actions , debugProbes ) ) { } } }",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "actions": "CompanionDispatcherHostedActions",
+          "activeRootScope": "CompanionActionRootScope ?",
+          "activeRootToken": "UUID",
+          "activeVoiceScope": "CompanionVoiceReturnScope ?",
+          "activeVoiceToken": "UUID ?",
+          "composerFocus": "CompanionDispatcherComposerFocus ?",
+          "debugProbeIdentity": "UInt64",
+          "debugProbes": "CompanionDispatcherHostedDebugProbes",
+          "dispatcherDesktops": "[ CompanionDispatcherDesktop ]",
+          "dispatcherHostID": "String ?",
+          "dispatcherPath": "[ CompanionRoute ]",
+          "dispatcherTheme": "CompanionDesktopTheme",
+          "dispatcherTitle": "String",
+          "dynamicTypeSize": "DynamicTypeSize",
+          "helperLabels": "[ String : CompanionHelperRouting . Labels ]",
+          "isDispatcherTab": "Bool",
+          "isPresented": "Bool",
+          "isPreview": "Bool",
+          "layoutDirection": "LayoutDirection",
+          "rootContentPreviewToken": "UUID ?",
+          "scenePhase": "ScenePhase",
+          "settingsDetailsToken": "UUID ?",
+          "settingsToken": "UUID ?",
+          "sharedTheme": "CompanionDesktopTheme",
+          "storedVoiceReturn": "CompanionVoiceReturnAffordance ?",
+          "terminalToken": "UUID ?",
+          "unreadHostIDs": "Set < String >",
+          "usesLocalContentPreview": "Bool",
+          "voiceReturnKey": "CompanionDispatcherHostedSnapshot . VoiceReturnKey ?",
+          "wakeToken": "UUID ?"
+        },
+        "storageMacros": [
+          "@ Observable"
+        ]
+      }
+    },
+    "CompanionNeedsYouCardBox": {
+      "policy": "main_actor_task",
+      "source": "Annex/Annex/Companion/Views/CompanionNeedsYouRenderSnapshot.swift",
+      "deinit": "nonisolated deinit { Task { @ MainActor [ store , decisions ] in withExtendedLifetime ( ( store , decisions ) ) { } } }",
+      "reason": "Pointer-identical input box for CompanionAttentionCard so SwiftUI's bitwise identity check skips body while pushed without relying on EquatableView. Nonisolated deinit transfers Store and DecisionQueue handles into a real MainActor Task (#551).",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "decisions": "CompanionDecisionQueue",
+          "dynamicTypeSize": "DynamicTypeSize",
+          "frozen": "CompanionNeedsYouCardFrozenDisplay",
+          "isFrozen": "Bool",
+          "item": "CompanionAttentionItem",
+          "multipleHosts": "Bool",
+          "palette": "CompanionPalette",
+          "store": "CompanionStore"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionNeedsYouRenderBox": {
+      "policy": "main_actor_task",
+      "source": "Annex/Annex/Companion/Views/CompanionNeedsYouRenderSnapshot.swift",
+      "deinit": "nonisolated deinit { Task { @ MainActor [ actions , voiceReturn , store , decisions , cardBoxes ] in withExtendedLifetime ( ( actions , voiceReturn , store , decisions , cardBoxes ) ) { } } }",
+      "reason": "Pointer-identical render input box held by CompanionNeedsYouRenderSession while pushed so CompanionNeedsYouContent and CompanionNeedsYouFrozenInputs receive the exact same reference across ancestor updates. Nonisolated deinit transfers captured action wrappers, voice handles, Store/Queue handles, and card boxes into a real MainActor Task (#551).",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "actions": "CompanionNeedsYouFrozenActions ?",
+          "cardBoxes": "[ String : CompanionNeedsYouCardBox ]",
+          "decisions": "CompanionDecisionQueue",
+          "dynamicTypeSize": "DynamicTypeSize",
+          "isFrozen": "Bool",
+          "store": "CompanionStore",
+          "values": "CompanionNeedsYouRenderSnapshot",
+          "voiceReturn": "CompanionVoiceReturnAffordance ?"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionNeedsYouRenderSession": {
+      "policy": "main_actor_task",
+      "source": "Annex/Annex/Companion/Views/CompanionNeedsYouRenderSnapshot.swift",
+      "deinit": "nonisolated deinit { Task { @ MainActor [ frozenBox , liveBox ] in withExtendedLifetime ( ( frozenBox , liveBox ) ) { } } }",
+      "reason": "StateObject session holding the pointer-identical frozen and cached live Needs you render boxes. Nonisolated deinit transfers both boxes into a real MainActor Task so captured root action wrappers, voice handles, and Store/Queue references release on MainActor without isolated-deinit teardown aborts (#551). prepare clears frozenBox synchronously on pop/tab exit.",
+      "surface": {
+        "bases": [
+          "ObservableObject"
+        ],
+        "nestedValueProperties": {},
+        "properties": {
+          "frozenBox": "CompanionNeedsYouRenderBox ?",
+          "liveBox": "CompanionNeedsYouRenderBox ?"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionRootActionBridge": {
+      "policy": "main_actor_task",
+      "source": "Annex/Annex/Companion/Views/CompanionRootActionBridge.swift",
+      "reason": "Stable-identity reference holder for CompanionRootView's closure-bearing environment actions. Holds a CompanionRootActionHandlers struct (binding/Store/Preferences closures, never self or this bridge) plus value UUID scope tokens and non-retaining weak scope witnesses. Environment action wrappers capture self weakly and check their never-reused scope UUID. Nonisolated deinit transfers handlers into a real MainActor Task with withExtendedLifetime so bindings and closures retire on MainActor.",
+      "deinit": "nonisolated deinit { Task { @ MainActor [ handlers ] in withExtendedLifetime ( handlers ) { } } }",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "activeRootContentPreviewToken": "UUID ?",
+          "activeRootScope": "CompanionActionRootScope ?",
+          "activeRootToken": "UUID",
+          "activeSettingsDetailsToken": "UUID ?",
+          "activeVoiceScope": "CompanionVoiceReturnScope ?",
+          "activeVoiceToken": "UUID ?",
+          "handlers": "CompanionRootActionHandlers"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionRootActionBridgeDismantleAnchor.Coordinator": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Views/CompanionRootActionBridge.swift",
+      "reason": "UIViewRepresentable coordinator holding only a weak reference to CompanionRootActionBridge so dismantleUIView calls bridge.clear() on MainActor when CompanionRootView unmounts. No strong references, closures, tasks, UI owners, or deinit cleanup.",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "bridge": "weak CompanionRootActionBridge ?"
+        },
+        "storageMacros": []
+      }
     }
   },
   "captureSites": {
@@ -1865,6 +2008,14 @@
         }
       ],
       "constructor:CompanionStateLifetime": [
+        {
+          "expression": "CompanionStateLifetime { CompanionDispatcherHostedState ( ) }",
+          "producers": {}
+        },
+        {
+          "expression": "CompanionStateLifetime { CompanionRootActionBridge ( ) }",
+          "producers": {}
+        },
         {
           "expression": "CompanionStateLifetime { [ store ] in CompanionDecisionQueue { decision in await store . respond ( decision . presentation , option : decision . option ) } }",
           "producers": {
