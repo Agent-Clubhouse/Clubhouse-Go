@@ -65,17 +65,19 @@ import ClubhouseTransport
         XCTAssertEqual(pendingDecisionBodies, 0, "Streaming chunks must not re-evaluate CompanionConversationPendingDecisions")
         XCTAssertEqual(grantFooterBodies, 0, "Streaming chunks must not re-evaluate CompanionConversationGrantFooter")
 
-        // Phase 2: tool upserts + streaming must also leave CompanionConversationPendingDecisions at zero re-evaluations.
+        // Phase 2: tool upserts + streaming must also leave CompanionConversationPendingDecisions and GrantFooter at zero re-evaluations.
         pendingDecisionBodies = 0
+        grantFooterBodies = 0
         for step in 0..<4 {
             let renderedBefore = streamedRowBodies
             fixture.store.apply(.upsert(fixture.worker, .tool(.init(id: "tool-stream-\(step)", name: "Read", summary: "Read \(step)", output: "ok", state: .completed, kind: .read)), sequence: fixture.nextSequence()))
             fixture.store.apply(.textDelta(fixture.worker, messageID: fixture.streamMessageID, text: " after-tool-\(step)", sequence: fixture.nextSequence()))
             try await fixture.wait { streamedRowBodies > renderedBefore }
         }
-        try await fixture.settle { pendingDecisionBodies + streamedRowBodies }
+        try await fixture.settle { pendingDecisionBodies + grantFooterBodies + streamedRowBodies }
         print("APPROVAL_LAG_2A_TOOLS pendingDecisionBodies=\(pendingDecisionBodies) grantFooterBodies=\(grantFooterBodies)")
         XCTAssertEqual(pendingDecisionBodies, 0, "Tool updates must not re-evaluate CompanionConversationPendingDecisions")
+        XCTAssertEqual(grantFooterBodies, 0, "Tool updates must not re-evaluate CompanionConversationGrantFooter while approval is pending")
 
         // Positive control: a real change to the pending approval must still re-evaluate the pinned tray.
         var updated = fixture.approval
@@ -191,6 +193,163 @@ import ClubhouseTransport
         try await fixture.wait { fixture.navigation?.wrappedValue.paths[.dispatcher]?.isEmpty == true }
     }
 
+    func test2bHostedStateAndLifetimeReleaseAfterDispatcherOpenAndUnmount() async throws {
+        weak var weakLifetime: CompanionStateLifetime<CompanionDispatcherHostedState>?
+        weak var weakHostedState: CompanionDispatcherHostedState?
+
+        do {
+            let fixture = try BusyApprovalFixture(itemCount: 20)
+            defer { fixture.close() }
+
+            struct PlainHostedDispatcherView: View {
+                var state: CompanionDispatcherHostedState
+                var body: some View {
+                    Text(state.isPresented ? "Open \(state.dispatcherPath.count)" : "Closed")
+                }
+            }
+
+            struct DispatcherActionsHost: View {
+                let store: CompanionStore
+                let preferences: CompanionPreferences
+                let onState: (CompanionStateLifetime<CompanionDispatcherHostedState>, CompanionDispatcherHostedState, Binding<Bool>) -> Void
+                @State private var hostedLifetime = CompanionStateLifetime { CompanionDispatcherHostedState() }
+                @State private var presented = false
+                @State private var navigation = CompanionNavigation()
+                @State private var settingsTarget: CompanionTarget?
+                @State private var detailsTarget: CompanionTarget?
+                @State private var review: CompanionReviewLaunch?
+                @State private var terminal: CompanionTerminalScope?
+                @State private var contentPreview: CompanionRootContentPreviewRequest?
+                @State private var spawnLaunch: CompanionProjectTarget?
+                @State private var composerFocus: CompanionDispatcherComposerFocus?
+
+                var body: some View {
+                    let state = hostedLifetime.value
+                    let _ = onState(hostedLifetime, state, $presented)
+                    let store = self.store
+                    let preferences = self.preferences
+                    let navigationBinding = $navigation
+                    let settingsBinding = $settingsTarget
+                    let detailsBinding = $detailsTarget
+                    let reviewBinding = $review
+                    let terminalBinding = $terminal
+                    let previewBinding = $contentPreview
+                    let spawnBinding = $spawnLaunch
+                    let focusBinding = $composerFocus
+                    let snapshot = CompanionDispatcherHostedSnapshot(
+                        isPresented: presented,
+                        isDispatcherTab: presented,
+                        dispatcherPath: navigation.paths[.dispatcher] ?? []
+                    )
+                    // Exercises every real action slot (openAgent, closeDispatcher, selectDesktop, setPath,
+                    // settings, wake, openReview, terminal, rootContentPreview, openSettings, newAgent, clearComposerFocus)
+                    // through independent @State bindings with zero self or hostedLifetime capture.
+                    let actions = CompanionDispatcherHostedActions(
+                        openAgent: { target in
+                            navigationBinding.wrappedValue.open(target, hosts: store.hosts, projects: store.projectEntries)
+                            preferences.lastHostID = target.hostID
+                        },
+                        settings: .init(canOpen: { [store] in store.canEditSettings($0) },
+                                        open: { settingsBinding.wrappedValue = $0 },
+                                        openDetails: { detailsBinding.wrappedValue = $0 }),
+                        wake: .init(choices: { [store] in store.mayWake($0) ? store.wakeChoices(for: $0) : [] },
+                                    wake: { [store] t, c in Task { await store.wake(t, c) } }),
+                        openReview: { reviewBinding.wrappedValue = $0 },
+                        terminal: .init(availability: { [store] in store.terminalAvailability($0) },
+                                        open: { terminalBinding.wrappedValue = $0 }),
+                        rootContentPreview: .init(open: { previewBinding.wrappedValue = $0 },
+                                                  dismissForTarget: { t in if previewBinding.wrappedValue?.target == t { previewBinding.wrappedValue = nil } }),
+                        closeDispatcher: { navigationBinding.wrappedValue.closeDispatcher() },
+                        setPath: { path in
+                            navigationBinding.wrappedValue.setPath(path, for: .dispatcher, hosts: store.hosts)
+                            return navigationBinding.wrappedValue.paths[.dispatcher] ?? []
+                        },
+                        selectDesktop: { hostID in
+                            navigationBinding.wrappedValue.chooseDispatcher(hostID: hostID)
+                            preferences.lastHostID = hostID
+                        },
+                        openSettings: { navigationBinding.wrappedValue.interact() },
+                        newAgent: { spawnBinding.wrappedValue = $0 },
+                        clearComposerFocus: { id in if focusBinding.wrappedValue?.id == id { focusBinding.wrappedValue = nil } }
+                    )
+                    Color.clear.overlay {
+                        CompanionDispatcherPresentation(
+                            makeContent: { AnyView(PlainHostedDispatcherView(state: state)) },
+                            contentKey: "dispatcher-release-proof",
+                            commitContent: { [weak state] in
+                                state?.apply(snapshot, voiceReturn: nil, actions: actions, debugProbes: .init())
+                            },
+                            onStop: { [weak state] in state?.clearTransientReferences() },
+                            presented: presented, reduceMotion: true, ready: true, active: true,
+                            canDismiss: true, interactionID: "release-host", close: {
+                                guard navigationBinding.wrappedValue.isDispatcherPresented else { return false }
+                                actions.closeDispatcher()
+                                return true
+                            }
+                        )
+                    }
+                }
+            }
+
+            var togglePresented: Binding<Bool>?
+            fixture.mount(DispatcherActionsHost(store: fixture.store, preferences: fixture.preferences) { lt, st, p in
+                weakLifetime = lt
+                weakHostedState = st
+                togglePresented = p
+            })
+            try await fixture.wait { togglePresented != nil }
+            togglePresented?.wrappedValue = true
+            try await fixture.wait { weakHostedState?.isPresented == true && weakLifetime != nil }
+            // Exercise committed actions before unmounting.
+            weakHostedState?.actions.selectDesktop(fixture.hostID)
+            _ = weakHostedState?.actions.setPath([.agent(fixture.worker)])
+            weakHostedState?.actions.openAgent(fixture.worker)
+            weakHostedState?.actions.closeDispatcher()
+            try await fixture.turn()
+            XCTAssertNotNil(weakLifetime, "Lifetime must be live while mounted")
+            XCTAssertNotNil(weakHostedState, "HostedState must be live while mounted")
+            togglePresented = nil
+        }
+
+        let deadline = ContinuousClock.now + .seconds(5)
+        while (weakHostedState != nil || weakLifetime != nil) && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNil(weakHostedState, "CompanionDispatcherHostedState must release after presentation unmount")
+        XCTAssertNil(weakLifetime, "CompanionStateLifetime<CompanionDispatcherHostedState> must release after presentation unmount")
+    }
+
+    func test2bNegativeControlCyclicHostedActionsRetainHostedStateUntilCleared() async throws {
+        weak var weakLifetime: CompanionStateLifetime<CompanionDispatcherHostedState>?
+        weak var weakHostedState: CompanionDispatcherHostedState?
+
+        do {
+            let lifetime = CompanionStateLifetime { CompanionDispatcherHostedState() }
+            let state = lifetime.value
+            weakLifetime = lifetime
+            weakHostedState = state
+            // Reproduce the pre-fix strong cycle: HostedState -> actions.setPath -> lifetime -> HostedState.
+            let cyclicActions = CompanionDispatcherHostedActions(setPath: { path in
+                _ = lifetime.value
+                return path
+            })
+            state.apply(CompanionDispatcherHostedSnapshot(isPresented: true),
+                        voiceReturn: nil, actions: cyclicActions, debugProbes: .init())
+        }
+
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertNotNil(weakHostedState, "Negative control: cyclic actions closure must keep HostedState alive")
+        XCTAssertNotNil(weakLifetime, "Negative control: cyclic actions closure must keep lifetime alive")
+
+        weakHostedState?.clearTransientReferences()
+        let deadline = ContinuousClock.now + .seconds(5)
+        while (weakHostedState != nil || weakLifetime != nil) && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNil(weakHostedState, "Clearing transient references must break any cycle and release HostedState")
+        XCTAssertNil(weakLifetime, "Clearing transient references must break any cycle and release lifetime")
+    }
+
     // MARK: - 2c: Needs you freeze behind pushed chat and decision-scoped observation
 
     func test2cNeedsYouFreezesBehindPushedChatAndIgnoresStreamingChunks() async throws {
@@ -200,8 +359,10 @@ import ClubhouseTransport
 
         var needsYouContent = 0
         var needsYouCards = 0
+        var needsYouFrozen = false
         var streamedRowBodies = 0
         let oldNeedsYou = CompanionNeedsYouBuildProbe.record
+        let oldNeedsYouFrozen = CompanionNeedsYouBuildProbe.frozen
         let oldMessage = CompanionConversationBuildProbe.recordMessage
         CompanionNeedsYouBuildProbe.record = { kind in
             switch kind {
@@ -210,11 +371,13 @@ import ClubhouseTransport
             default: break
             }
         }
+        CompanionNeedsYouBuildProbe.frozen = { needsYouFrozen = $0 }
         CompanionConversationBuildProbe.recordMessage = { id in
             if id == fixture.streamMessageID { streamedRowBodies += 1 }
         }
         defer {
             CompanionNeedsYouBuildProbe.record = oldNeedsYou
+            CompanionNeedsYouBuildProbe.frozen = oldNeedsYouFrozen
             CompanionConversationBuildProbe.recordMessage = oldMessage
         }
 
@@ -239,6 +402,7 @@ import ClubhouseTransport
         fixture.push(.agent(fixture.worker), on: .needsYou)
         try await fixture.wait {
             fixture.navigation?.wrappedValue.paths[.needsYou] == [.agent(fixture.worker)]
+                && needsYouFrozen
                 && streamedRowBodies > 0
         }
         try await fixture.settle { needsYouContent + needsYouCards + streamedRowBodies }
@@ -263,7 +427,7 @@ import ClubhouseTransport
 
         // Pop back: Needs you must thaw and refresh immediately.
         fixture.pop(tab: .needsYou)
-        try await fixture.wait { needsYouContent > 0 }
+        try await fixture.wait { !needsYouFrozen && needsYouContent > 0 }
         XCTAssertGreaterThan(needsYouContent, 0, "Popping back to Needs you must thaw and refresh it")
     }
 
@@ -288,12 +452,14 @@ import ClubhouseTransport
         var hostedRootUpdates = 0
         var needsYouContent = 0
         var needsYouCards = 0
+        var needsYouFrozen = false
         var streamedRowBodies = 0
 
         let oldChrome = CompanionConversationBuildProbe.recordChrome
         let oldMessage = CompanionConversationBuildProbe.recordMessage
         let oldContentUpdate = CompanionDispatcherPresentationProbe.onContentUpdate
         let oldNeedsYou = CompanionNeedsYouBuildProbe.record
+        let oldNeedsYouFrozen = CompanionNeedsYouBuildProbe.frozen
         CompanionConversationBuildProbe.recordChrome = { kind, target in
             guard target == fixture.worker else { return }
             if kind == .pendingDecisions { pendingDecisionBodies += 1 }
@@ -307,11 +473,13 @@ import ClubhouseTransport
             if kind == .content { needsYouContent += 1 }
             else if kind == .card { needsYouCards += 1 }
         }
+        CompanionNeedsYouBuildProbe.frozen = { needsYouFrozen = $0 }
         defer {
             CompanionConversationBuildProbe.recordChrome = oldChrome
             CompanionConversationBuildProbe.recordMessage = oldMessage
             CompanionDispatcherPresentationProbe.onContentUpdate = oldContentUpdate
             CompanionNeedsYouBuildProbe.record = oldNeedsYou
+            CompanionNeedsYouBuildProbe.frozen = oldNeedsYouFrozen
         }
 
         try await fixture.mountRoot()
@@ -337,7 +505,7 @@ import ClubhouseTransport
             try await fixture.wait { fixture.navigation?.wrappedValue.paths[.dispatcher] == [.agent(fixture.worker)] && pendingDecisionBodies > 0 }
         case .needsYou:
             fixture.push(.agent(fixture.worker), on: .needsYou)
-            try await fixture.wait { fixture.navigation?.wrappedValue.paths[.needsYou] == [.agent(fixture.worker)] && pendingDecisionBodies > 0 }
+            try await fixture.wait { fixture.navigation?.wrappedValue.paths[.needsYou] == [.agent(fixture.worker)] && needsYouFrozen && pendingDecisionBodies > 0 }
         }
 
         // Reset body counters after entry mount to count steady-state streaming overhead.

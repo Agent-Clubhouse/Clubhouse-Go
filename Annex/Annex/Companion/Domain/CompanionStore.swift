@@ -148,6 +148,8 @@ import Observation
 
     func conversationChrome(for target: CompanionTarget) -> CompanionConversationChrome { conversationState(for: target).chrome }
     func conversationDecisions(for target: CompanionTarget) -> CompanionConversationDecisionState { conversationState(for: target).decisionState }
+    /// Telemetry-only count that does not register an Observation dependency on tool/message inserts.
+    func untrackedItemCount(for target: CompanionTarget) -> Int { conversations[target]?.items.count ?? 0 }
 
     private func synchronizeConversationState(for target: CompanionTarget) {
         CompanionStreamWork.record?(.conversationSync)
@@ -488,8 +490,6 @@ import Observation
     }
 
     func conversation(for target: CompanionTarget) -> CompanionConversation { conversationState(for: target).snapshot }
-    /// Non-subscribing item count for telemetry/diagnostics so body instrumentation never subscribes to `chrome`.
-    func untrackedItemCount(for target: CompanionTarget) -> Int { conversations[target]?.items.count ?? 0 }
     func canOperate(_ target: CompanionTarget) -> Bool {
         !isShutDown && !dispatcherRecoveryUnknown.contains(target) && !hasPendingExecutionPolicyUpdate(target) && settingsMutationOwners[target] == nil && !sleepRequests.contains(target) && !hasPendingProviderAction(target) && hostMetadata(for: target)?.connection.canOperate == true && !conversationDecisions(for: target).requiresResync && !conversationDecisions(for: target).isLoading
     }

@@ -26,6 +26,7 @@ import SwiftUI
 @MainActor enum CompanionNeedsYouBuildProbe {
     enum Kind: Hashable { case owner, content, card, snapshot }
     static var record: ((Kind) -> Void)?
+    static var frozen: ((Bool) -> Void)?
 }
 
 private nonisolated struct CompanionHomeBuildCountingKey: EnvironmentKey {

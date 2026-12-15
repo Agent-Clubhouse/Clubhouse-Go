@@ -8,6 +8,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
     let makeContent: @MainActor () -> AnyView
     var contentKey: String? = nil
     var commitContent: (@MainActor () -> Void)? = nil
+    var onStop: (@MainActor () -> Void)? = nil
     var warmupContent: AnyView? = nil
     var warmupKey: String? = nil
     let presented: Bool
@@ -19,12 +20,14 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
     let close: @MainActor () -> Bool
 
     init(content: AnyView, contentKey: String? = nil, commitContent: (@MainActor () -> Void)? = nil,
+         onStop: (@MainActor () -> Void)? = nil,
          warmupContent: AnyView? = nil, warmupKey: String? = nil,
          presented: Bool, reduceMotion: Bool, ready: Bool, active: Bool, canDismiss: Bool,
          interactionID: String?, close: @escaping @MainActor () -> Bool) {
         self.makeContent = { content }
         self.contentKey = contentKey
         self.commitContent = commitContent
+        self.onStop = onStop
         self.warmupContent = warmupContent
         self.warmupKey = warmupKey
         self.presented = presented
@@ -37,12 +40,14 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
     }
 
     init(makeContent: @escaping @MainActor () -> AnyView, contentKey: String? = nil, commitContent: (@MainActor () -> Void)? = nil,
+         onStop: (@MainActor () -> Void)? = nil,
          warmupContent: AnyView? = nil, warmupKey: String? = nil,
          presented: Bool, reduceMotion: Bool, ready: Bool, active: Bool, canDismiss: Bool,
          interactionID: String?, close: @escaping @MainActor () -> Bool) {
         self.makeContent = makeContent
         self.contentKey = contentKey
         self.commitContent = commitContent
+        self.onStop = onStop
         self.warmupContent = warmupContent
         self.warmupKey = warmupKey
         self.presented = presented
@@ -59,7 +64,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
     func updateUIView(_ view: UIView, context: Context) {
         guard ready else { return }
         context.coordinator.update(makeContent: makeContent, contentKey: contentKey, commitContent: commitContent,
-                                   presented: presented, reduceMotion: reduceMotion, active: active,
+                                   onStop: onStop, presented: presented, reduceMotion: reduceMotion, active: active,
                                    canDismiss: canDismiss, interactionID: interactionID, close: close,
                                    warmupContent: warmupContent, warmupKey: warmupKey)
     }
@@ -80,6 +85,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
     private var contentKey: String? = nil
     private var hostedContentKey: String? = nil
     private var commitContent: (@MainActor () -> Void)? = nil
+    private var onStop: (@MainActor () -> Void)? = nil
     private var presented = false
     private var shown = false
     private var reduceMotion = false
@@ -109,25 +115,26 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
 
     nonisolated deinit {
         // Keep UIKit/SwiftUI owners alive until a real MainActor task (#349), never isolated deinit.
-        Task { @MainActor [anchor, hosting, content, makeContent, commitContent, animator, appearanceInFlight, pan, gestureTarget, closeRequested, scheduled, warmup, warmupContent] in
+        Task { @MainActor [anchor, hosting, content, makeContent, commitContent, onStop, animator, appearanceInFlight, pan, gestureTarget, closeRequested, scheduled, warmup, warmupContent] in
             scheduled?.cancel(); warmup?.cancel()
+            onStop?()
             await CompanionDispatcherPresentationOwner.retire(hosting, animator: animator, finishAppearance: appearanceInFlight, anchor: anchor, pan: pan, target: gestureTarget)
-            withExtendedLifetime((anchor, hosting, content, makeContent, commitContent, animator, pan, gestureTarget, closeRequested, scheduled, warmup, warmupContent)) {}
+            withExtendedLifetime((anchor, hosting, content, makeContent, commitContent, onStop, animator, pan, gestureTarget, closeRequested, scheduled, warmup, warmupContent)) {}
         }
     }
 
-    func update(content: AnyView, contentKey: String? = nil, commitContent: (@MainActor () -> Void)? = nil, presented: Bool, reduceMotion: Bool, active: Bool = true, canDismiss: Bool = true, interactionID: String? = nil, close: @escaping @MainActor () -> Bool = { false }, warmupContent: AnyView? = nil, warmupKey: String? = nil) {
-        update(makeContent: { content }, contentKey: contentKey, commitContent: commitContent,
+    func update(content: AnyView, contentKey: String? = nil, commitContent: (@MainActor () -> Void)? = nil, onStop: (@MainActor () -> Void)? = nil, presented: Bool, reduceMotion: Bool, active: Bool = true, canDismiss: Bool = true, interactionID: String? = nil, close: @escaping @MainActor () -> Bool = { false }, warmupContent: AnyView? = nil, warmupKey: String? = nil) {
+        update(makeContent: { content }, contentKey: contentKey, commitContent: commitContent, onStop: onStop,
                presented: presented, reduceMotion: reduceMotion, active: active, canDismiss: canDismiss,
                interactionID: interactionID, close: close, warmupContent: warmupContent, warmupKey: warmupKey)
     }
 
-    func update(makeContent: @escaping @MainActor () -> AnyView, contentKey: String? = nil, commitContent: (@MainActor () -> Void)? = nil, presented: Bool, reduceMotion: Bool, active: Bool = true, canDismiss: Bool = true, interactionID: String? = nil, close: @escaping @MainActor () -> Bool = { false }, warmupContent: AnyView? = nil, warmupKey: String? = nil) {
+    func update(makeContent: @escaping @MainActor () -> AnyView, contentKey: String? = nil, commitContent: (@MainActor () -> Void)? = nil, onStop: (@MainActor () -> Void)? = nil, presented: Bool, reduceMotion: Bool, active: Bool = true, canDismiss: Bool = true, interactionID: String? = nil, close: @escaping @MainActor () -> Bool = { false }, warmupContent: AnyView? = nil, warmupKey: String? = nil) {
         guard !disposed else { return }
         #if DEBUG
         CompanionDispatcherWarmupDiagnostics.record(stage: 0, flags: ["active": active, "presented": presented, "content": warmupContent != nil, "key": warmupKey != nil, "opened": hasOpened, "hasTask": warmup != nil, "sameKey": self.warmupKey == warmupKey, "completed": warmedKey != nil, "canDismiss": canDismiss], clock: self.clock)
         #endif
-        self.makeContent = makeContent; self.contentKey = contentKey; self.commitContent = commitContent
+        self.makeContent = makeContent; self.contentKey = contentKey; self.commitContent = commitContent; self.onStop = onStop
         self.presented = presented; self.reduceMotion = reduceMotion
         self.canDismiss = canDismiss; self.closeRequested = close
         if self.interactionID != interactionID { warmedKey = nil; self.warmupKey = nil }
@@ -558,18 +565,19 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         let retiredAdmission = scheduled, retiredWarmup = warmup, retainedWarmupContent = warmupContent
         scheduled = nil; warmup = nil; warmupContent = nil
         let retired = hosting, retiredAnimator = animator, retainedContent = content
-        let retiredMakeContent = makeContent, retiredCommitContent = commitContent
+        let retiredMakeContent = makeContent, retiredCommitContent = commitContent, retiredOnStop = onStop
         let retiredPan = pan, retiredTarget = gestureTarget, retainedClose = closeRequested, retainedAnchor = anchor
         pan = nil; gestureTarget = nil; closeRequested = { false }
         let retiringAppearance = appearanceInFlight
         appearanceInFlight = false
         anchor.isUserInteractionEnabled = false; anchor.accessibilityElementsHidden = true; anchor.accessibilityViewIsModal = false
-        hosting = nil; animator = nil; content = AnyView(EmptyView()); makeContent = nil; commitContent = nil
+        hosting = nil; animator = nil; content = AnyView(EmptyView()); makeContent = nil; commitContent = nil; onStop = nil
         contentKey = nil; hostedContentKey = nil; transitionSource = nil
+        retiredOnStop?()
         return Task { @MainActor in
             retiredAdmission?.cancel(); retiredWarmup?.cancel()
             await CompanionDispatcherPresentationOwner.retire(retired, animator: retiredAnimator, finishAppearance: retiringAppearance, anchor: retainedAnchor, pan: retiredPan, target: retiredTarget)
-            withExtendedLifetime((retainedAnchor, retired, retiredAnimator, retainedContent, retiredMakeContent, retiredCommitContent, retiredPan, retiredTarget, retainedClose, retiredAdmission, retiredWarmup, retainedWarmupContent)) {}
+            withExtendedLifetime((retainedAnchor, retired, retiredAnimator, retainedContent, retiredMakeContent, retiredCommitContent, retiredOnStop, retiredPan, retiredTarget, retainedClose, retiredAdmission, retiredWarmup, retainedWarmupContent)) {}
         }
     }
     private static func retire(_ controller: UIHostingController<AnyView>?, animator: UIViewPropertyAnimator?, finishAppearance: Bool, anchor: UIView, pan: UIPanGestureRecognizer?, target: CompanionDispatcherPanTarget?) async {

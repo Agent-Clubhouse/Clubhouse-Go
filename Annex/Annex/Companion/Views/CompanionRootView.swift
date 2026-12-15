@@ -136,21 +136,32 @@ struct CompanionRootView: View {
         .overlay {
             if navigation.hasDispatcher {
                 let hostedState = dispatcherHostedLifetime.value
+                let store = self.store
+                let preferences = self.preferences
                 let hostedSnapshot = makeDispatcherHostedSnapshot()
                 let hostedActions = makeDispatcherHostedActions()
                 let hostedDebugProbes = makeDispatcherHostedDebugProbes()
                 let hostedVoiceReturn = voiceReturn
+                let navigationBinding = $navigation
                 let contentKey = "\(ObjectIdentifier(store))/\(ObjectIdentifier(preferences))/\(dispatcherPresentationGeneration)"
                 CompanionDispatcherPresentation(
                     makeContent: { AnyView(CompanionDispatcherHostedView(store: store, preferences: preferences, state: hostedState)) },
                     contentKey: contentKey,
-                    commitContent: { hostedState.apply(hostedSnapshot, voiceReturn: hostedVoiceReturn, actions: hostedActions, debugProbes: hostedDebugProbes) },
+                    commitContent: { [weak hostedState] in
+                        hostedState?.apply(hostedSnapshot, voiceReturn: hostedVoiceReturn, actions: hostedActions, debugProbes: hostedDebugProbes)
+                    },
+                    onStop: { [weak hostedState] in hostedState?.clearTransientReferences() },
                     warmupContent: dispatcherWarmupKey.map { _ in AnyView(rootActions(dispatcherContent(warming: true)).environment(\.companionVoiceReturn, nil)) },
                     warmupKey: dispatcherWarmupKey,
                     presented: navigation.isDispatcherPresented, reduceMotion: dispatcherReduceMotion,
                     ready: dispatcherPresentationReady, active: scenePhase == .active,
                     canDismiss: (navigation.paths[.dispatcher] ?? []).isEmpty,
-                    interactionID: navigation.dispatcherHostID, close: dismissDispatcherFromGesture)
+                    interactionID: navigation.dispatcherHostID, close: {
+                        guard navigationBinding.wrappedValue.isDispatcherPresented,
+                              (navigationBinding.wrappedValue.paths[.dispatcher] ?? []).isEmpty else { return false }
+                        hostedActions.closeDispatcher()
+                        return true
+                    })
                     .id(DispatcherPresentationID(store: ObjectIdentifier(store), generation: dispatcherPresentationGeneration))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .ignoresSafeArea()
@@ -347,10 +358,6 @@ struct CompanionRootView: View {
         if let target = contentPreview?.target, store.isDispatcher(target) { contentPreview = nil }
         navigation.closeDispatcher(); mirrorSelection()
     }
-    private func dismissDispatcherFromGesture() -> Bool {
-        guard navigation.isDispatcherPresented, (navigation.paths[.dispatcher] ?? []).isEmpty else { return false }
-        closeDispatcher(); return true
-    }
 
     private func makeDispatcherHostedSnapshot() -> CompanionDispatcherHostedSnapshot {
         let usesLocalPreview: Bool = {
@@ -395,44 +402,87 @@ struct CompanionRootView: View {
     }
 
     private func makeDispatcherHostedActions() -> CompanionDispatcherHostedActions {
-        let settings = CompanionAgentSettingsAction(canOpen: { [store] in store.canEditSettings($0) },
-            open: { settingsTarget = $0 }, openDetails: { detailsTarget = $0 })
-        let wake = CompanionAgentWakeAction(choices: { [store] in store.mayWake($0) ? store.wakeChoices(for: $0) : [] },
-            wake: { [store] target, choice in Task { await store.wake(target, choice) } })
-        let terminalAction = CompanionTerminalAction(availability: { [store] in store.terminalAvailability($0) }, open: { terminal = $0 })
+        let store = self.store
+        let preferences = self.preferences
+        let onSettings = self.onSettings
+        let navigationBinding = $navigation
+        let settingsBinding = $settingsTarget
+        let detailsBinding = $detailsTarget
+        let reviewBinding = $review
+        let terminalBinding = $terminal
+        let contentPreviewBinding = $contentPreview
+        let spawnBinding = $spawnLaunch
+        let focusBinding = $dispatcherComposerFocus
+
+        let mirrorSelection: @MainActor () -> Void = {
+            let nav = navigationBinding.wrappedValue
+            if preferences.lastTab != nav.tab { preferences.lastTab = nav.tab }
+            let target = nav.visibleAgent
+            if let target, store.agent(for: target) != nil { preferences.recordOpenedAgent(target) }
+            if store.selection != target { store.selection = target }
+            if let hostID = target?.hostID, preferences.lastHostID != hostID { preferences.lastHostID = hostID }
+        }
+
+        let settings = CompanionAgentSettingsAction(
+            canOpen: { [store] in store.canEditSettings($0) },
+            open: { settingsBinding.wrappedValue = $0 },
+            openDetails: { detailsBinding.wrappedValue = $0 }
+        )
+        let wake = CompanionAgentWakeAction(
+            choices: { [store] in store.mayWake($0) ? store.wakeChoices(for: $0) : [] },
+            wake: { [store] target, choice in Task { await store.wake(target, choice) } }
+        )
+        let terminalAction = CompanionTerminalAction(
+            availability: { [store] in store.terminalAvailability($0) },
+            open: { terminalBinding.wrappedValue = $0 }
+        )
         let rootContentPreview = CompanionRootContentPreviewAction(
-            open: { contentPreview = $0 },
-            dismissForTarget: { target in if contentPreview?.target == target { contentPreview = nil } }
+            open: { contentPreviewBinding.wrappedValue = $0 },
+            dismissForTarget: { target in
+                if contentPreviewBinding.wrappedValue?.target == target { contentPreviewBinding.wrappedValue = nil }
+            }
         )
         return CompanionDispatcherHostedActions(
-            openAgent: { target in open(target) },
+            openAgent: { target in
+                navigationBinding.wrappedValue.open(target, hosts: store.hosts, projects: store.projectEntries)
+                mirrorSelection()
+                preferences.lastHostID = target.hostID
+            },
             settings: settings,
             wake: wake,
-            openReview: { review = $0 },
+            openReview: { reviewBinding.wrappedValue = $0 },
             terminal: terminalAction,
             rootContentPreview: rootContentPreview,
-            closeDispatcher: { closeDispatcher() },
-            setPath: { path in
-                navigation.setPath(path, for: .dispatcher, hosts: store.hosts)
-                dispatcherHostedLifetime.value.dispatcherPath = navigation.paths[.dispatcher] ?? []
-                guard navigation.tab == .dispatcher else { return }
+            closeDispatcher: {
+                if let target = contentPreviewBinding.wrappedValue?.target, store.isDispatcher(target) {
+                    contentPreviewBinding.wrappedValue = nil
+                }
+                navigationBinding.wrappedValue.closeDispatcher()
                 mirrorSelection()
-                if let hostID = path.last?.hostID { preferences.lastHostID = hostID }
+            },
+            setPath: { path in
+                navigationBinding.wrappedValue.setPath(path, for: .dispatcher, hosts: store.hosts)
+                let normalized = navigationBinding.wrappedValue.paths[.dispatcher] ?? []
+                if navigationBinding.wrappedValue.tab == .dispatcher {
+                    mirrorSelection()
+                    if let hostID = path.last?.hostID { preferences.lastHostID = hostID }
+                }
+                return normalized
             },
             selectDesktop: { hostID in
-                navigation.chooseDispatcher(hostID: hostID)
+                navigationBinding.wrappedValue.chooseDispatcher(hostID: hostID)
                 preferences.lastHostID = hostID
                 preferences.lastDispatcherHostID = hostID
                 mirrorSelection()
             },
             openSettings: {
-                navigation.interact()
+                navigationBinding.wrappedValue.interact()
                 CompanionUIActions.record(.openSettings, on: .dispatcher)
                 onSettings()
             },
-            newAgent: { spawnLaunch = .init(project: $0) },
+            newAgent: { spawnBinding.wrappedValue = .init(project: $0) },
             clearComposerFocus: { id in
-                if dispatcherComposerFocus?.id == id { dispatcherComposerFocus = nil }
+                if focusBinding.wrappedValue?.id == id { focusBinding.wrappedValue = nil }
             }
         )
     }
@@ -1916,6 +1966,12 @@ struct CompanionNeedsYouView: View {
     @StateObject private var renderSession = CompanionNeedsYouRenderSession()
     @Environment(\.companionPalette) private var palette
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.companionOpenAgent) private var openAgent
+    @Environment(\.companionAgentSettings) private var agentSettings
+    @Environment(\.companionAgentWake) private var agentWake
+    @Environment(\.companionTerminal) private var terminal
+    @Environment(\.companionOpenReview) private var openReview
+    @Environment(\.companionRootContentPreview) private var rootContentPreview
     @Environment(\.companionVoiceReturn) private var voiceReturn
 
     fileprivate var display: CompanionNeedsYouRenderSnapshot? { renderSession.snapshot }
@@ -1924,11 +1980,35 @@ struct CompanionNeedsYouView: View {
         #if DEBUG
         let _ = CompanionNeedsYouBuildProbe.record?(.owner)
         #endif
-        let _ = renderSession.prepare(visible: isVisible, pushed: isPushed) { makeSnapshot(freezing: true) }
+        let _ = renderSession.prepare(visible: isVisible, pushed: isPushed) {
+            let snapshot = makeSnapshot(freezing: true)
+            let actions = CompanionNeedsYouFrozenActions(
+                openAgent: openAgent,
+                settings: agentSettings,
+                wake: agentWake,
+                terminal: terminal,
+                openReview: openReview,
+                rootContentPreview: rootContentPreview,
+                voiceReturn: voiceReturn
+            )
+            return (snapshot, actions)
+        }
         VStack(spacing: 0) {
             if isVisible {
+                let isFrozen = isPushed && display != nil
                 let values = display ?? makeSnapshot(freezing: false)
-                CompanionNeedsYouContent(needsYou: self, values: values, isFrozen: isPushed && display != nil).equatable()
+                CompanionNeedsYouContent(
+                    store: store,
+                    decisions: decisions,
+                    values: values,
+                    isFrozen: isFrozen,
+                    dynamicTypeSize: dynamicTypeSize,
+                    voiceReturn: isFrozen ? renderSession.actions?.voiceReturn : voiceReturn
+                ).equatable()
+                .modifier(CompanionNeedsYouFrozenInputs(
+                    snapshot: isFrozen ? display : nil,
+                    actions: isFrozen ? renderSession.actions : nil
+                ))
             } else {
                 Color.clear
             }
@@ -1938,9 +2018,84 @@ struct CompanionNeedsYouView: View {
                               when: isVisible && !isPushed && display == nil, shared: true)
     }
 
-    fileprivate func listContent(_ values: CompanionNeedsYouRenderSnapshot, isFrozen: Bool) -> some View {
+    private func makeSnapshot(freezing: Bool) -> CompanionNeedsYouRenderSnapshot {
+        #if DEBUG
+        if freezing { CompanionNeedsYouBuildProbe.record?(.snapshot) }
+        #endif
+        let hosts = store.hosts
+        let items = store.attentionItems()
+        let projects = store.attentionProjects(items)
+        var cardDisplay: [String: CompanionNeedsYouCardFrozenDisplay] = [:]
+        for item in items {
+            if case .approval(let approval) = item.kind {
+                let presentation = store.decisionPresentation(.approval(approval), target: item.agent.id)
+                cardDisplay[item.id] = CompanionNeedsYouCardFrozenDisplay(
+                    isPendingInQueue: decisions.isPending(presentation),
+                    canRespond: store.canOperate(item.agent.id) && item.agent.capabilities.contains(.approve),
+                    canApprove: store.canApprove(approval, target: item.agent.id),
+                    fullReviewReason: store.fullReviewReason(approval, target: item.agent.id),
+                    allowSwipe: swipeOption(item, kind: .allowOnce),
+                    denySwipe: swipeOption(item, kind: .rejectOnce)
+                )
+            } else {
+                cardDisplay[item.id] = CompanionNeedsYouCardFrozenDisplay()
+            }
+        }
+        return CompanionNeedsYouRenderSnapshot(
+            items: items,
+            projects: projects,
+            hosts: hosts,
+            helperLabels: Dictionary(hosts.map { ($0.id, $0.helperRoutingLabels) }, uniquingKeysWith: { first, _ in first }),
+            decisionNotices: store.attentionDecisionNotices,
+            pendingQueue: decisions.pending,
+            cardDisplay: cardDisplay,
+            connectionSummary: connectionSummary(in: hosts),
+            palette: palette
+        )
+    }
+
+    private func connectionSummary(in hosts: [CompanionHost]) -> String? {
+        let unavailable = hosts.filter { !$0.connection.canOperate }
+        if unavailable.count == 1 {
+            let host = unavailable[0]
+            return "\(host.name) \(host.connection.presentation().label.lowercased())"
+        }
+        return unavailable.isEmpty ? nil : "\(unavailable.count) computers not connected"
+    }
+
+    private func swipeOption(_ item: CompanionAttentionItem, kind: CompanionApprovalOption.Kind) -> CompanionApprovalOption? {
+        guard case .approval(let approval) = item.kind, !decisions.isPending(store.decisionPresentation(.approval(approval), target: item.agent.id)),
+              store.canOperate(item.agent.id), item.agent.capabilities.contains(.approve) else { return nil }
+        guard kind != .allowOnce || store.canApprove(approval, target: item.agent.id) else { return nil }
+        return approval.options.first { $0.kind == kind }
+    }
+}
+
+/// On a push install captured display inputs once; subsequent parent updates do not rebuild the List.
+/// Holds only value inputs and stable Store/Queue handles (no `@Environment`/`@StateObject` owner copy).
+private struct CompanionNeedsYouContent: View, Equatable {
+    let store: CompanionStore
+    let decisions: CompanionDecisionQueue
+    let values: CompanionNeedsYouRenderSnapshot
+    let isFrozen: Bool
+    let dynamicTypeSize: DynamicTypeSize
+    let voiceReturn: CompanionVoiceReturnAffordance?
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        if lhs.isFrozen && rhs.isFrozen { return true }
+        return lhs.store === rhs.store
+            && lhs.decisions === rhs.decisions
+            && lhs.isFrozen == rhs.isFrozen
+            && lhs.values == rhs.values
+            && lhs.dynamicTypeSize == rhs.dynamicTypeSize
+            && lhs.voiceReturn?.name == rhs.voiceReturn?.name
+            && lhs.voiceReturn.map { ObjectIdentifier($0.voice) } == rhs.voiceReturn.map { ObjectIdentifier($0.voice) }
+    }
+
+    var body: some View {
         #if DEBUG
         let _ = CompanionNeedsYouBuildProbe.record?(.content)
+        let _ = CompanionNeedsYouBuildProbe.frozen?(isFrozen)
         #endif
         let renderPalette = values.palette
         let items = values.items
@@ -1951,7 +2106,7 @@ struct CompanionNeedsYouView: View {
         let summary = values.connectionSummary
         let availability = CompanionAttentionAvailability(hosts: renderHosts)
         let loadIDs = isFrozen ? [] : items.map(\.id)
-        return List {
+        List {
             if dynamicTypeSize.isAccessibilitySize, let summary {
                 Text(summary)
                     .font(.subheadline).foregroundStyle(Color(renderPalette.secondaryLabel))
@@ -2034,50 +2189,6 @@ struct CompanionNeedsYouView: View {
         }
     }
 
-    private func makeSnapshot(freezing: Bool) -> CompanionNeedsYouRenderSnapshot {
-        #if DEBUG
-        if freezing { CompanionNeedsYouBuildProbe.record?(.snapshot) }
-        #endif
-        let hosts = store.hosts
-        let items = store.attentionItems()
-        let projects = store.attentionProjects(items)
-        var cardDisplay: [String: CompanionNeedsYouCardFrozenDisplay] = [:]
-        for item in items {
-            if case .approval(let approval) = item.kind {
-                let presentation = store.decisionPresentation(.approval(approval), target: item.agent.id)
-                cardDisplay[item.id] = CompanionNeedsYouCardFrozenDisplay(
-                    isPendingInQueue: decisions.isPending(presentation),
-                    canRespond: store.canOperate(item.agent.id) && item.agent.capabilities.contains(.approve),
-                    canApprove: store.canApprove(approval, target: item.agent.id),
-                    fullReviewReason: store.fullReviewReason(approval, target: item.agent.id),
-                    allowSwipe: swipeOption(item, kind: .allowOnce),
-                    denySwipe: swipeOption(item, kind: .rejectOnce)
-                )
-            } else {
-                cardDisplay[item.id] = CompanionNeedsYouCardFrozenDisplay()
-            }
-        }
-        return CompanionNeedsYouRenderSnapshot(
-            items: items,
-            projects: projects,
-            hosts: hosts,
-            decisionNotices: store.attentionDecisionNotices,
-            pendingQueue: decisions.pending,
-            cardDisplay: cardDisplay,
-            connectionSummary: connectionSummary(in: hosts),
-            palette: palette
-        )
-    }
-
-    private func connectionSummary(in hosts: [CompanionHost]) -> String? {
-        let unavailable = hosts.filter { !$0.connection.canOperate }
-        if unavailable.count == 1 {
-            let host = unavailable[0]
-            return "\(host.name) \(host.connection.presentation().label.lowercased())"
-        }
-        return unavailable.isEmpty ? nil : "\(unavailable.count) computers not connected"
-    }
-
     private func subtitle(requestCount: Int, connectionSummary: String?, palette: CompanionPalette) -> Text {
         let count = "\(requestCount) \(requestCount == 1 ? "request" : "requests")"
         // The native subtitle has one line at accessibility sizes. Availability
@@ -2105,13 +2216,6 @@ struct CompanionNeedsYouView: View {
             }
     }
 
-    private func swipeOption(_ item: CompanionAttentionItem, kind: CompanionApprovalOption.Kind) -> CompanionApprovalOption? {
-        guard case .approval(let approval) = item.kind, !decisions.isPending(store.decisionPresentation(.approval(approval), target: item.agent.id)),
-              store.canOperate(item.agent.id), item.agent.capabilities.contains(.approve) else { return nil }
-        guard kind != .allowOnce || store.canApprove(approval, target: item.agent.id) else { return nil }
-        return approval.options.first { $0.kind == kind }
-    }
-
     private func schedule(_ item: CompanionAttentionItem, _ option: CompanionApprovalOption) {
         guard case .approval(let approval) = item.kind else { return }
         let presentation = store.decisionPresentation(.approval(approval), target: item.agent.id)
@@ -2119,19 +2223,6 @@ struct CompanionNeedsYouView: View {
                                  epoch: presentation.epoch, sessionID: presentation.sessionID, attemptID: presentation.attemptID,
                                  scopeGeneration: presentation.scopeGeneration, connectionGeneration: presentation.connectionGeneration))
     }
-}
-
-/// On a push install captured display inputs once; subsequent parent updates do not rebuild the List.
-/// Evaluating live store projections in the owner ensures this content view never retains live subscriptions.
-private struct CompanionNeedsYouContent: View, Equatable {
-    let needsYou: CompanionNeedsYouView
-    let values: CompanionNeedsYouRenderSnapshot
-    let isFrozen: Bool
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        if lhs.isFrozen && rhs.isFrozen { return true }
-        return lhs.isFrozen == rhs.isFrozen && lhs.values == rhs.values
-    }
-    var body: some View { needsYou.listContent(values, isFrozen: isFrozen) }
 }
 
 struct CompanionAttentionCard: View {
