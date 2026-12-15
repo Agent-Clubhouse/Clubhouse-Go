@@ -187,6 +187,14 @@ import ClubhouseTransport
         await waitForCondition(timeout: 30, "warm-up finished") { clock.advance(by: .seconds(2)); return ended.finished }
     }
 
+    /// Cold-started test processes can begin running before UIKit connects the initial window scene.
+    private func connectedWindowScene() async throws -> UIWindowScene {
+        await waitForCondition(timeout: 10, "window scene connected") {
+            UIApplication.shared.connectedScenes.contains { $0 is UIWindowScene }
+        }
+        return try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    }
+
     // Live-clock versions of the abort and cancel paths. The tests above run the same main-queue timer checks with
     // an injected clock.
 
@@ -200,7 +208,7 @@ import ClubhouseTransport
         defer { CompanionDispatcherWarmupDiagnostics.observe = previousObserver }
         let owner = CompanionDispatcherPresentationOwner()
         let root = UIViewController()
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let scene = try await connectedWindowScene()
         let previous = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
@@ -212,11 +220,12 @@ import ClubhouseTransport
         let content = AnyView(Text("Cached"))
         owner.update(content: content, presented: false, reduceMotion: false, warmupContent: content, warmupKey: "structure")
         let task = try XCTUnwrap(owner.warmup)
-        await waitForCondition(timeout: 5, "live quiet check aborted") { stages.stages.contains(9) }
-        // The task ends only through the timer's cancel handler, so its completion proves the timer stopped.
+        // The background-priority warm-up task can start and resume seconds late on a loaded runner (matching
+        // `finishWarmup`'s 30 s budget); awaiting its exit still proves the timer's cancel handler stopped it.
+        await waitForCondition(timeout: 30, "live quiet check aborted") { stages.stages.contains(9) }
         let ended = DispatcherStageLog()
         Task { @MainActor in await task.value; ended.finished = true }
-        await waitForCondition(timeout: 5, "aborted warm-up task ended") { ended.finished }
+        await waitForCondition(timeout: 30, "aborted warm-up task ended") { ended.finished }
         XCTAssertEqual(stages.abortFlags?["interacting"], true, "The abort must come from the visible scroll: \(stages.abortFlags ?? [:])")
         XCTAssertFalse(stages.stages.contains(5), "An aborted attempt must not reach preparation")
         XCTAssertNil(owner.hosting, "Idle work must yield to visible scrolling")

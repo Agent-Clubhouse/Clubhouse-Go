@@ -100,6 +100,9 @@ jobs:
     if: needs.plan.outputs.swift == 'true'
     runs-on: macos-26
     timeout-minutes: 25
+    env:
+      # Experimental Swift Testing parallelization cap (verified in swift-testing release/6.3 / Xcode 26.5, Testing Library 1902; #1234).
+      SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: "6"
     permissions:
       contents: read
     steps:
@@ -131,6 +134,8 @@ jobs:
         continue-on-error: true
         run: |
           set -o pipefail
+          swift --version
+          printf 'SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=%s\n' "${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-unset}"
           swift test --enable-code-coverage 2>&1 | tee swift-test.log
 
       - name: Check coverage ratchet
