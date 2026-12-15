@@ -191,10 +191,21 @@ import Combine
     }
 
     private func exercise(size: DynamicTypeSize) async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let service = CompanionPreviewService(showsDispatcher: true)
         let store = CompanionStore(service: service)
-        let target = CompanionPreviewService.dispatcherTarget
         var hosts = CompanionPreviewService.hosts(now: .now, dispatcher: true)
+        // Global build probes can also hear retained presenters from a previous fixture. Give
+        // this chat its own host identity, including the worker used by the switch control.
+        let hostID = "keyboard-\(UUID().uuidString)"
+        hosts[0].id = hostID
+        hosts[0].dispatcher?.agent?.id.hostID = hostID
+        for project in hosts[0].projects.indices {
+            for agent in hosts[0].projects[project].agents.indices {
+                hosts[0].projects[project].agents[agent].id.hostID = hostID
+            }
+        }
+        let target = try XCTUnwrap(hosts[0].dispatcher?.agent?.id)
         hosts[0].projects[0].agents[0].status = .approval
         store.apply(.hosts(hosts)); await store.load(target)
         let agent = try XCTUnwrap(store.agent(for: target))
@@ -203,13 +214,21 @@ import Combine
             .message(.init(id: "keyboard-\($0)", role: .assistant, text: "Settled **history** with a content link https://example.com."))
         }
         store.apply(.timeline(target, items: items, sequence: 5_000, reset: true, sessionID: "keyboard"))
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previous = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene)
+        // Appearance is fixed while this fixture changes keyboard state and available room.
+        window.overrideUserInterfaceStyle = .light
         var counts: [String: Int] = [:]
+        var otherFixturePending = 0
         var frames: [String: CGRect] = [:]
         let layoutProbe = CompanionLayoutProbe { frames[$0] = $1 }
         var menuValues: [Bool] = [], headerValues: [Bool] = []
+        var footerAvailable: Double?
+        let oldFooterAvailable = CompanionConversationBuildProbe.recordFooterAvailableHeight
+        CompanionConversationBuildProbe.recordFooterAvailableHeight = { current, height in
+            if current == target { footerAvailable = height }
+        }
+        defer { CompanionConversationBuildProbe.recordFooterAvailableHeight = oldFooterAvailable }
         var ownerReceipts = 0
         var ownerReceipt: AnyCancellable?
         func trackOwner() {
@@ -232,8 +251,10 @@ import Combine
         }
         CompanionConversationBuildProbe.recordChrome = { kind, current in
             if current == target { counts[String(describing: kind), default: 0] += 1 }
+            else if current == CompanionPreviewService.dispatcherTarget, kind == .pendingDecisions { otherFixturePending += 1 }
         }
-        CompanionConversationBuildProbe.recordKeyboardConsumer = { kind, _, value in
+        CompanionConversationBuildProbe.recordKeyboardConsumer = { kind, current, value in
+            guard current == target || current == other.id else { return }
             switch kind {
             case .menus: menuValues.append(value)
             case .header: headerValues.append(value)
@@ -241,8 +262,11 @@ import Combine
         }
         let controller = UIHostingController(rootView: NavigationStack {
             CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active).environment(\.dynamicTypeSize, size).environment(\.companionLayoutProbe, layoutProbe))
-        window.frame = scene.screen.bounds; window.rootViewController = controller; window.makeKeyAndVisible()
+        }.environment(\.scenePhase, .active).environment(\.dynamicTypeSize, size).environment(\.colorScheme, .light).environment(\.companionLayoutProbe, layoutProbe))
+        // Real focus/notifications still drive visibility. The geometry controls also run with a
+        // known viewport reduction, even when the simulator has a hardware keyboard attached.
+        let room = KeyboardRoomController(hosted: controller)
+        window.frame = scene.screen.bounds; window.rootViewController = room; window.makeKeyAndVisible()
         defer {
             window.endEditing(true)
             window.isHidden = true; window.rootViewController = nil; previous?.makeKey()
@@ -254,14 +278,44 @@ import Combine
             ownerReceipt?.cancel()
             store.stop()
         }
-        func settle() async throws {
+        var keyboardEnd: CGRect?
+        var nativeKeyboardIntersectsWindow = false
+        let roomTokens = [UIResponder.keyboardWillShowNotification, UIResponder.keyboardWillHideNotification].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { room.setKeyboardVisible(name == UIResponder.keyboardWillShowNotification) }
+            }
+        }
+        defer { roomTokens.forEach(NotificationCenter.default.removeObserver) }
+        let geometryNotifications = [UIResponder.keyboardWillShowNotification, UIResponder.keyboardDidShowNotification,
+            UIResponder.keyboardWillHideNotification, UIResponder.keyboardDidHideNotification,
+            UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardDidChangeFrameNotification]
+        let geometryTokens = geometryNotifications.map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { note in
+                MainActor.assumeIsolated {
+                    keyboardEnd = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
+                    if name == UIResponder.keyboardDidShowNotification, let end = keyboardEnd {
+                        nativeKeyboardIntersectsWindow = window.bounds.intersection(
+                            window.screen.coordinateSpace.convert(end, to: window)).height > 0.5
+                    }
+                    print("KEYBOARD_FRAME size=\(size) notification=\(name.rawValue) begin=\(String(describing: note.userInfo?[UIResponder.keyboardFrameBeginUserInfoKey])) end=\(String(describing: keyboardEnd)) window=\(window.bounds) controller=\(controller.view.bounds) safe=\(controller.view.safeAreaInsets)")
+                }
+            }
+        }
+        defer { geometryTokens.forEach(NotificationCenter.default.removeObserver) }
+        func settle(quietTicks: Int = 16) async throws {
             var last: [String: Int] = [:], quiet = 0
+            var lastFrames: [String: CGRect] = [:]
+            var lastAvailable: Double?
             for _ in 0..<150 {
                 window.layoutIfNeeded()
                 try await Task.sleep(for: .milliseconds(20))
-                quiet = last == counts ? quiet + 1 : 0
+                // A quiet counter alone can precede the last native layout. Require the actual
+                // frame and available-height receipts to stay stable across these layout ticks too.
+                quiet = last == counts && lastFrames == frames && lastAvailable == footerAvailable ? quiet + 1 : 0
                 last = counts
-                if quiet >= 20 { return }
+                lastFrames = frames
+                lastAvailable = footerAvailable
+                if quiet >= quietTicks { return }
             }
             XCTFail("Keyboard fixture did not settle")
         }
@@ -269,12 +323,15 @@ import Combine
             (view as? UITextView) ?? view.subviews.lazy.compactMap { input(in: $0) }.first
         }
         func assertQuiet(_ phase: String, emptyTray: Bool = true) {
-            print("KEYBOARD_OBSERVATION size=\(size) phase=\(phase) counts=\(counts) menus=\(menuValues) header=\(headerValues) visible=\(CompanionKeyboardVisibility.shared.isVisible)")
+            let converted = keyboardEnd.map { window.screen.coordinateSpace.convert($0, to: window) }
+            let intersection = converted.map { window.bounds.intersection($0) }
+            print("KEYBOARD_GEOMETRY controlled=\(room.controlsAvailableRoom) size=\(size) phase=\(phase) footerAvailable=\(String(describing: footerAvailable)) frameScreen=\(String(describing: keyboardEnd)) frameWindow=\(String(describing: converted)) overlap=\(String(describing: intersection)) windowBounds=\(window.bounds) windowFrame=\(window.frame) controllerFrame=\(controller.view.frame) controllerBounds=\(controller.view.bounds) safe=\(controller.view.safeAreaInsets) editor=\(String(describing: input(in: window).map { $0.convert($0.bounds, to: window) })) end=\(String(describing: frames["\(target.agentID)/companion-transcript-end"]))")
+            print("KEYBOARD_OBSERVATION size=\(size) phase=\(phase) counts=\(counts) otherFixturePending=\(otherFixturePending) menus=\(menuValues) header=\(headerValues) visible=\(CompanionKeyboardVisibility.shared.isVisible)")
             for key in ["conversation", "timeline", "previews"] + (emptyTray ? ["pendingDecisions"] : []) {
                 XCTAssertEqual(counts[key, default: 0], 0, "\(phase): \(key) must stay quiet")
             }
         }
-        try await settle()
+        try await settle(quietTicks: 20)
         for key in ["conversation", "timeline", "previews", "grantFooter", "pendingDecisions"] {
             XCTAssertGreaterThan(counts[key, default: 0], 0, "Mounted positive control: \(key)")
         }
@@ -283,8 +340,12 @@ import Combine
         let editor = try XCTUnwrap(input(in: window))
         let endKey = "\(target.agentID)/companion-transcript-end"
         let closedEndHeight = try XCTUnwrap(frames[endKey]).height
+        let closedAvailableHeight = try XCTUnwrap(footerAvailable)
         for repeatIndex in 1...2 {
-            counts = [:]; menuValues = []; headerValues = []
+            // First prove a fixed reduction independent of Simulator settings. The second pair
+            // uses native keyboard avoidance when the first real frame intersected the window.
+            room.controlsAvailableRoom = repeatIndex == 1 || !nativeKeyboardIntersectsWindow
+            counts = [:]; otherFixturePending = 0; menuValues = []; headerValues = []
             trackOwner()
             let shown = expectation(forNotification: UIResponder.keyboardDidShowNotification, object: nil)
             XCTAssertTrue(editor.becomeFirstResponder())
@@ -293,6 +354,13 @@ import Combine
             XCTAssertTrue(editor.isFirstResponder)
             XCTAssertEqual(ownerReceipts, 1, "The owner publishes native show once")
             assertQuiet("show-\(repeatIndex)")
+            XCTAssertLessThan(try XCTUnwrap(footerAvailable), closedAvailableHeight,
+                              "The footer receives less available room while editing")
+            if room.controlsAvailableRoom {
+                XCTAssertEqual(closedAvailableHeight - (try XCTUnwrap(footerAvailable)),
+                               Double(KeyboardRoomController.keyboardInset), accuracy: 0.5,
+                               "The footer receives the known reduction in available room")
+            }
             XCTAssertTrue(menuValues.contains(true), "Menu placement observes keyboard show")
             if size.isAccessibilitySize {
                 XCTAssertTrue(headerValues.contains(true), "Large-text banner compacts")
@@ -301,13 +369,15 @@ import Combine
             }
             XCTAssertGreaterThan(counts["grantFooter", default: 0], 0, "Footer responds to native available room")
 
-            counts = [:]; menuValues = []; headerValues = []
+            counts = [:]; otherFixturePending = 0; menuValues = []; headerValues = []
             trackOwner()
             let hidden = expectation(forNotification: UIResponder.keyboardDidHideNotification, object: nil)
             XCTAssertTrue(editor.resignFirstResponder())
             await fulfillment(of: [hidden], timeout: 10)
             try await settle()
             assertQuiet("hide-\(repeatIndex)")
+            XCTAssertEqual(try XCTUnwrap(footerAvailable), closedAvailableHeight, accuracy: 0.5,
+                           "The footer restores its available room after dismissal")
             XCTAssertEqual(ownerReceipts, 1, "The owner publishes native hide once")
             XCTAssertTrue(menuValues.contains(false), "Menu placement observes keyboard hide")
             if size.isAccessibilitySize {
@@ -318,11 +388,13 @@ import Combine
         }
 
         // The empty mounted sheet host must acquire real fit inputs when a request arrives during editing.
+        // Keep these geometry controls deterministic even with a hardware keyboard attached.
+        room.controlsAvailableRoom = true
         let shownForRequest = expectation(forNotification: UIResponder.keyboardDidShowNotification, object: nil)
         XCTAssertTrue(editor.becomeFirstResponder())
         await fulfillment(of: [shownForRequest], timeout: 10)
         try await settle()
-        counts = [:]
+        counts = [:]; otherFixturePending = 0
         var approval = CompanionApproval(id: "keyboard-request", toolName: "Edit", summary: "Request arriving while editing",
             options: [.init(id: "allow", label: "Allow once", kind: .allowOnce)])
         store.apply(.upsert(target, .approval(approval), sequence: 5_001))
@@ -332,14 +404,14 @@ import Combine
         XCTAssertGreaterThanOrEqual(tray.height, 44, "The new request has real controls, not an empty fit budget")
         XCTAssertLessThanOrEqual(tray.maxY, editor.convert(editor.bounds, to: window).minY + 1)
         XCTAssertTrue(editor === input(in: window) && editor.isFirstResponder, "Request arrival preserves the native editor")
-        counts = [:]
+        counts = [:]; otherFixturePending = 0
         let hiddenWithRequest = expectation(forNotification: UIResponder.keyboardDidHideNotification, object: nil)
         XCTAssertTrue(editor.resignFirstResponder())
         await fulfillment(of: [hiddenWithRequest], timeout: 10)
         try await settle()
         assertQuiet("hide-with-request", emptyTray: false)
         XCTAssertGreaterThan(counts["pendingDecisions", default: 0], 0, "Nonempty tray expands with its real budget")
-        counts = [:]
+        counts = [:]; otherFixturePending = 0
         let shownWithRequest = expectation(forNotification: UIResponder.keyboardDidShowNotification, object: nil)
         XCTAssertTrue(editor.becomeFirstResponder())
         await fulfillment(of: [shownWithRequest], timeout: 10)
@@ -352,7 +424,7 @@ import Combine
         approval.resolution = .allowed
         store.apply(.upsert(target, .approval(approval), sequence: 5_002))
         try await settle()
-        counts = [:]
+        counts = [:]; otherFixturePending = 0
         let hiddenAfterRequest = expectation(forNotification: UIResponder.keyboardDidHideNotification, object: nil)
         XCTAssertTrue(editor.resignFirstResponder())
         await fulfillment(of: [hiddenAfterRequest], timeout: 10)
@@ -361,7 +433,7 @@ import Combine
 
         // Hardware focus is not software-keyboard visibility. A frame-only change (rotation/interactive
         // movement) must not publish another visibility transition or rebuild the transcript.
-        counts = [:]; menuValues = []
+        counts = [:]; otherFixturePending = 0; menuValues = []
         NotificationCenter.default.post(name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
         try await settle()
         assertQuiet("frame-only")
@@ -375,7 +447,7 @@ import Combine
         menuValues = []
         controller.rootView = NavigationStack {
             CompanionConversationView(store: store, agent: other)
-        }.environment(\.scenePhase, .active).environment(\.dynamicTypeSize, size).environment(\.companionLayoutProbe, layoutProbe)
+        }.environment(\.scenePhase, .active).environment(\.dynamicTypeSize, size).environment(\.colorScheme, .light).environment(\.companionLayoutProbe, layoutProbe)
         try await settle()
         XCTAssertTrue(menuValues.contains(true), "New chat inherits live keyboard state")
         let switchedEditor = try XCTUnwrap(input(in: window))
@@ -385,5 +457,37 @@ import Combine
         await fulfillment(of: [hiddenAfterSwitch], timeout: 10)
         try await settle()
         XCTAssertEqual(menuValues.last, false)
+    }
+}
+
+/// A fixed child viewport keeps the layout acceptance independent of Simulator keyboard settings.
+/// Its short viewport ends above the native keyboard, so the inset is never applied twice.
+@MainActor private final class KeyboardRoomController: UIViewController {
+    static let keyboardInset: CGFloat = 320
+    private let hosted: UIViewController
+    private var keyboardVisible = false
+    var controlsAvailableRoom = true
+
+    init(hosted: UIViewController) {
+        self.hosted = hosted
+        super.init(nibName: nil, bundle: nil)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        addChild(hosted)
+        view.addSubview(hosted.view)
+        hosted.didMove(toParent: self)
+    }
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        hosted.view.frame = CGRect(x: 0, y: 0, width: view.bounds.width,
+            height: min(800, view.bounds.height) - (keyboardVisible && controlsAvailableRoom ? Self.keyboardInset : 0))
+    }
+    func setKeyboardVisible(_ visible: Bool) {
+        keyboardVisible = visible
+        view.setNeedsLayout()
+        view.layoutIfNeeded()
     }
 }

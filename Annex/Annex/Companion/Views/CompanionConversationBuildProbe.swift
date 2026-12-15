@@ -7,6 +7,7 @@
     static var recordChrome: ((ChromeKind, CompanionTarget) -> Void)?
     enum KeyboardConsumer { case menus, header }
     static var recordKeyboardConsumer: ((KeyboardConsumer, CompanionTarget, Bool) -> Void)?
+    static var recordFooterAvailableHeight: ((CompanionTarget, Double) -> Void)?
     static var tracePendingDecisions = false
     static var recordMessage: ((String) -> Void)?
     /// A row's content links body: they follow the conversation's content presenter (#1127).
