@@ -205,7 +205,12 @@ def perform(settings, runner, exporter_factory=TypedExporter, staging_parent=STA
                     for source in sources:
                         family, index, _, basename = source
                         destination = raw / basename
+                        partial = raw / (basename + ".partial")
                         try:
+                            # A prior owned copy must not leave another 2MiB
+                            # temporary alive before this runner starts.
+                            if any(raw.iterdir()):
+                                raise Failure("corrupt")
                             present = runner.copy(source, destination)
                             if family == 0 and index == 0 and not present:
                                 raise Failure("unavailable")
@@ -216,8 +221,9 @@ def perform(settings, runner, exporter_factory=TypedExporter, staging_parent=STA
                                 raise Failure("oversized")
                             exporter.request(phase, family, index, present)
                         finally:
-                            if destination.exists():
-                                destination.unlink()
+                            for owned in (destination, partial):
+                                if owned.exists() or owned.is_symlink():
+                                    owned.unlink()
                     exporter.request("finish_" + phase)
                 # This is the ownership boundary: final stable-prefix/generation
                 # validation succeeded. Clear cannot recall this authorized copy.

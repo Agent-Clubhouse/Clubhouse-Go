@@ -60,6 +60,98 @@ struct DiagnosticsCopyProtocolTests {
             return lines
         }
     }
+    private func exportedHeader(_ file: URL) throws -> AnnexDiagnosticsExportHeader {
+        let size = try #require(try file.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+        let reader = try FileHandle(forReadingFrom: file); defer { try? reader.close() }
+        let header = try #require(try AnnexDiagnosticsChunkCodec.header(handle: reader, offset: 0, limit: UInt64(size), kind: .exported))
+        let line = try JSONDecoder().decode(AnnexDiagnosticsExportLine.self, from: AnnexDiagnosticsChunkCodec.decode(header, handle: reader))
+        guard case .header(let value) = line else { throw AnnexDiagnosticsFailure.corrupt }
+        return value
+    }
+    @Test func appAndHelperPublishTheSameHonestMissingSegmentMask() async throws {
+        let fixture = try await Fixture.make()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let snapshot = try await fixture.base.localSnapshot(), scope = AnnexDiagnosticsCaptureFence()
+        #expect(snapshot.missingSegments == 0b1110)
+        let app = try await fixture.deep.export(base: snapshot, fence: scope.captureToken())
+        #expect(try exportedHeader(app.file).missingSegments == 0xFEE)
+        try await fixture.deep.release(app.lease)
+        let helper = try DiagnosticsHelperClient(root: fixture.root); defer { helper.stop() }
+        for phase in ["scan", "transform", "validate"] { try fixture.pass(helper, phase) }
+        try helper.call("commit")
+        #expect(try exportedHeader(fixture.root.appendingPathComponent("review.diagnostics")).missingSegments == 0xFEE)
+    }
+    @Test func malformedSecondaryBaseHeadersFailBothExportPathsBeforePublication() async throws {
+        for variant in 0..<4 {
+            let fixture = try await Fixture.make()
+            defer { try? FileManager.default.removeItem(at: fixture.root) }
+            let valid = try AnnexDiagnosticsBaseStorage.encodedHeader(fixture.generation)
+            let bytes: Data, expected: AnnexDiagnosticsFailure
+            switch variant {
+            case 0: bytes = Data("not-json\n".utf8); expected = .corrupt
+            case 1: bytes = Data(repeating: 32, count: AnnexPerformanceLog.segmentBytes + 1); expected = .oversized
+            case 2:
+                bytes = Data(String(decoding: valid, as: UTF8.self).replacingOccurrences(of: "\"schema\":2", with: "\"schema\":99").utf8)
+                #expect(bytes != valid); expected = .unsupportedSchema
+            default: var line = Data(repeating: 32, count: 33 * 1_024); line.append(10); bytes = line; expected = .oversized
+            }
+            try bytes.write(to: fixture.baseDirectory.appendingPathComponent(AnnexDiagnosticsBaseStorage.filename(1)))
+            await #expect(throws: expected) { try await fixture.base.localSnapshot() }
+            #expect(!FileManager.default.fileExists(atPath: fixture.deepDirectory.appendingPathComponent("export.diagnostics").path))
+            let client = try DiagnosticsHelperClient(root: fixture.root); defer { client.stop() }
+            try fixture.step(client, phase: "scan", slot: 0)
+            #expect(throws: expected) { try fixture.step(client, phase: "scan", slot: 1) }
+            client.process.waitUntilExit()
+            #expect(!FileManager.default.fileExists(atPath: fixture.root.appendingPathComponent("review.diagnostics").path))
+        }
+    }
+    private func invalidCounters(_ variant: Int) -> AnnexPerformanceRecord {
+        var record = AnnexPerformanceRecord(), workspace = AnnexPerformanceRecord.Workspace()
+        switch variant {
+        case 0: workspace.snapshotCount = -1
+        case 1: workspace.snapshotBytes = -1
+        case 2: workspace.restRefreshCount = -1
+        case 3..<6: record.work[variant - 3].count = -1
+        case 6..<9: record.work[variant - 6].maxMicroseconds = 1
+        default:
+            var timing = AnnexPerformanceRecord.Timing()
+            if variant < 12 { timing.count = -1 } else { timing.maxMicroseconds = 1 }
+            switch (variant - 9) % 3 { case 0: workspace.decode = timing; case 1: workspace.apply = timing; default: workspace.catalog = timing }
+        }
+        record.workspace = workspace; return record
+    }
+    @Test func malformedBaseAndNestedIntervalsRejectEveryCounterAndTimingDomain() async throws {
+        for variant in 0..<15 {
+            for nested in [false, true] {
+                let fixture = try await Fixture.make()
+                defer { try? FileManager.default.removeItem(at: fixture.root) }
+                let invalid = invalidCounters(variant)
+                #expect(throws: AnnexDiagnosticsFailure.corrupt) { try AnnexDiagnosticsExportTransform.validate(invalid) }
+                if nested {
+                    var stored = AnnexDetailedPerformanceRecord(session: fixture.session, captureGeneration: fixture.generation, payload: .interval(invalid))
+                    stored.sequence = 1
+                    var plain = try JSONEncoder().encode(stored); plain.append(10)
+                    var bounds = AnnexDiagnosticsChunkCodec.Bounds(first: .max, last: 0); bounds.include(stored)
+                    let frame = try AnnexDiagnosticsChunkCodec.encodeStored(plain, first: 1, last: 1, bounds: bounds, generation: fixture.generation)
+                    try frame.write(to: fixture.deepDirectory.appendingPathComponent("timeline-0.bin"), options: .atomic)
+                } else { try await fixture.base.append([invalid]) }
+                let scope = AnnexDiagnosticsCaptureFence()
+                await #expect(throws: AnnexDiagnosticsFailure.corrupt) {
+                    let snapshot = try await fixture.base.localSnapshot()
+                    return try await fixture.deep.export(base: snapshot, fence: scope.captureToken())
+                }
+                #expect(!FileManager.default.fileExists(atPath: fixture.deepDirectory.appendingPathComponent("export.diagnostics").path))
+                let client = try DiagnosticsHelperClient(root: fixture.root); defer { client.stop() }
+                if nested {
+                    try fixture.pass(client, "scan")
+                    for slot in 0..<4 { try fixture.step(client, phase: "transform", slot: slot) }
+                    #expect(throws: AnnexDiagnosticsFailure.corrupt) { try fixture.step(client, phase: "transform", slot: 4) }
+                } else { #expect(throws: AnnexDiagnosticsFailure.corrupt) { try fixture.step(client, phase: "scan", slot: 0) } }
+                client.process.waitUntilExit()
+                #expect(!FileManager.default.fileExists(atPath: fixture.root.appendingPathComponent("review.diagnostics").path))
+            }
+        }
+    }
     @Test func busyWriterSuffixesAreExcludedAndEachPullUsesFreshAliases() async throws {
         let fixture = try await Fixture.make()
         defer { try? FileManager.default.removeItem(at: fixture.root) }

@@ -198,9 +198,10 @@ import UIKit
         let relativeMicroseconds: UInt64
         var value: Record.Update
     }
-    static func beginUpdate(_ envelope: AnnexEnvelope, target: CompanionTarget?) -> Update? {
+    static func beginUpdate(_ envelope: AnnexEnvelope, target resolveTarget: @autoclosure @MainActor () -> CompanionTarget?) -> Update? {
         guard let span = begin(), let receipt = envelope.performanceReceipt,
               AnnexDetailedPerformanceAdmission.isCurrent(receipt) else { return nil }
+        let target = resolveTarget()
         let now = span.start
         if activeUpdates.count < 256 { activeUpdates.insert(receipt.ordinal) } else { phaseJoinsDropped &+= 1 }
         let received = min(now, receipt.receivedNanoseconds), queued = now - received

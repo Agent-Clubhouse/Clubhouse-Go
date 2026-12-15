@@ -2002,8 +2002,8 @@ import ClubhouseTransport
             scheduleRefresh(hostID: hostID, requireCatalogRead: !hasPendingSnapshot(hostID: hostID))
             // Store keeps active conversations blocked until its history is refreshed.
         case .message(let envelope):
-            let detailedTarget = envelope.payload?["agentId"]?.string.flatMap { target(agentID: $0, hostID: hostID) }
-            let detailedUpdate = CompanionDetailedPerformance.beginUpdate(envelope, target: detailedTarget)
+            let detailedUpdate = CompanionDetailedPerformance.beginUpdate(envelope,
+                target: envelope.payload?["agentId"]?.string.flatMap { self.target(agentID: $0, hostID: hostID) })
             defer { CompanionDetailedPerformance.endUpdate(detailedUpdate) }
             guard projectionOrder[hostID]?.matches(envelope) != false else {
                 if envelope.type == "snapshot" { signalSnapshotSettled(hostID: hostID) }

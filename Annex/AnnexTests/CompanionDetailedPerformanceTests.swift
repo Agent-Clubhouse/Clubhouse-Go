@@ -8,7 +8,7 @@ import ClubhouseTransport
         Thread.sleep(forTimeInterval: 0.15)
         return DispatchTime.now().uptimeNanoseconds - start
     }
-    private func withCapture(_ body: (CompanionStore, CompanionTarget, AnnexPerformanceCounter) async throws -> Void) async throws {
+    private func withCapture(_ body: @MainActor (CompanionStore, CompanionTarget, AnnexPerformanceCounter) async throws -> Void) async throws {
         CompanionPerformanceRunLoop.setActive(false); CompanionPerformanceSampler.stop()
         await CompanionDetailedPerformance.setEnabled(false, remember: false)
         let store = CompanionStore(service: CompanionPreviewService())
@@ -97,7 +97,7 @@ import ClubhouseTransport
             let event: AnnexJSON = .object(["v": .integer(2), "sessionId": .string("PRIVATE_SESSION_9481"),
                 "seq": .integer(1), "type": .string("agent_message_chunk"), "data": .object([
                     "messageId": .string("PRIVATE_MESSAGE_7319"), "text": .string("PRIVATE_CHAT_TEXT_8234")])])
-            func incoming() throws -> CompanionEvent {
+            @MainActor func incoming() throws -> CompanionEvent {
                 var envelope = AnnexEnvelope(type: "chat:event", payload: .object(["agentId": .string(target.agentID), "event": event]))
                 envelope.performanceReceipt = AnnexDetailedPerformanceAdmission.receipt(bytes: 420, receivedNanoseconds: DispatchTime.now().uptimeNanoseconds)
                 let update = CompanionDetailedPerformance.beginUpdate(envelope, target: target)
@@ -142,8 +142,17 @@ import ClubhouseTransport
     }
     func testBackgroundAndClearRejectOldScopesInputsAndPreparedRedrawHandles() async throws {
         try await withCapture { store, target, oldCounter in
+            var targetResolutions = 0
+            @MainActor func resolveTarget() -> CompanionTarget? { targetResolutions += 1; return target }
+            let withoutReceipt = AnnexEnvelope(type: "chat:event")
+            XCTAssertNil(CompanionDetailedPerformance.beginUpdate(withoutReceipt, target: resolveTarget()))
+            XCTAssertEqual(targetResolutions, 0, "Missing receipt admission must precede catalog/target lookup")
             let beforeBackground = CompanionDetailedPerformance.begin()
             await CompanionDetailedPerformance.activate(false, store: store)
+            await CompanionDetailedPerformance.setEnabled(false, remember: false)
+            XCTAssertNil(CompanionDetailedPerformance.beginUpdate(withoutReceipt, target: resolveTarget()))
+            XCTAssertEqual(targetResolutions, 0, "Disabled capture never resolves a target")
+            await CompanionDetailedPerformance.setEnabled(true, remember: false)
             CompanionDetailedPerformance.work(.eventApply, since: beforeBackground, target: target)
             CompanionDetailedPerformance.input(.typing)
             CompanionDetailedPerformance.armIfNeeded()
@@ -161,7 +170,13 @@ import ClubhouseTransport
             try await CompanionPerformance.clearAll()
             XCTAssertFalse(AnnexDiagnosticsCaptureFence.isCurrent(oldFence))
             CompanionDetailedPerformance.work(.eventApply, since: beforeClear, target: target)
-            XCTAssertNil(CompanionDetailedPerformance.beginUpdate(oldEnvelope, target: target), "Queued pre-Clear receipts cannot be relabeled into the new identity epoch")
+            XCTAssertNil(CompanionDetailedPerformance.beginUpdate(oldEnvelope, target: resolveTarget()), "Queued pre-Clear receipts cannot be relabeled into the new identity epoch")
+            XCTAssertEqual(targetResolutions, 0, "A stale pre-Clear receipt cannot resolve its target")
+            var admitted = AnnexEnvelope(type: "chat:event")
+            admitted.performanceReceipt = AnnexDetailedPerformanceAdmission.receipt(bytes: 42, receivedNanoseconds: DispatchTime.now().uptimeNanoseconds)
+            let update = CompanionDetailedPerformance.beginUpdate(admitted, target: resolveTarget())
+            XCTAssertNotNil(update); XCTAssertEqual(targetResolutions, 1)
+            CompanionDetailedPerformance.endUpdate(update)
             oldCounter.redraw(.chat)
             CompanionDetailedPerformance.observeRedrawActivity()
             XCTAssertFalse(oldCounter.hasActivity)

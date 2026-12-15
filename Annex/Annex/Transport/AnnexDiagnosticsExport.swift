@@ -165,6 +165,9 @@ nonisolated public struct AnnexDiagnosticsExportTransform {
         case .unknown: .unknown
         }
     }
+    private static func validTiming(_ value: AnnexPerformanceRecord.Timing) -> Bool {
+        value.count >= 0 && value.maxMicroseconds <= value.totalMicroseconds
+    }
     public static func validate(_ value: AnnexPerformanceRecord) throws {
         guard value.schema == 1 else { throw AnnexDiagnosticsFailure.unsupportedSchema }
         guard value.unixMilliseconds >= 0, value.unixMilliseconds <= 253_402_300_799_999,
@@ -177,8 +180,12 @@ nonisolated public struct AnnexDiagnosticsExportTransform {
               value.state.transcriptItems >= 0, value.state.transcriptBytes >= 0, value.state.toolOutputs >= 0,
               value.state.toolOutputBytes >= 0, value.state.largestItemBytes >= 0,
               value.state.thermal >= -1, value.state.thermal <= 3,
-              value.stalls.allSatisfy({ $0.durationMilliseconds >= 100 }), value.work.allSatisfy({ $0.count >= 0 })
+              value.stalls.allSatisfy({ $0.durationMilliseconds >= 100 }), value.work.allSatisfy({ validTiming($0) })
         else { throw AnnexDiagnosticsFailure.corrupt }
+        if let workspace = value.workspace {
+            guard workspace.snapshotCount >= 0, workspace.snapshotBytes >= 0, workspace.restRefreshCount >= 0,
+                  validTiming(workspace.decode), validTiming(workspace.apply), validTiming(workspace.catalog) else { throw AnnexDiagnosticsFailure.corrupt }
+        }
     }
     public mutating func transform(_ value: AnnexPerformanceRecord) throws -> AnnexDiagnosticsExportRecord {
         let payload = try interval(value), label = try chat(value.chat)

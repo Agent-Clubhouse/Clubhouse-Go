@@ -110,6 +110,48 @@ class PullDiagnosticsTests(unittest.TestCase):
             validations = [request for request in FakeExporter.requests if request[0] == "validate"]
             self.assertEqual(validations[-1][1:3], (0, 0), "Authority is validated last")
 
+    def test_copy_partials_are_removed_before_the_next_copy_even_on_failure(self):
+        for outcome in ("success", "missing", "error"):
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory); stage = root / "stage"; stage.mkdir()
+                output = root / "review.diagnostics"
+                class PartialRunner(FakeRunner):
+                    peak = 0
+                    def copy(self, source, destination):
+                        self.assert_empty = list(destination.parent.iterdir())
+                        if self.assert_empty:
+                            raise AssertionError("Copy started with a leftover raw slot")
+                        present = super().copy(source, destination)
+                        partial = destination.with_name(destination.name + ".partial")
+                        partial.write_bytes(bytes(pull.RAW_LIMIT))
+                        self.peak = max(self.peak, sum(p.stat().st_size for p in destination.parent.iterdir()))
+                        if len(self.copies) == 2:
+                            if outcome == "missing": destination.unlink(); return False
+                            if outcome == "error": raise pull.Failure("unavailable")
+                        return present
+                runner = PartialRunner(full=True)
+                if outcome == "error":
+                    with self.assertRaises(pull.Failure): pull.perform(settings(output), runner, FakeExporter, stage)
+                    self.assertFalse(output.exists())
+                else:
+                    pull.perform(settings(output), runner, FakeExporter, stage)
+                    self.assertEqual(len(runner.copies), 36)
+                self.assertEqual(runner.peak, pull.RAW_WITH_TOOL_TEMP_LIMIT)
+                self.assertEqual(list(stage.iterdir()), [])
+                self.assertTrue(runner.closed)
+
+    def test_nonempty_raw_slot_is_rejected_before_invoking_the_copy_tool(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); stage = root / "stage"; stage.mkdir()
+            runner = FakeRunner(full=True)
+            def exporter(executable, raw, artifact):
+                (raw / (pull.SOURCES[0][3] + ".partial")).write_bytes(bytes(pull.RAW_LIMIT))
+                return FakeExporter(executable, raw, artifact)
+            with self.assertRaises(pull.Failure): pull.perform(settings(root / "output"), runner, exporter, stage)
+            self.assertEqual(runner.copies, [])
+            self.assertEqual(list(stage.iterdir()), [])
+            self.assertFalse((root / "output").exists())
+
     def test_clear_during_transform_or_before_publication_discards_every_artifact(self):
         for phase in ("transform", "finish_validate", "commit"):
             with self.subTest(phase=phase), tempfile.TemporaryDirectory() as directory:

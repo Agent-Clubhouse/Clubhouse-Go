@@ -15,7 +15,9 @@ latency, with repeated/interleaved order. A counter microbenchmark cannot decide
 Until that evidence exists, implementation stays off behind one Diagnostics switch.
 Existing explicit preferences always override a shipped default. Four interleaved
 base/detailed pairs compare detailed off/on with the independently shipped base
-logger active; two fully-off controls separately expose total logging cost.
+logger active; two fully-off controls separately expose total logging cost. The
+mounted fixture includes 80 bystander agents and the same eligible-message
+allAgents lookup used by LiveService, evaluated only after detailed admission.
 
 Capture stops in background. Frame and resource sampling requires detailed mode,
 foreground AND a visible chat, and external event/redraw/scroll/input activity.
@@ -322,3 +324,20 @@ that old salt or export records; it resumes cleanup under the already committed
 generation before becoming ready. This covers the crash immediately after header
 commit but before salt deletion. Missing/corrupt legacy authority similarly enters
 a tombstoned cleanup instead of adopting old identity material.
+
+## Strict export and copy validation
+
+Before every Mac copy, the single private raw slot must be empty. Both the owned
+fixed destination and its `.partial` sibling are removed on every success, absence
+and error path; a leftover slot is rejected before another copy tool starts. This
+keeps the two-file staging peak within 4 MiB rather than detecting it only after a
+later copy has already exceeded the bound.
+
+Existing malformed, oversized or unsupported base headers fail with fixed errors;
+ready-authority exports reject mixed generations. Base and combined app exports
+carry honest missing-slot bits for permitted absent segments, matching the helper.
+An unreadable existing app segment fails closed rather than claiming a complete
+snapshot. All base/workspace counts are nonnegative and all Timing maxima must not
+exceed totals; the same validation covers base files and nested detailed intervals.
+Target/catalog resolution is lazy and follows enabled/current-receipt admission,
+so disabled capture does not add a per-message agent-array lookup.

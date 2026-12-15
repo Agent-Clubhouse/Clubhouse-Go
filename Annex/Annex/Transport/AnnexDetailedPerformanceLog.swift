@@ -167,7 +167,9 @@ public actor AnnexDetailedPerformanceLog {
         try prepare()
         guard exportLease == nil else { throw AnnexDiagnosticsFailure.exportBusy }
         var indices: [(index: Int, last: UInt64)] = []
+        var missingSegments = base.missingSegments
         for index in 0..<Self.segments {
+            if !FileManager.default.fileExists(atPath: file(index).path) { missingSegments |= 1 << (index + 4) }
             let last = try frames(file(index)).last
             if last > 0 { indices.append((index, last)) }
         }
@@ -192,7 +194,7 @@ public actor AnnexDetailedPerformanceLog {
         guard origin != Int64.max else { throw AnnexDiagnosticsFailure.noRecords }
         let url = directory.appendingPathComponent(Self.exportFilename), lease = UUID()
         var writer = try AnnexDiagnosticsExportFileWriter(file: url,
-            header: .init(origin: origin, end: end), fence: fence)
+            header: .init(origin: origin, end: end, missingSegments: missingSegments), fence: fence)
         var success = false
         defer { if !success { try? writer.cancel() } }
         var transform = AnnexDiagnosticsExportTransform(origin: origin)

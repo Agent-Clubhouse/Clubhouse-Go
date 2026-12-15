@@ -35,11 +35,11 @@ import ClubhouseTransport
         return sorted.isEmpty ? 0 : sorted[min(sorted.count - 1, Int(Double(sorted.count - 1) * fraction))]
     }
     private func nativeInput(in view: UIView) -> UITextView? {
-        (view as? UITextView) ?? view.subviews.lazy.compactMap { nativeInput(in: $0) }.first
+        (view as? UITextView) ?? view.subviews.lazy.compactMap { self.nativeInput(in: $0) }.first
     }
     private func transcriptScroll(in view: UIView) -> UIScrollView? {
         if let scroll = view as? UIScrollView, !(scroll is UITextView), scroll.contentSize.height > scroll.bounds.height + 50 { return scroll }
-        return view.subviews.lazy.compactMap { transcriptScroll(in: $0) }.first
+        return view.subviews.lazy.compactMap { self.transcriptScroll(in: $0) }.first
     }
     private func event(sequence: Int64) -> AnnexJSON {
         .object(["v": .integer(2), "sessionId": .string("measurement-session"), "seq": .integer(sequence),
@@ -51,7 +51,15 @@ import ClubhouseTransport
         let store = CompanionStore(service: CompanionPreviewService(showsDispatcher: true))
         await CompanionDetailedPerformance.activate(false, store: store)
         let target = CompanionPreviewService.dispatcherTarget
-        store.apply(.hosts(CompanionPreviewService.hosts(now: .now, dispatcher: true)))
+        var hosts = CompanionPreviewService.hosts(now: .now, dispatcher: true)
+        let hostIndex = try XCTUnwrap(hosts.firstIndex { $0.id == target.hostID })
+        let template = try XCTUnwrap(hosts[hostIndex].projects.first?.agents.first)
+        for index in 0..<80 {
+            var agent = template
+            agent.id = CompanionTarget(hostID: target.hostID, projectID: template.id.projectID, agentID: "measurement-bystander-\(index)")
+            hosts[hostIndex].projects[0].agents.append(agent)
+        }
+        store.apply(.hosts(hosts))
         await store.load(target)
         store.setDraft("", for: target)
         let agent = try XCTUnwrap(store.agent(for: target))
@@ -111,7 +119,10 @@ import ClubhouseTransport
                 let received = DispatchTime.now().uptimeNanoseconds
                 var envelope = try JSONDecoder().decode(AnnexEnvelope.self, from: wire)
                 envelope.performanceReceipt = AnnexDetailedPerformanceAdmission.receipt(bytes: wire.count, receivedNanoseconds: received)
-                let update = CompanionDetailedPerformance.beginUpdate(envelope, target: target)
+                // Match LiveService's eligible-message target resolution. The
+                // autoclosure must not allocate/scan this 80-agent catalog off.
+                let update = CompanionDetailedPerformance.beginUpdate(envelope,
+                    target: store.hosts.first { $0.id == target.hostID }?.allAgents.first { $0.id.agentID == target.agentID }?.id)
                 let projection = CompanionDetailedPerformance.begin(), baseProjection = CompanionPerformance.begin()
                 let incoming = try XCTUnwrap(envelope.payload?["event"])
                 projector.apply(incoming)

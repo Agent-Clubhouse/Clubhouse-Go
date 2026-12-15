@@ -50,7 +50,8 @@ struct DiagnosticsRingBoundsTests {
                 for index in interval.work.indices {
                     interval.work[index].count = random.integer()
                     interval.work[index].totalMicroseconds = random.next()
-                    interval.work[index].maxMicroseconds = random.next()
+                    let total = interval.work[index].totalMicroseconds
+                    interval.work[index].maxMicroseconds = total > 0 ? random.next() % total : 0
                 }
                 interval.stalls = (0..<20).map { _ in
                     var stall = AnnexPerformanceRecord.Stall(milliseconds: max(100, random.integer()), screen: .chat)

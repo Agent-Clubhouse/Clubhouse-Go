@@ -89,7 +89,9 @@ private struct Session {
             do { decoded = try JSONDecoder().decode(AnnexDiagnosticsBaseStorage.Line.self, from: line) }
             catch { throw AnnexDiagnosticsFailure.corrupt }
             if first {
-                guard case .header(let header) = decoded, header.schema == 2, header.phase == .ready else { throw AnnexDiagnosticsFailure.cancelled }
+                guard case .header(let header) = decoded else { throw AnnexDiagnosticsFailure.corrupt }
+                guard header.schema == 2 else { throw AnnexDiagnosticsFailure.unsupportedSchema }
+                guard header.phase == .ready else { throw AnnexDiagnosticsFailure.cancelled }
                 if command.index == 0 && scanning { generation = header.generation }
                 guard header.generation == generation else { throw AnnexDiagnosticsFailure.mixedGeneration }
                 first = false

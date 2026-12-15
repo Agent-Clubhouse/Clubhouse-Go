@@ -282,13 +282,13 @@ public actor AnnexPerformanceLog {
     /// exporter. The combined UI path shares one transform across both snapshots.
     public func export() throws -> Data {
         let fence = AnnexDiagnosticsCaptureFence.capture()
-        let records = try localSnapshot().records
+        let snapshot = try localSnapshot(), records = snapshot.records
         guard let first = records.first else { return Data() }
         let origin = records.flatMap { [$0.unixMilliseconds] + $0.stalls.map(\.unixMilliseconds) }.min() ?? first.unixMilliseconds
         let end = records.last?.unixMilliseconds ?? origin
         var transform = AnnexDiagnosticsExportTransform(origin: origin)
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
-        var output = try encoder.encode(AnnexDiagnosticsExportLine.header(.init(origin: origin, end: end))); output.append(10)
+        var output = try encoder.encode(AnnexDiagnosticsExportLine.header(.init(origin: origin, end: end, missingSegments: snapshot.missingSegments | 0xFF0))); output.append(10)
         for record in records {
             guard AnnexDiagnosticsCaptureFence.isCurrent(fence) else { throw AnnexDiagnosticsFailure.cancelled }
             output.append(try encoder.encode(AnnexDiagnosticsExportLine.record(transform.transform(record)))); output.append(10)
