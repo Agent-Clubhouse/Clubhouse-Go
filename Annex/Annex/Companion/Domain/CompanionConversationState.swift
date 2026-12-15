@@ -117,6 +117,10 @@ nonisolated struct CompanionConversations: Sendable {
     nonisolated deinit {}
     @ObservationIgnored private var value: CompanionConversation?
     private var revision: UInt64 = 0
+    /// Bumps on structural transcript changes (appends, finish/start streaming, tools, approvals, loads),
+    /// staying quiet across in-place streaming text deltas so the transcript waits for the single
+    /// off-main markdown receipt pass instead of projecting twice per chunk (Refs #1252).
+    private var structuralRevision: UInt64 = 0
     private(set) var chrome: CompanionConversationChrome
     /// Observed apart from `chrome` and `revision` so approval/question controls stay idle during streaming and tool runs.
     private(set) var decisionState: CompanionConversationDecisionState
@@ -168,7 +172,28 @@ nonisolated struct CompanionConversations: Sendable {
         }
     }
 
+    #if DEBUG
+    /// Negative-control test seam (#1252), scoped to individual `CompanionConversationState`
+    /// instances so parallel suites never observe another test's 2-pass override.
+    private static var structuralStreamingBypassDisabledStates: Set<ObjectIdentifier> = []
+    func setStructuralStreamingBypassDisabled(_ disabled: Bool) {
+        let id = ObjectIdentifier(self)
+        if disabled { Self.structuralStreamingBypassDisabledStates.insert(id) }
+        else { Self.structuralStreamingBypassDisabledStates.remove(id) }
+    }
+    #endif
+
     var snapshot: CompanionConversation { _ = revision; return value ?? .init() }
+    var liveRevision: UInt64 { revision }
+    var transcriptSnapshot: CompanionConversation {
+        #if DEBUG
+        if Self.structuralStreamingBypassDisabledStates.contains(ObjectIdentifier(self)) { _ = revision }
+        else { _ = structuralRevision }
+        #else
+        _ = structuralRevision
+        #endif
+        return value ?? .init()
+    }
 
     func replace(with next: CompanionConversation?, update: NarrowUpdate?) {
         if value == nil, next == nil { return }
@@ -213,6 +238,38 @@ nonisolated struct CompanionConversations: Sendable {
                 reconcileCompletedToolFilePaths(in: next?.items ?? [])
             }
         }
+        let sameMetadata = value != nil && next != nil
+            && value?.historyRevision == next?.historyRevision
+            && value?.isLoading == next?.isLoading
+            && value?.isLoaded == next?.isLoaded
+            && value?.error == next?.error
+            && value?.hasEarlierMessages == next?.hasEarlierMessages
+            && value?.requiresResync == next?.requiresResync
+            && value?.sessionID == next?.sessionID
+        let isInPlaceStreamingUpdate: Bool
+        if sameMetadata, let value, let next, !chrome.hasDuplicateMessageIDs, next.items.count == value.items.count,
+           nextChrome == chrome, nextLatest == latestMessageAt {
+            if itemsUnchanged {
+                isInPlaceStreamingUpdate = true
+            } else {
+                let candidateID: String? = switch update {
+                case .delta(let id)? where chrome.assistantStreams[id] == true: id
+                case .reply(let id, true)? where chrome.assistantStreams[id] == true: id
+                default: nil
+                }
+                if let candidateID,
+                   let previous = value.lastMessageEntry(withID: candidateID),
+                   let updated = next.lastMessageEntry(withID: candidateID),
+                   previous.index == updated.index,
+                   previous.message.isSameLineageTextOnlyAppend(to: updated.message) {
+                    isInPlaceStreamingUpdate = true
+                } else {
+                    isInPlaceStreamingUpdate = false
+                }
+            }
+        } else {
+            isInPlaceStreamingUpdate = false
+        }
         value = next
         if chrome != nextChrome { chrome = nextChrome }
         if nextChrome.sessionID != decisionState.sessionID
@@ -226,6 +283,7 @@ nonisolated struct CompanionConversations: Sendable {
         }
         if latestMessageAt != nextLatest { latestMessageAt = nextLatest }
         revision &+= 1
+        if !isInPlaceStreamingUpdate { structuralRevision &+= 1 }
     }
 
     private static func sameUTF8Paths(_ lhs: [String]?, _ rhs: [String]?) -> Bool {

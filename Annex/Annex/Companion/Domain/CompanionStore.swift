@@ -390,6 +390,11 @@ import Observation
     func timelineRows(for target: CompanionTarget) -> [CompanionTimelineRow] {
         timelineProjection(for: target).rows(for: conversation(for: target))
     }
+    /// Transcript-scoped rows that observe `structuralRevision` so pure in-place streaming deltas
+    /// feed the off-main markdown worker directly and wake the transcript once on receipt (Refs #1252).
+    func transcriptTimelineRows(for target: CompanionTarget) -> [CompanionTimelineRow] {
+        timelineProjection(for: target).rows(for: transcriptConversation(for: target))
+    }
 
     @ObservationIgnored private var readingBookmarks: [CompanionTarget: CompanionReadingBookmark] = [:]
     func readingBookmark(for target: CompanionTarget) -> CompanionReadingBookmark {
@@ -406,6 +411,13 @@ import Observation
     }
 
     func conversation(for target: CompanionTarget) -> CompanionConversation { conversationState(for: target).snapshot }
+    func transcriptConversation(for target: CompanionTarget) -> CompanionConversation { conversationState(for: target).transcriptSnapshot }
+    func liveConversationRevision(for target: CompanionTarget) -> UInt64 { conversationState(for: target).liveRevision }
+    #if DEBUG
+    func setStructuralStreamingBypassDisabled(_ disabled: Bool, for target: CompanionTarget) {
+        conversationState(for: target).setStructuralStreamingBypassDisabled(disabled)
+    }
+    #endif
     func canOperate(_ target: CompanionTarget) -> Bool {
         !isShutDown && !dispatcherRecoveryUnknown.contains(target) && !hasPendingExecutionPolicyUpdate(target) && settingsMutationOwners[target] == nil && !sleepRequests.contains(target) && !hasPendingProviderAction(target) && host(for: target)?.connection.canOperate == true && !conversationDecisions(for: target).requiresResync && !conversationDecisions(for: target).isLoading
     }
@@ -603,17 +615,25 @@ import Observation
         let items = conversation(for: target).items
         if replacement || Self.fileStatToolsChanged(previous, items) { advanceFileStats(for: target) }
     }
+    private static func fileStatToolChanged(previous: CompanionTool?, incoming: CompanionTool) -> Bool {
+        if incoming.state == .completed { return previous?.state != .completed }
+        if incoming.state == .running {
+            if let previous, previous.state == .running, previous.hasRawEqualFileInputs(to: incoming) {
+                return false
+            }
+            let before = previous.map { Self.filePaths(in: [.tool($0)], completed: false) } ?? []
+            let after = Self.filePaths(in: [.tool(incoming)], completed: false)
+            return Set(before.map { Array($0.utf8) }) != Set(after.map { Array($0.utf8) })
+        }
+        return false
+    }
     private static func fileStatToolsChanged(_ previous: [CompanionTimelineItem], _ next: [CompanionTimelineItem]) -> Bool {
         let old = Dictionary(previous.compactMap { item -> (String, CompanionTool)? in
             guard case .tool(let tool) = item else { return nil }; return (tool.id, tool)
         }, uniquingKeysWith: { _, newer in newer })
         for item in next {
             guard case .tool(let tool) = item else { continue }
-            if tool.state == .completed && old[tool.id]?.state != .completed { return true }
-            if tool.state == .running {
-                let before = old[tool.id].map { Self.filePaths(in: [.tool($0)], completed: false) } ?? []
-                if before != Self.filePaths(in: [item], completed: false) { return true }
-            }
+            if fileStatToolChanged(previous: old[tool.id], incoming: tool) { return true }
         }
         return false
     }
@@ -1324,7 +1344,7 @@ import Observation
     func canAnswer(_ request: CompanionHelperRequest) -> Bool {
         guard let host = hosts.first(where: { $0.id == request.hostID }) else { return false }
         return host.connection.canOperate && host.canAnswerHelperRequests && !helperRequestsInFlight.contains(request.slot)
-            && !consumedHelperRequests.contains(request.slot) && host.helperRequests.contains { $0.id == request.id }
+            && !consumedHelperRequests.contains(request.requestKey) && host.helperRequests.contains { $0.id == request.id }
     }
 
     func canApprove(_ request: CompanionHelperRequest) -> Bool {
@@ -1347,12 +1367,14 @@ import Observation
         defer { helperRequestsInFlight.remove(request.slot) }
         do {
             try await service.answerHelperRequest(request, approve: approve, force: force, clientCommandID: UUID().uuidString)
-            // The desktop's next snapshot drops it too; don't leave it answerable until then.
+            // The desktop's next snapshot drops it too; mark this request instance consumed and drop it now
+            // so a stale buffered host report cannot make it answerable again (#1237).
+            consumedHelperRequests.insert(request.requestKey)
             if let index = hosts.firstIndex(where: { $0.id == request.hostID }) {
                 hosts[index].helperRequests.removeAll { $0.id == request.id }
             }
         } catch let error as CompanionHelperRequestConsumed {
-            consumedHelperRequests.insert(request.slot)
+            consumedHelperRequests.insert(request.requestKey)
             notices[.helperRequestRefused] = error.message
             if let index = hosts.firstIndex(where: { $0.id == request.hostID }) { hosts[index].helperRequests.removeAll { $0.id == request.id } }
         } catch {
@@ -2664,7 +2686,7 @@ import Observation
             let previousRevision = (assistant ?? tool).flatMap { conversations[$0.0]?.itemsRevision }
             let statToolChange: CompanionTarget? = {
                 guard case .upsert(let target, .tool(let incoming), _) = event,
-                      Self.fileStatToolsChanged(conversation(for: target).items, [.tool(incoming)]) else { return nil }
+                      Self.fileStatToolChanged(previous: conversations[target]?.tool(withID: incoming.id), incoming: incoming) else { return nil }
                 return target
             }()
             let selectedHostBefore: CompanionHost?? = if case .hosts = event { .some(selection.flatMap(host(for:))) } else { nil }
@@ -2758,6 +2780,9 @@ import Observation
                 var host = host
                 if host.dispatcher == nil, !host.connection.canOperate {
                     host.dispatcher = self.hosts.first { $0.id == host.id }?.dispatcher
+                }
+                if !consumedHelperRequests.isEmpty {
+                    host.helperRequests.removeAll { consumedHelperRequests.contains($0.requestKey) }
                 }
                 return host
             }
@@ -3071,6 +3096,12 @@ import Observation
             narrowConversationUpdate = nil
             return
         }
+        if case .tool(let tool) = incoming {
+            narrowConversationUpdate = (target, .tool(tool))
+            conversations[target, default: .init()].upsertTool(tool)
+            narrowConversationUpdate = nil
+            return
+        }
         var items = conversation(for: target).items
         CompanionStreamWork.record?(.historyItemsRead(items.count))
         let item = Self.carryingLocalImages([incoming], from: items)[0]
@@ -3089,11 +3120,7 @@ import Observation
         }
         if let index = items.firstIndex(where: { $0.id == item.id }) { items[index] = item }
         else { items.append(item) }
-        if case .tool(let tool) = item {
-            narrowConversationUpdate = (target, .tool(tool))
-        }
         conversations[target, default: .init()].items = items
-        narrowConversationUpdate = nil
         switch incoming {
         case .approval, .question: refreshHomeDecisionItems(items, for: target)
         default: break

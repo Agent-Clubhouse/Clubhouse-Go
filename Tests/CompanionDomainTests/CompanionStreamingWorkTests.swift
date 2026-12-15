@@ -4,7 +4,7 @@ import Testing
 
 // Parser/oracle loops are CPU-bound and must not occupy MainActor while unrelated
 // transport tests await its event consumer. Only the Store cases below need it.
-@Suite(.serialized) struct CompanionStreamingWorkTests {
+@Suite(.serialized) struct CompanionStreamingWorkTests: Sendable {
     private func prefixes(_ source: String, chunk: Int) -> [String] {
         let bytes = Array(source.utf8)
         var end = 0, result: [String] = []
@@ -34,7 +34,17 @@ import Testing
         #expect(try streamingBlockBytes(actual.flatMap(\.blocks)) == streamingBlockBytes(expected.flatMap(\.blocks)))
     }
 
-    @Test func boundedStructuredStreamsParseAtMostThreeTimesTheirFinalBytes() throws {
+    @Test func boundedStructuredStreamsParseAtMostThreeTimesTheirFinalBytes() async throws {
+        // The full-parse oracle is synchronous CPU work. Give it a dedicated thread
+        // source so small cooperative pools can keep servicing async tests (#1234).
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            DispatchQueue(label: "CompanionStreamingWorkTests.oracle").async {
+                continuation.resume(with: Result { try checkBoundedStructuredStreams() })
+            }
+        }
+    }
+
+    private func checkBoundedStructuredStreams() throws {
         // Explicit bounded benchmark contract: 128/256/512-byte transport chunks; short settled
         // paragraphs, four-item lists and closed fenced code. Unbounded blocks/reference syntax
         // have separate correctness/fallback coverage, not a universal linear-parse claim.
