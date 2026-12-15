@@ -67,8 +67,18 @@ import UIKit
 
     private static func selectedPair(in window: UIWindow, title: String) -> Pair? {
         func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
-        for bar in all(window).compactMap({ $0 as? UINavigationBar }) {
-            guard bar.window === window, !bar.isHidden, bar.alpha > 0,
+        func isVisible(_ view: UIView) -> Bool {
+            var ancestor: UIView? = view
+            while let current = ancestor {
+                if current.isHidden || current.alpha == 0 { return false }
+                ancestor = current.superview
+            }
+            return view.convert(view.bounds, to: window).intersects(window.bounds)
+        }
+        // A presented Dispatcher can cover a retained Home stack. Prefer the foreground bar,
+        // not an older conversation with the same title in a hidden/covered ancestor.
+        for bar in all(window).compactMap({ $0 as? UINavigationBar }).reversed() {
+            guard bar.window === window, isVisible(bar),
                   bar.topItem?.title == title, bar.bounds.width > 0,
                   let navigation = bar.delegate as? UINavigationController,
                   navigation.transitionCoordinator == nil else { continue }
