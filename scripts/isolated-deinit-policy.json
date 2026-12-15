@@ -1779,19 +1779,75 @@
         ]
       }
     },
+    "CompanionNeedsYouCardBox": {
+      "policy": "main_actor_task",
+      "source": "Annex/Annex/Companion/Views/CompanionNeedsYouRenderSnapshot.swift",
+      "deinit": "nonisolated deinit { Task { @ MainActor [ store , decisions ] in withExtendedLifetime ( ( store , decisions ) ) { } } }",
+      "reason": "Pointer-identical input box for CompanionAttentionCard so SwiftUI's bitwise identity check skips body while pushed without relying on EquatableView. Nonisolated deinit transfers Store and DecisionQueue handles into a real MainActor Task (#551).",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "decisions": "CompanionDecisionQueue",
+          "dynamicTypeSize": "DynamicTypeSize",
+          "frozen": "CompanionNeedsYouCardFrozenDisplay",
+          "isFrozen": "Bool",
+          "item": "CompanionAttentionItem",
+          "multipleHosts": "Bool",
+          "palette": "CompanionPalette",
+          "store": "CompanionStore"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionNeedsYouRenderBox": {
+      "policy": "main_actor_task",
+      "source": "Annex/Annex/Companion/Views/CompanionNeedsYouRenderSnapshot.swift",
+      "deinit": "nonisolated deinit { Task { @ MainActor [ actions , voiceReturn , store , decisions , cardBoxes ] in withExtendedLifetime ( ( actions , voiceReturn , store , decisions , cardBoxes ) ) { } } }",
+      "reason": "Pointer-identical render input box held by CompanionNeedsYouRenderSession while pushed so CompanionNeedsYouContent and CompanionNeedsYouFrozenInputs receive the exact same reference across ancestor updates. Nonisolated deinit transfers captured action wrappers, voice handles, Store/Queue handles, and card boxes into a real MainActor Task (#551).",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "actions": "CompanionNeedsYouFrozenActions ?",
+          "cardBoxes": "[ String : CompanionNeedsYouCardBox ]",
+          "decisions": "CompanionDecisionQueue",
+          "dynamicTypeSize": "DynamicTypeSize",
+          "isFrozen": "Bool",
+          "store": "CompanionStore",
+          "values": "CompanionNeedsYouRenderSnapshot",
+          "voiceReturn": "CompanionVoiceReturnAffordance ?"
+        },
+        "storageMacros": []
+      }
+    },
     "CompanionNeedsYouRenderSession": {
       "policy": "main_actor_task",
       "source": "Annex/Annex/Companion/Views/CompanionNeedsYouRenderSnapshot.swift",
-      "deinit": "nonisolated deinit { Task { @ MainActor [ actions , snapshot ] in withExtendedLifetime ( ( actions , snapshot ) ) { } } }",
-      "reason": "StateObject session holding the frozen Needs you display snapshot and captured root environment action handles while a route is pushed. Mirrors CompanionHomeRenderSession: nonisolated deinit transfers actions and snapshot into a real MainActor Task so captured root closures and voice handles release on MainActor without isolated-deinit teardown aborts (#551). prepare clears both synchronously on pop/tab exit.",
+      "deinit": "nonisolated deinit { Task { @ MainActor [ frozenBox , liveBox ] in withExtendedLifetime ( ( frozenBox , liveBox ) ) { } } }",
+      "reason": "StateObject session holding the pointer-identical frozen and cached live Needs you render boxes. Nonisolated deinit transfers both boxes into a real MainActor Task so captured root action wrappers, voice handles, and Store/Queue references release on MainActor without isolated-deinit teardown aborts (#551). prepare clears frozenBox synchronously on pop/tab exit.",
       "surface": {
         "bases": [
           "ObservableObject"
         ],
         "nestedValueProperties": {},
         "properties": {
-          "actions": "CompanionNeedsYouFrozenActions ?",
-          "snapshot": "CompanionNeedsYouRenderSnapshot ?"
+          "frozenBox": "CompanionNeedsYouRenderBox ?",
+          "liveBox": "CompanionNeedsYouRenderBox ?"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionRootActionBridge": {
+      "policy": "main_actor_task",
+      "source": "Annex/Annex/Companion/Views/CompanionRootActionBridge.swift",
+      "reason": "Stable-identity reference holder for CompanionRootView's closure-bearing environment actions. Holds a single CompanionRootActionHandlers struct whose closures capture only independent SwiftUI @State bindings and Store/Preferences (never self, CompanionStateLifetime, or this bridge). Environment action wrappers capture self weakly. Nonisolated deinit transfers handlers into a real MainActor Task with withExtendedLifetime so bindings and closures retire on MainActor.",
+      "deinit": "nonisolated deinit { Task { @ MainActor [ handlers ] in withExtendedLifetime ( handlers ) { } } }",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "handlers": "CompanionRootActionHandlers"
         },
         "storageMacros": []
       }
@@ -1893,6 +1949,10 @@
       "constructor:CompanionStateLifetime": [
         {
           "expression": "CompanionStateLifetime { CompanionDispatcherHostedState ( ) }",
+          "producers": {}
+        },
+        {
+          "expression": "CompanionStateLifetime { CompanionRootActionBridge ( ) }",
           "producers": {}
         },
         {

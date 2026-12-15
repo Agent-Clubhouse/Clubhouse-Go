@@ -3,9 +3,29 @@ import UIKit
 import ClubhouseTransport
 
 /// Opens terminals from anywhere: a project's header menu and page, an agent's long-press and chat menus.
-struct CompanionTerminalAction {
+struct CompanionTerminalAction: Equatable {
     var availability: @MainActor (CompanionTerminalScope) -> CompanionTerminalAvailability
     var open: @MainActor (CompanionTerminalScope) -> Void
+    private let identity: CompanionActionIdentity
+
+    init(availability: @escaping @MainActor (CompanionTerminalScope) -> CompanionTerminalAvailability,
+         open: @escaping @MainActor (CompanionTerminalScope) -> Void) {
+        self.availability = availability
+        self.open = open
+        self.identity = .instance(UUID())
+    }
+
+    init(identity: ObjectIdentifier,
+         availability: @escaping @MainActor (CompanionTerminalScope) -> CompanionTerminalAvailability,
+         open: @escaping @MainActor (CompanionTerminalScope) -> Void) {
+        self.availability = availability
+        self.open = open
+        self.identity = .bridged(identity)
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.identity == rhs.identity
+    }
 }
 
 private struct CompanionTerminalActionKey: EnvironmentKey {
