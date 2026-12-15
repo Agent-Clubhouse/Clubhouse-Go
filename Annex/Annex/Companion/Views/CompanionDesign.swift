@@ -19,7 +19,7 @@ struct CompanionOpenAgentAction: Equatable {
         self.identity = .instance(UUID())
     }
 
-    init(identity: ObjectIdentifier, _ handler: @escaping @MainActor (CompanionTarget) -> Void) {
+    init(identity: UUID, _ handler: @escaping @MainActor (CompanionTarget) -> Void) {
         self.handler = handler
         self.identity = .bridged(identity)
     }

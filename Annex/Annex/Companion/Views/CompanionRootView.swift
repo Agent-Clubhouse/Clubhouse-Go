@@ -134,6 +134,11 @@ struct CompanionRootView: View {
         let _ = CompanionConversationBuildProbe.recordRoot?()
         #endif
         presentedTabs
+        .background(
+            CompanionRootActionBridgeDismantleAnchor(bridge: rootActionBridgeLifetime.value)
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+        )
         .overlay {
             if navigation.hasDispatcher {
                 let hostedState = dispatcherHostedLifetime.value
@@ -149,7 +154,14 @@ struct CompanionRootView: View {
                     makeContent: { AnyView(CompanionDispatcherHostedView(store: store, preferences: preferences, state: hostedState)) },
                     contentKey: contentKey,
                     commitContent: { [weak hostedState] in
-                        hostedState?.apply(hostedSnapshot, voiceReturn: hostedVoiceReturn, actions: hostedActions, debugProbes: hostedDebugProbes)
+                        hostedState?.apply(
+                            hostedSnapshot,
+                            store: store,
+                            preferences: preferences,
+                            voiceReturn: hostedVoiceReturn,
+                            actions: hostedActions,
+                            debugProbes: hostedDebugProbes
+                        )
                     },
                     onStop: { [weak hostedState] in hostedState?.clearTransientReferences() },
                     warmupContent: dispatcherWarmupKey.map { _ in AnyView(rootActions(dispatcherContent(warming: true)).environment(\.companionVoiceReturn, nil)) },
@@ -323,8 +335,18 @@ struct CompanionRootView: View {
         let reviewBinding = $review
         let terminalBinding = $terminal
         let contentPreviewBinding = $contentPreview
+        let usesRootContentPreview: Bool = {
+            #if DEBUG
+            return !contentPreviewUsesLocalPresentation
+            #else
+            return true
+            #endif
+        }()
         let bridge = rootActionBridgeLifetime.value
         bridge.update(
+            store: store,
+            preferences: preferences,
+            usesRootContentPreview: usesRootContentPreview,
             openAgent: { target in
                 var current = navigationBinding.wrappedValue
                 current.open(target, hosts: store.hosts, projects: store.projectEntries)
@@ -343,15 +365,8 @@ struct CompanionRootView: View {
             rootContentPreviewOpen: { contentPreviewBinding.wrappedValue = $0 },
             rootContentPreviewDismiss: { target in
                 if contentPreviewBinding.wrappedValue?.target == target { contentPreviewBinding.wrappedValue = nil }
-            },
-            voiceReturnShow: voiceReturn?.show
+            }
         )
-        let rootContentPreview: CompanionRootContentPreviewAction? = {
-            #if DEBUG
-            if contentPreviewUsesLocalPresentation { return nil }
-            #endif
-            return bridge.rootContentPreviewAction
-        }()
         return content
         .environment(\.scenePhase, scenePhase)
         .environment(\.dynamicTypeSize, dynamicTypeSize)
@@ -363,7 +378,7 @@ struct CompanionRootView: View {
         .environment(\.companionAgentWake, bridge.wakeAction)
         .environment(\.companionOpenReview, bridge.openReviewAction)
         .environment(\.companionTerminal, bridge.terminalAction)
-        .environment(\.companionRootContentPreview, rootContentPreview)
+        .environment(\.companionRootContentPreview, bridge.rootContentPreviewAction)
         .environment(\.companionVoiceReturn, bridge.voiceReturnAffordance(from: voiceReturn))
         #if DEBUG
         .environment(\.companionLayoutProbe, layoutProbe)
@@ -424,7 +439,7 @@ struct CompanionRootView: View {
             helperLabels: store.helperRoutingLabelsByHost,
             dispatcherTitle: navigation.dispatcherTitle(metadata: navigation.dispatcherHostID.flatMap { store.hostMetadata(forHostID: $0) }),
             usesLocalContentPreview: usesLocalPreview,
-            voiceReturnKey: voiceReturn.map { .init(voiceID: ObjectIdentifier($0.voice), name: $0.name) },
+            voiceReturnKey: voiceReturn.map { .init(voiceID: ObjectIdentifier($0.voice), callID: $0.callID, presentationID: $0.presentationID, name: $0.name) },
             debugProbeIdentity: probeMask
         )
     }
@@ -2011,10 +2026,8 @@ struct CompanionNeedsYouView: View {
     var body: some View {
         #if DEBUG
         let _ = CompanionNeedsYouBuildProbe.record?(.owner)
-        let _ = CompanionNeedsYouBuildProbe.traceChanges ? Self._printChanges() : ()
-        let _ = CompanionNeedsYouBuildProbe.traceChanges ? print("NEEDS_YOU_TRACE where=owner isVisible=\(isVisible) isPushed=\(isPushed) hasDisplay=\(display != nil) session=\(ObjectIdentifier(renderSession))") : ()
         #endif
-        let _ = renderSession.prepare(visible: isVisible, pushed: isPushed) {
+        let _ = renderSession.prepare(visible: isVisible, pushed: isPushed, store: store, decisions: decisions) {
             let snapshot = makeSnapshot(freezing: true)
             let actions = CompanionNeedsYouFrozenActions(
                 openAgent: openAgent,
@@ -2124,8 +2137,6 @@ private struct CompanionNeedsYouContent: View {
         #if DEBUG
         let _ = CompanionNeedsYouBuildProbe.record?(.content)
         let _ = CompanionNeedsYouBuildProbe.frozen?(isFrozen)
-        let _ = CompanionNeedsYouBuildProbe.traceChanges ? Self._printChanges() : ()
-        let _ = CompanionNeedsYouBuildProbe.traceChanges ? print("NEEDS_YOU_TRACE where=content isFrozen=\(isFrozen) box=\(ObjectIdentifier(box)) items=\(values.items.count) computers=\(values.hosts.count) hasVoice=\(voiceReturn != nil)") : ()
         #endif
         let renderPalette = values.palette
         let items = values.items
@@ -2271,8 +2282,6 @@ struct CompanionAttentionCard: View {
     var body: some View {
         #if DEBUG
         let _ = CompanionNeedsYouBuildProbe.record?(.card)
-        let _ = CompanionNeedsYouBuildProbe.traceChanges ? Self._printChanges() : ()
-        let _ = CompanionNeedsYouBuildProbe.traceChanges ? print("NEEDS_YOU_TRACE where=card isFrozen=\(isFrozen) box=\(ObjectIdentifier(box)) item=\(item.id)") : ()
         #endif
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: dynamicTypeSize.isAccessibilitySize ? .top : .center, spacing: 8) {

@@ -4,8 +4,8 @@ import ClubhouseTransport
 
 /// Opens terminals from anywhere: a project's header menu and page, an agent's long-press and chat menus.
 struct CompanionTerminalAction: Equatable {
-    var availability: @MainActor (CompanionTerminalScope) -> CompanionTerminalAvailability
-    var open: @MainActor (CompanionTerminalScope) -> Void
+    let availability: @MainActor (CompanionTerminalScope) -> CompanionTerminalAvailability
+    let open: @MainActor (CompanionTerminalScope) -> Void
     private let identity: CompanionActionIdentity
 
     init(availability: @escaping @MainActor (CompanionTerminalScope) -> CompanionTerminalAvailability,
@@ -15,7 +15,7 @@ struct CompanionTerminalAction: Equatable {
         self.identity = .instance(UUID())
     }
 
-    init(identity: ObjectIdentifier,
+    init(identity: UUID,
          availability: @escaping @MainActor (CompanionTerminalScope) -> CompanionTerminalAvailability,
          open: @escaping @MainActor (CompanionTerminalScope) -> Void) {
         self.availability = availability

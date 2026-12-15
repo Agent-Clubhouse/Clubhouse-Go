@@ -179,9 +179,13 @@ struct CompanionNeedsYouFrozenInputs: ViewModifier {
     }
 
     func prepare(visible: Bool, pushed: Bool,
+                 store: CompanionStore,
+                 decisions: CompanionDecisionQueue,
                  capture: () -> CompanionNeedsYouRenderBox) {
         guard visible && pushed else { frozenBox = nil; return }
-        guard frozenBox == nil else { return }
+        if let existing = frozenBox, existing.store === store, existing.decisions === decisions {
+            return
+        }
         liveBox = nil
         frozenBox = capture()
     }
@@ -191,7 +195,9 @@ struct CompanionNeedsYouFrozenInputs: ViewModifier {
                            makeValues: () -> CompanionNeedsYouRenderSnapshot,
                            dynamicTypeSize: DynamicTypeSize,
                            voiceReturn: CompanionVoiceReturnAffordance?) -> CompanionNeedsYouRenderBox {
-        if let frozenBox { return frozenBox }
+        if let frozenBox, frozenBox.store === store, frozenBox.decisions === decisions {
+            return frozenBox
+        }
         let values = makeValues()
         if let liveBox,
            liveBox.matchesLive(store: store, decisions: decisions, values: values,

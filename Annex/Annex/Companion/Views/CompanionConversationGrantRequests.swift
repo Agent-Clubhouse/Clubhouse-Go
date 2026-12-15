@@ -36,6 +36,8 @@ struct CompanionConversationGrantFooter<Composer: View>: View {
     var body: some View {
         #if DEBUG
         let _ = CompanionConversationBuildProbe.recordChrome?(.grantFooter, target)
+        let _ = CompanionConversationBuildProbe.tracePendingDecisions ? Self._printChanges() : ()
+        let _ = CompanionConversationBuildProbe.tracePendingDecisions ? print("PENDING_DECISIONS_TRACE where=grantFooter agent=\(target.agentID) maxH=\(maximumHeight) idealComposerH=\(idealComposerHeight) footerH=\(footerHeight) showsActivity=\(showsWorkingActivity)") : ()
         #endif
         // Keep the composer mounted across fit/keyboard changes. When the keyboard leaves less
         // room than this footer, Review stays first and the rest remains reachable by scrolling.

@@ -61,10 +61,10 @@ struct CompanionSleepControl: View {
 
 /// Opens an agent's details, and a durable agent's settings, from anywhere: the chat header, or an agent row's long-press menu.
 struct CompanionAgentSettingsAction: Equatable {
-    var canOpen: @MainActor (CompanionTarget) -> Bool
-    var open: @MainActor (CompanionTarget) -> Void
+    let canOpen: @MainActor (CompanionTarget) -> Bool
+    let open: @MainActor (CompanionTarget) -> Void
     /// Agent details, for any agent. Nil hides the menu item.
-    var openDetails: (@MainActor (CompanionTarget) -> Void)?
+    let openDetails: (@MainActor (CompanionTarget) -> Void)?
     private let identity: CompanionActionIdentity
 
     init(canOpen: @escaping @MainActor (CompanionTarget) -> Bool,
@@ -76,7 +76,7 @@ struct CompanionAgentSettingsAction: Equatable {
         self.identity = .instance(UUID())
     }
 
-    init(identity: ObjectIdentifier,
+    init(identity: UUID,
          canOpen: @escaping @MainActor (CompanionTarget) -> Bool,
          open: @escaping @MainActor (CompanionTarget) -> Void,
          openDetails: (@MainActor (CompanionTarget) -> Void)? = nil) {
@@ -105,8 +105,8 @@ extension EnvironmentValues {
 /// Wakes a sleeping durable agent from an agent row's long-press menu.
 struct CompanionAgentWakeAction: Equatable {
     /// The ways to wake it, or none when it isn't asleep.
-    var choices: @MainActor (CompanionTarget) -> [CompanionWakeChoice]
-    var wake: @MainActor (CompanionTarget, CompanionWakeChoice) -> Void
+    let choices: @MainActor (CompanionTarget) -> [CompanionWakeChoice]
+    let wake: @MainActor (CompanionTarget, CompanionWakeChoice) -> Void
     private let identity: CompanionActionIdentity
 
     init(choices: @escaping @MainActor (CompanionTarget) -> [CompanionWakeChoice],
@@ -116,7 +116,7 @@ struct CompanionAgentWakeAction: Equatable {
         self.identity = .instance(UUID())
     }
 
-    init(identity: ObjectIdentifier,
+    init(identity: UUID,
          choices: @escaping @MainActor (CompanionTarget) -> [CompanionWakeChoice],
          wake: @escaping @MainActor (CompanionTarget, CompanionWakeChoice) -> Void) {
         self.choices = choices

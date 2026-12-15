@@ -6,6 +6,8 @@ import ClubhouseTransport
 struct CompanionDispatcherHostedSnapshot: Equatable {
     struct VoiceReturnKey: Equatable {
         let voiceID: ObjectIdentifier
+        let callID: UUID
+        let presentationID: UUID
         let name: String
     }
 
@@ -81,6 +83,15 @@ struct CompanionDispatcherHostedDebugProbes {
     @ObservationIgnored var storedVoiceReturn: CompanionVoiceReturnAffordance? = nil
     @ObservationIgnored var actions: CompanionDispatcherHostedActions = .init()
     @ObservationIgnored var debugProbes: CompanionDispatcherHostedDebugProbes = .init()
+    @ObservationIgnored private var activeRootScope: CompanionActionRootScope? = nil
+    @ObservationIgnored private var activeRootToken = UUID()
+    @ObservationIgnored private var settingsToken: UUID? = nil
+    @ObservationIgnored private var settingsDetailsToken: UUID? = nil
+    @ObservationIgnored private var wakeToken: UUID? = nil
+    @ObservationIgnored private var terminalToken: UUID? = nil
+    @ObservationIgnored private var rootContentPreviewToken: UUID? = nil
+    @ObservationIgnored private var activeVoiceScope: CompanionVoiceReturnScope? = nil
+    @ObservationIgnored private var activeVoiceToken: UUID? = nil
 
     nonisolated deinit {
         // Keep UI-affine handles and Root state bindings on MainActor (#218, #551).
@@ -91,64 +102,133 @@ struct CompanionDispatcherHostedDebugProbes {
 
     var voiceReturn: CompanionVoiceReturnAffordance? {
         _ = voiceReturnKey
-        guard let stored = storedVoiceReturn else { return nil }
-        return CompanionVoiceReturnAffordance(voice: stored.voice, name: stored.name, identity: ObjectIdentifier(self)) { [weak self] in
-            self?.storedVoiceReturn?.show()
+        guard let stored = storedVoiceReturn, let expectedVoiceToken = activeVoiceToken else { return nil }
+        let expectedRootToken = activeRootToken
+        let expectedCallID = stored.callID
+        let expectedPresentationID = stored.presentationID
+        return CompanionVoiceReturnAffordance(
+            voice: stored.voice,
+            name: stored.name,
+            callID: expectedCallID,
+            presentationID: expectedPresentationID,
+            identity: expectedVoiceToken
+        ) { [weak self] in
+            guard let self,
+                  self.activeRootToken == expectedRootToken,
+                  self.activeVoiceToken == expectedVoiceToken,
+                  let current = self.storedVoiceReturn,
+                  current.callID == expectedCallID,
+                  current.presentationID == expectedPresentationID else { return }
+            current.show()
         }
     }
 
     var openAgentAction: CompanionOpenAgentAction {
-        CompanionOpenAgentAction(identity: ObjectIdentifier(self)) { [weak self] target in
-            self?.actions.openAgent(target)
+        let expectedToken = activeRootToken
+        return CompanionOpenAgentAction(identity: expectedToken) { [weak self] target in
+            guard let self, self.activeRootToken == expectedToken else { return }
+            self.actions.openAgent(target)
         }
     }
 
     var openReviewAction: CompanionOpenReviewAction {
-        CompanionOpenReviewAction(identity: ObjectIdentifier(self)) { [weak self] launch in
-            self?.actions.openReview(launch)
+        let expectedToken = activeRootToken
+        return CompanionOpenReviewAction(identity: expectedToken) { [weak self] launch in
+            guard let self, self.activeRootToken == expectedToken else { return }
+            self.actions.openReview(launch)
         }
     }
 
     var settingsAction: CompanionAgentSettingsAction? {
-        guard let settings = actions.settings else { return nil }
+        guard let settings = actions.settings, let expectedSettingsToken = settingsToken else { return nil }
+        let expectedRootToken = activeRootToken
         var openDetails: (@MainActor (CompanionTarget) -> Void)? = nil
-        if settings.openDetails != nil {
+        if settings.openDetails != nil, let expectedDetailsToken = settingsDetailsToken {
             openDetails = { [weak self] target in
-                self?.actions.settings?.openDetails?(target)
+                guard let self,
+                      self.activeRootToken == expectedRootToken,
+                      self.settingsToken == expectedSettingsToken,
+                      self.settingsDetailsToken == expectedDetailsToken else { return }
+                self.actions.settings?.openDetails?(target)
             }
         }
         return CompanionAgentSettingsAction(
-            identity: ObjectIdentifier(self),
-            canOpen: { [weak self] target in self?.actions.settings?.canOpen(target) ?? false },
-            open: { [weak self] target in self?.actions.settings?.open(target) },
+            identity: expectedSettingsToken,
+            canOpen: { [weak self] target in
+                guard let self,
+                      self.activeRootToken == expectedRootToken,
+                      self.settingsToken == expectedSettingsToken else { return false }
+                return self.actions.settings?.canOpen(target) ?? false
+            },
+            open: { [weak self] target in
+                guard let self,
+                      self.activeRootToken == expectedRootToken,
+                      self.settingsToken == expectedSettingsToken else { return }
+                self.actions.settings?.open(target)
+            },
             openDetails: openDetails
         )
     }
 
     var wakeAction: CompanionAgentWakeAction? {
-        guard actions.wake != nil else { return nil }
+        guard actions.wake != nil, let expectedWakeToken = wakeToken else { return nil }
+        let expectedRootToken = activeRootToken
         return CompanionAgentWakeAction(
-            identity: ObjectIdentifier(self),
-            choices: { [weak self] target in self?.actions.wake?.choices(target) ?? [] },
-            wake: { [weak self] target, choice in self?.actions.wake?.wake(target, choice) }
+            identity: expectedWakeToken,
+            choices: { [weak self] target in
+                guard let self,
+                      self.activeRootToken == expectedRootToken,
+                      self.wakeToken == expectedWakeToken else { return [] }
+                return self.actions.wake?.choices(target) ?? []
+            },
+            wake: { [weak self] target, choice in
+                guard let self,
+                      self.activeRootToken == expectedRootToken,
+                      self.wakeToken == expectedWakeToken else { return }
+                self.actions.wake?.wake(target, choice)
+            }
         )
     }
 
     var terminalAction: CompanionTerminalAction? {
-        guard actions.terminal != nil else { return nil }
+        guard actions.terminal != nil, let expectedTerminalToken = terminalToken else { return nil }
+        let expectedRootToken = activeRootToken
         return CompanionTerminalAction(
-            identity: ObjectIdentifier(self),
-            availability: { [weak self] scope in self?.actions.terminal?.availability(scope) ?? .hidden },
-            open: { [weak self] scope in self?.actions.terminal?.open(scope) }
+            identity: expectedTerminalToken,
+            availability: { [weak self] scope in
+                guard let self,
+                      self.activeRootToken == expectedRootToken,
+                      self.terminalToken == expectedTerminalToken else { return .hidden }
+                return self.actions.terminal?.availability(scope) ?? .hidden
+            },
+            open: { [weak self] scope in
+                guard let self,
+                      self.activeRootToken == expectedRootToken,
+                      self.terminalToken == expectedTerminalToken else { return }
+                self.actions.terminal?.open(scope)
+            }
         )
     }
 
     var rootContentPreview: CompanionRootContentPreviewAction? {
-        guard !usesLocalContentPreview, actions.rootContentPreview != nil else { return nil }
+        guard !usesLocalContentPreview,
+              actions.rootContentPreview != nil,
+              let expectedPreviewToken = rootContentPreviewToken else { return nil }
+        let expectedRootToken = activeRootToken
         return CompanionRootContentPreviewAction(
-            identity: ObjectIdentifier(self),
-            open: { [weak self] request in self?.actions.rootContentPreview?.open(request) },
-            dismissForTarget: { [weak self] target in self?.actions.rootContentPreview?.dismissForTarget(target) }
+            identity: expectedPreviewToken,
+            open: { [weak self] request in
+                guard let self,
+                      self.activeRootToken == expectedRootToken,
+                      self.rootContentPreviewToken == expectedPreviewToken else { return }
+                self.actions.rootContentPreview?.open(request)
+            },
+            dismissForTarget: { [weak self] target in
+                guard let self,
+                      self.activeRootToken == expectedRootToken,
+                      self.rootContentPreviewToken == expectedPreviewToken else { return }
+                self.actions.rootContentPreview?.dismissForTarget(target)
+            }
         )
     }
 
@@ -156,12 +236,93 @@ struct CompanionDispatcherHostedDebugProbes {
         actions = .init()
         storedVoiceReturn = nil
         debugProbes = .init()
+        activeRootScope = nil
+        activeRootToken = UUID()
+        settingsToken = nil
+        settingsDetailsToken = nil
+        wakeToken = nil
+        terminalToken = nil
+        rootContentPreviewToken = nil
+        activeVoiceScope = nil
+        activeVoiceToken = nil
     }
 
     func apply(_ snapshot: CompanionDispatcherHostedSnapshot,
+               store: AnyObject? = nil,
+               preferences: AnyObject? = nil,
+               scopeID: UUID? = nil,
                voiceReturn: CompanionVoiceReturnAffordance?,
                actions: CompanionDispatcherHostedActions,
                debugProbes: CompanionDispatcherHostedDebugProbes) {
+        let scopeChanged: Bool
+        if store != nil || preferences != nil || scopeID != nil {
+            scopeChanged = activeRootScope?.matches(store: store, preferences: preferences, explicitScopeID: scopeID) != true
+            if scopeChanged {
+                activeRootScope = CompanionActionRootScope(store: store, preferences: preferences, explicitScopeID: scopeID)
+            }
+        } else {
+            scopeChanged = activeRootScope != nil
+            if scopeChanged {
+                activeRootScope = nil
+            }
+        }
+        if scopeChanged {
+            activeRootToken = UUID()
+            settingsToken = nil
+            settingsDetailsToken = nil
+            wakeToken = nil
+            terminalToken = nil
+            rootContentPreviewToken = nil
+            activeVoiceScope = nil
+            activeVoiceToken = nil
+        }
+
+        if let settings = actions.settings {
+            if settingsToken == nil { settingsToken = UUID() }
+            if settings.openDetails != nil {
+                if settingsDetailsToken == nil { settingsDetailsToken = UUID() }
+            } else {
+                settingsDetailsToken = nil
+            }
+        } else {
+            settingsToken = nil
+            settingsDetailsToken = nil
+        }
+
+        if actions.wake != nil {
+            if wakeToken == nil { wakeToken = UUID() }
+        } else {
+            wakeToken = nil
+        }
+
+        if actions.terminal != nil {
+            if terminalToken == nil { terminalToken = UUID() }
+        } else {
+            terminalToken = nil
+        }
+
+        if !snapshot.usesLocalContentPreview && actions.rootContentPreview != nil {
+            if rootContentPreviewToken == nil { rootContentPreviewToken = UUID() }
+        } else {
+            rootContentPreviewToken = nil
+        }
+
+        if let voiceReturn {
+            if activeVoiceScope?.matches(voice: voiceReturn.voice, callID: voiceReturn.callID, presentationID: voiceReturn.presentationID) != true {
+                activeVoiceScope = CompanionVoiceReturnScope(
+                    voice: voiceReturn.voice,
+                    callID: voiceReturn.callID,
+                    presentationID: voiceReturn.presentationID
+                )
+                activeVoiceToken = UUID()
+            } else if activeVoiceToken == nil {
+                activeVoiceToken = UUID()
+            }
+        } else {
+            activeVoiceScope = nil
+            activeVoiceToken = nil
+        }
+
         self.actions = actions
         self.debugProbes = debugProbes
         storedVoiceReturn = voiceReturn

@@ -69,7 +69,7 @@ struct CompanionRootContentPreviewAction: Equatable {
         self.identity = .instance(UUID())
     }
 
-    init(identity: ObjectIdentifier,
+    init(identity: UUID,
          open: @escaping @MainActor (CompanionRootContentPreviewRequest) -> Void,
          dismissForTarget: @escaping @MainActor (CompanionTarget) -> Void) {
         self.open = open
