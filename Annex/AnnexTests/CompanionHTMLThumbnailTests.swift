@@ -514,6 +514,7 @@ import ClubhouseTransport
         XCTAssertEqual(counters.fullEventTicks, [], "Control fullEvent row must not rebuild (previewBodies=\(previewBodies))")
         XCTAssertEqual(counters.openURLTicks, [], "Ancestor rebuilds must cause 0 settled-row \\.openURL invalidations (previewBodies=\(previewBodies))")
         XCTAssertEqual(counters.markdownPresenterTicks, [], "Ancestor rebuilds must cause 0 settled-row \\.companionMarkdownBlockPresenter invalidations (previewBodies=\(previewBodies))")
+        print("ENV_STABILITY_40_TICKS previewBodies=\(previewBodies) plain=\(counters.plainTicks.count) fullEvent=\(counters.fullEventTicks.count) openURL=\(counters.openURLTicks.count) markdownPresenter=\(counters.markdownPresenterTicks.count)")
 
         // Cached actions still work after repeated ancestor rebuilds.
         let triggerURL = try XCTUnwrap(counters.openURLTrigger)
@@ -1235,5 +1236,88 @@ import ClubhouseTransport
         relay.retire()
         await staleAfterRetire.loaded(sample)
         XCTAssertTrue(relay.details.isEmpty, "Loaded callback held across relay retirement must not populate details")
+    }
+
+    func testImmediateTeardownRetiresRetainedActionsSynchronouslyBeforeNextTurn() async throws {
+        @MainActor final class ActionBox {
+            var openURL: OpenURLAction?
+            var presenter: CompanionContentPresenter?
+        }
+        struct ProbeView: View {
+            let box: ActionBox
+            @Environment(\.openURL) private var openURL
+            @Environment(\.companionContentPresenter) private var presenter
+            var body: some View {
+                let _ = {
+                    box.openURL = openURL
+                    box.presenter = presenter
+                }()
+                Text("Mounted")
+            }
+        }
+        struct Container: View {
+            let store: CompanionStore
+            let target: CompanionTarget
+            let mounted: Bool
+            let box: ActionBox
+            let onExternal: @MainActor (URL) -> Void
+            let onRootPreview: @MainActor (CompanionRootContentPreviewRequest) -> Void
+            var body: some View {
+                Group {
+                    if mounted {
+                        ProbeView(box: box).companionContentPreviews(store: store, target: target)
+                    } else {
+                        Text("Unmounted")
+                    }
+                }
+                .environment(\.openURL, OpenURLAction { url in onExternal(url); return .handled })
+                .environment(\.companionRootContentPreview, CompanionRootContentPreviewAction(
+                    open: onRootPreview,
+                    dismissForTarget: { _ in }
+                ))
+            }
+        }
+
+        let store = CompanionStore(service: CompanionPreviewService())
+        defer { store.stop() }
+        let target = CompanionTarget(hostID: "host-a", projectID: "proj-0", agentID: "worker")
+        let box = ActionBox()
+        var externalHits = 0
+        var previewHits = 0
+
+        let controller = UIHostingController(rootView: Container(
+            store: store, target: target, mounted: true, box: box,
+            onExternal: { _ in externalHits += 1 },
+            onRootPreview: { _ in previewHits += 1 }
+        ))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        controller.view.layoutIfNeeded()
+        try? await Task.sleep(for: .milliseconds(100))
+
+        let retainedPresenter = try XCTUnwrap(box.presenter)
+        let retainedOpenURL = try XCTUnwrap(box.openURL)
+
+        // Unmount CompanionContentPreviews and synchronously invoke retained actions BEFORE any sleep or Task hop.
+        controller.rootView = Container(
+            store: store, target: target, mounted: false, box: box,
+            onExternal: { _ in externalHits += 1 },
+            onRootPreview: { _ in previewHits += 1 }
+        )
+        controller.view.layoutIfNeeded()
+
+        retainedPresenter.open(.file("Sources/ImmediateAfterUnmount.swift"))
+        var acceptedFile: Bool?
+        retainedOpenURL(try XCTUnwrap(URL(string: "Sources/ImmediateAfterUnmount.swift"))) { acceptedFile = $0 }
+        var acceptedWeb: Bool?
+        retainedOpenURL(try XCTUnwrap(URL(string: "https://example.com/immediate"))) { acceptedWeb = $0 }
+
+        XCTAssertEqual(previewHits, 0, "Immediate post-unmount presenter/file call must fail closed with no one-turn window")
+        XCTAssertEqual(externalHits, 0, "Immediate post-unmount external URL call must fail closed with no one-turn window")
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(acceptedFile, false, "Immediate post-unmount file openURL must report .discarded")
+        XCTAssertEqual(acceptedWeb, false, "Immediate post-unmount web openURL must report .discarded")
     }
 }

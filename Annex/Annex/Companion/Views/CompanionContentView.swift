@@ -4,6 +4,7 @@ import ImageIO
 import PDFKit
 import WebKit
 import UniformTypeIdentifiers
+import os
 
 /// Opens desktop previews for a conversation or archived session.
 /// Equal when what rows show is equal and the actions are the same conversation's, rebuilt with each modifier pass.
@@ -108,13 +109,21 @@ extension View {
     var selected: CompanionContentReference? = nil
     var details: [String: CompanionContentChipDetails] = [:]
     @ObservationIgnored var detailsEpoch: UUID = UUID()
-    @ObservationIgnored private(set) var isRetired: Bool = false
+    @ObservationIgnored private let retiredLock: OSAllocatedUnfairLock<Bool> = OSAllocatedUnfairLock(initialState: false)
     @ObservationIgnored private var roots: CompanionContentRoots = CompanionContentRoots()
     @ObservationIgnored private weak var store: CompanionStore? = nil
     @ObservationIgnored private var archiveRoots: CompanionContentRoots? = nil
     @ObservationIgnored nonisolated(unsafe) private var openExternalURL: OpenURLAction? = nil
     @ObservationIgnored nonisolated(unsafe) private var rootPreview: CompanionRootContentPreviewAction? = nil
     @ObservationIgnored nonisolated(unsafe) private var actionStorage: OpenURLAction? = nil
+
+    nonisolated var isRetired: Bool {
+        retiredLock.withLock { $0 }
+    }
+
+    nonisolated func markRetired() {
+        retiredLock.withLock { $0 = true }
+    }
 
     var action: OpenURLAction {
         if let actionStorage { return actionStorage }
@@ -155,8 +164,7 @@ extension View {
     }
 
     func retire() {
-        guard !isRetired else { return }
-        isRetired = true
+        markRetired()
         store = nil
         openExternalURL = nil
         rootPreview = nil
@@ -265,7 +273,10 @@ extension View {
     }
 
     // Never isolated deinit: iOS 26.0 aborts releasing one inside a task-local scope (#1129).
+    // Synchronously mark the relay retired before deferring MainActor cleanup so retained actions
+    // fail closed immediately with no one-turn opening window.
     nonisolated deinit {
+        current?.markRetired()
         Task { @MainActor [current] in
             current?.retire()
         }
