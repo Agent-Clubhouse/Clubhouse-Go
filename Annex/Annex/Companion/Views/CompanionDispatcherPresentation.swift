@@ -5,7 +5,10 @@ import os
 /// Native child containment leaves the app's existing sheet/alert presenter in charge.
 /// Known removals and store identity changes dismantle this owner; additions keep existing editors.
 struct CompanionDispatcherPresentation: UIViewRepresentable {
-    let content: AnyView
+    let makeContent: @MainActor () -> AnyView
+    var contentKey: String? = nil
+    var commitContent: (@MainActor () -> Void)? = nil
+    var onStop: (@MainActor () -> Void)? = nil
     var warmupContent: AnyView? = nil
     var warmupKey: String? = nil
     let presented: Bool
@@ -16,11 +19,54 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
     let interactionID: String?
     let close: @MainActor () -> Bool
 
+    init(content: AnyView, contentKey: String? = nil, commitContent: (@MainActor () -> Void)? = nil,
+         onStop: (@MainActor () -> Void)? = nil,
+         warmupContent: AnyView? = nil, warmupKey: String? = nil,
+         presented: Bool, reduceMotion: Bool, ready: Bool, active: Bool, canDismiss: Bool,
+         interactionID: String?, close: @escaping @MainActor () -> Bool) {
+        self.makeContent = { content }
+        self.contentKey = contentKey
+        self.commitContent = commitContent
+        self.onStop = onStop
+        self.warmupContent = warmupContent
+        self.warmupKey = warmupKey
+        self.presented = presented
+        self.reduceMotion = reduceMotion
+        self.ready = ready
+        self.active = active
+        self.canDismiss = canDismiss
+        self.interactionID = interactionID
+        self.close = close
+    }
+
+    init(makeContent: @escaping @MainActor () -> AnyView, contentKey: String? = nil, commitContent: (@MainActor () -> Void)? = nil,
+         onStop: (@MainActor () -> Void)? = nil,
+         warmupContent: AnyView? = nil, warmupKey: String? = nil,
+         presented: Bool, reduceMotion: Bool, ready: Bool, active: Bool, canDismiss: Bool,
+         interactionID: String?, close: @escaping @MainActor () -> Bool) {
+        self.makeContent = makeContent
+        self.contentKey = contentKey
+        self.commitContent = commitContent
+        self.onStop = onStop
+        self.warmupContent = warmupContent
+        self.warmupKey = warmupKey
+        self.presented = presented
+        self.reduceMotion = reduceMotion
+        self.ready = ready
+        self.active = active
+        self.canDismiss = canDismiss
+        self.interactionID = interactionID
+        self.close = close
+    }
+
     func makeCoordinator() -> CompanionDispatcherPresentationOwner { CompanionDispatcherPresentationOwner() }
     func makeUIView(context: Context) -> UIView { context.coordinator.anchor }
     func updateUIView(_ view: UIView, context: Context) {
         guard ready else { return }
-        context.coordinator.update(content: content, presented: presented, reduceMotion: reduceMotion, active: active, canDismiss: canDismiss, interactionID: interactionID, close: close, warmupContent: warmupContent, warmupKey: warmupKey)
+        context.coordinator.update(makeContent: makeContent, contentKey: contentKey, commitContent: commitContent,
+                                   onStop: onStop, presented: presented, reduceMotion: reduceMotion, active: active,
+                                   canDismiss: canDismiss, interactionID: interactionID, close: close,
+                                   warmupContent: warmupContent, warmupKey: warmupKey)
     }
     static func dismantleUIView(_ view: UIView, coordinator: CompanionDispatcherPresentationOwner) { coordinator.stop() }
 }
@@ -34,7 +80,12 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
     private let clock: AnnexClock
     private(set) var hosting: UIHostingController<AnyView>?
     private(set) var transitionKind = "crossFade"
-    private var content = AnyView(EmptyView())
+    private var content: AnyView = AnyView(EmptyView())
+    private var makeContent: (@MainActor () -> AnyView)? = nil
+    private var contentKey: String? = nil
+    private var hostedContentKey: String? = nil
+    private var commitContent: (@MainActor () -> Void)? = nil
+    private var onStop: (@MainActor () -> Void)? = nil
     private var presented = false
     private var shown = false
     private var reduceMotion = false
@@ -64,19 +115,27 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
 
     nonisolated deinit {
         // Keep UIKit/SwiftUI owners alive until a real MainActor task (#349), never isolated deinit.
-        Task { @MainActor [anchor, hosting, content, animator, appearanceInFlight, pan, gestureTarget, closeRequested, scheduled, warmup, warmupContent] in
+        Task { @MainActor [anchor, hosting, content, makeContent, commitContent, onStop, animator, appearanceInFlight, pan, gestureTarget, closeRequested, scheduled, warmup, warmupContent] in
             scheduled?.cancel(); warmup?.cancel()
+            onStop?()
             await CompanionDispatcherPresentationOwner.retire(hosting, animator: animator, finishAppearance: appearanceInFlight, anchor: anchor, pan: pan, target: gestureTarget)
-            withExtendedLifetime((anchor, hosting, content, animator, pan, gestureTarget, closeRequested, scheduled, warmup, warmupContent)) {}
+            withExtendedLifetime((anchor, hosting, content, makeContent, commitContent, onStop, animator, pan, gestureTarget, closeRequested, scheduled, warmup, warmupContent)) {}
         }
     }
 
-    func update(content: AnyView, presented: Bool, reduceMotion: Bool, active: Bool = true, canDismiss: Bool = true, interactionID: String? = nil, close: @escaping @MainActor () -> Bool = { false }, warmupContent: AnyView? = nil, warmupKey: String? = nil) {
+    func update(content: AnyView, contentKey: String? = nil, commitContent: (@MainActor () -> Void)? = nil, onStop: (@MainActor () -> Void)? = nil, presented: Bool, reduceMotion: Bool, active: Bool = true, canDismiss: Bool = true, interactionID: String? = nil, close: @escaping @MainActor () -> Bool = { false }, warmupContent: AnyView? = nil, warmupKey: String? = nil) {
+        update(makeContent: { content }, contentKey: contentKey, commitContent: commitContent, onStop: onStop,
+               presented: presented, reduceMotion: reduceMotion, active: active, canDismiss: canDismiss,
+               interactionID: interactionID, close: close, warmupContent: warmupContent, warmupKey: warmupKey)
+    }
+
+    func update(makeContent: @escaping @MainActor () -> AnyView, contentKey: String? = nil, commitContent: (@MainActor () -> Void)? = nil, onStop: (@MainActor () -> Void)? = nil, presented: Bool, reduceMotion: Bool, active: Bool = true, canDismiss: Bool = true, interactionID: String? = nil, close: @escaping @MainActor () -> Bool = { false }, warmupContent: AnyView? = nil, warmupKey: String? = nil) {
         guard !disposed else { return }
         #if DEBUG
         CompanionDispatcherWarmupDiagnostics.record(stage: 0, flags: ["active": active, "presented": presented, "content": warmupContent != nil, "key": warmupKey != nil, "opened": hasOpened, "hasTask": warmup != nil, "sameKey": self.warmupKey == warmupKey, "completed": warmedKey != nil, "canDismiss": canDismiss], clock: self.clock)
         #endif
-        self.content = content; self.presented = presented; self.reduceMotion = reduceMotion
+        self.makeContent = makeContent; self.contentKey = contentKey; self.commitContent = commitContent; self.onStop = onStop
+        self.presented = presented; self.reduceMotion = reduceMotion
         self.canDismiss = canDismiss; self.closeRequested = close
         if self.interactionID != interactionID { warmedKey = nil; self.warmupKey = nil }
         if self.interactionID != interactionID || !canDismiss || !active {
@@ -239,7 +298,13 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
             return
         }
         CompanionDispatcherMotionTrace.begin(self, appearing: presented)
-        if hosting == nil { hosting = UIHostingController(rootView: content) }
+        if hosting == nil {
+            commitContent?()
+            let initial = makeContent?() ?? content
+            content = initial
+            hosting = UIHostingController(rootView: initial)
+            hostedContentKey = contentKey
+        }
         guard let hosting else { return }
         let appearing = presented
         var firstLayoutSeconds: CFTimeInterval = 0
@@ -367,6 +432,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         hosting.view.isUserInteractionEnabled = false
         hosting.view.accessibilityElementsHidden = true
         hosting.rootView = warmupContent
+        hostedContentKey = nil
         if hosting.parent == nil {
             parent.addChild(hosting)
             hosting.view.frame = anchor.bounds
@@ -440,7 +506,14 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
     private func updateHostedContent() {
         // Keep the prepared graph mounted until the first open; unrelated root reports must not unmount it.
         guard presented || shown || working || warmedKey == nil, let hosting else { return }
-        CompanionDispatcherMotionTrace.updateContent(self) { hosting.rootView = content }
+        commitContent?()
+        if let contentKey, hostedContentKey == contentKey { return }
+        let next = makeContent?() ?? content
+        content = next
+        CompanionDispatcherMotionTrace.updateContent(self) {
+            hosting.rootView = next
+            hostedContentKey = contentKey
+        }
     }
 
     private func finishAppearance() {
@@ -492,16 +565,19 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         let retiredAdmission = scheduled, retiredWarmup = warmup, retainedWarmupContent = warmupContent
         scheduled = nil; warmup = nil; warmupContent = nil
         let retired = hosting, retiredAnimator = animator, retainedContent = content
+        let retiredMakeContent = makeContent, retiredCommitContent = commitContent, retiredOnStop = onStop
         let retiredPan = pan, retiredTarget = gestureTarget, retainedClose = closeRequested, retainedAnchor = anchor
         pan = nil; gestureTarget = nil; closeRequested = { false }
         let retiringAppearance = appearanceInFlight
         appearanceInFlight = false
         anchor.isUserInteractionEnabled = false; anchor.accessibilityElementsHidden = true; anchor.accessibilityViewIsModal = false
-        hosting = nil; animator = nil; content = AnyView(EmptyView()); transitionSource = nil
+        hosting = nil; animator = nil; content = AnyView(EmptyView()); makeContent = nil; commitContent = nil; onStop = nil
+        contentKey = nil; hostedContentKey = nil; transitionSource = nil
+        retiredOnStop?()
         return Task { @MainActor in
             retiredAdmission?.cancel(); retiredWarmup?.cancel()
             await CompanionDispatcherPresentationOwner.retire(retired, animator: retiredAnimator, finishAppearance: retiringAppearance, anchor: retainedAnchor, pan: retiredPan, target: retiredTarget)
-            withExtendedLifetime((retainedAnchor, retired, retiredAnimator, retainedContent, retiredPan, retiredTarget, retainedClose, retiredAdmission, retiredWarmup, retainedWarmupContent)) {}
+            withExtendedLifetime((retainedAnchor, retired, retiredAnimator, retainedContent, retiredMakeContent, retiredCommitContent, retiredOnStop, retiredPan, retiredTarget, retainedClose, retiredAdmission, retiredWarmup, retainedWarmupContent)) {}
         }
     }
     private static func retire(_ controller: UIHostingController<AnyView>?, animator: UIViewPropertyAnimator?, finishAppearance: Bool, anchor: UIView, pan: UIPanGestureRecognizer?, target: CompanionDispatcherPanTarget?) async {
@@ -567,6 +643,9 @@ private nonisolated final class CompanionDispatcherPanTarget: NSObject, UIGestur
         #endif
     }
     static func updateContent(_ owner: AnyObject, _ update: () -> Void) {
+        #if DEBUG
+        CompanionDispatcherPresentationProbe.onContentUpdate?()
+        #endif
         let id = OSSignpostID(log: log, object: owner)
         os_signpost(.begin, log: log, name: "DispatcherContentUpdate", signpostID: id)
         update()
@@ -711,6 +790,11 @@ private nonisolated final class CompanionDispatcherPanTarget: NSObject, UIGestur
 #endif
 
 #if DEBUG
+/// Opt-in, content-free hosted counter for Dispatcher presentation root updates.
+@MainActor enum CompanionDispatcherPresentationProbe {
+    static var onContentUpdate: (() -> Void)?
+}
+
 /// Opt-in readiness diagnostics only: booleans and fixed stage numbers, no identity or content.
 @MainActor enum CompanionDispatcherWarmupDiagnostics {
     /// Test observation of each stage, independent of the opt-in launch-argument log.

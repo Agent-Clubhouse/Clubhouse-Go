@@ -78,10 +78,11 @@ struct CompanionConversationView: View, Equatable {
     private var readingViewport: CompanionReadingViewport { readingBookmark.viewport }
     private var target: CompanionTarget { agent.id }
     private var conversation: CompanionConversationChrome { store.conversationChrome(for: target) }
+    private var decisions: CompanionConversationDecisionState { store.conversationDecisions(for: target) }
     private var connection: CompanionConnection { store.host(for: target)?.connection ?? .offline }
     private var recoveryStatus: CompanionRecoveryStatus {
-        .init(connection: connection, isLoading: conversation.isLoading,
-              requiresResync: conversation.requiresResync, error: conversation.error)
+        .init(connection: connection, isLoading: decisions.isLoading,
+              requiresResync: decisions.requiresResync, error: decisions.error)
     }
     private var canRespond: Bool { store.canOperate(target) && agent.capabilities.contains(.approve) && !store.pendingCommands.contains(target) }
     /// A running terminal agent's own PTY takes the chat's place, when the desktop lets the phone attach to it.
@@ -189,7 +190,7 @@ struct CompanionConversationView: View, Equatable {
     }
 
     private var content: some View {
-        CompanionChatPerformance.measureBody(target: target, messageCount: conversation.itemCount) {
+        CompanionChatPerformance.measureBody(target: target, messageCount: store.untrackedItemCount(for: target)) {
         // Build the transcript outside the geometry callback: native editor layout can reevaluate
         // that callback without changing conversation data. Header measurement still uses its live geometry.
         let conversationContent = VStack(spacing: 0) {
@@ -384,7 +385,7 @@ struct CompanionConversationView: View, Equatable {
                 guard !Task.isCancelled, scenePhase == .active else { return }
                 let elapsed = start.duration(to: clock.now).components
                 let ms = Double(elapsed.seconds) * 1_000 + Double(elapsed.attoseconds) / 1e15
-                AnnexTelemetry.shared.recordMainActorDelay(durationMs: max(0, ms - 250), messageCount: conversation.itemCount)
+                AnnexTelemetry.shared.recordMainActorDelay(durationMs: max(0, ms - 250), messageCount: store.untrackedItemCount(for: target))
             }
         }
         // System keyboard visibility is independent of draft/selection observation in the composer.
@@ -398,7 +399,7 @@ struct CompanionConversationView: View, Equatable {
         // the desktop can serve history, before the catalog refresh finishes. Other mounted pages, such as Review's,
         // keep waiting for the connection; skipping the selection here keeps one reload per reconnect.
         .onChange(of: connection) { _, current in
-            if !isPrewarming && store.selection != target && current.canOperate && conversation.requiresResync && !conversation.isLoading {
+            if !isPrewarming && store.selection != target && current.canOperate && decisions.requiresResync && !decisions.isLoading {
                 Task { await store.load(target, force: true) }
             }
         }
@@ -420,7 +421,7 @@ struct CompanionConversationView: View, Equatable {
         if agent.runsInTerminal { if !showsAgentTerminal { terminalNotice } } else {
             CompanionActivityComposerLayout {
                 CompanionFooterActivityVisibility(status: agent.status, reserving: reservesActivityLine) {
-                    if agent.status != .approval || CompanionPendingDecision.pending(in: conversation.decisionItems).isEmpty {
+                    if agent.status != .approval || CompanionPendingDecision.pending(in: decisions.decisionItems).isEmpty {
                         ZStack(alignment: .leading) {
                             // One caption line of room while a turn runs, is being sent, or just ended.
                             if reservesActivityLine {
