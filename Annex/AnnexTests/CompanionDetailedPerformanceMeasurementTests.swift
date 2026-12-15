@@ -160,13 +160,15 @@ import ClubhouseTransport
         AnnexTelemetry.shared.setEnabled(false)
         try await CompanionPerformance.clearAll()
         // Reverse each pair to expose thermal/order drift rather than treating
-        // one unusually smooth run as the default-on gate.
+        // one unusually smooth run as the default-on gate. Base mode keeps the
+        // independently shipped logger on: these are detailed-off/on pairs.
+        // Two fully-off controls separately show the complete logging cost.
         for repetition in 0..<4 {
-            let order: [Mode] = repetition.isMultiple(of: 2) ? [.off, .detailed] : [.detailed, .off]
+            let order: [Mode] = repetition.isMultiple(of: 2) ? [.base, .detailed] : [.detailed, .base]
             for mode in order { try await sample(mode, repetition: repetition) }
         }
-        try await sample(.base, repetition: 0)
-        try await sample(.base, repetition: 1)
+        try await sample(.off, repetition: 0)
+        try await sample(.off, repetition: 1)
         try await CompanionPerformance.clearAll()
     }
 }

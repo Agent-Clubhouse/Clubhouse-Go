@@ -253,6 +253,9 @@ struct DetailedPerformanceTests {
             return value
         }
         let seconds = 180
+        var frames = AnnexDetailedPerformanceRecord.Frames()
+        var typing = AnnexDetailedPerformanceRecord.InputLatency(.typing)
+        var scroll = AnnexDetailedPerformanceRecord.InputLatency(.scroll)
         for second in 0..<seconds {
             modelSecond = second; offsetMicroseconds = 0
             var batch: [AnnexDetailedPerformanceRecord] = []
@@ -290,13 +293,22 @@ struct DetailedPerformanceTests {
             resources.elapsedMicroseconds = 1_000_000
             resources.cpuObservation = .measured; resources.memoryObservation = .measured
             batch.append(item(.resources(resources)))
-            var frames = AnnexDetailedPerformanceRecord.Frames()
             for _ in 0..<60 { frames.add(gapMicroseconds: UInt64.random(in: 15_000...20_000, using: &random), expectedMicroseconds: 16_667) }
-            batch.append(item(.frames(frames)))
             if second % 5 < 2 {
                 var input = AnnexDetailedPerformanceRecord.InputLatency(second % 2 == 0 ? .typing : .scroll)
                 for _ in 0..<10 { input.add(microseconds: UInt64.random(in: 5_000...80_000, using: &random), coalesced: UInt64.random(in: 0...3, using: &random)) }
-                batch.append(item(.interaction(input)))
+                if input.kind == .typing {
+                    typing.count += input.count; typing.totalMicroseconds += input.totalMicroseconds
+                    typing.maxMicroseconds = max(typing.maxMicroseconds, input.maxMicroseconds); typing.coalescedInputs += input.coalescedInputs
+                } else {
+                    scroll.count += input.count; scroll.totalMicroseconds += input.totalMicroseconds
+                    scroll.maxMicroseconds = max(scroll.maxMicroseconds, input.maxMicroseconds); scroll.coalescedInputs += input.coalescedInputs
+                }
+            }
+            if second % 10 == 9 {
+                batch.append(item(.frames(frames))); frames = .init()
+                if typing.count > 0 { batch.append(item(.interaction(typing))); typing = .init(.typing) }
+                if scroll.count > 0 { batch.append(item(.interaction(scroll))); scroll = .init(.scroll)
             }
             if second % 10 == 0 {
                 var interval = AnnexPerformanceRecord()

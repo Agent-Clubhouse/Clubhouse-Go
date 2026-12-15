@@ -78,6 +78,17 @@ import ClubhouseTransport
             XCTAssertGreaterThanOrEqual(first.elapsedMicroseconds, 115_000, "A first callback after dormancy must retain the begin-to-frame delay")
             XCTAssertEqual(CompanionDetailedPerformance.testingActivity, activity, "A frame-derived measurement is not new activity")
             CompanionDetailedPerformance.keyboard(.keyboardSettled)
+            let now = DispatchTime.now().uptimeNanoseconds
+            CompanionDetailedPerformance.input(.typing)
+            CompanionDetailedPerformance.frame(now: now + 16_667_000, previous: now, expectedMicroseconds: 16_667)
+            CompanionDetailedPerformance.flushCoalesced()
+            XCTAssertFalse(CompanionDetailedPerformance.testingRecords.contains { if case .frames = $0.payload { true } else { false } }, "Short captures keep low-value callbacks in scalar aggregates")
+            let beforeDrain = CompanionDetailedPerformance.testingActivity
+            CompanionDetailedPerformance.flushCoalesced(now: .max)
+            let frames: [AnnexDetailedPerformanceRecord.Frames] = CompanionDetailedPerformance.testingRecords.compactMap { if case .frames(let frames) = $0.payload { frames } else { nil } }
+            XCTAssertEqual(frames.first?.callbacks, 1)
+            XCTAssertEqual(frames.first?.maxGapMicroseconds, 16_667)
+            XCTAssertEqual(CompanionDetailedPerformance.testingActivity, beforeDrain, "Coalesced drains cannot create external activity")
         }
     }
     func testProjectionAndStorePhasesJoinExactLocalReceiptsWithoutPrivateText() async throws {

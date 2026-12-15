@@ -5,6 +5,25 @@ import ClubhouseTransport
 @MainActor enum CompanionPerformance {
     typealias Record = AnnexPerformanceRecord
     static let cleared = Notification.Name("CompanionPerformanceCleared")
+    #if DEBUG
+    private static var testBaseLog: AnnexPerformanceLog?
+    private static var testDetailedLog: AnnexDetailedPerformanceLog?
+    static func useTestingLogs(base: AnnexPerformanceLog?, detailed: AnnexDetailedPerformanceLog?) {
+        testBaseLog = base; testDetailedLog = detailed
+    }
+    #endif
+    static var baseLog: AnnexPerformanceLog {
+        #if DEBUG
+        if let testBaseLog { return testBaseLog }
+        #endif
+        return .shared
+    }
+    static var detailedLog: AnnexDetailedPerformanceLog {
+        #if DEBUG
+        if let testDetailedLog { return testDetailedLog }
+        #endif
+        return .shared
+    }
     static var enabled = true { didSet { updateAdmission() } }
     private(set) static var foreground = false
     private static var saltGeneration = 0
@@ -56,7 +75,7 @@ import ClubhouseTransport
         guard !clearing else { return nil }
         let generation = saltGeneration
         if salt == nil {
-            let loaded = try? await AnnexPerformanceLog.shared.identityMaterial()
+            let loaded = try? await baseLog.identityMaterial()
             guard generation == saltGeneration && !clearing else { return nil }
             salt = loaded?.salt; logEpoch = loaded?.epoch
         }
@@ -79,10 +98,10 @@ import ClubhouseTransport
         started = DispatchTime.now().uptimeNanoseconds
     }
     static func recoverStorageIfNeeded() async {
-        try? await AnnexDetailedPerformanceLog.shared.cleanupOrphanedExports()
-        let pending = (try? await AnnexPerformanceLog.shared.needsClearRecovery()) == true
-        let ready = (try? await AnnexPerformanceLog.shared.hasReadyAuthority()) == true
-        let detailed = (try? await AnnexDetailedPerformanceLog.shared.hasStoredSegments()) == true
+        try? await detailedLog.cleanupOrphanedExports()
+        let pending = (try? await baseLog.needsClearRecovery()) == true
+        let ready = (try? await baseLog.hasReadyAuthority()) == true
+        let detailed = (try? await detailedLog.hasStoredSegments()) == true
         if pending || (!ready && detailed) { try? await clearAll(recovering: true) }
     }
     static func clearAll(recovering: Bool = false) async throws {
@@ -98,9 +117,9 @@ import ClubhouseTransport
         CompanionDetailedPerformance.invalidateForClear()
         let task = Task { @MainActor in
             // Base commits durable authority before deleting any data or salt.
-            try await AnnexPerformanceLog.shared.clear(recovering: recovering, deferFinish: true)
+            try await baseLog.clear(recovering: recovering, deferFinish: true)
             try await CompanionDetailedPerformance.clearFiles()
-            try await AnnexPerformanceLog.shared.finishClear()
+            try await baseLog.finishClear()
             clearing = false; updateAdmission()
             await CompanionDetailedPerformance.resumeAfterClear()
             NotificationCenter.default.post(name: cleared, object: nil)
@@ -120,9 +139,9 @@ import ClubhouseTransport
     static func persist(_ batch: Batch) async throws {
         guard !batch.records.isEmpty, batch.generation == saltGeneration, !clearing else { return }
         let epoch: UInt64
-        if let known = batch.epoch { epoch = known } else { epoch = await AnnexPerformanceLog.shared.currentEpoch() }
+        if let known = batch.epoch { epoch = known } else { epoch = await baseLog.currentEpoch() }
         guard batch.generation == saltGeneration, !clearing else { return }
-        try await AnnexPerformanceLog.shared.append(batch.records, epoch: epoch)
+        try await baseLog.append(batch.records, epoch: epoch)
     }
     static func begin() -> UInt64 { enabled && foreground && !clearing ? DispatchTime.now().uptimeNanoseconds : 0 }
     static func end(_ work: Record.Work, target: CompanionTarget, since start: UInt64) {

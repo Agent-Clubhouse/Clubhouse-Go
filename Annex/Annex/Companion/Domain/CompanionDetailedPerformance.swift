@@ -42,6 +42,8 @@ import UIKit
     private static var lastExternal: UInt64 = 0
     private static var lastRedrawHandle: ObjectIdentifier?
     private static var lastRedrawRevision: UInt64 = 0
+    private static var coalescedStarted: UInt64 = 0
+    static let coalescingNanoseconds: UInt64 = 10_000_000_000
     private static var frameCounts = Record.Frames()
     private static var typing = Record.InputLatency(.typing)
     private static var scroll = Record.InputLatency(.scroll)
@@ -93,7 +95,7 @@ import UIKit
         guard value != enabled else { return }
         var final: Capture?
         if enabled && ready {
-            finishPendingInputs(); finishPendingPresentations(); emit(.lifecycle(.captureStopped, nil)); final = takeCapture()
+            finishPendingInputs(); finishPendingPresentations(); emit(.lifecycle(.captureStopped, nil)); final = takeCapture(forceCoalesced: true)
         }
         generation &+= 1; flushTask?.cancel(); flushTask = nil
         streamPhases.removeAll(keepingCapacity: true); pendingKeyboard = nil; keyboardBegan = nil; keyboardCycle = nil; pendingStream = nil
@@ -107,7 +109,7 @@ import UIKit
         self.store = store
         var final: Capture?
         if !value && foreground {
-            finishPendingInputs(); finishPendingPresentations(); emit(.lifecycle(.background, nil)); final = takeCapture()
+            finishPendingInputs(); finishPendingPresentations(); emit(.lifecycle(.background, nil)); final = takeCapture(forceCoalesced: true)
         }
         // Admission and task cancellation happen before the first await. Final
         // foreground records may finish persisting, but background work is refused.
@@ -126,10 +128,11 @@ import UIKit
     private static func prepare() async {
         guard !clearing else { return }
         let admission = generation
-        let material = try? await AnnexPerformanceLog.shared.identityMaterial()
-        let writerEpoch = await AnnexDetailedPerformanceLog.shared.currentEpoch()
+        let material = try? await CompanionPerformance.baseLog.identityMaterial()
+        let writerEpoch = await CompanionPerformance.detailedLog.currentEpoch()
         guard !Task.isCancelled, admission == generation, enabled, foreground, !clearing, let material else { return }
         salt = material.salt; captureGeneration = material.captureGeneration; epoch = writerEpoch; ready = true
+        coalescedStarted = DispatchTime.now().uptimeNanoseconds
         AnnexDetailedPerformanceAdmission.configure(session: session, generation: material.captureGeneration, originNanoseconds: sessionOrigin)
         AnnexDetailedPerformanceAdmission.setActive(true)
         #if DEBUG
@@ -335,9 +338,9 @@ import UIKit
         let epoch: UInt64
         let fence: AnnexDiagnosticsCaptureFence.Token
     }
-    private static func takeCapture() -> Capture? {
+    private static func takeCapture(forceCoalesced: Bool = false) -> Capture? {
         guard ready else { return nil }
-        flushCoalesced()
+        flushCoalesced(force: forceCoalesced)
         let incoming = AnnexDetailedPerformanceAdmission.drainTransport()
         for record in incoming.records { buffer.insert(record) }
         var captured = buffer.take()
@@ -357,7 +360,7 @@ import UIKit
     }
     private static func persist(_ capture: Capture) async {
         guard AnnexDiagnosticsCaptureFence.isCurrent(capture.fence) else { return }
-        try? await AnnexDetailedPerformanceLog.shared.append(capture.records, epoch: capture.epoch)
+        try? await CompanionPerformance.detailedLog.append(capture.records, epoch: capture.epoch)
     }
     static func flush() async { if let capture = takeCapture() { await persist(capture) } }
     static func input(_ kind: Record.Interaction) {
@@ -427,7 +430,9 @@ import UIKit
         if let pending = pendingStream { interruptPresentation(pending, kind: .streamInterrupted) }
         pendingKeyboard = nil; keyboardBegan = nil; keyboardCycle = nil; pendingStream = nil
     }
-    private static func flushCoalesced() {
+    static func flushCoalesced(now: UInt64 = DispatchTime.now().uptimeNanoseconds, force: Bool = false) {
+        guard force || (now >= coalescedStarted && now - coalescedStarted >= coalescingNanoseconds) else { return }
+        coalescedStarted = now
         if frameCounts.callbacks > 0 { emit(.frames(frameCounts), target: CompanionPerformance.visibleTarget, external: false); frameCounts = .init() }
         if typing.count > 0 || typing.unmeasuredInputs > 0 { emit(.interaction(typing), target: CompanionPerformance.visibleTarget, external: false); typing = .init(.typing) }
         if scroll.count > 0 || scroll.unmeasuredInputs > 0 { emit(.interaction(scroll), target: CompanionPerformance.visibleTarget, external: false); scroll = .init(.scroll) }
@@ -439,7 +444,7 @@ import UIKit
     }
     static func willChangeVisibleChat(to next: CompanionTarget?) {
         guard next != CompanionPerformance.visibleTarget else { return }
-        finishPendingInputs(); finishPendingPresentations(); flushCoalesced()
+        finishPendingInputs(); finishPendingPresentations(); flushCoalesced(force: true)
         if let previous = CompanionPerformance.visibleTarget { emit(.lifecycle(.chatClosed, nil), target: previous) }
         lastExternal = 0; lastRedrawHandle = nil; lastRedrawRevision = 0; resetActivity()
     }
@@ -472,11 +477,11 @@ import UIKit
         buffer = .init(limits: .main); labels.removeAll(); projected.removeAll(); applicationExpected.removeAll(); activeUpdates.removeAll(); phaseJoinsDropped = 0; salt = nil; captureGeneration = nil; session = .random()
         sessionOrigin = DispatchTime.now().uptimeNanoseconds; externalActivity = 0; armedActivity = 0; lastExternal = 0
         lastRedrawHandle = nil; lastRedrawRevision = 0
-        frameCounts = .init(); typing = .init(.typing); scroll = .init(.scroll)
+        coalescedStarted = 0; frameCounts = .init(); typing = .init(.typing); scroll = .init(.scroll)
         typingStart = nil; scrollStart = nil; typingInputs = 0; scrollInputs = 0
         lastUsage = nil; lastMainCPU = 0; lastSample = 0
     }
-    static func clearFiles() async throws { try await AnnexDetailedPerformanceLog.shared.clear() }
+    static func clearFiles() async throws { try await CompanionPerformance.detailedLog.clear() }
     nonisolated struct Usage: Sendable {
         var resident: UInt64 = 0, footprint: UInt64 = 0, user: UInt64 = 0, system: UInt64 = 0
         var memoryKnown = false, cpuKnown = false

@@ -13,7 +13,9 @@ of off, or within measured repeated-run noise, AND no added callback gap >50 ms.
 Publish both modes' CPU, callback distributions, >50 ms gaps, throughput and input
 latency, with repeated/interleaved order. A counter microbenchmark cannot decide.
 Until that evidence exists, implementation stays off behind one Diagnostics switch.
-Existing explicit preferences always override a shipped default.
+Existing explicit preferences always override a shipped default. Four interleaved
+base/detailed pairs compare detailed off/on with the independently shipped base
+logger active; two fully-off controls separately expose total logging cost.
 
 Capture stops in background. Frame and resource sampling requires detailed mode,
 foreground AND a visible chat, and external event/redraw/scroll/input activity.
@@ -121,7 +123,10 @@ are unsigned microseconds unless their names explicitly say milliseconds.
 Frame callbacks are scheduling measurements, NOT proof of pixels reaching the
 screen. Input timings are callback→next-display-callback, NOT touch-to-photon.
 Network byte counts come from received buffers, never a main-thread re-encode.
-Every workspace snapshot, refresh, reconnect and stall remains individual and
+Frames and interactions retain count/total/max/buckets in scalar aggregates for
+10 seconds (also flushed on chat change, pause or disable). Resource samples remain
+individual at up to 1 Hz; this reduces low-value entries before sacrificing update
+detail. Every workspace snapshot, refresh, reconnect and stall remains individual and
 timestamped. Coalesce only redraws, frames and interactions. Coalesced buffer kinds
 are evicted first, updates/work/resources second, critical last. Resources are not
 combined with another sample. Each completed/failed REST read has one individual
@@ -185,8 +190,9 @@ joins projection/application phases only for the SAME locally minted incoming
 update, without adding overlapping wall and synchronous timings. Missing phases
 remain explicitly unobserved; a phase after drain/drop remains a separate correlated
 latePhase record; failed joins are counted. The first consolidation measured 3781.38 B/s: 16 MiB 73.95 min (1.23 hours).
-This remains below target. The compact private schema and level-9 encoding result
-is pending; these changes preserve all distinct updates and all measured fields.
+This remains below target. Compact schema 3 plus level-9 encoding then measured 2709.32 B/s: 16 MiB
+103.21 min (1.72 hours). The 10-second low-value coalescing result is pending.
+These changes preserve all distinct updates and all measured numeric fields.
 Aim >=2 hours; reduce low-value coalesced frequency first. If still below 2 hours,
 report the real duration rather than increase beyond 16 MiB or silently drop waves.
 
