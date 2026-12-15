@@ -184,4 +184,53 @@ import UIKit
         try await f.settle()
         #expect(timeline - beforeNeg == 2, "Negative control must reproduce the legacy 2-pass projection per batch")
     }
+
+    @Test func toolToolGroupAndApprovalCardsImplementValueEquality() {
+        let storeA = CompanionStore(service: CompanionPreviewService())
+        let storeB = CompanionStore(service: CompanionPreviewService())
+        defer { storeA.stop(); storeB.stop() }
+        let targetA = CompanionTarget(hostID: "h", projectID: "p", agentID: "a")
+        let targetB = CompanionTarget(hostID: "h", projectID: "p", agentID: "b")
+
+        let tool1 = CompanionTool(id: "t1", name: "Read", summary: "App.swift", output: "ok", state: .completed)
+        let tool2 = CompanionTool(id: "t1", name: "Read", summary: "App.swift", output: "changed", state: .completed)
+        let exp1 = CompanionPartExpansion()
+        let exp2 = CompanionPartExpansion()
+        #expect(CompanionToolCard(tool: tool1, expansion: exp1) == CompanionToolCard(tool: tool1, expansion: exp1))
+        #expect(CompanionToolCard(tool: tool1, expansion: exp1) != CompanionToolCard(tool: tool2, expansion: exp1))
+        #expect(CompanionToolCard(tool: tool1, expansion: exp1) != CompanionToolCard(tool: tool1, expansion: exp2))
+
+        #expect(CompanionToolGroupCard(tools: [tool1], store: storeA, target: targetA) ==
+                CompanionToolGroupCard(tools: [tool1], store: storeA, target: targetA))
+        #expect(CompanionToolGroupCard(tools: [tool1], store: storeA, target: targetA) !=
+                CompanionToolGroupCard(tools: [tool2], store: storeA, target: targetA))
+        #expect(CompanionToolGroupCard(tools: [tool1], store: storeA, target: targetA) !=
+                CompanionToolGroupCard(tools: [tool1], store: storeB, target: targetA))
+        #expect(CompanionToolGroupCard(tools: [tool1], store: storeA, target: targetA) !=
+                CompanionToolGroupCard(tools: [tool1], store: storeA, target: targetB))
+
+        let approval1 = CompanionApproval(id: "ap1", toolName: "Bash", summary: "swift test", title: "Run tests")
+        let approval2 = CompanionApproval(id: "ap1", toolName: "Bash", summary: "swift test", title: "Run tests", resolution: .allowed)
+        let srcA = CompanionApprovalCard.ActionSource(storeIdentity: ObjectIdentifier(storeA), target: targetA)
+        let srcB = CompanionApprovalCard.ActionSource(storeIdentity: ObjectIdentifier(storeA), target: targetB)
+        #expect(CompanionApprovalCard(approval: approval1, queuePosition: "1 of 2", canRespond: true,
+                                      actionsArePinned: true, persistentApprovals: false, actionSource: srcA) { _ in } ==
+                CompanionApprovalCard(approval: approval1, queuePosition: "1 of 2", canRespond: true,
+                                      actionsArePinned: true, persistentApprovals: false, actionSource: srcA) { _ in })
+        #expect(CompanionApprovalCard(approval: approval1, queuePosition: "1 of 2", canRespond: true,
+                                      actionsArePinned: true, persistentApprovals: false, actionSource: srcA) { _ in } !=
+                CompanionApprovalCard(approval: approval2, queuePosition: "1 of 2", canRespond: true,
+                                      actionsArePinned: true, persistentApprovals: false, actionSource: srcA) { _ in })
+        #expect(CompanionApprovalCard(approval: approval1, queuePosition: "1 of 2", canRespond: true,
+                                      actionsArePinned: true, persistentApprovals: false, actionSource: srcA) { _ in } !=
+                CompanionApprovalCard(approval: approval1, queuePosition: "1 of 2", canRespond: false,
+                                      actionsArePinned: true, persistentApprovals: false, actionSource: srcA) { _ in })
+        #expect(CompanionApprovalCard(approval: approval1, queuePosition: "1 of 2", canRespond: true,
+                                      actionsArePinned: true, persistentApprovals: false, actionSource: srcA) { _ in } !=
+                CompanionApprovalCard(approval: approval1, queuePosition: "1 of 2", canRespond: true,
+                                      actionsArePinned: true, persistentApprovals: false, actionSource: srcB) { _ in })
+        // Unkeyed ad-hoc approval cards conservatively never equate.
+        #expect(CompanionApprovalCard(approval: approval1, queuePosition: nil, canRespond: true) { _ in } !=
+                CompanionApprovalCard(approval: approval1, queuePosition: nil, canRespond: true) { _ in })
+    }
 }

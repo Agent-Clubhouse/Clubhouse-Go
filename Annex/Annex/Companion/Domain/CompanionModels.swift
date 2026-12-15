@@ -752,6 +752,16 @@ struct CompanionTool: Identifiable, Sendable, Equatable {
         guard let kind, kind.isReadOnly else { return false }
         return state != .failed && !awaitsApproval && !hasChanges && images.isEmpty
     }
+    /// Exact raw UTF-8 comparison of fields that can supply raw file targets (`output` and `images`),
+    /// avoiding Swift canonical Unicode equivalence conflating distinct file paths (Refs #1241).
+    func hasRawEqualFileInputs(to other: Self) -> Bool {
+        guard (output ?? "").utf8.elementsEqual((other.output ?? "").utf8),
+              images.count == other.images.count else { return false }
+        for (lhs, rhs) in zip(images, other.images) {
+            guard lhs.id.utf8.elementsEqual(rhs.id.utf8) else { return false }
+        }
+        return true
+    }
 }
 
 struct CompanionApproval: Identifiable, Sendable, Equatable {
@@ -896,6 +906,7 @@ struct CompanionConversation: Equatable, Sendable {
     // Both ends preserve the existing first-match delta / last-match assistant-upsert semantics.
     // This is derived value storage; immutable public snapshots retain their own array and index.
     private var messageIndices: [String: (first: Int, last: Int)] = [:]
+    private var toolIndices: [String: (first: Int, last: Int)] = [:]
     private var editingIndexedMessage = false
 
     init(itemsRevision: UUID = UUID(), historyRevision: UUID = UUID(), items: [CompanionTimelineItem] = [],
@@ -910,12 +921,36 @@ struct CompanionConversation: Equatable, Sendable {
 
     private mutating func rebuildMessageIndices() {
         messageIndices = [:]
+        toolIndices = [:]
         for (index, item) in items.enumerated() {
-            if case .message(let message) = item {
+            switch item {
+            case .message(let message):
                 CompanionStreamWork.record?(.messageIDComparison)
                 let first = messageIndices[message.id]?.first ?? index
                 messageIndices[message.id] = (first, index)
+            case .tool(let tool):
+                let first = toolIndices[tool.id]?.first ?? index
+                toolIndices[tool.id] = (first, index)
+            default:
+                break
             }
+        }
+    }
+
+    /// The latest tool with this id, without scanning unrelated history (Refs #1241).
+    func tool(withID id: String) -> CompanionTool? {
+        guard let index = toolIndices[id]?.last, case .tool(let tool) = items[index] else { return nil }
+        return tool
+    }
+
+    mutating func upsertTool(_ tool: CompanionTool) {
+        editingIndexedMessage = true
+        defer { editingIndexedMessage = false }
+        if let index = toolIndices[tool.id]?.first { items[index] = .tool(tool) }
+        else {
+            let index = items.count
+            items.append(.tool(tool))
+            toolIndices[tool.id] = (index, index)
         }
     }
 
