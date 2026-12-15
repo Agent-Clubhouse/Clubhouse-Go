@@ -17,6 +17,7 @@ struct CompanionDiagnosticsView: View {
     @State private var reviewedPerformance: AnnexDetailedPerformanceLog.Export?
     @State private var sharingPerformance = false
     @State private var preparingPerformance = false
+    @State private var performancePreparation: Task<Void, Never>?
     var body: some View {
         List {
             Section {
@@ -62,18 +63,22 @@ struct CompanionDiagnosticsView: View {
                     exportGeneration += 1
                     let generation = exportGeneration
                     let fence = AnnexDiagnosticsCaptureFence.capture()
-                    Task {
-                        defer { preparingPerformance = false }
+                    performancePreparation = Task {
+                        defer { if generation == exportGeneration { preparingPerformance = false; performancePreparation = nil } }
+                        guard !Task.isCancelled, generation == exportGeneration else { return }
                         if let store {
                             let batch = CompanionPerformance.capture(store: store, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled,
                                                                      thermal: ProcessInfo.processInfo.thermalState.rawValue)
                             try? await CompanionPerformance.persist(batch)
                         }
                         do {
+                            guard !Task.isCancelled, generation == exportGeneration else { return }
                             await CompanionDetailedPerformance.flush()
+                            guard !Task.isCancelled, generation == exportGeneration else { return }
                             let base = try await AnnexPerformanceLog.shared.localSnapshot()
+                            guard !Task.isCancelled, generation == exportGeneration else { return }
                             let artifact = try await AnnexDetailedPerformanceLog.shared.export(base: base, fence: fence)
-                            guard generation == exportGeneration, AnnexDiagnosticsCaptureFence.isCurrent(fence) else {
+                            guard !Task.isCancelled, generation == exportGeneration, AnnexDiagnosticsCaptureFence.isCurrent(fence) else {
                                 try? await AnnexDetailedPerformanceLog.shared.release(artifact.lease); return
                             }
                             reviewedPerformance = artifact
@@ -85,7 +90,7 @@ struct CompanionDiagnosticsView: View {
                     .font(.caption).foregroundStyle(.secondary)
                 Button("Clear captured diagnostics", role: .destructive) {
                     CompanionUIActions.record(.clearDiagnostics, on: .connectionDiagnostics)
-                    exportGeneration += 1; settings.clear(); reviewedExport = nil; releasePerformance(); refresh()
+                    cancelPreparation(); settings.clear(); reviewedExport = nil; releasePerformance(); refresh()
                     Task { do { try await CompanionPerformance.clearAll() } catch { exportError = true } }
                 }
             }
@@ -136,8 +141,9 @@ struct CompanionDiagnosticsView: View {
             }.companionToolbarSecondary()
         }
         .onAppear(perform: refresh)
+        .onDisappear { cancelPreparation(); releasePerformance() }
         .onReceive(NotificationCenter.default.publisher(for: CompanionPerformance.cleared)) { _ in
-            exportGeneration += 1; releasePerformance()
+            cancelPreparation(); releasePerformance()
         }
         .sheet(isPresented: Binding(get: { reviewedExport != nil || reviewedPerformance != nil }, set: { if !$0 { reviewedExport = nil; releasePerformance() } }), onDismiss: { releasePerformance() }) {
             NavigationStack {
@@ -170,7 +176,7 @@ struct CompanionDiagnosticsView: View {
             }
             .sheet(isPresented: $sharingPerformance, onDismiss: { releasePerformance() }) {
                 if let artifact = reviewedPerformance {
-                    CompanionDiagnosticsShareView(file: artifact.file) { releasePerformance() }
+                    CompanionDiagnosticsShareView(file: artifact.file) { releasePerformance(lease: artifact.lease) }
                 }
             }
         }
@@ -178,7 +184,14 @@ struct CompanionDiagnosticsView: View {
             Button("OK") { CompanionUIActions.record(.close, on: .connectionDiagnostics) }
         }
     }
-    private func releasePerformance() {
+    private func cancelPreparation() {
+        exportGeneration += 1; performancePreparation?.cancel(); performancePreparation = nil; preparingPerformance = false
+    }
+    private func releasePerformance(lease expected: UUID? = nil) {
+        if let expected, reviewedPerformance?.lease != expected {
+            Task { try? await AnnexDetailedPerformanceLog.shared.release(expected) }
+            return
+        }
         sharingPerformance = false
         if let artifact = reviewedPerformance {
             reviewedPerformance = nil

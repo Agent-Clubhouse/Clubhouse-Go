@@ -24,9 +24,9 @@ nonisolated public struct AnnexDetailedPerformanceRecord: Codable, Sendable {
             }
         }
     }
-    public enum Endpoint: String, Codable, Sendable { case socket, fullCatalog, dirtyProject, history, helperPermission, wakePermission, other }
+    public enum Endpoint: String, Codable, Sendable { case socket, catalog, history, agentState, other }
     public enum RefreshReason: String, Codable, Sendable { case snapshot, safety, fullCatalog, dirtyProject, helperPermission, history, wakePermission, reconnect, other }
-    public enum Lifecycle: String, Codable, Sendable { case foreground, background, captureStarted, captureStopped }
+    public enum Lifecycle: String, Codable, Sendable { case foreground, background, captureStarted, captureStopped, chatOpened, chatClosed }
     public enum Interaction: String, Codable, Sendable { case typing, scroll }
     public struct Build: Codable, Sendable {
         public enum Configuration: String, Codable, Sendable { case debug, release, unknown }
@@ -40,6 +40,8 @@ nonisolated public struct AnnexDetailedPerformanceRecord: Codable, Sendable {
             number = build.flatMap(UInt32.init) ?? 0; self.configuration = configuration
         }
     }
+    public enum Observation: String, Codable, Sendable { case notObservedAtCapture, measured }
+    public enum Delivery: String, Codable, Sendable { case standalone, latePhase, unmatched }
     public struct Update: Codable, Sendable {
         public var kind: UpdateKind
         public var event: AnnexPerformanceRecord.Event
@@ -48,6 +50,11 @@ nonisolated public struct AnnexDetailedPerformanceRecord: Codable, Sendable {
         public var decodeMicroseconds: UInt64
         public var queueMicroseconds: UInt64
         public var elapsedMicroseconds: UInt64
+        public var projection = AnnexPerformanceRecord.Timing()
+        public var application = AnnexPerformanceRecord.Timing()
+        public var projectionObservation: Observation = .notObservedAtCapture
+        public var applicationObservation: Observation = .notObservedAtCapture
+        public var applicationExpected = false
         public init(kind: UpdateKind, event: AnnexPerformanceRecord.Event = .other, receipt: AnnexDiagnosticsLocalCorrelation? = nil,
                     bytes: UInt64 = 0, decodeMicroseconds: UInt64 = 0, queueMicroseconds: UInt64 = 0, elapsedMicroseconds: UInt64 = 0) {
             self.kind = kind; self.event = event; self.receipt = receipt; self.bytes = bytes
@@ -59,8 +66,9 @@ nonisolated public struct AnnexDetailedPerformanceRecord: Codable, Sendable {
         public var activity: Activity
         public var receipt: AnnexDiagnosticsLocalCorrelation?
         public var elapsedMicroseconds: UInt64
-        public init(_ activity: Activity, receipt: AnnexDiagnosticsLocalCorrelation? = nil, elapsedMicroseconds: UInt64) {
-            self.activity = activity; self.receipt = receipt; self.elapsedMicroseconds = elapsedMicroseconds
+        public var delivery: Delivery
+        public init(_ activity: Activity, receipt: AnnexDiagnosticsLocalCorrelation? = nil, elapsedMicroseconds: UInt64, delivery: Delivery = .standalone) {
+            self.activity = activity; self.receipt = receipt; self.elapsedMicroseconds = elapsedMicroseconds; self.delivery = delivery
         }
     }
     public struct Network: Codable, Sendable {
@@ -68,12 +76,14 @@ nonisolated public struct AnnexDetailedPerformanceRecord: Codable, Sendable {
         public var phase: Phase
         public var elapsedMicroseconds: UInt64
         public var bytes: UInt64
+        public var sizeObservation: Observation
         public var attempt: UInt32
         public var delayMilliseconds: UInt64
         public init(endpoint: Endpoint, phase: Phase, elapsedMicroseconds: UInt64 = 0,
-                    bytes: UInt64 = 0, attempt: UInt32 = 0, delayMilliseconds: UInt64 = 0) {
+                    bytes: UInt64? = nil, attempt: UInt32 = 0, delayMilliseconds: UInt64 = 0) {
             self.endpoint = endpoint; self.phase = phase; self.elapsedMicroseconds = elapsedMicroseconds
-            self.bytes = bytes; self.attempt = attempt; self.delayMilliseconds = delayMilliseconds
+            self.bytes = bytes ?? 0; sizeObservation = bytes == nil ? .notObservedAtCapture : .measured
+            self.attempt = attempt; self.delayMilliseconds = delayMilliseconds
         }
     }
     public struct Refresh: Codable, Sendable {
@@ -92,6 +102,8 @@ nonisolated public struct AnnexDetailedPerformanceRecord: Codable, Sendable {
         public var systemMicroseconds: UInt64 = 0
         public var mainThreadMicroseconds: UInt64 = 0
         public var elapsedMicroseconds: UInt64 = 0
+        public var cpuObservation: Observation = .notObservedAtCapture
+        public var memoryObservation: Observation = .notObservedAtCapture
         public var lowPower = false
         public var thermal = -1
         public init() {}
@@ -122,6 +134,7 @@ nonisolated public struct AnnexDetailedPerformanceRecord: Codable, Sendable {
         public var totalMicroseconds: UInt64 = 0
         public var maxMicroseconds: UInt64 = 0
         public var coalescedInputs: UInt64 = 0
+        public var unmeasuredInputs: UInt64 = 0
         public init(_ kind: Interaction) { self.kind = kind }
         public mutating func add(microseconds: UInt64, coalesced: UInt64) {
             count &+= 1; totalMicroseconds &+= microseconds
@@ -132,8 +145,10 @@ nonisolated public struct AnnexDetailedPerformanceRecord: Codable, Sendable {
         public let startMilliseconds: Int64
         public let durationMilliseconds: Int
         public let activity: Activity
-        public init(_ value: AnnexPerformanceRecord.Stall, activity: Activity) {
+        public let mainThreadMicroseconds: UInt64?
+        public init(_ value: AnnexPerformanceRecord.Stall, activity: Activity, mainThreadMicroseconds: UInt64? = nil) {
             startMilliseconds = value.unixMilliseconds; durationMilliseconds = value.durationMilliseconds; self.activity = activity
+            self.mainThreadMicroseconds = mainThreadMicroseconds
         }
     }
     public enum Payload: Codable, Sendable {
@@ -149,12 +164,15 @@ nonisolated public struct AnnexDetailedPerformanceRecord: Codable, Sendable {
         case interaction(InputLatency)
         case overflow(Overflow)
     }
+    public enum LossKind: Int, CaseIterable, Codable, Sendable { case lifecycle, update, work, network, refresh, stall, interval, resources, frames, interaction, overflow }
     public struct Overflow: Codable, Sendable {
         public var coalesced: UInt64 = 0
         public var updates: UInt64 = 0
         public var critical: UInt64 = 0
+        public var phaseJoins: UInt64 = 0
+        public var byKind = Array(repeating: UInt64(0), count: LossKind.allCases.count)
         public init() {}
-        public var isEmpty: Bool { coalesced == 0 && updates == 0 && critical == 0 }
+        public var isEmpty: Bool { coalesced == 0 && updates == 0 && critical == 0 && phaseJoins == 0 }
     }
     public var schema: UInt16 = 2
     public var session: Label
@@ -167,6 +185,10 @@ nonisolated public struct AnnexDetailedPerformanceRecord: Codable, Sendable {
     public var agentKind: AnnexPerformanceRecord.AgentKind
     public var provider: AnnexPerformanceRecord.Provider
     public var payload: Payload
+    private enum CodingKeys: String, CodingKey {
+        case schema = "v", session = "s", sequence = "q", captureGeneration = "g", unixMilliseconds = "t"
+        case uptimeMicroseconds = "m", screen = "w", chat = "c", agentKind = "a", provider = "p", payload = "d"
+    }
     public init(session: Label, captureGeneration: AnnexDiagnosticsCaptureGeneration, relativeMicroseconds: UInt64 = 0,
                 payload: Payload, chat: Label? = nil,
                 screen: AnnexPerformanceRecord.Screen = .other,
@@ -186,10 +208,20 @@ nonisolated public struct AnnexDetailedPerformanceBuffer: Sendable {
     public static let capacity = 256
     public static let byteCapacity = 512 * 1_024
     public private(set) var pendingBytes = 0
-    private var entries = Array<AnnexDetailedPerformanceRecord?>(repeating: nil, count: capacity)
+    public enum Limits: Sendable { case standalone, main, transport }
+    private let recordLimit: Int
+    private let byteLimit: Int
+    private var entries: [AnnexDetailedPerformanceRecord?]
     public private(set) var count = 0
     public private(set) var dropped = AnnexDetailedPerformanceRecord.Overflow()
-    public init() {}
+    public init(limits: Limits = .standalone) {
+        switch limits {
+        case .standalone: recordLimit = 256; byteLimit = 512 * 1_024
+        case .main: recordLimit = 224; byteLimit = 448 * 1_024
+        case .transport: recordLimit = 32; byteLimit = 64 * 1_024
+        }
+        entries = Array(repeating: nil, count: recordLimit)
+    }
     private func priority(_ payload: AnnexDetailedPerformanceRecord.Payload) -> Int {
         switch payload {
         case .interval, .frames, .interaction: 0
@@ -198,12 +230,26 @@ nonisolated public struct AnnexDetailedPerformanceBuffer: Sendable {
         case .lifecycle, .network, .refresh, .stall, .overflow: 2
         }
     }
-    private mutating func discard(_ priority: Int) {
-        switch priority {
+    private mutating func discard(_ record: AnnexDetailedPerformanceRecord) {
+        switch priority(record.payload) {
         case 0: dropped.coalesced &+= 1
         case 1: dropped.updates &+= 1
         default: dropped.critical &+= 1
         }
+        let kind: AnnexDetailedPerformanceRecord.LossKind = switch record.payload {
+        case .lifecycle: .lifecycle
+        case .update: .update
+        case .work: .work
+        case .network: .network
+        case .refresh: .refresh
+        case .stall: .stall
+        case .interval: .interval
+        case .resources: .resources
+        case .frames: .frames
+        case .interaction: .interaction
+        case .overflow: .overflow
+        }
+        dropped.byKind[kind.rawValue] &+= 1
     }
     /// Conservative wire-size upper bounds for the closed schema. No encoding or
     /// payload/content traversal on the main thread just to account for staging.
@@ -217,25 +263,35 @@ nonisolated public struct AnnexDetailedPerformanceBuffer: Sendable {
     }
     public mutating func insert(_ record: AnnexDetailedPerformanceRecord) {
         let incoming = priority(record.payload), bytes = cost(record)
-        guard bytes <= Self.byteCapacity else { discard(incoming); return }
+        guard bytes <= byteLimit else { discard(record); return }
         // One entry is reserved for the overflow record supplied by the drain.
-        while count >= Self.capacity - 1 || pendingBytes + bytes > Self.byteCapacity {
+        while count >= recordLimit - 1 || pendingBytes + bytes > byteLimit {
             var victim: Int?
             for category in 0..<incoming {
                 if let index = entries.firstIndex(where: { $0.map { priority($0.payload) == category } == true }) { victim = index; break }
             }
-            guard let victim, let old = entries[victim] else { discard(incoming); return }
-            discard(priority(old.payload)); pendingBytes -= cost(old); entries[victim] = nil; count -= 1
+            guard let victim, let old = entries[victim] else { discard(record); return }
+            discard(old); pendingBytes -= cost(old); entries[victim] = nil; count -= 1
         }
         if let empty = entries.firstIndex(where: { $0 == nil }) {
             entries[empty] = record; count += 1; pendingBytes += bytes
         }
     }
+    /// Join a later Store phase to this same locally minted incoming update. No
+    /// sum of overlapping wall/synchronous phases; they remain separate timings.
+    public mutating func measuredApplication(receipt: AnnexDiagnosticsLocalCorrelation, nanoseconds: UInt64) -> Bool {
+        guard let index = entries.firstIndex(where: {
+            if let value = $0, case .update(let update) = value.payload { return update.receipt == receipt }
+            return false
+        }), var record = entries[index], case .update(var update) = record.payload else { return false }
+        update.application.add(nanoseconds: nanoseconds); update.applicationObservation = .measured
+        record.payload = .update(update); entries[index] = record; return true
+    }
     public mutating func take() -> (records: [AnnexDetailedPerformanceRecord], dropped: AnnexDetailedPerformanceRecord.Overflow) {
         // Evictions can replace an earlier slot; restore the capture timeline order.
         let result = entries.compactMap { $0 }.sorted { $0.uptimeMicroseconds < $1.uptimeMicroseconds }
         let lost = dropped
-        entries = Array(repeating: nil, count: Self.capacity); count = 0; pendingBytes = 0; dropped = .init()
+        entries = Array(repeating: nil, count: recordLimit); count = 0; pendingBytes = 0; dropped = .init()
         return (result, lost)
     }
 }
@@ -246,13 +302,62 @@ nonisolated public enum AnnexDetailedPerformanceAdmission {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var active = false
     nonisolated(unsafe) private static var ordinal: UInt64 = 0
-    public static func setActive(_ value: Bool) { lock.withLock { active = value } }
-    public static func receipt(bytes: Int, receivedNanoseconds: UInt64) -> AnnexPerformanceReceipt? {
+    nonisolated(unsafe) private static var epoch: UInt64 = 0
+    nonisolated(unsafe) private static var context: Context?
+    nonisolated(unsafe) private static var transport: AnnexDetailedPerformanceBuffer?
+    fileprivate struct Context: Sendable {
+        let session: AnnexPerformanceRecord.ChatID
+        let generation: AnnexDiagnosticsCaptureGeneration
+        let origin: UInt64
+    }
+    public struct NetworkScope: Sendable {
+        fileprivate let epoch: UInt64
+        fileprivate let start: UInt64
+        fileprivate let milliseconds: Int64
+        fileprivate let endpoint: AnnexDetailedPerformanceRecord.Endpoint
+        fileprivate let context: Context
+        fileprivate init(epoch: UInt64, start: UInt64, milliseconds: Int64, endpoint: AnnexDetailedPerformanceRecord.Endpoint, context: Context) {
+            self.epoch = epoch; self.start = start; self.milliseconds = milliseconds; self.endpoint = endpoint; self.context = context
+        }
+    }
+    public static func configure(session: AnnexPerformanceRecord.ChatID, generation: AnnexDiagnosticsCaptureGeneration, originNanoseconds: UInt64) {
+        lock.withLock { epoch &+= 1; context = .init(session: session, generation: generation, origin: originNanoseconds); transport = .init(limits: .transport) }
+    }
+    public static func setActive(_ value: Bool) {
+        lock.withLock { active = value; if !value { epoch &+= 1; context = nil; transport = nil } }
+    }
+    public static var hasTransportActivity: Bool { lock.withLock { (transport?.count ?? 0) > 0 || transport?.dropped.isEmpty == false } }
+    public static func drainTransport() -> (records: [AnnexDetailedPerformanceRecord], dropped: AnnexDetailedPerformanceRecord.Overflow) {
+        lock.withLock { transport?.take() ?? ([], .init()) }
+    }
+    public static func beginNetwork(_ endpoint: AnnexDetailedPerformanceRecord.Endpoint) -> NetworkScope? {
         lock.withLock {
+            guard active, let context else { return nil }
+            return .init(epoch: epoch, start: DispatchTime.now().uptimeNanoseconds,
+                milliseconds: Int64(Date().timeIntervalSince1970 * 1_000), endpoint: endpoint, context: context)
+        }
+    }
+    public static func finishNetwork(_ scope: NetworkScope?, phase: AnnexDetailedPerformanceRecord.Phase, bytes: UInt64? = nil) {
+        guard let scope else { return }
+        let now = DispatchTime.now().uptimeNanoseconds
+        lock.withLock {
+            guard active, epoch == scope.epoch, context?.generation == scope.context.generation else { return }
+            let payload = AnnexDetailedPerformanceRecord.Network(endpoint: scope.endpoint, phase: phase,
+                elapsedMicroseconds: (now - scope.start) / 1_000, bytes: bytes)
+            var record = AnnexDetailedPerformanceRecord(session: scope.context.session, captureGeneration: scope.context.generation,
+                relativeMicroseconds: scope.start >= scope.context.origin ? (scope.start - scope.context.origin) / 1_000 : 0,
+                payload: .network(payload))
+            record.unixMilliseconds = scope.milliseconds
+            transport?.insert(record)
+        }
+    }
+    public static func receipt(bytes: Int, receivedNanoseconds: UInt64, decodedNanoseconds: UInt64? = nil) -> AnnexPerformanceReceipt? {
+        let completed = decodedNanoseconds ?? DispatchTime.now().uptimeNanoseconds
+        return lock.withLock {
             guard active else { return nil }
             ordinal &+= 1
             return .init(ordinal: .init(value: ordinal), receivedNanoseconds: receivedNanoseconds,
-                         bytes: UInt64(max(0, bytes)), decodeNanoseconds: DispatchTime.now().uptimeNanoseconds - receivedNanoseconds)
+                         bytes: UInt64(max(0, bytes)), decodeNanoseconds: completed >= receivedNanoseconds ? completed - receivedNanoseconds : 0)
         }
     }
 }
@@ -278,16 +383,30 @@ nonisolated public struct AnnexDiagnosticsLocalCorrelation: Codable, Hashable, S
 nonisolated public struct AnnexDiagnosticsCaptureGeneration: Codable, Hashable, Sendable {
     private let value: AnnexPerformanceRecord.ChatID
     private init(value: AnnexPerformanceRecord.ChatID) { self.value = value }
+    init(opaqueBytes: [UInt8]) { value = .init(opaqueDigest: opaqueBytes) }
+    var opaqueBytes: [UInt8] { value.opaqueBytes }
     public static func random() -> Self { .init(value: .random()) }
 }
 
 /// Single synchronous fence shared by both actors and their UI export lease.
 /// Advancing this before the first Clear await invalidates already-running exports.
-nonisolated public enum AnnexDiagnosticsCaptureFence {
-    public struct Token: Sendable, Equatable { fileprivate let value: UInt64 }
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var generation: UInt64 = 0
-    public static func capture() -> Token { lock.withLock { Token(value: generation) } }
-    public static func isCurrent(_ token: Token) -> Bool { lock.withLock { token.value == generation } }
-    public static func invalidate() { lock.withLock { generation &+= 1 } }
+nonisolated public final class AnnexDiagnosticsCaptureFence: @unchecked Sendable {
+    public struct Token: Sendable, Equatable {
+        fileprivate let owner: AnnexDiagnosticsCaptureFence
+        fileprivate let value: UInt64
+        public static func == (lhs: Self, rhs: Self) -> Bool { lhs.owner === rhs.owner && lhs.value == rhs.value }
+    }
+    private static let shared = AnnexDiagnosticsCaptureFence()
+    private let lock: NSLock = NSLock()
+    private var generation: UInt64 = 0
+    // Internal construction permits independent fixture stores without exposing
+    // a second capture authority to app consumers. Production uses shared only.
+    init() {}
+    nonisolated deinit {}
+    func captureToken() -> Token { lock.withLock { Token(owner: self, value: generation) } }
+    func advance() { lock.withLock { generation &+= 1 } }
+    private func current(_ value: UInt64) -> Bool { lock.withLock { generation == value } }
+    public static func capture() -> Token { shared.captureToken() }
+    public static func isCurrent(_ token: Token) -> Bool { token.owner.current(token.value) }
+    public static func invalidate() { shared.advance() }
 }

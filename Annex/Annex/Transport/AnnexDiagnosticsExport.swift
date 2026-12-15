@@ -7,6 +7,27 @@ nonisolated public enum AnnexDiagnosticsFailure: String, Error, Equatable, Senda
     case cancelled, tooManyLabels, exportBusy, noRecords, unavailable
 }
 
+/// Separate types prevent assigning a chat/session/correlation alias to the
+/// wrong exported field. Raw persisted labels cannot initialize them publicly.
+nonisolated public struct AnnexDiagnosticsChatAlias: Codable, Sendable, Equatable {
+    private let value: AnnexPerformanceRecord.ChatID
+    fileprivate init(_ value: AnnexPerformanceRecord.ChatID) { self.value = value }
+    public init(from decoder: Decoder) throws { value = try decoder.singleValueContainer().decode(AnnexPerformanceRecord.ChatID.self) }
+    public func encode(to encoder: Encoder) throws { var container = encoder.singleValueContainer(); try container.encode(value) }
+}
+nonisolated public struct AnnexDiagnosticsSessionAlias: Codable, Sendable, Equatable {
+    private let value: AnnexPerformanceRecord.ChatID
+    fileprivate init(_ value: AnnexPerformanceRecord.ChatID) { self.value = value }
+    public init(from decoder: Decoder) throws { value = try decoder.singleValueContainer().decode(AnnexPerformanceRecord.ChatID.self) }
+    public func encode(to encoder: Encoder) throws { var container = encoder.singleValueContainer(); try container.encode(value) }
+}
+nonisolated public struct AnnexDiagnosticsCorrelationAlias: Codable, Sendable, Equatable {
+    private let value: AnnexPerformanceRecord.ChatID
+    fileprivate init(_ value: AnnexPerformanceRecord.ChatID) { self.value = value }
+    public init(from decoder: Decoder) throws { value = try decoder.singleValueContainer().decode(AnnexPerformanceRecord.ChatID.self) }
+    public func encode(to encoder: Encoder) throws { var container = encoder.singleValueContainer(); try container.encode(value) }
+}
+
 /// Export has a separate schema so private clocks, generations, sequences and
 /// correlation ordinals cannot accidentally be emitted by the storage encoder.
 nonisolated public struct AnnexDiagnosticsExportRecord: Codable, Sendable {
@@ -16,6 +37,7 @@ nonisolated public struct AnnexDiagnosticsExportRecord: Codable, Sendable {
         public let durationMilliseconds: Int
         public let screen: AnnexPerformanceRecord.Screen
         public let activity: AnnexDetailedPerformanceRecord.Activity
+        public let mainThreadMicroseconds: UInt64?
     }
     public struct Interval: Codable, Sendable {
         public let intervalMilliseconds: Int
@@ -30,16 +52,22 @@ nonisolated public struct AnnexDiagnosticsExportRecord: Codable, Sendable {
     public struct Update: Codable, Sendable {
         public let kind: AnnexDetailedPerformanceRecord.UpdateKind
         public let event: AnnexPerformanceRecord.Event
-        public let correlation: AnnexPerformanceRecord.ChatID?
+        public let correlation: AnnexDiagnosticsCorrelationAlias?
         public let bytes: UInt64
         public let decodeMicroseconds: UInt64
         public let queueMicroseconds: UInt64
         public let elapsedMicroseconds: UInt64
+        public let projection: AnnexPerformanceRecord.Timing
+        public let application: AnnexPerformanceRecord.Timing
+        public let projectionObservation: AnnexDetailedPerformanceRecord.Observation
+        public let applicationObservation: AnnexDetailedPerformanceRecord.Observation
+        public let applicationExpected: Bool
     }
     public struct Work: Codable, Sendable {
         public let activity: AnnexDetailedPerformanceRecord.Activity
-        public let correlation: AnnexPerformanceRecord.ChatID?
+        public let correlation: AnnexDiagnosticsCorrelationAlias?
         public let elapsedMicroseconds: UInt64
+        public let delivery: AnnexDetailedPerformanceRecord.Delivery
     }
     public enum Payload: Codable, Sendable {
         case lifecycle(AnnexDetailedPerformanceRecord.Lifecycle, AnnexDetailedPerformanceRecord.Build?)
@@ -57,8 +85,8 @@ nonisolated public struct AnnexDiagnosticsExportRecord: Codable, Sendable {
     public let sequence: UInt64
     public let millisecondsSinceStart: UInt64
     public let source: Source
-    public let session: AnnexPerformanceRecord.ChatID?
-    public let chat: AnnexPerformanceRecord.ChatID?
+    public let session: AnnexDiagnosticsSessionAlias?
+    public let chat: AnnexDiagnosticsChatAlias?
     public let screen: AnnexPerformanceRecord.Screen
     public let agentKind: AnnexPerformanceRecord.AgentKind
     public let provider: AnnexPerformanceRecord.Provider
@@ -69,9 +97,11 @@ nonisolated public struct AnnexDiagnosticsExportHeader: Codable, Sendable {
     public let schema: UInt16
     public let startMinuteMilliseconds: Int64
     public let retainedMilliseconds: UInt64
-    public init(origin: Int64, end: Int64) {
+    public let missingSegments: UInt16
+    public init(origin: Int64, end: Int64, missingSegments: UInt16 = 0) {
         schema = 3; startMinuteMilliseconds = origin / 60_000 * 60_000
         retainedMilliseconds = end >= origin ? UInt64(end - origin) : 0
+        self.missingSegments = missingSegments
     }
 }
 
@@ -86,34 +116,34 @@ nonisolated public struct AnnexDiagnosticsExportTransform {
     private let origin: Int64
     private let key: SymmetricKey
     private var nextSequence: UInt64 = 0
-    private var chats: [AnnexPerformanceRecord.ChatID: AnnexPerformanceRecord.ChatID] = [:]
-    private var sessions: [AnnexPerformanceRecord.ChatID: AnnexPerformanceRecord.ChatID] = [:]
+    private var chats: [AnnexPerformanceRecord.ChatID: AnnexDiagnosticsChatAlias] = [:]
+    private var sessions: [AnnexPerformanceRecord.ChatID: AnnexDiagnosticsSessionAlias] = [:]
     public init(origin: Int64) { self.origin = origin; key = SymmetricKey(size: .bits256) }
     private func relative(_ value: Int64) -> UInt64 { value >= origin ? UInt64(value - origin) : 0 }
-    private mutating func chat(_ value: AnnexPerformanceRecord.ChatID?) throws -> AnnexPerformanceRecord.ChatID? {
+    private mutating func chat(_ value: AnnexPerformanceRecord.ChatID?) throws -> AnnexDiagnosticsChatAlias? {
         guard let value else { return nil }
         if let known = chats[value] { return known }
         guard chats.count < 512 else { throw AnnexDiagnosticsFailure.tooManyLabels }
-        let alias = AnnexPerformanceRecord.ChatID.random(); chats[value] = alias; return alias
+        let alias = AnnexDiagnosticsChatAlias(.random()); chats[value] = alias; return alias
     }
-    private mutating func session(_ value: AnnexPerformanceRecord.ChatID) throws -> AnnexPerformanceRecord.ChatID {
+    private mutating func session(_ value: AnnexPerformanceRecord.ChatID) throws -> AnnexDiagnosticsSessionAlias {
         if let known = sessions[value] { return known }
         guard sessions.count < 256 else { throw AnnexDiagnosticsFailure.tooManyLabels }
-        let alias = AnnexPerformanceRecord.ChatID.random(); sessions[value] = alias; return alias
+        let alias = AnnexDiagnosticsSessionAlias(.random()); sessions[value] = alias; return alias
     }
     private struct Correlation: Encodable { let session: AnnexPerformanceRecord.ChatID; let local: AnnexDiagnosticsLocalCorrelation }
-    private func correlation(_ value: AnnexDiagnosticsLocalCorrelation?, session: AnnexPerformanceRecord.ChatID) throws -> AnnexPerformanceRecord.ChatID? {
+    private func correlation(_ value: AnnexDiagnosticsLocalCorrelation?, session: AnnexPerformanceRecord.ChatID) throws -> AnnexDiagnosticsCorrelationAlias? {
         guard let value else { return nil }
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         let bytes = try encoder.encode(Correlation(session: session, local: value))
-        return .init(opaqueDigest: Array(HMAC<SHA256>.authenticationCode(for: bytes, using: key)))
+        return AnnexDiagnosticsCorrelationAlias(.init(opaqueDigest: Array(HMAC<SHA256>.authenticationCode(for: bytes, using: key))))
     }
     private func interval(_ value: AnnexPerformanceRecord) throws -> AnnexDiagnosticsExportRecord.Interval {
         try Self.validate(value)
         return .init(intervalMilliseconds: value.intervalMilliseconds, redraws: value.redraws, events: value.events,
                      work: value.work, state: value.state, stalls: value.stalls.map {
                          .init(millisecondsSinceStart: relative($0.unixMilliseconds), durationMilliseconds: $0.durationMilliseconds,
-                               screen: $0.screen, activity: Self.activity($0.activity))
+                               screen: $0.screen, activity: Self.activity($0.activity), mainThreadMicroseconds: nil)
                      }, droppedStalls: value.droppedStalls, workspace: value.workspace)
     }
     private static func activity(_ value: AnnexPerformanceRecord.Activity) -> AnnexDetailedPerformanceRecord.Activity {
@@ -153,12 +183,14 @@ nonisolated public struct AnnexDiagnosticsExportTransform {
         case .lifecycle(let phase, let build): payload = .lifecycle(phase, build)
         case .update(let update): payload = .update(.init(kind: update.kind, event: update.event,
             correlation: try correlation(update.receipt, session: value.session), bytes: update.bytes,
-            decodeMicroseconds: update.decodeMicroseconds, queueMicroseconds: update.queueMicroseconds, elapsedMicroseconds: update.elapsedMicroseconds))
-        case .work(let work): payload = .work(.init(activity: work.activity, correlation: try correlation(work.receipt, session: value.session), elapsedMicroseconds: work.elapsedMicroseconds))
+            decodeMicroseconds: update.decodeMicroseconds, queueMicroseconds: update.queueMicroseconds, elapsedMicroseconds: update.elapsedMicroseconds,
+            projection: update.projection, application: update.application,
+            projectionObservation: update.projectionObservation, applicationObservation: update.applicationObservation, applicationExpected: update.applicationExpected))
+        case .work(let work): payload = .work(.init(activity: work.activity, correlation: try correlation(work.receipt, session: value.session), elapsedMicroseconds: work.elapsedMicroseconds, delivery: work.delivery))
         case .network(let network): payload = .network(network)
         case .refresh(let refresh): payload = .refresh(refresh)
         case .stall(let stall): payload = .stall(.init(millisecondsSinceStart: relative(stall.startMilliseconds),
-            durationMilliseconds: stall.durationMilliseconds, screen: value.screen, activity: stall.activity))
+            durationMilliseconds: stall.durationMilliseconds, screen: value.screen, activity: stall.activity, mainThreadMicroseconds: stall.mainThreadMicroseconds))
         case .interval(let base): payload = .interval(try interval(base))
         case .resources(let resources): payload = .resources(resources)
         case .frames(let frames): payload = .frames(frames)

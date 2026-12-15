@@ -3,6 +3,15 @@ import Testing
 @testable import ClubhouseTransport
 
 struct PerformanceLogTests {
+    private func exportedRecords(_ data: Data) throws -> [AnnexDiagnosticsExportRecord] {
+        try data.split(separator: 10).compactMap {
+            switch try JSONDecoder().decode(AnnexDiagnosticsExportLine.self, from: Data($0)) {
+            case .header: nil
+            case .record(let value): value
+            }
+        }
+    }
+
     @Test func identityIsSaltedAndWireFieldsCannotCarryFixtureText() throws {
         let fixtures = ["PRIVATE_CHAT_9fda", "SECRET_TOOL_49a8", "FILE_99af.swift", "/private/fixture/path", "https://fixture.invalid/private", "AGENT_ff49", "PROJECT_aa18", "HOST_883a", "USER_ab12", "TOKEN_82bb"]
         let salt = Data(repeating: 0xab, count: 32)
@@ -43,12 +52,10 @@ struct PerformanceLogTests {
         let stored = AnnexPerformanceRecord.ChatID(salt: salt, host: "host", agent: "agent")
         let record = AnnexPerformanceRecord(chat: stored)
         try await log.append([record, record])
-        func decode(_ data: Data) throws -> [AnnexPerformanceRecord] {
-            try data.split(separator: 10).map { try JSONDecoder().decode(AnnexPerformanceRecord.self, from: Data($0)) }
-        }
-        let first = try decode(await log.export()), second = try decode(await log.export())
+        let first = try exportedRecords(await log.export()), second = try exportedRecords(await log.export())
         #expect(first[0].chat == first[1].chat)
-        #expect(first[0].chat != second[0].chat && first[0].chat != stored)
+        #expect(first[0].chat != second[0].chat)
+        #expect(try JSONEncoder().encode(first[0].chat) != JSONEncoder().encode(stored))
         let oldEpoch = await log.currentEpoch()
         try await log.clear()
         try await log.append([record], epoch: oldEpoch)
@@ -70,19 +77,19 @@ struct PerformanceLogTests {
             defer { try? handle.close() }
             try handle.seekToEnd(); try handle.write(contentsOf: bytes)
         }
-        func records(_ data: Data) throws -> [AnnexPerformanceRecord] {
-            try data.split(separator: 10).map { try JSONDecoder().decode(AnnexPerformanceRecord.self, from: Data($0)) }
-        }
         try interrupt(Data("{\"schema\":1".utf8))
-        #expect(try records(await log.export()).count == 1)
+        #expect(try exportedRecords(await log.export()).count == 1)
         try await log.append([second])
-        #expect(try records(await log.export()).map(\.unixMilliseconds) == [1_000, 2_000])
+        #expect(try exportedRecords(await log.export()).map(\.millisecondsSinceStart) == [0, 1_000])
         // Even valid JSON without its final newline is an uncommitted tail.
         try interrupt(JSONEncoder().encode(first))
-        #expect(try records(await log.export()).count == 2)
+        #expect(try exportedRecords(await log.export()).count == 2)
         try await log.append([second])
-        #expect(try records(await log.export()).count == 3)
-        #expect(try records(Data(contentsOf: file)).count == 3)
+        #expect(try exportedRecords(await log.export()).count == 3)
+        #expect(try await log.localSnapshot().records.count == 3)
+        let committed = try Data(contentsOf: file)
+        #expect(committed.last == 10)
+        #expect(committed.split(separator: 10).count == 4, "One authority header plus three complete records")
     }
 
     @Test func rotationIsBoundedPersistentAndClearExcludesSaltFromExport() async throws {
@@ -102,9 +109,11 @@ struct PerformanceLogTests {
         #expect(files.count <= AnnexPerformanceLog.segments + 1)
         #expect(total <= AnnexPerformanceLog.segmentBytes * AnnexPerformanceLog.segments + 32)
         let exported = try await log.export()
-        let records = try exported.split(separator: 10).map { try JSONDecoder().decode(AnnexPerformanceRecord.self, from: Data($0)) }
+        let records = try exportedRecords(exported)
         #expect(records.count < 450)
-        #expect(records.contains { $0.unixMilliseconds == 449 })
+        let snapshot = try await log.localSnapshot()
+        #expect(snapshot.records.contains { $0.unixMilliseconds == 449 })
+        #expect(records.count == snapshot.records.count)
         #expect(exported.range(of: salt) == nil)
         try await log.clear()
         #expect(try await log.export().isEmpty)

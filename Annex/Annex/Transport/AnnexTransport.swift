@@ -265,6 +265,17 @@ public actor AnnexTransport: AnnexTransporting {
         return try await readResponse(route, maximumBytes: maximumBytes)
     }
     private func readResponse(_ route: AnnexReadRoute, maximumBytes: Int?) async throws -> AnnexJSON {
+        let scope = AnnexDetailedPerformanceAdmission.beginNetwork(route.localPerformanceEndpoint)
+        do {
+            let value = try await readResponseMeasured(route, maximumBytes: maximumBytes)
+            AnnexDetailedPerformanceAdmission.finishNetwork(scope, phase: .completed)
+            return value
+        } catch {
+            AnnexDetailedPerformanceAdmission.finishNetwork(scope, phase: error is CancellationError ? .cancelled : .failed)
+            throw error
+        }
+    }
+    private func readResponseMeasured(_ route: AnnexReadRoute, maximumBytes: Int?) async throws -> AnnexJSON {
         return try await telemetry.measure(route.diagnosticOperation) {
             let requestedGeneration = generation
             let path: [String]; var query: [URLQueryItem] = []; var encodedQuery: String?
@@ -964,9 +975,10 @@ public actor AnnexTransport: AnnexTransporting {
         guard var envelope = try? JSONDecoder().decode(AnnexEnvelope.self, from: data) else {
             throw AnnexTransportError.malformedResponse
         }
-        envelope.performanceReceipt = AnnexDetailedPerformanceAdmission.receipt(bytes: data.count, receivedNanoseconds: performanceDecodeStart)
+        let performanceDecodeEnd = DispatchTime.now().uptimeNanoseconds
+        envelope.performanceReceipt = AnnexDetailedPerformanceAdmission.receipt(bytes: data.count, receivedNanoseconds: performanceDecodeStart, decodedNanoseconds: performanceDecodeEnd)
         if envelope.type == "snapshot" {
-            AnnexPerformanceIngress.shared.snapshotDecoded(bytes: data.count, nanoseconds: DispatchTime.now().uptimeNanoseconds - performanceDecodeStart)
+            AnnexPerformanceIngress.shared.snapshotDecoded(bytes: data.count, nanoseconds: performanceDecodeEnd - performanceDecodeStart)
         }
         if envelope.type == "telemetry:hello:ack" {
             acceptTelemetryAck(envelope.payload)

@@ -16,7 +16,10 @@ import ClubhouseTransport
     private static var appRecord = Record()
     private static var started = DispatchTime.now().uptimeNanoseconds
     static var currentScreen: Record.Screen = .other
+    private(set) static var clearBoundaryNanoseconds: UInt64 = 0
+    private(set) static var clearBoundaryCPU: UInt64?
     static var visibleTarget: CompanionTarget?
+    static var visibleCounter: AnnexPerformanceCounter? { visibleTarget.flatMap { counters[$0] } }
     static var keyboardOpen = false
     static var mountedRows: [CompanionTarget: Int] = [:]
     private(set) static var stallActivity: Record.Activity = .unknown
@@ -38,6 +41,9 @@ import ClubhouseTransport
         }
         CompanionDetailedPerformance.noteActivity(detailed, nanoseconds: duration)
         return duration
+    }
+    static func pauseImmediately() {
+        foreground = false; resetActivity(); updateAdmission(); resetCounts()
     }
     static func activate(_ active: Bool) async {
         if active && !foreground { started = DispatchTime.now().uptimeNanoseconds; resetActivity() }
@@ -72,11 +78,18 @@ import ClubhouseTransport
         started = DispatchTime.now().uptimeNanoseconds
     }
     static func recoverStorageIfNeeded() async {
-        if (try? await AnnexPerformanceLog.shared.needsClearRecovery()) == true { try? await clearAll(recovering: true) }
+        try? await AnnexDetailedPerformanceLog.shared.cleanupOrphanedExports()
+        let pending = (try? await AnnexPerformanceLog.shared.needsClearRecovery()) == true
+        let ready = (try? await AnnexPerformanceLog.shared.hasReadyAuthority()) == true
+        let detailed = (try? await AnnexDetailedPerformanceLog.shared.hasStoredSegments()) == true
+        if pending || (!ready && detailed) { try? await clearAll(recovering: true) }
     }
     static func clearAll(recovering: Bool = false) async throws {
         if let clearTask { return try await clearTask.value }
         // All capture/identity/lease state is revoked before the first await.
+        clearBoundaryNanoseconds = DispatchTime.now().uptimeNanoseconds
+        clearBoundaryCPU = CompanionDetailedPerformance.enabled ? CompanionDetailedPerformance.mainCPU() : nil
+        resetActivity()
         AnnexDiagnosticsCaptureFence.invalidate()
         clearing = true; saltGeneration += 1
         for counter in counters.values { counter.setEnabled(false); _ = counter.take() }
@@ -132,10 +145,10 @@ import ClubhouseTransport
         }
         end(.eventApplication, target: target, since: start)
     }
-    static func stall(milliseconds: Int) {
+    static func stall(milliseconds: Int, mainThreadMicroseconds: UInt64? = nil) {
         guard enabled, foreground, !clearing, milliseconds >= 100 else { return }
         let stall = Record.Stall(milliseconds: milliseconds, screen: currentScreen, activity: stallActivity)
-        CompanionDetailedPerformance.stall(stall)
+        CompanionDetailedPerformance.stall(stall, mainThreadMicroseconds: mainThreadMicroseconds)
         if let target = visibleTarget, let counter = counters[target] { counter.stalled(stall) }
         else if appRecord.stalls.count < 20 { appRecord.stalls.append(stall) }
         else { appRecord.droppedStalls += 1 }
@@ -185,7 +198,7 @@ import ClubhouseTransport
             let viewport = store.readingBookmark(for: target).viewport
             value.state.scrolledUp = viewport.hasLaterEntries || viewport.metrics.map { !$0.isAtLatest } == true
             value.state.mountedRows = mountedRows[target] ?? 0
-            value.state.keyboardOpen = keyboardOpen; value.state.lowPower = lowPower; value.state.thermal = thermal
+            value.state.keyboardOpen = keyboardOpen; value.state.lowPower = lowPower; value.state.thermal = (-1...3).contains(thermal) ? thermal : -1
             values.append(value)
         }
         let workspace = AnnexPerformanceIngress.shared.drain()
@@ -193,7 +206,7 @@ import ClubhouseTransport
         if !appRecord.stalls.isEmpty || appRecord.workspace != nil || appRecord.work.contains(where: { $0.count > 0 }) {
             appRecord.screen = currentScreen; appRecord.unixMilliseconds = Int64(Date().timeIntervalSince1970 * 1_000)
             appRecord.intervalMilliseconds = elapsed; appRecord.state.keyboardOpen = keyboardOpen
-            appRecord.state.lowPower = lowPower; appRecord.state.thermal = thermal
+            appRecord.state.lowPower = lowPower; appRecord.state.thermal = (-1...3).contains(thermal) ? thermal : -1
             values.append(appRecord); appRecord = Record()
         }
         for value in values { CompanionDetailedPerformance.interval(value) }

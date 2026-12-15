@@ -1,0 +1,152 @@
+import XCTest
+import ClubhouseTransport
+@testable import ClubhouseGo
+
+@MainActor final class CompanionDetailedPerformanceTests: XCTestCase {
+    private func blockMainThread() -> UInt64 {
+        let start = DispatchTime.now().uptimeNanoseconds
+        Thread.sleep(forTimeInterval: 0.15)
+        return DispatchTime.now().uptimeNanoseconds - start
+    }
+    private func withCapture(_ body: (CompanionStore, CompanionTarget, AnnexPerformanceCounter) async throws -> Void) async throws {
+        CompanionPerformanceRunLoop.setActive(false); CompanionPerformanceSampler.stop()
+        await CompanionDetailedPerformance.setEnabled(false, remember: false)
+        let store = CompanionStore(service: CompanionPreviewService())
+        await CompanionDetailedPerformance.activate(false, store: store)
+        try await CompanionPerformance.clearAll()
+        let target = CompanionPreviewService.target
+        CompanionPerformance.enabled = true
+        await CompanionPerformance.activate(true)
+        let prepared = await CompanionPerformance.open(target)
+        let counter = try XCTUnwrap(prepared)
+        CompanionPerformance.visibleTarget = target; CompanionPerformance.currentScreen = .chat
+        await CompanionDetailedPerformance.activate(true, store: store)
+        await CompanionDetailedPerformance.setEnabled(true, remember: false)
+        XCTAssertTrue(CompanionDetailedPerformance.ready)
+        do { try await body(store, target, counter) }
+        catch { await cleanup(store); throw error }
+        await cleanup(store)
+    }
+    private func cleanup(_ store: CompanionStore) async {
+        CompanionPerformanceRunLoop.setActive(false); CompanionPerformanceSampler.stop()
+        await CompanionDetailedPerformance.setEnabled(false, remember: false)
+        await CompanionDetailedPerformance.activate(false, store: store)
+        CompanionPerformance.visibleTarget = nil
+        await CompanionPerformance.activate(false)
+        try? await CompanionPerformance.clearAll()
+        store.stop()
+    }
+    func testSamplesDoNotRearmAndFirstRedrawAfterDrainWakesOutsideBody() async throws {
+        try await withCapture { _, _, counter in
+            try await Task.sleep(for: .milliseconds(1_500))
+            XCTAssertFalse(CompanionDetailedPerformance.testingScheduledCapture)
+            XCTAssertFalse(CompanionDetailedPerformance.hasPendingRecords)
+            XCTAssertFalse(CompanionDetailedPerformance.frameObservationRequested)
+            let before = CompanionDetailedPerformance.testingActivity
+            try await Task.sleep(for: .milliseconds(250))
+            CompanionDetailedPerformance.armIfNeeded()
+            XCTAssertEqual(CompanionDetailedPerformance.testingActivity, before)
+            XCTAssertFalse(CompanionDetailedPerformance.testingScheduledCapture)
+            counter.redraw(.transcript)
+            XCTAssertEqual(CompanionDetailedPerformance.testingActivity, before, "Body counters only mutate prepared scalars")
+            CompanionDetailedPerformance.observeRedrawActivity()
+            XCTAssertGreaterThan(CompanionDetailedPerformance.testingActivity, before)
+            CompanionDetailedPerformance.armIfNeeded()
+            XCTAssertTrue(CompanionDetailedPerformance.testingScheduledCapture)
+            XCTAssertTrue(CompanionDetailedPerformance.frameObservationRequested)
+            let observed = CompanionDetailedPerformance.testingActivity
+            CompanionDetailedPerformance.observeRedrawActivity()
+            XCTAssertEqual(CompanionDetailedPerformance.testingActivity, observed, "One redraw revision cannot self-rearm")
+            try await Task.sleep(for: .milliseconds(1_500))
+            XCTAssertFalse(CompanionDetailedPerformance.testingScheduledCapture)
+            XCTAssertFalse(CompanionDetailedPerformance.hasPendingRecords)
+            counter.redraw(.footer)
+            CompanionDetailedPerformance.observeRedrawActivity()
+            XCTAssertGreaterThan(CompanionDetailedPerformance.testingActivity, observed)
+        }
+    }
+    func testActualProjectionAndStorePhasesJoinOneIncomingUpdateWithoutPrivateText() async throws {
+        try await withCapture { store, target, _ in
+            var projector = CompanionChatProjector()
+            let event: AnnexJSON = .object(["v": .integer(2), "sessionId": .string("PRIVATE_SESSION_9481"),
+                "seq": .integer(1), "type": .string("agent_message_chunk"), "data": .object([
+                    "messageId": .string("PRIVATE_MESSAGE_7319"), "text": .string("PRIVATE_CHAT_TEXT_8234")])])
+            var envelope = AnnexEnvelope(type: "chat:event", payload: .object(["agentId": .string(target.agentID), "event": event]))
+            envelope.performanceReceipt = AnnexDetailedPerformanceAdmission.receipt(bytes: 420, receivedNanoseconds: DispatchTime.now().uptimeNanoseconds)
+            let update = CompanionDetailedPerformance.beginUpdate(envelope, target: target)
+            let scope = CompanionDetailedPerformance.begin()
+            projector.apply(event)
+            CompanionDetailedPerformance.measuredProjection(since: scope, target: target, receipt: envelope.performanceReceipt?.ordinal)
+            CompanionDetailedPerformance.expectApplication(envelope.performanceReceipt?.ordinal)
+            let projected = projector.liveUpdate(for: event, target: target, previousSessionID: nil)
+            CompanionDetailedPerformance.endUpdate(update)
+            store.apply(projected)
+            let records = CompanionDetailedPerformance.testingRecords
+            let updates = records.compactMap { value -> AnnexDetailedPerformanceRecord.Update? in
+                if case .update(let update) = value.payload { return update }; return nil
+            }
+            XCTAssertEqual(updates.count, 1)
+            let joined = try XCTUnwrap(updates.first)
+            XCTAssertTrue(joined.applicationExpected)
+            XCTAssertEqual(joined.projectionObservation, .measured)
+            XCTAssertEqual(joined.applicationObservation, .measured)
+            XCTAssertEqual(joined.projection.count, 1); XCTAssertEqual(joined.application.count, 1)
+            XCTAssertFalse(records.contains { if case .work = $0.payload { true } else { false } })
+            let bytes = try JSONEncoder().encode(records)
+            for fixture in ["PRIVATE_SESSION_9481", "PRIVATE_MESSAGE_7319", "PRIVATE_CHAT_TEXT_8234", target.hostID, target.projectID, target.agentID] where !fixture.isEmpty {
+                XCTAssertNil(bytes.range(of: Data(fixture.utf8)))
+            }
+        }
+    }
+    func testBackgroundAndClearRejectOldScopesInputsAndPreparedRedrawHandles() async throws {
+        try await withCapture { store, target, oldCounter in
+            let beforeBackground = CompanionDetailedPerformance.begin()
+            await CompanionDetailedPerformance.activate(false, store: store)
+            CompanionDetailedPerformance.work(.eventApply, since: beforeBackground, target: target)
+            CompanionDetailedPerformance.input(.typing)
+            CompanionDetailedPerformance.armIfNeeded()
+            XCTAssertFalse(CompanionDetailedPerformance.testingScheduledCapture)
+            XCTAssertFalse(CompanionDetailedPerformance.hasPendingRecords)
+            XCTAssertFalse(CompanionDetailedPerformance.frameObservationRequested)
+            await CompanionDetailedPerformance.activate(true, store: store)
+            let beforeClear = CompanionDetailedPerformance.begin()
+            let oldFence = AnnexDiagnosticsCaptureFence.capture()
+            try await CompanionPerformance.clearAll()
+            XCTAssertFalse(AnnexDiagnosticsCaptureFence.isCurrent(oldFence))
+            CompanionDetailedPerformance.work(.eventApply, since: beforeClear, target: target)
+            oldCounter.redraw(.chat)
+            CompanionDetailedPerformance.observeRedrawActivity()
+            XCTAssertFalse(oldCounter.hasActivity)
+            XCTAssertFalse(CompanionDetailedPerformance.testingRecords.contains { if case .work = $0.payload { true } else { false } })
+            let current = await CompanionPerformance.open(target)
+            let newCounter = try XCTUnwrap(current)
+            XCTAssertFalse(newCounter === oldCounter)
+            let activity = CompanionDetailedPerformance.testingActivity
+            newCounter.redraw(.chat)
+            CompanionDetailedPerformance.observeRedrawActivity()
+            XCTAssertGreaterThan(CompanionDetailedPerformance.testingActivity, activity, "First redraw after Clear must use a fresh prepared handle")
+        }
+    }
+    func testRecoveredStallCarriesHonestActivityAndMainCPUWithoutBackgroundRecords() async throws {
+        try await withCapture { store, _, _ in
+            CompanionPerformanceRunLoop.setActive(true)
+            let measured = self.blockMainThread()
+            CompanionDetailedPerformance.noteActivity(.snapshotApply, nanoseconds: measured)
+            try await Task.sleep(for: .milliseconds(50))
+            CompanionPerformanceRunLoop.setActive(false)
+            let stalls = CompanionDetailedPerformance.testingRecords.compactMap { value -> AnnexDetailedPerformanceRecord.Stall? in
+                if case .stall(let stall) = value.payload { return stall }; return nil
+            }
+            let stall = try XCTUnwrap(stalls.first)
+            XCTAssertGreaterThanOrEqual(stall.durationMilliseconds, 145)
+            XCTAssertLessThan(stall.durationMilliseconds, 400)
+            XCTAssertEqual(stall.activity, .snapshotApply)
+            let cpu = try XCTUnwrap(stall.mainThreadMicroseconds)
+            XCTAssertLessThan(cpu, 80_000, "Sleeping blocks the main thread without burning a full core")
+            await CompanionDetailedPerformance.activate(false, store: store)
+            _ = self.blockMainThread()
+            XCTAssertFalse(CompanionDetailedPerformance.hasPendingRecords)
+            print("DIAGNOSTICS_STALL blockedMs=\(measured / 1_000_000) recordedMs=\(stall.durationMilliseconds) mainCPUus=\(cpu) backgroundRecords=0")
+        }
+    }
+}

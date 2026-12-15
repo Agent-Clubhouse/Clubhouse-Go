@@ -36,6 +36,7 @@ nonisolated public enum AnnexDiagnosticsBaseStorage {
     /// Atomic rename plus file+directory synchronization precedes every destructive
     /// Clear step, so a process death cannot make an old generation current again.
     static func commitHeader(_ generation: AnnexDiagnosticsCaptureGeneration, directory: URL, phase: Header.Phase = .ready) throws {
+        try AnnexPerformanceFilePolicy.checkIOThread()
         let url = directory.appendingPathComponent(filename(0))
         try encodedHeader(generation, phase: phase).write(to: url, options: AnnexPerformanceFilePolicy.writingOptions)
         #if os(iOS)
@@ -43,6 +44,10 @@ nonisolated public enum AnnexDiagnosticsBaseStorage {
         #endif
         let handle = try FileHandle(forWritingTo: url); defer { try? handle.close() }
         try handle.synchronize()
+        try synchronizeDirectory(directory)
+    }
+    static func synchronizeDirectory(_ directory: URL) throws {
+        try AnnexPerformanceFilePolicy.checkIOThread()
         #if canImport(Darwin)
         let descriptor = open(directory.path, O_RDONLY)
         guard descriptor >= 0 else { throw AnnexDiagnosticsFailure.unavailable }

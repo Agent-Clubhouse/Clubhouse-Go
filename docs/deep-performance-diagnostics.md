@@ -66,26 +66,62 @@ an export and must not become the user's output artifact.
 | chat | Optional opaque numeric label, freshly remapped per export | Shared base/deep export alias map; no names or target IDs |
 | agentKind / provider | Fixed base enums | Closed product categories; unknown input becomes unknown |
 | build | Numeric major/minor/patch/build + Debug/Release/unknown enum | Non-numeric bundle metadata becomes zero; no names/paths/revision text/signing/device metadata |
-| lifecycle | Fixed enum | foreground/background/captureStarted/captureStopped only |
+| lifecycle | Fixed enum | foreground/background/captureStarted/captureStopped/chatOpened/chatClosed only |
 | activity | Fixed enum | snapshotDecode/snapshotApply/eventApply/wireProjection/transcriptProjection/catalogRebuild/layout/refresh/networkReceive/scroll/input/unknown; unknown without measured scope evidence |
-| update | Closed struct | Fixed outer/event kind, known received frame bytes, decode/queue/elapsed microseconds, locally minted correlation token; global snapshot has no chat label |
-| work | Closed struct | Fixed synchronous processing activity, elapsed microseconds, locally minted optional correlation token; suspended waits excluded from synchronous scopes |
-| network | Closed struct | Fixed endpoint and phase; elapsed microseconds, byte count, attempt count and delay; no endpoint strings, addresses, headers or errors |
+| update | Closed struct | Fixed outer/event kind, known received frame bytes, decode/queue/elapsed microseconds, locally minted correlation token, separate projection/application count-total-max and observation enums plus applicationExpected boolean; global snapshot has no chat label |
+| work | Closed struct | Fixed synchronous processing activity, elapsed microseconds, locally minted optional correlation token and standalone/latePhase/unmatched enum; suspended waits excluded from synchronous scopes |
+| network | Closed struct | Fixed socket/catalog/history/agentState/other endpoint and phase; elapsed microseconds, optional-known byte count represented by sizeObservation, attempt count and delay; no endpoint strings, addresses, headers or errors |
 | refresh | Closed struct | Fixed reason (snapshot/safety/fullCatalog/dirtyProject/helperPermission/history/wakePermission/reconnect/other), phase, delay and elapsed; routine completion does not claim HTTP success |
-| stall | Closed struct | Relative start, duration, fixed screen/activity; unknown honestly; individual record |
+| stall | Closed struct | Relative start, duration, fixed screen/activity, optional main-thread CPU microseconds across the busy span; unknown honestly; individual record |
 | interval | Closed base metric projection | Bounded arrays: per-view redraws, fixed-event counts, count/total/max work; streaming/pending/scroll/keyboard/mountedRows/lowPower/thermal flags, transcript/tool counts and UTF-8 sizes only; nested stalls transformed onto same relative clock |
-| resources | Closed struct | Process resident/physical footprint bytes; CPU user/system/main deltas and sample duration; low-power and fixed thermal state; no process list, identifiers or machine model |
+| resources | Closed struct | Process resident/physical footprint bytes; CPU user/system/main deltas and sample duration; separate CPU/memory observation enums distinguish missing baseline/failure from measured zero; low-power and fixed thermal state; no process list, identifiers or machine model |
 | frames | Closed struct | Duration, callback count, expected interval, maximum gap, >20/34/50/100ms buckets; coalesced, not per-frame records |
-| interaction | Closed struct | typing/scroll enum; input callback→next display callback count/total/max microseconds and coalesced count; no text, keystrokes, selections, lengths, positions, offsets, row IDs or coordinates |
-| overflow | Closed numeric struct | Counts lost by coalesced/update/critical priority, bounded pending bytes/count, export truncation/fixed failure category where relevant; no raw errors |
-| export header | Fixed version, minute-rounded start time, numeric retained duration/count/loss metadata | No salt, persisted labels/ordinals/uptime or local filesystem metadata |
+| interaction | Closed struct | typing/scroll enum; input callback→next display callback count/total/max microseconds, coalesced count and unmeasured-input count when capture ends before a callback; no text, keystrokes, selections, lengths, positions, offsets, row IDs or coordinates |
+| overflow | Closed numeric struct | Counts lost by coalesced/update/critical priority, phase-join losses, and a fixed 11-entry loss-by-payload-kind array; no raw errors |
+| export header | Fixed version, minute-rounded start time, numeric retained duration and 12-bit unavailable-segment mask (absent and unreadable copies are both unavailable) | No salt, persisted labels/ordinals/uptime or local filesystem metadata |
+
+
+The closed structs above expand to the following exact payload fields. All durations
+are unsigned microseconds unless their names explicitly say milliseconds.
+
+| Payload / fields | Concrete types | Safety / interpretation |
+| --- | --- | --- |
+| update.kind / event / receipt | UpdateKind / base Event / optional locally minted correlation | Fixed categories; receipt becomes fresh typed export correlation |
+| update.bytes / decodeMicroseconds / queueMicroseconds / elapsedMicroseconds | UInt64 each | Sizes and durations only; elapsed may contain waits and must not be summed with synchronous phases |
+| update.projection / application | Timing each | Distinct synchronous phase totals for this one update |
+| update.projectionObservation / applicationObservation / applicationExpected | Observation / Observation / Bool | Missing is explicit; observed zero duration remains measured with a positive count |
+| Timing.count / totalMicroseconds / maxMicroseconds | Int / UInt64 / UInt64 | Nonnegative counts and numeric duration totals/maxima |
+| work.activity / receipt / elapsedMicroseconds / delivery | Activity / optional local correlation / UInt64 / Delivery | No server IDs; missing/late joins remain explicit |
+| network.endpoint / phase / sizeObservation | Endpoint / Phase / Observation | Closed enums; an unknown size is not claimed as measured zero |
+| network.elapsedMicroseconds / bytes / delayMilliseconds / attempt | UInt64 / UInt64 / UInt64 / UInt32 | Numeric client timing/size/retry data only |
+| refresh.reason / phase / delayMilliseconds / elapsedMicroseconds | RefreshReason / Phase / UInt64 / UInt64 | Timer category and numeric timing; no host/route/error |
+| stall.startMilliseconds / durationMilliseconds / activity / mainThreadMicroseconds | Private Int64 / Int / Activity / optional UInt64 | Start becomes export-relative UInt64; CPU distinguishes blocking from CPU use without claiming a cause |
+| resources.residentBytes / physicalFootprintBytes | UInt64 each | Current app process only; no process identifiers/list |
+| resources.userMicroseconds / systemMicroseconds / mainThreadMicroseconds / elapsedMicroseconds | UInt64 each | Sample deltas, not absolute OS uptime |
+| resources.cpuObservation / memoryObservation / lowPower / thermal | Observation / Observation / Bool / Int[-1...3] | Unknown states are explicit fixed values |
+| frames.callbacks / elapsedMicroseconds / maxGapMicroseconds / expectedIntervalMicroseconds | UInt64 each | Callback scheduling summaries only |
+| frames.gapsOver20ms / gapsOver34ms / gapsOver50ms / gapsOver100ms | UInt64 each | Fixed bucket counts, never per-frame identities |
+| interaction.kind / count / totalMicroseconds / maxMicroseconds / coalescedInputs / unmeasuredInputs | Interaction / UInt64 each numeric field | No keystrokes, text lengths, scroll offsets or coordinates |
+| overflow.coalesced / updates / critical / phaseJoins | UInt64 each | Explicit loss counters; finite storage cannot retain unbounded critical storms |
+| overflow.byKind | Exactly11 UInt64 values | Indices fixed by LossKind, never input strings |
+| interval.intervalMilliseconds / redraws / events / work / droppedStalls | Int / exactly4 Int / exactly31 Int / exactly3 Timing / Int | Nonnegative fixed metric arrays; field positions are source enums |
+| interval.state.streaming / approvalPending / questionPending / scrolledUp / keyboardOpen / lowPower | Bool each | Screen state only |
+| interval.state.mountedRows / transcriptItems / transcriptBytes / toolOutputs / toolOutputBytes / largestItemBytes | Int each | Nonnegative counts/UTF-8 sizes only; no item values or identifiers |
+| interval.state.thermal / stalls | Int[-1...3] / at most20 Stall values | Fixed state and bounded nested stall records |
+| interval.workspace.snapshotCount / snapshotBytes / restRefreshCount | Int each | Optional workspace struct; counts and received sizes only |
+| interval.workspace.decode / apply / catalog | Timing each | Aggregate snapshot phases; individual detailed records remain separate |
+| build.major / minor / patch / number / configuration | UInt32 each numeric field / Configuration | Numeric bundle version only; no revision/signing/path metadata |
+| export header.schema / startMinuteMilliseconds / retainedMilliseconds / missingSegments | UInt16 / Int64 / UInt64 / UInt16 | One minute-rounded start plus relative duration and fixed unavailable-slot mask |
+| export record.sequence / millisecondsSinceStart / source / session / chat / screen / agentKind / provider / payload | UInt64 / UInt64 / Source / optional SessionAlias / optional ChatAlias / Screen / AgentKind / Provider / closed Payload | Fresh sequences and typed random aliases; one shared clock and map for both rings |
 
 Frame callbacks are scheduling measurements, NOT proof of pixels reaching the
 screen. Input timings are callback→next-display-callback, NOT touch-to-photon.
 Network byte counts come from received buffers, never a main-thread re-encode.
 Every workspace snapshot, refresh, reconnect and stall remains individual and
 timestamped. Coalesce only redraws, frames and interactions. Coalesced buffer kinds
-are evicted first, updates second, critical last. Critical overflow is explicitly
+are evicted first, updates/work/resources second, critical last. Resources are not
+combined with another sample. Each completed/failed REST read has one individual
+start-timestamped duration record; socket connection phases remain individual. Critical overflow is explicitly
 counted; bounded storage cannot promise unlimited retention under event storms.
 
 ## Ring, framing, retention and memory
@@ -96,10 +132,20 @@ is at most 2 MiB. No generic archive extraction. Compressed and decoded sizes ar
 bounded separately: <=512 KiB per chunk in each form, <=256 records per chunk,
 <=32 KiB per record, exact schema version, exact fixed metric-array lengths,
 <=20 nested stalls, finite/nonnegative numeric domains where applicable. Staging
-is <=256 records AND <=512 KiB encoded-equivalent bytes, with explicit priority
-loss counts. Reject unsupported/corrupt/truncated/oversized frames with fixed
+is <=256 records AND <=512 KiB conservatively accounted encoded-equivalent bytes,
+partitioned into main224 slots/448KiB and transport32 slots/64KiB. One drain merges
+these under the same total bound and reserves room for a numeric overflow record.
+Body counters add only a scalar redraw revision; a run-loop callback observes that
+prepared handle revision outside the body. Samples cannot change this revision.
+Explicit priority and per-kind loss counts cover every staging rejection. Reject unsupported/corrupt/truncated/oversized frames with fixed
 categories; no raw payload/error passthrough. Incomplete final frames are repaired
-before append; full malformed records are discarded and counted.
+before append. Complete malformed framing/records fail with a fixed category;
+they are never passed through or silently assigned to the current generation.
+Stored DLG3 headers are 61 bytes: fixed magic/flags, encoded/decoded lengths, local
+first/last ordinals, private wall-time bounds and private generation. Export DGE3
+headers are 29 bytes, with no slots for private wall clocks or generation. Streaming
+inflation uses at most 512 KiB plus one guard byte and requires exact end-of-stream,
+consumed input and decoded length, rejecting bombs, suffixes and truncation.
 
 Scan numeric chunk headers at restart; do not inflate the whole ring to discover
 order. Stream transform one bounded chunk/record at a time. Overall decoded work
@@ -110,6 +156,12 @@ Publish oldest/newest retained relative times and losses. Measure high-entropy
 heavy-stream fixtures with realistic kinds/sizes/timing variation, not repeated
 zero records, at 60 updates/s plus the 12 s workspace snapshots and refresh cadence.
 Report bytes/update and minutes held by 4 MiB and by the chosen <=16 MiB budget.
+The observed pre-consolidation fixture (three records per update) used 5301.58 B/s:
+4 MiB 13.19 min / 16 MiB 52.74 min. This baseline remains part of the evidence. New source
+joins projection/application phases only for the SAME locally minted incoming
+update, without adding overlapping wall and synchronous timings. Missing phases
+remain explicitly unobserved; a phase after drain/drop remains a separate correlated
+latePhase record; failed joins are counted. The new retention result is pending.
 Aim >=2 hours; reduce low-value coalesced frequency first. If still below 2 hours,
 report the real duration rather than increase beyond 16 MiB or silently drop waves.
 
@@ -143,12 +195,15 @@ mode; no discovery/default-first-device, launch/install/signing/pairing/unlock f
 Execute argv directly. Stage in unsynced private temporary storage0700 with files0600;
 suppress raw stdout/stderr/command echo/device names/UDIDs/paths. There is no normal
 raw-output/keep-staging option. Delete raw/partial staging on success, error, SIGINT
-and SIGTERM. Bound Mac raw staging to the fixed source rings (~17 MiB), plus one
-<=32 MiB sanitized compressed output and bounded transform memory; no full inflate.
+and SIGTERM. Bound Mac raw staging to one<=2MiB fixed source slot and one<=2MiB copy-tool
+temporary allowance (<=4MiB combined), plus one<=32MiB sanitized compressed output
+and bounded transform memory; no full-ring raw copy or inflate.
 
-Read the fixed segments twice and require an identical committed snapshot and a
-single capture generation before transforming. This detects concurrent rotation,
-append or Clear; retry a bounded number of times then fail with a fixed category.
+Read fixed segments through three bounded passes: scan committed metadata,
+transform exactly those prefixes, then validate them immediately before ownership
+transfer. Ordinary append suffixes are permitted; rotation, replacement and Clear
+fail with changedDuringRead. The authoritative base0 is validated last. No retry
+loop prolongs capture indefinitely; the user can initiate a new pull after failure.
 Strict typed decode/re-encode every accepted record with the SAME clock/alias rules
 as in-app export; never copy raw compressed chunks to the output. Emit only the
 sanitized artifact; an app-owned artifact still requires explicit user review before
@@ -191,13 +246,16 @@ file; pass2 copies one file at a time, validates that prefix, strictly transform
 only it, and deletes it; pass3 validates all committed prefixes and the authoritative
 generation immediately before publication. Tool temporary files must stay in the
 same bounded staging slot; reject a runner that produces unbounded extra files.
-Raw staging peak is <=2MiB plus one bounded copy-tool temporary allowance, not two
+Raw staging peak is <=2MiB plus one<=2MiB copy-tool temporary allowance, not two
 17MiB snapshots. The exact tool's temporary behavior is included in footprint proof.
-No app-generated index or identity sidecar is fetched. Missing/changed prefixes
-cause bounded retry or a fixed changedDuringRead failure with no output.
+No app-generated index or identity sidecar is fetched. A segment unavailable in pass1 is omitted and identified by the fixed header mask;
+it must remain unavailable through later passes. Missing/changed saved prefixes
+cause a fixed changedDuringRead failure with no output.
 
 Mac ownership transfers when the final stable-prefix/generation validation succeeds;
-atomic publication follows immediately. Clear detected before that point revokes
+atomic exclusive hard-link publication follows immediately on the same local
+filesystem. Cross-filesystem output destinations fail closed rather than creating
+an unbudgeted second output copy. Clear detected before that point revokes
 pending output, including a Clear during transformation or just before validation.
 Clear cannot revoke an already authorized, committed off-device snapshot, nor data
 already handed to an OS share extension after the explicit Share action. State this

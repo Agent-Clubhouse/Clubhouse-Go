@@ -1,0 +1,120 @@
+import Foundation
+import Testing
+import Darwin
+@testable import ClubhouseTransport
+
+@Suite("Typed Mac diagnostics copy protocol", .serialized)
+struct DiagnosticsCopyProtocolTests {
+    private struct Fixture {
+        let root: URL, baseDirectory: URL, deepDirectory: URL
+        let base: AnnexPerformanceLog, deep: AnnexDetailedPerformanceLog
+        let generation: AnnexDiagnosticsCaptureGeneration
+        let session: AnnexPerformanceRecord.ChatID
+        let chat: AnnexPerformanceRecord.ChatID
+        static func make() async throws -> Self {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try FileManager.default.createDirectory(at: root.appendingPathComponent("raw"), withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            let baseDirectory = root.appendingPathComponent("source/base"), deepDirectory = root.appendingPathComponent("source/deep")
+            let base = AnnexPerformanceLog(directory: baseDirectory), deep = AnnexDetailedPerformanceLog(directory: deepDirectory)
+            let material = try await base.identityMaterial()
+            let chat = AnnexPerformanceRecord.ChatID(salt: material.salt, host: "PRIVATE_HOST_FIXTURE", project: "PRIVATE_PROJECT_FIXTURE", agent: "PRIVATE_AGENT_FIXTURE")
+            var baseRecord = AnnexPerformanceRecord(chat: chat); baseRecord.redraws[0] = 9
+            try await base.append([baseRecord], epoch: material.epoch)
+            let session = AnnexPerformanceRecord.ChatID.random()
+            try await deep.append([.init(session: session, captureGeneration: material.captureGeneration, payload: .interval(baseRecord), chat: chat)], epoch: 0)
+            return .init(root: root, baseDirectory: baseDirectory, deepDirectory: deepDirectory, base: base, deep: deep,
+                generation: material.captureGeneration, session: session, chat: chat)
+        }
+        func step(_ client: DiagnosticsHelperClient, phase: String, slot: Int) throws {
+            let family = slot < 4 ? 0 : 1, index = slot < 4 ? slot : slot - 4
+            let name = family == 0 ? AnnexDiagnosticsBaseStorage.filename(index) : "timeline-\(index).bin"
+            let source = (family == 0 ? baseDirectory : deepDirectory).appendingPathComponent(name)
+            let destination = root.appendingPathComponent("raw").appendingPathComponent(name)
+            let exists = FileManager.default.fileExists(atPath: source.path)
+            defer { try? FileManager.default.removeItem(at: destination) }
+            if exists {
+                try FileManager.default.copyItem(at: source, to: destination)
+                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
+            }
+            try client.call(phase, family: family, index: index, present: exists)
+        }
+        func pass(_ client: DiagnosticsHelperClient, _ phase: String) throws {
+            let order = phase == "validate" ? Array(1..<12) + [0] : Array(0..<12)
+            for slot in order { try step(client, phase: phase, slot: slot) }
+            try client.call("finish_" + phase)
+        }
+        func exported() throws -> [AnnexDiagnosticsExportLine] {
+            let file = root.appendingPathComponent("review.diagnostics"), bytes = try Data(contentsOf: file)
+            let handle = try FileHandle(forReadingFrom: file); defer { try? handle.close() }
+            var offset: UInt64 = 0, lines: [AnnexDiagnosticsExportLine] = []
+            while let header = try AnnexDiagnosticsChunkCodec.header(handle: handle, offset: offset, limit: UInt64(bytes.count), kind: .exported) {
+                #expect(header.generation == nil)
+                let data = try AnnexDiagnosticsChunkCodec.decode(header, handle: handle)
+                for forbidden in ["PRIVATE_HOST_FIXTURE", "PRIVATE_PROJECT_FIXTURE", "PRIVATE_AGENT_FIXTURE", "captureGeneration", "unixMilliseconds", "uptimeMicroseconds", "receipt"] {
+                    #expect(!String(decoding: data, as: UTF8.self).contains(forbidden))
+                }
+                try AnnexDiagnosticsRecordCodec.lines(data) { lines.append(try JSONDecoder().decode(AnnexDiagnosticsExportLine.self, from: $0)) }
+                offset = header.endOffset
+            }
+            return lines
+        }
+    }
+    @Test func busyWriterSuffixesAreExcludedAndEachPullUsesFreshAliases() async throws {
+        let fixture = try await Fixture.make()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let first = try DiagnosticsHelperClient(root: fixture.root); defer { first.stop() }
+        try fixture.pass(first, "scan")
+        // New activity after scan is a growing suffix, not a changed committed
+        // snapshot. It must not make a busy phone impossible to extract from.
+        let added = AnnexDetailedPerformanceRecord(session: fixture.session, captureGeneration: fixture.generation,
+            payload: .refresh(.init(.safety, .started)), chat: fixture.chat)
+        try await fixture.deep.append([added], epoch: 0)
+        try fixture.pass(first, "transform"); try fixture.pass(first, "validate"); try first.call("commit")
+        let original = try fixture.exported()
+        let firstRecords = original.compactMap { if case .record(let value) = $0 { value } else { nil } }
+        #expect(firstRecords.count == 2)
+        #expect(firstRecords[0].chat == firstRecords[1].chat)
+        #expect(try JSONEncoder().encode(firstRecords[0].chat) != JSONEncoder().encode(fixture.chat))
+        try FileManager.default.removeItem(at: fixture.root.appendingPathComponent("review.diagnostics"))
+        let second = try DiagnosticsHelperClient(root: fixture.root); defer { second.stop() }
+        try fixture.pass(second, "scan"); try fixture.pass(second, "transform"); try fixture.pass(second, "validate"); try second.call("commit")
+        let secondRecords = try fixture.exported().compactMap { if case .record(let value) = $0 { value } else { nil } }
+        #expect(secondRecords.count == 3)
+        #expect(secondRecords[0].chat != firstRecords[0].chat)
+    }
+    @Test func clearDuringTransformOrImmediatelyBeforeValidationRevokesPendingOutput() async throws {
+        for afterTransform in [false, true] {
+            let fixture = try await Fixture.make()
+            defer { try? FileManager.default.removeItem(at: fixture.root) }
+            let client = try DiagnosticsHelperClient(root: fixture.root); defer { client.stop() }
+            try fixture.pass(client, "scan")
+            if afterTransform { try fixture.pass(client, "transform") }
+            try await fixture.base.clear(deferFinish: true)
+            if afterTransform {
+                for slot in 1..<12 { try fixture.step(client, phase: "validate", slot: slot) }
+                #expect(throws: AnnexDiagnosticsFailure.changedDuringRead) { try fixture.step(client, phase: "validate", slot: 0) }
+            } else {
+                #expect(throws: AnnexDiagnosticsFailure.changedDuringRead) { try fixture.step(client, phase: "transform", slot: 0) }
+            }
+            client.process.waitUntilExit()
+            #expect(!FileManager.default.fileExists(atPath: fixture.root.appendingPathComponent("review.diagnostics").path))
+        }
+    }
+    @Test func replacedCommittedPrefixIsNotMistakenForAnAppend() async throws {
+        let fixture = try await Fixture.make()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let client = try DiagnosticsHelperClient(root: fixture.root); defer { client.stop() }
+        try fixture.pass(client, "scan")
+        var replacement = AnnexDetailedPerformanceRecord(session: fixture.session, captureGeneration: fixture.generation, payload: .network(.init(endpoint: .socket, phase: .started)))
+        replacement.sequence = 2
+        var plain = try JSONEncoder().encode(replacement); plain.append(10)
+        var bounds = AnnexDiagnosticsChunkCodec.Bounds(first: .max, last: 0); bounds.include(replacement)
+        let frame = try AnnexDiagnosticsChunkCodec.encodeStored(plain, first: 2, last: 2, bounds: bounds, generation: fixture.generation)
+        try frame.write(to: fixture.deepDirectory.appendingPathComponent("timeline-0.bin"), options: .atomic)
+        for slot in 0..<4 { try fixture.step(client, phase: "transform", slot: slot) }
+        #expect(throws: AnnexDiagnosticsFailure.changedDuringRead) { try fixture.step(client, phase: "transform", slot: 4) }
+        client.process.waitUntilExit()
+        #expect(!FileManager.default.fileExists(atPath: fixture.root.appendingPathComponent("review.diagnostics").path))
+    }
+}

@@ -2101,7 +2101,7 @@ import ClubhouseTransport
                 }
                 let detailedApplyDuration = performanceFirstSegment + CompanionPerformance.synchronousActivity(.snapshotApply, since: performanceSnapshotResume)
                 AnnexPerformanceIngress.shared.snapshotApplied(nanoseconds: detailedApplyDuration)
-                CompanionDetailedPerformance.emit(.work(.init(.snapshotApply, receipt: envelope.performanceReceipt?.ordinal, elapsedMicroseconds: detailedApplyDuration / 1_000)))
+                CompanionDetailedPerformance.snapshotApplied(detailedUpdate, nanoseconds: detailedApplyDuration)
                 if dispatcherChanged { await refreshDispatcherSettings(hostID: hostID) }
             case "project-links:changed":
                 applyProjectLinks(payload, hostID: hostID)
@@ -2964,7 +2964,7 @@ import ClubhouseTransport
         hosts[hostID]?.allAgents.first { $0.id.agentID == agentID }?.id
     }
     private func project(_ event: AnnexJSON, target: CompanionTarget, hostSequence: Int64? = nil, alreadyAdmitted: Bool = false, performanceReceipt: AnnexDiagnosticsLocalCorrelation? = nil) {
-        let detailedStart = CompanionDetailedPerformance.begin(); defer { CompanionDetailedPerformance.work(.wireProjection, since: detailedStart, target: target, receipt: performanceReceipt) }
+        let detailedStart = CompanionDetailedPerformance.begin(); defer { CompanionDetailedPerformance.measuredProjection(since: detailedStart, target: target, receipt: performanceReceipt) }
         let performanceStart = CompanionPerformance.begin(); defer { CompanionPerformance.end(.wireProjection, target: target, since: performanceStart) }
         CompanionPerformance.incoming(target: target, kind: .init(wireKind: event["type"]?.string))
         if !alreadyAdmitted {
@@ -2986,6 +2986,7 @@ import ClubhouseTransport
             scheduleStartModelRefresh(for: target, projection: projection)
         }
         let changed = updateAgent(target, projection: projection)
+        CompanionDetailedPerformance.expectApplication(performanceReceipt)
         emit(projection.liveUpdate(for: event, target: target, previousSessionID: oldSession))
         if changed { emitHosts() }
     }

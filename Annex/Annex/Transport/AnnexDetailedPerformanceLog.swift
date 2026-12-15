@@ -1,7 +1,4 @@
 import Foundation
-#if canImport(Compression)
-import Compression
-#endif
 
 /// Serial, local-only persistence. Ring and reviewed export are independently
 /// bounded; no background lease, network sink or automatic attachment exists.
@@ -24,6 +21,10 @@ public actor AnnexDetailedPerformanceLog {
             .appendingPathComponent("LocalDetailedPerformance", isDirectory: true)
     }
     public func currentEpoch() -> UInt64 { epoch }
+    public func hasStoredSegments() throws -> Bool {
+        try AnnexPerformanceFilePolicy.checkIOThread()
+        return (0..<Self.segments).contains { FileManager.default.fileExists(atPath: file($0).path) }
+    }
     private func file(_ index: Int) -> URL { directory.appendingPathComponent("timeline-\(index).bin") }
     private func protect(_ url: URL) throws {
         #if os(iOS)
@@ -31,6 +32,7 @@ public actor AnnexDetailedPerformanceLog {
         #endif
     }
     private func prepare() throws {
+        try AnnexPerformanceFilePolicy.checkIOThread()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var values = URLResourceValues(); values.isExcludedFromBackup = true
         var url = directory; try url.setResourceValues(values); try protect(directory)
@@ -51,78 +53,42 @@ public actor AnnexDetailedPerformanceLog {
         size = try repairTail(file(segment))
         loaded = true
     }
-    /// Framed compressed batches: DLG2, flag byte (0=plain,1=raw deflate),
-    /// UInt32LE compressed size, UInt32LE plain size, then payload. A complete frame
-    /// commits a batch. All lengths are bounded before allocation/decompression.
-    private static let chunkLimit = 512 * 1_024
-    private func frame(_ plain: Data, first: UInt64, last: UInt64, exporting: Bool = false) -> Data {
-        var payload = plain, flag: UInt8 = 0
-        #if canImport(Compression)
-        var compressed = Data(count: plain.count + 64)
-        let count = compressed.withUnsafeMutableBytes { output in
-            plain.withUnsafeBytes { input in
-                compression_encode_buffer(output.baseAddress!.assumingMemoryBound(to: UInt8.self), output.count,
-                    input.baseAddress!.assumingMemoryBound(to: UInt8.self), input.count, nil, COMPRESSION_ZLIB)
-            }
-        }
-        if count > 0 && count < plain.count { compressed.count = count; payload = compressed; flag = 1 }
-        #endif
-        var result = Data(exporting ? [68, 71, 69, 51, flag] : [68, 76, 71, 50, flag])
-        for value in [payload.count, plain.count] {
-            let number = UInt32(value)
-            for shift in stride(from: 0, to: 32, by: 8) { result.append(UInt8(truncatingIfNeeded: number >> shift)) }
-        }
-        for number in [first, last] {
-            for shift in stride(from: 0, to: 64, by: 8) { result.append(UInt8(truncatingIfNeeded: number >> shift)) }
-        }
-        result.append(payload); return result
+    private static let chunkLimit = AnnexDiagnosticsRecordCodec.chunkBytes
+    private struct Metadata {
+        var committed = 0
+        var last: UInt64 = 0
+        var decodedBytes = 0
+        var bounds = AnnexDiagnosticsChunkCodec.Bounds(first: .max, last: 0)
+        var generation: AnnexDiagnosticsCaptureGeneration?
     }
-    /// Header scanning does not inflate a segment at startup. Export inflates at
-    /// most one <=512 KiB batch at a time and streams its sanitized records to disk.
-    private func frames(_ url: URL, preflight: ((Int) throws -> Void)? = nil, consume: ((Data, UInt64, UInt64) throws -> Void)? = nil) throws -> (committed: Int, last: UInt64) {
-        guard FileManager.default.fileExists(atPath: url.path) else { return (0, 0) }
-        let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-        guard size <= Self.segmentBytes else { return (0, 0) }
-        let bytes = try Data(contentsOf: url)
-        var offset = 0, lastSequence: UInt64 = 0
-        while bytes.count - offset >= 29 {
-            guard Array(bytes[offset..<(offset + 4)]) == [68, 76, 71, 50] else { break }
-            let flag = bytes[offset + 4]
-            func length(_ start: Int) -> Int {
-                (0..<4).reduce(0) { $0 | (Int(bytes[offset + start + $1]) << (8 * $1)) }
+    /// Metadata scans never inflate. Export consumes one typed <=512KiB batch at
+    /// a time, with one overall decoded-work budget and no whole-ring allocation.
+    private func frames(_ url: URL, preflight: ((Int) throws -> Void)? = nil,
+                        consume: (([AnnexDetailedPerformanceRecord], UInt64, UInt64) throws -> Void)? = nil) throws -> Metadata {
+        guard FileManager.default.fileExists(atPath: url.path) else { return Metadata() }
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        let size = (attributes[.size] as? NSNumber)?.intValue ?? Int.max
+        guard attributes[.type] as? FileAttributeType == .typeRegular, size <= Self.segmentBytes else { throw AnnexDiagnosticsFailure.oversized }
+        let handle = try FileHandle(forReadingFrom: url); defer { try? handle.close() }
+        var info = Metadata(), offset: UInt64 = 0, chunks = 0
+        while let header = try AnnexDiagnosticsChunkCodec.header(handle: handle, offset: offset, limit: UInt64(size), kind: .stored) {
+            guard header.firstOrdinal > info.last, chunks < 4_096 else { throw AnnexDiagnosticsFailure.corrupt }
+            if let known = info.generation, known != header.generation { throw AnnexDiagnosticsFailure.mixedGeneration }
+            info.generation = header.generation
+            if let bounds = header.bounds {
+                info.bounds.firstMilliseconds = min(info.bounds.firstMilliseconds, bounds.firstMilliseconds)
+                info.bounds.lastMilliseconds = max(info.bounds.lastMilliseconds, bounds.lastMilliseconds)
             }
-            func ordinal(_ start: Int) -> UInt64 {
-                (0..<8).reduce(0) { $0 | (UInt64(bytes[offset + start + $1]) << (8 * $1)) }
-            }
-            let encoded = length(5), decoded = length(9), first = ordinal(13), last = ordinal(21)
-            guard encoded > 0, encoded <= Self.chunkLimit, decoded > 0, decoded <= Self.chunkLimit,
-                  flag <= 1, encoded <= bytes.count - offset - 29,
-                  first > 0, last >= first, last - first < 256, first > lastSequence else { break }
+            info.decodedBytes += header.decodedBytes
             if let consume {
-                try preflight?(decoded)
-                let payload = bytes.subdata(in: (offset + 29)..<(offset + 29 + encoded))
-                let plain: Data
-                if flag == 0 { guard encoded == decoded else { break }; plain = payload }
-                else {
-                    #if canImport(Compression)
-                    var output = Data(count: decoded)
-                    let count = output.withUnsafeMutableBytes { destination in
-                        payload.withUnsafeBytes { source in
-                            compression_decode_buffer(destination.baseAddress!.assumingMemoryBound(to: UInt8.self), destination.count,
-                                source.baseAddress!.assumingMemoryBound(to: UInt8.self), source.count, nil, COMPRESSION_ZLIB)
-                        }
-                    }
-                    guard count == decoded else { break }; plain = output
-                    #else
-                    break
-                    #endif
-                }
-                guard plain.last == 10 else { break }
-                try consume(plain, first, last)
+                try preflight?(header.decodedBytes)
+                let plain = try AnnexDiagnosticsChunkCodec.decode(header, handle: handle)
+                let records = try AnnexDiagnosticsRecordCodec.records(plain, header: header)
+                try consume(records, header.firstOrdinal, header.lastOrdinal)
             }
-            lastSequence = last; offset += 29 + encoded
+            offset = header.endOffset; info.committed = Int(offset); info.last = header.lastOrdinal; chunks += 1
         }
-        return (offset, lastSequence)
+        return info
     }
     private func repairTail(_ url: URL) throws -> Int {
         let committed = try frames(url).committed
@@ -132,20 +98,33 @@ public actor AnnexDetailedPerformanceLog {
     }
     public func append(_ records: [AnnexDetailedPerformanceRecord], epoch expected: UInt64) throws {
         guard expected == epoch, !records.isEmpty else { return }
+        guard records.count <= 256 else { throw AnnexDiagnosticsFailure.oversized }
         try prepare()
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
-        var plain = Data(), last = sequence
-        for var record in records.prefix(256) {
-            guard last < UInt64.max else { break }
+        guard sequence < UInt64.max else { throw AnnexDiagnosticsFailure.oversized }
+        var plain = Data(), first = sequence + 1, last = sequence
+        var bounds = AnnexDiagnosticsChunkCodec.Bounds(first: .max, last: 0)
+        var generation: AnnexDiagnosticsCaptureGeneration?
+        for var record in records {
+            guard last < UInt64.max else { throw AnnexDiagnosticsFailure.oversized }
             record.sequence = last + 1
             let line = try encoder.encode(record)
             guard line.count <= AnnexDiagnosticsRecordCodec.recordBytes else { throw AnnexDiagnosticsFailure.oversized }
             _ = try AnnexDiagnosticsRecordCodec.decode(line)
-            if plain.count + line.count + 1 > Self.chunkLimit { break }
-            plain.append(line); plain.append(10); last = record.sequence
+            if let generation, generation != record.captureGeneration { throw AnnexDiagnosticsFailure.mixedGeneration }
+            generation = record.captureGeneration
+            if plain.count + line.count + 1 > Self.chunkLimit, !plain.isEmpty {
+                try appendChunk(plain, first: first, last: last, bounds: bounds, generation: record.captureGeneration)
+                plain.removeAll(keepingCapacity: true); first = last + 1
+                bounds = .init(first: .max, last: 0)
+            }
+            plain.append(line); plain.append(10); last = record.sequence; bounds.include(record)
         }
-        guard !plain.isEmpty else { return }
-        let chunk = frame(plain, first: sequence + 1, last: last)
+        if let generation, !plain.isEmpty { try appendChunk(plain, first: first, last: last, bounds: bounds, generation: generation) }
+    }
+    private func appendChunk(_ plain: Data, first: UInt64, last: UInt64,
+                             bounds: AnnexDiagnosticsChunkCodec.Bounds, generation: AnnexDiagnosticsCaptureGeneration) throws {
+        let chunk = try AnnexDiagnosticsChunkCodec.encodeStored(plain, first: first, last: last, bounds: bounds, generation: generation)
         do {
             if size + chunk.count > Self.segmentBytes {
                 segment = (segment + 1) % Self.segments
@@ -168,6 +147,7 @@ public actor AnnexDetailedPerformanceLog {
         public let retainedMilliseconds: UInt64
     }
     public func release(_ lease: UUID) throws {
+        try AnnexPerformanceFilePolicy.checkIOThread()
         guard exportLease == lease else { return }
         let url = directory.appendingPathComponent(Self.exportFilename)
         if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
@@ -177,7 +157,7 @@ public actor AnnexDetailedPerformanceLog {
     /// rings use one typed transform. The synchronous fence revokes in-flight IO.
     public func export(base: AnnexDiagnosticsBaseStorage.Snapshot,
                        fence: AnnexDiagnosticsCaptureFence.Token) throws -> Export {
-        guard AnnexDiagnosticsCaptureFence.isCurrent(fence) else { throw AnnexDiagnosticsFailure.cancelled }
+        guard !Task.isCancelled, AnnexDiagnosticsCaptureFence.isCurrent(fence) else { throw AnnexDiagnosticsFailure.cancelled }
         try prepare()
         guard exportLease == nil else { throw AnnexDiagnosticsFailure.exportBusy }
         var indices: [(index: Int, last: UInt64)] = []
@@ -188,79 +168,62 @@ public actor AnnexDetailedPerformanceLog {
         indices.sort { $0.last < $1.last }
         var decodedWork = 0
         func preflight(_ bytes: Int) throws {
-            guard AnnexDiagnosticsCaptureFence.isCurrent(fence) else { throw AnnexDiagnosticsFailure.cancelled }
+            guard !Task.isCancelled, AnnexDiagnosticsCaptureFence.isCurrent(fence) else { throw AnnexDiagnosticsFailure.cancelled }
             guard decodedWork + bytes <= AnnexDiagnosticsRecordCodec.decodedWorkBytes else { throw AnnexDiagnosticsFailure.oversized }
             decodedWork += bytes
         }
         var origin = base.records.map(\.unixMilliseconds).min() ?? Int64.max
         var end = base.records.map(\.unixMilliseconds).max() ?? 0
         for value in base.records { for stall in value.stalls { origin = min(origin, stall.unixMilliseconds) } }
+        var totalDecoded = 0
         for entry in indices {
-            _ = try frames(file(entry.index), preflight: preflight) { plain, minimum, maximum in
-                try AnnexDiagnosticsRecordCodec.lines(plain) { line in
-                    let record = try AnnexDiagnosticsRecordCodec.decode(line)
-                    guard record.captureGeneration == base.generation else { throw AnnexDiagnosticsFailure.mixedGeneration }
-                    guard record.sequence >= minimum, record.sequence <= maximum else { throw AnnexDiagnosticsFailure.corrupt }
-                    origin = min(origin, record.unixMilliseconds); end = max(end, record.unixMilliseconds)
-                    switch record.payload {
-                    case .stall(let stall): origin = min(origin, stall.startMilliseconds)
-                    case .interval(let interval): for stall in interval.stalls { origin = min(origin, stall.unixMilliseconds) }
-                    default: break
-                    }
-                }
-            }
+            let info = try frames(file(entry.index))
+            guard info.generation == base.generation else { throw AnnexDiagnosticsFailure.mixedGeneration }
+            origin = min(origin, info.bounds.firstMilliseconds); end = max(end, info.bounds.lastMilliseconds)
+            totalDecoded += info.decodedBytes
+            guard totalDecoded <= AnnexDiagnosticsRecordCodec.decodedWorkBytes else { throw AnnexDiagnosticsFailure.oversized }
         }
         guard origin != Int64.max else { throw AnnexDiagnosticsFailure.noRecords }
         let url = directory.appendingPathComponent(Self.exportFilename), lease = UUID()
-        try Data().write(to: url, options: AnnexPerformanceFilePolicy.writingOptions); try protect(url)
-        let handle = try FileHandle(forWritingTo: url)
-        var success = false, outputBytes = 0, count: UInt64 = 0
-        defer { try? handle.close(); if !success { try? FileManager.default.removeItem(at: url) } }
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        var writer = try AnnexDiagnosticsExportFileWriter(file: url,
+            header: .init(origin: origin, end: end), fence: fence)
+        var success = false
+        defer { if !success { try? writer.cancel() } }
         var transform = AnnexDiagnosticsExportTransform(origin: origin)
-        func write(_ data: Data, first: UInt64, last: UInt64) throws {
-            guard AnnexDiagnosticsCaptureFence.isCurrent(fence) else { throw AnnexDiagnosticsFailure.cancelled }
-            let encoded = frame(data, first: first, last: last, exporting: true)
-            guard outputBytes + encoded.count <= Self.exportBytes else { throw AnnexDiagnosticsFailure.oversized }
-            try handle.write(contentsOf: encoded); outputBytes += encoded.count
-        }
-        var header = try encoder.encode(AnnexDiagnosticsExportLine.header(.init(origin: origin, end: end))); header.append(10)
-        try write(header, first: 0, last: 0)
-        // Base is small and already chronological; source categories make overlap
-        // explicit. All records still carry the same shared relative timeline.
-        for baseRecord in base.records {
-            let record = try transform.transform(baseRecord)
-            var line = try encoder.encode(AnnexDiagnosticsExportLine.record(record)); line.append(10)
-            try write(line, first: record.sequence, last: record.sequence); count += 1
-        }
+        for record in base.records { try writer.append(transform.transform(record)) }
         for entry in indices {
-            _ = try frames(file(entry.index), preflight: preflight) { plain, _, _ in
-                var sanitized = Data(), first: UInt64 = 0, last: UInt64 = 0
-                func flush() throws { if !sanitized.isEmpty { try write(sanitized, first: first, last: last); sanitized = Data() } }
-                try AnnexDiagnosticsRecordCodec.lines(plain) { line in
-                    let stored = try AnnexDiagnosticsRecordCodec.decode(line)
+            _ = try frames(file(entry.index), preflight: preflight) { records, _, _ in
+                for stored in records {
                     guard stored.captureGeneration == base.generation else { throw AnnexDiagnosticsFailure.mixedGeneration }
-                    let record = try transform.transform(stored)
-                    var encoded = try encoder.encode(AnnexDiagnosticsExportLine.record(record)); encoded.append(10)
-                    if sanitized.count + encoded.count > Self.chunkLimit { try flush() }
-                    if sanitized.isEmpty { first = record.sequence }; last = record.sequence
-                    sanitized.append(encoded); count += 1
+                    try writer.append(transform.transform(stored))
                 }
-                try flush()
             }
         }
-        try handle.close()
-        guard AnnexDiagnosticsCaptureFence.isCurrent(fence) else { throw AnnexDiagnosticsFailure.cancelled }
+        let statistics = try writer.finish()
+        guard !Task.isCancelled, AnnexDiagnosticsCaptureFence.isCurrent(fence) else { throw AnnexDiagnosticsFailure.cancelled }
         exportLease = lease; success = true
-        return Export(lease: lease, file: url, records: count, retainedMilliseconds: UInt64(max(0, end - origin)))
+        return Export(lease: lease, file: url, records: statistics.records, retainedMilliseconds: UInt64(max(0, end - origin)))
+    }
+    /// Called once per process even when detailed capture is disabled. A previous
+    /// process cannot hold a live app-owned export lease after restart.
+    public func cleanupOrphanedExports() throws {
+        try AnnexPerformanceFilePolicy.checkIOThread()
+        guard !cleanedOrphans else { return }
+        for name in [Self.exportFilename, "export.tmp"] {
+            let url = directory.appendingPathComponent(name)
+            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        }
+        cleanedOrphans = true
     }
     public func clear() throws {
+        try AnnexPerformanceFilePolicy.checkIOThread()
         epoch &+= 1; exportLease = nil
         for index in 0..<Self.segments where FileManager.default.fileExists(atPath: file(index).path) { try FileManager.default.removeItem(at: file(index)) }
         let exported = directory.appendingPathComponent(Self.exportFilename)
         if FileManager.default.fileExists(atPath: exported.path) { try FileManager.default.removeItem(at: exported) }
         let replacement = directory.appendingPathComponent("export.tmp")
         if FileManager.default.fileExists(atPath: replacement.path) { try FileManager.default.removeItem(at: replacement) }
+        if FileManager.default.fileExists(atPath: directory.path) { try AnnexDiagnosticsBaseStorage.synchronizeDirectory(directory) }
         sequence = 0; segment = 0; size = 0; loaded = false
     }
 }

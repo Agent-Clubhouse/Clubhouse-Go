@@ -30,8 +30,31 @@ nonisolated public enum AnnexDiagnosticsRecordCodec {
             guard stall.startMilliseconds >= 0, stall.startMilliseconds <= 253_402_300_799_999,
                   stall.durationMilliseconds >= 100 else { throw AnnexDiagnosticsFailure.corrupt }
         case .resources(let resource): guard (-1...3).contains(resource.thermal) else { throw AnnexDiagnosticsFailure.corrupt }
+        case .update(let update):
+            guard update.projection.count >= 0, update.application.count >= 0,
+                  update.projection.maxMicroseconds <= update.projection.totalMicroseconds,
+                  update.application.maxMicroseconds <= update.application.totalMicroseconds,
+                  (update.projectionObservation == .measured) == (update.projection.count > 0),
+                  (update.applicationObservation == .measured) == (update.application.count > 0) else { throw AnnexDiagnosticsFailure.corrupt }
+        case .overflow(let overflow):
+            guard overflow.byKind.count == AnnexDetailedPerformanceRecord.LossKind.allCases.count else { throw AnnexDiagnosticsFailure.corrupt }
         default: break
         }
         return value
     }
+    public static func records(_ plain: Data, header: AnnexDiagnosticsChunkCodec.Header) throws -> [AnnexDetailedPerformanceRecord] {
+        guard header.kind == .stored, let generation = header.generation, let expectedBounds = header.bounds else { throw AnnexDiagnosticsFailure.corrupt }
+        var records: [AnnexDetailedPerformanceRecord] = []; records.reserveCapacity(256)
+        var bounds = AnnexDiagnosticsChunkCodec.Bounds(first: .max, last: 0)
+        try lines(plain) { line in
+            let record = try decode(line)
+            guard record.captureGeneration == generation else { throw AnnexDiagnosticsFailure.mixedGeneration }
+            guard record.sequence == header.firstOrdinal + UInt64(records.count), record.sequence <= header.lastOrdinal else { throw AnnexDiagnosticsFailure.corrupt }
+            bounds.include(record); records.append(record)
+        }
+        guard records.count == Int(header.lastOrdinal - header.firstOrdinal + 1),
+              bounds.firstMilliseconds == expectedBounds.firstMilliseconds, bounds.lastMilliseconds == expectedBounds.lastMilliseconds else { throw AnnexDiagnosticsFailure.corrupt }
+        return records
+    }
+
 }

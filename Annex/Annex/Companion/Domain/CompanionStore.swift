@@ -67,6 +67,8 @@ import Observation
     }
 
     func conversationChrome(for target: CompanionTarget) -> CompanionConversationChrome { conversationState(for: target).chrome }
+    /// Read-only instrumentation lookup; never mounts or creates a state/projection.
+    func performanceSessionID(for target: CompanionTarget) -> String? { conversations[target]?.sessionID }
 
     private func synchronizeConversationState(for target: CompanionTarget) {
         CompanionStreamWork.record?(.conversationSync)

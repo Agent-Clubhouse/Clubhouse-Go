@@ -422,3 +422,15 @@ only during interval capture. No UI, callback, task, transport or teardown owner
 stored; its explicit empty nonisolated deinit only releases values. The writer is a
 separate actor. App integration uses enums and value ViewModifiers, with no new
 actor-isolated class or change to existing class storage/captures.
+
+
+Detailed local diagnostics (#1276) adds `AnnexDiagnosticsCaptureFence` in the
+nonisolated Transport package. It owns an `NSLock` and a `UInt64` generation;
+all mutation/read access is locked. Its tokens retain that scalar fence owner,
+which retains no token, callback, task, UI object or file handle, so there is no
+cycle or thread-affine teardown. Its explicit empty nonisolated deinit only
+releases the lock. The single production fence is process-lifetime; internal
+constructors isolate fixture stores from each other's Clear probes. The detailed
+writer remains an actor, and its export file writer is a value holding a file
+handle with explicit finish/cancel on the owning off-main caller. No new
+actor-isolated app class or UI teardown waiver is added.

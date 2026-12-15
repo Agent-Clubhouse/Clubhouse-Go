@@ -224,17 +224,10 @@ def perform(settings, runner, exporter_factory=TypedExporter, staging_parent=STA
                 exporter.request("commit")
                 if not artifact.is_file() or artifact.is_symlink() or artifact.stat().st_size > EXPORT_LIMIT:
                     raise Failure("oversized")
-                # Exclusive creation avoids replacing any user-owned existing file.
-                descriptor = os.open(settings.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                completed = False
-                try:
-                    with os.fdopen(descriptor, "wb") as output, artifact.open("rb") as source:
-                        shutil.copyfileobj(source, output, 64 * 1024)
-                        output.flush(); os.fsync(output.fileno())
-                    completed = True
-                finally:
-                    if not completed:
-                        settings.output.unlink(missing_ok=True)
+                # Atomic exclusive publication on the local staging filesystem.
+                # A hard link adds no second 32MiB copy and never overwrites an
+                # existing user file. Cross-filesystem destinations fail closed.
+                os.link(artifact, settings.output, follow_symlinks=False)
             finally:
                 exporter.close()
                 runner.close()

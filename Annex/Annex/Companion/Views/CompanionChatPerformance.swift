@@ -77,19 +77,26 @@ import ClubhouseTransport
     }
     private static func frame() {
         let now = CACurrentMediaTime()
-        guard active, UIApplication.shared.applicationState == .active,
-              (AnnexTelemetry.shared.isEnabled && (scrolling || now - lastEdit < 1)) || CompanionDetailedPerformance.frameObservationRequested else {
+        let legacyActive = AnnexTelemetry.shared.isEnabled && (scrolling || now - lastEdit < 1)
+        let detailedActive = CompanionDetailedPerformance.frameObservationRequested
+        guard active, UIApplication.shared.applicationState == .active, legacyActive || detailedActive else {
             displayLink?.isPaused = true; lastCallback = nil; detailedLastCallback = nil; return
         }
-        let detailedNow = DispatchTime.now().uptimeNanoseconds
-        CompanionDetailedPerformance.frame(now: detailedNow,
-            previous: detailedLastCallback, expectedMicroseconds: UInt64((displayLink?.duration ?? (1.0 / 60)) * 1_000_000))
-        if let previous = lastCallback, AnnexTelemetry.shared.isEnabled {
-            AnnexTelemetry.shared.recordPerformance(.chatDisplayLinkCallbackGap, durationMs: (now - previous) * 1_000,
-                messageCount: messages, visibleRows: visible, laidOutRows: laidOut)
-        }
-        detailedLastCallback = detailedNow
-        lastCallback = now
+        if detailedActive {
+            let detailedNow = DispatchTime.now().uptimeNanoseconds
+            CompanionDetailedPerformance.frame(now: detailedNow, previous: detailedLastCallback,
+                expectedMicroseconds: UInt64((displayLink?.duration ?? (1.0 / 60)) * 1_000_000))
+            detailedLastCallback = detailedNow
+        } else { detailedLastCallback = nil }
+        // Sharing a display link must not extend the existing telemetry capture:
+        // stream-only detailed samples stay local, even when telemetry is enabled.
+        if legacyActive {
+            if let previous = lastCallback {
+                AnnexTelemetry.shared.recordPerformance(.chatDisplayLinkCallbackGap, durationMs: (now - previous) * 1_000,
+                    messageCount: messages, visibleRows: visible, laidOutRows: laidOut)
+            }
+            lastCallback = now
+        } else { lastCallback = nil }
     }
     /// No stored state or UI ownership; the process-lifetime target delegates on the main thread.
     private final class DisplayTarget: NSObject {

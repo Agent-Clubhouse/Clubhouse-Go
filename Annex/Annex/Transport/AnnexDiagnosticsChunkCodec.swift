@@ -1,0 +1,135 @@
+import Foundation
+#if canImport(Compression)
+import Compression
+#endif
+
+/// Strict fixed framing shared by persistence and the Mac helper. Private stored
+/// headers contain generation/time bounds for metadata-only scans. Export headers
+/// have no slots for those private fields, so they cannot reveal absolute clocks.
+nonisolated public enum AnnexDiagnosticsChunkCodec {
+    public enum Kind: Sendable, Equatable { case stored, exported }
+    public struct Bounds: Sendable {
+        public var firstMilliseconds: Int64
+        public var lastMilliseconds: Int64
+        public init(first: Int64, last: Int64) { firstMilliseconds = first; lastMilliseconds = last }
+        public mutating func include(_ record: AnnexDetailedPerformanceRecord) {
+            firstMilliseconds = min(firstMilliseconds, record.unixMilliseconds)
+            lastMilliseconds = max(lastMilliseconds, record.unixMilliseconds)
+            switch record.payload {
+            case .stall(let stall): firstMilliseconds = min(firstMilliseconds, stall.startMilliseconds)
+            case .interval(let interval): for stall in interval.stalls { firstMilliseconds = min(firstMilliseconds, stall.unixMilliseconds) }
+            default: break
+            }
+        }
+    }
+    public struct Header: Sendable {
+        public let kind: Kind
+        public let compressed: Bool
+        public let encodedBytes: Int
+        public let decodedBytes: Int
+        public let firstOrdinal: UInt64
+        public let lastOrdinal: UInt64
+        public let bounds: Bounds?
+        public let generation: AnnexDiagnosticsCaptureGeneration?
+        public let payloadOffset: UInt64
+        public let endOffset: UInt64
+    }
+    private static func payload(_ plain: Data) -> (Data, UInt8) {
+        #if canImport(Compression)
+        var compressed = Data(count: plain.count + 64)
+        let count = compressed.withUnsafeMutableBytes { output in
+            plain.withUnsafeBytes { input in
+                compression_encode_buffer(output.baseAddress!.assumingMemoryBound(to: UInt8.self), output.count,
+                    input.baseAddress!.assumingMemoryBound(to: UInt8.self), input.count, nil, COMPRESSION_ZLIB)
+            }
+        }
+        if count > 0 && count < plain.count { compressed.count = count; return (compressed, 1) }
+        #endif
+        return (plain, 0)
+    }
+    private static func append(_ value: UInt64, bytes: Int, to data: inout Data) {
+        for shift in stride(from: 0, to: bytes * 8, by: 8) { data.append(UInt8(truncatingIfNeeded: value >> shift)) }
+    }
+    private static func encode(_ plain: Data, first: UInt64, last: UInt64, bounds: Bounds?, generation: AnnexDiagnosticsCaptureGeneration?) throws -> Data {
+        guard !plain.isEmpty, plain.count <= AnnexDiagnosticsRecordCodec.chunkBytes, plain.last == 10 else { throw AnnexDiagnosticsFailure.oversized }
+        let (encoded, flag) = payload(plain)
+        let stored = generation != nil
+        var result = Data(stored ? [68, 76, 71, 51, flag] : [68, 71, 69, 51, flag])
+        append(UInt64(encoded.count), bytes: 4, to: &result); append(UInt64(plain.count), bytes: 4, to: &result)
+        append(first, bytes: 8, to: &result); append(last, bytes: 8, to: &result)
+        if let generation, let bounds {
+            guard bounds.firstMilliseconds >= 0, bounds.lastMilliseconds >= bounds.firstMilliseconds,
+                  bounds.lastMilliseconds <= 253_402_300_799_999 else { throw AnnexDiagnosticsFailure.corrupt }
+            append(UInt64(bounds.firstMilliseconds), bytes: 8, to: &result)
+            append(UInt64(bounds.lastMilliseconds), bytes: 8, to: &result)
+            result.append(contentsOf: generation.opaqueBytes)
+        }
+        result.append(encoded); return result
+    }
+    public static func encodeStored(_ plain: Data, first: UInt64, last: UInt64, bounds: Bounds, generation: AnnexDiagnosticsCaptureGeneration) throws -> Data {
+        try encode(plain, first: first, last: last, bounds: bounds, generation: generation)
+    }
+    static func encodeExport(_ plain: Data, first: UInt64, last: UInt64) throws -> Data {
+        try encode(plain, first: first, last: last, bounds: nil, generation: nil)
+    }
+    /// A short final header/payload is uncommitted and ignored. Bad committed
+    /// framing/length/version fails with a fixed category before any inflation.
+    public static func header(handle: FileHandle, offset: UInt64, limit: UInt64, kind: Kind) throws -> Header? {
+        let length: UInt64 = kind == .stored ? 61 : 29
+        guard offset <= limit, limit - offset >= length else { return nil }
+        try handle.seek(toOffset: offset)
+        guard let bytes = try handle.read(upToCount: Int(length)), bytes.count == Int(length) else { return nil }
+        let magic: [UInt8] = kind == .stored ? [68, 76, 71, 51] : [68, 71, 69, 51]
+        guard Array(bytes.prefix(4)) == magic else { throw AnnexDiagnosticsFailure.unsupportedSchema }
+        func number(_ position: Int, _ count: Int) -> UInt64 {
+            (0..<count).reduce(0) { $0 | (UInt64(bytes[position + $1]) << (8 * $1)) }
+        }
+        let encoded = number(5, 4), decoded = number(9, 4), first = number(13, 8), last = number(21, 8)
+        guard bytes[4] <= 1, encoded > 0, decoded > 0,
+              encoded <= AnnexDiagnosticsRecordCodec.chunkBytes, decoded <= AnnexDiagnosticsRecordCodec.chunkBytes,
+              last >= first, last - first < 256, kind != .stored || first > 0,
+              bytes[4] != 0 || encoded == decoded else { throw AnnexDiagnosticsFailure.oversized }
+        let payload = offset + length
+        guard encoded <= limit - payload else { return nil }
+        let bounds: Bounds?, generation: AnnexDiagnosticsCaptureGeneration?
+        if kind == .stored {
+            let minimum = number(29, 8), maximum = number(37, 8)
+            guard minimum <= maximum, maximum <= 253_402_300_799_999 else { throw AnnexDiagnosticsFailure.corrupt }
+            bounds = .init(first: Int64(minimum), last: Int64(maximum))
+            generation = .init(opaqueBytes: Array(bytes[45..<61]))
+        } else { bounds = nil; generation = nil }
+        return Header(kind: kind, compressed: bytes[4] == 1, encodedBytes: Int(encoded), decodedBytes: Int(decoded),
+            firstOrdinal: first, lastOrdinal: last, bounds: bounds, generation: generation,
+            payloadOffset: payload, endOffset: payload + encoded)
+    }
+    public static func decode(_ header: Header, handle: FileHandle) throws -> Data {
+        try handle.seek(toOffset: header.payloadOffset)
+        guard let payload = try handle.read(upToCount: header.encodedBytes), payload.count == header.encodedBytes else { throw AnnexDiagnosticsFailure.corrupt }
+        if !header.compressed { return payload }
+        #if canImport(Compression)
+        // The raw-buffer API silently truncates when dst is too small. One guard
+        // byte plus the stream END/source-consumed checks reject that case and
+        // trailing compressed data, while allocation stays <=512KiB+1.
+        let stream = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
+        guard compression_stream_init(stream, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else { stream.deallocate(); throw AnnexDiagnosticsFailure.corrupt }
+        defer { compression_stream_destroy(stream); stream.deallocate() }
+        var output = Data(count: header.decodedBytes + 1)
+        let status = output.withUnsafeMutableBytes { destination in
+            payload.withUnsafeBytes { source in
+                stream.pointee.dst_ptr = destination.baseAddress!.assumingMemoryBound(to: UInt8.self)
+                stream.pointee.dst_size = destination.count
+                stream.pointee.src_ptr = source.baseAddress!.assumingMemoryBound(to: UInt8.self)
+                stream.pointee.src_size = source.count
+                return compression_stream_process(stream, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
+            }
+        }
+        guard stream.pointee.dst_size > 0 else { throw AnnexDiagnosticsFailure.oversized }
+        guard status == COMPRESSION_STATUS_END, stream.pointee.src_size == 0,
+              output.count - stream.pointee.dst_size == header.decodedBytes else { throw AnnexDiagnosticsFailure.corrupt }
+        output.count = header.decodedBytes
+        return output
+        #else
+        throw AnnexDiagnosticsFailure.unsupportedSchema
+        #endif
+    }
+}
