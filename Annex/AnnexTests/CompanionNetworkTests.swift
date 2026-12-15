@@ -113,6 +113,35 @@ private actor NetworkServiceTransport: AnnexTransporting {
         #expect(runtime.service.hasRegistration(paired), "A stale empty read must preserve the newer pairing")
     }
 
+    @Test func staleRegistrationReadCannotReinstallAForgottenHost() async throws {
+        let desktop = try AnnexClientIdentity.ephemeral()
+        let io = try NetworkRuntimeIO(desktop: desktop,
+                                      view: .init(version: 1, joined: false, members: [], removals: []))
+        let registry = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: MemoryAnnexPairingStore(),
+                                              pairingIO: { _, _ in io })
+        let host = try TrustedAnnexHost(endpoint: AnnexEndpoint(host: "127.0.0.1", port: 7432),
+                                       verifiedHostID: desktop.fingerprint,
+                                       verifiedCertificatePin: AnnexCertificatePin(sha256: desktop.certificateFingerprint))
+        let paired = try await registry.pair(host: host, pin: "123456", alias: "Forget fixture", persistence: .persistent)
+        let runtime = CompanionRuntime(registry: registry, persistsDrafts: false)
+        await runtime.service.register(paired)
+        defer { runtime.service.remove(hostID: paired.host.hostID); runtime.store.stop() }
+        let reads = NetworkRegistrationReadGate([paired])
+        defer { reads.release() }
+        let first = Task { await runtime.syncNetworkRegistrations(readRegistrations: reads.read) }
+        for await _ in reads.entered { break }
+
+        try await runtime.forget(hostID: paired.host.hostID)
+        #expect(await registry.all().isEmpty)
+        #expect(!runtime.service.registeredHostIDs.contains(paired.host.hostID))
+        reads.latest = []
+        reads.release()
+        await first.value
+        #expect(reads.count == 1, "Forget does not queue a hidden follow-up sync")
+        #expect(!runtime.service.registeredHostIDs.contains(paired.host.hostID),
+                "A stale pre-Forget read must not resurrect the forgotten transport")
+    }
+
     @Test func authenticatedNetworkEventAndEveryReconnectReadReachMembership() async throws {
         let service = CompanionLiveService()
         let transport = NetworkServiceTransport(offersNetwork: true, network: view())

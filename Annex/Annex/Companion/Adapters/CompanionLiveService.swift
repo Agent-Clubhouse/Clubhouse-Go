@@ -13,8 +13,8 @@ import ClubhouseTransport
     private var voicePairings: [String: AnnexTransportRegistry.Registration] = [:]
     /// Hosts with a pairing in progress (see `beginPairing`): no transport is installed for them until it settles.
     private var pairingHolds: [String: Int] = [:]
-    /// Per host, bumped when a pairing starts and when it ends. A registration read from the registry before a
-    /// pairing (see `pairingSnapshot`) is stale once its host's generation moves and is refused without teardown.
+    /// Per host, bumped when a pairing starts/ends or a host is removed. A registration read before one of
+    /// these lifecycle changes (see `pairingSnapshot`) is stale and is refused without teardown.
     private var pairingGenerations: [String: Int] = [:]
     /// The lease of each installed transport. Retiring it refuses every later call through that transport,
     /// including from holders outside `transports` (icon fetcher, archive readers, terminals, suspended work).
@@ -269,11 +269,11 @@ import ClubhouseTransport
         return true
     }
     /// What callers that register registrations read from the registry capture BEFORE that read: a pairing of a
-    /// host that starts or ends after it makes such a registration stale, however long the caller suspends.
+    /// host that starts or ends, or removal of that host, makes the registration stale while the caller suspends.
     struct PairingSnapshot: Sendable, Equatable { fileprivate let generations: [String: Int] }
     func pairingSnapshot() -> PairingSnapshot { .init(generations: pairingGenerations) }
     /// True when a registration read after `snapshot` may still be installed: no pairing of its host started or
-    /// ended since, and none is in progress.
+    /// ended since, the host has not been removed, and no pairing is in progress.
     func isCurrent(_ snapshot: PairingSnapshot, hostID: String) -> Bool {
         pairingHolds[hostID] == nil && snapshot.generations[hostID, default: 0] == pairingGenerations[hostID, default: 0]
     }
@@ -1467,6 +1467,8 @@ import ClubhouseTransport
     }
 
     func remove(hostID: String) {
+        // Forget/endSession must invalidate registrations captured by an earlier sync read.
+        pairingGenerations[hostID, default: 0] += 1
         registrationIntents.removeValue(forKey: hostID)
         roleOperations = roleOperations.filter { $0.key.hostID != hostID }
         workflowOperations = workflowOperations.filter { $0.key.hostID != hostID }
