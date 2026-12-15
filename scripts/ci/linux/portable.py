@@ -98,6 +98,26 @@ def _local_tag(tag):
     return tag.rsplit('}', 1)[-1].lower()
 
 
+def parse_discovery(listed):
+    """Extract canonical dotted qualified test IDs (matching xUnit `classname.name`) from `swift test list`."""
+    discovered = []
+    seen = set()
+    for line in listed.splitlines():
+        entry = line.strip()
+        if not re.match(r'^[\w.]+(?:/[\w.]+)*\([^\n]*\)$', entry):
+            continue
+        qualified = entry.replace('/', '.')
+        if qualified not in seen:
+            seen.add(qualified)
+            discovered.append(qualified)
+    return discovered
+
+
+def _bare_name(qualified):
+    match = re.search(r'(?:^|\.)(\w+)\s*\(', qualified)
+    return match.group(1) if match else None
+
+
 def parse_xunit(documents):
     """Parse structured xUnit XML documents written by Swift Testing / SwiftPM."""
     result = {
@@ -107,15 +127,18 @@ def parse_xunit(documents):
         'suite_failures': 0,
         'suite_errors': 0,
         'suite_skipped': 0,
+        'passed_cases': [],
         'passed_names': [],
         'failed_cases': [],
         'skipped_cases': [],
+        'duplicate_cases': [],
         'unparsed_cases': [],
     }
     if not documents:
         result['error'] = 'No structured xUnit XML file produced'
         return result
 
+    seen_cases = set()
     for doc in documents:
         if not doc or not doc.strip():
             result['error'] = 'Empty xUnit XML file'
@@ -155,25 +178,33 @@ def parse_xunit(documents):
                     continue
                 raw_name = case.attrib.get('name', '')
                 classname = case.attrib.get('classname', '')
-                qualified = f'{classname}/{raw_name}' if classname else raw_name
+                qualified = f'{classname}.{raw_name}' if classname else raw_name
                 match = re.match(r'^(\w+)\s*\(', raw_name)
                 if not match:
                     result['unparsed_cases'].append(qualified)
                     continue
+                if qualified in seen_cases:
+                    result['duplicate_cases'].append(qualified)
+                    continue
+                seen_cases.add(qualified)
                 child_tags = {_local_tag(child.tag) for child in case}
                 if 'failure' in child_tags or 'error' in child_tags:
                     result['failed_cases'].append(qualified)
                 elif 'skipped' in child_tags:
                     result['skipped_cases'].append(qualified)
                 else:
+                    result['passed_cases'].append(qualified)
                     result['passed_names'].append(match.group(1))
 
-    executed_cases = len(result['passed_names']) + len(result['failed_cases'])
+    executed_cases = len(result['passed_cases']) + len(result['failed_cases'])
     if result['suite_count'] == 0:
         result['error'] = 'xUnit XML contained no testsuite elements'
         return result
     if result['unparsed_cases']:
         result['error'] = f"Unparseable xUnit testcase names: {', '.join(result['unparsed_cases'][:5])}"
+        return result
+    if result['duplicate_cases']:
+        result['error'] = f"Duplicate xUnit testcase records: {', '.join(result['duplicate_cases'][:5])}"
         return result
     if result['suite_skipped'] == 0 and not result['skipped_cases'] and result['suite_tests'] != executed_cases:
         result['error'] = f"xUnit testsuite tests count ({result['suite_tests']}) != testcase elements ({executed_cases})"
@@ -184,13 +215,17 @@ def parse_xunit(documents):
 
 def test_verdict(row, listed, expected, xunit_documents):
     # Base runtime completion on Swift Testing's structured xUnit XML instead of scraping console text,
-    # which can drop lines under concurrent output on Linux. Count declarations and independent passing
-    # testcase records: two equal bare names require two discovered functions AND two passing records.
+    # which can drop lines under concurrent output on Linux. Match every discovered qualified ID
+    # (`classname.name`) to a distinct passing testcase record so duplicate records or another suite's
+    # same-named test can never stand in for a missing test.
     counts = Counter(expected)
-    missing = [name for name, count in counts.items()
-               if len(re.findall(r'\b' + re.escape(name) + r'\(', listed)) < count]
+    discovered = parse_discovery(listed)
+    discovered_counts = Counter(name for q in discovered if (name := _bare_name(q)))
+    missing = [name for name, count in counts.items() if discovered_counts[name] < count]
     xunit = parse_xunit(xunit_documents)
+    passed_qualified = set(xunit['passed_cases'])
     passed_counts = Counter(xunit['passed_names'])
+    runtime_missing_qualified = [q for q in discovered if q not in passed_qualified]
     runtime_missing = [name for name, count in counts.items() if passed_counts[name] < count]
     passed = (
         row['exit_code'] == 0
@@ -201,17 +236,20 @@ def test_verdict(row, listed, expected, xunit_documents):
         and xunit['suite_skipped'] == 0
         and not xunit['failed_cases']
         and not xunit['skipped_cases']
-        and len(xunit['passed_names']) >= len(expected)
+        and not xunit['duplicate_cases']
+        and len(xunit['passed_cases']) >= len(expected)
     )
     verdict = {
-        'passed': passed and not missing and not runtime_missing,
+        'passed': passed and not missing and not runtime_missing and not runtime_missing_qualified,
         'missing_declarations': missing,
         'runtime_missing_declarations': runtime_missing,
+        'runtime_missing_qualified': runtime_missing_qualified,
         'test_run_passed': passed,
         'expected_declarations': len(expected),
+        'discovered_declarations': len(discovered),
         'xunit_valid': xunit['valid'],
         'xunit_tests': xunit['suite_tests'],
-        'xunit_passed': len(xunit['passed_names']),
+        'xunit_passed': len(xunit['passed_cases']),
         'xunit_failed': len(xunit['failed_cases']),
         'xunit_skipped': len(xunit['skipped_cases']),
         'xunit_errors': xunit['suite_errors'],

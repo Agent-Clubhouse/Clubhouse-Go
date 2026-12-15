@@ -122,14 +122,29 @@ class PortableControls(unittest.TestCase):
         receipt = self.prepare()
         self.assertEqual(receipt['expected_declarations'], ['actual', 'actual'])
         good = {'exit_code': 0, 'test_summaries': []}
-        listing = 'First/actual()\nSecond/actual()'
+        listing = 'Mod.First/actual()\nMod.Second/actual()'
         one = self.xunit('<testcase classname="Mod.First" name="actual()" time="0.001" />')
+        duplicate_first = self.xunit(
+            '<testcase classname="Mod.First" name="actual()" time="0.001" />',
+            '<testcase classname="Mod.First" name="actual()" time="0.001" />',
+        )
+        wrong_second_suite = self.xunit(
+            '<testcase classname="Mod.First" name="actual()" time="0.001" />',
+            '<testcase classname="Mod.Other" name="actual()" time="0.001" />',
+        )
         two = self.xunit(
             '<testcase classname="Mod.First" name="actual()" time="0.001" />',
             '<testcase classname="Mod.Second" name="actual()" time="0.001" />',
         )
         self.assertFalse(portable.test_verdict(good, listing, ['actual', 'actual'], [one])['passed'])
-        self.assertFalse(portable.test_verdict(good, 'First/actual()', ['actual', 'actual'], [two])['passed'])
+        dup_verdict = portable.test_verdict(good, listing, ['actual', 'actual'], [duplicate_first])
+        self.assertFalse(dup_verdict['passed'], dup_verdict)
+        self.assertFalse(dup_verdict['xunit_valid'])
+        self.assertIn('Mod.Second.actual()', dup_verdict['runtime_missing_qualified'])
+        wrong_verdict = portable.test_verdict(good, listing, ['actual', 'actual'], [wrong_second_suite])
+        self.assertFalse(wrong_verdict['passed'], wrong_verdict)
+        self.assertIn('Mod.Second.actual()', wrong_verdict['runtime_missing_qualified'])
+        self.assertFalse(portable.test_verdict(good, 'Mod.First/actual()', ['actual', 'actual'], [two])['passed'])
         self.assertTrue(portable.test_verdict(good, listing, ['actual', 'actual'], [two])['passed'])
 
     def test_comments_not_declared_and_real_parameterized_names_are(self):
@@ -138,15 +153,15 @@ class PortableControls(unittest.TestCase):
     def test_nonempty_passing_discovered_run_required(self):
         good = {'exit_code': 0, 'test_summaries': []}
         ok_xml = self.xunit('<testcase classname="Mod.Suite" name="actual()" time="0.001" />')
-        self.assertTrue(portable.test_verdict(good, 'Suite/actual()', ['actual'], [ok_xml])['passed'])
+        self.assertTrue(portable.test_verdict(good, 'Mod.Suite/actual()', ['actual'], [ok_xml])['passed'])
         for row, listing, docs in [
-            ({'exit_code': 1, 'test_summaries': []}, 'Suite/actual()', [ok_xml]),
-            (good, 'Suite/actual()', []),
-            (good, 'Suite/actual()', ['']),
-            (good, 'Suite/actual()', ['<broken']),
-            (good, 'Suite/actual()', [self.xunit(tests=0)]),
-            (good, 'Suite/actual()', [self.xunit('<testcase classname="Mod.Suite" name="actual()" time="0.001" />', tests=2)]),
-            (good, 'Suite/someOtherTest()', [ok_xml]),
+            ({'exit_code': 1, 'test_summaries': []}, 'Mod.Suite/actual()', [ok_xml]),
+            (good, 'Mod.Suite/actual()', []),
+            (good, 'Mod.Suite/actual()', ['']),
+            (good, 'Mod.Suite/actual()', ['<broken']),
+            (good, 'Mod.Suite/actual()', [self.xunit(tests=0)]),
+            (good, 'Mod.Suite/actual()', [self.xunit('<testcase classname="Mod.Suite" name="actual()" time="0.001" />', tests=2)]),
+            (good, 'Mod.Suite/someOtherTest()', [ok_xml]),
         ]:
             with self.subTest(row=row, listing=listing, docs=docs):
                 self.assertFalse(portable.test_verdict(row, listing, ['actual'], docs)['passed'])
@@ -154,7 +169,7 @@ class PortableControls(unittest.TestCase):
     def test_discovered_but_disabled_failed_or_missing_in_xunit_is_not_passing(self):
         good = {'exit_code': 0, 'test_summaries': []}
         param_xml = self.xunit('<testcase classname="Mod.Suite" name="actual(cols:)" time="0.001" />')
-        self.assertTrue(portable.test_verdict(good, 'Suite/actual(cols:)', ['actual'], [param_xml])['passed'])
+        self.assertTrue(portable.test_verdict(good, 'Mod.Suite/actual(cols:)', ['actual'], [param_xml])['passed'])
         for xml in [
             self.xunit('<testcase classname="Mod.Suite" name="actual()"><skipped>disabled</skipped></testcase>', tests=0, skipped=1),
             self.xunit('<testcase classname="Mod.Suite" name="actual()"><failure message="boom" /></testcase>', failures=1),
@@ -167,24 +182,25 @@ class PortableControls(unittest.TestCase):
             ),
         ]:
             with self.subTest(xml=xml):
-                self.assertFalse(portable.test_verdict(good, 'Suite/actual()', ['actual'], [xml])['passed'])
+                self.assertFalse(portable.test_verdict(good, 'Mod.Suite/actual()', ['actual'], [xml])['passed'])
 
     def test_console_log_loss_does_not_fail_when_structured_xunit_and_empty_xctest_companion_pass(self):
         # Mirrors merge-queue run 49601291907 where console output missed passed lines while Swift Testing passed all tests.
         empty_xctest = self.xunit(tests=0)
         st_xml = self.xunit(
             '<testcase classname="ClubhouseTransportTests" name="first()" time="0.001" />',
-            '<testcase classname="ClubhouseTransportTests" name="second()" time="0.001" />',
+            '<testcase classname="ClubhouseTransportTests.SuiteA" name="second(x:)" time="0.001" />',
         )
         verdict = portable.test_verdict(
             {'exit_code': 0, 'test_summaries': []},
-            'ClubhouseTransportTests/first()\nClubhouseTransportTests/second()',
+            '[0/1] Planning build\nClubhouseTransportTests.first()\nClubhouseTransportTests.SuiteA/second(x:)',
             ['first', 'second'],
             [st_xml, empty_xctest],
         )
         self.assertTrue(verdict['passed'], verdict)
         self.assertEqual(verdict['xunit_passed'], 2)
         self.assertEqual(verdict['runtime_missing_declarations'], [])
+        self.assertEqual(verdict['runtime_missing_qualified'], [])
 
     def test_stale_xunit_is_removed_before_running_tests(self):
         results = self.root / 'results'
@@ -210,7 +226,7 @@ class PortableControls(unittest.TestCase):
         scope = {'selected': [{'path': 'source.swift', 'copy': 'copy.swift', 'sha256': 'original'}], 'expected_declarations': ['actual']}
         ok_xml = self.xunit('<testcase classname="Mod" name="actual()" time="0.001" />')
         def fake_run(command, log):
-            log.write_text('actual()\n')
+            log.write_text('Mod.actual()\n')
             if '--xunit-output' in command:
                 (results / 'xunit-swift-testing.xml').write_text(ok_xml)
             return {'name': 'fake', 'exit_code': 0, 'seconds': 0, 'tests_executed': 1, 'test_summaries': [('1', '1', 'passed')]}
