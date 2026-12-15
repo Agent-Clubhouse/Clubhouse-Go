@@ -1,0 +1,59 @@
+# Local performance log
+
+Release and Debug record bounded, content-free performance diagnostics on the phone.
+Settings → Connection diagnostics → Review local performance log freezes a local
+export in the existing review/share sheet. Clear captured diagnostics clears this
+ring as well as the existing traces. No network sink, enrollment coupling, automatic
+upload, Framebriar attachment, or SDK/report-format change is involved.
+
+The actor stores four 200 KiB JSONL segments plus a 32-byte random salt under
+Application Support/LocalPerformance, excluded from backups. Retained data is at
+most 800 KiB + 32 bytes; an atomic replacement temporarily adds at most 200 KiB.
+The salt stays on the phone across launches and clear operations; it is never exported.
+Chat keys are the first 128 bits of HMAC-SHA256 over length-prefixed host, project and agent
+identifiers with that salt. Raw identifiers are used only as in-memory dictionary
+keys and HMAC inputs. Unknown kinds/providers become fixed `unknown` values.
+
+Each foreground interval is nominally 10 seconds (2-second scheduling tolerance),
+with a final partial interval on inactivity. A visible quiet chat still emits zeros.
+Counters measure SwiftUI body evaluations, not rendered display frames. Mounted-row
+counts use transcript-entry appear/disappear, including retained lazy entries.
+Sizes count message text, tool-output text and notices in UTF-8; non-text/card
+metadata and images are not included. Pending flags and counts include all loaded
+items. Arrays have stable index vocabularies listed below.
+
+| Field | Recorded value |
+| --- | --- |
+| schema, unixMilliseconds, intervalMilliseconds | Version, interval end epoch time, elapsed monotonic time |
+| screen | Fixed visible-screen category; unadopted surfaces are `other` |
+| chat | Two numeric halves of the salted opaque key, absent for app-wide records |
+| agentKind | unknown, durable, quick, dispatcher |
+| provider | unknown, codex, claude, copilot, gemini, antigravity |
+| redraws | Counts in order: chat, transcript, footer, card |
+| events | Counts in order: other, sessionStarted, userMessage, assistantMessage, textDelta, streamFinished, toolStart, toolOutput, toolEnd, approval, question, usage, status, queue, history, sessionInfo, sessionState, turnStarted, turnEnded, sessionEnded, queueRemoved, permissionResolved, questionResolved, plan, planDocument, subagent, notice, error, modelChanged, modeChanged, commandsAvailable |
+| work | Timings in order: eventApplication, transcriptProjection, wireProjection; each has count, totalMicroseconds, maxMicroseconds |
+| state | streaming, approvalPending, questionPending, scrolledUp, keyboardOpen, mountedRows, lowPower, thermal, transcriptItems, transcriptBytes, toolOutputs, toolOutputBytes, largestItemBytes |
+| stalls | Start epoch milliseconds, duration milliseconds, fixed screen and activity; at most 20 per chat/app interval, then droppedStalls counts overflow |
+| stalls.activity | snapshotApply, eventApply, transcriptProjection, layout, unknown |
+| workspace | App-wide snapshotCount, snapshotBytes, decode/apply/catalog timings (count/total/max microseconds), restRefreshCount |
+
+Snapshot count/bytes/decode timing are recorded at transport decoding. Snapshot
+application sums synchronous segments on either side of the icon-loading await,
+excluding suspended/network time. Catalog timing covers synchronous applyCatalog;
+REST refresh count is an attempted full projects/agents pass, not every HTTP request.
+There are no host identifiers in these app-wide counters.
+
+The observer measures recovered main-run-loop wake-to-sleep spans over 100 ms. It
+adds no timer/display link and is removed while inactive/backgrounded. A scoped
+synchronous operation of at least 100 ms can label a stall; otherwise attribution
+is `unknown`. Layout is reserved and never guessed from body evaluations. A hang
+that never returns cannot be recorded by this recovery-based observer. Interval
+sampling uses a cancellable foreground task, never a background execution lease.
+All encoding, directory/salt operations, rotation, export reads and deletion run on
+the writer actor. Numeric snapshot ingress uses a lock with no file work inside it.
+
+Validation includes distinctive content/identity fixtures against encoded records,
+salt stability/separation, rotation/clear/backup exclusion, paused background
+collection, recovered-run-loop stalls and logging-on/off streaming CPU samples.
+CPU budget samples report the incremental main-thread milliseconds per second at
+60 incoming events per second; device performance remains outside simulator proof.

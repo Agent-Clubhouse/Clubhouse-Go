@@ -411,3 +411,10 @@ leg's peer is closed exactly once, its timers are cancelled and its hooks cleare
 shutdown releases the primary leg, CallKit and audio. Only CompanionRuntime's reviewed surface and deinit body change.
 
 Narrowly observed root settings (#1204) add `CompanionRootSettings` (`main_actor_task`: five `Bool` values, `UserDefaults`, and an optional `nonisolated(unsafe)` MainActor Sendable `observerCleanup` closure written once in `init` and cleared in `stop()`; its nonisolated `deinit` transfers `observerCleanup` by value into `Task { @MainActor in ... }` to remove its `NotificationCenter` observer without capturing `self`). `CompanionRuntime` adds `rootSettings` and retains it in its deferred MainActor cleanup task, calling `rootSettings.stop()` right after `terminationCleanup?()` before any await. `CompanionStore` adds one value-only `Bool` (`hasHosts`).
+
+Local performance logging (#1270) adds `AnnexPerformanceIngress` in the nonisolated
+Transport package. Its NSLock guards a Bool and numeric-only Workspace value
+(counts and Timing scalars). It owns no callback, task, UI object or disk handle;
+its explicit empty nonisolated deinit performs no teardown. The writer is a
+separate actor. App integration uses enums and value ViewModifiers, with no new
+actor-isolated class or change to existing class storage/captures.

@@ -168,6 +168,7 @@ struct CompanionConversationView: View, Equatable {
         #if DEBUG
         let _ = CompanionConversationBuildProbe.record?(.body, target)
         #endif
+        let _ = CompanionPerformance.redraw(.chat, target: target)
         Group {
             if isVisible != false || isPrewarming { content }
             else { Color.clear }
@@ -175,6 +176,7 @@ struct CompanionConversationView: View, Equatable {
         #if DEBUG
         .transformEnvironment(\.companionLayoutProbe) { $0 = $0?.scoped(isPrewarming ? "warm:\(target.agentID)" : target.agentID) }
         #endif
+        .companionPerformanceChat(target: target, visible: !isPrewarming && (isVisible ?? true))
         .onChange(of: isVisible) { _, visible in
             if visible == false {
                 store.flushDrafts()
@@ -875,6 +877,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
         #if DEBUG
         let _ = CompanionConversationBuildProbe.record?(.timeline, target)
         #endif
+        let _ = CompanionPerformance.redraw(.transcript, target: target)
         let rows = store.transcriptTimelineRows(for: target)
         let viewport = readingViewport
         let renderScope = CompanionStreamRenderIntent.Scope(target: target, sessionID: conversation.sessionID)
@@ -923,7 +926,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
                 let hintRowID = CompanionContentReference.hintRowID(in: rows, richContentAvailable: entryState.richContentAvailable)
                 ForEach(entries) { entry in
                     VStack(alignment: .leading, spacing: 22) {
-                        self.entry(entry, items)
+                        self.entry(entry, items).modifier(CompanionPerformanceRow(target: target))
                         if entry.endsRow && entry.rowID == hintRowID { CompanionContentHint(message: entryState.richContentUnavailableMessage) }
                     }
                     .padding(.top, entry.id == entries.first?.id && !hasTimelineHeader && window.hiddenCount == 0 ? 0 : entry.spacingBefore)

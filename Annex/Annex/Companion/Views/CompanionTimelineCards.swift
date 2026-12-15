@@ -12,6 +12,7 @@ extension EnvironmentValues {
 }
 
 struct CompanionMessageView: View, Equatable {
+    @Environment(\.companionPerformanceTarget) private var performanceTarget
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.message == rhs.message && lhs.slice == rhs.slice && lhs.canRetry == rhs.canRetry
             && lhs.canRemoveQueued == rhs.canRemoveQueued && (lhs.removeQueued == nil) == (rhs.removeQueued == nil)
@@ -29,6 +30,7 @@ struct CompanionMessageView: View, Equatable {
 
     /// Like the desktop: agent replies have no author label; your messages sit on the right with their source.
     var body: some View {
+        let _ = CompanionPerformance.redraw(.card, target: performanceTarget)
         #if DEBUG
         let _ = CompanionConversationBuildProbe.recordMessage?(message.id)
         #endif
@@ -423,6 +425,7 @@ struct CompanionCodeBlock: View {
 }
 
 struct CompanionToolCard: View, Equatable {
+    @Environment(\.companionPerformanceTarget) private var performanceTarget
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.tool == rhs.tool && lhs.tool.hasRawEqualFileInputs(to: rhs.tool) && lhs.expansion === rhs.expansion
     }
@@ -431,6 +434,7 @@ struct CompanionToolCard: View, Equatable {
     @Environment(\.companionPalette) private var palette
     private var expanded: Bool { expansion.open ?? tool.outputOpenByDefault }
     var body: some View {
+        let _ = CompanionPerformance.redraw(.card, target: performanceTarget)
         VStack(alignment: .leading, spacing: 10) {
             if tool.requiresAttention {
                 header
@@ -654,6 +658,7 @@ struct CompanionToolGroupCard: View, Equatable {
 }
 
 struct CompanionApprovalCard: View, Equatable {
+    @Environment(\.companionPerformanceTarget) private var performanceTarget
     /// Stable value identity for the `respond` closure so settled approval cards short-circuit
     /// SwiftUI re-evaluation when inputs have not changed (Refs #1241).
     struct ActionSource: Hashable {
@@ -687,6 +692,7 @@ struct CompanionApprovalCard: View, Equatable {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
+        let _ = CompanionPerformance.redraw(.card, target: performanceTarget)
         #if DEBUG
         let _ = CompanionConversationBuildProbe.recordApprovalCard?(approval.id)
         #endif
@@ -860,9 +866,11 @@ struct CompanionApprovalActions: View {
 /// summary is pending or couldn't be written. Display only. The desktop offers View transcript only on the computer
 /// that ran the call, so this card has none (#1033).
 struct CompanionVoiceCallCardView: View {
+    @Environment(\.companionPerformanceTarget) private var performanceTarget
     let card: CompanionVoiceCallCard
     @Environment(\.companionPalette) private var palette
     var body: some View {
+        let _ = CompanionPerformance.redraw(.card, target: performanceTarget)
         #if DEBUG
         let _ = CompanionConversationBuildProbe.recordVoiceCall?(card)
         #endif

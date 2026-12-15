@@ -385,12 +385,14 @@ import Observation
         let projection = CompanionTimelineProjection(); timelineProjections[target] = projection; return projection
     }
     func timelineRows(for target: CompanionTarget) -> [CompanionTimelineRow] {
-        timelineProjection(for: target).rows(for: conversation(for: target))
+        let performanceStart = CompanionPerformance.begin(); defer { CompanionPerformance.end(.transcriptProjection, target: target, since: performanceStart) }
+        return timelineProjection(for: target).rows(for: conversation(for: target))
     }
     /// Transcript-scoped rows that observe `structuralRevision` so pure in-place streaming deltas
     /// feed the off-main markdown worker directly and wake the transcript once on receipt (Refs #1252).
     func transcriptTimelineRows(for target: CompanionTarget) -> [CompanionTimelineRow] {
-        timelineProjection(for: target).rows(for: transcriptConversation(for: target))
+        let performanceStart = CompanionPerformance.begin(); defer { CompanionPerformance.end(.transcriptProjection, target: target, since: performanceStart) }
+        return timelineProjection(for: target).rows(for: transcriptConversation(for: target))
     }
 
     @ObservationIgnored private var readingBookmarks: [CompanionTarget: CompanionReadingBookmark] = [:]
@@ -2660,6 +2662,7 @@ import Observation
     }
 
     func apply(_ event: CompanionEvent) {
+        let performanceStart = CompanionPerformance.begin(); defer { CompanionPerformance.applied(event, since: performanceStart) }
         guard !isShutDown else { return }
         switch event {
         case .textDelta(let target, let id, _, _): narrowConversationUpdate = (target, .delta(id))

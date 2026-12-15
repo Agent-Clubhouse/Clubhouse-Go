@@ -76,7 +76,7 @@ struct CompanionSettingsSections: View {
         CompanionFeedbackSettings(model: feedback, initialCapture: initialCapture, compact: true)
         CompanionVoiceSettingsSection(store: store)
         Section("Advanced") {
-            NavigationLink { CompanionDiagnosticsView(exporter: exporter) } label: {
+            NavigationLink { CompanionDiagnosticsView(exporter: exporter, store: store) } label: {
                 CompanionSettingsRowLabel("Connection diagnostics", symbol: "waveform.path.ecg", tone: .secondary)
             }.accessibilityIdentifier("settings-connection-diagnostics")
             NavigationLink {

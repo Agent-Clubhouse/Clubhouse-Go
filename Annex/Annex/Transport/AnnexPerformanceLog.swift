@@ -1,0 +1,215 @@
+import Foundation
+import CryptoKit
+
+/// Deliberately closed wire vocabulary. No record field accepts free-form text, IDs or content.
+nonisolated public struct AnnexPerformanceRecord: Codable, Sendable {
+    public enum Screen: String, Codable, Sendable { case other, chat, home, dispatcher, needsYou, agents, search, project, settings, feedback, diagnostics, terminal, content }
+    public enum AgentKind: String, Codable, Sendable { case unknown, durable, quick, dispatcher }
+    public enum Provider: String, Codable, Sendable { case unknown, codex, claude, copilot, gemini, antigravity }
+    public enum Part: Int, CaseIterable, Codable, Sendable { case chat, transcript, footer, card }
+    public enum Work: Int, CaseIterable, Codable, Sendable { case eventApplication, transcriptProjection, wireProjection }
+    public enum Event: Int, CaseIterable, Codable, Sendable {
+        case other, sessionStarted, userMessage, assistantMessage, textDelta, streamFinished, toolStart, toolOutput, toolEnd, approval, question, usage, status, queue, history
+        case sessionInfo, sessionState, turnStarted, turnEnded, sessionEnded, queueRemoved, permissionResolved, questionResolved, plan, planDocument, subagent, notice, error, modelChanged, modeChanged, commandsAvailable
+        public init(wireKind: String?) {
+            self = switch wireKind {
+            case "session_started": .sessionStarted
+            case "session_info": .sessionInfo
+            case "session_state": .sessionState
+            case "turn_started": .turnStarted
+            case "turn_ended": .turnEnded
+            case "session_ended": .sessionEnded
+            case "user_message": .userMessage
+            case "assistant_message", "agent_message": .assistantMessage
+            case "agent_message_chunk", "text_delta", "assistant_delta": .textDelta
+            case "stream_finished", "message_end", "assistant_done": .streamFinished
+            case "tool_call", "tool_start", "tool_started": .toolStart
+            case "tool_call_update", "tool_output": .toolOutput
+            case "tool_end", "tool_completed": .toolEnd
+            case "permission_request", "approval_request": .approval
+            case "permission_resolved", "approval_response": .permissionResolved
+            case "question": .question
+            case "question_resolved", "question_answer": .questionResolved
+            case "usage": .usage
+            case "status", "turn_start", "turn_end": .status
+            case "queue_state": .queue
+            case "queue_removed": .queueRemoved
+            case "plan": .plan
+            case "plan_document": .planDocument
+            case "subagent": .subagent
+            case "notice": .notice
+            case "error": .error
+            case "model_changed": .modelChanged
+            case "mode_changed": .modeChanged
+            case "commands_available": .commandsAvailable
+            default: .other
+            }
+        }
+    }
+    public struct ChatID: Codable, Sendable, Hashable {
+        private let high: UInt64
+        private let low: UInt64
+        /// Length-prefix components to avoid ambiguous identities. Salt never enters a record.
+        public init(salt: Data, host: String, project: String = "", agent: String) {
+            let input = Data("\(host.utf8.count):\(host)\(project.utf8.count):\(project)\(agent.utf8.count):\(agent)".utf8)
+            let digest = Array(HMAC<SHA256>.authenticationCode(for: input, using: SymmetricKey(data: salt)))
+            high = digest.prefix(8).reduce(0) { ($0 << 8) | UInt64($1) }
+            low = digest.dropFirst(8).prefix(8).reduce(0) { ($0 << 8) | UInt64($1) }
+        }
+    }
+    public struct Timing: Codable, Sendable {
+        public var count = 0
+        public var totalMicroseconds: UInt64 = 0
+        public var maxMicroseconds: UInt64 = 0
+        public init() {}
+        public mutating func add(nanoseconds: UInt64) {
+            let us = nanoseconds / 1_000
+            count += 1; totalMicroseconds &+= us; maxMicroseconds = max(maxMicroseconds, us)
+        }
+    }
+    public struct State: Codable, Sendable {
+        public var streaming = false
+        public var approvalPending = false
+        public var questionPending = false
+        public var scrolledUp = false
+        public var keyboardOpen = false
+        public var mountedRows = 0
+        public var lowPower = false
+        /// ProcessInfo.ThermalState raw value, -1 if unavailable.
+        public var thermal = -1
+        public var transcriptItems = 0
+        public var transcriptBytes = 0
+        public var toolOutputs = 0
+        public var toolOutputBytes = 0
+        public var largestItemBytes = 0
+        public init() {}
+    }
+    public enum Activity: String, Codable, Sendable { case snapshotApply, eventApply, transcriptProjection, layout, unknown }
+    public struct Workspace: Codable, Sendable {
+        public var snapshotCount = 0
+        public var snapshotBytes = 0
+        public var decode = Timing()
+        public var apply = Timing()
+        public var catalog = Timing()
+        public var restRefreshCount = 0
+        public init() {}
+        public var isEmpty: Bool { snapshotCount == 0 && apply.count == 0 && catalog.count == 0 && restRefreshCount == 0 }
+    }
+    public var workspace: Workspace?
+    public var schema = 1
+    public var unixMilliseconds: Int64
+    public var intervalMilliseconds = 0
+    public var screen: Screen = .other
+    public var chat: ChatID?
+    public var agentKind: AgentKind = .unknown
+    public var provider: Provider = .unknown
+    public var redraws = Array(repeating: 0, count: Part.allCases.count)
+    public var events = Array(repeating: 0, count: Event.allCases.count)
+    public var work = Array(repeating: Timing(), count: Work.allCases.count)
+    public var state = State()
+    /// Recovered run-loop stalls. Bounded independently of event/redraw counts.
+    public struct Stall: Codable, Sendable {
+        public var unixMilliseconds: Int64
+        public var durationMilliseconds: Int
+        public var screen: Screen
+        public var activity: Activity
+        public init(milliseconds: Int, screen: Screen, activity: Activity = .unknown) {
+            self.unixMilliseconds = Int64(Date().timeIntervalSince1970 * 1_000) - Int64(milliseconds)
+            self.durationMilliseconds = milliseconds; self.screen = screen; self.activity = activity
+        }
+    }
+    public var stalls: [Stall] = []
+    public var droppedStalls = 0
+    public init(at: Date = Date(), chat: ChatID? = nil) {
+        unixMilliseconds = Int64(at.timeIntervalSince1970 * 1_000); self.chat = chat
+    }
+}
+
+/// One serial off-main owner for salt, encoding, rotation, export and deletion. Never a telemetry sink.
+public actor AnnexPerformanceLog {
+    public static let shared = AnnexPerformanceLog()
+    public static let segmentBytes = 200 * 1_024
+    public static let segments = 4
+    private let directory: URL
+    private var segment = 0
+    public init(directory: URL? = nil) {
+        self.directory = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("LocalPerformance", isDirectory: true)
+    }
+    private func prepare() throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var url = directory
+        var values = URLResourceValues(); values.isExcludedFromBackup = true
+        try url.setResourceValues(values)
+    }
+    public func salt() throws -> Data {
+        try prepare()
+        let url = directory.appendingPathComponent("salt")
+        if let bytes = try? Data(contentsOf: url), bytes.count == 32 { return bytes }
+        var rng = SystemRandomNumberGenerator()
+        let bytes = Data((0..<32).map { _ in UInt8.random(in: .min ... .max, using: &rng) })
+        try bytes.write(to: url, options: .atomic)
+        return bytes
+    }
+    private func file(_ index: Int) -> URL { directory.appendingPathComponent("performance-\(index).jsonl") }
+    public func append(_ records: [AnnexPerformanceRecord]) throws {
+        try prepare()
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        for var record in records.prefix(33) {
+            record.stalls = Array(record.stalls.prefix(20))
+            var line = try encoder.encode(record); line.append(10)
+            guard line.count <= Self.segmentBytes else { continue }
+            var previous = (try? Data(contentsOf: file(segment))) ?? Data()
+            if previous.count + line.count > Self.segmentBytes {
+                segment = (segment + 1) % Self.segments
+                previous = Data()
+            }
+            previous.append(line)
+            try previous.write(to: file(segment), options: .atomic)
+        }
+    }
+    /// Called only by the user's review/share control. Salt is never exported.
+    public func export() throws -> Data {
+        var result = Data()
+        for index in 0..<Self.segments {
+            if let bytes = try? Data(contentsOf: file(index)), bytes.count <= Self.segmentBytes { result.append(bytes) }
+        }
+        return result
+    }
+    public func clear() throws {
+        for index in 0..<Self.segments {
+            if FileManager.default.fileExists(atPath: file(index).path) { try FileManager.default.removeItem(at: file(index)) }
+        }
+    }
+}
+
+/// Cross-executor numeric ingress. The lock protects only scalars; never holds content,
+/// callbacks, UI objects or disk handles. Off-main ARC teardown has no side effects.
+nonisolated public final class AnnexPerformanceIngress: @unchecked Sendable {
+    public static let shared = AnnexPerformanceIngress()
+    private let lock = NSLock()
+    private var active = false
+    private var workspace = AnnexPerformanceRecord.Workspace()
+    public init() {}
+    nonisolated deinit {}
+    public func setActive(_ value: Bool) {
+        lock.withLock { active = value; if !value { workspace = .init() } }
+    }
+    public func snapshotDecoded(bytes: Int, nanoseconds: UInt64) {
+        lock.withLock {
+            guard active else { return }
+            workspace.snapshotCount += 1; workspace.snapshotBytes += bytes
+            workspace.decode.add(nanoseconds: nanoseconds)
+        }
+    }
+    public func snapshotApplied(nanoseconds: UInt64) {
+        lock.withLock { if active { workspace.apply.add(nanoseconds: nanoseconds) } }
+    }
+    public func catalogRebuilt(nanoseconds: UInt64) {
+        lock.withLock { if active { workspace.catalog.add(nanoseconds: nanoseconds) } }
+    }
+    public func restRefresh() { lock.withLock { if active { workspace.restRefreshCount += 1 } } }
+    public func drain() -> AnnexPerformanceRecord.Workspace {
+        lock.withLock { let value = workspace; workspace = .init(); return value }
+    }
+}

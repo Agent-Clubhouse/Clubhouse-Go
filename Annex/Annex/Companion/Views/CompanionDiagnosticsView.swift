@@ -3,9 +3,10 @@ import ClubhouseTransport
 
 /// Explicit capture, reviewed local export and separately consented collector export.
 struct CompanionDiagnosticsView: View {
+    private let store: CompanionStore?
     private let exporter: AnnexOTLPExporter?
     @State private var exportHealth: AnnexOTLPExporter.Health?
-    init(exporter: AnnexOTLPExporter? = nil) { self.exporter = exporter }
+    init(exporter: AnnexOTLPExporter? = nil, store: CompanionStore? = nil) { self.exporter = exporter; self.store = store }
     @State private var settings = AnnexDiagnosticSettings.shared
     @State private var snapshot = AnnexTelemetry.shared.snapshot()
     @State private var callStarts = CompanionSystemCallReceiptLog.entries
@@ -45,9 +46,23 @@ struct CompanionDiagnosticsView: View {
                         reviewedExport = String(decoding: try AnnexTelemetry.shared.exportJSON(), as: UTF8.self)
                     } catch { exportError = true }
                 }.disabled(snapshot.records.isEmpty)
+                Button("Review local performance log") {
+                    Task {
+                        if let store {
+                            let records = CompanionPerformance.drain(store: store, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled,
+                                                                     thermal: ProcessInfo.processInfo.thermalState.rawValue)
+                            try? await AnnexPerformanceLog.shared.append(records)
+                        }
+                        do { reviewedExport = String(decoding: try await AnnexPerformanceLog.shared.export(), as: UTF8.self) }
+                        catch { exportError = true }
+                    }
+                }
+                Text("Chat performance counts, sizes and stalls stay on this device in a rotating 1 MB log. No chat content or names. Review and share only when you choose; never sent as automatic telemetry.")
+                    .font(.caption).foregroundStyle(.secondary)
                 Button("Clear captured diagnostics", role: .destructive) {
                     CompanionUIActions.record(.clearDiagnostics, on: .connectionDiagnostics)
-                    settings.clear(); reviewedExport = nil; refresh()
+                    settings.clear(); CompanionPerformance.clear(); reviewedExport = nil; refresh()
+                    Task { try? await AnnexPerformanceLog.shared.clear() }
                 }
             }
             Section("Recent operations") {
@@ -89,6 +104,7 @@ struct CompanionDiagnosticsView: View {
             }
         }
         .navigationTitle("Diagnostics")
+        .companionTelemetryScreen(.connectionDiagnostics)
         .toolbar {
             Button("Refresh", systemImage: "arrow.clockwise") {
                 CompanionUIActions.record(.refresh, on: .connectionDiagnostics)

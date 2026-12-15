@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct CompanionQuestionCard: View {
+    @Environment(\.companionPerformanceTarget) private var performanceTarget
     let question: CompanionQuestion
     var canRespond: Bool
     var actionsArePinned = false
@@ -10,6 +11,7 @@ struct CompanionQuestionCard: View {
     @Environment(\.companionPalette) private var palette
 
     var body: some View {
+        let _ = CompanionPerformance.redraw(.card, target: performanceTarget)
         VStack(alignment: .leading, spacing: 16) {
             Label(title, systemImage: "questionmark.bubble.fill").font(.headline).foregroundStyle(Color(palette.warning))
             if let message = question.desktopAnswerMessage {
