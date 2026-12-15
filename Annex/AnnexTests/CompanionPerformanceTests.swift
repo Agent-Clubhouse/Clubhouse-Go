@@ -35,10 +35,11 @@ import ClubhouseTransport
         await CompanionPerformance.activate(true)
         CompanionPerformance.visibleTarget = target
         defer { CompanionPerformance.enabled = true; CompanionPerformance.visibleTarget = nil; store.stop() }
+        XCTAssertTrue(Thread.isMainThread)
         let iterations = 2_000
         func cpu() -> Double {
             var time = timespec()
-            clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time)
+            XCTAssertEqual(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time), 0)
             return Double(time.tv_sec) * 1_000 + Double(time.tv_nsec) / 1_000_000
         }
         func sample(_ enabled: Bool) -> Double {

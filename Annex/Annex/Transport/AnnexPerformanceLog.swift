@@ -159,13 +159,19 @@ public actor AnnexPerformanceLog {
             record.stalls = Array(record.stalls.prefix(20))
             var line = try encoder.encode(record); line.append(10)
             guard line.count <= Self.segmentBytes else { continue }
-            var previous = (try? Data(contentsOf: file(segment))) ?? Data()
-            if previous.count + line.count > Self.segmentBytes {
+            let url = file(segment)
+            let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue ?? 0
+            if size + line.count > Self.segmentBytes {
                 segment = (segment + 1) % Self.segments
-                previous = Data()
+                try line.write(to: file(segment), options: .atomic)
+            } else if FileManager.default.fileExists(atPath: url.path) {
+                let handle = try FileHandle(forWritingTo: url)
+                defer { try? handle.close() }
+                try handle.seekToEnd()
+                try handle.write(contentsOf: line)
+            } else {
+                try line.write(to: url, options: .atomic)
             }
-            previous.append(line)
-            try previous.write(to: file(segment), options: .atomic)
         }
     }
     /// Called only by the user's review/share control. Salt is never exported.
