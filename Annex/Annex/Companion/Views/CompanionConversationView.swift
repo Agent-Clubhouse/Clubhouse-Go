@@ -740,7 +740,8 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
     #endif
     /// How many of the newest timeline entries are laid out; Show earlier messages adds a page.
     @State private var shownEntries = CompanionTimelineWindow.pageSize
-    @State private var renderedSnapshots = CompanionDeferredMarkdown.ScopedPresentation()
+    @State private var liveSnapshots = CompanionTranscriptLiveSnapshots()
+    @State private var sectionCache = CompanionTranscriptSectionCache()
     @State private var renderIntent = CompanionStreamRenderIntent()
     @State private var mountID = UUID()
     @State private var hasInitializedMount = false
@@ -804,7 +805,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         let rows = store.timelineRows(for: target)
         let viewport = readingViewport
         let renderScope = CompanionStreamRenderIntent.Scope(target: target, sessionID: conversation.sessionID)
-        let renderPresentation = renderIntent.beginFrame(scope: renderScope, receipt: renderedSnapshots)
+        let renderPresentation = renderIntent.beginFrame(scope: renderScope, receipt: liveSnapshots.scoped)
         let window = openingWindowStartID.flatMap { CompanionTimelineWindow(rows: rows, startingAt: $0, limit: windowEndLimit ?? .max, deferred: renderPresentation, intent: renderIntent) }
             ?? CompanionTimelineWindow(rows: rows, limit: shownEntries, retaining: followLatest ? nil : readingBookmark.position.entryID, deferred: renderPresentation, intent: renderIntent)
         let renderInputs = renderIntent.endFrame()
@@ -849,31 +850,28 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                 let expansion = store.transcriptExpansion(for: target)
                 let hintRowID = CompanionContentReference.hintRowID(in: rows, richContentAvailable: entryState.richContentAvailable)
                 let allQueuePositions = CompanionChatActivity.approvalQueuePositions(in: items)
-                let split = CompanionTimelineWindow.splitSettledPrefix(entries)
+                let structuralEntries = entries.map(\.structuralNormalized)
                 let leadingRemovesTopPadding = !hasTimelineHeader && window.hiddenCount == 0
-                if !split.settled.isEmpty {
-                    let settledHintRowID = hintRowID.flatMap { id in
-                        split.settled.contains(where: { $0.endsRow && $0.rowID == id }) ? id : nil
-                    }
-                    let settledQueuePositions = CompanionTranscriptEntrySection.filteredQueuePositions(allQueuePositions, for: split.settled)
-                    CompanionTranscriptEntrySection(
-                        isSettled: true, store: store, target: target, entries: split.settled,
-                        removesLeadingTopPadding: leadingRemovesTopPadding, hintRowID: settledHintRowID,
-                        entryCapabilities: entryCapabilities, entryState: entryState,
-                        expansion: expansion, queuePositions: settledQueuePositions
-                    ).equatable()
+                let visibleHintRowID = hintRowID.flatMap { id in
+                    structuralEntries.contains(where: { $0.endsRow && $0.rowID == id }) ? id : nil
                 }
-                if !split.tail.isEmpty {
-                    let tailHintRowID = hintRowID.flatMap { id in
-                        split.tail.contains(where: { $0.endsRow && $0.rowID == id }) ? id : nil
-                    }
-                    let tailQueuePositions = CompanionTranscriptEntrySection.filteredQueuePositions(allQueuePositions, for: split.tail)
+                let visibleQueuePositions = CompanionTranscriptEntrySection.filteredQueuePositions(allQueuePositions, for: structuralEntries)
+                let sectionRevision = sectionCache.update(
+                    entries: structuralEntries,
+                    removesLeadingTopPadding: leadingRemovesTopPadding,
+                    hintRowID: visibleHintRowID,
+                    queuePositions: visibleQueuePositions
+                )
+                if !structuralEntries.isEmpty {
                     CompanionTranscriptEntrySection(
-                        isSettled: false, store: store, target: target, entries: split.tail,
-                        removesLeadingTopPadding: split.settled.isEmpty && leadingRemovesTopPadding,
-                        hintRowID: tailHintRowID,
-                        entryCapabilities: entryCapabilities, entryState: entryState,
-                        expansion: expansion, queuePositions: tailQueuePositions
+                        revision: sectionRevision,
+                        cache: sectionCache,
+                        store: store,
+                        target: target,
+                        entryCapabilities: entryCapabilities,
+                        entryState: entryState,
+                        expansion: expansion,
+                        liveSnapshots: liveSnapshots
                     ).equatable()
                 }
                 CompanionTranscriptEndSpacer(horizontalPadding: horizontalPadding, navigationClearance: navigationClearance,
@@ -1038,7 +1036,11 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         .scrollEdgeEffectStyle(.soft, for: .bottom)
         .scrollDismissesKeyboard(.interactively)
         .accessibilityIdentifier("companion-transcript")
-        .modifier(CompanionStreamingTimelineRender(scope: renderScope, inputs: renderInputs, snapshots: $renderedSnapshots))
+        .modifier(CompanionStreamingTimelineRender(
+            scope: renderScope,
+            inputs: renderInputs,
+            snapshots: Binding(get: { liveSnapshots.scoped }, set: { liveSnapshots.scoped = $0 })
+        ))
         #if DEBUG
         .onAppear {
             CompanionReadingRestoreProbe.positionController?(target, { offset in
@@ -1518,10 +1520,47 @@ private struct CompanionTranscriptLatest: View {
     }
 }
 
-/// Closure-free `Equatable` transcript section so settled rows skip `ForEach` and body evaluation
-/// during streaming even when `AttributeGraph`'s `TypeDescriptorCache` is cold (#1149, #1229).
-/// Returns `ForEach` directly (no wrapping `VStack`) so rows remain direct children of the parent
-/// `.scrollTargetLayout()` `VStack` for reading anchors, `ScrollViewReader`, and VoiceOver order.
+/// Observable holder for deferred streaming Markdown receipts so only live streaming slice rows
+/// subscribe to render updates while settled rows stay untouched inside the single `ForEach` (#1229).
+@MainActor @Observable private final class CompanionTranscriptLiveSnapshots {
+    var scoped: CompanionDeferredMarkdown.ScopedPresentation = .init()
+    nonisolated deinit {}
+}
+
+/// Non-observable structural snapshot holder for the single transcript `ForEach` (#1149, #1229).
+/// Keeps every stored field of `CompanionTranscriptEntrySection` bit-for-bit identical across
+/// streaming chunks so even a cold `AttributeGraph` `TypeDescriptorCache` skips settled rows,
+/// without splitting settled and tail rows across two `ForEach` containers (preserving row identity
+/// and local `@State` across every row type).
+@MainActor private final class CompanionTranscriptSectionCache {
+    var revision: UInt64 = 0
+    var entries: [CompanionTimelineEntry] = []
+    var removesLeadingTopPadding: Bool = false
+    var hintRowID: String? = nil
+    var queuePositions: [String: String] = [:]
+    nonisolated deinit {}
+
+    func update(entries: [CompanionTimelineEntry], removesLeadingTopPadding: Bool,
+                hintRowID: String?, queuePositions: [String: String]) -> UInt64 {
+        if self.entries != entries
+            || self.removesLeadingTopPadding != removesLeadingTopPadding
+            || self.hintRowID != hintRowID
+            || self.queuePositions != queuePositions {
+            self.entries = entries
+            self.removesLeadingTopPadding = removesLeadingTopPadding
+            self.hintRowID = hintRowID
+            self.queuePositions = queuePositions
+            revision &+= 1
+        }
+        return revision
+    }
+}
+
+/// Single closure-free `Equatable` transcript section (#1149, #1229).
+/// Every settled and streaming row stays in one `ForEach` directly under the `.scrollTargetLayout()`
+/// `VStack` so rows never change structural identity or remount when turns finish or new rows arrive,
+/// while streaming text/render updates leave `revision` and all stored properties bit-for-bit
+/// unchanged so `ForEach` and settled rows do zero work even on a cold `TypeDescriptorCache`.
 private struct CompanionTranscriptEntrySection: View, Equatable {
     static func filteredQueuePositions(_ all: [String: String], for entries: [CompanionTimelineEntry]) -> [String: String] {
         guard !all.isEmpty else { return [:] }
@@ -1531,33 +1570,33 @@ private struct CompanionTranscriptEntrySection: View, Equatable {
         }
         return result
     }
-    let isSettled: Bool
+    let revision: UInt64
+    let cache: CompanionTranscriptSectionCache
     let store: CompanionStore
     let target: CompanionTarget
-    let entries: [CompanionTimelineEntry]
-    let removesLeadingTopPadding: Bool
-    let hintRowID: String?
     let entryCapabilities: CompanionCapabilities
     let entryState: CompanionTranscriptEntryState
     let expansion: CompanionTranscriptExpansion
-    let queuePositions: [String: String]
+    let liveSnapshots: CompanionTranscriptLiveSnapshots
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.isSettled == rhs.isSettled
+        lhs.revision == rhs.revision
+            && lhs.cache === rhs.cache
             && lhs.store === rhs.store
             && lhs.target == rhs.target
-            && lhs.entries == rhs.entries
-            && lhs.removesLeadingTopPadding == rhs.removesLeadingTopPadding
-            && lhs.hintRowID == rhs.hintRowID
             && lhs.entryCapabilities == rhs.entryCapabilities
             && lhs.entryState == rhs.entryState
             && lhs.expansion === rhs.expansion
-            && lhs.queuePositions == rhs.queuePositions
+            && lhs.liveSnapshots === rhs.liveSnapshots
     }
 
     var body: some View {
+        let entries = cache.entries
+        let removesLeadingTopPadding = cache.removesLeadingTopPadding
+        let hintRowID = cache.hintRowID
+        let queuePositions = cache.queuePositions
         #if DEBUG
-        let _ = isSettled ? CompanionConversationBuildProbe.recordSettledSection?(target, entries.count) : nil
+        let _ = CompanionConversationBuildProbe.recordSettledSection?(target, entries.count)
         #endif
         return ForEach(entries) { entry in
             CompanionTranscriptEntryRow(
@@ -1569,11 +1608,82 @@ private struct CompanionTranscriptEntrySection: View, Equatable {
                 entryCapabilities: entryCapabilities,
                 entryState: entryState,
                 expansion: expansion,
-                approvalQueuePosition: entry.approvalID.flatMap { queuePositions[$0] }
+                approvalQueuePosition: entry.approvalID.flatMap { queuePositions[$0] },
+                liveSnapshots: liveSnapshots
             )
             .equatable()
             .id(entry.id)
         }
+    }
+}
+
+/// Renders an assistant reply slice in-place across both live streaming and settled states without
+/// changing view identity (#1229). Only while `isLive` is true does it read the live message from
+/// `store.conversation(for:)` and deferred Markdown snapshots from `liveSnapshots`.
+private struct CompanionLiveSliceRow: View {
+    let store: CompanionStore
+    let target: CompanionTarget
+    let baseMessage: CompanionMessage
+    let baseSlice: CompanionMessageSlice
+    let isLive: Bool
+    let entryCapabilities: CompanionCapabilities
+    let entryState: CompanionTranscriptEntryState
+    let expansion: CompanionTranscriptExpansion
+    let liveSnapshots: CompanionTranscriptLiveSnapshots
+
+    var body: some View {
+        let resolved = resolve()
+        let canRemoveQueued = entryState.canRemoveQueued
+        let hasRemoveQueuedAction = entryCapabilities.contains(.removeQueued)
+        #if DEBUG
+        let _ = CompanionTranscriptActionProbe.record?(target, resolved.message.id,
+            .queued(canRemove: canRemoveQueued, hasAction: hasRemoveQueuedAction))
+        #endif
+        CompanionMessageView(
+            message: resolved.message,
+            canRetry: entryState.canRetry,
+            canRemoveQueued: canRemoveQueued,
+            actions: .live(store: store, target: target, hasRemoveQueuedAction: hasRemoveQueuedAction),
+            slice: resolved.slice,
+            expansion: expansion
+        ).equatable()
+        if resolved.slice.isLast && resolved.message.role == .assistant {
+            CompanionContentLinks(references: CompanionContentReference.references(in: .message(resolved.message)))
+        }
+    }
+
+    private func resolve() -> (message: CompanionMessage, slice: CompanionMessageSlice) {
+        guard isLive else { return (baseMessage, baseSlice) }
+        let conversation = store.conversation(for: target)
+        var liveMessage = baseMessage
+        for item in conversation.items.reversed() {
+            if case .message(let candidate) = item, candidate.id == baseMessage.id {
+                liveMessage = candidate
+                break
+            }
+        }
+        let rowID = CompanionTimelineItem.message(liveMessage).id
+        let scope = CompanionStreamRenderIntent.Scope(target: target, sessionID: conversation.sessionID)
+        let scoped = liveSnapshots.scoped
+        let presentation = scoped.scope == scope ? scoped.value : .init()
+        if let snapshot = presentation.snapshots[rowID],
+           snapshot.key.source.generation == liveMessage.streamRevision.generation,
+           let matched = snapshot.slices.first(where: { $0.id == baseSlice.id }) {
+            var slice = matched
+            if matched.isLast && (snapshot.key.source != liveMessage.streamRevision || snapshot.key.streaming != liveMessage.isStreaming) {
+                slice.awaitingUpdate = true
+            }
+            return (liveMessage, slice)
+        }
+        let pending = CompanionMessageSlice(
+            id: baseSlice.id,
+            index: baseSlice.index,
+            isLast: baseSlice.isLast,
+            continuesBlock: baseSlice.continuesBlock,
+            blocks: [],
+            awaitingUpdate: true
+        )
+        return (liveMessage, pending)
     }
 }
 
@@ -1589,6 +1699,7 @@ private struct CompanionTranscriptEntryRow: View, Equatable {
     let entryState: CompanionTranscriptEntryState
     let expansion: CompanionTranscriptExpansion
     let approvalQueuePosition: String?
+    let liveSnapshots: CompanionTranscriptLiveSnapshots
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.store === rhs.store
@@ -1600,6 +1711,7 @@ private struct CompanionTranscriptEntryRow: View, Equatable {
             && lhs.entryState == rhs.entryState
             && lhs.expansion === rhs.expansion
             && lhs.approvalQueuePosition == rhs.approvalQueuePosition
+            && lhs.liveSnapshots === rhs.liveSnapshots
     }
 
     var body: some View {
@@ -1621,10 +1733,17 @@ private struct CompanionTranscriptEntryRow: View, Equatable {
         switch entry {
         case .row(let row): timelineRow(row)
         case .slice(let message, let slice):
-            messageView(message, slice: slice)
-            if slice.isLast && message.role == .assistant {
-                CompanionContentLinks(references: CompanionContentReference.references(in: .message(message)))
-            }
+            CompanionLiveSliceRow(
+                store: store,
+                target: target,
+                baseMessage: message,
+                baseSlice: slice,
+                isLive: message.isStreaming || slice.awaitingUpdate,
+                entryCapabilities: entryCapabilities,
+                entryState: entryState,
+                expansion: expansion,
+                liveSnapshots: liveSnapshots
+            )
         }
     }
 
@@ -1650,7 +1769,7 @@ private struct CompanionTranscriptEntryRow: View, Equatable {
         case .item(let item): timelineItem(item)
         case .desktopQuestions(let group):
             CompanionDesktopQuestionsCard(group: group, hostName: entryState.hostName)
-        case .tools(let tools): CompanionToolGroupCard(tools: tools, store: store, target: target)
+        case .tools(let tools): CompanionToolGroupCard(tools: tools, store: store, target: target).equatable()
         case .activity(let parts): CompanionActivityCard(parts: parts, expansion: expansion).equatable()
         case .routed(let message, let index):
             CompanionRoutedFragmentView(message: message, index: index, expansion: expansion)
@@ -1665,7 +1784,7 @@ private struct CompanionTranscriptEntryRow: View, Equatable {
                 CompanionContentLinks(references: CompanionContentReference.references(in: item))
             }
         case .tool(let tool):
-            CompanionToolCard(tool: tool, expansion: expansion.state(key: "tool:\(tool.id)"))
+            CompanionToolCard(tool: tool, expansion: expansion.state(key: "tool:\(tool.id)")).equatable()
             CompanionContentLinks(references: CompanionContentReference.references(in: item))
         case .approval(let approval):
             let rowCanRespond = entryState.canRespond
@@ -1675,9 +1794,10 @@ private struct CompanionTranscriptEntryRow: View, Equatable {
             CompanionApprovalCard(approval: approval, queuePosition: approvalQueuePosition,
                                   canRespond: rowCanRespond, actionsArePinned: true,
                                   persistentApprovals: entryState.persistentApprovals,
-                                  expansion: expansion.state(key: "approval:\(approval.id)")) { option in
+                                  expansion: expansion.state(key: "approval:\(approval.id)"),
+                                  actionSource: .init(storeIdentity: ObjectIdentifier(store), target: target)) { option in
                 Task { await store.respond(approval, option: option, target: target) }
-            }
+            }.equatable()
         case .question(let question):
             CompanionQuestionCard(question: question, canRespond: false, actionsArePinned: true) { answers in
                 Task { await store.answer(question, answers: answers, target: target) }

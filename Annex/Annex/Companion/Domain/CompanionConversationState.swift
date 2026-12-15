@@ -52,6 +52,12 @@ nonisolated struct CompanionConversationChrome: Equatable, Sendable {
 
 private extension CompanionConversationState.NarrowUpdate {
     var canAppend: Bool { if case .reply = self { true } else { false } }
+    var isMessageOnly: Bool {
+        switch self {
+        case .delta, .finished, .reply: true
+        case .tool: false
+        }
+    }
 }
 
 /// The store's conversations by agent. It remembers which one a write touched, so the work that follows a write
@@ -91,17 +97,45 @@ nonisolated struct CompanionConversations: Sendable {
     /// The newest message time here, observed apart from the history: ordering a list by activity is not redone for
     /// every streamed chunk, which keeps its message's time (#838).
     private(set) var latestMessageAt: Date?
-    /// A change to one message's text or streaming state, which leaves tools and decisions as they were.
-    enum NarrowUpdate { case delta(String), finished(String), reply(String, streaming: Bool) }
+    /// File paths extracted from completed tool outputs, keyed by tool ID.
+    /// Observed apart from `snapshot` so preview modifiers never subscribe to streaming text deltas,
+    /// and maintained incrementally so unchanged completed tools are never rescanned (Refs #1239).
+    private(set) var completedToolFilePaths: [String: [String]] = [:]
+    @ObservationIgnored private var completedToolOutputs: [String: String] = [:]
+    @ObservationIgnored private var completedToolFileImages: [String: [String]] = [:]
+    @ObservationIgnored private var hasDuplicateToolIDs: Bool = false
+    /// A change to one message's text/streaming state or a single tool upsert.
+    enum NarrowUpdate { case delta(String), finished(String), reply(String, streaming: Bool), tool(CompanionTool) }
 
     init(_ value: CompanionConversation?) {
         self.value = value
         chrome = .init(value ?? .init())
         latestMessageAt = value.flatMap { Self.latestMessageTime(in: $0.items) }
+        reconcileCompletedToolFilePaths(in: value?.items ?? [])
     }
 
     private static func latestMessageTime(in items: [CompanionTimelineItem]) -> Date? {
         items.compactMap { if case .message(let message) = $0 { message.timestamp } else { nil } }.max()
+    }
+
+    /// File references extracted from a single completed tool's output and any `.file` entries in `tool.images`.
+    nonisolated static func completedFilePaths(for tool: CompanionTool) -> [String] {
+        guard tool.state == .completed else { return [] }
+        let hasFileImage = tool.images.contains { if case .file = $0 { true } else { false } }
+        guard !(tool.output ?? "").isEmpty || hasFileImage else { return [] }
+        CompanionStreamWork.record?(.completedToolPathScan)
+        return CompanionContentReference.references(in: .tool(tool)).compactMap { reference in
+            guard case .file(let path) = reference else { return nil }
+            return path
+        }
+    }
+
+    private nonisolated static func fileImagePaths(in tool: CompanionTool) -> [String] {
+        guard !tool.images.isEmpty else { return [] }
+        return tool.images.compactMap { reference in
+            guard case .file(let path) = reference else { return nil }
+            return path
+        }
     }
 
     var snapshot: CompanionConversation { _ = revision; return value ?? .init() }
@@ -115,10 +149,11 @@ nonisolated struct CompanionConversations: Sendable {
            value.requiresResync == next.requiresResync, value.sessionID == next.sessionID { return }
         var nextChrome: CompanionConversationChrome
         var nextLatest = latestMessageAt
-        if let value, let next, value.itemsRevision == next.itemsRevision {
+        let itemsUnchanged = value != nil && next != nil && value?.itemsRevision == next?.itemsRevision
+        if itemsUnchanged, let next {
             // Sequence, load and error writes leave the history alone.
             nextChrome = .init(next, preservingItems: chrome)
-        } else if let value, let next, let update, !chrome.hasDuplicateMessageIDs,
+        } else if let value, let next, let update, update.isMessageOnly, !chrome.hasDuplicateMessageIDs,
                   next.items.count == value.items.count || (next.items.count == value.items.count + 1 && update.canAppend) {
             // A first delta that inserts a new row falls through, so the full projection reads it.
             let appended = next.items.count != value.items.count
@@ -138,9 +173,105 @@ nonisolated struct CompanionConversations: Sendable {
             nextChrome = .init(next ?? .init())
             nextLatest = next.flatMap { Self.latestMessageTime(in: $0.items) }
         }
+        if !itemsUnchanged {
+            if let update, update.isMessageOnly {
+                // Message text/streaming mutations never add, remove or modify tool items.
+            } else if case .tool(let tool)? = update, let value, let next, !hasDuplicateToolIDs,
+                      next.items.count == value.items.count || next.items.count == value.items.count + 1 {
+                updateCompletedToolFilePaths(for: tool)
+            } else {
+                reconcileCompletedToolFilePaths(in: next?.items ?? [])
+            }
+        }
         value = next
         if chrome != nextChrome { chrome = nextChrome }
         if latestMessageAt != nextLatest { latestMessageAt = nextLatest }
         revision &+= 1
+    }
+
+    private static func sameUTF8Paths(_ lhs: [String]?, _ rhs: [String]?) -> Bool {
+        guard let lhs, let rhs else { return lhs == nil && rhs == nil }
+        guard lhs.count == rhs.count else { return false }
+        return zip(lhs, rhs).allSatisfy { $0.utf8.elementsEqual($1.utf8) }
+    }
+
+    private static func sameUTF8PathMap(_ lhs: [String: [String]], _ rhs: [String: [String]]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        return lhs.allSatisfy { key, value in sameUTF8Paths(value, rhs[key]) }
+    }
+
+    private func updateCompletedToolFilePaths(for tool: CompanionTool) {
+        guard tool.state == .completed else {
+            completedToolOutputs.removeValue(forKey: tool.id)
+            completedToolFileImages.removeValue(forKey: tool.id)
+            if completedToolFilePaths[tool.id] != nil {
+                completedToolFilePaths.removeValue(forKey: tool.id)
+            }
+            return
+        }
+        let output = tool.output ?? ""
+        let fileImages = Self.fileImagePaths(in: tool)
+        if let existingOutput = completedToolOutputs[tool.id],
+           existingOutput.utf8.elementsEqual(output.utf8),
+           Self.sameUTF8Paths(completedToolFileImages[tool.id] ?? [], fileImages) {
+            return
+        }
+        completedToolOutputs[tool.id] = output
+        if fileImages.isEmpty { completedToolFileImages.removeValue(forKey: tool.id) }
+        else { completedToolFileImages[tool.id] = fileImages }
+        let paths = Self.completedFilePaths(for: tool)
+        if paths.isEmpty {
+            if completedToolFilePaths[tool.id] != nil {
+                completedToolFilePaths.removeValue(forKey: tool.id)
+            }
+        } else if !Self.sameUTF8Paths(completedToolFilePaths[tool.id], paths) {
+            completedToolFilePaths[tool.id] = paths
+        }
+    }
+
+    private func reconcileCompletedToolFilePaths(in items: [CompanionTimelineItem]) {
+        let canReuseCache = !hasDuplicateToolIDs
+        var nextOutputs: [String: String] = [:]
+        var nextFileImages: [String: [String]] = [:]
+        var nextPaths: [String: [String]] = [:]
+        var seenToolIDs: Set<String> = []
+        var seenCompletedToolIDs: Set<String> = []
+        var duplicates = false
+        for item in items {
+            guard case .tool(let tool) = item else { continue }
+            if !seenToolIDs.insert(tool.id).inserted { duplicates = true }
+            guard tool.state == .completed else {
+                // A later non-completed entry for a duplicate tool ID leaves any earlier completed entry alone,
+                // matching `CompanionHTMLThumbnailState.completedPaths(in:)` semantics.
+                continue
+            }
+            let firstCompletedForID = seenCompletedToolIDs.insert(tool.id).inserted
+            let output = tool.output ?? ""
+            let fileImages = Self.fileImagePaths(in: tool)
+            if canReuseCache, firstCompletedForID,
+               let existingOutput = completedToolOutputs[tool.id],
+               existingOutput.utf8.elementsEqual(output.utf8),
+               Self.sameUTF8Paths(completedToolFileImages[tool.id] ?? [], fileImages) {
+                nextOutputs[tool.id] = existingOutput
+                if !fileImages.isEmpty { nextFileImages[tool.id] = fileImages }
+                if let existingPaths = completedToolFilePaths[tool.id] {
+                    nextPaths[tool.id] = existingPaths
+                }
+            } else {
+                nextOutputs[tool.id] = output
+                if fileImages.isEmpty { nextFileImages.removeValue(forKey: tool.id) }
+                else { nextFileImages[tool.id] = fileImages }
+                let paths = Self.completedFilePaths(for: tool)
+                if !paths.isEmpty { nextPaths[tool.id] = paths }
+            }
+        }
+        hasDuplicateToolIDs = duplicates
+        // Never retain per-ID input caches when duplicate tool IDs were present: a later reload
+        // removing one occurrence must not reuse another occurrence's cached paths.
+        completedToolOutputs = duplicates ? [:] : nextOutputs
+        completedToolFileImages = duplicates ? [:] : nextFileImages
+        if !Self.sameUTF8PathMap(completedToolFilePaths, nextPaths) {
+            completedToolFilePaths = nextPaths
+        }
     }
 }

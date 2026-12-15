@@ -208,6 +208,27 @@ enum CompanionTimelineEntry: Identifiable, Equatable, Sendable {
         default: false
         }
     }
+    /// Structural identity projection for the single transcript `ForEach` (#1229).
+    /// Strips volatile streaming text, timestamps, and deferred Markdown blocks from actively
+    /// streaming assistant slices while preserving row identity, metadata, images, and slice layout
+    /// flags so streaming chunks never re-evaluate settled rows or remount any row across a section
+    /// boundary.
+    var structuralNormalized: Self {
+        guard isStreamingEntry, case .slice(let message, let slice) = self else { return self }
+        var normalizedMessage = message
+        normalizedMessage.text = ""
+        normalizedMessage.timestamp = nil
+        normalizedMessage.isStreaming = true
+        let normalizedSlice = CompanionMessageSlice(
+            id: slice.id,
+            index: slice.index,
+            isLast: slice.isLast,
+            continuesBlock: slice.continuesBlock,
+            blocks: [],
+            awaitingUpdate: true
+        )
+        return .slice(normalizedMessage, normalizedSlice)
+    }
     /// The approval identifier when this entry renders a single approval card, else nil (#1229).
     var approvalID: String? {
         if case .row(.item(.approval(let approval))) = self { return approval.id }
@@ -244,26 +265,6 @@ enum CompanionTimelineEntry: Identifiable, Equatable, Sendable {
 /// row of a plain stack is laid out, so a long history shows its newest entries first and older ones on request.
 struct CompanionTimelineWindow: Equatable, Sendable {
     static let pageSize = CompanionTranscriptWindow.pageSize
-    /// Visible transcript entries partitioned into an immutable settled prefix and a live tail (#1229).
-    struct SettledSplit: Equatable, Sendable {
-        var settled: [CompanionTimelineEntry]
-        var tail: [CompanionTimelineEntry]
-    }
-    /// Splits visible transcript entries into a settled prefix and a live tail (#1229).
-    /// - When any entry is actively streaming or awaiting a deferred slice update, everything before the
-    ///   earliest live entry stays in `settled` so streaming deltas never re-evaluate settled rows.
-    /// - When nothing is streaming, everything before the final entry stays in `settled` so finishing a
-    ///   streaming turn or updating the newest row keeps both the settled prefix and tail boundary stable.
-    static func splitSettledPrefix(_ entries: [CompanionTimelineEntry]) -> SettledSplit {
-        guard !entries.isEmpty else { return .init(settled: [], tail: []) }
-        if let liveIndex = entries.firstIndex(where: \.isStreamingEntry) {
-            return .init(settled: Array(entries[..<liveIndex]), tail: Array(entries[liveIndex...]))
-        }
-        if entries.count == 1 {
-            return .init(settled: [], tail: entries)
-        }
-        return .init(settled: Array(entries.dropLast()), tail: [entries[entries.count - 1]])
-    }
     var entries: [CompanionTimelineEntry]
     /// How many older entries are left out.
     var hiddenCount: Int

@@ -10,6 +10,12 @@
     static var recordSettledSection: ((CompanionTarget, Int) -> Void)?
     /// A row's content links body: they follow the conversation's content presenter (#1127).
     static var recordContentLinks: (() -> Void)?
+    /// The conversation content previews modifier body (Refs #1239).
+    static var recordContentPreviews: ((CompanionTarget) -> Void)?
+    /// A full-event review button body (Refs #1239).
+    static var recordFullEventButton: (() -> Void)?
+    /// An approval card body (Refs #1239).
+    static var recordApprovalCard: ((String) -> Void)?
     /// A voice call card's body, with the text it shows (#1033).
     static var recordVoiceCall: ((CompanionVoiceCallCard) -> Void)?
     /// A worker render receipt published to the transcript (#959): snapshot keys only, never source text.

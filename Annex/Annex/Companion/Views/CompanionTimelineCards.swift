@@ -442,7 +442,10 @@ struct CompanionCodeBlock: View {
     }
 }
 
-struct CompanionToolCard: View {
+struct CompanionToolCard: View, Equatable {
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.tool == rhs.tool && lhs.tool.hasRawEqualFileInputs(to: rhs.tool) && lhs.expansion === rhs.expansion
+    }
     let tool: CompanionTool
     var expansion: CompanionPartExpansion = CompanionPartExpansion()
     @Environment(\.companionPalette) private var palette
@@ -570,7 +573,7 @@ struct CompanionActivityCard: View, Equatable {
                     switch part {
                     case .empty: EmptyView()
                     case .tool(let tool):
-                        CompanionToolCard(tool: tool, expansion: expansion.state(key: "tool:\(tool.id)"))
+                        CompanionToolCard(tool: tool, expansion: expansion.state(key: "tool:\(tool.id)")).equatable()
                         CompanionContentLinks(references: CompanionContentReference.references(in: .tool(tool)))
                     case .routed(let message, let index):
                         CompanionRoutedFragmentView(message: message, index: index, expansion: expansion)
@@ -614,7 +617,12 @@ struct CompanionRoutedFragmentView: View {
 
 /// A run of read-only tool calls folded into one "Explored 3 files, 2 searches" row, expanded on tap.
 /// Each call's content links stay reachable inside; previews open from the conversation, not from this row.
-struct CompanionToolGroupCard: View {
+struct CompanionToolGroupCard: View, Equatable {
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.tools == rhs.tools
+            && zip(lhs.tools, rhs.tools).allSatisfy { $0.hasRawEqualFileInputs(to: $1) }
+            && lhs.store === rhs.store && lhs.target == rhs.target
+    }
     let tools: [CompanionTool]
     @Bindable var store: CompanionStore
     let target: CompanionTarget
@@ -626,14 +634,7 @@ struct CompanionToolGroupCard: View {
     private var expanded: Bool { groupExpansion.open == true }
 
     var body: some View {
-        let expansionBinding = Binding<Bool>(
-            get: { groupExpansion.open ?? false },
-            set: { groupExpansion.open = $0 }
-        )
-        #if DEBUG
-        let _ = CompanionBoundaryExpansionProbe.recordToolGroup?(tools.first?.id ?? "", expansionBinding)
-        #endif
-        return VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 10) {
             Button { groupExpansion.open = !expanded } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "magnifyingglass").foregroundStyle(Color(palette.secondaryLabel))
@@ -654,7 +655,7 @@ struct CompanionToolGroupCard: View {
             .accessibilityIdentifier("companion-explore-group")
             if expanded {
                 ForEach(tools) { tool in
-                    CompanionToolCard(tool: tool, expansion: store.transcriptExpansion(for: target).state(key: "tool:\(tool.id)"))
+                    CompanionToolCard(tool: tool, expansion: store.transcriptExpansion(for: target).state(key: "tool:\(tool.id)")).equatable()
                     CompanionContentLinks(references: CompanionContentReference.references(in: .tool(tool)))
                 }
             }
@@ -676,7 +677,13 @@ struct CompanionToolGroupCard: View {
     }
 }
 
-struct CompanionApprovalCard: View {
+struct CompanionApprovalCard: View, Equatable {
+    /// Stable value identity for the `respond` closure so settled approval cards short-circuit
+    /// SwiftUI re-evaluation when inputs have not changed (Refs #1241).
+    struct ActionSource: Hashable {
+        var storeIdentity: ObjectIdentifier
+        var target: CompanionTarget
+    }
     let approval: CompanionApproval
     /// "1 of 3" when several approvals are waiting.
     var queuePosition: String?
@@ -685,9 +692,21 @@ struct CompanionApprovalCard: View {
     var actionsArePinned = false
     /// The desktop takes lasting options ("Allow always") from the phone (`permissions.persistentApprovals`).
     var persistentApprovals = false
-    /// External expansion state so open details survive settled/tail section boundary moves (#1229).
+    /// External expansion state so open details persist across reloads and navigation (#1229).
     var expansion: CompanionPartExpansion? = nil
+    var actionSource: ActionSource? = nil
     let respond: (CompanionApprovalOption) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        guard let left = lhs.actionSource, let right = rhs.actionSource else { return false }
+        return left == right
+            && lhs.approval == rhs.approval
+            && lhs.queuePosition == rhs.queuePosition
+            && lhs.canRespond == rhs.canRespond
+            && lhs.actionsArePinned == rhs.actionsArePinned
+            && lhs.persistentApprovals == rhs.persistentApprovals
+            && lhs.expansion === rhs.expansion
+    }
     @Environment(\.companionFullEventPresenter) private var fullEventPresenter
     private var canAllow: Bool { fullEventPresenter?.canApprove(approval) ?? !approval.isIncomplete }
     @State private var fallbackExpansion = CompanionPartExpansion()
@@ -697,12 +716,14 @@ struct CompanionApprovalCard: View {
     private var detailsExpansion: CompanionPartExpansion { expansion ?? fallbackExpansion }
 
     var body: some View {
+        // Read expansion state directly in body so Observation tracks mutations on `.equatable()` cards (#1229).
+        let isDetailsExpanded = detailsExpansion.open ?? false
         let showDetails = Binding<Bool>(
-            get: { detailsExpansion.open ?? false },
+            get: { isDetailsExpanded },
             set: { detailsExpansion.open = $0 }
         )
         #if DEBUG
-        let _ = CompanionBoundaryExpansionProbe.recordApproval?(approval.id, showDetails)
+        let _ = CompanionConversationBuildProbe.recordApprovalCard?(approval.id)
         #endif
         let live = approval.resolution == .pending
         return VStack(alignment: .leading, spacing: 14) {
@@ -895,10 +916,3 @@ struct CompanionVoiceCallCardView: View {
         .accessibilityIdentifier("companion-voice-call-card-\(card.callID)")
     }
 }
-
-#if DEBUG
-@MainActor enum CompanionBoundaryExpansionProbe {
-    static var recordApproval: ((String, Binding<Bool>) -> Void)?
-    static var recordToolGroup: ((String, Binding<Bool>) -> Void)?
-}
-#endif

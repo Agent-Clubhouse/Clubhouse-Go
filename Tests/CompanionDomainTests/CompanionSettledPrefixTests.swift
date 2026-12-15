@@ -2,60 +2,58 @@ import Foundation
 import Testing
 @testable import CompanionDomain
 
-/// Verifies `CompanionTimelineWindow.splitSettledPrefix` and `CompanionChatActivity.approvalQueuePositions` (#1229).
+/// Verifies `CompanionTimelineEntry.structuralNormalized` and `CompanionChatActivity.approvalQueuePositions` (#1229).
 @Suite struct CompanionSettledPrefixTests {
-    @Test func emptyAndSingleEntrySplitCleanly() {
-        let empty = CompanionTimelineWindow.splitSettledPrefix([])
-        #expect(empty.settled.isEmpty)
-        #expect(empty.tail.isEmpty)
-
-        let singleMessage = CompanionMessage(id: "m1", role: .assistant, text: "Hello")
-        let singleEntries = CompanionTimelineEntry.entries(for: [.item(.message(singleMessage))])
-        let single = CompanionTimelineWindow.splitSettledPrefix(singleEntries)
-        #expect(single.settled.isEmpty)
-        #expect(single.tail == singleEntries)
-    }
-
-    @Test func settledPrefixStaysIdenticalAcrossStreamingDeltasAndSlices() {
-        let settledRows: [CompanionTimelineRow] = (0..<6).map { index in
+    @Test func structuralNormalizedStaysIdenticalAcrossStreamingChunksAndChangesOnSliceSplitOrSettle() {
+        let settledRows: [CompanionTimelineRow] = (0..<4).map { index in
             .item(.message(.init(id: "settled-\(index)", role: index.isMultiple(of: 2) ? .user : .assistant, text: "Settled message \(index)")))
         }
-        let settledEntries = CompanionTimelineEntry.entries(for: settledRows)
+        let approval = CompanionApproval(id: "ap-tail", toolName: "Bash", summary: "Ran command", title: "Review", detail: "Detail", resolution: .allowed, options: [])
+        let baseRows = settledRows + [.item(.approval(approval))]
 
-        let stream1 = CompanionTimelineEntry.entries(for: settledRows + [
-            .item(.message(.init(id: "stream-1", role: .assistant, text: "First chunk", isStreaming: true))),
-        ])
-        let split1 = CompanionTimelineWindow.splitSettledPrefix(stream1)
-        #expect(split1.settled == settledEntries)
-        #expect(split1.tail.map(\.rowID) == ["message:stream-1"])
+        let stream1 = CompanionTimelineEntry.entries(for: baseRows + [
+            .item(.message(.init(id: "stream-1", role: .assistant, text: "First chunk", timestamp: Date(timeIntervalSince1970: 100), isStreaming: true))),
+        ]).map(\.structuralNormalized)
+        let stream2 = CompanionTimelineEntry.entries(for: baseRows + [
+            .item(.message(.init(id: "stream-1", role: .assistant, text: "First chunk + more streaming words", timestamp: Date(timeIntervalSince1970: 101), isStreaming: true))),
+        ]).map(\.structuralNormalized)
+        #expect(stream1 == stream2, "Text and timestamp deltas within a streaming slice must produce an identical structural list")
 
-        // Even as the streaming message grows into multiple slices, the settled prefix stays identical.
+        // Settled rows and approval entries stay untouched (not stripped).
+        let settledNormalized = CompanionTimelineEntry.entries(for: baseRows).map(\.structuralNormalized)
+        #expect(Array(stream1.prefix(baseRows.count)) == settledNormalized)
+
+        // Growing past the slice budget adds a new slice entry (a real structural change).
         let longText = Array(repeating: "Paragraph of streaming assistant output for slice testing.", count: 120).joined(separator: "\n\n")
-        let stream2 = CompanionTimelineEntry.entries(for: settledRows + [
+        let multiSlice = CompanionTimelineEntry.entries(for: baseRows + [
             .item(.message(.init(id: "stream-1", role: .assistant, text: longText, isStreaming: true))),
-        ], budget: 400)
-        let split2 = CompanionTimelineWindow.splitSettledPrefix(stream2)
-        #expect(split2.settled == settledEntries)
-        #expect(split2.tail.count > 1)
-        #expect(split2.tail.allSatisfy { $0.rowID == "message:stream-1" })
+        ], budget: 400).map(\.structuralNormalized)
+        #expect(multiSlice.count > stream1.count)
+        #expect(Array(multiSlice.prefix(baseRows.count)) == settledNormalized)
 
-        // Finishing a single-slice streaming message keeps the settled prefix boundary unchanged.
-        let finished = CompanionTimelineEntry.entries(for: settledRows + [
+        // Finishing the stream produces the real settled entry with full text.
+        let finished = CompanionTimelineEntry.entries(for: baseRows + [
             .item(.message(.init(id: "stream-1", role: .assistant, text: "Final text", isStreaming: false))),
-        ])
-        let splitFinished = CompanionTimelineWindow.splitSettledPrefix(finished)
-        #expect(splitFinished.settled == settledEntries)
-        #expect(splitFinished.tail.map(\.rowID) == ["message:stream-1"])
+        ]).map(\.structuralNormalized)
+        #expect(finished != stream1)
+        if case .slice(let message, let slice) = finished.last {
+            #expect(message.text == "Final text")
+            #expect(!message.isStreaming)
+            #expect(!slice.awaitingUpdate)
+        } else {
+            Issue.record("Expected settled assistant slice")
+        }
     }
 
-    @Test func streamingFollowedByQueuedUserMessageKeepsBothInTailAndEarlierRowsSettled() {
-        let settledRow = CompanionTimelineRow.item(.message(.init(id: "u0", role: .user, text: "Earlier")))
-        let streamingRow = CompanionTimelineRow.item(.message(.init(id: "a1", role: .assistant, text: "Working...", isStreaming: true)))
-        let queuedRow = CompanionTimelineRow.item(.message(.init(id: "u1", role: .user, text: "Follow up", queueState: .queued)))
-        let entries = CompanionTimelineEntry.entries(for: [settledRow, streamingRow, queuedRow])
-        let split = CompanionTimelineWindow.splitSettledPrefix(entries)
-        #expect(split.settled.map(\.rowID) == ["message:u0"])
-        #expect(split.tail.map(\.rowID) == ["message:a1", "message:u1"])
+    @Test func structuralNormalizedPreservesNonTextChangesOnStreamingMessages() {
+        let withoutImage = CompanionTimelineEntry.entries(for: [
+            .item(.message(.init(id: "stream-img", role: .assistant, text: "Hello", isStreaming: true))),
+        ]).map(\.structuralNormalized)
+        let withImage = CompanionTimelineEntry.entries(for: [
+            .item(.message(.init(id: "stream-img", role: .assistant, text: "Hello", isStreaming: true,
+                                 images: [.init(id: "img-1", mediaRef: "ref-1", name: "a.png")]))),
+        ]).map(\.structuralNormalized)
+        #expect(withoutImage != withImage)
     }
 
     @Test func approvalQueuePositionsMatchesPerItemLookup() {

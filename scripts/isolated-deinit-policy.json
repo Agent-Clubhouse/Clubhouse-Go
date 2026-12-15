@@ -1284,6 +1284,38 @@
         "storageMacros": []
       }
     },
+    "CompanionTranscriptLiveSnapshots": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Views/CompanionConversationView.swift",
+      "reason": "Sendable CompanionDeferredMarkdown.ScopedPresentation value and Observation registrar only; no tasks, callbacks, or UIKit objects.",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "scoped": "CompanionDeferredMarkdown . ScopedPresentation"
+        },
+        "storageMacros": [
+          "@ Observable"
+        ]
+      }
+    },
+    "CompanionTranscriptSectionCache": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Views/CompanionConversationView.swift",
+      "reason": "Pure Sendable value snapshot fields (UInt64 revision, CompanionTimelineEntry array, Bool, optional String, and String dictionary); no tasks, callbacks, Observation registrar, or UIKit objects.",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "entries": "[ CompanionTimelineEntry ]",
+          "hintRowID": "String ?",
+          "queuePositions": "[ String : String ]",
+          "removesLeadingTopPadding": "Bool",
+          "revision": "UInt64"
+        },
+        "storageMacros": []
+      }
+    },
     "CompanionProviderV2Flow": {
       "policy": "main_actor",
       "source": "Annex/Annex/Companion/Domain/CompanionProviderV2Flow.swift",
@@ -1470,12 +1502,16 @@
     "CompanionConversationState": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Domain/CompanionConversationState.swift",
-      "reason": "Only optional CompanionConversation COW/Sendable value snapshots, UInt64 revision and a value-only chrome projection (metadata, approval/question values, tool-name String and message-ID/Bool dictionary). No UIKit, tasks, closures, mutable native resources or teardown work. Observation bookkeeping follows the existing value-state owner policy. Store constructs and retains the target identity without callback captures; clearing a target publishes an empty snapshot and releases its timeline values. The separately observed newest message time (#838) adds one optional Date.",
+      "reason": "Only optional CompanionConversation COW/Sendable value snapshots, UInt64 revision and a value-only chrome projection (metadata, approval/question values, tool-name String and message-ID/Bool dictionary). No UIKit, tasks, closures, mutable native resources or teardown work. Observation bookkeeping follows the existing value-state owner policy. Store constructs and retains the target identity without callback captures; clearing a target publishes an empty snapshot and releases its timeline values. The separately observed newest message time (#838) adds one optional Date. Incremental completed-tool path tracking (#1239) adds only value-type String/array dictionaries and a Bool.",
       "surface": {
         "bases": [],
         "nestedValueProperties": {},
         "properties": {
           "chrome": "CompanionConversationChrome",
+          "completedToolFileImages": "[ String : [ String ] ]",
+          "completedToolFilePaths": "[ String : [ String ] ]",
+          "completedToolOutputs": "[ String : String ]",
+          "hasDuplicateToolIDs": "Bool",
           "latestMessageAt": "Date ?",
           "revision": "UInt64",
           "value": "CompanionConversation ?"
