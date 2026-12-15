@@ -12,6 +12,7 @@ extension EnvironmentValues {
 }
 
 struct CompanionMessageView: View, Equatable {
+    @Environment(\.companionPerformanceCounter) private var performanceCounter
     /// Closure-free action wiring so SwiftUI structural diffing sees unchanged rows as equal even before
     /// `AttributeGraph` constructs `EquatableView` descriptors (#1149, #1229).
     enum Actions: Equatable {
@@ -43,6 +44,7 @@ struct CompanionMessageView: View, Equatable {
 
     /// Like the desktop: agent replies have no author label; your messages sit on the right with their source.
     var body: some View {
+        let _ = performanceCounter?.redraw(.card)
         #if DEBUG
         let _ = CompanionConversationBuildProbe.recordMessage?(message.id)
         #endif
@@ -495,6 +497,7 @@ struct CompanionCodeBlock: View {
 }
 
 struct CompanionToolCard: View, Equatable {
+    @Environment(\.companionPerformanceCounter) private var performanceCounter
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.tool == rhs.tool && lhs.tool.hasRawEqualFileInputs(to: rhs.tool) && lhs.expansion === rhs.expansion
     }
@@ -503,6 +506,7 @@ struct CompanionToolCard: View, Equatable {
     @Environment(\.companionPalette) private var palette
     private var expanded: Bool { expansion.open ?? tool.outputOpenByDefault }
     var body: some View {
+        let _ = performanceCounter?.redraw(.card)
         VStack(alignment: .leading, spacing: 10) {
             if tool.requiresAttention {
                 header
@@ -576,6 +580,7 @@ struct CompanionToolTitle: View {
 
 /// No child view, content link scan or Markdown parse exists until this row opens.
 struct CompanionActivityCard: View, Equatable {
+    @Environment(\.companionPerformanceCounter) private var performanceCounter
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.parts == rhs.parts
             && zip(lhs.parts, rhs.parts).allSatisfy { $0.hasRawEqualFileInputs(to: $1) }
@@ -587,6 +592,7 @@ struct CompanionActivityCard: View, Equatable {
     @Environment(\.companionPalette) private var palette
     private var state: CompanionPartExpansion { expansion.state(key: "activity:\(parts.first?.id ?? "")") }
     var body: some View {
+        let _ = performanceCounter?.redraw(.card)
         let open = state.open == true
         let avatars = open ? [] : CompanionActivityPart.avatars(parts, resolver: resolver)
         VStack(alignment: .leading, spacing: 12) {
@@ -686,6 +692,7 @@ struct CompanionRoutedFragmentView: View {
 /// A run of read-only tool calls folded into one "Explored 3 files, 2 searches" row, expanded on tap.
 /// Each call's content links stay reachable inside; previews open from the conversation, not from this row.
 struct CompanionToolGroupCard: View, Equatable {
+    @Environment(\.companionPerformanceCounter) private var performanceCounter
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.tools == rhs.tools
             && zip(lhs.tools, rhs.tools).allSatisfy { $0.hasRawEqualFileInputs(to: $1) }
@@ -702,6 +709,7 @@ struct CompanionToolGroupCard: View, Equatable {
     private var expanded: Bool { groupExpansion.open == true }
 
     var body: some View {
+        let _ = performanceCounter?.redraw(.card)
         VStack(alignment: .leading, spacing: 10) {
             Button { groupExpansion.open = !expanded } label: {
                 HStack(spacing: 10) {
@@ -746,6 +754,7 @@ struct CompanionToolGroupCard: View, Equatable {
 }
 
 struct CompanionApprovalCard: View, Equatable {
+    @Environment(\.companionPerformanceCounter) private var performanceCounter
     /// Stable value identity for the `respond` closure so settled approval cards short-circuit
     /// SwiftUI re-evaluation when inputs have not changed (Refs #1241).
     struct ActionSource: Hashable {
@@ -784,6 +793,7 @@ struct CompanionApprovalCard: View, Equatable {
     private var detailsExpansion: CompanionPartExpansion { expansion ?? fallbackExpansion }
 
     var body: some View {
+        let _ = performanceCounter?.redraw(.card)
         // Read expansion state directly in body so Observation tracks mutations on `.equatable()` cards (#1229).
         let isDetailsExpanded = detailsExpansion.open ?? false
         let showDetails = Binding<Bool>(
@@ -963,9 +973,11 @@ struct CompanionApprovalActions: View {
 /// summary is pending or couldn't be written. Display only. The desktop offers View transcript only on the computer
 /// that ran the call, so this card has none (#1033).
 struct CompanionVoiceCallCardView: View {
+    @Environment(\.companionPerformanceCounter) private var performanceCounter
     let card: CompanionVoiceCallCard
     @Environment(\.companionPalette) private var palette
     var body: some View {
+        let _ = performanceCounter?.redraw(.card)
         #if DEBUG
         let _ = CompanionConversationBuildProbe.recordVoiceCall?(card)
         #endif

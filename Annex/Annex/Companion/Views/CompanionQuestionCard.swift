@@ -1,6 +1,8 @@
 import SwiftUI
+import ClubhouseTransport
 
 struct CompanionQuestionCard: View {
+    @Environment(\.companionPerformanceCounter) private var performanceCounter
     let question: CompanionQuestion
     var canRespond: Bool
     var actionsArePinned = false
@@ -10,6 +12,7 @@ struct CompanionQuestionCard: View {
     @Environment(\.companionPalette) private var palette
 
     var body: some View {
+        let _ = performanceCounter?.redraw(.card)
         VStack(alignment: .leading, spacing: 16) {
             Label(title, systemImage: "questionmark.bubble.fill").font(.headline).foregroundStyle(Color(palette.warning))
             if let message = question.desktopAnswerMessage {

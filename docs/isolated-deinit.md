@@ -422,4 +422,15 @@ shutdown releases the primary leg, CallKit and audio. Only CompanionRuntime's re
 
 Narrowly observed root settings (#1204) add `CompanionRootSettings` (`main_actor_task`: five `Bool` values, `UserDefaults`, and an optional `nonisolated(unsafe)` MainActor Sendable `observerCleanup` closure written once in `init` and cleared in `stop()`; its nonisolated `deinit` transfers `observerCleanup` by value into `Task { @MainActor in ... }` to remove its `NotificationCenter` observer without capturing `self`). `CompanionRuntime` adds `rootSettings` and retains it in its deferred MainActor cleanup task, calling `rootSettings.stop()` right after `terminationCleanup?()` before any await. `CompanionStore` adds one value-only `Bool` (`hasHosts`).
 
+Local performance logging (#1270) adds `AnnexPerformanceIngress` in the nonisolated
+Transport package. Its NSLock guards a Bool and numeric-only Workspace value
+(counts and Timing scalars). It owns no callback, task, UI object or disk handle;
+its explicit empty nonisolated deinit performs no teardown. `AnnexPerformanceCounter` is also a nonisolated Transport class with MainActor-only
+methods: it stores an opaque numeric key, Bool, numeric count/timing arrays and bounded
+closed-schema stall values. Its buffers are prepared at chat opening and replaced
+only during interval capture. No UI, callback, task, transport or teardown owner is
+stored; its explicit empty nonisolated deinit only releases values. The writer is a
+separate actor. App integration uses enums and value ViewModifiers, with no new
+actor-isolated class or change to existing class storage/captures.
+
 Stable per-scope `openURL` environment relay (#1264) adds `CompanionOpenURLRelay` and `CompanionOpenURLRelayBox` (both `main_actor_task`). `CompanionOpenURLRelay` holds value scope/state fields (`scope`, `presentationID`, `selected`, `fullEvent`, `details`, `detailsEpoch`, `detailsLoading`, `htmlState`, `roots`, `archiveRoots`), an `OSAllocatedUnfairLock<Bool>` (`retiredLock`) for synchronous nonisolated retirement marking, a weak `CompanionStore`, and three `nonisolated(unsafe)` optional action values (`actionStorage` built once in `init` capturing `self` weakly, plus `openExternalURL` and `rootPreview` updated synchronously on MainActor during `body(content:)` and cleared in `retire()`). No stored closure captures `CompanionContentPreviews` or any SwiftUI `@State`/`Binding` box, both `static contentPresenter` and `static fullEventPresenter` capture `relay` and `store` weakly so retained presenters never retain `relayBox` across unmount, and actions fail closed synchronously when retired or when `store` is released. `CompanionOpenURLRelayBox` holds only the active optional `CompanionOpenURLRelay`, retiring the old relay on scope change and in its nonisolated `deinit` synchronously calling `current?.markRetired()` before `Task { @MainActor [current] in current?.retire() }` so there is no one-turn opening window. Neither class emits an isolated deinit (#1129).
