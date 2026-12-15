@@ -47,6 +47,7 @@ import UIKit
     private static var activeUpdates: Set<AnnexDiagnosticsLocalCorrelation> = []
     private static var phaseJoinsDropped: UInt64 = 0
     private static var flushTask: Task<Void, Never>?
+    private static var flushSequence: UInt64 = 0
     private static weak var store: CompanionStore?
     private static var lastUsage: Usage?
     private static var lastMainCPU: UInt64 = 0
@@ -278,9 +279,12 @@ import UIKit
         guard flushTask == nil, enabled, foreground, ready,
               externalActivity != armedActivity || AnnexDetailedPerformanceAdmission.hasTransportActivity else { return }
         armedActivity = externalActivity
-        let admission = generation
+        flushSequence &+= 1
+        let admission = generation, sequence = flushSequence
         flushTask = Task { @MainActor in
-            defer { if admission == generation { flushTask = nil } }
+            // Rearming below transfers ownership to a different sequence. The
+            // completed task must not clear the replacement task's handle.
+            defer { if admission == generation && sequence == flushSequence { flushTask = nil } }
             do { try await Task.sleep(for: .seconds(1), tolerance: .milliseconds(200)) } catch { return }
             guard admission == generation, enabled, foreground, ready else { return }
             if CompanionPerformance.visibleTarget != nil { await sampleResources() }
