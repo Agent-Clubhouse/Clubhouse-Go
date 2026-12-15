@@ -618,12 +618,23 @@ struct CompanionToolGroupCard: View {
     let tools: [CompanionTool]
     @Bindable var store: CompanionStore
     let target: CompanionTarget
-    @State private var expanded = false
     @Environment(\.companionPalette) private var palette
 
+    private var groupExpansion: CompanionPartExpansion {
+        store.transcriptExpansion(for: target).state(key: "tools:\(tools.first?.id ?? "")")
+    }
+    private var expanded: Bool { groupExpansion.open == true }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Button { expanded.toggle() } label: {
+        let expansionBinding = Binding<Bool>(
+            get: { groupExpansion.open ?? false },
+            set: { groupExpansion.open = $0 }
+        )
+        #if DEBUG
+        let _ = CompanionBoundaryExpansionProbe.recordToolGroup?(tools.first?.id ?? "", expansionBinding)
+        #endif
+        return VStack(alignment: .leading, spacing: 10) {
+            Button { groupExpansion.open = !expanded } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "magnifyingglass").foregroundStyle(Color(palette.secondaryLabel))
                     VStack(alignment: .leading, spacing: 2) {
@@ -643,7 +654,7 @@ struct CompanionToolGroupCard: View {
             .accessibilityIdentifier("companion-explore-group")
             if expanded {
                 ForEach(tools) { tool in
-                    CompanionToolCard(tool: tool)
+                    CompanionToolCard(tool: tool, expansion: store.transcriptExpansion(for: target).state(key: "tool:\(tool.id)"))
                     CompanionContentLinks(references: CompanionContentReference.references(in: .tool(tool)))
                 }
             }
@@ -674,14 +685,25 @@ struct CompanionApprovalCard: View {
     var actionsArePinned = false
     /// The desktop takes lasting options ("Allow always") from the phone (`permissions.persistentApprovals`).
     var persistentApprovals = false
+    /// External expansion state so open details survive settled/tail section boundary moves (#1229).
+    var expansion: CompanionPartExpansion? = nil
     let respond: (CompanionApprovalOption) -> Void
     @Environment(\.companionFullEventPresenter) private var fullEventPresenter
     private var canAllow: Bool { fullEventPresenter?.canApprove(approval) ?? !approval.isIncomplete }
-    @State private var showDetails = false
+    @State private var fallbackExpansion = CompanionPartExpansion()
     @Environment(\.companionPalette) private var palette
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
+    private var detailsExpansion: CompanionPartExpansion { expansion ?? fallbackExpansion }
+
     var body: some View {
+        let showDetails = Binding<Bool>(
+            get: { detailsExpansion.open ?? false },
+            set: { detailsExpansion.open = $0 }
+        )
+        #if DEBUG
+        let _ = CompanionBoundaryExpansionProbe.recordApproval?(approval.id, showDetails)
+        #endif
         let live = approval.resolution == .pending
         return VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {
@@ -704,7 +726,7 @@ struct CompanionApprovalCard: View {
             if !live { Text(requestTitle).font(.subheadline.weight(.semibold)) }
             if let summary = approval.displaySummary { Text(summary).font(.body).textSelection(.enabled) }
             if let detail = approval.detail, !detail.isEmpty {
-                DisclosureGroup("Review details", isExpanded: $showDetails) {
+                DisclosureGroup("Review details", isExpanded: showDetails) {
                     ScrollView(.horizontal) {
                         Text(detail).font(.callout.monospaced()).textSelection(.enabled).padding(.vertical, 8)
                     }
@@ -873,3 +895,10 @@ struct CompanionVoiceCallCardView: View {
         .accessibilityIdentifier("companion-voice-call-card-\(card.callID)")
     }
 }
+
+#if DEBUG
+@MainActor enum CompanionBoundaryExpansionProbe {
+    static var recordApproval: ((String, Binding<Bool>) -> Void)?
+    static var recordToolGroup: ((String, Binding<Bool>) -> Void)?
+}
+#endif

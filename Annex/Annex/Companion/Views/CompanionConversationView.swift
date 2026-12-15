@@ -1674,7 +1674,8 @@ private struct CompanionTranscriptEntryRow: View, Equatable {
             #endif
             CompanionApprovalCard(approval: approval, queuePosition: approvalQueuePosition,
                                   canRespond: rowCanRespond, actionsArePinned: true,
-                                  persistentApprovals: entryState.persistentApprovals) { option in
+                                  persistentApprovals: entryState.persistentApprovals,
+                                  expansion: expansion.state(key: "approval:\(approval.id)")) { option in
                 Task { await store.respond(approval, option: option, target: target) }
             }
         case .question(let question):
