@@ -130,7 +130,7 @@ import UIKit
     @Test func pausedStreamingProjectsOncePerBatchOnRenderReceiptWithNegativeControl() async throws {
         let f = try await Fixture()
         defer {
-            CompanionConversationState.disablesStructuralStreamingBypass = false
+            f.store.setStructuralStreamingBypassDisabled(false, for: f.target)
             f.close()
         }
         var timeline = 0
@@ -168,9 +168,9 @@ import UIKit
             #expect(!bookmark.position.followsLatest)
         }
 
-        // Negative control: disabling the structural bypass re-subscribes the transcript to raw `revision`
-        // and reproduces the legacy 2-pass (pre-receipt + receipt) behavior.
-        CompanionConversationState.disablesStructuralStreamingBypass = true
+        // Negative control: disabling the structural bypass for this conversation state only
+        // re-subscribes the transcript to raw `revision` and reproduces the legacy 2-pass behavior.
+        f.store.setStructuralStreamingBypassDisabled(true, for: f.target)
         // Trigger one structural pass so the transcript registers observation on `revision`.
         try f.capability(.approve, allowed: false)
         try await f.settle()
