@@ -478,10 +478,24 @@ import SwiftUI
                        "Settled standalone-tool chip must open the exact new NFD UTF-8 bytes after a byte-different replacement")
     }
 
+    /// Warms WebKit helper processes (`WebContent`, `Networking`, `GPU`) outside a chip's 4 s
+    /// thumbnail render budget so cold process launch on loaded CI runners cannot trigger the
+    /// product's timeout fallback. Uses a distinct path so test fixtures stay uncached.
+    private func warmUpHTMLThumbnailRenderer() async {
+        _ = await CompanionHTMLThumbnail.render(
+            path: "__observation-warmup-\(UUID().uuidString).html",
+            source: "<p>warmup</p>",
+            dark: false,
+            timeout: 15
+        )
+    }
+
     /// Rendered verification for #1260 media/chip edge cases: loaded 120x160 HTML chip thumbnail,
     /// remote user image tile, and an in-flight "Load details" request all survive subsequent replies
     /// appending, streaming, and settling without remounting, dropping size, re-fetching, or cancelling.
     func testHTMLChipLoadedThumbnailImageTileAndLoadDetailsInFlightSurviveStreaming() async throws {
+        await warmUpHTMLThumbnailRenderer()
+
         let mock = ObservationContentMockService()
         mock.confirmedPaths = ["preview.html", "notes.txt"]
         mock.htmlBody = "<style>body{margin:0;background:#1e40af;color:white;font:24px sans-serif}</style><h1>Preview</h1>"
@@ -525,7 +539,8 @@ import SwiftUI
 
         let bookmark = store.readingBookmark(for: target)
         // Wait for remote user image load, HTML 120x160 thumbnail render, and "Load details" button.
-        for _ in 0..<240 {
+        let loadDeadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while ContinuousClock.now < loadDeadline {
             window.layoutIfNeeded()
             let htmlHeight = bookmark.viewport.frames["message:m-html"].map { $0.upperBound - $0.lowerBound } ?? 0
             if mock.imageReads >= 1, mock.htmlReads >= 1, htmlHeight >= 160, loadNotesDetails != nil {
@@ -672,6 +687,8 @@ import SwiftUI
     /// NFC's confirmed stat, detail, or HTML thumbnail; it must re-stat NFD and, once confirmed,
     /// fetch and render NFD's own thumbnail and open exact NFD UTF-8 bytes.
     func testCompletedHTMLToolNFCtoNFDInvalidatesMetadataDetailAndThumbnail() async throws {
+        await warmUpHTMLThumbnailRenderer()
+
         let nfcHTML = "docs/caf\u{00E9}.html"
         let nfdHTML = "docs/cafe\u{0301}.html"
         XCTAssertEqual(nfcHTML, nfdHTML)
