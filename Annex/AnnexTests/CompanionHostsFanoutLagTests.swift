@@ -798,10 +798,12 @@ import Vision
         windowB.layoutIfNeeded()
 
         // T0: both Homes recorded initial observedConnectedAt on mount.
+        // CompanionFinishedRun.ago rounds at 30 s (< 30 s -> "just now", >= 30 s -> "1m ago")
+        // using real wall-clock Date() inside CompanionHomeView.observeConnectedHosts.
         let t0 = ContinuousClock.now
 
-        // T1 = T0 + 20 s: send a receipt-only report ONLY to storeWithReport; send nothing to storeWithoutReport.
-        while t0.duration(to: .now) < .seconds(20) {
+        // T1 = T0 + 16 s: send a receipt-only report ONLY to storeWithReport; send nothing to storeWithoutReport.
+        while t0.duration(to: .now) < .seconds(16) {
             try await Task.sleep(for: .milliseconds(250))
             windowA.layoutIfNeeded()
             windowB.layoutIfNeeded()
@@ -815,8 +817,8 @@ import Vision
             try await Task.sleep(for: .milliseconds(30))
         }
 
-        // T2 = T0 + 35 s: T2 - T0 >= 35 s (>= 30 s -> "1m ago"), T2 - T1 <= 15 s (< 30 s -> "just now").
-        while t0.duration(to: .now) < .seconds(35) {
+        // T2 = T0 + 31.5 s: T2 - T0 >= 31.5 s (>= 30 s -> "1m ago"), T2 - T1 <= 15.5 s (< 30 s -> "just now").
+        while t0.duration(to: .now) < .milliseconds(31_500) {
             try await Task.sleep(for: .milliseconds(250))
             windowA.layoutIfNeeded()
             windowB.layoutIfNeeded()
