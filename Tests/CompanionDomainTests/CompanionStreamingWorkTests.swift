@@ -34,7 +34,7 @@ import Testing
         #expect(try streamingBlockBytes(actual.flatMap(\.blocks)) == streamingBlockBytes(expected.flatMap(\.blocks)))
     }
 
-    @Test func boundedStructuredStreamsParseAtMostThreeTimesTheirFinalBytes() throws {
+    @Test func boundedStructuredStreamsParseAtMostThreeTimesTheirFinalBytes() async throws {
         // Explicit bounded benchmark contract: 128/256/512-byte transport chunks; short settled
         // paragraphs, four-item lists and closed fenced code. Unbounded blocks/reference syntax
         // have separate correctness/fallback coverage, not a universal linear-parse claim.
@@ -44,7 +44,12 @@ import Testing
             for (name, source) in [("paragraphs", paragraphs), ("structured", structured)] {
                 let counter = StreamWorkCounter(), id = "work-\(name)-\(chunk)"
                 let chunks = prefixes(source, chunk: chunk)
-                for prefix in chunks { try check(prefix, id: id, streaming: true, counter: counter) }
+                for prefix in chunks {
+                    try check(prefix, id: id, streaming: true, counter: counter)
+                    // Each prefix runs both the incremental renderer and a full-parse oracle.
+                    // Give other tests a turn on small cooperative pools (#1234).
+                    await Task.yield()
+                }
                 try check(source, id: id, streaming: false, counter: counter)
                 let work = counter.snapshot
                 print("STREAM_PARSE_BENCH kind=\(name) chunk=\(chunk) L=\(source.utf8.count) requests=\(chunks.count + 1) parsed=\(work.parsed) fallbacks=\(work.fallbacks)")
