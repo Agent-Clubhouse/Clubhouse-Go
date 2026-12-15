@@ -18,6 +18,8 @@
     static var recordVoiceCall: ((CompanionVoiceCallCard) -> Void)?
     /// A worker render receipt published to the transcript (#959): snapshot keys only, never source text.
     static var recordRenderReceipt: ((CompanionTarget, [String: CompanionDeferredMarkdown.Input.Key]) -> Void)?
+    /// An explicit `scrollTo("latest")` issued by the transcript lifecycle observer (Refs #1252).
+    static var recordScrollToLatest: ((CompanionTarget) -> Void)?
 }
 
 /// Opt-in, read-only evidence of the exact values passed to actual transcript row constructors.

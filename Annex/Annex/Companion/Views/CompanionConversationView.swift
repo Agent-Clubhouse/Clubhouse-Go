@@ -666,7 +666,7 @@ struct CompanionConversationView: View, Equatable {
         case .item(let item): timelineItem(item, items: items, state: state)
         case .desktopQuestions(let group):
             CompanionDesktopQuestionsCard(group: group, hostName: state.hostName)
-        case .tools(let tools): CompanionToolGroupCard(tools: tools, store: store, target: target)
+        case .tools(let tools): CompanionToolGroupCard(tools: tools, store: store, target: target).equatable()
         case .activity(let parts): CompanionActivityCard(parts: parts, expansion: store.transcriptExpansion(for: target)).equatable()
         case .routed(let message, let index):
             CompanionRoutedFragmentView(message: message, index: index, expansion: store.transcriptExpansion(for: target))
@@ -681,7 +681,7 @@ struct CompanionConversationView: View, Equatable {
                 CompanionContentLinks(references: CompanionContentReference.references(in: item))
             }
         case .tool(let tool):
-            CompanionToolCard(tool: tool, expansion: store.transcriptExpansion(for: target).state(key: "tool:\(tool.id)"))
+            CompanionToolCard(tool: tool, expansion: store.transcriptExpansion(for: target).state(key: "tool:\(tool.id)")).equatable()
             CompanionContentLinks(references: CompanionContentReference.references(in: item))
         case .approval(let approval):
             let rowCanRespond = state.canRespond
@@ -690,9 +690,10 @@ struct CompanionConversationView: View, Equatable {
             #endif
             CompanionApprovalCard(approval: approval, queuePosition: CompanionChatActivity.queuePosition(of: approval, in: items),
                                   canRespond: rowCanRespond, actionsArePinned: true,
-                                  persistentApprovals: state.persistentApprovals) { option in
+                                  persistentApprovals: state.persistentApprovals,
+                                  actionSource: .init(storeIdentity: ObjectIdentifier(store), target: target)) { option in
                 Task { await store.respond(approval, option: option, target: target) }
-            }
+            }.equatable()
         case .question(let question):
             CompanionQuestionCard(question: question, canRespond: false, actionsArePinned: true) { answers in
                 Task { await store.answer(question, answers: answers, target: target) }
@@ -814,6 +815,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
     @State private var renderIntent = CompanionStreamRenderIntent()
     @State private var mountID = UUID()
     @State private var hasInitializedMount = false
+    @State private var lastTrailingEntryID: String?
 
     init(store: CompanionStore, target: CompanionTarget, opening: CompanionReadingOpening, isVisibilityManaged: Bool, bookmark: CompanionReadingBookmark? = nil,
          decisionChatJump: CompanionDecisionChatJump?, entryCapabilities: CompanionCapabilities, entryState: CompanionTranscriptEntryState,
@@ -857,7 +859,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
 
     private var readingBookmark: CompanionReadingBookmark { readingBookmarkOverride ?? store.readingBookmark(for: target) }
     private var readingViewport: CompanionReadingViewport { readingBookmark.viewport }
-    private var conversation: CompanionConversation { store.conversation(for: target) }
+    private var conversation: CompanionConversation { store.transcriptConversation(for: target) }
     /// Only the archive link precedes actual entries.
     private var hasTimelineHeader: Bool { conversation.hasEarlierMessages }
 
@@ -873,7 +875,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
         #if DEBUG
         let _ = CompanionConversationBuildProbe.record?(.timeline, target)
         #endif
-        let rows = store.timelineRows(for: target)
+        let rows = store.transcriptTimelineRows(for: target)
         let viewport = readingViewport
         let renderScope = CompanionStreamRenderIntent.Scope(target: target, sessionID: conversation.sessionID)
         let renderPresentation = renderIntent.beginFrame(scope: renderScope, receipt: renderedSnapshots)
@@ -1026,7 +1028,8 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
                 // The default size-change anchor alone can retain the old tail's offset.
                 if followLatest, !readingViewport.isInteracting, !readingViewport.gesture.hasStarted,
                    !readingViewport.isRestoring,
-                   old.containerSize != new.containerSize || old.contentInsets != new.contentInsets {
+                   old.containerSize != new.containerSize || old.contentInsets != new.contentInsets
+                       || (!metrics.isAtTrueBottom && !readingViewport.isScrollingToTop && !scrolledUp && new.contentSize.height > old.contentSize.height) {
                     proxy.scrollTo("latest", anchor: .bottom)
                 }
                 if readingViewport.isRestoring {
@@ -1096,7 +1099,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
         .scrollEdgeEffectStyle(.soft, for: .bottom)
         .scrollDismissesKeyboard(.interactively)
         .accessibilityIdentifier("companion-transcript")
-        .modifier(CompanionStreamingTimelineRender(scope: renderScope, inputs: renderInputs, snapshots: $renderedSnapshots))
+        .modifier(CompanionStreamingTimelineRender(store: store, scope: renderScope, renderIntent: renderIntent, inputs: renderInputs, snapshots: $renderedSnapshots))
         #if DEBUG
         .onAppear {
             CompanionReadingRestoreProbe.positionController?(target, { offset in
@@ -1122,7 +1125,13 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
                                               viewport: CompanionReadingViewport, proxy: ScrollViewProxy) -> some View {
         transcript
         .onChange(of: conversation.itemsRevision) { _, _ in
-            if followLatest && !readingViewport.isScrollingToTop {
+            let trailingID = entries.last?.id
+            let trailingChanged = lastTrailingEntryID != trailingID
+            lastTrailingEntryID = trailingID
+            if followLatest && !readingViewport.isScrollingToTop && (trailingChanged || !atLatest) {
+                #if DEBUG
+                CompanionConversationBuildProbe.recordScrollToLatest?(target)
+                #endif
                 proxy.scrollTo("latest", anchor: .bottom)
             }
         }
@@ -1180,6 +1189,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
             readingViewport.historyRevision = revision
             readingViewport.hasInitialized = true
             hasInitializedMount = true
+            lastTrailingEntryID = entries.last?.id
             if readingViewport.restoration?.outcome != nil, let metrics = readingViewport.metrics {
                 saveReadingPosition(metrics)
             }
