@@ -470,9 +470,9 @@ import Combine
                 if count != 0 { failures.append("\(sample.phase): \(key)=\(count), expected 0") }
             }
             // #1307: the identical hosted AX fixture on main measured 2–4 preview updates
-            // per transition. Those existing layout/context updates remain outside this fix.
-            // Normal-size preview must remain exactly zero; AX must not exceed main's maximum.
-            let maximumPreview = size.isAccessibilitySize && sample.phase != "frame-only" ? 4 : 0
+            // per transition; this PR measured at most 2. Keep that tighter ceiling while
+            // existing layout/context updates remain. Normal-size preview stays exactly zero.
+            let maximumPreview = size.isAccessibilitySize && sample.phase != "frame-only" ? 2 : 0
             let previews = sample.counts["previews", default: 0]
             if !(0...maximumPreview).contains(previews) {
                 failures.append("\(sample.phase): previews=\(previews), expected 0...\(maximumPreview) (AX baseline: #1307)")
