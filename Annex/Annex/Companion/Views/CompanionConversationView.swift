@@ -157,7 +157,7 @@ struct CompanionConversationView: View, Equatable {
         let footerMaximumHeight = max(44, available.height - placement.reservedHeight)
         #if DEBUG
         if CompanionConversationBuildProbe.tracePendingDecisions {
-            print("LATE_FOOTER t=\(ProcessInfo.processInfo.systemUptime) tag=bottomInputs agent=\(target.agentID) availableW=\(available.width) availableH=\(available.height) maximum=\(footerMaximumHeight) keyboard=\(keyboardVisible) headerLeading=\(headerLeadingOrigin) headerTrailing=\(headerTrailingInset) headerWidth=\(headerBarWidth) headerFloor=\(headerSpan.floor) focus=\(composerFocusRequests) dismiss=\(composerDismissals) voice=\(voiceReturn != nil) voiceExceeds=\(footerExceedsVoiceStack) grace=\(activityGraceUntil != nil)")
+            print("LATE_FOOTER t=\(ProcessInfo.processInfo.systemUptime) tag=bottomInputs agent=\(target.agentID) availableW=\(available.width) availableH=\(available.height) maximum=\(footerMaximumHeight) status=\(agent.status.rawValue) visible=\(String(describing: isVisible)) showsActions=\(showsActions) prewarming=\(isPrewarming) externalLeading=\(hasExternalLeadingControls) review=\(reviewPosition != nil)")
         }
         #endif
         let layout = placement.beside ? AnyLayout(HStackLayout(alignment: .bottom, spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
