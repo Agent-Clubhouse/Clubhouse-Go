@@ -51,7 +51,9 @@ There are no host identifiers in these app-wide counters. App-wide work timings
 also include Store host-report/event application, so a slow host report is attributed
 to eventApply even when no individual chat is named.
 
-The observer measures recovered main-run-loop wake-to-sleep spans over 100 ms. It
+The observer measures recovered main-run-loop busy spans over 100 ms, starting
+with the current partial turn at activation and covering timer/source polling turns
+that do not send an afterWaiting callback. It
 adds no timer/display link and is removed while inactive/backgrounded. A scoped
 synchronous operation of at least 100 ms can label a stall; otherwise attribution
 is `unknown`. Layout is reserved and never guessed from body evaluations. A hang
@@ -73,3 +75,10 @@ salt stability/separation, rotation/clear/backup exclusion, paused background
 collection, recovered-run-loop stalls and logging-on/off streaming CPU samples.
 CPU budget samples report the incremental main-thread milliseconds per second at
 60 incoming events per second; device performance remains outside simulator proof.
+
+File-protection validation compares the logger against a plain Foundation control
+using the same requested protection class. The iOS simulator may report nil for
+both, so the hosted test still asserts the exact immutable policy passed to all
+production writes and attribute requests, plus salt/rotation/replacement execution.
+Effective on-disk protection attributes require verification on a real device; that
+check is not claimed from simulator results and the phone remains off limits.

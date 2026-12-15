@@ -16,13 +16,25 @@ extension EnvironmentValues {
         if let observer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
         observer = nil; busySince = nil
         guard active else { return }
-        let activities = CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue
+        // Installation can happen inside an already-awake main-queue turn. Seed that
+        // partial turn immediately; waiting for afterWaiting would miss its first stall.
+        busySince = DispatchTime.now().uptimeNanoseconds
+        CompanionPerformance.resetActivity()
+        let activities = CFRunLoopActivity.entry.rawValue | CFRunLoopActivity.beforeTimers.rawValue
+            | CFRunLoopActivity.beforeSources.rawValue | CFRunLoopActivity.afterWaiting.rawValue
+            | CFRunLoopActivity.beforeWaiting.rawValue | CFRunLoopActivity.exit.rawValue
         observer = CFRunLoopObserverCreateWithHandler(nil, activities, true, 0) { _, activity in
             MainActor.assumeIsolated {
-                if activity == .afterWaiting { busySince = DispatchTime.now().uptimeNanoseconds; CompanionPerformance.resetActivity() }
-                else if let start = busySince {
-                    busySince = nil
-                    CompanionPerformance.stall(milliseconds: Int((DispatchTime.now().uptimeNanoseconds - start) / 1_000_000))
+                if activity == .beforeWaiting || activity == .exit {
+                    if let start = busySince {
+                        busySince = nil
+                        CompanionPerformance.stall(milliseconds: Int((DispatchTime.now().uptimeNanoseconds - start) / 1_000_000))
+                    }
+                } else if busySince == nil {
+                    // A polling turn may process timers/sources without an afterWaiting
+                    // callback. These phase callbacks do not add wakeups or a timer.
+                    busySince = DispatchTime.now().uptimeNanoseconds
+                    CompanionPerformance.resetActivity()
                 }
                 if activity == .beforeWaiting { CompanionPerformanceSampler.armIfNeeded() }
             }

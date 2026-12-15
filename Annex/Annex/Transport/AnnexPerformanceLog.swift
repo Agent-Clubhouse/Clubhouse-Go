@@ -129,6 +129,22 @@ nonisolated public struct AnnexPerformanceRecord: Codable, Sendable {
     }
 }
 
+/// Exact arguments used by all salt/segment/replacement writes and attribute applications.
+/// Exposed as immutable policy so unsupported simulator metadata never substitutes for
+/// checking what the production writer actually requests.
+nonisolated public enum AnnexPerformanceFilePolicy {
+    #if os(iOS)
+    public static let protectionClass = FileProtectionType.completeUntilFirstUserAuthentication
+    #endif
+    public static var writingOptions: Data.WritingOptions {
+        #if os(iOS)
+        [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+        #else
+        [.atomic]
+        #endif
+    }
+}
+
 /// One serial off-main owner for salt, encoding, rotation, export and deletion. Never a telemetry sink.
 public actor AnnexPerformanceLog {
     public static let shared = AnnexPerformanceLog()
@@ -153,14 +169,7 @@ public actor AnnexPerformanceLog {
     }
     private func protect(_ url: URL) throws {
         #if os(iOS)
-        try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: url.path)
-        #endif
-    }
-    private var writeOptions: Data.WritingOptions {
-        #if os(iOS)
-        [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
-        #else
-        [.atomic]
+        try FileManager.default.setAttributes([.protectionKey: AnnexPerformanceFilePolicy.protectionClass], ofItemAtPath: url.path)
         #endif
     }
     public func salt() throws -> Data {
@@ -169,7 +178,7 @@ public actor AnnexPerformanceLog {
         if let bytes = try? Data(contentsOf: url), bytes.count == 32 { try protect(url); return bytes }
         var rng = SystemRandomNumberGenerator()
         let bytes = Data((0..<32).map { _ in UInt8.random(in: .min ... .max, using: &rng) })
-        try bytes.write(to: url, options: writeOptions)
+        try bytes.write(to: url, options: AnnexPerformanceFilePolicy.writingOptions)
         try protect(url)
         return bytes
     }
@@ -205,7 +214,7 @@ public actor AnnexPerformanceLog {
             let size = try repairTail(url)
             if size + line.count > Self.segmentBytes {
                 segment = (segment + 1) % Self.segments
-                try line.write(to: file(segment), options: writeOptions)
+                try line.write(to: file(segment), options: AnnexPerformanceFilePolicy.writingOptions)
                 try protect(file(segment))
             } else if FileManager.default.fileExists(atPath: url.path) {
                 try protect(url)
@@ -214,7 +223,7 @@ public actor AnnexPerformanceLog {
                 try handle.seekToEnd()
                 try handle.write(contentsOf: line)
             } else {
-                try line.write(to: url, options: writeOptions)
+                try line.write(to: url, options: AnnexPerformanceFilePolicy.writingOptions)
                 try protect(url)
             }
         }
