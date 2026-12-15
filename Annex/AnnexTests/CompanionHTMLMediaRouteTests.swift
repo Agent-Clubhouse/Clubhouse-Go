@@ -121,12 +121,14 @@ import WebKit
     func testV2HTMLPreviewVideoContinuity() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("go-media-html-\(UUID().uuidString).mp4")
         defer { try? FileManager.default.removeItem(at: file) }
-        // 240 frames (8 s at 30 fps) gives enough headroom to collect >= 60 presented callbacks even under simulator
-        // frame drops; `videoBits == 8` encodes indices 0..<256 without wraparound, and 180 kbps keeps the data URI
-        // well below `CompanionHTMLPreviewPolicy.maximumSourceBytes` (512 KB).
-        try await CompanionMediaSyntheticFixtures.steadyH264(frames: 240, bitRate: 180_000, to: file)
+        // 250 frames at 20 fps (12.5 s at 1.0x playback) gives enough headroom to collect >= 60 presented callbacks
+        // even under heavy simulator frame drops (~6 fps -> ~75 callbacks); `videoBits == 8` encodes indices 0..<256
+        // without wraparound, and 150 kbps keeps the data URI well below `CompanionHTMLPreviewPolicy.maximumSourceBytes` (512 KB).
+        try await CompanionMediaSyntheticFixtures.steadyH264(frames: 250, bitRate: 150_000, fps: 20, to: file)
         let clip = try Data(contentsOf: file)
-        let view = try await start("<!doctype html><body style=\"margin:0\"><video id=\"v\" playsinline muted preload=\"auto\" style=\"width:320px;height:192px\" src=\"data:video/mp4;base64,\(clip.base64EncodedString())\"></video></body>")
+        let html = "<!doctype html><body style=\"margin:0\"><video id=\"v\" playsinline muted preload=\"auto\" style=\"width:320px;height:192px\" src=\"data:video/mp4;base64,\(clip.base64EncodedString())\"></video></body>"
+        XCTAssertLessThanOrEqual(html.utf8.count, CompanionHTMLPreviewPolicy.maximumSourceBytes, "V2 fixture HTML must fit inside the preview size policy")
+        let view = try await start(html)
         let autoplay = try await view.evaluateJavaScript("(() => { const v = document.getElementById('v'); return [v.paused, v.currentTime, v.readyState].join(',') })()") as? String
         let bits = CompanionMediaSyntheticFixtures.videoBits
         let blockWidth = CompanionMediaSyntheticFixtures.videoWidth / bits
@@ -156,7 +158,7 @@ import WebKit
           const onError = () => finish('error:' + (v.error ? v.error.code : 'unknown'));
           v.addEventListener('ended', onEnded, { once: true });
           v.addEventListener('error', onError, { once: true });
-          timerId = setTimeout(() => finish('timeout:samples=' + samples.length + ':ended=' + v.ended + ':paused=' + v.paused + ':t=' + v.currentTime.toFixed(3)), 20000);
+          timerId = setTimeout(() => finish('timeout:samples=' + samples.length + ':ended=' + v.ended + ':paused=' + v.paused + ':t=' + v.currentTime.toFixed(3)), 25000);
           const step = (now, meta) => {
             if (settled) return;
             let index = -1;

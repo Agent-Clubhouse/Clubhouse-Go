@@ -69,8 +69,9 @@ import WebKit
 
     func testDelayedIsolationSetupDoesNotConsumeContentResponseBudget() async throws {
         var release: CheckedContinuation<Void, Never>?
+        var stopReason: String?
         let compiling = expectation(description: "Isolation compiler held")
-        let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { _ in }, compileRules: { identifier, source in
+        let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { stopReason = $0 }, compileRules: { identifier, source in
             compiling.fulfill()
             await withCheckedContinuation { release = $0 }
             return try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: source)
@@ -82,15 +83,22 @@ import WebKit
         coordinator.update(source: "<h1>Delayed setup</h1>", remote: false)
         await fulfillment(of: [compiling], timeout: 3)
         try await Task.sleep(for: .milliseconds(5300))
-        XCTAssertFalse(coordinator.retired, "No page has executed or received a liveness probe during isolation setup")
+        XCTAssertFalse(coordinator.retired, "No page has executed or received a liveness probe during isolation setup (stopReason=\(stopReason ?? "nil"))")
         guard !coordinator.retired else { return }
         release?.resume(); release = nil
-        try await probe.waitForFinish()
+        do {
+            try await probe.waitForFinish()
+        } catch {
+            if let stopReason { XCTFail("Coordinator stopped before finish: \(stopReason)") }
+            throw error
+        }
+        XCTAssertNil(stopReason)
         XCTAssertFalse(coordinator.retired)
     }
     func testDelayedFirstDeliveryDoesNotConsumeContentResponseBudget() async throws {
         let requested = expectation(description: "First delivery held")
-        let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { _ in })
+        var stopReason: String?
+        let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { stopReason = $0 })
         let handler = HeldHTMLDelivery(document: coordinator.document, requested: { requested.fulfill() })
         let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator, documentHandler: handler)
         let unmount = try await mount(view)
@@ -99,20 +107,32 @@ import WebKit
         coordinator.update(source: "<h1>Delayed delivery</h1>", remote: false)
         await fulfillment(of: [requested], timeout: 5)
         try await Task.sleep(for: .milliseconds(5300))
-        XCTAssertFalse(coordinator.retired, "A held native response has not committed any page content")
+        XCTAssertFalse(coordinator.retired, "A held native response has not committed any page content (stopReason=\(stopReason ?? "nil"))")
         guard !coordinator.retired else { return }
         handler.deliver(to: view)
-        try await probe.waitForFinish()
+        do {
+            try await probe.waitForFinish()
+        } catch {
+            if let stopReason { XCTFail("Coordinator stopped before finish: \(stopReason)") }
+            throw error
+        }
+        XCTAssertNil(stopReason)
         XCTAssertFalse(coordinator.retired)
     }
     func testDelayedIdlePollingDoesNotInventAnUnansweredProbe() async throws {
-        let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { _ in })
+        var stopReason: String?
+        let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { stopReason = $0 })
         let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator)
         let unmount = try await mount(view)
         let probe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator)
         defer { coordinator.retire(); unmount() }
         coordinator.update(source: "<h1>Responsive idle page</h1>", remote: false)
-        try await probe.waitForFinish()
+        do {
+            try await probe.waitForFinish()
+        } catch {
+            if let stopReason { XCTFail("Coordinator stopped before finish: \(stopReason)") }
+            throw error
+        }
         // A native round trip fences didFinish's outstanding isolation check before delaying its next poll.
         _ = try await view.evaluateJavaScript("true")
         let confirmed = await eventually { coordinator.heartbeat != nil }
@@ -120,11 +140,12 @@ import WebKit
         // Simulate an idle poll whose main-actor scheduling is delayed, not an outstanding WebKit request.
         coordinator.heartbeat?.cancel(); coordinator.heartbeat = nil
         try await Task.sleep(for: .milliseconds(5300))
-        XCTAssertFalse(coordinator.retired, "No probe was issued during this idle interval")
+        XCTAssertFalse(coordinator.retired, "No probe was issued during this idle interval (stopReason=\(stopReason ?? "nil"))")
         guard !coordinator.retired else { return }
         coordinator.ping()
         let answered = await eventually { coordinator.heartbeat != nil }
         XCTAssertTrue(answered)
+        XCTAssertNil(stopReason)
     }
     func testNeverCommittingPageStopsAtBoundedSetupDeadline() async throws {
         let stopped = expectation(description: "Setup deadline stops page")
