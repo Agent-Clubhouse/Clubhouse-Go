@@ -24,6 +24,7 @@ extension EnvironmentValues {
                     busySince = nil
                     CompanionPerformance.stall(milliseconds: Int((DispatchTime.now().uptimeNanoseconds - start) / 1_000_000))
                 }
+                if activity == .beforeWaiting { CompanionPerformanceSampler.armIfNeeded() }
             }
         }
         if let observer { CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes) }
@@ -67,6 +68,37 @@ struct CompanionPerformanceScreen: ViewModifier {
     }
 }
 
+/// A single coalesced one-shot, armed by a run-loop callback after real activity.
+/// Counter bumps never schedule tasks. Idle chats have no pending timer after capture.
+@MainActor enum CompanionPerformanceSampler {
+    private static weak var store: CompanionStore?
+    private static var timer: Task<Void, Never>?
+    private static var generation: UInt64 = 0
+    static var interval: Duration = .seconds(10)
+    static var tolerance: Duration = .seconds(5)
+    static var hasTimer: Bool { timer != nil }
+    static func prepare(store: CompanionStore) { self.store = store }
+    static func stop() { generation &+= 1; timer?.cancel(); timer = nil }
+    static func armIfNeeded() {
+        guard timer == nil, CompanionPerformance.foreground, CompanionPerformance.enabled,
+              CompanionPerformance.visibleTarget != nil, CompanionPerformance.hasActivity, store != nil else { return }
+        generation &+= 1
+        let admission = generation, delay = interval, allowedTolerance = tolerance
+        let sampledStore = store
+        timer = Task { @MainActor [weak sampledStore] in
+            defer { if generation == admission { timer = nil } }
+            do { try await Task.sleep(for: delay, tolerance: allowedTolerance) } catch { return }
+            guard !Task.isCancelled, CompanionPerformance.foreground, CompanionPerformance.visibleTarget != nil, let store = sampledStore else { return }
+            let batch = CompanionPerformance.capture(store: store, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled,
+                                                       thermal: ProcessInfo.processInfo.thermalState.rawValue)
+            try? await CompanionPerformance.persist(batch)
+            guard !Task.isCancelled else { return }
+            timer = nil
+            armIfNeeded()
+        }
+    }
+}
+
 private struct CompanionPerformanceLifecycle: ViewModifier {
     let store: CompanionStore
     @Environment(\.scenePhase) private var phase
@@ -74,14 +106,16 @@ private struct CompanionPerformanceLifecycle: ViewModifier {
         content.task(id: phase) {
             let active = phase == .active
             CompanionPerformanceRunLoop.setActive(active)
+            CompanionPerformanceSampler.prepare(store: store)
             if !active {
-                let records = CompanionPerformance.drain(store: store, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled,
+                CompanionPerformanceSampler.stop()
+                let batch = CompanionPerformance.capture(store: store, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled,
                                                          thermal: ProcessInfo.processInfo.thermalState.rawValue)
                 await CompanionPerformance.activate(false)
-                if !records.isEmpty { try? await AnnexPerformanceLog.shared.append(records) }
+                try? await CompanionPerformance.persist(batch)
             } else { await CompanionPerformance.activate(true) }
         }
-        .onDisappear { CompanionPerformanceRunLoop.setActive(false); Task { await CompanionPerformance.activate(false) } }
+        .onDisappear { CompanionPerformanceSampler.stop(); CompanionPerformanceRunLoop.setActive(false); Task { await CompanionPerformance.activate(false) } }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in CompanionPerformance.keyboardOpen = true }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in CompanionPerformance.keyboardOpen = false }
     }
@@ -101,23 +135,18 @@ private struct CompanionPerformanceChat: ViewModifier {
         content.environment(\.companionPerformanceCounter, counter)
             .onChange(of: visible, initial: true) { _, value in
                 if value { CompanionPerformance.visibleTarget = target; CompanionPerformanceScreens.update(token, screen: .chat) }
-                else { CompanionPerformanceScreens.update(token, screen: nil); if CompanionPerformance.visibleTarget == target { CompanionPerformance.visibleTarget = nil } }
+                else { CompanionPerformanceScreens.update(token, screen: nil); if CompanionPerformance.visibleTarget == target { CompanionPerformance.visibleTarget = nil; CompanionPerformanceSampler.stop() } }
             }
-            .onDisappear { CompanionPerformanceScreens.update(token, screen: nil); if CompanionPerformance.visibleTarget == target { CompanionPerformance.visibleTarget = nil } }
-            .onReceive(NotificationCenter.default.publisher(for: CompanionPerformance.cleared)) { _ in counter = nil; generation += 1 }
+            .onDisappear { CompanionPerformanceScreens.update(token, screen: nil); if CompanionPerformance.visibleTarget == target { CompanionPerformance.visibleTarget = nil; CompanionPerformanceSampler.stop() } }
+            .onReceive(NotificationCenter.default.publisher(for: CompanionPerformance.cleared)) { _ in CompanionPerformanceSampler.stop(); counter = nil; generation += 1 }
             .task(id: Admission(active: visible && phase == .active, generation: generation)) {
                 guard visible && phase == .active else { counter = nil; return }
                 await CompanionPerformance.activate(true)
                 let resolved = await CompanionPerformance.open(target)
                 guard !Task.isCancelled else { return }
                 counter = resolved
-                while !Task.isCancelled {
-                    do { try await Task.sleep(for: .seconds(10), tolerance: .seconds(5)) } catch { return }
-                    guard !Task.isCancelled, CompanionPerformance.foreground else { return }
-                    let records = CompanionPerformance.drain(store: store, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled,
-                                                             thermal: ProcessInfo.processInfo.thermalState.rawValue)
-                    if !records.isEmpty { try? await AnnexPerformanceLog.shared.append(records) }
-                }
+                CompanionPerformanceSampler.prepare(store: store)
+                CompanionPerformanceSampler.armIfNeeded()
             }
     }
 }

@@ -136,6 +136,7 @@ public actor AnnexPerformanceLog {
     public static let segments = 4
     private let directory: URL
     private var segment = 0
+    private var epoch: UInt64 = 0
     public init(directory: URL? = nil) {
         self.directory = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("LocalPerformance", isDirectory: true)
@@ -172,8 +173,28 @@ public actor AnnexPerformanceLog {
         try protect(url)
         return bytes
     }
+    public func identityMaterial() throws -> (salt: Data, epoch: UInt64) { (try salt(), epoch) }
+    public func currentEpoch() -> UInt64 { epoch }
     private func file(_ index: Int) -> URL { directory.appendingPathComponent("performance-\(index).jsonl") }
-    public func append(_ records: [AnnexPerformanceRecord]) throws {
+    /// A terminated line is the commit boundary. Discard an interrupted final write
+    /// before the next append can join a good record onto that incomplete JSON.
+    private func repairTail(_ url: URL) throws -> Int {
+        guard FileManager.default.fileExists(atPath: url.path) else { return 0 }
+        let handle = try FileHandle(forUpdating: url)
+        defer { try? handle.close() }
+        let size = try handle.seekToEnd()
+        guard size > 0 else { return 0 }
+        guard size <= UInt64(Self.segmentBytes) else { try handle.truncate(atOffset: 0); return 0 }
+        try handle.seek(toOffset: size - 1)
+        if try handle.read(upToCount: 1)?.first == 10 { return Int(size) }
+        try handle.seek(toOffset: 0)
+        let bytes = try handle.readToEnd() ?? Data()
+        let complete = bytes.lastIndex(of: 10).map { $0 + 1 } ?? 0
+        try handle.truncate(atOffset: UInt64(complete))
+        return complete
+    }
+    public func append(_ records: [AnnexPerformanceRecord], epoch expected: UInt64? = nil) throws {
+        guard expected == nil || expected == epoch else { return }
         try prepare()
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         for var record in records.prefix(33) {
@@ -181,7 +202,7 @@ public actor AnnexPerformanceLog {
             var line = try encoder.encode(record); line.append(10)
             guard line.count <= Self.segmentBytes else { continue }
             let url = file(segment)
-            let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue ?? 0
+            let size = try repairTail(url)
             if size + line.count > Self.segmentBytes {
                 segment = (segment + 1) % Self.segments
                 try line.write(to: file(segment), options: writeOptions)
@@ -204,7 +225,8 @@ public actor AnnexPerformanceLog {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         for index in 0..<Self.segments {
             guard let bytes = try? Data(contentsOf: file(index)), bytes.count <= Self.segmentBytes else { continue }
-            for line in bytes.split(separator: 10) {
+            guard let boundary = bytes.lastIndex(of: 10) else { continue }
+            for line in bytes.prefix(through: boundary).split(separator: 10) {
                 guard var record = try? JSONDecoder().decode(AnnexPerformanceRecord.self, from: Data(line)) else { continue }
                 if let original = record.chat {
                     let alias = aliases[original] ?? .random()
@@ -216,6 +238,7 @@ public actor AnnexPerformanceLog {
         return result
     }
     public func clear() throws {
+        epoch &+= 1
         let saltURL = directory.appendingPathComponent("salt")
         if FileManager.default.fileExists(atPath: saltURL.path) { try FileManager.default.removeItem(at: saltURL) }
         for index in 0..<Self.segments {
@@ -250,6 +273,7 @@ nonisolated public final class AnnexPerformanceIngress: @unchecked Sendable {
         lock.withLock { if active { workspace.catalog.add(nanoseconds: nanoseconds) } }
     }
     public func restRefresh() { lock.withLock { if active { workspace.restRefreshCount += 1 } } }
+    public var hasActivity: Bool { lock.withLock { !workspace.isEmpty } }
     public func drain() -> AnnexPerformanceRecord.Workspace {
         lock.withLock { let value = workspace; workspace = .init(); return value }
     }
@@ -260,6 +284,7 @@ nonisolated public final class AnnexPerformanceIngress: @unchecked Sendable {
 nonisolated public final class AnnexPerformanceCounter: @unchecked Sendable {
     private let id: AnnexPerformanceRecord.ChatID
     private var enabled = true
+    private var dirty = false
     private var redraws = Array(repeating: 0, count: AnnexPerformanceRecord.Part.allCases.count)
     private var events = Array(repeating: 0, count: AnnexPerformanceRecord.Event.allCases.count)
     private var work = Array(repeating: AnnexPerformanceRecord.Timing(), count: AnnexPerformanceRecord.Work.allCases.count)
@@ -269,14 +294,17 @@ nonisolated public final class AnnexPerformanceCounter: @unchecked Sendable {
     nonisolated deinit {}
     /// No lookup, hashing, allocation, publication or disk work. Buffers are uniquely owned here.
     @MainActor public func setEnabled(_ value: Bool) { enabled = value }
-    @MainActor public func redraw(_ part: AnnexPerformanceRecord.Part) { if enabled { redraws[part.rawValue] += 1 } }
-    @MainActor public func incoming(_ kind: AnnexPerformanceRecord.Event) { events[kind.rawValue] += 1 }
-    @MainActor public func measured(_ kind: AnnexPerformanceRecord.Work, nanoseconds: UInt64) { work[kind.rawValue].add(nanoseconds: nanoseconds) }
+    @MainActor public func redraw(_ part: AnnexPerformanceRecord.Part) { if enabled { redraws[part.rawValue] += 1; dirty = true } }
+    @MainActor public func incoming(_ kind: AnnexPerformanceRecord.Event) { events[kind.rawValue] += 1; dirty = true }
+    @MainActor public func measured(_ kind: AnnexPerformanceRecord.Work, nanoseconds: UInt64) { work[kind.rawValue].add(nanoseconds: nanoseconds); dirty = true }
+    @MainActor public var hasActivity: Bool { dirty }
     @MainActor public func stalled(_ value: AnnexPerformanceRecord.Stall) {
+        dirty = true
         if stalls.count < 20 { stalls.append(value) } else { droppedStalls += 1 }
     }
     @MainActor public func take() -> AnnexPerformanceRecord? {
-        guard redraws.contains(where: { $0 > 0 }) || events.contains(where: { $0 > 0 }) || work.contains(where: { $0.count > 0 }) || !stalls.isEmpty else { return nil }
+        guard dirty else { return nil }
+        dirty = false
         var record = AnnexPerformanceRecord(chat: id)
         record.redraws = redraws; record.events = events; record.work = work
         record.stalls = stalls; record.droppedStalls = droppedStalls

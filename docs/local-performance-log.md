@@ -17,7 +17,7 @@ identifiers with that salt. Every export replaces those keys with fresh random a
 within that export only. Raw identifiers are used only as in-memory dictionary
 keys and HMAC inputs. Unknown kinds/providers become fixed `unknown` values.
 
-Each foreground interval is nominally 10 seconds (5-second scheduling tolerance),
+Each activity-armed interval is nominally 10 seconds (5-second scheduling tolerance),
 with a final partial interval on inactivity. Sampling runs only while a chat is
 visible and active. With no counted activity, collection does not read or scan that
 chat, encode it, or write an interval. Continuing loops in a quiet chat produce
@@ -56,10 +56,15 @@ adds no timer/display link and is removed while inactive/backgrounded. A scoped
 synchronous operation of at least 100 ms can label a stall; otherwise attribution
 is `unknown`. Layout is reserved and never guessed from body evaluations. A hang
 that never returns cannot be recorded by this recovery-based observer. Interval
-sampling uses a cancellable visible-chat task, never a background execution lease;
-there is no interval timer with no chat open. Prepared counter handles enter the
+sampling uses one cancellable, coalesced one-shot armed from the run-loop observer
+after counted activity, never from a body bump. After capture it goes dormant until
+activity resumes. There is no repeating idle poll, background execution lease, or
+interval timer with no chat open. Prepared counter handles enter the
 view environment at chat opening. Body hooks only increment their uniquely owned
 preallocated numeric buffer; no identity hashing or counter allocation occurs there.
+Newline termination commits each record. Before appending, an incomplete tail is
+truncated; export includes only terminated, decodable records. Clear also advances
+a writer epoch and invalidates frozen batches, preventing delayed pre-Clear writes.
 All encoding, directory/salt operations, rotation, export reads and deletion run on
 the writer actor. Numeric snapshot ingress uses a lock with no file work inside it.
 

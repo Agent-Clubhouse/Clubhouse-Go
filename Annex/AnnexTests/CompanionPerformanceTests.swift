@@ -31,6 +31,52 @@ import ClubhouseTransport
         XCTAssertTrue(CompanionPerformance.drain(store: store, lowPower: false, thermal: 0).isEmpty)
     }
 
+    func testSamplingIsArmedOutsideBodiesAndGoesDormantAfterCapture() async throws {
+        CompanionPerformanceRunLoop.setActive(false)
+        CompanionPerformanceSampler.stop()
+        let store = CompanionStore(service: CompanionPreviewService())
+        let target = CompanionTarget(hostID: "sample", projectID: "sample", agentID: "sample")
+        await CompanionPerformance.activate(true)
+        let prepared = await CompanionPerformance.open(target)
+        let counter = try XCTUnwrap(prepared)
+        CompanionPerformance.visibleTarget = target
+        CompanionPerformanceSampler.prepare(store: store)
+        CompanionPerformanceSampler.interval = .milliseconds(20)
+        CompanionPerformanceSampler.tolerance = .zero
+        defer {
+            CompanionPerformanceSampler.stop()
+            CompanionPerformanceSampler.interval = .seconds(10)
+            CompanionPerformanceSampler.tolerance = .seconds(5)
+            CompanionPerformance.visibleTarget = nil
+            store.stop()
+        }
+        _ = CompanionPerformance.drain(store: store, lowPower: false, thermal: 0)
+        CompanionPerformanceSampler.armIfNeeded()
+        XCTAssertFalse(CompanionPerformanceSampler.hasTimer)
+        counter.redraw(.chat)
+        XCTAssertFalse(CompanionPerformanceSampler.hasTimer, "A body bump must not allocate or arm a task")
+        CompanionPerformanceSampler.armIfNeeded()
+        XCTAssertTrue(CompanionPerformanceSampler.hasTimer)
+        for _ in 0..<100 {
+            if !CompanionPerformanceSampler.hasTimer { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertFalse(CompanionPerformanceSampler.hasTimer)
+        XCTAssertFalse(counter.hasActivity)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(CompanionPerformanceSampler.hasTimer)
+        counter.redraw(.chat)
+        XCTAssertFalse(CompanionPerformanceSampler.hasTimer)
+        CompanionPerformanceSampler.armIfNeeded()
+        XCTAssertTrue(CompanionPerformanceSampler.hasTimer, "First redraw after capture must arm the next interval")
+        CompanionPerformance.visibleTarget = nil
+        CompanionPerformanceSampler.stop()
+        counter.redraw(.chat)
+        CompanionPerformanceSampler.armIfNeeded()
+        XCTAssertFalse(CompanionPerformanceSampler.hasTimer)
+        await CompanionPerformance.activate(false)
+    }
+
     func testSaltSegmentsAndReplacementsHaveExplicitProtection() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let log = AnnexPerformanceLog(directory: directory)
@@ -53,7 +99,7 @@ import ClubhouseTransport
         let prepared = await CompanionPerformance.open(target)
         let counter = try XCTUnwrap(prepared)
         CompanionPerformance.visibleTarget = target
-        defer { CompanionPerformance.enabled = true; CompanionPerformance.visibleTarget = nil; store.stop() }
+        defer { CompanionPerformanceSampler.stop(); CompanionPerformance.enabled = true; CompanionPerformance.visibleTarget = nil; store.stop() }
         XCTAssertTrue(Thread.isMainThread)
         let iterations = 2_000
         func cpu() -> Double {
@@ -62,6 +108,8 @@ import ClubhouseTransport
             return Double(time.tv_sec) * 1_000 + Double(time.tv_nsec) / 1_000_000
         }
         func sample(_ enabled: Bool) -> Double {
+            CompanionPerformanceSampler.stop()
+            CompanionPerformanceSampler.prepare(store: store)
             CompanionPerformance.enabled = enabled
             store.apply(.timeline(target, items: (0..<200).map {
                 .message(.init(id: "history-\($0)", role: .assistant, text: "Completed fixture."))
@@ -72,6 +120,7 @@ import ClubhouseTransport
                 store.apply(.textDelta(target, messageID: "stream", text: " chunk", sequence: i + 2))
                 counter.redraw(.card)
                 counter.redraw(.transcript)
+                CompanionPerformanceSampler.armIfNeeded()
                 if i % 600 == 599 { _ = CompanionPerformance.drain(store: store, lowPower: false, thermal: 0) }
             }
             return cpu() - start

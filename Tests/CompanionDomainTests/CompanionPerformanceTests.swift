@@ -46,6 +46,31 @@ import ClubhouseTransport
         await CompanionPerformance.activate(false)
     }
 
+    @Test func firstRedrawAfterCaptureAndClearUsesFreshPreparedState() async throws {
+        let store = CompanionStore(service: CompanionPreviewService())
+        let target = CompanionTarget(hostID: "clear-host", projectID: "clear-project", agentID: "clear-agent")
+        await CompanionPerformance.activate(true)
+        let original = try #require(await CompanionPerformance.open(target))
+        original.redraw(.card)
+        let before = try #require(CompanionPerformance.drain(store: store, lowPower: false, thermal: 0).first)
+        original.redraw(.card)
+        let afterDrain = try #require(CompanionPerformance.drain(store: store, lowPower: false, thermal: 0).first)
+        #expect(afterDrain.redraws[3] == 1 && before.redraws[3] == 1 && before.chat == afterDrain.chat)
+        original.redraw(.card)
+        let stale = CompanionPerformance.capture(store: store, lowPower: false, thermal: 0)
+        try await CompanionPerformance.clearAll()
+        try await CompanionPerformance.persist(stale)
+        #expect(try await AnnexPerformanceLog.shared.export().isEmpty)
+        original.redraw(.card)
+        #expect(original.take() == nil)
+        let fresh = try #require(await CompanionPerformance.open(target))
+        fresh.redraw(.card)
+        let afterClear = try #require(CompanionPerformance.drain(store: store, lowPower: false, thermal: 0).first)
+        #expect(afterClear.redraws[3] == 1 && afterClear.chat != before.chat)
+        await CompanionPerformance.activate(false)
+        store.stop()
+    }
+
     @Test func streamingCounterBudgetOnAndOff() async throws {
         await CompanionPerformance.activate(true)
         let target = CompanionTarget(hostID: "benchmark-host", projectID: "benchmark-project", agentID: "benchmark-agent")

@@ -52,9 +52,9 @@ struct CompanionDiagnosticsView: View {
                     let generation = exportGeneration
                     Task {
                         if let store {
-                            let records = CompanionPerformance.drain(store: store, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled,
+                            let batch = CompanionPerformance.capture(store: store, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled,
                                                                      thermal: ProcessInfo.processInfo.thermalState.rawValue)
-                            try? await AnnexPerformanceLog.shared.append(records)
+                            try? await CompanionPerformance.persist(batch)
                         }
                         do {
                             let bytes = try await AnnexPerformanceLog.shared.export()

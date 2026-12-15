@@ -9,6 +9,7 @@ import ClubhouseTransport
     private(set) static var foreground = false
     private static var saltGeneration = 0
     private static var clearing = false
+    private static var logEpoch: UInt64?
     private static var salt: Data?
     private static var counters: [CompanionTarget: AnnexPerformanceCounter] = [:]
     private static var appRecord = Record()
@@ -39,9 +40,9 @@ import ClubhouseTransport
         guard !clearing else { return nil }
         let generation = saltGeneration
         if salt == nil {
-            let loaded = try? await AnnexPerformanceLog.shared.salt()
+            let loaded = try? await AnnexPerformanceLog.shared.identityMaterial()
             guard generation == saltGeneration && !clearing else { return nil }
-            salt = loaded
+            salt = loaded?.salt; logEpoch = loaded?.epoch
         }
         return counter(for: target, opening: true)
     }
@@ -64,11 +65,26 @@ import ClubhouseTransport
     static func clearAll() async throws {
         clearing = true; saltGeneration += 1
         for counter in counters.values { counter.setEnabled(false); _ = counter.take() }
-        counters.removeAll(); salt = nil; resetCounts()
+        counters.removeAll(); salt = nil; logEpoch = nil; resetCounts()
         defer { clearing = false }
         try await AnnexPerformanceLog.shared.clear()
         clearing = false
         NotificationCenter.default.post(name: cleared, object: nil)
+    }
+    struct Batch { let records: [Record]; let generation: Int; let epoch: UInt64? }
+    static var hasActivity: Bool {
+        counters.values.contains(where: { $0.hasActivity }) || !appRecord.stalls.isEmpty
+            || appRecord.work.contains(where: { $0.count > 0 }) || AnnexPerformanceIngress.shared.hasActivity
+    }
+    static func capture(store: CompanionStore, lowPower: Bool, thermal: Int) -> Batch {
+        Batch(records: drain(store: store, lowPower: lowPower, thermal: thermal), generation: saltGeneration, epoch: logEpoch)
+    }
+    static func persist(_ batch: Batch) async throws {
+        guard !batch.records.isEmpty, batch.generation == saltGeneration, !clearing else { return }
+        let epoch: UInt64
+        if let known = batch.epoch { epoch = known } else { epoch = await AnnexPerformanceLog.shared.currentEpoch() }
+        guard batch.generation == saltGeneration, !clearing else { return }
+        try await AnnexPerformanceLog.shared.append(batch.records, epoch: epoch)
     }
     static func begin() -> UInt64 { enabled && foreground ? DispatchTime.now().uptimeNanoseconds : 0 }
     static func end(_ work: Record.Work, target: CompanionTarget, since start: UInt64) {

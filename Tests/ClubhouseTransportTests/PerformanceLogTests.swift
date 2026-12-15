@@ -49,9 +49,40 @@ struct PerformanceLogTests {
         let first = try decode(await log.export()), second = try decode(await log.export())
         #expect(first[0].chat == first[1].chat)
         #expect(first[0].chat != second[0].chat && first[0].chat != stored)
+        let oldEpoch = await log.currentEpoch()
         try await log.clear()
+        try await log.append([record], epoch: oldEpoch)
+        #expect(try await log.export().isEmpty)
         #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("salt").path))
         #expect(try await log.salt() != salt)
+    }
+
+    @Test func interruptedTailIsNeverExportedOrJoinedToTheNextRecord() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let log = AnnexPerformanceLog(directory: directory)
+        let first = AnnexPerformanceRecord(at: Date(timeIntervalSince1970: 1))
+        let second = AnnexPerformanceRecord(at: Date(timeIntervalSince1970: 2))
+        try await log.append([first])
+        let file = directory.appendingPathComponent("performance-0.jsonl")
+        func interrupt(_ bytes: Data) throws {
+            let handle = try FileHandle(forWritingTo: file)
+            defer { try? handle.close() }
+            try handle.seekToEnd(); try handle.write(contentsOf: bytes)
+        }
+        func records(_ data: Data) throws -> [AnnexPerformanceRecord] {
+            try data.split(separator: 10).map { try JSONDecoder().decode(AnnexPerformanceRecord.self, from: Data($0)) }
+        }
+        try interrupt(Data("{\"schema\":1".utf8))
+        #expect(try records(await log.export()).count == 1)
+        try await log.append([second])
+        #expect(try records(await log.export()).map(\.unixMilliseconds) == [1_000, 2_000])
+        // Even valid JSON without its final newline is an uncommitted tail.
+        try interrupt(JSONEncoder().encode(first))
+        #expect(try records(await log.export()).count == 2)
+        try await log.append([second])
+        #expect(try records(await log.export()).count == 3)
+        #expect(try records(Data(contentsOf: file)).count == 3)
     }
 
     @Test func rotationIsBoundedPersistentAndClearExcludesSaltFromExport() async throws {
