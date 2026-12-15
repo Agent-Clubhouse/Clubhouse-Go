@@ -141,18 +141,24 @@ import Testing
         }
     }
 
-    @Test func duplicateHeadingAnchorsHaveLinearCandidateCost() {
-        var checks: [Int] = []
-        for count in [8_000, 16_000] {
-            let start = ContinuousClock.now
-            let preview = CompanionMarkdownFilePreview(source: String(repeating: "# Repeat\n\n", count: count))
-            #expect(preview.anchors.count == count)
-            #expect(preview.anchors["repeat-\(count - 1)"] == count - 1)
-            #expect(preview.anchorCandidateChecks <= 2 * count, "Every duplicate must resume its suffix cursor, not rescan earlier anchors")
-            checks.append(preview.anchorCandidateChecks)
-            print("MARKDOWN_SCALING headings=\(count) candidateChecks=\(preview.anchorCandidateChecks) elapsed=\(start.duration(to: .now))")
+    @Test func duplicateHeadingAnchorsHaveLinearCandidateCost() async {
+        // Large 8k/16k heading parses are synchronous CPU work; keep them off the cooperative pool (#1234).
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DispatchQueue(label: "CompanionMarkdownFilePreviewTests.scaling", qos: .utility).async {
+                var checks: [Int] = []
+                for count in [8_000, 16_000] {
+                    let start = ContinuousClock.now
+                    let preview = CompanionMarkdownFilePreview(source: String(repeating: "# Repeat\n\n", count: count))
+                    #expect(preview.anchors.count == count)
+                    #expect(preview.anchors["repeat-\(count - 1)"] == count - 1)
+                    #expect(preview.anchorCandidateChecks <= 2 * count, "Every duplicate must resume its suffix cursor, not rescan earlier anchors")
+                    checks.append(preview.anchorCandidateChecks)
+                    print("MARKDOWN_SCALING headings=\(count) candidateChecks=\(preview.anchorCandidateChecks) elapsed=\(start.duration(to: .now))")
+                }
+                #expect(checks[1] <= checks[0] * 2 + 1)
+                continuation.resume()
+            }
         }
-        #expect(checks[1] <= checks[0] * 2 + 1)
     }
 
     @Test func generatedAnchorsStayUniqueAgainstLiteralSuffixedHeadings() {
