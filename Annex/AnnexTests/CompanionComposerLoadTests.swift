@@ -12,7 +12,18 @@ import UIKit
         private let started = ContinuousClock.now
         private var reportedLoss = false
         private var reportedEndEditing = false
+        private(set) var pendingRemoteKeyboardRecovery = false
+        private(set) var remoteKeyboardDisconnects = 0
+        var remoteKeyboardRecoveries = 0
         var focusLosses = 0
+
+        /// Simulator keyboard XPC teardown resigns first responder directly from
+        /// `_UIRemoteKeyboards queue_failedConnection:` without any app or SwiftUI resign (#1231).
+        static func isRemoteKeyboardDaemonDisconnect(callStackSymbols: [String]) -> Bool {
+            callStackSymbols.contains {
+                $0.contains("_UIRemoteKeyboards") && $0.contains("queue_failedConnection")
+            }
+        }
 
         init(window: UIWindow) {
             self.window = window
@@ -31,10 +42,22 @@ import UIKit
             if let textView = note.object as? UITextView, textView !== input { return }
             if let scene = note.object as? UIWindowScene, scene !== window?.windowScene { return }
             snapshot("native-\(note.name.rawValue)", eventIsFixtureWindow: (note.object as? UIWindow) === window)
-            if note.name == UITextView.textDidEndEditingNotification, !reportedEndEditing {
-                reportedEndEditing = true
-                // This is the synchronous notification delivery stack, not necessarily the resign call site.
-                print("COMPOSER_FOCUS endEditingNotificationStack=\(Thread.callStackSymbols.prefix(24).joined(separator: " | "))")
+            if note.name == UITextView.textDidEndEditingNotification {
+                let symbols = Thread.callStackSymbols
+                if Self.isRemoteKeyboardDaemonDisconnect(callStackSymbols: symbols) {
+                    remoteKeyboardDisconnects += 1
+                    pendingRemoteKeyboardRecovery = true
+                    snapshot("remote-keyboard-disconnect-\(remoteKeyboardDisconnects)")
+                    print("COMPOSER_FOCUS remoteKeyboardDisconnectStack=\(symbols.prefix(24).joined(separator: " | "))")
+                } else {
+                    // Any non-daemon end-editing clears pending recovery so an app-side resign is never masked.
+                    pendingRemoteKeyboardRecovery = false
+                    if !reportedEndEditing {
+                        reportedEndEditing = true
+                        // This is the synchronous notification delivery stack, not necessarily the resign call site.
+                        print("COMPOSER_FOCUS endEditingNotificationStack=\(symbols.prefix(24).joined(separator: " | "))")
+                    }
+                }
             }
         }
 
@@ -48,6 +71,16 @@ import UIKit
             let elapsed = started.duration(to: .now).components
             let milliseconds = elapsed.seconds * 1_000 + elapsed.attoseconds / 1_000_000_000_000_000
             print("COMPOSER_FOCUS event=\(event) elapsedMs=\(milliseconds) nativeFocused=\(input?.isFirstResponder ?? false) inputInFixture=\(input?.window === window) inputHasSuperview=\(input?.superview != nil) fixtureKey=\(window.isKeyWindow) fixtureHidden=\(window.isHidden) rootMounted=\(window.rootViewController?.viewIfLoaded?.window === window) sceneState=\(scene?.activationState.rawValue ?? -1) applicationState=\(UIApplication.shared.applicationState.rawValue) visibleWindows=\(scene?.windows.filter { !$0.isHidden }.count ?? 0) keyWindows=\(scene?.windows.filter(\.isKeyWindow).count ?? 0) responderIsInput=\(input != nil && current === input) responderClass=\(current.map { String(describing: type(of: $0)) } ?? "none") eventIsFixtureWindow=\(eventIsFixtureWindow)")
+        }
+
+        func consumeRemoteKeyboardDisconnect() -> Bool {
+            guard pendingRemoteKeyboardRecovery else { return false }
+            pendingRemoteKeyboardRecovery = false
+            return true
+        }
+
+        func clearPendingRemoteKeyboardRecovery() {
+            pendingRemoteKeyboardRecovery = false
         }
 
         func observeFocus(_ focused: Bool, stage: String) {
@@ -105,7 +138,7 @@ import UIKit
             input.insertText(String(character)); expected.append(character)
             window.layoutIfNeeded()
             try await Task.sleep(for: .milliseconds(17))
-            let focused = input.isFirstResponder
+            let focused = try await checkFocus(on: input, diagnostics: diagnostics, stage: "paced-\(index)")
             diagnostics.observeFocus(focused, stage: "paced-\(index)")
             retainedAll = retainedAll && input.text == expected && store.drafts[target] == expected
             XCTAssertTrue(focused, "Input focus must survive each streamed update")
@@ -125,7 +158,7 @@ import UIKit
                 window.layoutIfNeeded()
             }
             try await Task.sleep(for: .milliseconds(20))
-            let focused = input.isFirstResponder
+            let focused = try await checkFocus(on: input, diagnostics: diagnostics, stage: "rapid-\(batch)")
             diagnostics.observeFocus(focused, stage: "rapid-\(batch)")
             retainedAll = retainedAll && input.text == "Still here" && store.drafts[target] == "Still here"
             retainedIdentity = retainedIdentity && find(window) === input
@@ -139,6 +172,70 @@ import UIKit
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(store.drafts[target], "Still here")
         retainedAll = retainedAll && store.drafts[target] == "Still here"
-        print("COMPOSER_LOAD paced=\(text.utf16.count) rapidBatches=10 rapidCharacters=100 focusLosses=\(diagnostics.focusLosses) focusLossMetric=failedSamples retainedAll=\(retainedAll) retainedIdentity=\(retainedIdentity)")
+        print("COMPOSER_LOAD paced=\(text.utf16.count) rapidBatches=10 rapidCharacters=100 focusLosses=\(diagnostics.focusLosses) focusLossMetric=failedSamples remoteKeyboardDisconnects=\(diagnostics.remoteKeyboardDisconnects) remoteKeyboardRecoveries=\(diagnostics.remoteKeyboardRecoveries) retainedAll=\(retainedAll) retainedIdentity=\(retainedIdentity)")
+    }
+
+    /// Re-establishes focus only when focus loss came directly from the simulator's
+    /// `_UIRemoteKeyboards queue_failedConnection:` XPC drop, never for app-initiated resigns (#1231).
+    private func checkFocus(on input: UITextView, diagnostics: FocusDiagnostics, stage: String) async throws -> Bool {
+        if input.isFirstResponder {
+            diagnostics.clearPendingRemoteKeyboardRecovery()
+            return true
+        }
+        guard diagnostics.consumeRemoteKeyboardDisconnect() else { return false }
+        diagnostics.snapshot("recovering-remote-keyboard-disconnect-\(stage)")
+        _ = input.becomeFirstResponder()
+        if !input.isFirstResponder {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+            while !input.isFirstResponder, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(50))
+                _ = input.becomeFirstResponder()
+            }
+        }
+        let recovered = input.isFirstResponder
+        if recovered { diagnostics.remoteKeyboardRecoveries += 1 }
+        diagnostics.snapshot("recovered-remote-keyboard-disconnect-\(stage)-ok-\(recovered)")
+        return recovered
+    }
+
+    func testAppInitiatedResignIsNotClassifiedAsRemoteKeyboardDisconnect() async throws {
+        let daemonStack = [
+            "0 UIKitCore -[UITextView resignFirstResponder]",
+            "1 UIKitCore -[_UIRemoteKeyboards didHandleKeyboardChange:shouldConsiderSnapshottingKeyboard:isLocalEvent:]",
+            "2 UIKitCore __45-[_UIRemoteKeyboards queue_failedConnection:]_block_invoke",
+            "3 BoardServices BSServiceMainRunLoopSourceHandler"
+        ]
+        let appStack = [
+            "0 UIKitCore -[UITextView resignFirstResponder]",
+            "1 ClubhouseGo CompanionComposerTextView.updateUIView(_:context:)"
+        ]
+        XCTAssertTrue(FocusDiagnostics.isRemoteKeyboardDaemonDisconnect(callStackSymbols: daemonStack))
+        XCTAssertFalse(FocusDiagnostics.isRemoteKeyboardDaemonDisconnect(callStackSymbols: appStack))
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let originalKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let input = UITextView(frame: CGRect(x: 0, y: 0, width: 200, height: 44))
+        let controller = UIViewController()
+        controller.view.addSubview(input)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        let diagnostics = FocusDiagnostics(window: window)
+        diagnostics.input = input
+        defer {
+            diagnostics.stop()
+            window.isHidden = true
+            window.rootViewController = nil
+            originalKeyWindow?.makeKey()
+        }
+
+        XCTAssertTrue(input.becomeFirstResponder())
+        XCTAssertTrue(input.isFirstResponder)
+        XCTAssertTrue(input.resignFirstResponder())
+        XCTAssertFalse(input.isFirstResponder)
+        XCTAssertEqual(diagnostics.remoteKeyboardDisconnects, 0)
+        XCTAssertFalse(diagnostics.pendingRemoteKeyboardRecovery)
+        let recovered = try await checkFocus(on: input, diagnostics: diagnostics, stage: "app-resign")
+        XCTAssertFalse(recovered, "An app-initiated resignFirstResponder() must never be recovered as a simulator keyboard disconnect")
     }
 }
