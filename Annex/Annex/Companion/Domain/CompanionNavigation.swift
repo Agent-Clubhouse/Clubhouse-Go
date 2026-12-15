@@ -56,7 +56,7 @@ struct CompanionDispatcherDesktop: Identifiable, Codable, Equatable, Sendable {
 
 /// Each launch restores the last tab, not its navigation stack. Foregrounding keeps the current session.
 /// A saved Dispatch tab with no cached desktop report can resolve once, until any user interaction.
-struct CompanionNavigation {
+struct CompanionNavigation: Equatable {
     private(set) var tab: CompanionTab = .home
     private(set) var baseTab: CompanionTab = .home
     var paths: [CompanionTab: [CompanionRoute]] = [:]

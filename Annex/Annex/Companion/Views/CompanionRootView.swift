@@ -209,7 +209,9 @@ struct CompanionRootView: View {
                 dispatcherTarget: navigation.dispatcherTarget,
                 dispatcherHostID: navigation.dispatcherHostID,
                 onUpdate: { cache, visibleHostID, followsLatest in
-                    navigation.dispatcherReplies.update(cache, visibleHostID: visibleHostID, followsLatest: followsLatest)
+                    var updated = navigation
+                    updated.dispatcherReplies.update(cache, visibleHostID: visibleHostID, followsLatest: followsLatest)
+                    if updated != navigation { navigation = updated }
                 }
             )
         }
@@ -256,8 +258,10 @@ struct CompanionRootView: View {
     }
 
     private func updateNavigation(previous: [CompanionHost], hosts: [CompanionHost]) {
-        navigation.update(hosts: hosts)
-        navigation.clearAppearance(on: preferences.clearedAppearanceHostIDs)
+        var updated = navigation
+        updated.update(hosts: hosts)
+        updated.clearAppearance(on: preferences.clearedAppearanceHostIDs)
+        if updated != navigation { navigation = updated }
         let previousIDs = Set(previous.map(\.id))
         let currentIDs = Set(hosts.map(\.id))
         let removedHost = !previousIDs.isSubset(of: currentIDs)
