@@ -231,55 +231,62 @@ import Testing
         #expect(byteBounded.stats.hits == hitsBeforeK2 + 1, "k2 must remain cached after oversized entry rejection")
     }
 
-    @Test func transcriptStreamingBenchmarkShowsColdAndCachedSpeedup() {
-        let baseSample = Self.corpus.last!
-        let settledMessages = (0..<150).map { i in
-            CompanionMessage(id: "bench-\(i)", role: .assistant, text: "\(baseSample)\nRef `src/module_\(i)/File\(i).swift:42`", timestamp: .now, isStreaming: false)
-        }
-        let passes = 30
+    @Test func transcriptStreamingBenchmarkShowsColdAndCachedSpeedup() async {
+        // Multi-second synchronous regex benchmark: run on a `.utility` Dispatch thread so
+        // small cooperative pools keep servicing concurrent async tests (#1234).
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DispatchQueue(label: "CompanionContentReferenceCacheTests.benchmark", qos: .utility).async {
+                let baseSample = Self.corpus.last!
+                let settledMessages = (0..<150).map { i in
+                    CompanionMessage(id: "bench-\(i)", role: .assistant, text: "\(baseSample)\nRef `src/module_\(i)/File\(i).swift:42`", timestamp: .now, isStreaming: false)
+                }
+                let passes = 30
 
-        // 1. Legacy uncached `.regularExpression` across 150 messages x 30 streaming frames.
-        let legacyStart = ContinuousClock.now
-        var legacyTotal = 0
-        for pass in 0..<passes {
-            for msg in settledMessages {
-                legacyTotal += LegacyScanner.files(in: msg.text).count
+                // 1. Legacy uncached `.regularExpression` across 150 messages x 30 streaming frames.
+                let legacyStart = ContinuousClock.now
+                var legacyTotal = 0
+                for pass in 0..<passes {
+                    for msg in settledMessages {
+                        legacyTotal += LegacyScanner.files(in: msg.text).count
+                    }
+                    legacyTotal += LegacyScanner.files(in: "\(baseSample) chunk \(pass) `src/Live.swift`").count
+                }
+                let legacyMs = (ContinuousClock.now - legacyStart).milliseconds
+
+                // 2. New precompiled regexes (uncached cold scan, 150 messages x 30 frames).
+                let coldStart = ContinuousClock.now
+                var coldTotal = 0
+                for pass in 0..<passes {
+                    for msg in settledMessages {
+                        coldTotal += CompanionContentReference.files(in: msg.text).count
+                    }
+                    coldTotal += CompanionContentReference.files(in: "\(baseSample) chunk \(pass) `src/Live.swift`").count
+                }
+                let coldMs = (ContinuousClock.now - coldStart).milliseconds
+
+                // 3. New precompiled regexes + isolated bounded per-item cache (realistic 30 streaming frames over 150 settled + 1 live tail).
+                let privateCache = CompanionContentReferenceCache()
+                let cachedStart = ContinuousClock.now
+                var cachedTotal = 0
+                for pass in 0..<passes {
+                    for msg in settledMessages {
+                        cachedTotal += CompanionContentReference.references(in: .message(msg), cache: privateCache).count
+                    }
+                    let live = CompanionMessage(id: "bench-live", role: .assistant, text: "\(baseSample) chunk \(pass) `src/Live.swift`", timestamp: .now, isStreaming: true)
+                    cachedTotal += CompanionContentReference.references(in: .message(live), cache: privateCache).count
+                }
+                let cachedMs = (ContinuousClock.now - cachedStart).milliseconds
+                let stats = privateCache.stats
+
+                print(String(format: "CONTENT_REF_BENCH legacyMs=%.2f coldRegexMs=%.2f cachedMs=%.2f hits=%d misses=%d",
+                             legacyMs, coldMs, cachedMs, stats.hits, stats.misses))
+                #expect(coldTotal == legacyTotal)
+                #expect(cachedTotal == legacyTotal)
+                #expect(stats.hits == 150 * (passes - 1), "Every settled message hits cache after pass 0")
+                #expect(stats.misses == 150 + passes, "150 initial settled scans + 1 live scan per streaming pass")
+                continuation.resume()
             }
-            legacyTotal += LegacyScanner.files(in: "\(baseSample) chunk \(pass) `src/Live.swift`").count
         }
-        let legacyMs = (ContinuousClock.now - legacyStart).milliseconds
-
-        // 2. New precompiled regexes (uncached cold scan, 150 messages x 30 frames).
-        let coldStart = ContinuousClock.now
-        var coldTotal = 0
-        for pass in 0..<passes {
-            for msg in settledMessages {
-                coldTotal += CompanionContentReference.files(in: msg.text).count
-            }
-            coldTotal += CompanionContentReference.files(in: "\(baseSample) chunk \(pass) `src/Live.swift`").count
-        }
-        let coldMs = (ContinuousClock.now - coldStart).milliseconds
-
-        // 3. New precompiled regexes + isolated bounded per-item cache (realistic 30 streaming frames over 150 settled + 1 live tail).
-        let privateCache = CompanionContentReferenceCache()
-        let cachedStart = ContinuousClock.now
-        var cachedTotal = 0
-        for pass in 0..<passes {
-            for msg in settledMessages {
-                cachedTotal += CompanionContentReference.references(in: .message(msg), cache: privateCache).count
-            }
-            let live = CompanionMessage(id: "bench-live", role: .assistant, text: "\(baseSample) chunk \(pass) `src/Live.swift`", timestamp: .now, isStreaming: true)
-            cachedTotal += CompanionContentReference.references(in: .message(live), cache: privateCache).count
-        }
-        let cachedMs = (ContinuousClock.now - cachedStart).milliseconds
-        let stats = privateCache.stats
-
-        print(String(format: "CONTENT_REF_BENCH legacyMs=%.2f coldRegexMs=%.2f cachedMs=%.2f hits=%d misses=%d",
-                     legacyMs, coldMs, cachedMs, stats.hits, stats.misses))
-        #expect(coldTotal == legacyTotal)
-        #expect(cachedTotal == legacyTotal)
-        #expect(stats.hits == 150 * (passes - 1), "Every settled message hits cache after pass 0")
-        #expect(stats.misses == 150 + passes, "150 initial settled scans + 1 live scan per streaming pass")
     }
 }
 
