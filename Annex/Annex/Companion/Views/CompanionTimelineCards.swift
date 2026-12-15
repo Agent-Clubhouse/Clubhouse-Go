@@ -34,11 +34,13 @@ struct CompanionMessageView: View, Equatable {
     /// Like the desktop: agent replies have no author label; your messages sit on the right with their source.
     var body: some View {
         #if DEBUG
-        if CompanionConversationBuildProbe.tracePrintChanges && message.id == "settled-0" {
-            Self._printChanges()
-            let summary = "msg=\(message.id) len=\(message.text.count) streaming=\(message.isStreaming) slice=\(slice?.id ?? "nil") canRetry=\(canRetry) canRemove=\(canRemoveQueued) hasRemove=\(removeQueued != nil) exp=\(ObjectIdentifier(expansion)) palette=\(palette.label.hex)/\(palette.background.hex)"
-            CompanionConversationBuildProbe.recordSettledSnapshot?(message.id, summary)
-        }
+        let _: Void = {
+            if CompanionConversationBuildProbe.tracePrintChanges && message.id == "settled-0" {
+                Self._printChanges()
+                let summary = "msg=\(message.id) len=\(message.text.count) streaming=\(message.isStreaming) slice=\(slice?.id ?? "nil") canRetry=\(canRetry) canRemove=\(canRemoveQueued) hasRemove=\(removeQueued != nil) exp=\(ObjectIdentifier(expansion)) palette=\(palette.label.hex)/\(palette.background.hex)"
+                CompanionConversationBuildProbe.recordSettledSnapshot?(message.id, summary)
+            }
+        }()
         let _ = CompanionConversationBuildProbe.recordMessage?(message.id)
         #endif
         AnnexTelemetry.shared.measurePerformance(.messageBody, messageCount: 1, textBytes: message.text.utf8.count) {

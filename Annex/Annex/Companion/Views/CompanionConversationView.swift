@@ -877,7 +877,9 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
 
     var body: some View {
         #if DEBUG
-        if CompanionConversationBuildProbe.tracePrintChanges { Self._printChanges() }
+        let _: Void = {
+            if CompanionConversationBuildProbe.tracePrintChanges { Self._printChanges() }
+        }()
         let _ = CompanionConversationBuildProbe.record?(.timeline, target)
         #endif
         let rows = store.transcriptTimelineRows(for: target)
