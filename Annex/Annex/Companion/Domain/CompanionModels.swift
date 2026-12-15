@@ -931,6 +931,11 @@ struct CompanionConversation: Equatable, Sendable {
         guard let index = messageIndices[id]?.last, case .message(let message) = items[index] else { return nil }
         return message.role
     }
+    /// The latest message with this id, without reading unrelated history (Refs #1252).
+    func lastMessage(withID id: String) -> CompanionMessage? {
+        guard let index = messageIndices[id]?.last, case .message(let message) = items[index] else { return nil }
+        return message
+    }
 
     mutating func appendTextDelta(messageID: String, text: String) {
         editingIndexedMessage = true

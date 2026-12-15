@@ -93,6 +93,10 @@ nonisolated struct CompanionConversations: Sendable {
     nonisolated deinit {}
     @ObservationIgnored private var value: CompanionConversation?
     private var revision: UInt64 = 0
+    /// Bumps on structural transcript changes (appends, finish/start streaming, tools, approvals, loads),
+    /// staying quiet across in-place streaming text deltas so the transcript waits for the single
+    /// off-main markdown receipt pass instead of projecting twice per chunk (Refs #1252).
+    private var structuralRevision: UInt64 = 0
     private(set) var chrome: CompanionConversationChrome
     /// The newest message time here, observed apart from the history: ordering a list by activity is not redone for
     /// every streamed chunk, which keeps its message's time (#838).
@@ -138,7 +142,21 @@ nonisolated struct CompanionConversations: Sendable {
         }
     }
 
+    #if DEBUG
+    /// Negative-control test seam (#1252): when true, `transcriptSnapshot` observes `revision` like `snapshot`.
+    static var disablesStructuralStreamingBypass = false
+    #endif
+
     var snapshot: CompanionConversation { _ = revision; return value ?? .init() }
+    var liveRevision: UInt64 { revision }
+    var transcriptSnapshot: CompanionConversation {
+        #if DEBUG
+        if Self.disablesStructuralStreamingBypass { _ = revision } else { _ = structuralRevision }
+        #else
+        _ = structuralRevision
+        #endif
+        return value ?? .init()
+    }
 
     func replace(with next: CompanionConversation?, update: NarrowUpdate?) {
         if value == nil, next == nil { return }
@@ -183,10 +201,33 @@ nonisolated struct CompanionConversations: Sendable {
                 reconcileCompletedToolFilePaths(in: next?.items ?? [])
             }
         }
+        let sameMetadata = value != nil && next != nil
+            && value?.historyRevision == next?.historyRevision
+            && value?.isLoading == next?.isLoading
+            && value?.isLoaded == next?.isLoaded
+            && value?.error == next?.error
+            && value?.hasEarlierMessages == next?.hasEarlierMessages
+            && value?.requiresResync == next?.requiresResync
+            && value?.sessionID == next?.sessionID
+        let isInPlaceStreamingUpdate: Bool
+        if sameMetadata, let value, let next, !chrome.hasDuplicateMessageIDs, next.items.count == value.items.count {
+            if itemsUnchanged {
+                isInPlaceStreamingUpdate = true
+            } else if case .delta(let id)? = update, chrome.assistantStreams[id] == true {
+                isInPlaceStreamingUpdate = true
+            } else if case .reply(let id, true)? = update, chrome.assistantStreams[id] == true, nextLatest == latestMessageAt {
+                isInPlaceStreamingUpdate = true
+            } else {
+                isInPlaceStreamingUpdate = false
+            }
+        } else {
+            isInPlaceStreamingUpdate = false
+        }
         value = next
         if chrome != nextChrome { chrome = nextChrome }
         if latestMessageAt != nextLatest { latestMessageAt = nextLatest }
         revision &+= 1
+        if !isInPlaceStreamingUpdate { structuralRevision &+= 1 }
     }
 
     private static func sameUTF8Paths(_ lhs: [String]?, _ rhs: [String]?) -> Bool {
