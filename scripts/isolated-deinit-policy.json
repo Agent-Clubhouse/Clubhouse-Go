@@ -1972,6 +1972,57 @@
         },
         "storageMacros": []
       }
+    },
+    "CompanionOpenURLRelay": {
+      "policy": "main_actor_task",
+      "source": "Annex/Annex/Companion/Views/CompanionContentView.swift",
+      "reason": "Stable per-scope OpenURLAction relay owned by CompanionContentPreviews (#1264). Stores plain value scope/state fields (scope, presentationID, selected, fullEvent, details, detailsEpoch, detailsLoading, htmlState, roots, archiveRoots), a lock-protected Bool (retiredLock: OSAllocatedUnfairLock<Bool>) for synchronous nonisolated retirement marking, a weak CompanionStore reference, and three nonisolated(unsafe) optional action values (actionStorage assigned once in init capturing self weakly, plus openExternalURL and rootPreview updated synchronously on MainActor in body and cleared on retire()). No stored closure captures CompanionContentPreviews or SwiftUI State/Binding boxes, and both static contentPresenter and static fullEventPresenter capture relay and store weakly so retained presenters never keep relayBox alive across unmount. Fails closed synchronously when retired or when weak store is nil. Its nonisolated deinit transfers actionStorage, openExternalURL and rootPreview by value into Task @MainActor without capturing self so caller-owned captures always release on MainActor inside a Swift task, never inside an isolated deinit (#1129).",
+      "deinit": "nonisolated deinit { Task { @ MainActor [ actionStorage , openExternalURL , rootPreview ] in withExtendedLifetime ( ( actionStorage , openExternalURL , rootPreview ) ) { } } }",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {
+          "CompanionOpenURLRelay.Scope": {
+            "archiveSessionID": "String ?",
+            "isArchive": "Bool",
+            "storeIdentity": "ObjectIdentifier",
+            "target": "CompanionTarget"
+          }
+        },
+        "properties": {
+          "actionStorage": "OpenURLAction ?",
+          "archiveRoots": "CompanionContentRoots ?",
+          "detailsEpoch": "UUID",
+          "detailsLoading": "Bool",
+          "fullEvent": "CompanionEventReference ?",
+          "htmlState": "CompanionHTMLThumbnailState",
+          "openExternalURL": "OpenURLAction ?",
+          "presentationID": "UUID",
+          "rawDetails": "[ CompanionRawPath : CompanionContentChipDetails ]",
+          "retiredLock": "OSAllocatedUnfairLock < Bool >",
+          "rootPreview": "CompanionRootContentPreviewAction ?",
+          "roots": "CompanionContentRoots",
+          "scope": "Scope",
+          "selected": "CompanionContentReference ?",
+          "store": "weak CompanionStore ?"
+        },
+        "storageMacros": [
+          "@ Observable"
+        ]
+      }
+    },
+    "CompanionOpenURLRelayBox": {
+      "policy": "main_actor_task",
+      "source": "Annex/Annex/Companion/Views/CompanionContentView.swift",
+      "reason": "Non-observable @State box owning the active per-scope CompanionOpenURLRelay for CompanionContentPreviews (#1264). Stores only one nonisolated(unsafe) optional CompanionOpenURLRelay reference, retiring the previous relay synchronously on scope change. Its nonisolated deinit synchronously calls nonisolated markRetired() (setting retiredLock so retained actions fail closed immediately with no one-turn window), then transfers current by value into Task @MainActor without capturing self to call retire() and release the relay on MainActor inside a real Swift task, never inside an isolated deinit (#1129).",
+      "deinit": "nonisolated deinit { current ? . markRetired ( ) Task { @ MainActor [ current ] in current ? . retire ( ) } }",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "current": "CompanionOpenURLRelay ?"
+        },
+        "storageMacros": []
+      }
     }
   },
   "captureSites": {

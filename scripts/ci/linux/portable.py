@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import xml.etree.ElementTree as ET
 
 from probe import checkout_sha, run
 
@@ -88,20 +89,174 @@ def prepare(root, output, scope, template):
     return {'selected': rows, 'expected_declarations': expected, 'deferred_files': deferred}
 
 
-def test_verdict(row, listed, expected, executed):
-    # Swift Testing prints bare names at runtime, but discovery lists qualified IDs.
-    # Count declarations and independent terminal summaries: two equal bare names
-    # require two discovered functions AND two passed summaries, not one reused pass.
+def xunit_candidates(results):
+    # SwiftPM writes `<stem>-swift-testing.xml` for Swift Testing alongside `<stem>.xml` for XCTest.
+    return [results / 'xunit-swift-testing.xml', results / 'xunit.xml']
+
+
+def _local_tag(tag):
+    return tag.rsplit('}', 1)[-1].lower()
+
+
+def parse_discovery(listed):
+    """Extract canonical dotted qualified test IDs (matching xUnit `classname.name`) from `swift test list`."""
+    discovered = []
+    seen = set()
+    for line in listed.splitlines():
+        entry = line.strip()
+        if not re.match(r'^[\w.]+(?:/[\w.]+)*\([^\n]*\)$', entry):
+            continue
+        qualified = entry.replace('/', '.')
+        if qualified not in seen:
+            seen.add(qualified)
+            discovered.append(qualified)
+    return discovered
+
+
+def _bare_name(qualified):
+    match = re.search(r'(?:^|\.)(\w+)\s*\(', qualified)
+    return match.group(1) if match else None
+
+
+def parse_xunit(documents):
+    """Parse structured xUnit XML documents written by Swift Testing / SwiftPM."""
+    result = {
+        'valid': False,
+        'suite_count': 0,
+        'suite_tests': 0,
+        'suite_failures': 0,
+        'suite_errors': 0,
+        'suite_skipped': 0,
+        'passed_cases': [],
+        'passed_names': [],
+        'failed_cases': [],
+        'skipped_cases': [],
+        'duplicate_cases': [],
+        'unparsed_cases': [],
+    }
+    if not documents:
+        result['error'] = 'No structured xUnit XML file produced'
+        return result
+
+    seen_cases = set()
+    for doc in documents:
+        if not doc or not doc.strip():
+            result['error'] = 'Empty xUnit XML file'
+            return result
+        try:
+            root = ET.fromstring(doc)
+        except ET.ParseError as exc:
+            result['error'] = f'Malformed xUnit XML: {exc}'
+            return result
+
+        root_tag = _local_tag(root.tag)
+        if root_tag == 'testsuites':
+            suites = [child for child in root if _local_tag(child.tag) == 'testsuite']
+        elif root_tag == 'testsuite':
+            suites = [root]
+        else:
+            result['error'] = f'Unexpected xUnit root element: {root.tag}'
+            return result
+
+        for suite in suites:
+            try:
+                tests = int(suite.attrib['tests'])
+                failures = int(suite.attrib['failures'])
+                errors = int(suite.attrib['errors'])
+                skipped = int(suite.attrib.get('skipped', '0'))
+            except (KeyError, ValueError) as exc:
+                result['error'] = f'Missing or invalid testsuite counts: {exc}'
+                return result
+            result['suite_count'] += 1
+            result['suite_tests'] += tests
+            result['suite_failures'] += failures
+            result['suite_errors'] += errors
+            result['suite_skipped'] += skipped
+
+            for case in suite:
+                if _local_tag(case.tag) != 'testcase':
+                    continue
+                raw_name = case.attrib.get('name', '')
+                classname = case.attrib.get('classname', '')
+                qualified = f'{classname}.{raw_name}' if classname else raw_name
+                match = re.match(r'^(\w+)\s*\(', raw_name)
+                if not match:
+                    result['unparsed_cases'].append(qualified)
+                    continue
+                if qualified in seen_cases:
+                    result['duplicate_cases'].append(qualified)
+                    continue
+                seen_cases.add(qualified)
+                child_tags = {_local_tag(child.tag) for child in case}
+                if 'failure' in child_tags or 'error' in child_tags:
+                    result['failed_cases'].append(qualified)
+                elif 'skipped' in child_tags:
+                    result['skipped_cases'].append(qualified)
+                else:
+                    result['passed_cases'].append(qualified)
+                    result['passed_names'].append(match.group(1))
+
+    executed_cases = len(result['passed_cases']) + len(result['failed_cases'])
+    if result['suite_count'] == 0:
+        result['error'] = 'xUnit XML contained no testsuite elements'
+        return result
+    if result['unparsed_cases']:
+        result['error'] = f"Unparseable xUnit testcase names: {', '.join(result['unparsed_cases'][:5])}"
+        return result
+    if result['duplicate_cases']:
+        result['error'] = f"Duplicate xUnit testcase records: {', '.join(result['duplicate_cases'][:5])}"
+        return result
+    if result['suite_skipped'] == 0 and not result['skipped_cases'] and result['suite_tests'] != executed_cases:
+        result['error'] = f"xUnit testsuite tests count ({result['suite_tests']}) != testcase elements ({executed_cases})"
+        return result
+    result['valid'] = True
+    return result
+
+
+def test_verdict(row, listed, expected, xunit_documents):
+    # Base runtime completion on Swift Testing's structured xUnit XML instead of scraping console text,
+    # which can drop lines under concurrent output on Linux. Match every discovered qualified ID
+    # (`classname.name`) to a distinct passing testcase record so duplicate records or another suite's
+    # same-named test can never stand in for a missing test.
     counts = Counter(expected)
-    missing = [name for name, count in counts.items()
-               if len(re.findall(r'\b' + re.escape(name) + r'\(', listed)) < count]
-    runtime_missing = [name for name, count in counts.items()
-                       if len(re.findall(r'^✔ Test ' + re.escape(name) + r'\([^\n]*\)(?: with \d+ test cases)? passed(?: after|$)', executed, re.M)) < count]
-    summaries = row['test_summaries']
-    passed = row['exit_code'] == 0 and bool(summaries) and summaries[-1][2] == 'passed' and int(summaries[-1][0]) > 0
-    return {'passed': passed and not missing and not runtime_missing, 'missing_declarations': missing,
-            'runtime_missing_declarations': runtime_missing,
-            'test_run_passed': passed, 'expected_declarations': len(expected)}
+    discovered = parse_discovery(listed)
+    discovered_counts = Counter(name for q in discovered if (name := _bare_name(q)))
+    missing = [name for name, count in counts.items() if discovered_counts[name] < count]
+    xunit = parse_xunit(xunit_documents)
+    passed_qualified = set(xunit['passed_cases'])
+    passed_counts = Counter(xunit['passed_names'])
+    runtime_missing_qualified = [q for q in discovered if q not in passed_qualified]
+    runtime_missing = [name for name, count in counts.items() if passed_counts[name] < count]
+    passed = (
+        row['exit_code'] == 0
+        and xunit['valid']
+        and xunit['suite_tests'] > 0
+        and xunit['suite_failures'] == 0
+        and xunit['suite_errors'] == 0
+        and xunit['suite_skipped'] == 0
+        and not xunit['failed_cases']
+        and not xunit['skipped_cases']
+        and not xunit['duplicate_cases']
+        and len(xunit['passed_cases']) >= len(expected)
+    )
+    verdict = {
+        'passed': passed and not missing and not runtime_missing and not runtime_missing_qualified,
+        'missing_declarations': missing,
+        'runtime_missing_declarations': runtime_missing,
+        'runtime_missing_qualified': runtime_missing_qualified,
+        'test_run_passed': passed,
+        'expected_declarations': len(expected),
+        'discovered_declarations': len(discovered),
+        'xunit_valid': xunit['valid'],
+        'xunit_tests': xunit['suite_tests'],
+        'xunit_passed': len(xunit['passed_cases']),
+        'xunit_failed': len(xunit['failed_cases']),
+        'xunit_skipped': len(xunit['skipped_cases']),
+        'xunit_errors': xunit['suite_errors'],
+    }
+    if xunit.get('error'):
+        verdict['xunit_error'] = xunit['error']
+    return verdict
 
 
 def main():
@@ -124,11 +279,16 @@ def main():
         report.update(prepare(ROOT, output, json.loads((SCRIPT / 'scope.json').read_text()),
                               (SCRIPT / 'Package.swift.template').read_text()))
         save()
+        for stale in xunit_candidates(results):
+            if stale.exists():
+                stale.unlink()
         jobs = os.environ.get('GO_SWIFT_PACKAGE_JOBS', '4')
+        xunit_target = results / 'xunit.xml'
         commands = [
             ('build-cold', ['swift', 'build', '--build-tests', '-j', jobs, '--package-path', str(output)]),
             ('discovery', ['swift', 'test', '--package-path', str(output), 'list', '--skip-build']),
-            ('tests', ['swift', 'test', '--package-path', str(output), '--skip-build']),
+            ('tests', ['swift', 'test', '--package-path', str(output), '--skip-build',
+                       '--xunit-output', str(xunit_target)]),
         ]
         for name, command in commands:
             row = run(command, results / (name + '.log'))
@@ -139,7 +299,12 @@ def main():
                 raise RuntimeError(f'{name} failed; see retained full log')
         listed = (results / 'discovery.log').read_text()
         row = next(r for r in report['commands'] if r['name'] == 'tests')
-        report['verdict'] = test_verdict(row, listed, report['expected_declarations'], (results / 'tests.log').read_text())
+        xunit_files = [path for path in xunit_candidates(results) if path.exists()]
+        report['xunit_files'] = [path.name for path in xunit_files]
+        xunit_documents = [path.read_text(errors='replace') for path in xunit_files]
+        report['verdict'] = test_verdict(row, listed, report['expected_declarations'], xunit_documents)
+        if report['verdict']['xunit_valid'] and row['tests_executed'] == 0:
+            row['tests_executed'] = report['verdict']['xunit_tests']
         for file in report['selected']:
             if digest(ROOT / file['path']) != file['sha256'] or digest(ROOT / file['copy']) != file['sha256']:
                 raise RuntimeError(f'Source/test copy changed during execution: {file["path"]}')

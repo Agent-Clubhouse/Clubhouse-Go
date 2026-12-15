@@ -4,14 +4,16 @@ import ImageIO
 import PDFKit
 import WebKit
 import UniformTypeIdentifiers
+import os
 
 /// Opens desktop previews for a conversation or archived session.
 /// Equal when what rows show is equal and the actions are the same conversation's, rebuilt with each modifier pass.
 /// `actionSource` names everything the actions capture, so a live and a render-only presenter never compare equal.
 /// Comparing values keeps that pass (another agent's catalog change re-runs it) from re-running every row's links (#1127).
 struct CompanionContentPresenter: Equatable {
-    /// What the actions act for: target, archive snapshot and whether they may fetch.
+    /// What the actions act for: store, target, archive snapshot and whether they may fetch.
     struct ActionSource: Hashable {
+        var storeIdentity: ObjectIdentifier? = nil
         var target: CompanionTarget?
         var archiveRoots: CompanionContentRoots?
         var archiveSessionID: String?
@@ -110,6 +112,226 @@ extension View {
     }
 }
 
+/// Stable per-scope `OpenURLAction` relay owned by `CompanionContentPreviews` so ancestor rebuilds
+/// and live roots/handler updates within the same scope keep `\.openURL` identity-stable, while any
+/// scope change (store, host/project/agent, archive session, or live/archive mode) retires the old
+/// relay and creates a fresh one (Refs #1264).
+///
+/// Owns `selected`, `details` and `detailsEpoch` directly so no stored closure captures
+/// `CompanionContentPreviews` or a SwiftUI `@State` `Binding`. Fails closed when retired or once
+/// its weak `CompanionStore` is released.
+@MainActor @Observable final class CompanionOpenURLRelay {
+    struct Scope: Hashable, Sendable {
+        let storeIdentity: ObjectIdentifier
+        let target: CompanionTarget
+        let archiveSessionID: String?
+        let isArchive: Bool
+    }
+
+    @ObservationIgnored let scope: Scope
+    @ObservationIgnored let presentationID: UUID = UUID()
+    var selected: CompanionContentReference? = nil
+    var fullEvent: CompanionEventReference? = nil
+    var rawDetails: [CompanionRawPath: CompanionContentChipDetails] = [:]
+    var details: [String: CompanionContentChipDetails] {
+        Dictionary(rawDetails.map { ($0.key.string, $0.value) }, uniquingKeysWith: { _, newer in newer })
+    }
+    var htmlState: CompanionHTMLThumbnailState = CompanionHTMLThumbnailState()
+    @ObservationIgnored var detailsEpoch: UUID = UUID()
+    @ObservationIgnored var detailsLoading: Bool = false
+    @ObservationIgnored private let retiredLock: OSAllocatedUnfairLock<Bool> = OSAllocatedUnfairLock(initialState: false)
+    @ObservationIgnored private var roots: CompanionContentRoots = CompanionContentRoots()
+    @ObservationIgnored private weak var store: CompanionStore? = nil
+    @ObservationIgnored private var archiveRoots: CompanionContentRoots? = nil
+    @ObservationIgnored nonisolated(unsafe) private var openExternalURL: OpenURLAction? = nil
+    @ObservationIgnored nonisolated(unsafe) private var rootPreview: CompanionRootContentPreviewAction? = nil
+    @ObservationIgnored nonisolated(unsafe) private var actionStorage: OpenURLAction? = nil
+
+    nonisolated var isRetired: Bool {
+        retiredLock.withLock { $0 }
+    }
+
+    nonisolated func markRetired() {
+        retiredLock.withLock { $0 = true }
+    }
+
+    var action: OpenURLAction {
+        if let actionStorage { return actionStorage }
+        let created = OpenURLAction { [weak self] url in
+            self?.handle(url) ?? .discarded
+        }
+        actionStorage = created
+        return created
+    }
+
+    init(scope: Scope) {
+        self.scope = scope
+        self.actionStorage = OpenURLAction { [weak self] url in
+            self?.handle(url) ?? .discarded
+        }
+    }
+
+    private var liveStore: CompanionStore? {
+        guard !isRetired, let store, ObjectIdentifier(store) == scope.storeIdentity else { return nil }
+        return store
+    }
+
+    func update(
+        store: CompanionStore,
+        archiveRoots: CompanionContentRoots?,
+        roots: CompanionContentRoots,
+        openExternalURL: OpenURLAction,
+        rootPreview: CompanionRootContentPreviewAction?
+    ) {
+        guard !isRetired,
+              ObjectIdentifier(store) == scope.storeIdentity,
+              (archiveRoots != nil) == scope.isArchive else { return }
+        self.store = store
+        self.archiveRoots = archiveRoots
+        self.roots = roots
+        self.openExternalURL = openExternalURL
+        self.rootPreview = rootPreview
+    }
+
+    func retire() {
+        markRetired()
+        store = nil
+        openExternalURL = nil
+        rootPreview = nil
+        selected = nil
+        fullEvent = nil
+        detailsLoading = false
+        detailsEpoch = UUID()
+        rawDetails.removeAll()
+        htmlState.reset()
+    }
+
+    func clearDetails() {
+        detailsEpoch = UUID()
+        rawDetails.removeAll()
+        htmlState.reset()
+    }
+
+    func invalidateDetails() {
+        clearDetails()
+        selected = nil
+    }
+
+    @discardableResult
+    func openPreview(_ reference: CompanionContentReference, expectedScope: Scope? = nil) -> Bool {
+        if let expectedScope, expectedScope != scope { return false }
+        guard let currentStore = liveStore else { return false }
+        if let rootPreview {
+            let currentArchiveRoots = archiveRoots
+            let expected = scope
+            let originEpoch = detailsEpoch
+            rootPreview.open(.init(
+                reference: reference,
+                target: scope.target,
+                archiveRoots: currentArchiveRoots,
+                loaded: { [weak self, weak currentStore] content in
+                    guard let self, let currentStore else { return }
+                    await self.remember(
+                        content,
+                        for: reference,
+                        store: currentStore,
+                        archiveRoots: currentArchiveRoots,
+                        expectedScope: expected,
+                        expectedEpoch: originEpoch
+                    )
+                }
+            ))
+        } else {
+            selected = reference
+        }
+        return true
+    }
+
+    func remember(
+        _ content: CompanionContent,
+        for reference: CompanionContentReference,
+        store: CompanionStore,
+        archiveRoots: CompanionContentRoots?,
+        expectedScope: Scope? = nil,
+        expectedEpoch: UUID? = nil
+    ) async {
+        if let expectedScope, expectedScope != scope { return }
+        let epoch = expectedEpoch ?? detailsEpoch
+        guard epoch == detailsEpoch,
+              let currentStore = liveStore, ObjectIdentifier(store) == ObjectIdentifier(currentStore) else { return }
+        let detail = await CompanionContentChipDetails.make(content)
+        guard !Task.isCancelled, !isRetired,
+              let stillLiveStore = liveStore, ObjectIdentifier(stillLiveStore) == ObjectIdentifier(store),
+              epoch == detailsEpoch, store.richContentAvailable(for: scope.target),
+              reference.isOffered(roots: archiveRoots ?? store.contentRoots(for: scope.target)) else { return }
+        // Metadata only plus at most 24 small downsampled thumbnails, never full preview bytes.
+        if rawDetails.count >= 24 { rawDetails.removeAll() }
+        rawDetails[CompanionRawPath(reference.id)] = detail
+    }
+
+    func handle(_ url: URL) -> OpenURLAction.Result {
+        guard liveStore != nil else { return .discarded }
+        let reference = CompanionContentReference.link(url.absoluteString)
+        if !CompanionContentReference.linkPaths(url.absoluteString, windows: roots.windows).isEmpty {
+            return openPreview(reference, expectedScope: scope) ? .handled : .discarded
+        }
+        // External web/mail links keep their system behavior. Anchors,
+        // network/device paths and other schemes never navigate on iOS.
+        guard ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? ""),
+              let openExternalURL else { return .discarded }
+        openExternalURL(url)
+        return .handled
+    }
+
+    // Never isolated deinit: iOS 26.0 aborts releasing one inside a task-local scope (#1129).
+    nonisolated deinit {
+        Task { @MainActor [actionStorage, openExternalURL, rootPreview] in
+            withExtendedLifetime((actionStorage, openExternalURL, rootPreview)) {}
+        }
+    }
+}
+
+/// Non-observable `@State` owner that maintains one `CompanionOpenURLRelay` per scope and retires
+/// the previous relay synchronously when the scope changes or the enclosing modifier unmounts (Refs #1264).
+@MainActor final class CompanionOpenURLRelayBox {
+    nonisolated(unsafe) private(set) var current: CompanionOpenURLRelay? = nil
+
+    func relay(for scope: CompanionOpenURLRelay.Scope) -> CompanionOpenURLRelay {
+        if let current, !current.isRetired, current.scope == scope {
+            return current
+        }
+        current?.retire()
+        let next = CompanionOpenURLRelay(scope: scope)
+        current = next
+        return next
+    }
+
+    // Never isolated deinit: iOS 26.0 aborts releasing one inside a task-local scope (#1129).
+    // Synchronously mark the relay retired before deferring MainActor cleanup so retained actions
+    // fail closed immediately with no one-turn opening window.
+    nonisolated deinit {
+        current?.markRetired()
+        Task { @MainActor [current] in
+            current?.retire()
+        }
+    }
+}
+
+/// Writes `\.openURL` once per `CompanionOpenURLRelay` identity so ancestor rebuilds of
+/// `CompanionContentPreviews` do not re-execute `.environment(\.openURL, ...)` with the
+/// non-`Equatable` `OpenURLAction` closure struct (Refs #1264).
+private struct CompanionStableOpenURLModifier: ViewModifier, Equatable {
+    let relay: CompanionOpenURLRelay
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        ObjectIdentifier(lhs.relay) == ObjectIdentifier(rhs.relay)
+    }
+
+    func body(content: Content) -> some View {
+        content.environment(\.openURL, relay.action)
+    }
+}
+
 private struct CompanionContentPreviews: ViewModifier {
     let store: CompanionStore
     let target: CompanionTarget
@@ -122,88 +344,127 @@ private struct CompanionContentPreviews: ViewModifier {
     #if DEBUG
     @Environment(\.companionContentPresenterProbe) private var presenterProbe
     #endif
-    @State private var selected: CompanionContentReference?
-    @State private var details: [CompanionRawPath: CompanionContentChipDetails] = [:]
-    @State private var htmlState = CompanionHTMLThumbnailState()
-    @State private var detailsLoading = false
-    @State private var detailsEpoch = UUID()
-    @State private var presentationID = UUID()
-    @State private var fullEvent: CompanionEventReference?
-    // The presenters are typed helpers: built inline, `body(content:)` took seconds to type-check.
-    private var fullEventPresenter: CompanionFullEventPresenter {
-        CompanionFullEventPresenter(
-            actionSource: .init(presentationID: presentationID, storeIdentity: ObjectIdentifier(store), target: target),
-            open: { (reference: CompanionEventReference) -> Void in fullEvent = reference },
-            canApprove: { (approval: CompanionApproval) -> Bool in store.canApprove(approval, target: target) },
-            reason: { (approval: CompanionApproval) -> String? in store.fullReviewReason(approval, target: target) })
+    @State private var relayBox = CompanionOpenURLRelayBox()
+    // The presenters are typed static helpers: built inline, `body(content:)` took seconds to type-check,
+    // and static construction guarantees presenter closures never capture `self` (`CompanionContentPreviews`)
+    // or its `@State` `relayBox` across unmount.
+    private static func fullEventPresenter(
+        relay: CompanionOpenURLRelay,
+        store: CompanionStore,
+        target: CompanionTarget
+    ) -> CompanionFullEventPresenter {
+        let originScope = relay.scope
+        return CompanionFullEventPresenter(
+            actionSource: .init(presentationID: relay.presentationID, storeIdentity: ObjectIdentifier(store), target: target),
+            open: { [weak relay, weak store] (reference: CompanionEventReference) -> Void in
+                guard let relay, !relay.isRetired, relay.scope == originScope,
+                      let store, ObjectIdentifier(store) == originScope.storeIdentity else { return }
+                relay.fullEvent = reference
+            },
+            canApprove: { [weak relay, weak store] (approval: CompanionApproval) -> Bool in
+                guard let relay, !relay.isRetired, relay.scope == originScope,
+                      let store, ObjectIdentifier(store) == originScope.storeIdentity else { return false }
+                return store.canApprove(approval, target: target)
+            },
+            reason: { [weak relay, weak store] (approval: CompanionApproval) -> String? in
+                guard let relay, !relay.isRetired, relay.scope == originScope,
+                      let store, ObjectIdentifier(store) == originScope.storeIdentity else { return nil }
+                return store.fullReviewReason(approval, target: target)
+            })
     }
-    private func openPreview(_ reference: CompanionContentReference) {
-        if let rootPreview {
-            rootPreview.open(.init(reference: reference, target: target, archiveRoots: archiveRoots,
-                                   loaded: { await remember($0, for: reference) }))
-        } else {
-            selected = reference
+    /// Built statically so presenter closures never capture `self` (`CompanionContentPreviews`)
+    /// or its `@State` storage boxes (which would retain `relayBox` across unmount).
+    private static func contentPresenter(
+        relay: CompanionOpenURLRelay,
+        store: CompanionStore,
+        target: CompanionTarget,
+        archiveRoots: CompanionContentRoots?,
+        archiveSessionID: String?,
+        renderOnly: Bool,
+        roots: CompanionContentRoots,
+        scope: CompanionFileStatScope?,
+        requestRevision: Int
+    ) -> CompanionContentPresenter {
+        let originScope = relay.scope
+        let open: @MainActor (CompanionContentReference) -> Void = { [weak relay] (reference: CompanionContentReference) -> Void in
+            guard let relay else { return }
+            _ = relay.openPreview(reference, expectedScope: originScope)
         }
-    }
-    private func linkAction(roots: CompanionContentRoots) -> OpenURLAction {
-        OpenURLAction { (url: URL) -> OpenURLAction.Result in
-            let reference = CompanionContentReference.link(url.absoluteString)
-            if !CompanionContentReference.linkPaths(url.absoluteString, windows: roots.windows).isEmpty {
-                openPreview(reference)
-                return .handled
-            }
-            // External web/mail links keep their system behavior. Anchors,
-            // network/device paths and other schemes never navigate on iOS.
-            guard ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") else { return .discarded }
-            openExternalURL(url)
-            return .handled
-        }
-    }
-    private func contentPresenter(roots: CompanionContentRoots, scope: CompanionFileStatScope?, requestRevision: Int) -> CompanionContentPresenter {
-        let open: @MainActor (CompanionContentReference) -> Void = { (reference: CompanionContentReference) -> Void in openPreview(reference) }
-        let requestStats: @MainActor ([String]) async -> Void = { (paths: [String]) async -> Void in
-            guard !renderOnly, let scope else { return }
+        let requestStats: @MainActor ([String]) async -> Void = { [weak relay, weak store] (paths: [String]) async -> Void in
+            guard !renderOnly, let scope, let relay, !relay.isRetired, relay.scope == originScope,
+                  let store, ObjectIdentifier(store) == originScope.storeIdentity else { return }
             await store.requestFileStats(paths, in: scope)
         }
-        let loadDetails: @MainActor (CompanionContentReference) async -> Void = { (reference: CompanionContentReference) async -> Void in
-            guard !renderOnly, !detailsLoading else { return }
-            detailsLoading = true
-            let epoch = detailsEpoch
-            defer { detailsLoading = false }
-            do { await remember(try await store.content(reference, target: target, contentRoots: archiveRoots), for: reference) }
-            catch {
-                guard !Task.isCancelled, epoch == detailsEpoch, store.richContentAvailable(for: target) else { return }
-                if details.count >= 24 { details.removeAll() }
-                details[CompanionRawPath(reference.id)] = .init(type: CompanionContentChipDetails.type(for: reference), status: "Details unavailable. Open to retry.") }
+        let loadDetails: @MainActor (CompanionContentReference) async -> Void = { [weak relay, weak store] (reference: CompanionContentReference) async -> Void in
+            guard !renderOnly, let relay, !relay.detailsLoading, !relay.isRetired, relay.scope == originScope,
+                  let store, ObjectIdentifier(store) == originScope.storeIdentity else { return }
+            relay.detailsLoading = true
+            let epoch = relay.detailsEpoch
+            defer { relay.detailsLoading = false }
+            do {
+                await relay.remember(
+                    try await store.content(reference, target: originScope.target, contentRoots: archiveRoots),
+                    for: reference,
+                    store: store,
+                    archiveRoots: archiveRoots,
+                    expectedScope: originScope,
+                    expectedEpoch: epoch
+                )
+            } catch {
+                guard !Task.isCancelled, !relay.isRetired, relay.scope == originScope,
+                      epoch == relay.detailsEpoch, store.richContentAvailable(for: originScope.target) else { return }
+                if relay.rawDetails.count >= 24 { relay.rawDetails.removeAll() }
+                relay.rawDetails[CompanionRawPath(reference.id)] = .init(type: CompanionContentChipDetails.type(for: reference), status: "Details unavailable. Open to retry.")
+            }
         }
-        let loadHTMLThumbnail: @MainActor (CompanionContentReference, Bool) async -> Data? = { (reference: CompanionContentReference, dark: Bool) async -> Data? in
-            guard !renderOnly else { return nil }
-            let epoch = detailsEpoch
+        let loadHTMLThumbnail: @MainActor (CompanionContentReference, Bool) async -> Data? = { [weak relay, weak store] (reference: CompanionContentReference, dark: Bool) async -> Data? in
+            guard !renderOnly, let relay, !relay.isRetired, relay.scope == originScope,
+                  let store, ObjectIdentifier(store) == originScope.storeIdentity else { return nil }
+            let epoch = relay.detailsEpoch
+            let stateBinding = Binding<CompanionHTMLThumbnailState>(
+                get: { [weak relay] in relay?.htmlState ?? CompanionHTMLThumbnailState() },
+                set: { [weak relay] next in
+                    guard let relay, !relay.isRetired, relay.scope == originScope else { return }
+                    relay.htmlState = next
+                }
+            )
             return await CompanionHTMLThumbnailRequestPipeline.load(reference: reference, dark: dark,
-                scope: scope.map(AnyHashable.init), state: $htmlState, revision: requestRevision,
-                isCurrent: {
-                    epoch == detailsEpoch && store.richContentAvailable(for: target) &&
-                    store.fileStatScope(for: target, roots: archiveRoots, sessionID: archiveSessionID) == scope
-                }, read: {
-                    try? await store.content(reference, target: target, contentRoots: archiveRoots, maximumFileBytes: CompanionHTMLThumbnail.maximumSourceBytes)
-                }, didRead: { content in
-                    if details.count >= 24 { details.removeAll() }
-                    details[CompanionRawPath(reference.id)] = .init(type: content.typeLabel, status: content.sizeLabel)
+                scope: scope.map(AnyHashable.init), state: stateBinding, revision: requestRevision,
+                isCurrent: { [weak relay, weak store] in
+                    guard let relay, !relay.isRetired, relay.scope == originScope,
+                          let store, ObjectIdentifier(store) == originScope.storeIdentity else { return false }
+                    return epoch == relay.detailsEpoch && store.richContentAvailable(for: originScope.target) &&
+                        store.fileStatScope(for: originScope.target, roots: archiveRoots, sessionID: archiveSessionID) == scope
+                }, read: { [weak relay, weak store] in
+                    guard let relay, !relay.isRetired, relay.scope == originScope,
+                          let store, ObjectIdentifier(store) == originScope.storeIdentity else { return nil }
+                    return try? await store.content(reference, target: originScope.target, contentRoots: archiveRoots, maximumFileBytes: CompanionHTMLThumbnail.maximumSourceBytes)
+                }, didRead: { [weak relay] content in
+                    guard let relay, !relay.isRetired, relay.scope == originScope, epoch == relay.detailsEpoch else { return }
+                    if relay.rawDetails.count >= 24 { relay.rawDetails.removeAll() }
+                    relay.rawDetails[CompanionRawPath(reference.id)] = .init(type: content.typeLabel, status: content.sizeLabel)
                 })
         }
-        let loadImage: @MainActor (CompanionMessageImage) async -> Data? = { (image: CompanionMessageImage) async -> Data? in
+        let loadImage: @MainActor (CompanionMessageImage) async -> Data? = { [weak relay, weak store] (image: CompanionMessageImage) async -> Data? in
             if renderOnly { return image.local?.data }
-            return await store.imageData(image, target: target)
+            guard let relay, !relay.isRetired, relay.scope == originScope,
+                  let store, ObjectIdentifier(store) == originScope.storeIdentity else { return nil }
+            return await store.imageData(image, target: originScope.target)
         }
         let computerName: String = store.hostMetadata(for: target)?.name ?? "Computer"
-        let source = CompanionContentPresenter.ActionSource(target: target, archiveRoots: archiveRoots,
-                                                            archiveSessionID: archiveSessionID, renderOnly: renderOnly)
+        let source = CompanionContentPresenter.ActionSource(
+            storeIdentity: ObjectIdentifier(store),
+            target: target,
+            archiveRoots: archiveRoots,
+            archiveSessionID: archiveSessionID,
+            renderOnly: renderOnly
+        )
         return CompanionContentPresenter(actionSource: source, richContentAvailable: store.richContentAvailable(for: target),
             contentRoots: roots, open: open,
             fileStats: store.confirmedRawFilePaths(in: scope), statScope: scope,
             statRevision: store.fileStatRevision(in: scope), requestStats: requestStats,
-            rawDetails: details, loadDetails: loadDetails, loadHTMLThumbnail: loadHTMLThumbnail,
-            htmlReady: htmlState.ready, htmlRevision: htmlState.revision, computerName: computerName, loadImage: loadImage)
+            rawDetails: relay.rawDetails, loadDetails: loadDetails, loadHTMLThumbnail: loadHTMLThumbnail,
+            htmlReady: relay.htmlState.ready, htmlRevision: relay.htmlState.revision, computerName: computerName, loadImage: loadImage)
     }
     func body(content: Content) -> some View {
         #if DEBUG
@@ -211,17 +472,43 @@ private struct CompanionContentPreviews: ViewModifier {
         #endif
         let roots = archiveRoots ?? store.contentRoots(for: target)
         let scope = store.fileStatScope(for: target, roots: archiveRoots, sessionID: archiveSessionID)
+        let relayScope = CompanionOpenURLRelay.Scope(
+            storeIdentity: ObjectIdentifier(store),
+            target: target,
+            archiveSessionID: archiveSessionID,
+            isArchive: archiveRoots != nil
+        )
+        let activeRelay = relayBox.relay(for: relayScope)
+        @Bindable var relay = activeRelay
+        activeRelay.update(
+            store: store,
+            archiveRoots: archiveRoots,
+            roots: roots,
+            openExternalURL: openExternalURL,
+            rootPreview: rootPreview
+        )
         // Chip tasks are keyed by this presenter's htmlRevision; their loads carry the same revision.
-        let requestRevision = htmlState.revision
-        let presenter = contentPresenter(roots: roots, scope: scope, requestRevision: requestRevision)
+        let requestRevision = activeRelay.htmlState.revision
+        let fullEventPresenter = Self.fullEventPresenter(relay: activeRelay, store: store, target: target)
+        let presenter = Self.contentPresenter(
+            relay: activeRelay,
+            store: store,
+            target: target,
+            archiveRoots: archiveRoots,
+            archiveSessionID: archiveSessionID,
+            renderOnly: renderOnly,
+            roots: roots,
+            scope: scope,
+            requestRevision: requestRevision
+        )
         #if DEBUG
         if !renderOnly { presenterProbe?(target, presenter) }
         #endif
         return content
             .companionMarkdownBlockPreviews()
             .environment(\.companionFullEventPresenter, fullEventPresenter)
-            .environment(\.openURL, linkAction(roots: roots))
             .environment(\.companionContentPresenter, presenter)
+            .modifier(CompanionStableOpenURLModifier(relay: activeRelay))
             #if DEBUG
             .overlay(alignment: .topTrailing) {
                 if CompanionContentAcceptanceFixture.enabled && ProcessInfo.processInfo.arguments.contains("--companion-preview-file-stat") {
@@ -232,7 +519,7 @@ private struct CompanionContentPreviews: ViewModifier {
             #endif
             .onChange(of: store.richContentAvailable(for: target)) { _, _ in invalidateDetails() }
             .onChange(of: roots) { _, _ in invalidateDetails() }
-            .companionHTMLThumbnailScope(scope.map(AnyHashable.init), state: $htmlState)
+            .companionHTMLThumbnailScope(scope.map(AnyHashable.init), state: $relay.htmlState)
             .onChange(of: scope) { previous, current in
                 // Navigation keeps cached sessions. Only replacing this snapshot's roots retires it.
                 guard let previous, let current, previous.target == current.target,
@@ -245,25 +532,32 @@ private struct CompanionContentPreviews: ViewModifier {
                     let affected = paths + (previous.paths[event] ?? [])
                     for path in affected {
                         for reference in [CompanionContentReference.file(path), .link(path)] {
-                            details.removeValue(forKey: CompanionRawPath(reference.id))
+                            relayBox.current?.rawDetails.removeValue(forKey: CompanionRawPath(reference.id))
                             for dark in [false, true] {
                                 keys.append(reference.id + ":" + String(dark))
                             }
                         }
                     }
                 }
-                if !keys.isEmpty { htmlState.invalidate(keys) }
+                if !keys.isEmpty { relayBox.current?.htmlState.invalidate(keys) }
             }
             .onChange(of: target) { _, _ in invalidateDetails() }
             .onChange(of: store.hostMetadata(for: target)?.contentPermissionScope) { _, _ in invalidateDetails() }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
-                detailsEpoch = UUID(); details.removeAll(); htmlState.reset()
+                relayBox.current?.clearDetails()
             }
-            .sheet(item: $fullEvent) { reference in
+            .sheet(item: $relay.fullEvent) { reference in
                 CompanionFullEventReview(reference: reference, target: target, store: store)
             }
-            .sheet(item: $selected) { reference in
-                CompanionContentView(reference: reference, store: store, target: target, archiveRoots: archiveRoots, loaded: { await remember($0, for: reference) }) { selected = nil }
+            .sheet(item: $relay.selected) { reference in
+                let sheetEpoch = activeRelay.detailsEpoch
+                CompanionContentView(
+                    reference: reference,
+                    store: store,
+                    target: target,
+                    archiveRoots: archiveRoots,
+                    loaded: { await activeRelay.remember($0, for: reference, store: store, archiveRoots: archiveRoots, expectedScope: relayScope, expectedEpoch: sheetEpoch) }
+                ) { activeRelay.selected = nil }
                     .interactiveDismissDisabled(false)
             }
     }
@@ -277,20 +571,8 @@ private struct CompanionContentPreviews: ViewModifier {
         RawCompletedHTMLPaths(paths: store.conversationState(for: target).completedToolFilePaths)
     }
     private func invalidateDetails() {
-        htmlState.reset()
-        detailsEpoch = UUID()
-        details.removeAll()
-        selected = nil
+        relayBox.current?.invalidateDetails()
         rootPreview?.dismissForTarget(target)
-    }
-    private func remember(_ content: CompanionContent, for reference: CompanionContentReference) async {
-        let epoch = detailsEpoch
-        let detail = await CompanionContentChipDetails.make(content)
-        guard !Task.isCancelled, epoch == detailsEpoch, store.richContentAvailable(for: target),
-              reference.isOffered(roots: archiveRoots ?? store.contentRoots(for: target)) else { return }
-        // Metadata only plus at most 24 small downsampled thumbnails, never full preview bytes.
-        if details.count >= 24 { details.removeAll() }
-        details[CompanionRawPath(reference.id)] = detail
     }
 }
 
