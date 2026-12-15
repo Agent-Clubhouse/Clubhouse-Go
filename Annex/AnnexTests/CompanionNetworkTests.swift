@@ -56,6 +56,42 @@ private actor NetworkServiceTransport: AnnexTransporting {
         }
         return false
     }
+    @Test func overlappingRegistrationSyncsCoalesceAndInstallTheLastTrigger() async throws {
+        let runtime = CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false)
+        let initial = try registration(NetworkServiceTransport(offersNetwork: false, network: view()))
+        await runtime.service.register(initial)
+        defer { runtime.service.remove(hostID: initial.host.hostID); runtime.store.stop() }
+        let reads = NetworkRegistrationReadGate([initial])
+        defer { reads.release() }
+        let first = Task { await runtime.syncNetworkRegistrations(readRegistrations: reads.read) }
+        for await _ in reads.entered { break }
+
+        // The in-flight read has captured the unchanged registration. None of these
+        // callers may start another reader, and all must finish while it is held.
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<32 {
+                group.addTask { @MainActor in
+                    await runtime.syncNetworkRegistrations(readRegistrations: reads.read)
+                }
+            }
+            await group.waitForAll()
+        }
+        let last = try registration(NetworkServiceTransport(offersNetwork: false, network: view()))
+        reads.latest = [last]
+        await runtime.syncNetworkRegistrations(readRegistrations: reads.read)
+        #expect(reads.count == 1)
+        #expect(runtime.service.hasRegistration(initial))
+        reads.release()
+        await first.value
+        #expect(reads.count == 2, "One in-flight read plus one follow-up for the entire burst")
+        #expect(runtime.service.hasRegistration(last), "The final trigger must replace the stale first snapshot")
+        #expect(!runtime.service.hasRegistration(initial))
+
+        // A completed burst must leave admission open for a later independent trigger.
+        await runtime.syncNetworkRegistrations(readRegistrations: reads.read)
+        #expect(reads.count == 3)
+    }
+
     @Test func authenticatedNetworkEventAndEveryReconnectReadReachMembership() async throws {
         let service = CompanionLiveService()
         let transport = NetworkServiceTransport(offersNetwork: true, network: view())
@@ -1401,4 +1437,33 @@ private struct TaggedRuntimeSocket: AnnexWebSocket {
 /// Tracks whether a mounted `CompanionAppRoot` completed its initial SwiftUI appearance (#1225).
 @MainActor private final class MountAppearanceLatch {
     var appeared = false
+}
+
+/// Captures a stale first registry read and suspends it until the test releases it.
+@MainActor private final class NetworkRegistrationReadGate {
+    var latest: [AnnexTransportRegistry.Registration]
+    private(set) var count = 0
+    let entered: AsyncStream<Void>
+    private let signal: AsyncStream<Void>.Continuation
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    init(_ registrations: [AnnexTransportRegistry.Registration]) {
+        latest = registrations
+        (entered, signal) = AsyncStream<Void>.makeStream()
+    }
+
+    func read() async -> [AnnexTransportRegistry.Registration] {
+        let snapshot = latest
+        count += 1
+        if count == 1 {
+            await withCheckedContinuation { continuation in
+                self.continuation = continuation
+                signal.yield(())
+                signal.finish()
+            }
+        }
+        return snapshot
+    }
+
+    func release() { continuation?.resume(); continuation = nil }
 }
