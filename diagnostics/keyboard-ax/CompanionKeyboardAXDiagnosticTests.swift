@@ -173,7 +173,7 @@ import Combine
             action = "show-\(repeatIndex)"
         let shown = note( UIResponder.keyboardDidShowNotification)
             state("before-become"); receiptTrue(editor.becomeFirstResponder()); state("after-become")
-            _ = await shown.wait(seconds: 10)
+            await fulfillment(of: [shown], timeout: 10)
             try await settle()
             receiptTrue(editor.isFirstResponder)
             assertQuiet("show-\(repeatIndex)")
@@ -199,7 +199,7 @@ import Combine
             action = "hide-\(repeatIndex)"
         let hidden = note( UIResponder.keyboardDidHideNotification)
             state("before-resign"); receiptTrue(editor.resignFirstResponder()); state("after-resign")
-            _ = await hidden.wait(seconds: 10)
+            await fulfillment(of: [hidden], timeout: 10)
             try await settle()
             assertQuiet("hide-\(repeatIndex)")
             receiptEqual(try XCTUnwrap(footerAvailable), closedAvailableHeight, accuracy: 0.5,
@@ -216,7 +216,7 @@ import Combine
         action = "show-for-request"
         let shownForRequest = note( UIResponder.keyboardDidShowNotification)
         state("before-become"); receiptTrue(editor.becomeFirstResponder()); state("after-become")
-        _ = await shownForRequest.wait(seconds: 10)
+        await fulfillment(of: [shownForRequest], timeout: 10)
         try await settle()
         counts = [:]; otherFixturePending = 0
         var approval = CompanionApproval(id: "keyboard-request", toolName: "Edit", summary: "Request arriving while editing",
@@ -233,7 +233,7 @@ import Combine
         action = "hide-with-request"
         let hiddenWithRequest = note( UIResponder.keyboardDidHideNotification)
         state("before-resign"); receiptTrue(editor.resignFirstResponder()); state("after-resign")
-        _ = await hiddenWithRequest.wait(seconds: 10)
+        await fulfillment(of: [hiddenWithRequest], timeout: 10)
         try await settle()
         assertQuiet("hide-with-request", emptyTray: false)
         receiptGreaterThan(counts["pendingDecisions", default: 0], 0, "Nonempty tray expands with its real budget")
@@ -241,7 +241,7 @@ import Combine
         action = "show-with-request"
         let shownWithRequest = note( UIResponder.keyboardDidShowNotification)
         state("before-become"); receiptTrue(editor.becomeFirstResponder()); state("after-become")
-        _ = await shownWithRequest.wait(seconds: 10)
+        await fulfillment(of: [shownWithRequest], timeout: 10)
         try await settle()
         assertQuiet("show-with-request", emptyTray: false)
         receiptGreaterThan(counts["pendingDecisions", default: 0], 0, "Nonempty tray compacts with its real budget")
@@ -257,7 +257,7 @@ import Combine
         action = "hide-after-emptying-tray"
         let hiddenAfterRequest = note( UIResponder.keyboardDidHideNotification)
         state("before-resign"); receiptTrue(editor.resignFirstResponder()); state("after-resign")
-        _ = await hiddenAfterRequest.wait(seconds: 10)
+        await fulfillment(of: [hiddenAfterRequest], timeout: 10)
         try await settle()
         assertQuiet("hide-after-emptying-tray")
 
@@ -272,7 +272,7 @@ import Combine
         action = "show-for-switch"
         let shownForSwitch = note( UIResponder.keyboardDidShowNotification)
         state("before-become"); receiptTrue(editor.becomeFirstResponder()); state("after-become")
-        _ = await shownForSwitch.wait(seconds: 10)
+        await fulfillment(of: [shownForSwitch], timeout: 10)
         try await settle()
         menuValues = []
         action = "switch-chat"
@@ -287,11 +287,11 @@ import Combine
         action = "hide-after-switch"
         let hiddenAfterSwitch = note( UIResponder.keyboardDidHideNotification)
         receiptTrue(switchedEditor.resignFirstResponder())
-        _ = await hiddenAfterSwitch.wait(seconds: 10)
+        await fulfillment(of: [hiddenAfterSwitch], timeout: 10)
         try await settle()
     }
 
-    private func note(_ name: Notification.Name) -> KeyboardAXNote { KeyboardAXNote(name: name) }
+    private func note(_ name: Notification.Name) -> XCTestExpectation { expectation(forNotification: name, object: nil) }
     private func receiptTrue(_ value: Bool, _ message: String = "") { if !value { print("KEYBOARD_AX_CHECK false \(message)") } }
     private func receiptFalse(_ value: Bool, _ message: String = "") { receiptTrue(!value, message) }
     private func receiptEqual<T: Equatable>(_ a: T, _ b: T, _ message: String = "") { if a != b { print("KEYBOARD_AX_CHECK unequal a=\(a) b=\(b) \(message)") } }
@@ -472,7 +472,7 @@ import Combine
             action = "show-\(repeatIndex)"
         let shown = note( UIResponder.keyboardDidShowNotification)
             state("before-become"); receiptTrue(editor.becomeFirstResponder()); state("after-become")
-            _ = await shown.wait(seconds: 10)
+            await fulfillment(of: [shown], timeout: 10)
             try await settle()
             receiptTrue(editor.isFirstResponder)
             assertQuiet("show-\(repeatIndex)")
@@ -498,7 +498,7 @@ import Combine
             action = "hide-\(repeatIndex)"
         let hidden = note( UIResponder.keyboardDidHideNotification)
             state("before-resign"); receiptTrue(editor.resignFirstResponder()); state("after-resign")
-            _ = await hidden.wait(seconds: 10)
+            await fulfillment(of: [hidden], timeout: 10)
             try await settle()
             assertQuiet("hide-\(repeatIndex)")
             receiptEqual(try XCTUnwrap(footerAvailable), closedAvailableHeight, accuracy: 0.5,
@@ -515,7 +515,7 @@ import Combine
         action = "show-for-request"
         let shownForRequest = note( UIResponder.keyboardDidShowNotification)
         state("before-become"); receiptTrue(editor.becomeFirstResponder()); state("after-become")
-        _ = await shownForRequest.wait(seconds: 10)
+        await fulfillment(of: [shownForRequest], timeout: 10)
         try await settle()
         counts = [:]; otherFixturePending = 0
         var approval = CompanionApproval(id: "keyboard-request", toolName: "Edit", summary: "Request arriving while editing",
@@ -532,7 +532,7 @@ import Combine
         action = "hide-with-request"
         let hiddenWithRequest = note( UIResponder.keyboardDidHideNotification)
         state("before-resign"); receiptTrue(editor.resignFirstResponder()); state("after-resign")
-        _ = await hiddenWithRequest.wait(seconds: 10)
+        await fulfillment(of: [hiddenWithRequest], timeout: 10)
         try await settle()
         assertQuiet("hide-with-request", emptyTray: false)
         receiptGreaterThan(counts["pendingDecisions", default: 0], 0, "Nonempty tray expands with its real budget")
@@ -540,7 +540,7 @@ import Combine
         action = "show-with-request"
         let shownWithRequest = note( UIResponder.keyboardDidShowNotification)
         state("before-become"); receiptTrue(editor.becomeFirstResponder()); state("after-become")
-        _ = await shownWithRequest.wait(seconds: 10)
+        await fulfillment(of: [shownWithRequest], timeout: 10)
         try await settle()
         assertQuiet("show-with-request", emptyTray: false)
         receiptGreaterThan(counts["pendingDecisions", default: 0], 0, "Nonempty tray compacts with its real budget")
@@ -556,7 +556,7 @@ import Combine
         action = "hide-after-emptying-tray"
         let hiddenAfterRequest = note( UIResponder.keyboardDidHideNotification)
         state("before-resign"); receiptTrue(editor.resignFirstResponder()); state("after-resign")
-        _ = await hiddenAfterRequest.wait(seconds: 10)
+        await fulfillment(of: [hiddenAfterRequest], timeout: 10)
         try await settle()
         assertQuiet("hide-after-emptying-tray")
 
@@ -571,7 +571,7 @@ import Combine
         action = "show-for-switch"
         let shownForSwitch = note( UIResponder.keyboardDidShowNotification)
         state("before-become"); receiptTrue(editor.becomeFirstResponder()); state("after-become")
-        _ = await shownForSwitch.wait(seconds: 10)
+        await fulfillment(of: [shownForSwitch], timeout: 10)
         try await settle()
         menuValues = []
         action = "switch-chat"
@@ -586,11 +586,11 @@ import Combine
         action = "hide-after-switch"
         let hiddenAfterSwitch = note( UIResponder.keyboardDidHideNotification)
         receiptTrue(switchedEditor.resignFirstResponder())
-        _ = await hiddenAfterSwitch.wait(seconds: 10)
+        await fulfillment(of: [hiddenAfterSwitch], timeout: 10)
         try await settle()
     }
 
-    private func note(_ name: Notification.Name) -> KeyboardAXNote { KeyboardAXNote(name: name) }
+    private func note(_ name: Notification.Name) -> XCTestExpectation { expectation(forNotification: name, object: nil) }
     private func receiptTrue(_ value: Bool, _ message: String = "") { if !value { print("KEYBOARD_AX_CHECK false \(message)") } }
     private func receiptFalse(_ value: Bool, _ message: String = "") { receiptTrue(!value, message) }
     private func receiptEqual<T: Equatable>(_ a: T, _ b: T, _ message: String = "") { if a != b { print("KEYBOARD_AX_CHECK unequal a=\(a) b=\(b) \(message)") } }
@@ -768,7 +768,7 @@ import Combine
             action = "show-\(repeatIndex)"
         let shown = note( UIResponder.keyboardDidShowNotification)
             state("before-become"); receiptTrue(editor.becomeFirstResponder()); state("after-become")
-            _ = await shown.wait(seconds: 10)
+            await fulfillment(of: [shown], timeout: 10)
             try await settle()
             receiptTrue(editor.isFirstResponder)
             assertQuiet("show-\(repeatIndex)")
@@ -794,7 +794,7 @@ import Combine
             action = "hide-\(repeatIndex)"
         let hidden = note( UIResponder.keyboardDidHideNotification)
             state("before-resign"); receiptTrue(editor.resignFirstResponder()); state("after-resign")
-            _ = await hidden.wait(seconds: 10)
+            await fulfillment(of: [hidden], timeout: 10)
             try await settle()
             assertQuiet("hide-\(repeatIndex)")
             receiptEqual(try XCTUnwrap(footerAvailable), closedAvailableHeight, accuracy: 0.5,
@@ -811,7 +811,7 @@ import Combine
         action = "show-for-request"
         let shownForRequest = note( UIResponder.keyboardDidShowNotification)
         state("before-become"); receiptTrue(editor.becomeFirstResponder()); state("after-become")
-        _ = await shownForRequest.wait(seconds: 10)
+        await fulfillment(of: [shownForRequest], timeout: 10)
         try await settle()
         counts = [:]; otherFixturePending = 0
         var approval = CompanionApproval(id: "keyboard-request", toolName: "Edit", summary: "Request arriving while editing",
@@ -828,7 +828,7 @@ import Combine
         action = "hide-with-request"
         let hiddenWithRequest = note( UIResponder.keyboardDidHideNotification)
         state("before-resign"); receiptTrue(editor.resignFirstResponder()); state("after-resign")
-        _ = await hiddenWithRequest.wait(seconds: 10)
+        await fulfillment(of: [hiddenWithRequest], timeout: 10)
         try await settle()
         assertQuiet("hide-with-request", emptyTray: false)
         receiptGreaterThan(counts["pendingDecisions", default: 0], 0, "Nonempty tray expands with its real budget")
@@ -836,7 +836,7 @@ import Combine
         action = "show-with-request"
         let shownWithRequest = note( UIResponder.keyboardDidShowNotification)
         state("before-become"); receiptTrue(editor.becomeFirstResponder()); state("after-become")
-        _ = await shownWithRequest.wait(seconds: 10)
+        await fulfillment(of: [shownWithRequest], timeout: 10)
         try await settle()
         assertQuiet("show-with-request", emptyTray: false)
         receiptGreaterThan(counts["pendingDecisions", default: 0], 0, "Nonempty tray compacts with its real budget")
@@ -852,7 +852,7 @@ import Combine
         action = "hide-after-emptying-tray"
         let hiddenAfterRequest = note( UIResponder.keyboardDidHideNotification)
         state("before-resign"); receiptTrue(editor.resignFirstResponder()); state("after-resign")
-        _ = await hiddenAfterRequest.wait(seconds: 10)
+        await fulfillment(of: [hiddenAfterRequest], timeout: 10)
         try await settle()
         assertQuiet("hide-after-emptying-tray")
 
@@ -867,7 +867,7 @@ import Combine
         action = "show-for-switch"
         let shownForSwitch = note( UIResponder.keyboardDidShowNotification)
         state("before-become"); receiptTrue(editor.becomeFirstResponder()); state("after-become")
-        _ = await shownForSwitch.wait(seconds: 10)
+        await fulfillment(of: [shownForSwitch], timeout: 10)
         try await settle()
         menuValues = []
         action = "switch-chat"
@@ -882,11 +882,11 @@ import Combine
         action = "hide-after-switch"
         let hiddenAfterSwitch = note( UIResponder.keyboardDidHideNotification)
         receiptTrue(switchedEditor.resignFirstResponder())
-        _ = await hiddenAfterSwitch.wait(seconds: 10)
+        await fulfillment(of: [hiddenAfterSwitch], timeout: 10)
         try await settle()
     }
 
-    private func note(_ name: Notification.Name) -> KeyboardAXNote { KeyboardAXNote(name: name) }
+    private func note(_ name: Notification.Name) -> XCTestExpectation { expectation(forNotification: name, object: nil) }
     private func receiptTrue(_ value: Bool, _ message: String = "") { if !value { print("KEYBOARD_AX_CHECK false \(message)") } }
     private func receiptFalse(_ value: Bool, _ message: String = "") { receiptTrue(!value, message) }
     private func receiptEqual<T: Equatable>(_ a: T, _ b: T, _ message: String = "") { if a != b { print("KEYBOARD_AX_CHECK unequal a=\(a) b=\(b) \(message)") } }
@@ -928,24 +928,6 @@ import Combine
     }
 }
 
-@MainActor private final class KeyboardAXNote {
-    private var token: NSObjectProtocol?
-    private var received = false
-    private let name: Notification.Name
-    init(name: Notification.Name) {
-        self.name = name
-        token = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.received = true }
-        }
-    }
-    func wait(seconds: Double) async -> Bool {
-        let end = ProcessInfo.processInfo.systemUptime + seconds
-        while !received && ProcessInfo.processInfo.systemUptime < end { try? await Task.sleep(for: .milliseconds(20)) }
-        if let token { NotificationCenter.default.removeObserver(token); self.token = nil }
-        print("KEYBOARD_AX_NOTE t=\(ProcessInfo.processInfo.systemUptime) name=\(name.rawValue) received=\(received)")
-        return received
-    }
-}
 @MainActor private enum KeyboardAXStableURL {
     static let action = OpenURLAction { _ in .discarded }
 }
