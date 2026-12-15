@@ -4,7 +4,7 @@ import Testing
 
 // Parser/oracle loops are CPU-bound and must not occupy MainActor while unrelated
 // transport tests await its event consumer. Only the Store cases below need it.
-@Suite(.serialized) struct CompanionStreamingWorkTests {
+@Suite(.serialized) struct CompanionStreamingWorkTests: Sendable {
     private func prefixes(_ source: String, chunk: Int) -> [String] {
         let bytes = Array(source.utf8)
         var end = 0, result: [String] = []
@@ -35,6 +35,16 @@ import Testing
     }
 
     @Test func boundedStructuredStreamsParseAtMostThreeTimesTheirFinalBytes() async throws {
+        // The full-parse oracle is synchronous CPU work. Give it a dedicated thread
+        // source so small cooperative pools can keep servicing async tests (#1234).
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            DispatchQueue(label: "CompanionStreamingWorkTests.oracle").async {
+                continuation.resume(with: Result { try checkBoundedStructuredStreams() })
+            }
+        }
+    }
+
+    private func checkBoundedStructuredStreams() throws {
         // Explicit bounded benchmark contract: 128/256/512-byte transport chunks; short settled
         // paragraphs, four-item lists and closed fenced code. Unbounded blocks/reference syntax
         // have separate correctness/fallback coverage, not a universal linear-parse claim.
@@ -44,12 +54,7 @@ import Testing
             for (name, source) in [("paragraphs", paragraphs), ("structured", structured)] {
                 let counter = StreamWorkCounter(), id = "work-\(name)-\(chunk)"
                 let chunks = prefixes(source, chunk: chunk)
-                for prefix in chunks {
-                    try check(prefix, id: id, streaming: true, counter: counter)
-                    // Each prefix runs both the incremental renderer and a full-parse oracle.
-                    // Give other tests a turn on small cooperative pools (#1234).
-                    await Task.yield()
-                }
+                for prefix in chunks { try check(prefix, id: id, streaming: true, counter: counter) }
                 try check(source, id: id, streaming: false, counter: counter)
                 let work = counter.snapshot
                 print("STREAM_PARSE_BENCH kind=\(name) chunk=\(chunk) L=\(source.utf8.count) requests=\(chunks.count + 1) parsed=\(work.parsed) fallbacks=\(work.fallbacks)")
