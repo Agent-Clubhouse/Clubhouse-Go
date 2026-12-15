@@ -143,7 +143,7 @@ nonisolated enum CompanionMediaSyntheticFixtures {
 
     // MARK: Steady H.264
 
-    static let videoWidth = 160, videoHeight = 96, videoBits = 7
+    static let videoWidth = 160, videoHeight = 96, videoBits = 8
     static let videoFPS: Int32 = 30
     /// The control's sinusoid advances this many degrees per frame: a steady source, the opposite of
     /// a phase-jumping artifact.
