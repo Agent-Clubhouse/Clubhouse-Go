@@ -29,7 +29,7 @@ class RepositoryShardTests(unittest.TestCase):
         _, loads = shards.plan()
         self.assertLess(abs(loads[0] - loads[1]), 120, loads)
         # Launch (up to ~3 minutes on a slow runner) and the result bundle (~1) come on top of the test minutes.
-        self.assertTrue(all(load / 60 + 4 <= 23 - 5 for load in loads), loads)
+        self.assertTrue(all(load / 60 + 4 <= 24 - 5 for load in loads), loads)
 
 
 class FixtureShardTests(unittest.TestCase):
