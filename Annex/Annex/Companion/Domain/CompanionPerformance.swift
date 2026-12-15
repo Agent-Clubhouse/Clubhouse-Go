@@ -9,6 +9,7 @@ import ClubhouseTransport
     private(set) static var foreground = false
     private static var saltGeneration = 0
     private static var clearing = false
+    private static var clearTask: Task<Void, Error>?
     private static var logEpoch: UInt64?
     private static var salt: Data?
     private static var counters: [CompanionTarget: AnnexPerformanceCounter] = [:]
@@ -19,15 +20,23 @@ import ClubhouseTransport
     static var keyboardOpen = false
     static var mountedRows: [CompanionTarget: Int] = [:]
     private(set) static var stallActivity: Record.Activity = .unknown
-    static func resetActivity() { stallActivity = .unknown }
+    static func resetActivity() { stallActivity = .unknown; CompanionDetailedPerformance.resetActivity() }
     private static func updateAdmission() {
-        AnnexPerformanceIngress.shared.setActive(enabled && foreground)
-        for counter in counters.values { counter.setEnabled(enabled && foreground) }
+        AnnexPerformanceIngress.shared.setActive(enabled && foreground && !clearing)
+        for counter in counters.values { counter.setEnabled(enabled && foreground && !clearing) }
     }
     @discardableResult static func synchronousActivity(_ activity: Record.Activity, since start: UInt64) -> UInt64 {
-        guard start != 0, enabled, foreground else { return 0 }
+        guard start != 0, enabled, foreground, !clearing else { return 0 }
         let duration = DispatchTime.now().uptimeNanoseconds - start
         if duration >= 100_000_000 { stallActivity = activity }
+        let detailed: AnnexDetailedPerformanceRecord.Activity = switch activity {
+        case .snapshotApply: .snapshotApply
+        case .eventApply: .eventApply
+        case .transcriptProjection: .transcriptProjection
+        case .layout: .layout
+        case .unknown: .unknown
+        }
+        CompanionDetailedPerformance.noteActivity(detailed, nanoseconds: duration)
         return duration
     }
     static func activate(_ active: Bool) async {
@@ -47,7 +56,7 @@ import ClubhouseTransport
         return counter(for: target, opening: true)
     }
     private static func counter(for target: CompanionTarget, opening: Bool = false) -> AnnexPerformanceCounter? {
-        guard enabled, foreground, let salt else { return nil }
+        guard enabled, foreground, !clearing, let salt else { return nil }
         if let counter = counters[target] { return counter }
         if counters.count >= 32 {
             guard opening, let victim = counters.keys.first(where: { $0 != visibleTarget }) else { return nil }
@@ -62,14 +71,29 @@ import ClubhouseTransport
         appRecord = Record(); _ = AnnexPerformanceIngress.shared.drain()
         started = DispatchTime.now().uptimeNanoseconds
     }
-    static func clearAll() async throws {
+    static func recoverStorageIfNeeded() async {
+        if (try? await AnnexPerformanceLog.shared.needsClearRecovery()) == true { try? await clearAll(recovering: true) }
+    }
+    static func clearAll(recovering: Bool = false) async throws {
+        if let clearTask { return try await clearTask.value }
+        // All capture/identity/lease state is revoked before the first await.
+        AnnexDiagnosticsCaptureFence.invalidate()
         clearing = true; saltGeneration += 1
         for counter in counters.values { counter.setEnabled(false); _ = counter.take() }
-        counters.removeAll(); salt = nil; logEpoch = nil; resetCounts()
-        defer { clearing = false }
-        try await AnnexPerformanceLog.shared.clear()
-        clearing = false
-        NotificationCenter.default.post(name: cleared, object: nil)
+        counters.removeAll(); salt = nil; logEpoch = nil; resetCounts(); updateAdmission()
+        CompanionDetailedPerformance.invalidateForClear()
+        let task = Task { @MainActor in
+            // Base commits durable authority before deleting any data or salt.
+            try await AnnexPerformanceLog.shared.clear(recovering: recovering, deferFinish: true)
+            try await CompanionDetailedPerformance.clearFiles()
+            try await AnnexPerformanceLog.shared.finishClear()
+            clearing = false; updateAdmission()
+            await CompanionDetailedPerformance.resumeAfterClear()
+            NotificationCenter.default.post(name: cleared, object: nil)
+        }
+        clearTask = task
+        defer { clearTask = nil }
+        try await task.value
     }
     struct Batch { let records: [Record]; let generation: Int; let epoch: UInt64? }
     static var hasActivity: Bool {
@@ -86,7 +110,7 @@ import ClubhouseTransport
         guard batch.generation == saltGeneration, !clearing else { return }
         try await AnnexPerformanceLog.shared.append(batch.records, epoch: epoch)
     }
-    static func begin() -> UInt64 { enabled && foreground ? DispatchTime.now().uptimeNanoseconds : 0 }
+    static func begin() -> UInt64 { enabled && foreground && !clearing ? DispatchTime.now().uptimeNanoseconds : 0 }
     static func end(_ work: Record.Work, target: CompanionTarget, since start: UInt64) {
         guard start != 0, let counter = counter(for: target) else { return }
         counter.measured(work, nanoseconds: synchronousActivity(work == .transcriptProjection ? .transcriptProjection : .eventApply, since: start))
@@ -109,8 +133,9 @@ import ClubhouseTransport
         end(.eventApplication, target: target, since: start)
     }
     static func stall(milliseconds: Int) {
-        guard enabled, foreground, milliseconds >= 100 else { return }
+        guard enabled, foreground, !clearing, milliseconds >= 100 else { return }
         let stall = Record.Stall(milliseconds: milliseconds, screen: currentScreen, activity: stallActivity)
+        CompanionDetailedPerformance.stall(stall)
         if let target = visibleTarget, let counter = counters[target] { counter.stalled(stall) }
         else if appRecord.stalls.count < 20 { appRecord.stalls.append(stall) }
         else { appRecord.droppedStalls += 1 }
@@ -146,7 +171,7 @@ import ClubhouseTransport
         return result
     }
     static func drain(store: CompanionStore, lowPower: Bool, thermal: Int) -> [Record] {
-        guard enabled, foreground else { return [] }
+        guard enabled, foreground, !clearing else { return [] }
         let now = DispatchTime.now().uptimeNanoseconds
         let elapsed = Int((now - started) / 1_000_000)
         var values: [Record] = []
@@ -171,6 +196,7 @@ import ClubhouseTransport
             appRecord.state.lowPower = lowPower; appRecord.state.thermal = thermal
             values.append(appRecord); appRecord = Record()
         }
+        for value in values { CompanionDetailedPerformance.interval(value) }
         started = now
         return values
     }

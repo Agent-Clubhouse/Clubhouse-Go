@@ -964,6 +964,7 @@ public actor AnnexTransport: AnnexTransporting {
         guard var envelope = try? JSONDecoder().decode(AnnexEnvelope.self, from: data) else {
             throw AnnexTransportError.malformedResponse
         }
+        envelope.performanceReceipt = AnnexDetailedPerformanceAdmission.receipt(bytes: data.count, receivedNanoseconds: performanceDecodeStart)
         if envelope.type == "snapshot" {
             AnnexPerformanceIngress.shared.snapshotDecoded(bytes: data.count, nanoseconds: DispatchTime.now().uptimeNanoseconds - performanceDecodeStart)
         }

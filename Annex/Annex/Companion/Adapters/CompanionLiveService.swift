@@ -373,6 +373,8 @@ import ClubhouseTransport
     }
 
     func history(for target: CompanionTarget) async throws -> CompanionHistory {
+        let detailedStart = CompanionDetailedPerformance.begin(); CompanionDetailedPerformance.refresh(.history, .started)
+        defer { CompanionDetailedPerformance.refresh(.history, .completed, since: detailedStart) }
         return try await AnnexTelemetry.shared.measure(.history) {
             let transport = try transport(for: target.hostID)
             let generation = UUID()
@@ -1414,6 +1416,8 @@ import ClubhouseTransport
         }
     }
     func reconnect(hostID: String) async {
+        let detailedStart = CompanionDetailedPerformance.begin(); CompanionDetailedPerformance.refresh(.reconnect, .started)
+        defer { CompanionDetailedPerformance.refresh(.reconnect, .completed, since: detailedStart) }
         guard !Task.isCancelled, !isSuspended, let transport = transports[hostID] else { return }
         invalidateEvents(hostID: hostID)
         let generation = UUID()
@@ -1650,6 +1654,8 @@ import ClubhouseTransport
             triggerStatusRefresh(hostID: hostID)
             return
         }
+        let detailedDelay = (last + statusRefreshInterval - now).components
+        CompanionDetailedPerformance.refresh(.safety, .scheduled, delayMilliseconds: CompanionDetailedPerformance.finiteMilliseconds(Double(detailedDelay.seconds) + Double(detailedDelay.attoseconds) / 1e18))
         trailingStatusRefresh[hostID] = statusRefreshClock.timer.after(last + statusRefreshInterval - now) { [weak self] in
             self?.trailingStatusRefresh.removeValue(forKey: hostID)
             self?.triggerStatusRefresh(hostID: hostID)
@@ -1657,6 +1663,7 @@ import ClubhouseTransport
     }
 
     private func triggerStatusRefresh(hostID: String) {
+        CompanionDetailedPerformance.refresh(.safety, .started)
         let canTarget = !fullRefreshRequested.contains(hostID)
             && !(dirtyStatusProjects[hostID]?.isEmpty ?? true)
             && lastCatalog[hostID]?["projects"] != nil
@@ -1831,6 +1838,7 @@ import ClubhouseTransport
     // Catalog reads must not stall consumption of the bounded transport stream.
     // Coalesce bursts into one active read plus at most one follow-up refresh.
     private func scheduleRefresh(hostID: String, full: Bool = true, requireCatalogRead: Bool = false) {
+        CompanionDetailedPerformance.refresh(full ? .fullCatalog : .dirtyProject, .scheduled)
         if full { fullRefreshRequested.insert(hostID) }
         if requireCatalogRead { catalogRefreshRequired.insert(hostID) }
         guard let generation = eventGenerations[hostID], !isSuspended else { return }
@@ -1935,6 +1943,7 @@ import ClubhouseTransport
     private func receive(_ event: AnnexTransportEvent, hostID: String) async {
         switch event {
         case .connection(let state):
+            CompanionDetailedPerformance.connection(state)
             if state == .connecting { CompanionVoiceWire.connectionChanged(hostID: hostID) }
             if state != .connected {
                 streamDiagnostics.disconnect(hostID: hostID)
@@ -1993,6 +2002,9 @@ import ClubhouseTransport
             scheduleRefresh(hostID: hostID, requireCatalogRead: !hasPendingSnapshot(hostID: hostID))
             // Store keeps active conversations blocked until its history is refreshed.
         case .message(let envelope):
+            let detailedTarget = envelope.payload?["agentId"]?.string.flatMap { target(agentID: $0, hostID: hostID) }
+            let detailedUpdate = CompanionDetailedPerformance.beginUpdate(envelope, target: detailedTarget)
+            defer { CompanionDetailedPerformance.endUpdate(detailedUpdate) }
             guard projectionOrder[hostID]?.matches(envelope) != false else {
                 if envelope.type == "snapshot" { signalSnapshotSettled(hostID: hostID) }
                 return
@@ -2087,7 +2099,9 @@ import ClubhouseTransport
                 if !refreshIncludesHelperRead.contains(hostID) {
                     scheduleDispatcherHelperPermissionRead(hostID: hostID)
                 }
-                AnnexPerformanceIngress.shared.snapshotApplied(nanoseconds: performanceFirstSegment + CompanionPerformance.synchronousActivity(.snapshotApply, since: performanceSnapshotResume))
+                let detailedApplyDuration = performanceFirstSegment + CompanionPerformance.synchronousActivity(.snapshotApply, since: performanceSnapshotResume)
+                AnnexPerformanceIngress.shared.snapshotApplied(nanoseconds: detailedApplyDuration)
+                CompanionDetailedPerformance.emit(.work(.init(.snapshotApply, receipt: envelope.performanceReceipt?.ordinal, elapsedMicroseconds: detailedApplyDuration / 1_000)))
                 if dispatcherChanged { await refreshDispatcherSettings(hostID: hostID) }
             case "project-links:changed":
                 applyProjectLinks(payload, hostID: hostID)
@@ -2123,7 +2137,7 @@ import ClubhouseTransport
                     buffers[target]?.append(event)
                     bufferHostSequences[target, default: []].append(envelope.seq)
                 } else {
-                    project(event, target: target, hostSequence: envelope.seq, alreadyAdmitted: true)
+                    project(event, target: target, hostSequence: envelope.seq, alreadyAdmitted: true, performanceReceipt: envelope.performanceReceipt?.ordinal)
                 }
             case "agent:spawned":
                 rememberQuick(payload, hostID: hostID)
@@ -2225,6 +2239,8 @@ import ClubhouseTransport
     }
 
     private func refresh(hostID: String, forceCatalogRead: Bool = false) async {
+        let detailedStart = CompanionDetailedPerformance.begin(); CompanionDetailedPerformance.refresh(.fullCatalog, .started)
+        defer { CompanionDetailedPerformance.refresh(.fullCatalog, .completed, since: detailedStart) }
         guard let transport = transports[hostID], let generation = eventGenerations[hostID], !isSuspended else { return }
         if forceCatalogRead { catalogRefreshRequired.insert(hostID) }
         refreshIncludesHelperRead.insert(hostID)
@@ -2486,6 +2502,8 @@ import ClubhouseTransport
     /// Targeted safety refresh for projects whose agents received patched non-lifecycle status events (#1210).
     /// Avoids re-reading capabilities, network, projects, unaffected projects' agents, and agentState.
     private func refreshDirtyProjects(hostID: String, projectIDs: [String]) async {
+        let detailedStart = CompanionDetailedPerformance.begin(); CompanionDetailedPerformance.refresh(.dirtyProject, .started)
+        defer { CompanionDetailedPerformance.refresh(.dirtyProject, .completed, since: detailedStart) }
         guard let transport = transports[hostID], let generation = eventGenerations[hostID], !isSuspended else { return }
         let refreshToken = projectionOrder[hostID]?.token
         let snapshotRevision = projectionOrder[hostID]?.snapshotRevision
@@ -2696,6 +2714,8 @@ import ClubhouseTransport
     }
 
     private func refreshWakePermission(for target: CompanionTarget) async {
+        let detailedStart = CompanionDetailedPerformance.begin(); CompanionDetailedPerformance.refresh(.wakePermission, .started)
+        defer { CompanionDetailedPerformance.refresh(.wakePermission, .completed, since: detailedStart) }
         guard !isSuspended, let generation = eventGenerations[target.hostID], let transport = transports[target.hostID],
               let agent = hosts[target.hostID]?.agent(for: target), !agent.isQuick,
               let previous = projections[target], !previous.isAwake else { return }
@@ -2805,6 +2825,7 @@ import ClubhouseTransport
     }
 
     @discardableResult private func applyCatalog(_ payload: AnnexJSON, hostID: String) -> Bool {
+        let detailedStart = CompanionDetailedPerformance.begin(); defer { CompanionDetailedPerformance.work(.catalogRebuild, since: detailedStart) }
         let performanceStart = CompanionPerformance.begin(); defer { AnnexPerformanceIngress.shared.catalogRebuilt(nanoseconds: CompanionPerformance.synchronousActivity(.snapshotApply, since: performanceStart)) }
         guard var host = hosts[hostID] else { return false }
         var cached: [String: AnnexJSON] = [:]
@@ -2942,7 +2963,8 @@ import ClubhouseTransport
     private func target(agentID: String, hostID: String) -> CompanionTarget? {
         hosts[hostID]?.allAgents.first { $0.id.agentID == agentID }?.id
     }
-    private func project(_ event: AnnexJSON, target: CompanionTarget, hostSequence: Int64? = nil, alreadyAdmitted: Bool = false) {
+    private func project(_ event: AnnexJSON, target: CompanionTarget, hostSequence: Int64? = nil, alreadyAdmitted: Bool = false, performanceReceipt: AnnexDiagnosticsLocalCorrelation? = nil) {
+        let detailedStart = CompanionDetailedPerformance.begin(); defer { CompanionDetailedPerformance.work(.wireProjection, since: detailedStart, target: target, receipt: performanceReceipt) }
         let performanceStart = CompanionPerformance.begin(); defer { CompanionPerformance.end(.wireProjection, target: target, since: performanceStart) }
         CompanionPerformance.incoming(target: target, kind: .init(wireKind: event["type"]?.string))
         if !alreadyAdmitted {

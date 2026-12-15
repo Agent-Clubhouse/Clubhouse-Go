@@ -36,7 +36,7 @@ extension EnvironmentValues {
                     busySince = DispatchTime.now().uptimeNanoseconds
                     CompanionPerformance.resetActivity()
                 }
-                if activity == .beforeWaiting { CompanionPerformanceSampler.armIfNeeded() }
+                if activity == .beforeWaiting { CompanionPerformanceSampler.armIfNeeded(); CompanionDetailedPerformance.armIfNeeded(); CompanionChatPerformance.diagnosticActivity() }
             }
         }
         if let observer { CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes) }
@@ -123,11 +123,17 @@ private struct CompanionPerformanceLifecycle: ViewModifier {
                 CompanionPerformanceSampler.stop()
                 let batch = CompanionPerformance.capture(store: store, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled,
                                                          thermal: ProcessInfo.processInfo.thermalState.rawValue)
+                await CompanionDetailedPerformance.activate(false, store: store)
                 await CompanionPerformance.activate(false)
                 try? await CompanionPerformance.persist(batch)
-            } else { await CompanionPerformance.activate(true) }
+            } else {
+                await CompanionPerformance.recoverStorageIfNeeded()
+                await CompanionPerformance.activate(true)
+                await CompanionDetailedPerformance.configure(store: store)
+                await CompanionDetailedPerformance.activate(true, store: store)
+            }
         }
-        .onDisappear { CompanionPerformanceSampler.stop(); CompanionPerformanceRunLoop.setActive(false); Task { await CompanionPerformance.activate(false) } }
+        .onDisappear { CompanionPerformanceSampler.stop(); CompanionPerformanceRunLoop.setActive(false); Task { await CompanionDetailedPerformance.activate(false, store: store); await CompanionPerformance.activate(false) } }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in CompanionPerformance.keyboardOpen = true }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in CompanionPerformance.keyboardOpen = false }
     }

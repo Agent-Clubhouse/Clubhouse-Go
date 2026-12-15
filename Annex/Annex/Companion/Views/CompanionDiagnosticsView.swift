@@ -13,6 +13,10 @@ struct CompanionDiagnosticsView: View {
     @State private var reviewedExport: String?
     @State private var exportError = false
     @State private var exportGeneration = 0
+    @AppStorage(CompanionDetailedPerformance.preference) private var detailedCapture = CompanionDetailedPerformance.defaultEnabled
+    @State private var reviewedPerformance: AnnexDetailedPerformanceLog.Export?
+    @State private var sharingPerformance = false
+    @State private var preparingPerformance = false
     var body: some View {
         List {
             Section {
@@ -47,27 +51,41 @@ struct CompanionDiagnosticsView: View {
                         reviewedExport = String(decoding: try AnnexTelemetry.shared.exportJSON(), as: UTF8.self)
                     } catch { exportError = true }
                 }.disabled(snapshot.records.isEmpty)
+                Toggle("Detailed performance diagnostics", isOn: $detailedCapture)
+                    .accessibilityIdentifier("diagnostics.detailed-capture")
+                    .onChange(of: detailedCapture) { _, value in Task { await CompanionDetailedPerformance.setEnabled(value, remember: false) } }
+                Text("A private timeline of updates, refreshes, stalls and input timing for investigating lag. It stays on this device until you choose to share it.")
+                    .font(.caption).foregroundStyle(.secondary)
                 Button("Review local performance log") {
+                    guard !preparingPerformance else { return }
+                    preparingPerformance = true
                     exportGeneration += 1
                     let generation = exportGeneration
+                    let fence = AnnexDiagnosticsCaptureFence.capture()
                     Task {
+                        defer { preparingPerformance = false }
                         if let store {
                             let batch = CompanionPerformance.capture(store: store, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled,
                                                                      thermal: ProcessInfo.processInfo.thermalState.rawValue)
                             try? await CompanionPerformance.persist(batch)
                         }
                         do {
-                            let bytes = try await AnnexPerformanceLog.shared.export()
-                            guard generation == exportGeneration else { return }
-                            reviewedExport = String(decoding: bytes, as: UTF8.self)
+                            await CompanionDetailedPerformance.flush()
+                            let base = try await AnnexPerformanceLog.shared.localSnapshot()
+                            let artifact = try await AnnexDetailedPerformanceLog.shared.export(base: base, fence: fence)
+                            guard generation == exportGeneration, AnnexDiagnosticsCaptureFence.isCurrent(fence) else {
+                                try? await AnnexDetailedPerformanceLog.shared.release(artifact.lease); return
+                            }
+                            reviewedPerformance = artifact
                         } catch { if generation == exportGeneration { exportError = true } }
                     }
                 }
-                Text("Chat performance counts, sizes and stalls stay on this device in a rotating 1 MB log. No chat content or names. Review and share only when you choose; never sent as automatic telemetry.")
+                .disabled(preparingPerformance)
+                Text("Performance diagnostics use bounded local storage and contain no chat content or names. Review and share only when you choose; never sent as automatic telemetry.")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("Clear captured diagnostics", role: .destructive) {
                     CompanionUIActions.record(.clearDiagnostics, on: .connectionDiagnostics)
-                    exportGeneration += 1; settings.clear(); reviewedExport = nil; refresh()
+                    exportGeneration += 1; settings.clear(); reviewedExport = nil; releasePerformance(); refresh()
                     Task { do { try await CompanionPerformance.clearAll() } catch { exportError = true } }
                 }
             }
@@ -118,26 +136,53 @@ struct CompanionDiagnosticsView: View {
             }.companionToolbarSecondary()
         }
         .onAppear(perform: refresh)
-        .sheet(isPresented: Binding(get: { reviewedExport != nil }, set: { if !$0 { reviewedExport = nil } })) {
+        .onReceive(NotificationCenter.default.publisher(for: CompanionPerformance.cleared)) { _ in
+            exportGeneration += 1; releasePerformance()
+        }
+        .sheet(isPresented: Binding(get: { reviewedExport != nil || reviewedPerformance != nil }, set: { if !$0 { reviewedExport = nil; releasePerformance() } }), onDismiss: { releasePerformance() }) {
             NavigationStack {
                 ScrollView {
-                    Text(reviewedExport ?? "").font(.caption.monospaced()).textSelection(.enabled).padding()
-                        .accessibilityIdentifier("diagnostics-export-json")
+                    if let artifact = reviewedPerformance {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("Local performance diagnostics").font(.headline)
+                            Text("\(artifact.records) measurements over \(artifact.retainedMilliseconds / 60_000) minutes.")
+                            Text("Includes update kinds and sizes, timings, redraw counts, memory and CPU measurements. No messages, tool output, names, addresses or credentials. Chat labels change for each export.")
+                            Text("Share only if you want to send this file. The local share copy is deleted when you finish or cancel.")
+                        }.padding().accessibilityIdentifier("diagnostics-performance-review")
+                    } else {
+                        Text(reviewedExport ?? "").font(.caption.monospaced()).textSelection(.enabled).padding()
+                            .accessibilityIdentifier("diagnostics-export-json")
+                    }
                 }
                     .navigationTitle("Review export")
                     .companionSheetChrome(kind: .readOnly, onDismiss: {
                         CompanionUIActions.record(.done, on: .diagnosticsExport)
-                        reviewedExport = nil
+                        reviewedExport = nil; releasePerformance()
                     })
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
-                            if let reviewedExport { ShareLink(item: reviewedExport).companionToolbarSecondary() }
+                            if reviewedPerformance != nil {
+                                Button("Share", systemImage: "square.and.arrow.up") { sharingPerformance = true }
+                                    .companionToolbarSecondary().accessibilityIdentifier("diagnostics-performance-share")
+                            } else if let reviewedExport { ShareLink(item: reviewedExport).companionToolbarSecondary() }
                         }
                     }
+            }
+            .sheet(isPresented: $sharingPerformance, onDismiss: { releasePerformance() }) {
+                if let artifact = reviewedPerformance {
+                    CompanionDiagnosticsShareView(file: artifact.file) { releasePerformance() }
+                }
             }
         }
         .alert("Could not prepare bounded export", isPresented: $exportError) {
             Button("OK") { CompanionUIActions.record(.close, on: .connectionDiagnostics) }
+        }
+    }
+    private func releasePerformance() {
+        sharingPerformance = false
+        if let artifact = reviewedPerformance {
+            reviewedPerformance = nil
+            Task { try? await AnnexDetailedPerformanceLog.shared.release(artifact.lease) }
         }
     }
     private func refresh() {

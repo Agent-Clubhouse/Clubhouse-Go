@@ -1,0 +1,173 @@
+import Foundation
+import Testing
+@testable import ClubhouseTransport
+
+@Suite("Detailed performance privacy and staging", .serialized)
+struct DetailedPerformanceTests {
+    private let fixtures = ["DISTINCTIVE_CHAT_CONTENT_7429", "DISTINCTIVE_TOOL_OUTPUT_8591", "user_private_1297",
+        "host_private_7503", "project_private_5219", "agent_private_7781", "/private/distinctive/file.secret",
+        "https://distinctive.invalid/private", "TOKEN_DO_NOT_LOG_2251", "RAW_ERROR_DO_NOT_LOG_5383"]
+    private func record(_ payload: AnnexDetailedPerformanceRecord.Payload) -> AnnexDetailedPerformanceRecord {
+        .init(session: .random(), captureGeneration: .random(), relativeMicroseconds: 250,
+              payload: payload, chat: .init(salt: Data(repeating: 19, count: 32), host: fixtures[3], project: fixtures[4], agent: fixtures[5]), screen: .chat)
+    }
+    @Test func distinctiveInputsNeverEnterClosedRecordOrExport() throws {
+        let build = AnnexDetailedPerformanceRecord.Build(version: fixtures[6], build: fixtures[8], configuration: .unknown)
+        var values = [record(.lifecycle(.captureStarted, build))]
+        for fixture in fixtures {
+            values.append(record(.update(.init(kind: .init(wireKind: fixture), event: .init(wireKind: fixture), bytes: 1_700_000))))
+        }
+        var transform = AnnexDiagnosticsExportTransform(origin: 0)
+        for value in values {
+            let stored = String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
+            let exported = String(decoding: try JSONEncoder().encode(transform.transform(value)), as: UTF8.self)
+            for fixture in fixtures { #expect(!stored.contains(fixture)); #expect(!exported.contains(fixture)) }
+            #expect(!exported.contains("uptime")); #expect(!exported.contains("unixMilliseconds"))
+            #expect(!exported.contains("captureGeneration")); #expect(!exported.contains("receipt"))
+        }
+        #expect(build.major == 0 && build.minor == 0 && build.patch == 0 && build.number == 0)
+    }
+    @Test func everyPayloadRejectsFreeStringDataURLAndErrorStorage() throws {
+        func inspect(_ value: Any) {
+            #expect(!(value is String)); #expect(!(value is Data)); #expect(!(value is URL)); #expect(!(value is any Error))
+            // Raw-value enums have no stored String child; an associated String
+            // or a future free-form struct field does, and fails this regression.
+            for child in Mirror(reflecting: value).children { inspect(child.value) }
+        }
+        let base = AnnexPerformanceRecord()
+        let payloads: [AnnexDetailedPerformanceRecord.Payload] = [
+            .lifecycle(.captureStarted, .init(version: "1.2.3", build: "4", configuration: .debug)),
+            .update(.init(kind: .snapshot)), .work(.init(.snapshotApply, elapsedMicroseconds: 1)),
+            .network(.init(endpoint: .socket, phase: .started)), .refresh(.init(.safety, .scheduled)),
+            .stall(.init(.init(milliseconds: 150, screen: .chat), activity: .unknown)), .interval(base),
+            .resources(.init()), .frames(.init()), .interaction(.init(.typing)), .overflow(.init())]
+        var transform = AnnexDiagnosticsExportTransform(origin: 0)
+        for payload in payloads { let value = record(payload); inspect(value); inspect(try transform.transform(value)) }
+        inspect(AnnexDiagnosticsExportLine.header(.init(origin: 60_000, end: 61_000)))
+    }
+    @Test func sharedChatAliasesSeparateSessionNamespaceAndRotatePerExport() throws {
+        var base = AnnexPerformanceRecord(at: Date(timeIntervalSince1970: 100))
+        base.chat = .init(salt: Data(repeating: 19, count: 32), host: fixtures[3], project: fixtures[4], agent: fixtures[5])
+        var deep = record(.interval(base)); deep.unixMilliseconds = 100_025; deep.sequence = 999_999
+        // Even the same private numeric value in the session/chat fields must use
+        // separate namespaces after export.
+        deep.session = try #require(base.chat)
+        var first = AnnexDiagnosticsExportTransform(origin: 100_000)
+        let exportedBase = try first.transform(base), exportedDeep = try first.transform(deep)
+        #expect(exportedBase.chat == exportedDeep.chat)
+        #expect(exportedDeep.session != exportedDeep.chat)
+        #expect(exportedBase.sequence == 1 && exportedDeep.sequence == 2)
+        #expect(exportedBase.millisecondsSinceStart == 0 && exportedDeep.millisecondsSinceStart == 25)
+        var second = AnnexDiagnosticsExportTransform(origin: 100_000)
+        let other = try second.transform(deep)
+        #expect(other.chat != exportedDeep.chat && other.session != exportedDeep.session)
+    }
+    @Test func localCorrelationsJoinWithinExportOnly() throws {
+        AnnexDetailedPerformanceAdmission.setActive(true)
+        defer { AnnexDetailedPerformanceAdmission.setActive(false) }
+        let receipt = try #require(AnnexDetailedPerformanceAdmission.receipt(bytes: 42, receivedNanoseconds: DispatchTime.now().uptimeNanoseconds))
+        let update = record(.update(.init(kind: .chatEvent, receipt: receipt.ordinal)))
+        var work = record(.work(.init(.wireProjection, receipt: receipt.ordinal, elapsedMicroseconds: 55)))
+        work.session = update.session
+        var first = AnnexDiagnosticsExportTransform(origin: 0)
+        guard case .update(let a) = try first.transform(update).payload,
+              case .work(let b) = try first.transform(work).payload else { Issue.record("Wrong fixed payload case"); return }
+        #expect(a.correlation != nil && a.correlation == b.correlation)
+        var second = AnnexDiagnosticsExportTransform(origin: 0)
+        guard case .update(let c) = try second.transform(update).payload else { Issue.record("Wrong fixed payload case"); return }
+        #expect(c.correlation != a.correlation)
+    }
+    @Test func closedSchemaAndArrayLimitsFailExplicitly() throws {
+        var unsupported = record(.frames(.init())); unsupported.schema = 9_999
+        var transform = AnnexDiagnosticsExportTransform(origin: 0)
+        #expect(throws: AnnexDiagnosticsFailure.unsupportedSchema) { try transform.transform(unsupported) }
+        var base = AnnexPerformanceRecord(); base.redraws.append(0)
+        #expect(throws: AnnexDiagnosticsFailure.corrupt) { try transform.transform(base) }
+        let header = AnnexDiagnosticsExportHeader(origin: 1_234_567, end: 1_300_000)
+        #expect(header.startMinuteMilliseconds == 1_200_000 && header.retainedMilliseconds == 65_433)
+    }
+    @Test func stagingIsBoundedAndEvictsCoalescedBeforeWaveMarkers() {
+        var buffer = AnnexDetailedPerformanceBuffer()
+        for _ in 0..<256 { buffer.insert(record(.frames(.init()))) }
+        #expect(buffer.count <= 256 && buffer.pendingBytes <= 512 * 1_024)
+        buffer.insert(record(.refresh(.init(.safety, .scheduled, delayMilliseconds: 12_000))))
+        buffer.insert(record(.network(.init(endpoint: .socket, phase: .scheduled))))
+        buffer.insert(record(.stall(.init(.init(milliseconds: 150, screen: .chat), activity: .unknown))))
+        let captured = buffer.take()
+        #expect(captured.dropped.coalesced > 0 && captured.dropped.critical == 0)
+        #expect(captured.records.filter { if case .refresh = $0.payload { true } else { false } }.count == 1)
+        #expect(captured.records.filter { if case .network = $0.payload { true } else { false } }.count == 1)
+        #expect(captured.records.filter { if case .stall = $0.payload { true } else { false } }.count == 1)
+        #expect(buffer.count == 0 && buffer.pendingBytes == 0 && buffer.dropped.isEmpty)
+    }
+    @Test func measuredHighEntropyHeavyStreamRetention() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let writer = AnnexDetailedPerformanceLog(directory: directory)
+        let generation = AnnexDiagnosticsCaptureGeneration.random(), session = AnnexPerformanceRecord.ChatID.random()
+        let chats = (0..<8).map { _ in AnnexPerformanceRecord.ChatID.random() }
+        AnnexDetailedPerformanceAdmission.setActive(true)
+        defer { AnnexDetailedPerformanceAdmission.setActive(false) }
+        var random = SystemRandomNumberGenerator(), ordinal = 0
+        func item(_ payload: AnnexDetailedPerformanceRecord.Payload, chat: AnnexPerformanceRecord.ChatID? = nil) -> AnnexDetailedPerformanceRecord {
+            ordinal += 1
+            var value = AnnexDetailedPerformanceRecord(session: session, captureGeneration: generation,
+                relativeMicroseconds: UInt64(ordinal * 1_000), payload: payload, chat: chat, screen: .chat, agentKind: .durable, provider: .codex)
+            value.unixMilliseconds = 1_800_000_000_000 + Int64(ordinal * 1_000 / 180)
+            return value
+        }
+        let seconds = 180
+        for second in 0..<seconds {
+            var batch: [AnnexDetailedPerformanceRecord] = []
+            for index in 0..<60 {
+                let receipt = try #require(AnnexDetailedPerformanceAdmission.receipt(bytes: 0, receivedNanoseconds: DispatchTime.now().uptimeNanoseconds)).ordinal
+                let chat = chats[Int.random(in: 0..<chats.count, using: &random)]
+                let event: AnnexPerformanceRecord.Event = index % 10 == 0 ? .toolOutput : .textDelta
+                batch.append(item(.update(.init(kind: .chatEvent, event: event, receipt: receipt,
+                    bytes: UInt64.random(in: 50...8_192, using: &random), decodeMicroseconds: UInt64.random(in: 10...250, using: &random),
+                    queueMicroseconds: UInt64.random(in: 0...2_000, using: &random), elapsedMicroseconds: UInt64.random(in: 10...4_000, using: &random))), chat: chat))
+                batch.append(item(.work(.init(.wireProjection, receipt: receipt, elapsedMicroseconds: UInt64.random(in: 10...4_000, using: &random))), chat: chat))
+                batch.append(item(.work(.init(.eventApply, receipt: receipt, elapsedMicroseconds: UInt64.random(in: 10...4_000, using: &random))), chat: chat))
+            }
+            if second % 12 == 0 {
+                batch.append(item(.update(.init(kind: .snapshot, bytes: UInt64.random(in: 1_500_000...1_900_000, using: &random),
+                    decodeMicroseconds: UInt64.random(in: 3_000...20_000, using: &random), elapsedMicroseconds: UInt64.random(in: 2_000...50_000, using: &random)))))
+                batch.append(item(.work(.init(.catalogRebuild, elapsedMicroseconds: UInt64.random(in: 1_000...10_000, using: &random)))))
+            }
+            if second % 30 == 0 {
+                batch.append(item(.refresh(.init(.safety, .scheduled, delayMilliseconds: 30_000))))
+                batch.append(item(.refresh(.init(.fullCatalog, .started))))
+            }
+            var resources = AnnexDetailedPerformanceRecord.Resources()
+            resources.residentBytes = UInt64.random(in: 100_000_000...500_000_000, using: &random)
+            resources.physicalFootprintBytes = UInt64.random(in: 100_000_000...500_000_000, using: &random)
+            resources.userMicroseconds = UInt64.random(in: 1_000...80_000, using: &random)
+            resources.systemMicroseconds = UInt64.random(in: 1_000...20_000, using: &random)
+            resources.mainThreadMicroseconds = UInt64.random(in: 1_000...80_000, using: &random); resources.elapsedMicroseconds = 1_000_000
+            batch.append(item(.resources(resources)))
+            var frames = AnnexDetailedPerformanceRecord.Frames()
+            for _ in 0..<60 { frames.add(gapMicroseconds: UInt64.random(in: 15_000...20_000, using: &random), expectedMicroseconds: 16_667) }
+            batch.append(item(.frames(frames)))
+            if second % 10 == 0 {
+                var interval = AnnexPerformanceRecord(); interval.redraws = (0..<4).map { _ in Int.random(in: 10...600, using: &random) }
+                interval.state.transcriptItems = 2_000 + second; interval.state.transcriptBytes = 1_000_000 + second * 500
+                batch.append(item(.interval(interval)))
+            }
+            try await writer.append(batch, epoch: 0)
+        }
+        var stored = 0, decoded = 0
+        for index in 0..<AnnexDetailedPerformanceLog.segments {
+            let path = directory.appendingPathComponent("timeline-\(index).bin")
+            guard let bytes = try? Data(contentsOf: path) else { continue }
+            stored += bytes.count
+            var offset = 0
+            while offset + 29 <= bytes.count {
+                func integer(_ position: Int) -> Int { (0..<4).reduce(0) { $0 | (Int(bytes[offset + position + $1]) << (8 * $1)) } }
+                let compressed = integer(5); decoded += integer(9); offset += 29 + compressed
+            }
+        }
+        #expect(stored > 0 && decoded > stored)
+        let bytesPerSecond = Double(stored) / Double(seconds)
+        print("PERF_DEEP_RETENTION updatesPerSecond=60 modeledSeconds=\(seconds) records=\(ordinal) storedBytes=\(stored) decodedBytes=\(decoded) bytesPerSecond=\(bytesPerSecond) minutesAt4MiB=\(Double(4 * 1_024 * 1_024) / bytesPerSecond / 60) minutesAt16MiB=\(Double(16 * 1_024 * 1_024) / bytesPerSecond / 60)")
+    }
+}

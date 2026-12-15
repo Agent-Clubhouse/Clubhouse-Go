@@ -2670,6 +2670,7 @@ import Observation
 
     func apply(_ event: CompanionEvent) {
         #if canImport(Darwin)
+        let detailedStart = CompanionDetailedPerformance.begin(); defer { CompanionDetailedPerformance.applied(event, since: detailedStart) }
         let performanceStart = CompanionPerformance.begin(); defer { CompanionPerformance.applied(event, since: performanceStart) }
         #endif
         guard !isShutDown else { return }
