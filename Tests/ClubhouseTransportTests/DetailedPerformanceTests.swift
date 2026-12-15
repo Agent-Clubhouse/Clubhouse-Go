@@ -28,6 +28,33 @@ struct DetailedPerformanceTests {
         }
         #expect(build.major == 0 && build.minor == 0 && build.patch == 0 && build.number == 0)
     }
+    @Test func compactUpdatePreservesEveryFieldAndRejectsMalformedArrays() throws {
+        var mint = AnnexDiagnosticsLocalCorrelation.Mint()
+        let positions: [AnnexDetailedPerformanceRecord.ChunkPosition] = [.notChunk, .untrackedChunk, .firstAfterObservedTurnStart, .firstObservedChunk, .laterChunk]
+        let kinds: [AnnexDetailedPerformanceRecord.UpdateKind] = [.snapshot, .chatEvent, .status, .catalog, .grant, .network, .other]
+        for (index, kind) in kinds.enumerated() {
+            var update = AnnexDetailedPerformanceRecord.Update(kind: kind, event: .toolOutput, receipt: mint.next(),
+                bytes: 1_700_001, decodeMicroseconds: 17, queueMicroseconds: 31, elapsedMicroseconds: 9_301)
+            update.projection.add(nanoseconds: 2_001_000); update.projection.add(nanoseconds: 3_007_000)
+            update.application.add(nanoseconds: 7_009_000)
+            update.projectionObservation = .measured; update.applicationObservation = .measured
+            update.applicationExpected = true; update.chunkPosition = positions[index % positions.count]
+            let encoded = try JSONEncoder().encode(update)
+            let decoded = try JSONDecoder().decode(AnnexDetailedPerformanceRecord.Update.self, from: encoded)
+            #expect(decoded.kind == update.kind && decoded.event == update.event && decoded.receipt == update.receipt)
+            #expect(decoded.bytes == update.bytes && decoded.decodeMicroseconds == 17 && decoded.queueMicroseconds == 31 && decoded.elapsedMicroseconds == 9_301)
+            #expect(decoded.projection.count == 2 && decoded.projection.totalMicroseconds == 5_008 && decoded.projection.maxMicroseconds == 3_007)
+            #expect(decoded.application.count == 1 && decoded.application.totalMicroseconds == 7_009 && decoded.application.maxMicroseconds == 7_009)
+            #expect(decoded.projectionObservation == .measured && decoded.applicationObservation == .measured && decoded.applicationExpected)
+            #expect(decoded.chunkPosition == update.chunkPosition)
+            var array = try #require(try JSONSerialization.jsonObject(with: encoded) as? [Any])
+            #expect(array.count == 17)
+            array[9] = 5_009
+            #expect(throws: (any Error).self) { try JSONDecoder().decode(AnnexDetailedPerformanceRecord.Update.self, from: JSONSerialization.data(withJSONObject: array)) }
+            array.removeLast()
+            #expect(throws: (any Error).self) { try JSONDecoder().decode(AnnexDetailedPerformanceRecord.Update.self, from: JSONSerialization.data(withJSONObject: array)) }
+        }
+    }
     @Test func everyPayloadRejectsFreeStringDataURLAndErrorStorage() throws {
         func inspect(_ value: Any) {
             #expect(!(value is String)); #expect(!(value is Data)); #expect(!(value is URL)); #expect(!(value is any Error))

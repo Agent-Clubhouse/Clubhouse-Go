@@ -52,6 +52,7 @@ nonisolated public enum AnnexDiagnosticsRecordCodec {
         var records: [AnnexDetailedPerformanceRecord] = []; records.reserveCapacity(256)
         var bounds = AnnexDiagnosticsChunkCodec.Bounds(first: .max, last: 0)
         try lines(plain) { line in
+            guard UInt64(records.count) <= header.lastOrdinal - header.firstOrdinal else { throw AnnexDiagnosticsFailure.corrupt }
             let record = try decode(line)
             guard record.captureGeneration == generation else { throw AnnexDiagnosticsFailure.mixedGeneration }
             guard record.sequence == header.firstOrdinal + UInt64(records.count), record.sequence <= header.lastOrdinal else { throw AnnexDiagnosticsFailure.corrupt }

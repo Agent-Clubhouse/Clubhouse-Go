@@ -137,6 +137,21 @@ struct DiagnosticsExportFileTests {
         let tooMany = Data(String(repeating: "{}\n", count: 257).utf8)
         #expect(throws: AnnexDiagnosticsFailure.oversized) { try AnnexDiagnosticsRecordCodec.lines(tooMany) { _ in } }
     }
+    @Test func extraRecordsAtMaximumOrdinalAreRejectedBeforeArithmetic() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var record = AnnexDetailedPerformanceRecord(session: .random(), captureGeneration: .random(), payload: .frames(.init()))
+        record.sequence = .max
+        var plain = try JSONEncoder().encode(record); plain.append(10)
+        plain.append(plain)
+        var bounds = AnnexDiagnosticsChunkCodec.Bounds(first: .max, last: 0); bounds.include(record)
+        let frame = try AnnexDiagnosticsChunkCodec.encodeStored(plain, first: .max, last: .max, bounds: bounds, generation: record.captureGeneration)
+        let file = directory.appendingPathComponent("ordinal.bin"); try frame.write(to: file)
+        let reader = try FileHandle(forReadingFrom: file); defer { try? reader.close() }
+        let header = try #require(try AnnexDiagnosticsChunkCodec.header(handle: reader, offset: 0, limit: UInt64(frame.count), kind: .stored))
+        #expect(throws: AnnexDiagnosticsFailure.corrupt) { try AnnexDiagnosticsRecordCodec.records(plain, header: header) }
+    }
     @Test func compressedSuffixesAndLyingDecodedSizesAreRejected() throws {
         #if canImport(Compression)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
