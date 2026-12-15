@@ -12,6 +12,7 @@ struct CompanionDiagnosticsView: View {
     @State private var callStarts = CompanionSystemCallReceiptLog.entries
     @State private var reviewedExport: String?
     @State private var exportError = false
+    @State private var exportGeneration = 0
     var body: some View {
         List {
             Section {
@@ -47,22 +48,27 @@ struct CompanionDiagnosticsView: View {
                     } catch { exportError = true }
                 }.disabled(snapshot.records.isEmpty)
                 Button("Review local performance log") {
+                    exportGeneration += 1
+                    let generation = exportGeneration
                     Task {
                         if let store {
                             let records = CompanionPerformance.drain(store: store, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled,
                                                                      thermal: ProcessInfo.processInfo.thermalState.rawValue)
                             try? await AnnexPerformanceLog.shared.append(records)
                         }
-                        do { reviewedExport = String(decoding: try await AnnexPerformanceLog.shared.export(), as: UTF8.self) }
-                        catch { exportError = true }
+                        do {
+                            let bytes = try await AnnexPerformanceLog.shared.export()
+                            guard generation == exportGeneration else { return }
+                            reviewedExport = String(decoding: bytes, as: UTF8.self)
+                        } catch { if generation == exportGeneration { exportError = true } }
                     }
                 }
                 Text("Chat performance counts, sizes and stalls stay on this device in a rotating 1 MB log. No chat content or names. Review and share only when you choose; never sent as automatic telemetry.")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("Clear captured diagnostics", role: .destructive) {
                     CompanionUIActions.record(.clearDiagnostics, on: .connectionDiagnostics)
-                    settings.clear(); CompanionPerformance.clear(); reviewedExport = nil; refresh()
-                    Task { try? await AnnexPerformanceLog.shared.clear() }
+                    exportGeneration += 1; settings.clear(); reviewedExport = nil; refresh()
+                    Task { do { try await CompanionPerformance.clearAll() } catch { exportError = true } }
                 }
             }
             Section("Recent operations") {

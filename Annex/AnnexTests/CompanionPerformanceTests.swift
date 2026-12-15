@@ -8,6 +8,8 @@ import ClubhouseTransport
         let store = CompanionStore(service: CompanionPreviewService())
         let target = CompanionTarget(hostID: "fixture", projectID: "fixture", agentID: "fixture")
         await CompanionPerformance.activate(true)
+        let prepared = await CompanionPerformance.open(target)
+        let counter = try XCTUnwrap(prepared)
         CompanionPerformance.visibleTarget = target
         CompanionPerformance.currentScreen = .chat
         CompanionPerformanceRunLoop.setActive(true)
@@ -25,14 +27,31 @@ import ClubhouseTransport
         CompanionPerformanceRunLoop.setActive(false)
         await CompanionPerformance.activate(false)
         XCTAssertFalse(CompanionPerformanceRunLoop.isActive)
-        CompanionPerformance.redraw(.chat, target: target)
+        counter.redraw(.chat)
         XCTAssertTrue(CompanionPerformance.drain(store: store, lowPower: false, thermal: 0).isEmpty)
+    }
+
+    func testSaltSegmentsAndReplacementsHaveExplicitProtection() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let log = AnnexPerformanceLog(directory: directory)
+        _ = try await log.salt()
+        var record = AnnexPerformanceRecord()
+        record.stalls = (0..<20).map { _ in .init(milliseconds: 200, screen: .chat) }
+        for _ in 0..<400 { try await log.append([record]) }
+        for url in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+            let raw = try FileManager.default.attributesOfItem(atPath: url.path)[.protectionKey]
+            let protection = (raw as? FileProtectionType)?.rawValue ?? (raw as? String)
+            XCTAssertEqual(protection, FileProtectionType.completeUntilFirstUserAuthentication.rawValue)
+        }
+        try await log.clear()
     }
 
     func testStreamingMainThreadCPUBudgetOnAndOff() async throws {
         let store = CompanionStore(service: CompanionPreviewService())
         let target = CompanionTarget(hostID: "fixture", projectID: "fixture", agentID: "fixture")
         await CompanionPerformance.activate(true)
+        let prepared = await CompanionPerformance.open(target)
+        let counter = try XCTUnwrap(prepared)
         CompanionPerformance.visibleTarget = target
         defer { CompanionPerformance.enabled = true; CompanionPerformance.visibleTarget = nil; store.stop() }
         XCTAssertTrue(Thread.isMainThread)
@@ -51,8 +70,8 @@ import ClubhouseTransport
             for i in 0..<iterations {
                 CompanionPerformance.incoming(target: target, kind: .textDelta)
                 store.apply(.textDelta(target, messageID: "stream", text: " chunk", sequence: i + 2))
-                CompanionPerformance.redraw(.card, target: target)
-                CompanionPerformance.redraw(.transcript, target: target)
+                counter.redraw(.card)
+                counter.redraw(.transcript)
                 if i % 600 == 599 { _ = CompanionPerformance.drain(store: store, lowPower: false, thermal: 0) }
             }
             return cpu() - start

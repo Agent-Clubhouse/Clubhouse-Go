@@ -7,6 +7,7 @@ extension EnvironmentValues {
 
 /// Footer measurements stay out of the conversation's observation boundary, just like draft edits.
 struct CompanionConversationGrantFooter<Composer: View>: View {
+    @Environment(\.companionPerformanceCounter) private var performanceCounter
     @Bindable var store: CompanionStore
     let target: CompanionTarget
     let maximumHeight: CGFloat
@@ -34,7 +35,7 @@ struct CompanionConversationGrantFooter<Composer: View>: View {
     }
 
     var body: some View {
-        let _ = CompanionPerformance.redraw(.footer, target: target)
+        let _ = performanceCounter?.redraw(.footer)
         // Keep the composer mounted across fit/keyboard changes. When the keyboard leaves less
         // room than this footer, Review stays first and the rest remains reachable by scrolling.
         ScrollView(.vertical) {

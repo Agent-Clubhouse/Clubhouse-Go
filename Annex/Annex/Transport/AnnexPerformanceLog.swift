@@ -49,6 +49,10 @@ nonisolated public struct AnnexPerformanceRecord: Codable, Sendable {
     public struct ChatID: Codable, Sendable, Hashable {
         private let high: UInt64
         private let low: UInt64
+        private init(high: UInt64, low: UInt64) { self.high = high; self.low = low }
+        public static func random() -> Self {
+            .init(high: UInt64.random(in: .min ... .max), low: UInt64.random(in: .min ... .max))
+        }
         /// Length-prefix components to avoid ambiguous identities. Salt never enters a record.
         public init(salt: Data, host: String, project: String = "", agent: String) {
             let input = Data("\(host.utf8.count):\(host)\(project.utf8.count):\(project)\(agent.utf8.count):\(agent)".utf8)
@@ -141,14 +145,31 @@ public actor AnnexPerformanceLog {
         var url = directory
         var values = URLResourceValues(); values.isExcludedFromBackup = true
         try url.setResourceValues(values)
+        try protect(directory)
+        for url in [directory.appendingPathComponent("salt")] + (0..<Self.segments).map({ file($0) }) where FileManager.default.fileExists(atPath: url.path) {
+            try protect(url)
+        }
+    }
+    private func protect(_ url: URL) throws {
+        #if os(iOS)
+        try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: url.path)
+        #endif
+    }
+    private var writeOptions: Data.WritingOptions {
+        #if os(iOS)
+        [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+        #else
+        [.atomic]
+        #endif
     }
     public func salt() throws -> Data {
         try prepare()
         let url = directory.appendingPathComponent("salt")
-        if let bytes = try? Data(contentsOf: url), bytes.count == 32 { return bytes }
+        if let bytes = try? Data(contentsOf: url), bytes.count == 32 { try protect(url); return bytes }
         var rng = SystemRandomNumberGenerator()
         let bytes = Data((0..<32).map { _ in UInt8.random(in: .min ... .max, using: &rng) })
-        try bytes.write(to: url, options: .atomic)
+        try bytes.write(to: url, options: writeOptions)
+        try protect(url)
         return bytes
     }
     private func file(_ index: Int) -> URL { directory.appendingPathComponent("performance-\(index).jsonl") }
@@ -163,26 +184,40 @@ public actor AnnexPerformanceLog {
             let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue ?? 0
             if size + line.count > Self.segmentBytes {
                 segment = (segment + 1) % Self.segments
-                try line.write(to: file(segment), options: .atomic)
+                try line.write(to: file(segment), options: writeOptions)
+                try protect(file(segment))
             } else if FileManager.default.fileExists(atPath: url.path) {
+                try protect(url)
                 let handle = try FileHandle(forWritingTo: url)
                 defer { try? handle.close() }
                 try handle.seekToEnd()
                 try handle.write(contentsOf: line)
             } else {
-                try line.write(to: url, options: .atomic)
+                try line.write(to: url, options: writeOptions)
+                try protect(url)
             }
         }
     }
     /// Called only by the user's review/share control. Salt is never exported.
     public func export() throws -> Data {
-        var result = Data()
+        var result = Data(), aliases: [AnnexPerformanceRecord.ChatID: AnnexPerformanceRecord.ChatID] = [:]
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         for index in 0..<Self.segments {
-            if let bytes = try? Data(contentsOf: file(index)), bytes.count <= Self.segmentBytes { result.append(bytes) }
+            guard let bytes = try? Data(contentsOf: file(index)), bytes.count <= Self.segmentBytes else { continue }
+            for line in bytes.split(separator: 10) {
+                guard var record = try? JSONDecoder().decode(AnnexPerformanceRecord.self, from: Data(line)) else { continue }
+                if let original = record.chat {
+                    let alias = aliases[original] ?? .random()
+                    aliases[original] = alias; record.chat = alias
+                }
+                result.append(try encoder.encode(record)); result.append(10)
+            }
         }
         return result
     }
     public func clear() throws {
+        let saltURL = directory.appendingPathComponent("salt")
+        if FileManager.default.fileExists(atPath: saltURL.path) { try FileManager.default.removeItem(at: saltURL) }
         for index in 0..<Self.segments {
             if FileManager.default.fileExists(atPath: file(index).path) { try FileManager.default.removeItem(at: file(index)) }
         }
@@ -217,5 +252,39 @@ nonisolated public final class AnnexPerformanceIngress: @unchecked Sendable {
     public func restRefresh() { lock.withLock { if active { workspace.restRefreshCount += 1 } } }
     public func drain() -> AnnexPerformanceRecord.Workspace {
         lock.withLock { let value = workspace; workspace = .init(); return value }
+    }
+}
+
+/// A main-actor counter handle, prepared outside view bodies. Fields own only numeric
+/// value buffers and an opaque key; no UI, callback, task or teardown work is retained.
+nonisolated public final class AnnexPerformanceCounter: @unchecked Sendable {
+    private let id: AnnexPerformanceRecord.ChatID
+    private var enabled = true
+    private var redraws = Array(repeating: 0, count: AnnexPerformanceRecord.Part.allCases.count)
+    private var events = Array(repeating: 0, count: AnnexPerformanceRecord.Event.allCases.count)
+    private var work = Array(repeating: AnnexPerformanceRecord.Timing(), count: AnnexPerformanceRecord.Work.allCases.count)
+    private var stalls: [AnnexPerformanceRecord.Stall] = []
+    private var droppedStalls = 0
+    @MainActor public init(id: AnnexPerformanceRecord.ChatID) { self.id = id; stalls.reserveCapacity(20) }
+    nonisolated deinit {}
+    /// No lookup, hashing, allocation, publication or disk work. Buffers are uniquely owned here.
+    @MainActor public func setEnabled(_ value: Bool) { enabled = value }
+    @MainActor public func redraw(_ part: AnnexPerformanceRecord.Part) { if enabled { redraws[part.rawValue] += 1 } }
+    @MainActor public func incoming(_ kind: AnnexPerformanceRecord.Event) { events[kind.rawValue] += 1 }
+    @MainActor public func measured(_ kind: AnnexPerformanceRecord.Work, nanoseconds: UInt64) { work[kind.rawValue].add(nanoseconds: nanoseconds) }
+    @MainActor public func stalled(_ value: AnnexPerformanceRecord.Stall) {
+        if stalls.count < 20 { stalls.append(value) } else { droppedStalls += 1 }
+    }
+    @MainActor public func take() -> AnnexPerformanceRecord? {
+        guard redraws.contains(where: { $0 > 0 }) || events.contains(where: { $0 > 0 }) || work.contains(where: { $0.count > 0 }) || !stalls.isEmpty else { return nil }
+        var record = AnnexPerformanceRecord(chat: id)
+        record.redraws = redraws; record.events = events; record.work = work
+        record.stalls = stalls; record.droppedStalls = droppedStalls
+        // Allocate replacement buffers during interval collection, never on the next body bump.
+        redraws = Array(repeating: 0, count: AnnexPerformanceRecord.Part.allCases.count)
+        events = Array(repeating: 0, count: AnnexPerformanceRecord.Event.allCases.count)
+        work = Array(repeating: .init(), count: AnnexPerformanceRecord.Work.allCases.count)
+        stalls = []; stalls.reserveCapacity(20); droppedStalls = 0
+        return record
     }
 }

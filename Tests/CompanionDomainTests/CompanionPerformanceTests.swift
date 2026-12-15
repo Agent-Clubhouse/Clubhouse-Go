@@ -16,10 +16,11 @@ import ClubhouseTransport
         ]
         store.apply(.timeline(target, items: items, sequence: 1, reset: true))
         await CompanionPerformance.activate(true)
+        let counter = try #require(await CompanionPerformance.open(target))
         CompanionPerformance.visibleTarget = target
         CompanionPerformance.currentScreen = .chat
         defer { CompanionPerformance.visibleTarget = nil; store.stop() }
-        for _ in 0..<7 { CompanionPerformance.redraw(.transcript, target: target) }
+        for _ in 0..<7 { counter.redraw(.transcript) }
         CompanionPerformance.incoming(target: target, kind: .textDelta)
         CompanionPerformance.synchronousActivity(.snapshotApply, since: DispatchTime.now().uptimeNanoseconds - 150_000_000)
         CompanionPerformance.stall(milliseconds: 150)
@@ -34,22 +35,21 @@ import ClubhouseTransport
         #expect(record.stalls.last?.activity == .unknown)
         let encoded = String(decoding: try JSONEncoder().encode(record), as: UTF8.self)
         for text in secrets + [target.hostID, target.agentID, "MESSAGE_PRIVATE", "TOOL_ID_PRIVATE", "APPROVAL_PRIVATE", "QUESTION_PRIVATE"] { #expect(!encoded.contains(text)) }
-        let quiet = try #require(CompanionPerformance.drain(store: store, lowPower: false, thermal: 0).first)
-        #expect(quiet.redraws.allSatisfy { $0 == 0 } && quiet.events.allSatisfy { $0 == 0 })
+        #expect(CompanionPerformance.drain(store: store, lowPower: false, thermal: 0).isEmpty)
         await CompanionPerformance.activate(false)
-        CompanionPerformance.redraw(.chat, target: target)
+        counter.redraw(.chat)
         CompanionPerformance.incoming(target: target, kind: .textDelta)
         CompanionPerformance.stall(milliseconds: 300)
         #expect(CompanionPerformance.drain(store: store, lowPower: false, thermal: 0).isEmpty)
         await CompanionPerformance.activate(true)
-        let resumed = try #require(CompanionPerformance.drain(store: store, lowPower: false, thermal: 0).first)
-        #expect(resumed.redraws.allSatisfy { $0 == 0 } && resumed.stalls.isEmpty && resumed.intervalMilliseconds < 500)
+        #expect(CompanionPerformance.drain(store: store, lowPower: false, thermal: 0).isEmpty)
         await CompanionPerformance.activate(false)
     }
 
-    @Test func streamingCounterBudgetOnAndOff() async {
+    @Test func streamingCounterBudgetOnAndOff() async throws {
         await CompanionPerformance.activate(true)
         let target = CompanionTarget(hostID: "benchmark-host", projectID: "benchmark-project", agentID: "benchmark-agent")
+        let counter = try #require(await CompanionPerformance.open(target))
         let iterations = 20_000
         func sample(enabled: Bool) -> Double {
             CompanionPerformance.enabled = enabled
@@ -57,8 +57,8 @@ import ClubhouseTransport
             for _ in 0..<iterations {
                 let started = CompanionPerformance.begin()
                 CompanionPerformance.incoming(target: target, kind: .textDelta)
-                CompanionPerformance.redraw(.transcript, target: target)
-                CompanionPerformance.redraw(.card, target: target)
+                counter.redraw(.transcript)
+                counter.redraw(.card)
                 CompanionPerformance.end(.eventApplication, target: target, since: started)
             }
             return Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000

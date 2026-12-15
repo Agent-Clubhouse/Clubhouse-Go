@@ -168,7 +168,6 @@ struct CompanionConversationView: View, Equatable {
         #if DEBUG
         let _ = CompanionConversationBuildProbe.record?(.body, target)
         #endif
-        let _ = CompanionPerformance.redraw(.chat, target: target)
         Group {
             if isVisible != false || isPrewarming { content }
             else { Color.clear }
@@ -176,7 +175,7 @@ struct CompanionConversationView: View, Equatable {
         #if DEBUG
         .transformEnvironment(\.companionLayoutProbe) { $0 = $0?.scoped(isPrewarming ? "warm:\(target.agentID)" : target.agentID) }
         #endif
-        .companionPerformanceChat(target: target, visible: !isPrewarming && (isVisible ?? true))
+        .companionPerformanceChat(store: store, target: target, visible: !isPrewarming && (isVisible ?? true))
         .onChange(of: isVisible) { _, visible in
             if visible == false {
                 store.flushDrafts()
@@ -780,6 +779,7 @@ private struct CompanionReadingSeedScope<Content: View>: View {
 
 /// Only the transcript unmounts when a retained chat is hidden. Composer/header State stays above this boundary.
 private struct CompanionConversationTranscript<Header: View, Entry: View>: View, Equatable {
+    @Environment(\.companionPerformanceCounter) private var performanceCounter
     @Bindable var store: CompanionStore
     let target: CompanionTarget
     let opening: CompanionReadingOpening
@@ -877,7 +877,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
         #if DEBUG
         let _ = CompanionConversationBuildProbe.record?(.timeline, target)
         #endif
-        let _ = CompanionPerformance.redraw(.transcript, target: target)
+        let _ = performanceCounter?.redraw(.transcript)
         let rows = store.transcriptTimelineRows(for: target)
         let viewport = readingViewport
         let renderScope = CompanionStreamRenderIntent.Scope(target: target, sessionID: conversation.sessionID)

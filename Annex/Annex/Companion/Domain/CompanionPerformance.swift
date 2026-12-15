@@ -1,63 +1,81 @@
 import Foundation
 import ClubhouseTransport
 
-/// Main-actor scalar aggregation only. Raw target keys stay in memory and never enter the wire model.
+/// Scalar aggregation; raw target keys stay in memory and never enter the wire model.
 @MainActor enum CompanionPerformance {
     typealias Record = AnnexPerformanceRecord
-    static var enabled = true { didSet { AnnexPerformanceIngress.shared.setActive(enabled && foreground) } }
+    static let cleared = Notification.Name("CompanionPerformanceCleared")
+    static var enabled = true { didSet { updateAdmission() } }
     private(set) static var foreground = false
+    private static var saltGeneration = 0
+    private static var clearing = false
     private static var salt: Data?
-    private static var records: [CompanionTarget: Record] = [:]
+    private static var counters: [CompanionTarget: AnnexPerformanceCounter] = [:]
     private static var appRecord = Record()
     private static var started = DispatchTime.now().uptimeNanoseconds
     static var currentScreen: Record.Screen = .other
     static var visibleTarget: CompanionTarget?
-    // Attribution is reset on every wake. Only a measured synchronous scope >=100 ms
-    // can explain a recovered stall; short work followed by opaque UIKit work stays unknown.
+    static var keyboardOpen = false
+    static var mountedRows: [CompanionTarget: Int] = [:]
     private(set) static var stallActivity: Record.Activity = .unknown
     static func resetActivity() { stallActivity = .unknown }
+    private static func updateAdmission() {
+        AnnexPerformanceIngress.shared.setActive(enabled && foreground)
+        for counter in counters.values { counter.setEnabled(enabled && foreground) }
+    }
     @discardableResult static func synchronousActivity(_ activity: Record.Activity, since start: UInt64) -> UInt64 {
         guard start != 0, enabled, foreground else { return 0 }
         let duration = DispatchTime.now().uptimeNanoseconds - start
         if duration >= 100_000_000 { stallActivity = activity }
         return duration
     }
-    static var keyboardOpen = false
-    static var mountedRows: [CompanionTarget: Int] = [:]
-
     static func activate(_ active: Bool) async {
         if active && !foreground { started = DispatchTime.now().uptimeNanoseconds; resetActivity() }
-        foreground = active
-        AnnexPerformanceIngress.shared.setActive(active && enabled)
-        if active, salt == nil { salt = try? await AnnexPerformanceLog.shared.salt() }
-        // Do not charge suspended time or retain pending background event/redraw counts.
-        if !active { clear() }
+        foreground = active; updateAdmission()
+        if !active { resetCounts() }
     }
-    static func clear() {
-        records.removeAll(keepingCapacity: true); appRecord = Record(); _ = AnnexPerformanceIngress.shared.drain()
+    /// Only chat-opening tasks and event handlers resolve keys. View bodies receive the handle.
+    static func open(_ target: CompanionTarget) async -> AnnexPerformanceCounter? {
+        guard !clearing else { return nil }
+        let generation = saltGeneration
+        if salt == nil {
+            let loaded = try? await AnnexPerformanceLog.shared.salt()
+            guard generation == saltGeneration && !clearing else { return nil }
+            salt = loaded
+        }
+        return counter(for: target, opening: true)
+    }
+    private static func counter(for target: CompanionTarget, opening: Bool = false) -> AnnexPerformanceCounter? {
+        guard enabled, foreground, let salt else { return nil }
+        if let counter = counters[target] { return counter }
+        if counters.count >= 32 {
+            guard opening, let victim = counters.keys.first(where: { $0 != visibleTarget }) else { return nil }
+            counters[victim]?.setEnabled(false); counters[victim] = nil
+        }
+        let counter = AnnexPerformanceCounter(id: .init(salt: salt, host: target.hostID, project: target.projectID, agent: target.agentID))
+        counters[target] = counter
+        return counter
+    }
+    private static func resetCounts() {
+        for counter in counters.values { _ = counter.take() }
+        appRecord = Record(); _ = AnnexPerformanceIngress.shared.drain()
         started = DispatchTime.now().uptimeNanoseconds
     }
-    private static func admit(_ target: CompanionTarget) -> Bool {
-        guard enabled, foreground, let salt else { return false }
-        if records[target] == nil {
-            guard records.count < 32 else { return false }
-            records[target] = Record(chat: .init(salt: salt, host: target.hostID, project: target.projectID, agent: target.agentID))
-        }
-        return true
-    }
-    static func redraw(_ part: Record.Part, target: CompanionTarget?) {
-        guard let target, admit(target) else { return }
-        records[target]!.redraws[part.rawValue] += 1
+    static func clearAll() async throws {
+        clearing = true; saltGeneration += 1
+        for counter in counters.values { counter.setEnabled(false); _ = counter.take() }
+        counters.removeAll(); salt = nil; resetCounts()
+        defer { clearing = false }
+        try await AnnexPerformanceLog.shared.clear()
+        clearing = false
+        NotificationCenter.default.post(name: cleared, object: nil)
     }
     static func begin() -> UInt64 { enabled && foreground ? DispatchTime.now().uptimeNanoseconds : 0 }
     static func end(_ work: Record.Work, target: CompanionTarget, since start: UInt64) {
-        guard start != 0, admit(target) else { return }
-        let activity: Record.Activity = work == .transcriptProjection ? .transcriptProjection : .eventApply
-        records[target]!.work[work.rawValue].add(nanoseconds: synchronousActivity(activity, since: start))
+        guard start != 0, let counter = counter(for: target) else { return }
+        counter.measured(work, nanoseconds: synchronousActivity(work == .transcriptProjection ? .transcriptProjection : .eventApply, since: start))
     }
-    static func incoming(target: CompanionTarget, kind: Record.Event) {
-        guard admit(target) else { return }; records[target]!.events[kind.rawValue] += 1
-    }
+    static func incoming(target: CompanionTarget, kind: Record.Event) { counter(for: target)?.incoming(kind) }
     static func applied(_ event: CompanionEvent, since start: UInt64) {
         let target: CompanionTarget
         switch event {
@@ -71,15 +89,10 @@ import ClubhouseTransport
     }
     static func stall(milliseconds: Int) {
         guard enabled, foreground, milliseconds >= 100 else { return }
-        let screen = currentScreen
-        let stall = Record.Stall(milliseconds: milliseconds, screen: screen, activity: stallActivity)
-        if let target = visibleTarget, admit(target) {
-            if records[target]!.stalls.count < 20 { records[target]!.stalls.append(stall) }
-            else { records[target]!.droppedStalls += 1 }
-        } else {
-            if appRecord.stalls.count < 20 { appRecord.stalls.append(stall) }
-            else { appRecord.droppedStalls += 1 }
-        }
+        let stall = Record.Stall(milliseconds: milliseconds, screen: currentScreen, activity: stallActivity)
+        if let target = visibleTarget, let counter = counters[target] { counter.stalled(stall) }
+        else if appRecord.stalls.count < 20 { appRecord.stalls.append(stall) }
+        else { appRecord.droppedStalls += 1 }
     }
     static func metadata(agent: CompanionAgent) -> (Record.AgentKind, Record.Provider) {
         let kind: Record.AgentKind = agent.isDispatcher ? .dispatcher : agent.isQuick ? .quick : .durable
@@ -93,7 +106,6 @@ import ClubhouseTransport
         }
         return (kind, provider)
     }
-    /// Scans values once per interval, never encodes them. UTF-8 counts use cached native string storage.
     static func state(items: [CompanionTimelineItem]) -> Record.State {
         var result = Record.State(); result.transcriptItems = items.count
         for item in items {
@@ -114,37 +126,31 @@ import ClubhouseTransport
     }
     static func drain(store: CompanionStore, lowPower: Bool, thermal: Int) -> [Record] {
         guard enabled, foreground else { return [] }
-        // Emit even a completely quiet visible chat: continuing redraw/event loops stand out from zeros.
-        if let target = visibleTarget { _ = admit(target) }
         let now = DispatchTime.now().uptimeNanoseconds
         let elapsed = Int((now - started) / 1_000_000)
-        var values = records.map { target, value in
-            var value = value
+        var values: [Record] = []
+        for (target, counter) in counters {
+            // Zero activity means no conversation read, projection, scan, encode or write.
+            guard var value = counter.take() else { continue }
             value.unixMilliseconds = Int64(Date().timeIntervalSince1970 * 1_000)
-            value.intervalMilliseconds = elapsed
-            value.screen = currentScreen
+            value.intervalMilliseconds = elapsed; value.screen = currentScreen
             if let agent = store.agent(for: target) { (value.agentKind, value.provider) = metadata(agent: agent) }
             value.state = state(items: store.conversation(for: target).items)
             let viewport = store.readingBookmark(for: target).viewport
             value.state.scrolledUp = viewport.hasLaterEntries || viewport.metrics.map { !$0.isAtLatest } == true
             value.state.mountedRows = mountedRows[target] ?? 0
-            value.state.keyboardOpen = keyboardOpen
-            value.state.lowPower = lowPower; value.state.thermal = thermal
-            return value
+            value.state.keyboardOpen = keyboardOpen; value.state.lowPower = lowPower; value.state.thermal = thermal
+            values.append(value)
         }
         let workspace = AnnexPerformanceIngress.shared.drain()
         if !workspace.isEmpty { appRecord.workspace = workspace }
         if !appRecord.stalls.isEmpty || appRecord.workspace != nil || appRecord.work.contains(where: { $0.count > 0 }) {
-            appRecord.screen = currentScreen
-            appRecord.unixMilliseconds = Int64(Date().timeIntervalSince1970 * 1_000)
-            appRecord.intervalMilliseconds = elapsed
-            appRecord.state.keyboardOpen = keyboardOpen
-            appRecord.state.lowPower = lowPower
-            appRecord.state.thermal = thermal
-            values.append(appRecord)
-            appRecord = Record()
+            appRecord.screen = currentScreen; appRecord.unixMilliseconds = Int64(Date().timeIntervalSince1970 * 1_000)
+            appRecord.intervalMilliseconds = elapsed; appRecord.state.keyboardOpen = keyboardOpen
+            appRecord.state.lowPower = lowPower; appRecord.state.thermal = thermal
+            values.append(appRecord); appRecord = Record()
         }
-        records.removeAll(keepingCapacity: true); started = now
+        started = now
         return values
     }
 }

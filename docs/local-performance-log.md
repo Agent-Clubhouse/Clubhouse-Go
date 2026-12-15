@@ -9,13 +9,19 @@ upload, Framebriar attachment, or SDK/report-format change is involved.
 The actor stores four 200 KiB JSONL segments plus a 32-byte random salt under
 Application Support/LocalPerformance, excluded from backups. Retained data is at
 most 800 KiB + 32 bytes; an atomic replacement temporarily adds at most 200 KiB.
-The salt stays on the phone across launches and clear operations; it is never exported.
+The salt stays on the phone across launches and is never exported. Clear deletes it
+on disk and resets the in-memory salt and prepared counters. Salt and segment files,
+including atomic replacements, use completeUntilFirstUserAuthentication protection.
 Chat keys are the first 128 bits of HMAC-SHA256 over length-prefixed host, project and agent
-identifiers with that salt. Raw identifiers are used only as in-memory dictionary
+identifiers with that salt. Every export replaces those keys with fresh random aliases, stable
+within that export only. Raw identifiers are used only as in-memory dictionary
 keys and HMAC inputs. Unknown kinds/providers become fixed `unknown` values.
 
-Each foreground interval is nominally 10 seconds (2-second scheduling tolerance),
-with a final partial interval on inactivity. A visible quiet chat still emits zeros.
+Each foreground interval is nominally 10 seconds (5-second scheduling tolerance),
+with a final partial interval on inactivity. Sampling runs only while a chat is
+visible and active. With no counted activity, collection does not read or scan that
+chat, encode it, or write an interval. Continuing loops in a quiet chat produce
+nonzero counters and are therefore retained.
 Counters measure SwiftUI body evaluations, not rendered display frames. Mounted-row
 counts use transcript-entry appear/disappear, including retained lazy entries.
 Sizes count message text, tool-output text and notices in UTF-8; non-text/card
@@ -26,7 +32,7 @@ items. Arrays have stable index vocabularies listed below.
 | --- | --- |
 | schema, unixMilliseconds, intervalMilliseconds | Version, interval end epoch time, elapsed monotonic time |
 | screen | Fixed visible-screen category; unadopted surfaces are `other` |
-| chat | Two numeric halves of the salted opaque key, absent for app-wide records |
+| chat | Two numeric halves of a fresh per-export random alias, absent for app-wide records |
 | agentKind | unknown, durable, quick, dispatcher |
 | provider | unknown, codex, claude, copilot, gemini, antigravity |
 | redraws | Counts in order: chat, transcript, footer, card |
@@ -50,7 +56,10 @@ adds no timer/display link and is removed while inactive/backgrounded. A scoped
 synchronous operation of at least 100 ms can label a stall; otherwise attribution
 is `unknown`. Layout is reserved and never guessed from body evaluations. A hang
 that never returns cannot be recorded by this recovery-based observer. Interval
-sampling uses a cancellable foreground task, never a background execution lease.
+sampling uses a cancellable visible-chat task, never a background execution lease;
+there is no interval timer with no chat open. Prepared counter handles enter the
+view environment at chat opening. Body hooks only increment their uniquely owned
+preallocated numeric buffer; no identity hashing or counter allocation occurs there.
 All encoding, directory/salt operations, rotation, export reads and deletion run on
 the writer actor. Numeric snapshot ingress uses a lock with no file work inside it.
 

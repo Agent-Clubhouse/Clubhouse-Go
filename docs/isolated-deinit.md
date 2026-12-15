@@ -415,6 +415,10 @@ Narrowly observed root settings (#1204) add `CompanionRootSettings` (`main_actor
 Local performance logging (#1270) adds `AnnexPerformanceIngress` in the nonisolated
 Transport package. Its NSLock guards a Bool and numeric-only Workspace value
 (counts and Timing scalars). It owns no callback, task, UI object or disk handle;
-its explicit empty nonisolated deinit performs no teardown. The writer is a
+its explicit empty nonisolated deinit performs no teardown. `AnnexPerformanceCounter` is also a nonisolated Transport class with MainActor-only
+methods: it stores an opaque numeric key, Bool, numeric count/timing arrays and bounded
+closed-schema stall values. Its buffers are prepared at chat opening and replaced
+only during interval capture. No UI, callback, task, transport or teardown owner is
+stored; its explicit empty nonisolated deinit only releases values. The writer is a
 separate actor. App integration uses enums and value ViewModifiers, with no new
 actor-isolated class or change to existing class storage/captures.

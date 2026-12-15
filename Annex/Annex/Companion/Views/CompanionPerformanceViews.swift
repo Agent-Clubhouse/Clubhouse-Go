@@ -3,7 +3,7 @@ import UIKit
 import ClubhouseTransport
 
 extension EnvironmentValues {
-    @Entry var companionPerformanceTarget: CompanionTarget? = nil
+    @Entry var companionPerformanceCounter: AnnexPerformanceCounter? = nil
 }
 
 /// Run-loop observation has no polling or display link. A recovered busy span is measured
@@ -73,25 +73,13 @@ private struct CompanionPerformanceLifecycle: ViewModifier {
     func body(content: Content) -> some View {
         content.task(id: phase) {
             let active = phase == .active
+            CompanionPerformanceRunLoop.setActive(active)
             if !active {
-                CompanionPerformanceRunLoop.setActive(false)
                 let records = CompanionPerformance.drain(store: store, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled,
                                                          thermal: ProcessInfo.processInfo.thermalState.rawValue)
                 await CompanionPerformance.activate(false)
                 if !records.isEmpty { try? await AnnexPerformanceLog.shared.append(records) }
-                return
-            }
-            await CompanionPerformance.activate(active)
-            guard !Task.isCancelled else { return }
-            CompanionPerformanceRunLoop.setActive(active)
-            guard active else { return }
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(10), tolerance: .seconds(2)) } catch { return }
-                guard !Task.isCancelled, CompanionPerformance.foreground else { return }
-                let records = CompanionPerformance.drain(store: store, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled,
-                                                         thermal: ProcessInfo.processInfo.thermalState.rawValue)
-                if !records.isEmpty { try? await AnnexPerformanceLog.shared.append(records) }
-            }
+            } else { await CompanionPerformance.activate(true) }
         }
         .onDisappear { CompanionPerformanceRunLoop.setActive(false); Task { await CompanionPerformance.activate(false) } }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in CompanionPerformance.keyboardOpen = true }
@@ -100,16 +88,37 @@ private struct CompanionPerformanceLifecycle: ViewModifier {
 }
 
 private struct CompanionPerformanceChat: ViewModifier {
+    let store: CompanionStore
     let target: CompanionTarget
     let visible: Bool
+    @Environment(\.scenePhase) private var phase
     @State private var token = UUID()
+    @State private var generation = 0
+    @State private var counter: AnnexPerformanceCounter?
+    private struct Admission: Hashable { let active: Bool; let generation: Int }
     func body(content: Content) -> some View {
-        content.environment(\.companionPerformanceTarget, target)
+        let _ = counter?.redraw(.chat)
+        content.environment(\.companionPerformanceCounter, counter)
             .onChange(of: visible, initial: true) { _, value in
                 if value { CompanionPerformance.visibleTarget = target; CompanionPerformanceScreens.update(token, screen: .chat) }
                 else { CompanionPerformanceScreens.update(token, screen: nil); if CompanionPerformance.visibleTarget == target { CompanionPerformance.visibleTarget = nil } }
             }
             .onDisappear { CompanionPerformanceScreens.update(token, screen: nil); if CompanionPerformance.visibleTarget == target { CompanionPerformance.visibleTarget = nil } }
+            .onReceive(NotificationCenter.default.publisher(for: CompanionPerformance.cleared)) { _ in counter = nil; generation += 1 }
+            .task(id: Admission(active: visible && phase == .active, generation: generation)) {
+                guard visible && phase == .active else { counter = nil; return }
+                await CompanionPerformance.activate(true)
+                let resolved = await CompanionPerformance.open(target)
+                guard !Task.isCancelled else { return }
+                counter = resolved
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(10), tolerance: .seconds(5)) } catch { return }
+                    guard !Task.isCancelled, CompanionPerformance.foreground else { return }
+                    let records = CompanionPerformance.drain(store: store, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled,
+                                                             thermal: ProcessInfo.processInfo.thermalState.rawValue)
+                    if !records.isEmpty { try? await AnnexPerformanceLog.shared.append(records) }
+                }
+            }
     }
 }
 
@@ -126,5 +135,5 @@ struct CompanionPerformanceRow: ViewModifier {
 
 extension View {
     func companionPerformanceLifecycle(store: CompanionStore) -> some View { modifier(CompanionPerformanceLifecycle(store: store)) }
-    func companionPerformanceChat(target: CompanionTarget, visible: Bool) -> some View { modifier(CompanionPerformanceChat(target: target, visible: visible)) }
+    func companionPerformanceChat(store: CompanionStore, target: CompanionTarget, visible: Bool) -> some View { modifier(CompanionPerformanceChat(store: store, target: target, visible: visible)) }
 }

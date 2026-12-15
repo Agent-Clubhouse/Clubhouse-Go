@@ -35,6 +35,25 @@ struct PerformanceLogTests {
         #expect(ingress.drain().isEmpty)
     }
 
+    @Test func exportsRemapKeysWithinEachExportAndClearRotatesSalt() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let log = AnnexPerformanceLog(directory: directory)
+        let salt = try await log.salt()
+        let stored = AnnexPerformanceRecord.ChatID(salt: salt, host: "host", agent: "agent")
+        let record = AnnexPerformanceRecord(chat: stored)
+        try await log.append([record, record])
+        func decode(_ data: Data) throws -> [AnnexPerformanceRecord] {
+            try data.split(separator: 10).map { try JSONDecoder().decode(AnnexPerformanceRecord.self, from: Data($0)) }
+        }
+        let first = try decode(await log.export()), second = try decode(await log.export())
+        #expect(first[0].chat == first[1].chat)
+        #expect(first[0].chat != second[0].chat && first[0].chat != stored)
+        try await log.clear()
+        #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("salt").path))
+        #expect(try await log.salt() != salt)
+    }
+
     @Test func rotationIsBoundedPersistentAndClearExcludesSaltFromExport() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -58,6 +77,6 @@ struct PerformanceLogTests {
         #expect(exported.range(of: salt) == nil)
         try await log.clear()
         #expect(try await log.export().isEmpty)
-        #expect(try await log.salt() == salt)
+        #expect(try await log.salt() != salt)
     }
 }
