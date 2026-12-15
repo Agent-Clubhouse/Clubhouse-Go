@@ -135,7 +135,7 @@ struct CompanionDispatcherHostedDebugProbes {
         guard actions.terminal != nil else { return nil }
         return CompanionTerminalAction(
             identity: ObjectIdentifier(self),
-            availability: { [weak self] scope in self?.actions.terminal?.availability(scope) ?? .unavailable },
+            availability: { [weak self] scope in self?.actions.terminal?.availability(scope) ?? .hidden },
             open: { [weak self] scope in self?.actions.terminal?.open(scope) }
         )
     }

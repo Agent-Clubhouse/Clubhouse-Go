@@ -10,7 +10,7 @@ struct CompanionRootActionHandlers {
     var wakeChoices: @MainActor (CompanionTarget) -> [CompanionWakeChoice] = { _ in [] }
     var wake: @MainActor (CompanionTarget, CompanionWakeChoice) -> Void = { _, _ in }
     var openReview: @MainActor (CompanionReviewLaunch) -> Void = { _ in }
-    var terminalAvailability: @MainActor (CompanionTerminalScope) -> CompanionTerminalAvailability = { _ in .unavailable }
+    var terminalAvailability: @MainActor (CompanionTerminalScope) -> CompanionTerminalAvailability = { _ in .hidden }
     var terminalOpen: @MainActor (CompanionTerminalScope) -> Void = { _ in }
     var rootContentPreviewOpen: @MainActor (CompanionRootContentPreviewRequest) -> Void = { _ in }
     var rootContentPreviewDismiss: @MainActor (CompanionTarget) -> Void = { _ in }
@@ -100,7 +100,7 @@ struct CompanionRootActionHandlers {
     var terminalAction: CompanionTerminalAction {
         CompanionTerminalAction(
             identity: ObjectIdentifier(self),
-            availability: { [weak self] scope in self?.handlers.terminalAvailability(scope) ?? .unavailable },
+            availability: { [weak self] scope in self?.handlers.terminalAvailability(scope) ?? .hidden },
             open: { [weak self] scope in self?.handlers.terminalOpen(scope) }
         )
     }

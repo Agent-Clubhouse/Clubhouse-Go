@@ -345,7 +345,7 @@ import ClubhouseTransport
         XCTAssertEqual(capturedWake?.choices(target), [])
         capturedWake?.wake(target, .wake)
         capturedReview?(.init(needsYouOnly: false))
-        XCTAssertEqual(capturedTerminal?.availability(scope), .unavailable)
+        XCTAssertEqual(capturedTerminal?.availability(scope), .hidden)
         capturedTerminal?.open(scope)
         capturedPreview?.open(previewRequest)
         capturedPreview?.dismissForTarget(target)
@@ -364,7 +364,7 @@ import ClubhouseTransport
             wakeChoices: { _ in [] },
             wake: { _, _ in },
             openReview: { _ in },
-            terminalAvailability: { _ in .unavailable },
+            terminalAvailability: { _ in .hidden },
             terminalOpen: { _ in },
             rootContentPreviewOpen: { _ in },
             rootContentPreviewDismiss: { _ in }
@@ -445,7 +445,7 @@ import ClubhouseTransport
             wakeChoices: { _ in [.newSession] },
             wake: { _, _ in log.append("wake-v2") },
             openReview: { _ in log.append("review-v2") },
-            terminalAvailability: { _ in .unavailable },
+            terminalAvailability: { _ in .hidden },
             terminalOpen: { _ in log.append("terminal-v2") },
             rootContentPreviewOpen: { _ in log.append("previewOpen-v2") },
             rootContentPreviewDismiss: { _ in log.append("previewDismiss-v2") }
@@ -475,7 +475,7 @@ import ClubhouseTransport
         XCTAssertEqual(wake1.choices(target), [.newSession])
         wake1.wake(target, .newSession)
         review1(.init(needsYouOnly: true))
-        XCTAssertEqual(terminal1.availability(scope), .unavailable)
+        XCTAssertEqual(terminal1.availability(scope), .hidden)
         terminal1.open(scope)
         preview1.open(previewRequest)
         preview1.dismissForTarget(target)
@@ -653,8 +653,7 @@ import ClubhouseTransport
             toolName: "Bash",
             summary: "Execute unit test suite",
             detail: "swift test",
-            options: [.init(id: "allow", label: "Allow once", kind: .allowOnce), .init(id: "deny", label: "Deny", kind: .deny)],
-            state: .pending
+            options: [.init(id: "allow", label: "Allow once", kind: .allowOnce), .init(id: "deny", label: "Deny", kind: .rejectOnce)]
         )))
         items.append(.message(.init(id: streamMessageID, role: .assistant, text: "Streaming", timestamp: Date(), isStreaming: true)))
         seq = itemCount + 10
