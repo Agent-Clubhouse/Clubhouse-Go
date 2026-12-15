@@ -106,7 +106,9 @@ extension View {
     }
 
     @ObservationIgnored let scope: Scope
+    @ObservationIgnored let presentationID: UUID = UUID()
     var selected: CompanionContentReference? = nil
+    var fullEvent: CompanionEventReference? = nil
     var details: [String: CompanionContentChipDetails] = [:]
     var htmlState: CompanionHTMLThumbnailState = CompanionHTMLThumbnailState()
     @ObservationIgnored var detailsEpoch: UUID = UUID()
@@ -171,6 +173,7 @@ extension View {
         openExternalURL = nil
         rootPreview = nil
         selected = nil
+        fullEvent = nil
         detailsLoading = false
         detailsEpoch = UUID()
         details.removeAll()
@@ -315,16 +318,33 @@ private struct CompanionContentPreviews: ViewModifier {
     #if DEBUG
     @Environment(\.companionContentPresenterProbe) private var presenterProbe
     #endif
-    @State private var presentationID = UUID()
-    @State private var fullEvent: CompanionEventReference?
     @State private var relayBox = CompanionOpenURLRelayBox()
-    // The presenters are typed helpers: built inline, `body(content:)` took seconds to type-check.
-    private var fullEventPresenter: CompanionFullEventPresenter {
-        CompanionFullEventPresenter(
-            actionSource: .init(presentationID: presentationID, storeIdentity: ObjectIdentifier(store), target: target),
-            open: { (reference: CompanionEventReference) -> Void in fullEvent = reference },
-            canApprove: { (approval: CompanionApproval) -> Bool in store.canApprove(approval, target: target) },
-            reason: { (approval: CompanionApproval) -> String? in store.fullReviewReason(approval, target: target) })
+    // The presenters are typed static helpers: built inline, `body(content:)` took seconds to type-check,
+    // and static construction guarantees presenter closures never capture `self` (`CompanionContentPreviews`)
+    // or its `@State` `relayBox` across unmount.
+    private static func fullEventPresenter(
+        relay: CompanionOpenURLRelay,
+        store: CompanionStore,
+        target: CompanionTarget
+    ) -> CompanionFullEventPresenter {
+        let originScope = relay.scope
+        return CompanionFullEventPresenter(
+            actionSource: .init(presentationID: relay.presentationID, storeIdentity: ObjectIdentifier(store), target: target),
+            open: { [weak relay, weak store] (reference: CompanionEventReference) -> Void in
+                guard let relay, !relay.isRetired, relay.scope == originScope,
+                      let store, ObjectIdentifier(store) == originScope.storeIdentity else { return }
+                relay.fullEvent = reference
+            },
+            canApprove: { [weak relay, weak store] (approval: CompanionApproval) -> Bool in
+                guard let relay, !relay.isRetired, relay.scope == originScope,
+                      let store, ObjectIdentifier(store) == originScope.storeIdentity else { return false }
+                return store.canApprove(approval, target: target)
+            },
+            reason: { [weak relay, weak store] (approval: CompanionApproval) -> String? in
+                guard let relay, !relay.isRetired, relay.scope == originScope,
+                      let store, ObjectIdentifier(store) == originScope.storeIdentity else { return nil }
+                return store.fullReviewReason(approval, target: target)
+            })
     }
     /// Built statically so presenter closures never capture `self` (`CompanionContentPreviews`)
     /// or its `@State` storage boxes (which would retain `relayBox` across unmount).
@@ -443,6 +463,7 @@ private struct CompanionContentPreviews: ViewModifier {
         )
         // Chip tasks are keyed by this presenter's htmlRevision; their loads carry the same revision.
         let requestRevision = activeRelay.htmlState.revision
+        let fullEventPresenter = Self.fullEventPresenter(relay: activeRelay, store: store, target: target)
         let presenter = Self.contentPresenter(
             relay: activeRelay,
             store: store,
@@ -497,7 +518,7 @@ private struct CompanionContentPreviews: ViewModifier {
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                 relayBox.current?.clearDetails()
             }
-            .sheet(item: $fullEvent) { reference in
+            .sheet(item: $relay.fullEvent) { reference in
                 CompanionFullEventReview(reference: reference, target: target, store: store)
             }
             .sheet(item: $relay.selected) { reference in

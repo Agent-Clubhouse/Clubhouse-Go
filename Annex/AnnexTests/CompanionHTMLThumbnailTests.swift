@@ -1280,20 +1280,23 @@ import ClubhouseTransport
         XCTAssertEqual(syncAcceptedFile, false, "Immediate post-deinit file openURL must report .discarded")
         XCTAssertEqual(syncAcceptedWeb, false, "Immediate post-deinit web openURL must report .discarded")
 
-        // Part B: Mounted CompanionContentPreviews unmount retires retained presenter and openURL cleanly.
+        // Part B: Mounted CompanionContentPreviews unmount retires retained contentPresenter, openURL, and fullEventPresenter cleanly.
         @MainActor final class ActionBox {
             var openURL: OpenURLAction?
             var presenter: CompanionContentPresenter?
+            var fullEventPresenter: CompanionFullEventPresenter?
         }
         final class MountToken {}
         struct ProbeView: View {
             let box: ActionBox
             @Environment(\.openURL) private var openURL
             @Environment(\.companionContentPresenter) private var presenter
+            @Environment(\.companionFullEventPresenter) private var fullEventPresenter
             var body: some View {
                 let _ = {
                     box.openURL = openURL
                     box.presenter = presenter
+                    box.fullEventPresenter = fullEventPresenter
                 }()
                 Text("Mounted")
             }
@@ -1322,6 +1325,16 @@ import ClubhouseTransport
         }
 
         let box = ActionBox()
+        let sampleApproval = CompanionApproval(
+            id: "appr-unmount", toolName: "Bash", summary: "ls", title: "List", detail: nil,
+            options: [.init(id: "allow", label: "Allow once", kind: .allowOnce)]
+        )
+        let sampleEventRef = try XCTUnwrap(CompanionEventReference(event: .object([
+            "type": .string("tool_call_update"),
+            "sessionId": .string("sess"),
+            "seq": .integer(1),
+            "truncation": .object(["output": .bool(true)])
+        ])))
         weak var weakToken: MountToken?
         let controller: UIHostingController<Container> = {
             let token = MountToken()
@@ -1341,6 +1354,11 @@ import ClubhouseTransport
 
         let retainedPresenter = try XCTUnwrap(box.presenter)
         let retainedOpenURL = try XCTUnwrap(box.openURL)
+        let retainedFullEventPresenter = try XCTUnwrap(box.fullEventPresenter)
+
+        // Positive mounted check for fullEventPresenter before unmount.
+        XCTAssertTrue(retainedFullEventPresenter.canApprove(sampleApproval), "Mounted fullEventPresenter must delegate canApprove to live store")
+        XCTAssertNil(retainedFullEventPresenter.reason(sampleApproval))
 
         controller.rootView = Container(
             store: store, target: target, mounted: false, box: box,
@@ -1353,9 +1371,12 @@ import ClubhouseTransport
         while weakToken != nil, ContinuousClock.now < unmountDeadline {
             try? await Task.sleep(for: .milliseconds(25))
         }
-        XCTAssertNil(weakToken, "Unmounting CompanionContentPreviews must release the old relay and external handler")
+        XCTAssertNil(weakToken, "Unmounting CompanionContentPreviews must release the old relay and external handler even when contentPresenter, openURL and fullEventPresenter are retained")
 
         retainedPresenter.open(.file("Sources/AfterUnmount.swift"))
+        retainedFullEventPresenter.open(sampleEventRef)
+        XCTAssertFalse(retainedFullEventPresenter.canApprove(sampleApproval), "Post-unmount retained fullEventPresenter must fail closed")
+        XCTAssertNil(retainedFullEventPresenter.reason(sampleApproval))
         var acceptedFile: Bool?
         retainedOpenURL(try XCTUnwrap(URL(string: "Sources/AfterUnmount.swift"))) { acceptedFile = $0 }
         var acceptedWeb: Bool?
