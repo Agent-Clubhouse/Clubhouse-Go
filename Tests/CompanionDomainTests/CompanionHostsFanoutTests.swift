@@ -282,4 +282,191 @@ import Testing
         #expect(store.needsYouBadgeCount == 2)
         #expect(store.dispatcherNeedsYouBadgeCount == 1)
     }
+
+    @Test func expiredAgentGrantInvalidatesPerAgentQueryOnSilentAndPublishedBystanderReports() {
+        // (a) Silent post-expiry re-snapshot (with rotated receipt revisions, matching LiveService):
+        //     per-agent grantRequests(for:now:) observer fires and returns empty, while store.hosts stays silent.
+        let origin = Date(timeIntervalSince1970: 1_800_000_000)
+        let expiry = origin.addingTimeInterval(60)
+        let laterExpiry = origin.addingTimeInterval(300)
+        let clock = AnnexManualClock(origin: origin)
+        let store = CompanionStore(service: CompanionPreviewService(), clock: clock.clock)
+
+        let workerA = CompanionTarget(hostID: "host-0", projectID: "proj-0", agentID: "worker-a")
+        let workerB = CompanionTarget(hostID: "host-0", projectID: "proj-0", agentID: "worker-b")
+        let bystander = CompanionTarget(hostID: "host-0", projectID: "proj-0", agentID: "bystander")
+
+        let grantA = CompanionGrantRequest(
+            id: "grant-a", hostID: "host-0", projectID: "proj-0", kind: .call,
+            agentID: "worker-a", agentName: "Worker A", actionLabels: ["Run tool"],
+            whereLabel: "App", toolName: "bash", summary: "Worker A requests permission",
+            detail: nil, arguments: nil, reason: nil, allowEffect: nil,
+            requestedAt: origin, expiresAt: expiry, answers: [.allowOnce, .decline],
+            update: nil, controlEpoch: "epoch-1"
+        )
+        let grantB = CompanionGrantRequest(
+            id: "grant-b", hostID: "host-0", projectID: "proj-0", kind: .call,
+            agentID: "worker-b", agentName: "Worker B", actionLabels: ["Run tool"],
+            whereLabel: "App", toolName: "bash", summary: "Worker B requests permission",
+            detail: nil, arguments: nil, reason: nil, allowEffect: nil,
+            requestedAt: origin, expiresAt: laterExpiry, answers: [.allowOnce, .decline],
+            update: nil, controlEpoch: "epoch-1"
+        )
+
+        var host = CompanionHost(
+            id: "host-0", name: "Workstation", endpoint: "", connection: .connected,
+            projects: [.init(id: "proj-0", name: "App", agents: [
+                CompanionAgent(id: workerA, name: "Worker A", subtitle: "Idle", status: .idle, capabilities: [.chat]),
+                CompanionAgent(id: workerB, name: "Worker B", subtitle: "Idle", status: .idle, capabilities: [.chat]),
+                CompanionAgent(id: bystander, name: "Bystander", subtitle: "Idle", status: .idle, capabilities: [.chat])
+            ])],
+            hasLoadedCatalog: true
+        )
+        host.controlEpoch = "epoch-1"
+        host.canAnswerGrantRequests = true
+        host.grantRequests = [grantA, grantB]
+        var hosts = [host]
+        store.apply(.hosts(hosts))
+
+        #expect(store.grantRequests(for: workerA, now: clock.clock.now()).map(\.id) == ["grant-a"])
+        #expect(store.grantRequests(for: workerB, now: clock.clock.now()).map(\.id) == ["grant-b"])
+
+        // (c) Before expiry, identical reports (with rotated receipt UUIDs) cause 0 invalidations on either agent.
+        nonisolated(unsafe) var preExpiryFiredA = 0
+        nonisolated(unsafe) var preExpiryFiredB = 0
+        nonisolated(unsafe) var preExpiryHostsFired = 0
+        withObservationTracking { _ = store.grantRequests(for: workerA, now: clock.clock.now()) } onChange: { preExpiryFiredA += 1 }
+        withObservationTracking { _ = store.grantRequests(for: workerB, now: clock.clock.now()) } onChange: { preExpiryFiredB += 1 }
+        withObservationTracking { _ = store.hosts } onChange: { preExpiryHostsFired += 1 }
+
+        clock.advance(by: .seconds(15))
+        for _ in 0..<4 {
+            hosts[0].projectStateRevision = UUID()
+            hosts[0].appUpdateRevision = UUID()
+            store.apply(.hosts(hosts))
+        }
+        #expect(preExpiryFiredA == 0, "Unexpired identical reports must not invalidate worker A grant observer")
+        #expect(preExpiryFiredB == 0, "Unexpired identical reports must not invalidate worker B grant observer")
+        #expect(preExpiryHostsFired == 0)
+
+        // (a) & (d) Advance past worker A's expiry (while worker B is still unexpired) and re-apply identical
+        //           hosts with rotated receipt UUIDs: worker A fires and clears; worker B has 0 invalidations;
+        //           store.hosts stays silent; attentionItems(now:) also invalidates so Home/Needs you clear.
+        nonisolated(unsafe) var firedA = 0
+        nonisolated(unsafe) var firedB = 0
+        nonisolated(unsafe) var silentHostsFired = 0
+        nonisolated(unsafe) var attentionFired = 0
+        withObservationTracking { _ = store.grantRequests(for: workerA, now: clock.clock.now()) } onChange: { firedA += 1 }
+        withObservationTracking { _ = store.grantRequests(for: workerB, now: clock.clock.now()) } onChange: { firedB += 1 }
+        withObservationTracking { _ = store.hosts } onChange: { silentHostsFired += 1 }
+        withObservationTracking { _ = store.attentionItems(now: clock.clock.now()) } onChange: { attentionFired += 1 }
+
+        clock.advance(by: .seconds(50)) // t = +65s (> 60s expiry of grantA, < 300s expiry of grantB)
+        hosts[0].projectStateRevision = UUID()
+        hosts[0].appUpdateRevision = UUID()
+        store.apply(.hosts(hosts))
+
+        #expect(silentHostsFired == 0, "Silent post-expiry snapshot must not publish monolithic store.hosts")
+        #expect(firedA == 1, "Expired grant on silent snapshot must fire worker A grant observer")
+        #expect(store.grantRequests(for: workerA, now: clock.clock.now()).isEmpty)
+        #expect(store.grantRequests(for: workerA).isEmpty)
+        #expect(firedB == 0, "Another agent's grant expiring must not invalidate worker B")
+        #expect(store.grantRequests(for: workerB, now: clock.clock.now()).map(\.id) == ["grant-b"])
+        #expect(attentionFired == 1, "Silent post-expiry snapshot must invalidate attentionItems so Needs you / Home clear")
+        #expect(store.attentionItems(now: clock.clock.now()).compactMap(\.grantRequest).map(\.id) == ["grant-b"])
+
+        // (b) Now advance past worker B's expiry and deliver a PUBLISHED bystander status tick (raw grant array
+        //     unchanged, bystander agent status changes): worker B's grant observer must still fire and clear,
+        //     while worker A (already empty) must NOT invalidate.
+        nonisolated(unsafe) var firedAOnBystander = 0
+        nonisolated(unsafe) var firedBOnBystander = 0
+        nonisolated(unsafe) var publishedHostsFired = 0
+        withObservationTracking { _ = store.grantRequests(for: workerA, now: clock.clock.now()) } onChange: { firedAOnBystander += 1 }
+        withObservationTracking { _ = store.grantRequests(for: workerB, now: clock.clock.now()) } onChange: { firedBOnBystander += 1 }
+        withObservationTracking { _ = store.hosts } onChange: { publishedHostsFired += 1 }
+
+        clock.advance(by: .seconds(250)) // t = +315s (> 300s expiry of grantB)
+        hosts[0].projects[0].agents[2].status = .working
+        hosts[0].projectStateRevision = UUID()
+        hosts[0].appUpdateRevision = UUID()
+        store.apply(.hosts(hosts))
+
+        #expect(publishedHostsFired == 1, "Bystander status change publishes store.hosts")
+        #expect(firedBOnBystander == 1, "Published bystander report after expiry must fire worker B grant observer")
+        #expect(store.grantRequests(for: workerB, now: clock.clock.now()).isEmpty)
+        #expect(store.grantRequests(for: workerB).isEmpty)
+        #expect(firedAOnBystander == 0, "Worker B expiring must not invalidate worker A")
+    }
+
+    @Test func expiredHelperRequestInvalidatesAttentionItemsAndBadgesOnSilentResnapshot() {
+        let origin = Date(timeIntervalSince1970: 1_800_000_000)
+        let expiry = origin.addingTimeInterval(60)
+        let clock = AnnexManualClock(origin: origin)
+        let store = CompanionStore(service: CompanionPreviewService(), clock: clock.clock)
+
+        let requester = CompanionTarget(hostID: "host-0", projectID: "proj-0", agentID: "orch-0")
+        let helper = CompanionHelperRequest(
+            id: "helper-req-1", hostID: "host-0", projectID: "proj-0", kind: .start,
+            requesterID: "orch-0", requesterName: "Orchestrator",
+            helperID: nil, helperName: "Helper 1",
+            requestedAt: origin, expiresAt: expiry,
+            summary: "Start helper", task: "Run check",
+            requestedRouting: nil, startWarning: nil, dispose: nil
+        )
+        var host = CompanionHost(
+            id: "host-0", name: "Workstation", endpoint: "", connection: .connected,
+            projects: [.init(id: "proj-0", name: "App", agents: [
+                CompanionAgent(id: requester, name: "Orchestrator", subtitle: "Idle", status: .idle, capabilities: [.chat])
+            ])],
+            hasLoadedCatalog: true
+        )
+        host.controlEpoch = "epoch-1"
+        host.canAnswerHelperRequests = true
+        host.helperRequests = [helper]
+        var hosts = [host]
+        store.apply(.hosts(hosts))
+
+        #expect(store.needsYouBadgeCount == 1)
+        #expect(store.attentionItems(now: clock.clock.now()).compactMap(\.helperRequest).map(\.id) == ["helper-req-1"])
+        #expect(store.homeAttentionItems(now: clock.clock.now()).compactMap(\.helperRequest).map(\.id) == ["helper-req-1"])
+
+        // Pre-expiry identical re-snapshots cause 0 invalidations.
+        nonisolated(unsafe) var preAttentionFired = 0
+        nonisolated(unsafe) var preBadgeFired = 0
+        nonisolated(unsafe) var preHostsFired = 0
+        withObservationTracking { _ = store.attentionItems(now: clock.clock.now()) } onChange: { preAttentionFired += 1 }
+        withObservationTracking { _ = store.needsYouBadgeCount } onChange: { preBadgeFired += 1 }
+        withObservationTracking { _ = store.hosts } onChange: { preHostsFired += 1 }
+
+        clock.advance(by: .seconds(15))
+        hosts[0].projectStateRevision = UUID()
+        hosts[0].appUpdateRevision = UUID()
+        store.apply(.hosts(hosts))
+        #expect(preAttentionFired == 0)
+        #expect(preBadgeFired == 0)
+        #expect(preHostsFired == 0)
+
+        // Post-expiry identical re-snapshot clears attentionItems, homeAttentionItems, and badges while keeping store.hosts silent.
+        nonisolated(unsafe) var postAttentionFired = 0
+        nonisolated(unsafe) var postHomeAttentionFired = 0
+        nonisolated(unsafe) var postBadgeFired = 0
+        nonisolated(unsafe) var postHostsFired = 0
+        withObservationTracking { _ = store.attentionItems(now: clock.clock.now()) } onChange: { postAttentionFired += 1 }
+        withObservationTracking { _ = store.homeAttentionItems(now: clock.clock.now()) } onChange: { postHomeAttentionFired += 1 }
+        withObservationTracking { _ = store.needsYouBadgeCount } onChange: { postBadgeFired += 1 }
+        withObservationTracking { _ = store.hosts } onChange: { postHostsFired += 1 }
+
+        clock.advance(by: .seconds(50))
+        hosts[0].projectStateRevision = UUID()
+        hosts[0].appUpdateRevision = UUID()
+        store.apply(.hosts(hosts))
+
+        #expect(postHostsFired == 0)
+        #expect(postAttentionFired == 1)
+        #expect(postHomeAttentionFired == 1)
+        #expect(postBadgeFired == 1)
+        #expect(store.needsYouBadgeCount == 0)
+        #expect(store.attentionItems(now: clock.clock.now()).isEmpty)
+        #expect(store.homeAttentionItems(now: clock.clock.now()).isEmpty)
+    }
 }

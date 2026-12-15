@@ -25,7 +25,8 @@ import Observation
             synchronizeHostObservationStates()
         } else {
             rawHosts = next
-            refreshTimeDependentHostBadges()
+            refreshTimeDependentHostBadges(publishExpiryRevision: true)
+            refreshTimeDependentAgentGrants()
         }
     }
     @ObservationIgnored private var hostStates: [String: CompanionHostState] = [:]
@@ -39,6 +40,10 @@ import Observation
     private(set) var needsYouBannerAgents: [CompanionNeedsYouBannerAgent] = []
     private(set) var needsYouBadgeCount: Int = 0
     private(set) var dispatcherNeedsYouBadgeCount: Int = 0
+    /// Bumped only when a previously unexpired helper or grant request expires on a silent host report,
+    /// so `attentionItems()` / `homeAttentionItems()` clear expired cards without publishing `store.hosts`.
+    private(set) var attentionExpiryRevision: UInt64 = 0
+    @ObservationIgnored private var unexpiredAttentionRequestSlots: Set<String> = []
 
     func hostState(forHostID hostID: String) -> CompanionHostState {
         if let state = hostStates[hostID] { return state }
@@ -51,7 +56,7 @@ import Observation
     func agentState(for target: CompanionTarget) -> CompanionAgentState {
         if let state = agentStates[target] { return state }
         let host = rawHosts.first { $0.id == target.hostID }
-        let state = CompanionAgentState(target: target, host: host)
+        let state = CompanionAgentState(target: target, host: host, now: clock.now())
         agentStates[target] = state
         return state
     }
@@ -93,8 +98,9 @@ import Observation
         for (hostID, state) in hostStates {
             state.update(host: hostsByID[hostID], allHosts: rawHosts, catalog: cachedProjectCatalog)
         }
+        let now = clock.now()
         for (target, state) in agentStates {
-            state.update(target: target, host: hostsByID[target.hostID])
+            state.update(target: target, host: hostsByID[target.hostID], now: now)
         }
         let nextHostIDs = rawHosts.map(\.id)
         if hostIDs != nextHostIDs { hostIDs = nextHostIDs }
@@ -109,30 +115,53 @@ import Observation
             }
         }
         if needsYouBannerAgents != nextBanner { needsYouBannerAgents = nextBanner }
-        refreshTimeDependentHostBadges()
+        refreshTimeDependentHostBadges(publishExpiryRevision: false)
     }
 
     /// Recomputes time-dependent Needs-you and Dispatcher badge counts (which filter out expired
     /// helper and grant requests) and publishes only when a count actually changes. Called on both
     /// full and silent host snapshots so expired requests clear badges without publishing `store.hosts`.
-    private func refreshTimeDependentHostBadges() {
+    private func refreshTimeDependentHostBadges(publishExpiryRevision: Bool) {
         let now = clock.now()
         var nextBadge = 0
         var nextDispatcherBadge = 0
+        var nextSlots: Set<String> = []
         for host in rawHosts where host.connection.canOperate {
             for agent in host.allAgents where agent.status.needsYou {
                 nextBadge += 1
             }
             let helpers = helperRequests(on: host, now: now)
             let grants = grantRequests(on: host, now: now)
+            for helper in helpers { nextSlots.insert("helper:\(helper.requestKey)") }
+            for grant in grants { nextSlots.insert("grant:\(grant.slot)") }
             nextBadge += helpers.count + grants.count + host.dispatcherHelperPermissions.count
             let dispatcherTarget = host.dispatcher?.liveAgent?.id
             nextDispatcherBadge += (host.dispatcher?.liveAgent?.status.needsYou == true ? 1 : 0)
                 + helpers.filter { $0.agentTarget == dispatcherTarget }.count
                 + grants.filter { $0.agentTarget == dispatcherTarget }.count
         }
+        let expiredSlotsChanged = nextSlots != unexpiredAttentionRequestSlots
+        unexpiredAttentionRequestSlots = nextSlots
+        if publishExpiryRevision && expiredSlotsChanged {
+            attentionExpiryRevision &+= 1
+        }
         if needsYouBadgeCount != nextBadge { needsYouBadgeCount = nextBadge }
         if dispatcherNeedsYouBadgeCount != nextDispatcherBadge { dispatcherNeedsYouBadgeCount = nextDispatcherBadge }
+    }
+
+    /// Refreshes per-agent expiry-filtered grant slices on silent host reports, touching only agents that
+    /// currently hold cached grants and writing only when an agent's visible grant list actually changes.
+    private func refreshTimeDependentAgentGrants() {
+        let now = clock.now()
+        var hostsByID: [String: CompanionHost]?
+        for (target, state) in agentStates where !state.grantRequests.isEmpty {
+            let lookup = hostsByID ?? {
+                let built = Dictionary(rawHosts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                hostsByID = built
+                return built
+            }()
+            state.refreshGrantRequests(target: target, host: lookup[target.hostID], now: now)
+        }
     }
     /// Initial empty storage is unknown; an actual empty report is authoritative.
     private(set) var hasReceivedHostReport = false
@@ -1514,7 +1543,7 @@ import Observation
         return host.connection.canOperate && host.canAnswerGrantRequests && !grantRequestsInFlight.contains(request.slot)
             && request.controlEpoch == host.controlEpoch
             && (!request.isAppUpdate || (host.canUpdateApp && request.update != nil))
-            && host.grantRequests.contains { $0.id == request.id && $0.controlEpoch == host.controlEpoch } && !request.isExpired(at: Date())
+            && host.grantRequests.contains { $0.id == request.id && $0.controlEpoch == host.controlEpoch } && !request.isExpired(at: clock.now())
     }
 
     /// Answer a Clubhouse grant request, as the desktop's Needs you does. Only an answer the request lists is sent.
@@ -3038,7 +3067,7 @@ import Observation
                 switch notice.action {
                 case .grant(let id, let epoch):
                     return !host.connection.canOperate || host.grantRequests.contains {
-                        $0.id == id && $0.controlEpoch == epoch && !$0.isExpired(at: Date())
+                        $0.id == id && $0.controlEpoch == epoch && !$0.isExpired(at: clock.now())
                     }
                 case .helper(let id):
                     return !host.connection.canOperate || host.helperRequests.contains { $0.id == id }

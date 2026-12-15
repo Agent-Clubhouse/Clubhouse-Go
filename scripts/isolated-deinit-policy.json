@@ -184,7 +184,9 @@
           "helperRoutingLabelsByHost": "[ String : CompanionHelperRouting . Labels ]",
           "needsYouBannerAgents": "[ CompanionNeedsYouBannerAgent ]",
           "needsYouBadgeCount": "Int",
-          "dispatcherNeedsYouBadgeCount": "Int"
+          "dispatcherNeedsYouBadgeCount": "Int",
+          "attentionExpiryRevision": "UInt64",
+          "unexpiredAttentionRequestSlots": "Set < String >"
         },
         "storageMacros": [
           "@ Observable"
@@ -1780,6 +1782,7 @@
         "nestedValueProperties": {},
         "properties": {
           "agent": "CompanionAgent ?",
+          "allGrantRequests": "[ CompanionGrantRequest ]",
           "grantRequests": "[ CompanionGrantRequest ]"
         },
         "storageMacros": [

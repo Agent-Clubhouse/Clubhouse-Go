@@ -171,28 +171,39 @@ private nonisolated struct CompanionSenderDirectoryFingerprint: Equatable, Senda
 }
 
 /// Per-agent observable slice lazily created by `CompanionStore` for open chats and controls.
-/// Updates only when this target's own `CompanionAgent` or grant requests change.
+/// Updates only when this target's own `CompanionAgent` or expiry-filtered grant requests change.
 @MainActor @Observable final class CompanionAgentState {
     // Value snapshots only; reviewed in docs/isolated-deinit.md.
     nonisolated deinit {}
 
     private(set) var agent: CompanionAgent?
     private(set) var grantRequests: [CompanionGrantRequest]
+    /// Unfiltered operable grant requests for this agent so explicit-date queries (`grantRequests(for:now:)`)
+    /// stay accurate while observation tracks the expiry-filtered `grantRequests` projection.
+    @ObservationIgnored private(set) var allGrantRequests: [CompanionGrantRequest]
 
-    init(target: CompanionTarget, host: CompanionHost?) {
+    init(target: CompanionTarget, host: CompanionHost?, now: Date) {
         let currentAgent = host?.agent(for: target)
         agent = currentAgent
-        grantRequests = Self.makeGrantRequests(target: target, host: host, agentPresent: currentAgent != nil)
+        let raw = Self.makeRawGrantRequests(target: target, host: host, agentPresent: currentAgent != nil)
+        allGrantRequests = raw
+        grantRequests = raw.filter { !$0.isExpired(at: now) }
     }
 
-    func update(target: CompanionTarget, host: CompanionHost?) {
+    func update(target: CompanionTarget, host: CompanionHost?, now: Date) {
         let nextAgent = host?.agent(for: target)
         if agent != nextAgent { agent = nextAgent }
-        let nextGrants = Self.makeGrantRequests(target: target, host: host, agentPresent: nextAgent != nil)
+        refreshGrantRequests(target: target, host: host, now: now)
+    }
+
+    func refreshGrantRequests(target: CompanionTarget, host: CompanionHost?, now: Date) {
+        let raw = Self.makeRawGrantRequests(target: target, host: host, agentPresent: agent != nil)
+        allGrantRequests = raw
+        let nextGrants = raw.filter { !$0.isExpired(at: now) }
         if grantRequests != nextGrants { grantRequests = nextGrants }
     }
 
-    private static func makeGrantRequests(target: CompanionTarget, host: CompanionHost?, agentPresent: Bool) -> [CompanionGrantRequest] {
+    private static func makeRawGrantRequests(target: CompanionTarget, host: CompanionHost?, agentPresent: Bool) -> [CompanionGrantRequest] {
         guard let host, host.connection.canOperate, host.canAnswerGrantRequests, agentPresent else { return [] }
         return host.grantRequests.filter { $0.agentTarget == target && (!$0.isAppUpdate || host.canUpdateApp) }
     }
