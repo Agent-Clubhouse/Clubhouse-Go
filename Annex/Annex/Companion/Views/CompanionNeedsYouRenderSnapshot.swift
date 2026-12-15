@@ -18,6 +18,7 @@ struct CompanionNeedsYouRenderSnapshot: Equatable, Sendable {
     let items: [CompanionAttentionItem]
     let projects: [CompanionAttentionProject]
     let hosts: [CompanionHost]
+    let helperLabels: [String: CompanionHelperRouting.Labels]
     let decisionNotices: [CompanionDecisionNotice]
     let pendingQueue: [CompanionDecisionQueue.Pending]
     let cardDisplay: [String: CompanionNeedsYouCardFrozenDisplay]
@@ -25,17 +26,57 @@ struct CompanionNeedsYouRenderSnapshot: Equatable, Sendable {
     let palette: CompanionPalette
 }
 
+/// Captured environment callbacks held only while a route is pushed over Needs you.
+/// Replaces incoming `CompanionRootView.rootActions` closure churn with the same captured values.
+struct CompanionNeedsYouFrozenActions {
+    var openAgent: @MainActor (CompanionTarget) -> Void = { _ in }
+    var settings: CompanionAgentSettingsAction? = nil
+    var wake: CompanionAgentWakeAction? = nil
+    var terminal: CompanionTerminalAction? = nil
+    var openReview: (@MainActor (CompanionReviewLaunch) -> Void)? = nil
+    var rootContentPreview: CompanionRootContentPreviewAction? = nil
+    var voiceReturn: CompanionVoiceReturnAffordance? = nil
+}
+
+/// Keeps the concrete view hierarchy identical before/during/after a push while freezing every
+/// closure-bearing root environment key above `CompanionNeedsYouContent`'s `.equatable()` boundary.
+struct CompanionNeedsYouFrozenInputs: ViewModifier {
+    let snapshot: CompanionNeedsYouRenderSnapshot?
+    let actions: CompanionNeedsYouFrozenActions?
+
+    func body(content: Content) -> some View {
+        content
+            .transformEnvironment(\.companionHelperLabels) { value in if let snapshot { value = snapshot.helperLabels } }
+            .transformEnvironment(\.companionPalette) { value in if let snapshot { value = snapshot.palette } }
+            .transformEnvironment(\.companionOpenAgent) { value in if let actions, snapshot != nil { value = actions.openAgent } }
+            .transformEnvironment(\.companionAgentSettings) { value in if snapshot != nil { value = actions?.settings } }
+            .transformEnvironment(\.companionAgentWake) { value in if snapshot != nil { value = actions?.wake } }
+            .transformEnvironment(\.companionTerminal) { value in if snapshot != nil { value = actions?.terminal } }
+            .transformEnvironment(\.companionOpenReview) { value in if snapshot != nil { value = actions?.openReview } }
+            .transformEnvironment(\.companionRootContentPreview) { value in if snapshot != nil { value = actions?.rootContentPreview } }
+            .transformEnvironment(\.companionVoiceReturn) { value in if snapshot != nil { value = actions?.voiceReturn } }
+    }
+}
+
 /// Non-observable storage created lazily once per `CompanionNeedsYouView` lifetime.
-/// Captures display values synchronously on push and clears them synchronously on pop/tab exit.
+/// Captures display values and environment handles synchronously on push and clears them on pop/tab exit.
 @MainActor final class CompanionNeedsYouRenderSession: ObservableObject {
     private(set) var snapshot: CompanionNeedsYouRenderSnapshot? = nil
+    private(set) var actions: CompanionNeedsYouFrozenActions? = nil
 
-    // Stores only an optional Sendable value struct (no closures, tasks, or UI owners); reviewed in docs/isolated-deinit.md.
-    nonisolated deinit {}
+    nonisolated deinit {
+        // Captured root closures and voice handles must release inside a real MainActor Task (#551).
+        Task { @MainActor [actions, snapshot] in
+            withExtendedLifetime((actions, snapshot)) {}
+        }
+    }
 
-    func prepare(visible: Bool, pushed: Bool, capture: () -> CompanionNeedsYouRenderSnapshot) {
-        guard visible && pushed else { snapshot = nil; return }
+    func prepare(visible: Bool, pushed: Bool,
+                 capture: () -> (CompanionNeedsYouRenderSnapshot, CompanionNeedsYouFrozenActions)) {
+        guard visible && pushed else { snapshot = nil; actions = nil; return }
         guard snapshot == nil else { return }
-        snapshot = capture()
+        let (capturedSnapshot, capturedActions) = capture()
+        actions = capturedActions
+        snapshot = capturedSnapshot
     }
 }

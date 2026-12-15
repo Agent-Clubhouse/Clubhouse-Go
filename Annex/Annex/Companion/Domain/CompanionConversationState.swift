@@ -7,13 +7,15 @@ nonisolated struct CompanionConversationDecisionState: Equatable, Sendable {
     var sessionID: String?
     var isLoading: Bool
     var requiresResync: Bool
+    var error: String?
     var decisionItems: [CompanionTimelineItem]
     var approvalsByID: [String: CompanionApproval]
 
-    init(sessionID: String?, isLoading: Bool, requiresResync: Bool, decisionItems: [CompanionTimelineItem]) {
+    init(sessionID: String?, isLoading: Bool, requiresResync: Bool, error: String? = nil, decisionItems: [CompanionTimelineItem]) {
         self.sessionID = sessionID
         self.isLoading = isLoading
         self.requiresResync = requiresResync
+        self.error = error
         self.decisionItems = decisionItems
         var byID: [String: CompanionApproval] = [:]
         for case .approval(let approval) in decisionItems where byID[approval.id] == nil {
@@ -123,7 +125,8 @@ nonisolated struct CompanionConversations: Sendable {
         let initialChrome = CompanionConversationChrome(value ?? .init())
         chrome = initialChrome
         decisionState = .init(sessionID: initialChrome.sessionID, isLoading: initialChrome.isLoading,
-                              requiresResync: initialChrome.requiresResync, decisionItems: initialChrome.decisionItems)
+                              requiresResync: initialChrome.requiresResync, error: initialChrome.error,
+                              decisionItems: initialChrome.decisionItems)
         latestMessageAt = value.flatMap { Self.latestMessageTime(in: $0.items) }
     }
 
@@ -170,9 +173,11 @@ nonisolated struct CompanionConversations: Sendable {
         if nextChrome.sessionID != decisionState.sessionID
             || nextChrome.isLoading != decisionState.isLoading
             || nextChrome.requiresResync != decisionState.requiresResync
+            || nextChrome.error != decisionState.error
             || nextChrome.decisionItems != decisionState.decisionItems {
             decisionState = .init(sessionID: nextChrome.sessionID, isLoading: nextChrome.isLoading,
-                                  requiresResync: nextChrome.requiresResync, decisionItems: nextChrome.decisionItems)
+                                  requiresResync: nextChrome.requiresResync, error: nextChrome.error,
+                                  decisionItems: nextChrome.decisionItems)
         }
         if latestMessageAt != nextLatest { latestMessageAt = nextLatest }
         revision &+= 1

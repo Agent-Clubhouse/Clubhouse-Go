@@ -68,6 +68,8 @@ import Observation
 
     func conversationChrome(for target: CompanionTarget) -> CompanionConversationChrome { conversationState(for: target).chrome }
     func conversationDecisions(for target: CompanionTarget) -> CompanionConversationDecisionState { conversationState(for: target).decisionState }
+    /// Telemetry-only count that does not register an Observation dependency on tool/message inserts.
+    func untrackedItemCount(for target: CompanionTarget) -> Int { conversations[target]?.items.count ?? 0 }
 
     private func synchronizeConversationState(for target: CompanionTarget) {
         CompanionStreamWork.record?(.conversationSync)

@@ -39,7 +39,7 @@ struct CompanionDispatcherHostedActions {
     var terminal: CompanionTerminalAction? = nil
     var rootContentPreview: CompanionRootContentPreviewAction? = nil
     var closeDispatcher: @MainActor () -> Void = {}
-    var setPath: @MainActor ([CompanionRoute]) -> Void = { _ in }
+    var setPath: @MainActor ([CompanionRoute]) -> [CompanionRoute] = { $0 }
     var selectDesktop: @MainActor (String) -> Void = { _ in }
     var openSettings: @MainActor () -> Void = {}
     var newAgent: @MainActor (CompanionProjectTarget) -> Void = { _ in }
@@ -98,6 +98,12 @@ struct CompanionDispatcherHostedDebugProbes {
         usesLocalContentPreview ? nil : actions.rootContentPreview
     }
 
+    func clearTransientReferences() {
+        actions = .init()
+        storedVoiceReturn = nil
+        debugProbes = .init()
+    }
+
     func apply(_ snapshot: CompanionDispatcherHostedSnapshot,
                voiceReturn: CompanionVoiceReturnAffordance?,
                actions: CompanionDispatcherHostedActions,
@@ -142,8 +148,7 @@ struct CompanionDispatcherHostedView: View {
     var body: some View {
         let _ = state.debugProbeIdentity
         NavigationStack(path: Binding(get: { state.dispatcherPath }, set: { path in
-            state.dispatcherPath = path
-            state.actions.setPath(path)
+            state.dispatcherPath = state.actions.setPath(path)
         })) {
             CompanionDispatcherHostedRootBody(store: store, preferences: preferences, state: state)
                 .toolbar {
