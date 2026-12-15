@@ -59,6 +59,9 @@ import SwiftUI
             }
             XCTFail("Mounted fixture never reached a quiet rendering boundary")
         }
+        try await HostedHeaderSettlement.wait(in: window, target: a, title: agent.displayName) {
+            counts.values.reduce(0, +)
+        }
         try await settle()
         for key in ["parent", "timeline", "header", "composer", "a-stream", "settled-0"] {
             XCTAssertGreaterThan(counts[key, default: 0], 0, "The actual \(key) body must have mounted")

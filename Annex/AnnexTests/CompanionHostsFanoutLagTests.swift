@@ -77,7 +77,7 @@ import Observation
         }
         try await fixture.mountRootAndOpenAgent()
         try await fixture.wait { rootBodies > 0 && convBodies > 0 && composerBodies > 0 && timelineBodies > 0 && headerBodies > 0 && contentPreviewsBodies > 0 && pendingDecisionBodies > 0 }
-        try await fixture.settle(counter: totalCount)
+        try await fixture.settleHeaderBeforeMeasuring(counter: totalCount)
 
         // Negative control: observing monolithic `store.hosts` directly DOES fire on a bystander status tick.
         nonisolated(unsafe) var monolithicFired = false
@@ -253,7 +253,7 @@ import Observation
 
         try await fixture.mountRootAndOpenAgent()
         try await fixture.wait { rootBodies > 0 && convBodies > 0 && composerBodies > 0 && contentPreviewsBodies > 0 && streamedRows > 0 }
-        try await fixture.settle { rootBodies + convBodies + composerBodies + timelineBodies + headerBodies + contentPreviewsBodies + pendingDecisionBodies + grantFooterBodies + approvalCardBodies + streamedRows }
+        try await fixture.settleHeaderBeforeMeasuring { rootBodies + convBodies + composerBodies + timelineBodies + headerBodies + contentPreviewsBodies + pendingDecisionBodies + grantFooterBodies + approvalCardBodies + streamedRows }
 
         rootBodies = 0
         convBodies = 0
@@ -416,11 +416,8 @@ import Observation
                 && headerBodies > 0 && timelineBodies > 0 && pendingDecisionBodies > 0
                 && !Self.hasActiveTransition(in: window.rootViewController)
         }
-        // CompanionToolbarIdentityCenter schedules a one-shot 0.6s post-transition follow-up sample
-        // after a NavigationStack push finishes; let that one-time header settlement complete before
-        // measuring steady-state workspace snapshots.
-        try await Task.sleep(for: .milliseconds(700))
-        try await settleCounter(window: window, requiredQuietFrames: 10) {
+        let openAgent = try XCTUnwrap(store.agent(for: openTarget))
+        try await HostedHeaderSettlement.wait(in: window, target: openTarget, title: openAgent.displayName) {
             rootBodies + convBodies + contentPreviewsBodies + composerBodies + timelineBodies + headerBodies + pendingDecisionBodies + grantFooterBodies
         }
 
@@ -564,6 +561,7 @@ import Observation
             if current == last { quiet += 1 } else { quiet = 0; last = current }
             if quiet >= requiredQuietFrames { return }
         }
+        XCTFail("Mounted live-service fixture never reached a quiet rendering boundary")
     }
 }
 
@@ -1025,6 +1023,11 @@ private actor WorkspaceSnapshotFixtureTransport: AnnexTransporting {
         }
     }
 
+    func settleHeaderBeforeMeasuring(counter: () -> Int) async throws {
+        let agent = try XCTUnwrap(store.agent(for: openAgent))
+        try await HostedHeaderSettlement.wait(in: window, target: openAgent, title: agent.displayName, counter: counter)
+    }
+
     func settle(counter: () -> Int) async throws {
         var last = counter(), quiet = 0
         for _ in 0..<120 {
@@ -1034,6 +1037,7 @@ private actor WorkspaceSnapshotFixtureTransport: AnnexTransporting {
             if current == last { quiet += 1 } else { quiet = 0; last = current }
             if quiet >= 8 { return }
         }
+        XCTFail("Mounted fanout fixture never reached a quiet rendering boundary")
     }
 
     func close() {
