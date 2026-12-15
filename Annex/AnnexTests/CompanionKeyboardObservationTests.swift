@@ -210,6 +210,12 @@ import Combine
         var frames: [String: CGRect] = [:]
         let layoutProbe = CompanionLayoutProbe { frames[$0] = $1 }
         var menuValues: [Bool] = [], headerValues: [Bool] = []
+        var footerAvailable: Double?
+        let oldFooterAvailable = CompanionConversationBuildProbe.recordFooterAvailableHeight
+        CompanionConversationBuildProbe.recordFooterAvailableHeight = { current, height in
+            if current == target { footerAvailable = height }
+        }
+        defer { CompanionConversationBuildProbe.recordFooterAvailableHeight = oldFooterAvailable }
         var ownerReceipts = 0
         var ownerReceipt: AnyCancellable?
         func trackOwner() {
@@ -284,7 +290,7 @@ import Combine
         func assertQuiet(_ phase: String, emptyTray: Bool = true) {
             let converted = keyboardEnd.map { window.screen.coordinateSpace.convert($0, to: window) }
             let intersection = converted.map { window.bounds.intersection($0) }
-            print("KEYBOARD_GEOMETRY size=\(size) phase=\(phase) frameScreen=\(String(describing: keyboardEnd)) frameWindow=\(String(describing: converted)) overlap=\(String(describing: intersection)) windowBounds=\(window.bounds) windowFrame=\(window.frame) controllerFrame=\(controller.view.frame) controllerBounds=\(controller.view.bounds) safe=\(controller.view.safeAreaInsets) editor=\(String(describing: input(in: window).map { $0.convert($0.bounds, to: window) })) end=\(String(describing: frames["\(target.agentID)/companion-transcript-end"]))")
+            print("KEYBOARD_GEOMETRY size=\(size) phase=\(phase) footerAvailable=\(String(describing: footerAvailable)) frameScreen=\(String(describing: keyboardEnd)) frameWindow=\(String(describing: converted)) overlap=\(String(describing: intersection)) windowBounds=\(window.bounds) windowFrame=\(window.frame) controllerFrame=\(controller.view.frame) controllerBounds=\(controller.view.bounds) safe=\(controller.view.safeAreaInsets) editor=\(String(describing: input(in: window).map { $0.convert($0.bounds, to: window) })) end=\(String(describing: frames["\(target.agentID)/companion-transcript-end"]))")
             print("KEYBOARD_OBSERVATION size=\(size) phase=\(phase) counts=\(counts) menus=\(menuValues) header=\(headerValues) visible=\(CompanionKeyboardVisibility.shared.isVisible)")
             for key in ["conversation", "timeline", "previews"] + (emptyTray ? ["pendingDecisions"] : []) {
                 XCTAssertEqual(counts[key, default: 0], 0, "\(phase): \(key) must stay quiet")
