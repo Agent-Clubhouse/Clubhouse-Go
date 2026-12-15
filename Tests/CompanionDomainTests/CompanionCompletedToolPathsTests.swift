@@ -183,4 +183,59 @@ import Testing
         #expect(state.completedToolFilePaths["tool-180"] == ["docs/summary.html"])
         #expect(state.completedToolFilePaths == fullScan(items))
     }
+
+    @Test func duplicateToolIDsReloadDoesNotAttachOldPathsToNoPathOccurrence() {
+        let store = CompanionStore(service: CompanionPreviewService())
+        defer { store.stop() }
+        let target = CompanionTarget(hostID: "host", projectID: "project", agentID: "worker")
+
+        let first: CompanionTimelineItem = .tool(.init(id: "dup", name: "Edit", summary: "first",
+                                                       output: "Updated `report.html`", state: .completed))
+        let second: CompanionTimelineItem = .tool(.init(id: "dup", name: "Edit", summary: "second",
+                                                        output: "no paths", state: .completed))
+        store.apply(.timeline(target, items: [first, second], sequence: 2, reset: true, sessionID: "sess"))
+        let state = store.conversationState(for: target)
+        #expect(state.completedToolFilePaths == fullScan([first, second]))
+        #expect(state.completedToolFilePaths["dup"] == ["report.html"])
+
+        // Reload removing the first occurrence must not reuse "report.html" for the remaining no-path entry.
+        store.apply(.timeline(target, items: [second], sequence: 3, reset: true, sessionID: "sess"))
+        #expect(state.completedToolFilePaths == fullScan([second]))
+        #expect(state.completedToolFilePaths["dup"] == nil)
+    }
+
+    @Test func completedToolFileImagesAreTrackedAndInvalidatedOnChange() {
+        let store = CompanionStore(service: CompanionPreviewService())
+        defer { store.stop() }
+        let target = CompanionTarget(hostID: "host", projectID: "project", agentID: "worker")
+
+        // Completed tool with nil output and a `.file` entry in `images`.
+        let imgOnly = CompanionTool(id: "img-tool", name: "Render", summary: "chart",
+                                    output: nil, state: .completed, images: [.file("chart.html")])
+        let initialScans = measureScans {
+            store.apply(.timeline(target, items: [.tool(imgOnly)], sequence: 1, reset: true, sessionID: "sess"))
+            _ = store.conversationState(for: target).completedToolFilePaths
+        }
+        let state = store.conversationState(for: target)
+        #expect(initialScans == 1)
+        #expect(state.completedToolFilePaths["img-tool"] == ["chart.html"])
+        #expect(state.completedToolFilePaths == fullScan([.tool(imgOnly)]))
+
+        // Same output + same file images -> 0 rescans.
+        #expect(measureScans { store.apply(.upsert(target, .tool(imgOnly), sequence: 2)) } == 0)
+
+        // Updating `images` while `output` stays unchanged -> rescans once and updates paths.
+        let updated = CompanionTool(id: "img-tool", name: "Render", summary: "chart",
+                                    output: nil, state: .completed, images: [.file("chart-v2.html")])
+        #expect(measureScans { store.apply(.upsert(target, .tool(updated), sequence: 3)) } == 1)
+        #expect(state.completedToolFilePaths["img-tool"] == ["chart-v2.html"])
+        #expect(state.completedToolFilePaths == fullScan([.tool(updated)]))
+
+        // Removing `.file` from `images` clears the entry.
+        let cleared = CompanionTool(id: "img-tool", name: "Render", summary: "chart",
+                                    output: nil, state: .completed, images: [.image("media-1")])
+        #expect(measureScans { store.apply(.upsert(target, .tool(cleared), sequence: 4)) } == 0)
+        #expect(state.completedToolFilePaths["img-tool"] == nil)
+        #expect(state.completedToolFilePaths == fullScan([.tool(cleared)]))
+    }
 }

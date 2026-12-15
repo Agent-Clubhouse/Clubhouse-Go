@@ -1445,6 +1445,7 @@
         "nestedValueProperties": {},
         "properties": {
           "chrome": "CompanionConversationChrome",
+          "completedToolFileImages": "[ String : [ String ] ]",
           "completedToolFilePaths": "[ String : [ String ] ]",
           "completedToolOutputs": "[ String : String ]",
           "hasDuplicateToolIDs": "Bool",

@@ -102,7 +102,8 @@ nonisolated struct CompanionConversations: Sendable {
     /// and maintained incrementally so unchanged completed tools are never rescanned (Refs #1239).
     private(set) var completedToolFilePaths: [String: [String]] = [:]
     @ObservationIgnored private var completedToolOutputs: [String: String] = [:]
-    @ObservationIgnored private var hasDuplicateToolIDs = false
+    @ObservationIgnored private var completedToolFileImages: [String: [String]] = [:]
+    @ObservationIgnored private var hasDuplicateToolIDs: Bool = false
     /// A change to one message's text/streaming state or a single tool upsert.
     enum NarrowUpdate { case delta(String), finished(String), reply(String, streaming: Bool), tool(CompanionTool) }
 
@@ -117,13 +118,21 @@ nonisolated struct CompanionConversations: Sendable {
         items.compactMap { if case .message(let message) = $0 { message.timestamp } else { nil } }.max()
     }
 
-    /// File references extracted from a single completed tool's output.
+    /// File references extracted from a single completed tool's output and any `.file` entries in `tool.images`.
     nonisolated static func completedFilePaths(for tool: CompanionTool) -> [String] {
         guard tool.state == .completed else { return [] }
-        let output = tool.output ?? ""
-        guard !output.isEmpty else { return [] }
+        let hasFileImage = tool.images.contains { if case .file = $0 { true } else { false } }
+        guard !(tool.output ?? "").isEmpty || hasFileImage else { return [] }
         CompanionStreamWork.record?(.completedToolPathScan)
         return CompanionContentReference.references(in: .tool(tool)).compactMap { reference in
+            guard case .file(let path) = reference else { return nil }
+            return path
+        }
+    }
+
+    private nonisolated static func fileImagePaths(in tool: CompanionTool) -> [String] {
+        guard !tool.images.isEmpty else { return [] }
+        return tool.images.compactMap { reference in
             guard case .file(let path) = reference else { return nil }
             return path
         }
@@ -194,16 +203,22 @@ nonisolated struct CompanionConversations: Sendable {
     private func updateCompletedToolFilePaths(for tool: CompanionTool) {
         guard tool.state == .completed else {
             completedToolOutputs.removeValue(forKey: tool.id)
+            completedToolFileImages.removeValue(forKey: tool.id)
             if completedToolFilePaths[tool.id] != nil {
                 completedToolFilePaths.removeValue(forKey: tool.id)
             }
             return
         }
         let output = tool.output ?? ""
-        if let existingOutput = completedToolOutputs[tool.id], existingOutput.utf8.elementsEqual(output.utf8) {
+        let fileImages = Self.fileImagePaths(in: tool)
+        if let existingOutput = completedToolOutputs[tool.id],
+           existingOutput.utf8.elementsEqual(output.utf8),
+           Self.sameUTF8Paths(completedToolFileImages[tool.id] ?? [], fileImages) {
             return
         }
         completedToolOutputs[tool.id] = output
+        if fileImages.isEmpty { completedToolFileImages.removeValue(forKey: tool.id) }
+        else { completedToolFileImages[tool.id] = fileImages }
         let paths = Self.completedFilePaths(for: tool)
         if paths.isEmpty {
             if completedToolFilePaths[tool.id] != nil {
@@ -215,9 +230,12 @@ nonisolated struct CompanionConversations: Sendable {
     }
 
     private func reconcileCompletedToolFilePaths(in items: [CompanionTimelineItem]) {
+        let canReuseCache = !hasDuplicateToolIDs
         var nextOutputs: [String: String] = [:]
+        var nextFileImages: [String: [String]] = [:]
         var nextPaths: [String: [String]] = [:]
         var seenToolIDs: Set<String> = []
+        var seenCompletedToolIDs: Set<String> = []
         var duplicates = false
         for item in items {
             guard case .tool(let tool) = item else { continue }
@@ -227,20 +245,31 @@ nonisolated struct CompanionConversations: Sendable {
                 // matching `CompanionHTMLThumbnailState.completedPaths(in:)` semantics.
                 continue
             }
+            let firstCompletedForID = seenCompletedToolIDs.insert(tool.id).inserted
             let output = tool.output ?? ""
-            if let existingOutput = completedToolOutputs[tool.id], existingOutput.utf8.elementsEqual(output.utf8) {
+            let fileImages = Self.fileImagePaths(in: tool)
+            if canReuseCache, firstCompletedForID,
+               let existingOutput = completedToolOutputs[tool.id],
+               existingOutput.utf8.elementsEqual(output.utf8),
+               Self.sameUTF8Paths(completedToolFileImages[tool.id] ?? [], fileImages) {
                 nextOutputs[tool.id] = existingOutput
+                if !fileImages.isEmpty { nextFileImages[tool.id] = fileImages }
                 if let existingPaths = completedToolFilePaths[tool.id] {
                     nextPaths[tool.id] = existingPaths
                 }
             } else {
                 nextOutputs[tool.id] = output
+                if fileImages.isEmpty { nextFileImages.removeValue(forKey: tool.id) }
+                else { nextFileImages[tool.id] = fileImages }
                 let paths = Self.completedFilePaths(for: tool)
                 if !paths.isEmpty { nextPaths[tool.id] = paths }
             }
         }
         hasDuplicateToolIDs = duplicates
-        completedToolOutputs = nextOutputs
+        // Never retain per-ID input caches when duplicate tool IDs were present: a later reload
+        // removing one occurrence must not reuse another occurrence's cached paths.
+        completedToolOutputs = duplicates ? [:] : nextOutputs
+        completedToolFileImages = duplicates ? [:] : nextFileImages
         if !Self.sameUTF8PathMap(completedToolFilePaths, nextPaths) {
             completedToolFilePaths = nextPaths
         }

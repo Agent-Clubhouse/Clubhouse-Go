@@ -248,4 +248,116 @@ import ClubhouseTransport
         try? await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(fullEventButtonBodies, 0, "Equatable CompanionFullEventPresenter must not invalidate CompanionFullEventButton on sibling status update")
     }
+
+    func testReplacementOpenURLAndRootPreviewHandlersTakeEffectImmediately() async throws {
+        final class ActionBox {
+            var trigger: ((URL) -> Void)?
+        }
+        struct ProbeView: View {
+            let box: ActionBox
+            @Environment(\.openURL) private var openURL
+            var body: some View {
+                let _ = { box.trigger = { url in openURL(url) } }()
+                Text("Probe")
+            }
+        }
+        struct HostView: View {
+            let store: CompanionStore
+            let target: CompanionTarget
+            let box: ActionBox
+            let generation: Int
+            let onExternal: (Int) -> Void
+            let onRootPreview: (Int) -> Void
+            var body: some View {
+                ProbeView(box: box)
+                    .companionContentPreviews(store: store, target: target)
+                    .environment(\.openURL, OpenURLAction { _ in onExternal(generation); return .handled })
+                    .environment(\.companionRootContentPreview, CompanionRootContentPreviewAction(
+                        open: { _ in onRootPreview(generation) },
+                        dismissForTarget: { _ in }
+                    ))
+            }
+        }
+
+        let store = CompanionStore(service: CompanionPreviewService())
+        defer { store.stop() }
+        let target = CompanionTarget(hostID: "host-a", projectID: "proj-0", agentID: "worker")
+        let box = ActionBox()
+        var externalHits: [Int] = []
+        var previewHits: [Int] = []
+
+        let controller = UIHostingController(rootView: HostView(
+            store: store, target: target, box: box, generation: 0,
+            onExternal: { externalHits.append($0) },
+            onRootPreview: { previewHits.append($0) }
+        ))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        controller.view.layoutIfNeeded()
+        try? await Task.sleep(for: .milliseconds(100))
+
+        // Replace parent OpenURLAction and companionRootContentPreview for the exact same store & target.
+        controller.rootView = HostView(
+            store: store, target: target, box: box, generation: 1,
+            onExternal: { externalHits.append($0) },
+            onRootPreview: { previewHits.append($0) }
+        )
+        controller.view.layoutIfNeeded()
+        try? await Task.sleep(for: .milliseconds(100))
+
+        let trigger = try XCTUnwrap(box.trigger)
+        trigger(try XCTUnwrap(URL(string: "https://example.com")))
+        trigger(try XCTUnwrap(URL(string: "Sources/App.swift")))
+        XCTAssertEqual(externalHits, [1], "Replacement OpenURLAction must be invoked")
+        XCTAssertEqual(previewHits, [1], "Replacement companionRootContentPreview must be invoked")
+    }
+
+    func testContentPreviewsRemovalReleasesExternalOpenURLCapture() async throws {
+        final class Token {}
+        struct Container: View {
+            let store: CompanionStore
+            let target: CompanionTarget
+            let mounted: Bool
+            let action: OpenURLAction
+            var body: some View {
+                Group {
+                    if mounted {
+                        Text("Mounted").companionContentPreviews(store: store, target: target)
+                    } else {
+                        Text("Unmounted")
+                    }
+                }
+                .environment(\.openURL, action)
+            }
+        }
+
+        let store = CompanionStore(service: CompanionPreviewService())
+        defer { store.stop() }
+        let target = CompanionTarget(hostID: "host-a", projectID: "proj-0", agentID: "worker")
+
+        weak var weakToken: Token?
+        let controller: UIHostingController<Container> = {
+            let token = Token()
+            weakToken = token
+            let action = OpenURLAction { _ in _ = token; return .handled }
+            return UIHostingController(rootView: Container(store: store, target: target, mounted: true, action: action))
+        }()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        controller.view.layoutIfNeeded()
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertNotNil(weakToken)
+
+        controller.rootView = Container(store: store, target: target, mounted: false, action: OpenURLAction { _ in .handled })
+        controller.view.layoutIfNeeded()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while weakToken != nil, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertNil(weakToken, "Removing CompanionContentPreviews must not retain the previous OpenURLAction closure")
+    }
 }
