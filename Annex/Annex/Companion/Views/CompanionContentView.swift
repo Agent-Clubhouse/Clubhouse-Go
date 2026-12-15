@@ -445,7 +445,7 @@ private struct CompanionContentPreviews: ViewModifier {
                   let store, ObjectIdentifier(store) == originScope.storeIdentity else { return nil }
             return await store.imageData(image, target: originScope.target)
         }
-        let computerName: String = store.host(for: target)?.name ?? "Computer"
+        let computerName: String = store.hostMetadata(for: target)?.name ?? "Computer"
         let source = CompanionContentPresenter.ActionSource(
             storeIdentity: ObjectIdentifier(store),
             target: target,
@@ -534,7 +534,7 @@ private struct CompanionContentPreviews: ViewModifier {
                 if !keys.isEmpty { relayBox.current?.htmlState.invalidate(keys) }
             }
             .onChange(of: target) { _, _ in invalidateDetails() }
-            .onChange(of: store.host(for: target)?.contentPermissionScope) { _, _ in invalidateDetails() }
+            .onChange(of: store.hostMetadata(for: target)?.contentPermissionScope) { _, _ in invalidateDetails() }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                 relayBox.current?.clearDetails()
             }
@@ -695,9 +695,9 @@ private struct CompanionContentPage: View {
             if CompanionMarkdownFilePreview.isMarkdown(content) {
                 CompanionMarkdownFileView(text: text, line: reference.markdownLineTarget?.line, truncated: content.truncated)
             } else if content.permitsScriptedHTML, CompanionHTMLPreviewPolicy.enabled, CompanionHTMLPreviewPolicy.isHTML(content) {
-                CompanionHTMLFileView(content: content, identity: store.host(for: target)?.contentPermissionScope.map {
+                CompanionHTMLFileView(content: content, identity: store.hostMetadata(for: target)?.contentPermissionScope.map {
                     .init(hostID: target.hostID, pairingScope: $0, projectID: target.projectID, desktopPath: content.desktopPath)
-                }, origin: "\(store.host(for: target)?.name ?? "Computer") • \(store.agent(for: target)?.name ?? target.agentID)")
+                }, origin: "\(store.hostMetadata(for: target)?.name ?? "Computer") • \(store.agent(for: target)?.name ?? target.agentID)")
             } else if CompanionSyntaxPreview.extensions.contains((content.name as NSString).pathExtension.lowercased()) || (content.name as NSString).pathExtension.lowercased() == "csv" {
                 CompanionStructuredFileView(content: content)
             } else {
@@ -773,7 +773,7 @@ private struct CompanionContentPage: View {
                     Text("\(content.typeLabel) • \(content.sizeLabel)")
                         .font(.caption).foregroundStyle(.secondary)
                         .accessibilityIdentifier("companion-content-metadata")
-                    Text("\(store.host(for: target)?.name ?? "Computer") • \(store.agent(for: target)?.name ?? target.agentID)")
+                    Text("\(store.hostMetadata(for: target)?.name ?? "Computer") • \(store.agent(for: target)?.name ?? target.agentID)")
                         .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                         .accessibilityIdentifier("companion-content-origin")
                 }

@@ -17,7 +17,7 @@ struct CompanionSleepAction: View {
                 CompanionUIActions.record(.refreshSleepState, on: screen)
                 Task { await store.refreshSleepState(target) }
             }
-                .disabled(store.sleepRefreshes.contains(target) || store.host(for: target)?.connection.canOperate != true)
+                .disabled(store.sleepRefreshes.contains(target) || store.hostMetadata(for: target)?.connection.canOperate != true)
                 .accessibilityIdentifier("agent-sleep-refresh")
         } else if store.canSleep(target) {
             Button(title, systemImage: "moon") {
@@ -42,7 +42,7 @@ struct CompanionSleepConfirmation: ViewModifier {
             }
             Button("Cancel", role: .cancel) { CompanionUIActions.record(.cancel, on: screen) }
         } message: {
-            Text("This stops the agent's session on \(store.host(for: target)?.name ?? "the computer"). Wait for Sleeping before changing its provider. Starting again is a separate action.")
+            Text("This stops the agent's session on \(store.hostMetadata(for: target)?.name ?? "the computer"). Wait for Sleeping before changing its provider. Starting again is a separate action.")
         }
     }
 }
