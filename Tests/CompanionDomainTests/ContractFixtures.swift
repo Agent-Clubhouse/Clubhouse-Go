@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import AnnexTestSupport
 @testable import ClubhouseTransport
 @testable import CompanionDomain
 
@@ -9,7 +10,7 @@ enum ContractFixtures {
     static let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .appending(path: "Fixtures/AnnexContract", directoryHint: .isDirectory)
     static func json(_ name: String) throws -> AnnexJSON {
-        try JSONDecoder().decode(AnnexJSON.self, from: Data(contentsOf: directory.appending(path: name)))
+        try AnnexContractFixtureCache.shared.json(at: directory.appending(path: name))
     }
     static func body(_ name: String, _ key: String? = nil) throws -> AnnexJSON {
         let value = try json(name)

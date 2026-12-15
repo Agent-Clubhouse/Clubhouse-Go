@@ -203,6 +203,7 @@
     "Tests/CompanionDomainTests/WakeFirstMessageChoiceTests.swift"
   ],
   "support": [
+    "Tests/ClubhouseTransportTests/Support/AnnexContractFixtureCache.swift",
     "Annex/Info.plist",
     "scripts/testflight.sh",
     "Tests/Fixtures/AnnexContract/SOURCE.json",
@@ -351,6 +352,7 @@
     "Tests/ClubhouseTransportTests/Fixtures/ws-server.mjs"
   ],
   "transport_tests": [
+    "Tests/ClubhouseTransportTests/AnnexContractFixtureCacheTests.swift",
     "Tests/ClubhouseTransportTests/AnnexContractFrameLimitTests.swift",
     "Tests/ClubhouseTransportTests/AnnexContractProjectLinksTests.swift",
     "Tests/ClubhouseTransportTests/AnnexContractValues.swift",
