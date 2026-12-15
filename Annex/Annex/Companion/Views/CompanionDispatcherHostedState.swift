@@ -166,7 +166,7 @@ struct CompanionDispatcherHostedView: View {
                     case .project(let project):
                         CompanionProjectPage(store: store, preferences: preferences, project: project,
                                              onNewAgent: { state.actions.newAgent($0) })
-                            .companionTheme(preferences.theme(forHost: project.hostID, hosts: store.hosts))
+                            .companionTheme(preferences.theme(forHost: project.hostID, metadata: store.hostMetadata(forHostID: project.hostID)))
                             .companionVoiceReturnInset()
                     }
                 }
@@ -213,7 +213,7 @@ private struct CompanionDispatcherHostedRootBody: View {
                                                       readingBookmarkOverride: nil,
                                                       hasExternalLeadingControls: true).equatable()
                         }
-                        .companionTheme(preferences.theme(forHost: agent.id.hostID, hosts: store.hosts))
+                        .companionTheme(preferences.theme(forHost: agent.id.hostID, metadata: store.hostMetadata(for: agent.id)))
                         .environment(\.companionDispatcherFocus, .init(request: visible ? state.composerFocus : nil, handled: { id in
                             state.actions.clearComposerFocus(id)
                         }))
@@ -238,7 +238,11 @@ private struct CompanionDispatcherHostedRootBody: View {
                 .accessibilityHidden(!visible)
             }
         }
-        CompanionDispatcherSwitcher(desktops: state.dispatcherDesktops, hosts: store.hosts,
+        let dispatcherAgents = Dictionary(uniqueKeysWithValues: state.dispatcherDesktops.compactMap { desktop -> (String, CompanionAgent)? in
+            guard let target = desktop.target, let agent = store.agent(for: target) else { return nil }
+            return (desktop.id, agent)
+        })
+        CompanionDispatcherSwitcher(desktops: state.dispatcherDesktops, dispatcherAgents: dispatcherAgents,
             selectedHostID: selectedHostID, replies: state.unreadHostIDs,
             select: { state.actions.selectDesktop($0) },
             openSettings: { state.actions.openSettings() }) {
@@ -272,11 +276,11 @@ private struct CompanionDispatcherHostedDestination: View {
                                           readingBookmarkOverride: nil,
                                           hasExternalLeadingControls: false).equatable()
             }
-            .companionTheme(preferences.theme(forHost: agent.id.hostID, hosts: store.hosts))
+            .companionTheme(preferences.theme(forHost: agent.id.hostID, metadata: store.hostMetadata(for: agent.id)))
             // The composer owns the bottom edge in a chat, as in Messages.
             .toolbar(.hidden, for: .tabBar)
             .id(target)
-        } else if store.isAgentLoading(target), let host = store.host(for: target) {
+        } else if store.isAgentLoading(target), let host = store.hostMetadata(for: target) {
             Group {
                 switch host.connection {
                 case .offline, .failed:

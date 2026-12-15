@@ -90,6 +90,10 @@ struct CompanionNavigation {
         hosts.first { $0.id == dispatcherHostID }?.dispatcherDisplayName
             ?? dispatcherDesktops.first { $0.id == dispatcherHostID }?.displayName ?? CompanionDispatcher.name
     }
+    func dispatcherTitle(metadata: CompanionHostMetadata?) -> String {
+        metadata?.dispatcherDisplayName
+            ?? dispatcherDesktops.first { $0.id == dispatcherHostID }?.displayName ?? CompanionDispatcher.name
+    }
     var visibleAgent: CompanionTarget? { paths[tab]?.last?.agent ?? (tab == .dispatcher && (paths[tab] ?? []).isEmpty ? dispatcherTarget : nil) }
     mutating func interact() { awaitingFirstReport = false; pendingDispatcherLink = nil }
 

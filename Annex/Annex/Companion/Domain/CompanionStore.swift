@@ -9,13 +9,93 @@ import Observation
     nonisolated deinit {}
     var hosts: [CompanionHost] = [] {
         didSet {
+            rawHosts = hosts
             let present = !hosts.isEmpty
             if hasHosts != present { hasHosts = present }
+            synchronizeHostObservationStates()
             reconcileFileStatHosts(previous: oldValue); rebuildProjectCatalog()
         }
     }
+    /// Non-observable mirror of `hosts` so lazy per-host/per-agent slices seed without subscribing to `hosts`.
+    @ObservationIgnored private var rawHosts: [CompanionHost] = []
+    @ObservationIgnored private var hostStates: [String: CompanionHostState] = [:]
+    @ObservationIgnored private var agentStates: [CompanionTarget: CompanionAgentState] = [:]
     /// Narrow presence flag so root overlays do not re-evaluate on every agent status or catalog update (#1204).
     private(set) var hasHosts: Bool = false
+    /// Narrow host ID list, theme summaries, helper labels, badge count, and waiting agents for root/chat chrome.
+    private(set) var hostIDs: [String] = []
+    private(set) var hostThemes: [CompanionHostThemeEntry] = []
+    private(set) var helperRoutingLabelsByHost: [String: CompanionHelperRouting.Labels] = [:]
+    private(set) var needsYouBannerAgents: [CompanionNeedsYouBannerAgent] = []
+    private(set) var needsYouBadgeCount: Int = 0
+    private(set) var dispatcherNeedsYouBadgeCount: Int = 0
+
+    func hostState(forHostID hostID: String) -> CompanionHostState {
+        if let state = hostStates[hostID] { return state }
+        let host = rawHosts.first { $0.id == hostID }
+        let state = CompanionHostState(host: host, allHosts: rawHosts)
+        hostStates[hostID] = state
+        return state
+    }
+
+    func agentState(for target: CompanionTarget) -> CompanionAgentState {
+        if let state = agentStates[target] { return state }
+        let host = rawHosts.first { $0.id == target.hostID }
+        let state = CompanionAgentState(target: target, host: host)
+        agentStates[target] = state
+        return state
+    }
+
+    func hostMetadata(forHostID hostID: String) -> CompanionHostMetadata? {
+        hostState(forHostID: hostID).metadata
+    }
+
+    func hostMetadata(for target: CompanionTarget) -> CompanionHostMetadata? {
+        hostState(forHostID: target.hostID).metadata
+    }
+
+    func senderResolver(for target: CompanionTarget) -> CompanionSenderResolver {
+        hostState(forHostID: target.hostID).senderResolver
+    }
+
+    private func synchronizeHostObservationStates() {
+        let hostsByID = Dictionary(rawHosts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for (hostID, state) in hostStates {
+            state.update(host: hostsByID[hostID], allHosts: rawHosts)
+        }
+        for (target, state) in agentStates {
+            state.update(target: target, host: hostsByID[target.hostID])
+        }
+        let nextHostIDs = rawHosts.map(\.id)
+        if hostIDs != nextHostIDs { hostIDs = nextHostIDs }
+        let nextThemes = rawHosts.map(CompanionHostThemeEntry.init)
+        if hostThemes != nextThemes { hostThemes = nextThemes }
+        let nextLabels = Dictionary(rawHosts.map { ($0.id, $0.helperRoutingLabels) }, uniquingKeysWith: { first, _ in first })
+        if helperRoutingLabelsByHost != nextLabels { helperRoutingLabelsByHost = nextLabels }
+        var nextBanner: [CompanionNeedsYouBannerAgent] = []
+        var nextBadge = 0
+        var nextDispatcherBadge = 0
+        let now = Date()
+        for host in rawHosts {
+            let agents = host.allAgents
+            for agent in agents where agent.status.needsYou {
+                nextBanner.append(.init(id: agent.id, name: agent.name, status: agent.status))
+                if host.connection.canOperate { nextBadge += 1 }
+            }
+            if host.connection.canOperate {
+                let helpers = helperRequests(on: host, now: now)
+                let grants = grantRequests(on: host, now: now)
+                nextBadge += helpers.count + grants.count + host.dispatcherHelperPermissions.count
+                let dispatcherTarget = host.dispatcher?.liveAgent?.id
+                nextDispatcherBadge += (host.dispatcher?.liveAgent?.status.needsYou == true ? 1 : 0)
+                    + helpers.filter { $0.agentTarget == dispatcherTarget }.count
+                    + grants.filter { $0.agentTarget == dispatcherTarget }.count
+            }
+        }
+        if needsYouBannerAgents != nextBanner { needsYouBannerAgents = nextBanner }
+        if needsYouBadgeCount != nextBadge { needsYouBadgeCount = nextBadge }
+        if dispatcherNeedsYouBadgeCount != nextDispatcherBadge { dispatcherNeedsYouBadgeCount = nextDispatcherBadge }
+    }
     /// Initial empty storage is unknown; an actual empty report is authoritative.
     private(set) var hasReceivedHostReport = false
     @ObservationIgnored private(set) var cachedProjectCatalog: CompanionProjectCatalog = .init()
@@ -363,23 +443,27 @@ import Observation
 
     /// Whether a terminal entry point shows, and whether it can open now (`terminal` v1).
     func terminalAvailability(_ scope: CompanionTerminalScope) -> CompanionTerminalAvailability {
-        .of(scope, host: hosts.first { $0.id == scope.hostID })
+        let hostState = hostState(forHostID: scope.hostID)
+        let metadata = hostState.metadata
+        let targetAgent = scope.agent.flatMap { agent(for: $0) }
+        let hasProject = hostState.projectNames[scope.projectID] != nil
+        return .of(scope, metadata: metadata, agent: targetAgent, hasProject: hasProject)
     }
     /// A terminal on the desktop, not yet started.
     func makeTerminal(_ scope: CompanionTerminalScope) throws -> CompanionTerminalSession {
         let host = hosts.first { $0.id == scope.hostID }
         return CompanionTerminalSession(scope: scope, title: CompanionTerminalSession.title(for: scope, host: host), channel: try service.terminal(scope))
     }
-    func agent(for target: CompanionTarget) -> CompanionAgent? { host(for: target)?.agent(for: target) }
+    func agent(for target: CompanionTarget) -> CompanionAgent? { agentState(for: target).agent }
     /// Navigation must not call an unknown target unavailable while its desktop is still synchronizing.
     func isAgentLoading(_ target: CompanionTarget) -> Bool {
-        guard let host = host(for: target) else { return false }
+        guard let host = hostMetadata(for: target) else { return false }
         guard agent(for: target) == nil else { return false }
-        if host.isDispatcher(target), host.dispatcher?.enabled == false { return false }
-        return !host.hasLoadedCatalog || !host.connection.canOperate || (host.isDispatcher(target) && host.dispatcher?.isLoading == true)
+        if host.isDispatcher(target), !host.dispatcherEnabled { return false }
+        return !host.hasLoadedCatalog || !host.connection.canOperate || (host.isDispatcher(target) && host.dispatcherIsLoading)
     }
     /// The target is its desktop's Dispatcher, by the project id the desktop gives it.
-    func isDispatcher(_ target: CompanionTarget) -> Bool { host(for: target)?.isDispatcher(target) == true }
+    func isDispatcher(_ target: CompanionTarget) -> Bool { hostMetadata(for: target)?.isDispatcher(target) == true }
     @ObservationIgnored private var timelineProjections: [CompanionTarget: CompanionTimelineProjection] = [:]
     func timelineProjection(for target: CompanionTarget) -> CompanionTimelineProjection {
         if let projection = timelineProjections[target] { return projection }
@@ -404,8 +488,10 @@ import Observation
     }
 
     func conversation(for target: CompanionTarget) -> CompanionConversation { conversationState(for: target).snapshot }
+    /// Non-subscribing item count for telemetry/diagnostics so body instrumentation never subscribes to `chrome`.
+    func untrackedItemCount(for target: CompanionTarget) -> Int { conversations[target]?.items.count ?? 0 }
     func canOperate(_ target: CompanionTarget) -> Bool {
-        !isShutDown && !dispatcherRecoveryUnknown.contains(target) && !hasPendingExecutionPolicyUpdate(target) && settingsMutationOwners[target] == nil && !sleepRequests.contains(target) && !hasPendingProviderAction(target) && host(for: target)?.connection.canOperate == true && !conversationDecisions(for: target).requiresResync && !conversationDecisions(for: target).isLoading
+        !isShutDown && !dispatcherRecoveryUnknown.contains(target) && !hasPendingExecutionPolicyUpdate(target) && settingsMutationOwners[target] == nil && !sleepRequests.contains(target) && !hasPendingProviderAction(target) && hostMetadata(for: target)?.connection.canOperate == true && !conversationDecisions(for: target).requiresResync && !conversationDecisions(for: target).isLoading
     }
     func canWake(_ target: CompanionTarget) -> Bool {
         return canOperate(target) && !pendingCommands.contains(target) && agent(for: target)?.capabilities.contains(.wake) == true
@@ -418,7 +504,7 @@ import Observation
     func mayWake(_ target: CompanionTarget) -> Bool {
         guard !sleepRequests.contains(target), !hasPendingProviderAction(target), !hasPendingExecutionPolicyUpdate(target) else { return false }
         guard let agent = agent(for: target), !agent.isQuick, agent.status == .sleeping || agent.status == .stopped else { return false }
-        return host(for: target)?.connection.canOperate == true && !pendingCommands.contains(target)
+        return hostMetadata(for: target)?.connection.canOperate == true && !pendingCommands.contains(target)
             && (!conversationChrome(for: target).isLoaded || agent.capabilities.contains(.wake))
     }
     func wake(_ target: CompanionTarget, _ choice: CompanionWakeChoice = .wake) async {
@@ -481,7 +567,7 @@ import Observation
     }
     func fileStatScope(for target: CompanionTarget, roots: CompanionContentRoots? = nil, sessionID: String? = nil) -> CompanionFileStatScope? {
         guard !isShutDown, !fileStatPairingsInFlight.contains(target.hostID), let trust = fileStatTrust[target.hostID],
-              let host = host(for: target), host.canStatFiles, host.richContentAvailable == true else { return nil }
+              let host = hostMetadata(for: target), host.canStatFiles, host.richContentAvailable == true else { return nil }
         let context = fileStatContexts[target] ?? .init()
         return .init(target: target, sessionID: sessionID ?? context.sessionID, roots: roots ?? context.roots,
                      epoch: host.controlEpoch, trust: trust, context: context)
@@ -700,9 +786,9 @@ import Observation
             return try await service.content(reference, target: target)
         })
     }
-    func richContentAvailable(for target: CompanionTarget) -> Bool { host(for: target)?.richContentAvailable == true }
+    func richContentAvailable(for target: CompanionTarget) -> Bool { hostMetadata(for: target)?.richContentAvailable == true }
     func richContentUnavailableMessage(for target: CompanionTarget) -> String {
-        let host = host(for: target)
+        let host = hostMetadata(for: target)
         return CompanionContentReference.richContentUnavailableMessage(hostName: host?.name ?? "your computer", enabled: host?.richContentAvailable)
     }
     func contentRoots(for target: CompanionTarget) -> CompanionContentRoots {
@@ -715,8 +801,8 @@ import Observation
 
     /// Limits for the attach button. It shows only when the desktop takes uploads and the agent's live session takes images.
     func attachmentLimits(for target: CompanionTarget) -> CompanionAttachmentLimits? {
-        guard let limits = host(for: target)?.attachments, agent(for: target)?.capabilities.contains(.images) == true,
-              imagesRefused[target] != (conversationChrome(for: target).sessionID ?? "") else { return nil }
+        guard let limits = hostMetadata(for: target)?.attachments, agent(for: target)?.capabilities.contains(.images) == true,
+              imagesRefused[target] != (conversationDecisions(for: target).sessionID ?? "") else { return nil }
         return limits
     }
     func addAttachments(_ images: [CompanionImageAttachment], to target: CompanionTarget) {
@@ -1035,7 +1121,7 @@ import Observation
     }
 
     func canSleep(_ target: CompanionTarget) -> Bool {
-        return canOperate(target) && !pendingCommands.contains(target) && host(for: target)?.canStopAgents == true
+        return canOperate(target) && !pendingCommands.contains(target) && hostMetadata(for: target)?.canStopAgents == true
             && agent(for: target).map { !$0.isQuick && $0.isSleepingOnDesktop == false } == true
     }
     func sleepAgent(_ target: CompanionTarget) async {
@@ -1280,7 +1366,7 @@ import Observation
     }
 
     /// Older desktops take one-off decisions only; "Allow always" and the like are chosen there.
-    func canAnswerPersistentApprovals(_ target: CompanionTarget) -> Bool { host(for: target)?.canAnswerPersistentApprovals == true }
+    func canAnswerPersistentApprovals(_ target: CompanionTarget) -> Bool { hostMetadata(for: target)?.canAnswerPersistentApprovals == true }
 
     // MARK: Model, effort and permission level (#155)
 
@@ -1777,7 +1863,7 @@ import Observation
 
     /// Settings are offered for durable agents on desktops that support them.
     func canEditSettings(_ target: CompanionTarget) -> Bool {
-        host(for: target)?.canEditSettings == true && agent(for: target).map { !$0.isQuick } == true
+        hostMetadata(for: target)?.canEditSettings == true && agent(for: target).map { !$0.isQuick } == true
 
     }
     /// Cross-entry mutation admission, independent of whether chat has loaded.
@@ -2255,12 +2341,12 @@ import Observation
         !dispatcherRecoveryUnknown.contains(where: { $0.hostID == hostID }) && canReadDispatcherSettings(hostID: hostID)
     }
     private func canReadDispatcherSettings(hostID: String) -> Bool {
-        guard let host = hosts.first(where: { $0.id == hostID }) else { return false }
-        return host.canEditDispatcherSettings && host.dispatcher?.enabled == true
+        guard let host = hostMetadata(forHostID: hostID) else { return false }
+        return host.canEditDispatcherSettings && host.dispatcherEnabled
     }
     /// The last settings the desktop sent, kept current by the service.
     func dispatcherSettings(hostID: String) -> CompanionDispatcherSettings? {
-        hosts.first { $0.id == hostID }?.dispatcherSettings
+        hostState(forHostID: hostID).dispatcherSettings
     }
     func loadDispatcherSettings(hostID: String) async throws -> CompanionDispatcherSettings {
         guard canReadDispatcherSettings(hostID: hostID) else { throw CompanionServiceError.unavailable(CompanionDispatcherSettings.updateDesktop) }

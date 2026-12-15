@@ -506,8 +506,7 @@ extension CompanionStore {
 
     /// Chat shows the same waiting rows as Needs you, scoped to this agent's full desktop/project identity.
     func grantRequests(for target: CompanionTarget, now: Date = Date()) -> [CompanionGrantRequest] {
-        guard let host = host(for: target), host.connection.canOperate else { return [] }
-        return grantRequests(on: host, now: now).filter { $0.agentTarget == target }
+        agentState(for: target).grantRequests.filter { !$0.isExpired(at: now) }
     }
 
     /// A desktop's waiting helper requests, when it can take answers: unexpired ones whose agent is listed.

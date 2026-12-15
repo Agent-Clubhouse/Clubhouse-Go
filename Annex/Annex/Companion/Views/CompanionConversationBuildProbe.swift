@@ -14,6 +14,8 @@
     static var recordFullEventButton: (() -> Void)?
     /// An approval card body (Refs #1239).
     static var recordApprovalCard: ((String) -> Void)?
+    /// `CompanionRootView.body` evaluation count (Refs #1261).
+    static var recordRoot: (() -> Void)?
     /// A voice call card's body, with the text it shows (#1033).
     static var recordVoiceCall: ((CompanionVoiceCallCard) -> Void)?
     /// A worker render receipt published to the transcript (#959): snapshot keys only, never source text.

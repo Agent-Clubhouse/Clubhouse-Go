@@ -90,7 +90,7 @@ struct CompanionConversationPendingDecisions: View, Equatable {
             CompanionComposerApprovalReviewSheet(store: store, target: target, selection: $review)
                 .environment(\.companionRootContentPreview, nil)
         }
-        .onChange(of: store.host(for: target)?.controlEpoch) { _, _ in resetPresentation() }
+        .onChange(of: store.hostMetadata(for: target)?.controlEpoch) { _, _ in resetPresentation() }
         .onChange(of: store.conversationDecisions(for: target).sessionID) { _, _ in resetPresentation() }
         .onChange(of: pendingIDs, initial: true) { _, new in
             if let added = store.takeDecisionAnnouncement(new, for: target),

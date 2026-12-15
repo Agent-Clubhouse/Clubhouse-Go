@@ -17,7 +17,7 @@ struct CompanionSleepAction: View {
                 CompanionUIActions.record(.refreshSleepState, on: screen)
                 Task { await store.refreshSleepState(target) }
             }
-                .disabled(store.sleepRefreshes.contains(target) || store.host(for: target)?.connection.canOperate != true)
+                .disabled(store.sleepRefreshes.contains(target) || store.hostMetadata(for: target)?.connection.canOperate != true)
                 .accessibilityIdentifier("agent-sleep-refresh")
         } else if store.canSleep(target) {
             Button(title, systemImage: "moon") {

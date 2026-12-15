@@ -1,0 +1,144 @@
+import Foundation
+import Observation
+
+/// Narrow per-host metadata slice observed by an open chat, composer, footer, and content previews.
+/// Excludes per-agent status/activity/subtitle churn so bystander ticks never invalidate open chats.
+nonisolated struct CompanionHostMetadata: Equatable, Sendable {
+    var id: String
+    var name: String
+    var connection: CompanionConnection
+    var controlEpoch: String?
+    var hasLoadedCatalog: Bool
+    var theme: CompanionDesktopTheme?
+    var richContentAvailable: Bool?
+    var canStatFiles: Bool
+    var contentPermissionScope: String?
+    var attachments: CompanionAttachmentLimits?
+    var canAnswerPersistentApprovals: Bool
+    var canEditSettings: Bool
+    var canEditDispatcherSettings: Bool
+    var canStopAgents: Bool
+    var canSetContextWindow: Bool
+    var canUpdateApp: Bool
+    var canAnswerGrantRequests: Bool
+    var terminal: CompanionTerminalSupport?
+    var dispatcherProjectID: String?
+    var dispatcherAgentID: CompanionTarget?
+    var dispatcherEnabled: Bool
+    var dispatcherIsLoading: Bool
+    var dispatcherDisplayName: String
+
+    init(_ host: CompanionHost) {
+        id = host.id
+        name = host.name
+        connection = host.connection
+        controlEpoch = host.controlEpoch
+        hasLoadedCatalog = host.hasLoadedCatalog
+        theme = host.theme
+        richContentAvailable = host.richContentAvailable
+        canStatFiles = host.canStatFiles
+        contentPermissionScope = host.contentPermissionScope
+        attachments = host.attachments
+        canAnswerPersistentApprovals = host.canAnswerPersistentApprovals
+        canEditSettings = host.canEditSettings
+        canEditDispatcherSettings = host.canEditDispatcherSettings
+        canStopAgents = host.canStopAgents
+        canSetContextWindow = host.canSetContextWindow
+        canUpdateApp = host.canUpdateApp
+        canAnswerGrantRequests = host.canAnswerGrantRequests
+        terminal = host.terminal
+        dispatcherProjectID = host.dispatcher?.projectID
+        dispatcherAgentID = host.dispatcher?.agent?.id
+        dispatcherEnabled = host.dispatcher?.enabled == true
+        dispatcherIsLoading = host.dispatcher?.isLoading == true
+        dispatcherDisplayName = host.dispatcherDisplayName
+    }
+
+    func isDispatcher(_ target: CompanionTarget) -> Bool {
+        target.hostID == id && dispatcherProjectID == target.projectID
+    }
+}
+
+/// Minimal per-host theme summary so root theme calculation ignores bystander agent churn.
+nonisolated struct CompanionHostThemeEntry: Equatable, Sendable {
+    var id: String
+    var isConnected: Bool
+    var theme: CompanionDesktopTheme?
+
+    init(_ host: CompanionHost) {
+        id = host.id
+        isConnected = host.connection == .connected
+        theme = host.theme
+    }
+}
+
+/// Minimal waiting-agent projection for `otherAgentBanner` in an open chat.
+/// Only includes agents whose `status.needsYou` is true, so idle/working churn never invalidates it.
+nonisolated struct CompanionNeedsYouBannerAgent: Identifiable, Equatable, Sendable {
+    var id: CompanionTarget
+    var name: String
+    var status: CompanionAgentStatus
+}
+
+/// Per-host observable slice lazily created by `CompanionStore` for open views.
+/// Separates host metadata, project names, Dispatcher settings, and static sender identities from `store.hosts`.
+@MainActor @Observable final class CompanionHostState {
+    // Value snapshots only; reviewed in docs/isolated-deinit.md.
+    nonisolated deinit {}
+
+    private(set) var metadata: CompanionHostMetadata?
+    private(set) var projectNames: [String: String]
+    private(set) var dispatcherSettings: CompanionDispatcherSettings?
+    private(set) var senderResolver: CompanionSenderResolver
+
+    init(host: CompanionHost?, allHosts: [CompanionHost]) {
+        metadata = host.map(CompanionHostMetadata.init)
+        projectNames = Self.makeProjectNames(host)
+        dispatcherSettings = host?.dispatcherSettings
+        senderResolver = CompanionSenderResolver(host: host, hosts: allHosts)
+    }
+
+    func update(host: CompanionHost?, allHosts: [CompanionHost]) {
+        let nextMetadata = host.map(CompanionHostMetadata.init)
+        if metadata != nextMetadata { metadata = nextMetadata }
+        let nextProjectNames = Self.makeProjectNames(host)
+        if projectNames != nextProjectNames { projectNames = nextProjectNames }
+        let nextSettings = host?.dispatcherSettings
+        if dispatcherSettings != nextSettings { dispatcherSettings = nextSettings }
+        let nextResolver = CompanionSenderResolver(host: host, hosts: allHosts)
+        if senderResolver != nextResolver { senderResolver = nextResolver }
+    }
+
+    private static func makeProjectNames(_ host: CompanionHost?) -> [String: String] {
+        guard let host else { return [:] }
+        return Dictionary(host.projects.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+    }
+}
+
+/// Per-agent observable slice lazily created by `CompanionStore` for open chats and controls.
+/// Updates only when this target's own `CompanionAgent` or grant requests change.
+@MainActor @Observable final class CompanionAgentState {
+    // Value snapshots only; reviewed in docs/isolated-deinit.md.
+    nonisolated deinit {}
+
+    private(set) var agent: CompanionAgent?
+    private(set) var grantRequests: [CompanionGrantRequest]
+
+    init(target: CompanionTarget, host: CompanionHost?) {
+        let currentAgent = host?.agent(for: target)
+        agent = currentAgent
+        grantRequests = Self.makeGrantRequests(target: target, host: host, agentPresent: currentAgent != nil)
+    }
+
+    func update(target: CompanionTarget, host: CompanionHost?) {
+        let nextAgent = host?.agent(for: target)
+        if agent != nextAgent { agent = nextAgent }
+        let nextGrants = Self.makeGrantRequests(target: target, host: host, agentPresent: nextAgent != nil)
+        if grantRequests != nextGrants { grantRequests = nextGrants }
+    }
+
+    private static func makeGrantRequests(target: CompanionTarget, host: CompanionHost?, agentPresent: Bool) -> [CompanionGrantRequest] {
+        guard let host, host.connection.canOperate, host.canAnswerGrantRequests, agentPresent else { return [] }
+        return host.grantRequests.filter { $0.agentTarget == target && (!$0.isAppUpdate || host.canUpdateApp) }
+    }
+}

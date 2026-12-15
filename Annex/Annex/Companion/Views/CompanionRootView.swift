@@ -81,14 +81,14 @@ struct CompanionRootView: View {
         rootActions(tabContent)
         .fullScreenCover(item: $terminal, onDismiss: resumeDispatcherLaunch) { scope in
             CompanionTerminalScreenView(store: store, scope: scope)
-                .companionTheme(preferences.theme(forHost: scope.hostID, hosts: store.hosts))
+                .companionTheme(preferences.theme(forHost: scope.hostID, metadata: store.hostMetadata(forHostID: scope.hostID)))
         }
         .fullScreenCover(item: $review, onDismiss: resumeDispatcherLaunch) { launch in
-            CompanionReviewView(store: store, launch: launch, theme: { [store, preferences] in preferences.theme(forHost: $0.hostID, hosts: store.hosts) }) { target in
+            CompanionReviewView(store: store, launch: launch, theme: { [store, preferences] in preferences.theme(forHost: $0.hostID, metadata: store.hostMetadata(forHostID: $0.hostID)) }) { target in
                 review = nil
                 open(target)
             }
-            .companionTheme(preferences.sharedTheme(hosts: store.hosts))
+            .companionTheme(preferences.sharedTheme(hostThemes: store.hostThemes))
             .environment(\.companionVoiceReturn, nil)
             .environment(\.companionRootContentPreview, nil)
         }
@@ -97,20 +97,20 @@ struct CompanionRootView: View {
                                  archiveRoots: request.archiveRoots, loaded: request.loaded) {
                 contentPreview = nil
             }
-            .companionTheme(preferences.theme(forHost: request.target.hostID, hosts: store.hosts))
+            .companionTheme(preferences.theme(forHost: request.target.hostID, metadata: store.hostMetadata(forHostID: request.target.hostID)))
             .interactiveDismissDisabled(false)
         }
         .sheet(item: $spawnLaunch, onDismiss: resumeDispatcherLaunch) { launch in
             CompanionSpawnSheet(store: store, initialProject: launch.project, initialHostID: launch.hostID)
-                .companionTheme(preferences.theme(forHost: launch.project.hostID, hosts: store.hosts))
+                .companionTheme(preferences.theme(forHost: launch.project.hostID, metadata: store.hostMetadata(forHostID: launch.project.hostID)))
         }
         .sheet(item: $settingsTarget, onDismiss: resumeDispatcherLaunch) { target in
             CompanionAgentSettingsSheet(store: store, target: target)
-                .companionTheme(preferences.theme(forHost: target.hostID, hosts: store.hosts))
+                .companionTheme(preferences.theme(forHost: target.hostID, metadata: store.hostMetadata(forHostID: target.hostID)))
         }
         .sheet(item: $detailsTarget, onDismiss: resumeDispatcherLaunch) { target in
             CompanionAgentDetailsSheet(store: store, target: target)
-                .companionTheme(preferences.theme(forHost: target.hostID, hosts: store.hosts))
+                .companionTheme(preferences.theme(forHost: target.hostID, metadata: store.hostMetadata(forHostID: target.hostID)))
         }
         .sheet(item: $dispatcherLaunchPrompt, onDismiss: {
             if let hostID = dispatcherLaunchChoice {
@@ -124,11 +124,14 @@ struct CompanionRootView: View {
                 dispatcherLaunchPrompt = nil
                 CompanionUIActions.record(.selectDesktop, on: .dispatcher)
             }
-            .companionTheme(preferences.sharedTheme(hosts: store.hosts))
+            .companionTheme(preferences.sharedTheme(hostThemes: store.hostThemes))
         }
     }
 
     var body: some View {
+        #if DEBUG
+        let _ = CompanionConversationBuildProbe.recordRoot?()
+        #endif
         presentedTabs
         .overlay {
             if navigation.hasDispatcher {
@@ -157,12 +160,8 @@ struct CompanionRootView: View {
         .onChange(of: navigation.dispatcherDesktops.map(\.id).sorted()) { previous, next in
             if !Set(previous).isSubset(of: Set(next)) { dispatcherPresentationGeneration &+= 1 }
         }
-        .onChange(of: dispatcherReplyCache, initial: true) { _, _ in updateDispatcherReplies() }
-        .onChange(of: dispatcherVisibleHostID) { _, _ in updateDispatcherReplies() }
-        .onChange(of: dispatcherFollowsLatest) { _, _ in updateDispatcherReplies() }
         .onChange(of: navigation.dispatcherHostID, initial: true) { _, next in
             if let next { preferences.lastDispatcherHostID = next }
-            updateDispatcherReplies()
         }
         .onChange(of: CompanionDispatcherLaunchInbox.shared.pending, initial: true) { _, _ in handleDispatcherLaunch() }
         .onChange(of: externalLaunchReady) { _, _ in handleDispatcherLaunch() }
@@ -179,10 +178,28 @@ struct CompanionRootView: View {
             mirrorSelection()
         }
         .onChange(of: navigation.visibleAgent) { _, _ in mirrorSelection() }
-        .onChange(of: store.hosts, initial: true) { _, hosts in
-            preferences.refreshAppearanceCache()
-            preferences.pruneAgentCollapse(hosts: hosts)
-            preferences.pruneRecentAgents(hosts: hosts)
+        .background {
+            CompanionRootHostObserver(
+                store: store,
+                onRefreshPreferences: { hosts in
+                    preferences.refreshAppearanceCache()
+                    preferences.pruneAgentCollapse(hosts: hosts)
+                    preferences.pruneRecentAgents(hosts: hosts)
+                },
+                onHostsChanged: { previous, hosts in
+                    updateNavigation(previous: previous, hosts: hosts)
+                }
+            )
+            CompanionRootDispatcherReplyObserver(
+                store: store,
+                desktops: navigation.dispatcherDesktops,
+                visibleHostID: dispatcherVisibleHostID,
+                dispatcherTarget: navigation.dispatcherTarget,
+                dispatcherHostID: navigation.dispatcherHostID,
+                onUpdate: { cache, visibleHostID, followsLatest in
+                    navigation.dispatcherReplies.update(cache, visibleHostID: visibleHostID, followsLatest: followsLatest)
+                }
+            )
         }
         .onChange(of: preferences.clearedAppearanceHostIDs, initial: true) { _, ids in
             // A fresh report also releases the invalidation marker: restore its new identity now.
@@ -204,9 +221,6 @@ struct CompanionRootView: View {
             if preferences.dispatcherDesktops != nil { preferences.dispatcherDesktops = navigation.dispatcherDesktops }
             mirrorSelection()
         }
-        .onChange(of: store.hosts) { previous, hosts in
-            updateNavigation(previous: previous, hosts: hosts)
-        }
         .onChange(of: contentPreviewScope) { previous, current in
             if let previous, let current, previous.id == current.id, previous != current {
                 contentPreview = nil
@@ -226,7 +240,7 @@ struct CompanionRootView: View {
         return .init(id: preview.id,
                      richContentAvailable: store.richContentAvailable(for: preview.target),
                      roots: preview.archiveRoots ?? store.contentRoots(for: preview.target),
-                     permissionScope: store.host(for: preview.target)?.contentPermissionScope)
+                     permissionScope: store.hostMetadata(for: preview.target)?.contentPermissionScope)
     }
 
     private func updateNavigation(previous: [CompanionHost], hosts: [CompanionHost]) {
@@ -265,7 +279,7 @@ struct CompanionRootView: View {
                 }
                     .toolbar(navigation.isDispatcherPresented ? .hidden : .automatic, for: .tabBar)
             }
-            .badge(store.needsYouCount)
+            .badge(store.needsYouBadgeCount)
             Tab("Search", systemImage: "magnifyingglass", value: CompanionTab.search) {
                 stack(.search) { CompanionSearchView(store: store, recentAgents: preferences.recentAgents).companionVoiceReturnInset() }
                     .toolbar(navigation.isDispatcherPresented ? .hidden : .automatic, for: .tabBar)
@@ -303,8 +317,8 @@ struct CompanionRootView: View {
         .environment(\.scenePhase, scenePhase)
         .environment(\.dynamicTypeSize, dynamicTypeSize)
         .environment(\.layoutDirection, layoutDirection)
-        .companionTheme(preferences.sharedTheme(hosts: store.hosts))
-        .environment(\.companionHelperLabels, Dictionary(uniqueKeysWithValues: store.hosts.map { ($0.id, $0.helperRoutingLabels) }))
+        .companionTheme(preferences.sharedTheme(hostThemes: store.hostThemes))
+        .environment(\.companionHelperLabels, store.helperRoutingLabelsByHost)
         .environment(\.companionOpenAgent) { target in open(target) }
         .environment(\.companionAgentSettings, settings)
         .environment(\.companionAgentWake, wake)
@@ -325,22 +339,9 @@ struct CompanionRootView: View {
         #endif
         return reduceMotion
     }
-    private var dispatcherBadge: Int { store.dispatcherNeedsYouCount + navigation.dispatcherReplies.unreadHostIDs.count }
+    private var dispatcherBadge: Int { store.dispatcherNeedsYouBadgeCount + navigation.dispatcherReplies.unreadHostIDs.count }
     private var dispatcherVisibleHostID: String? {
         scenePhase == .active && navigation.isDispatcherPresented && (navigation.paths[.dispatcher] ?? []).isEmpty ? navigation.dispatcherHostID : nil
-    }
-    private var dispatcherFollowsLatest: Bool {
-        navigation.dispatcherTarget.map { store.readingBookmark(for: $0).followsLatest } ?? true
-    }
-    private var dispatcherReplyCache: [String: CompanionDispatcherReplyCheckpoint] {
-        Dictionary(uniqueKeysWithValues: navigation.dispatcherDesktops.compactMap { desktop -> (String, CompanionDispatcherReplyCheckpoint)? in
-            guard let target = desktop.target else { return nil }
-            let chrome = store.conversationChrome(for: target)
-            return chrome.isLoaded ? (desktop.id, .init(target: target, chrome: chrome)) : nil
-        })
-    }
-    private func updateDispatcherReplies() {
-        navigation.dispatcherReplies.update(dispatcherReplyCache, visibleHostID: dispatcherVisibleHostID, followsLatest: dispatcherFollowsLatest)
     }
     private func closeDispatcher() {
         if let target = contentPreview?.target, store.isDispatcher(target) { contentPreview = nil }
@@ -382,10 +383,11 @@ struct CompanionRootView: View {
             dispatcherPath: navigation.paths[.dispatcher] ?? [],
             unreadHostIDs: navigation.dispatcherReplies.unreadHostIDs,
             composerFocus: dispatcherComposerFocus,
-            sharedTheme: preferences.sharedTheme(hosts: store.hosts),
-            dispatcherTheme: preferences.theme(forHost: navigation.dispatcherHostID, hosts: store.hosts),
-            helperLabels: Dictionary(uniqueKeysWithValues: store.hosts.map { ($0.id, $0.helperRoutingLabels) }),
-            dispatcherTitle: navigation.dispatcherTitle(hosts: store.hosts),
+            sharedTheme: preferences.sharedTheme(hostThemes: store.hostThemes),
+            dispatcherTheme: preferences.theme(forHost: navigation.dispatcherHostID,
+                                               metadata: navigation.dispatcherHostID.flatMap { store.hostMetadata(forHostID: $0) }),
+            helperLabels: store.helperRoutingLabelsByHost,
+            dispatcherTitle: navigation.dispatcherTitle(metadata: navigation.dispatcherHostID.flatMap { store.hostMetadata(forHostID: $0) }),
             usesLocalContentPreview: usesLocalPreview,
             voiceReturnKey: voiceReturn.map { .init(voiceID: ObjectIdentifier($0.voice), name: $0.name) },
             debugProbeIdentity: probeMask
@@ -496,7 +498,7 @@ struct CompanionRootView: View {
                 case .agent(let target): destination(target, visible: which == navigation.tab)
                 case .project(let project):
                     CompanionProjectPage(store: store, preferences: preferences, project: project, onNewAgent: { spawnLaunch = .init(project: $0) })
-                        .companionTheme(preferences.theme(forHost: project.hostID, hosts: store.hosts))
+                        .companionTheme(preferences.theme(forHost: project.hostID, metadata: store.hostMetadata(forHostID: project.hostID)))
                         .companionVoiceReturnInset()
                 }
             }
@@ -504,7 +506,7 @@ struct CompanionRootView: View {
     }
 
     private var launchPairedIDs: Set<String>? {
-        pairedHostIDs ?? (isPreview ? Set(store.hosts.map(\.id)) : nil)
+        pairedHostIDs ?? (isPreview ? Set(store.hostIDs) : nil)
     }
 
     private func handleDispatcherLaunch() {
@@ -642,7 +644,7 @@ struct CompanionRootView: View {
             if isPreview { CompanionPreviewLabel().padding(6).frame(maxWidth: .infinity) }
             CompanionConversationView(store: store, agent: agent, showsActions: warming || (showsActions ?? visible ?? true), isVisible: visible, isPrewarming: warming, readingBookmarkOverride: bookmark, hasExternalLeadingControls: hasExternalLeadingControls).equatable()
         }
-        .companionTheme(preferences.theme(forHost: agent.id.hostID, hosts: store.hosts))
+        .companionTheme(preferences.theme(forHost: agent.id.hostID, metadata: store.hostMetadata(for: agent.id)))
     }
 
     private func warmupBookmark(for target: CompanionTarget) -> CompanionReadingBookmark {
@@ -658,7 +660,7 @@ struct CompanionRootView: View {
             // The composer owns the bottom edge in a chat, as in Messages.
             .toolbar(.hidden, for: .tabBar)
             .id(target)
-        } else if store.isAgentLoading(target), let host = store.host(for: target) {
+        } else if store.isAgentLoading(target), let host = store.hostMetadata(for: target) {
             Group {
                 switch host.connection {
                 case .offline, .failed:
@@ -700,6 +702,63 @@ extension NavigationLink where Destination == Never {
 }
 
 // MARK: - Home
+
+/// Observes `store.hosts` in a zero-size sibling so bystander agent status ticks never rebuild
+/// `CompanionRootView.body` or churn `rootActions` closures into open chats.
+private struct CompanionRootHostObserver: View {
+    @Bindable var store: CompanionStore
+    let onRefreshPreferences: ([CompanionHost]) -> Void
+    let onHostsChanged: ([CompanionHost], [CompanionHost]) -> Void
+
+    var body: some View {
+        Color.clear
+            .onChange(of: store.hosts, initial: true) { _, hosts in
+                onRefreshPreferences(hosts)
+            }
+            .onChange(of: store.hosts) { previous, hosts in
+                onHostsChanged(previous, hosts)
+            }
+    }
+}
+
+/// Observes Dispatcher reply checkpoints and reading-bookmark follow state in a zero-size sibling
+/// so Dispatcher streaming/tool updates do not rebuild `CompanionRootView.body`.
+private struct CompanionRootDispatcherReplyObserver: View {
+    @Bindable var store: CompanionStore
+    let desktops: [CompanionDispatcherDesktop]
+    let visibleHostID: String?
+    let dispatcherTarget: CompanionTarget?
+    let dispatcherHostID: String?
+    let onUpdate: ([String: CompanionDispatcherReplyCheckpoint], String?, Bool) -> Void
+
+    private var followsLatest: Bool {
+        dispatcherTarget.map { store.readingBookmark(for: $0).followsLatest } ?? true
+    }
+
+    private var replyCache: [String: CompanionDispatcherReplyCheckpoint] {
+        Dictionary(uniqueKeysWithValues: desktops.compactMap { desktop -> (String, CompanionDispatcherReplyCheckpoint)? in
+            guard let target = desktop.target else { return nil }
+            let chrome = store.conversationChrome(for: target)
+            return chrome.isLoaded ? (desktop.id, .init(target: target, chrome: chrome)) : nil
+        })
+    }
+
+    var body: some View {
+        Color.clear
+            .onChange(of: replyCache, initial: true) { _, cache in
+                onUpdate(cache, visibleHostID, followsLatest)
+            }
+            .onChange(of: visibleHostID) { _, current in
+                onUpdate(replyCache, current, followsLatest)
+            }
+            .onChange(of: followsLatest) { _, current in
+                onUpdate(replyCache, visibleHostID, current)
+            }
+            .onChange(of: dispatcherHostID) { _, _ in
+                onUpdate(replyCache, visibleHostID, followsLatest)
+            }
+    }
+}
 
 /// Dispatcher transcript/reply observations belong to this child, not the Root that
 /// constructs Home. No state owner or alternate navigation path is introduced.

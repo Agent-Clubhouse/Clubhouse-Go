@@ -68,8 +68,8 @@ struct CompanionConversationComposer: View {
     @ScaledMetric(relativeTo: .body) private var composerLineHeight: CGFloat = 24
 
     private var target: CompanionTarget { agent.id }
-    private var conversation: CompanionConversationChrome { store.conversationChrome(for: target) }
-    private var connection: CompanionConnection { store.host(for: target)?.connection ?? .offline }
+    private var conversation: CompanionConversationDecisionState { store.conversationDecisions(for: target) }
+    private var connection: CompanionConnection { store.hostMetadata(for: target)?.connection ?? .offline }
     private var isAsleep: Bool { agent.capabilities.contains(.wake) && (agent.status == .sleeping || agent.status == .stopped) }
     private var attachmentLimits: CompanionAttachmentLimits? { store.attachmentLimits(for: target) }
     /// Text, images, or both.
@@ -84,7 +84,7 @@ struct CompanionConversationComposer: View {
     private var composerText: Binding<String> {
         Binding(get: { draft.wrappedValue }, set: { text in
             // SwiftUI can invoke the setter twice with the same value for one native edit.
-            if text != draft.wrappedValue { CompanionChatPerformance.edit(target: target, messageCount: conversation.itemCount) }
+            if text != draft.wrappedValue { CompanionChatPerformance.edit(target: target, messageCount: store.untrackedItemCount(for: target)) }
             #if DEBUG
             if CompanionImagePaste.tracesPreviewTyping {
                 print("COMPOSER_BINDING length=\(text.utf16.count) focused=\(composerFocused)")
@@ -433,9 +433,9 @@ struct CompanionConversationComposer: View {
                 retrySavedModel: { modelSettingsRetry += 1 },
                 contextWindow: settings?.contextWindow,
                 sleeping: settings?.sleeping ?? isAsleep,
-                canSetContext: !savingContext && connection.canOperate && store.host(for: target)?.canSetContextWindow == true
+                canSetContext: !savingContext && connection.canOperate && store.hostMetadata(for: target)?.canSetContextWindow == true
                     && settings?.contextWindow?.canEdit(sleeping: settings?.sleeping ?? false) == true,
-                canResetContext: !savingContext && connection.canOperate && store.host(for: target)?.canSetContextWindow == true
+                canResetContext: !savingContext && connection.canOperate && store.hostMetadata(for: target)?.canSetContextWindow == true
                     && settings?.contextWindow?.canReset(sleeping: settings?.sleeping ?? false) == true,
                 contextLoading: canReadModelSettings && !hasCurrentSettings && receipt == nil,
                 contextError: contextSaveError ?? (hasCurrentSettings ? savedModelError : nil),
@@ -469,8 +469,8 @@ struct CompanionConversationComposer: View {
     }
 
     private var dispatcherBehaviorScope: [String]? {
-        guard store.isDispatcher(target), let host = store.host(for: target),
-              host.dispatcher?.agent?.id == target else { return nil }
+        guard store.isDispatcher(target), let host = store.hostMetadata(for: target),
+              host.dispatcherAgentID == target else { return nil }
         return [target.hostID, target.projectID, target.agentID, host.controlEpoch ?? "", host.connection.label,
                 String(store.canEditDispatcherSettings(hostID: target.hostID))]
     }
@@ -562,7 +562,7 @@ struct CompanionConversationComposer: View {
         return [target.hostID, target.projectID, target.agentID, conversation.sessionID ?? "", current.chatControls?.model ?? "",
                 current.chatControls?.startModel ?? "", current.orchestrator ?? "", connection.label, String(canReadModelSettings),
                 String(current.status == .sleeping || current.status == .stopped), String(describing: current.isSleepingOnDesktop),
-                store.host(for: target)?.controlEpoch ?? ""]
+                store.hostMetadata(for: target)?.controlEpoch ?? ""]
     }
 
     private var modelSettingsKey: [String] {
@@ -801,7 +801,7 @@ struct CompanionConversationComposer: View {
     }
 
     /// Only for a transcript already on screen: a first load has its own indicator in the transcript.
-    private var isShowingRefresh: Bool { showRefreshing && conversation.isLoading && conversation.itemCount > 0 }
+    private var isShowingRefresh: Bool { showRefreshing && conversation.isLoading && store.untrackedItemCount(for: target) > 0 }
 
     private var composerCaptionText: String? {
         if !connection.canOperate { return "Draft saved while you reconnect" }
@@ -919,21 +919,20 @@ struct CompanionComposerApprovalReviewSheet: View {
 
     var currentApproval: CompanionApproval? {
         guard let selection, selection.target == target else { return nil }
+        let decisions = store.conversationDecisions(for: target)
         if let presentation = selection.presentation,
-           store.host(for: target)?.controlEpoch != presentation.epoch
-            || store.conversationChrome(for: target).sessionID != presentation.sessionID { return nil }
-        return store.conversationChrome(for: target).decisionItems.lazy.compactMap { item -> CompanionApproval? in
-            if case .approval(let approval) = item, approval.id == selection.approvalID { return approval }
-            return nil
-        }.first
+           store.hostMetadata(for: target)?.controlEpoch != presentation.epoch
+            || decisions.sessionID != presentation.sessionID { return nil }
+        return decisions.approvalsByID[selection.approvalID]
     }
 
     var currentDecision: CompanionPendingDecision? {
         guard let selection, selection.target == target else { return nil }
+        let decisions = store.conversationDecisions(for: target)
         if let presentation = selection.presentation {
-            guard store.host(for: target)?.controlEpoch == presentation.epoch,
-                  store.conversationChrome(for: target).sessionID == presentation.sessionID else { return nil }
-            return store.conversationChrome(for: target).decisionItems.compactMap { item -> CompanionPendingDecision? in
+            guard store.hostMetadata(for: target)?.controlEpoch == presentation.epoch,
+                  decisions.sessionID == presentation.sessionID else { return nil }
+            return decisions.decisionItems.compactMap { item -> CompanionPendingDecision? in
                 switch item {
                 case .approval(let approval): .approval(approval)
                 case .question(let question): .question(question)
@@ -946,7 +945,7 @@ struct CompanionComposerApprovalReviewSheet: View {
 
     var queuePosition: String? {
         guard let approval = currentApproval else { return nil }
-        return CompanionChatActivity.queuePosition(of: approval, in: store.conversationChrome(for: target).decisionItems)
+        return CompanionChatActivity.queuePosition(of: approval, in: store.conversationDecisions(for: target).decisionItems)
     }
 
     var canRespond: Bool {

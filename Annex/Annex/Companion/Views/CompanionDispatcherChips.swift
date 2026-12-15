@@ -4,7 +4,7 @@ import ClubhouseTransport
 /// Dispatch has no All scope or machine labels. Home/project desktop-chip APIs remain unchanged.
 struct CompanionDispatcherSwitcher<Content: View>: View {
     let desktops: [CompanionDispatcherDesktop]
-    let hosts: [CompanionHost]
+    let dispatcherAgents: [String: CompanionAgent]
     let selectedHostID: String?
     let replies: Set<String>
     var select: (String) -> Void
@@ -17,8 +17,19 @@ struct CompanionDispatcherSwitcher<Content: View>: View {
     init(desktops: [CompanionDispatcherDesktop], hosts: [CompanionHost], selectedHostID: String?,
          replies: Set<String>, select: @escaping (String) -> Void,
          openSettings: @escaping () -> Void, @ViewBuilder content: () -> Content) {
+        self.init(desktops: desktops,
+                  dispatcherAgents: Dictionary(uniqueKeysWithValues: hosts.compactMap { host in
+                      host.dispatcherAgent.map { (host.id, $0) }
+                  }),
+                  selectedHostID: selectedHostID, replies: replies, select: select,
+                  openSettings: openSettings, content: content)
+    }
+
+    init(desktops: [CompanionDispatcherDesktop], dispatcherAgents: [String: CompanionAgent], selectedHostID: String?,
+         replies: Set<String>, select: @escaping (String) -> Void,
+         openSettings: @escaping () -> Void, @ViewBuilder content: () -> Content) {
         self.desktops = desktops
-        self.hosts = hosts
+        self.dispatcherAgents = dispatcherAgents
         self.selectedHostID = selectedHostID
         self.replies = replies
         self.select = select
@@ -27,7 +38,7 @@ struct CompanionDispatcherSwitcher<Content: View>: View {
     }
 
     private func agent(_ desktop: CompanionDispatcherDesktop) -> CompanionAgent? {
-        hosts.first { $0.id == desktop.id }?.dispatcherAgent
+        dispatcherAgents[desktop.id]
     }
     private func label(_ desktop: CompanionDispatcherDesktop) -> String {
         let duplicates = desktops.filter { $0.displayName == desktop.displayName }
