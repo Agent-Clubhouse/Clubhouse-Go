@@ -254,6 +254,19 @@ import Combine
             ownerReceipt?.cancel()
             store.stop()
         }
+        var keyboardEnd: CGRect?
+        let geometryNotifications = [UIResponder.keyboardWillShowNotification, UIResponder.keyboardDidShowNotification,
+            UIResponder.keyboardWillHideNotification, UIResponder.keyboardDidHideNotification,
+            UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardDidChangeFrameNotification]
+        let geometryTokens = geometryNotifications.map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { note in
+                MainActor.assumeIsolated {
+                    keyboardEnd = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
+                    print("KEYBOARD_FRAME size=\(size) notification=\(name.rawValue) begin=\(String(describing: note.userInfo?[UIResponder.keyboardFrameBeginUserInfoKey])) end=\(String(describing: keyboardEnd)) window=\(window.bounds) controller=\(controller.view.bounds) safe=\(controller.view.safeAreaInsets)")
+                }
+            }
+        }
+        defer { geometryTokens.forEach(NotificationCenter.default.removeObserver) }
         func settle() async throws {
             var last: [String: Int] = [:], quiet = 0
             for _ in 0..<150 {
@@ -269,6 +282,9 @@ import Combine
             (view as? UITextView) ?? view.subviews.lazy.compactMap { input(in: $0) }.first
         }
         func assertQuiet(_ phase: String, emptyTray: Bool = true) {
+            let converted = keyboardEnd.map { window.screen.coordinateSpace.convert($0, to: window) }
+            let intersection = converted.map { window.bounds.intersection($0) }
+            print("KEYBOARD_GEOMETRY size=\(size) phase=\(phase) frameScreen=\(String(describing: keyboardEnd)) frameWindow=\(String(describing: converted)) overlap=\(String(describing: intersection)) windowBounds=\(window.bounds) windowFrame=\(window.frame) controllerFrame=\(controller.view.frame) controllerBounds=\(controller.view.bounds) safe=\(controller.view.safeAreaInsets) editor=\(String(describing: input(in: window).map { $0.convert($0.bounds, to: window) })) end=\(String(describing: frames["\(target.agentID)/companion-transcript-end"]))")
             print("KEYBOARD_OBSERVATION size=\(size) phase=\(phase) counts=\(counts) menus=\(menuValues) header=\(headerValues) visible=\(CompanionKeyboardVisibility.shared.isVisible)")
             for key in ["conversation", "timeline", "previews"] + (emptyTray ? ["pendingDecisions"] : []) {
                 XCTAssertEqual(counts[key, default: 0], 0, "\(phase): \(key) must stay quiet")
