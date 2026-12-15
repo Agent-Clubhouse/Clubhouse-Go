@@ -626,7 +626,7 @@ struct CompanionConversationView: View, Equatable {
         case .item(let item): timelineItem(item, items: items, state: state)
         case .desktopQuestions(let group):
             CompanionDesktopQuestionsCard(group: group, hostName: state.hostName)
-        case .tools(let tools): CompanionToolGroupCard(tools: tools, store: store, target: target)
+        case .tools(let tools): CompanionToolGroupCard(tools: tools, store: store, target: target).equatable()
         case .activity(let parts): CompanionActivityCard(parts: parts, expansion: store.transcriptExpansion(for: target)).equatable()
         case .routed(let message, let index):
             CompanionRoutedFragmentView(message: message, index: index, expansion: store.transcriptExpansion(for: target))
@@ -641,7 +641,7 @@ struct CompanionConversationView: View, Equatable {
                 CompanionContentLinks(references: CompanionContentReference.references(in: item))
             }
         case .tool(let tool):
-            CompanionToolCard(tool: tool, expansion: store.transcriptExpansion(for: target).state(key: "tool:\(tool.id)"))
+            CompanionToolCard(tool: tool, expansion: store.transcriptExpansion(for: target).state(key: "tool:\(tool.id)")).equatable()
             CompanionContentLinks(references: CompanionContentReference.references(in: item))
         case .approval(let approval):
             let rowCanRespond = state.canRespond
@@ -650,9 +650,10 @@ struct CompanionConversationView: View, Equatable {
             #endif
             CompanionApprovalCard(approval: approval, queuePosition: CompanionChatActivity.queuePosition(of: approval, in: items),
                                   canRespond: rowCanRespond, actionsArePinned: true,
-                                  persistentApprovals: state.persistentApprovals) { option in
+                                  persistentApprovals: state.persistentApprovals,
+                                  actionSource: .init(storeIdentity: ObjectIdentifier(store), target: target)) { option in
                 Task { await store.respond(approval, option: option, target: target) }
-            }
+            }.equatable()
         case .question(let question):
             CompanionQuestionCard(question: question, canRespond: false, actionsArePinned: true) { answers in
                 Task { await store.answer(question, answers: answers, target: target) }
