@@ -207,7 +207,7 @@ import Testing
             await transport.setFeature("helperRequests", caps["helperRequests"] ?? .null)
         }
         defer { h.stop() }
-        let requests = try #require(ContractFixtures.json("snapshot-helper-requests.json")["value"]?.arrayValue)
+        let requests = try ContractFixtures.json("snapshot-helper-requests.json")["value"].arrayValue
         guard case .object(var dispose) = try #require(requests.first { $0["kind"]?.string == "dispose" }) else {
             Issue.record("Missing dispose fixture"); return
         }
