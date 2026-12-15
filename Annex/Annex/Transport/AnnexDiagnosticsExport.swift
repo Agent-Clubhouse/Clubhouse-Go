@@ -2,7 +2,7 @@ import Foundation
 import CryptoKit
 
 /// Fixed failures only. Never persist/print a caught Foundation or transport error.
-nonisolated public enum AnnexDiagnosticsFailure: String, Error, Equatable, Sendable {
+nonisolated public enum AnnexDiagnosticsFailure: String, Error, Equatable, Codable, Sendable {
     case unsupportedSchema, corrupt, oversized, mixedGeneration, changedDuringRead
     case cancelled, tooManyLabels, exportBusy, noRecords, unavailable
 }
