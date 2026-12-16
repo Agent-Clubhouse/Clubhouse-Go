@@ -128,9 +128,14 @@ nonisolated struct CompanionConversations: Sendable {
     /// every streamed chunk, which keeps its message's time (#838).
     private(set) var latestMessageAt: Date?
     /// File paths extracted from completed tool outputs, keyed by tool ID.
-    /// Observed apart from `snapshot` so preview modifiers never subscribe to streaming text deltas,
-    /// and maintained incrementally so unchanged completed tools are never rescanned (Refs #1239).
-    private(set) var completedToolFilePaths: [String: [String]] = [:]
+    /// Backed by `@ObservationIgnored` storage and published via `withMutation` so canonically equal
+    /// but UTF-8 byte-different path updates (e.g. NFC -> NFD) still notify observers instead of
+    /// being dropped by `@Observable`'s synthesized `Equatable` setter (Refs #1229, #1239).
+    @ObservationIgnored private var storedCompletedToolFilePaths: [String: [String]] = [:]
+    var completedToolFilePaths: [String: [String]] {
+        access(keyPath: \.completedToolFilePaths)
+        return storedCompletedToolFilePaths
+    }
     @ObservationIgnored private var completedToolOutputs: [String: String] = [:]
     @ObservationIgnored private var completedToolFileImages: [String: [String]] = [:]
     @ObservationIgnored private var hasDuplicateToolIDs: Bool = false
@@ -286,13 +291,13 @@ nonisolated struct CompanionConversations: Sendable {
         if !isInPlaceStreamingUpdate { structuralRevision &+= 1 }
     }
 
-    private static func sameUTF8Paths(_ lhs: [String]?, _ rhs: [String]?) -> Bool {
+    nonisolated static func sameUTF8Paths(_ lhs: [String]?, _ rhs: [String]?) -> Bool {
         guard let lhs, let rhs else { return lhs == nil && rhs == nil }
         guard lhs.count == rhs.count else { return false }
-        return zip(lhs, rhs).allSatisfy { $0.utf8.elementsEqual($1.utf8) }
+        return zip(lhs, rhs).allSatisfy { CompanionRawPath.sameUTF8($0, $1) }
     }
 
-    private static func sameUTF8PathMap(_ lhs: [String: [String]], _ rhs: [String: [String]]) -> Bool {
+    nonisolated static func sameUTF8PathMap(_ lhs: [String: [String]], _ rhs: [String: [String]]) -> Bool {
         guard lhs.count == rhs.count else { return false }
         return lhs.allSatisfy { key, value in sameUTF8Paths(value, rhs[key]) }
     }
@@ -301,15 +306,17 @@ nonisolated struct CompanionConversations: Sendable {
         guard tool.state == .completed else {
             completedToolOutputs.removeValue(forKey: tool.id)
             completedToolFileImages.removeValue(forKey: tool.id)
-            if completedToolFilePaths[tool.id] != nil {
-                completedToolFilePaths.removeValue(forKey: tool.id)
+            if storedCompletedToolFilePaths[tool.id] != nil {
+                withMutation(keyPath: \.completedToolFilePaths) {
+                    _ = storedCompletedToolFilePaths.removeValue(forKey: tool.id)
+                }
             }
             return
         }
         let output = tool.output ?? ""
         let fileImages = Self.fileImagePaths(in: tool)
         if let existingOutput = completedToolOutputs[tool.id],
-           existingOutput.utf8.elementsEqual(output.utf8),
+           CompanionRawPath.sameUTF8(existingOutput, output),
            Self.sameUTF8Paths(completedToolFileImages[tool.id] ?? [], fileImages) {
             return
         }
@@ -318,11 +325,15 @@ nonisolated struct CompanionConversations: Sendable {
         else { completedToolFileImages[tool.id] = fileImages }
         let paths = Self.completedFilePaths(for: tool)
         if paths.isEmpty {
-            if completedToolFilePaths[tool.id] != nil {
-                completedToolFilePaths.removeValue(forKey: tool.id)
+            if storedCompletedToolFilePaths[tool.id] != nil {
+                withMutation(keyPath: \.completedToolFilePaths) {
+                    _ = storedCompletedToolFilePaths.removeValue(forKey: tool.id)
+                }
             }
-        } else if !Self.sameUTF8Paths(completedToolFilePaths[tool.id], paths) {
-            completedToolFilePaths[tool.id] = paths
+        } else if !Self.sameUTF8Paths(storedCompletedToolFilePaths[tool.id], paths) {
+            withMutation(keyPath: \.completedToolFilePaths) {
+                storedCompletedToolFilePaths[tool.id] = paths
+            }
         }
     }
 
@@ -347,11 +358,11 @@ nonisolated struct CompanionConversations: Sendable {
             let fileImages = Self.fileImagePaths(in: tool)
             if canReuseCache, firstCompletedForID,
                let existingOutput = completedToolOutputs[tool.id],
-               existingOutput.utf8.elementsEqual(output.utf8),
+               CompanionRawPath.sameUTF8(existingOutput, output),
                Self.sameUTF8Paths(completedToolFileImages[tool.id] ?? [], fileImages) {
                 nextOutputs[tool.id] = existingOutput
                 if !fileImages.isEmpty { nextFileImages[tool.id] = fileImages }
-                if let existingPaths = completedToolFilePaths[tool.id] {
+                if let existingPaths = storedCompletedToolFilePaths[tool.id] {
                     nextPaths[tool.id] = existingPaths
                 }
             } else {
@@ -367,8 +378,10 @@ nonisolated struct CompanionConversations: Sendable {
         // removing one occurrence must not reuse another occurrence's cached paths.
         completedToolOutputs = duplicates ? [:] : nextOutputs
         completedToolFileImages = duplicates ? [:] : nextFileImages
-        if !Self.sameUTF8PathMap(completedToolFilePaths, nextPaths) {
-            completedToolFilePaths = nextPaths
+        if !Self.sameUTF8PathMap(storedCompletedToolFilePaths, nextPaths) {
+            withMutation(keyPath: \.completedToolFilePaths) {
+                storedCompletedToolFilePaths = nextPaths
+            }
         }
     }
 }

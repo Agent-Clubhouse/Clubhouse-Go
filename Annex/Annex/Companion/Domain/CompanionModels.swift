@@ -695,6 +695,18 @@ struct CompanionMessage: Identifiable, Sendable, Equatable {
         updateDisplay()
     }
     var images: [CompanionMessageImage] = []
+
+    /// Exact raw UTF-8 comparison of message text and routed parts so canonically equivalent
+    /// but byte-distinct file targets (e.g. NFC vs NFD paths) never compare equal across
+    /// cached/equatable rows (#1229).
+    func hasRawEqualFileInputs(to other: Self) -> Bool {
+        guard CompanionRawPath.sameUTF8(text, other.text),
+              routed.count == other.routed.count else { return false }
+        for (lhs, rhs) in zip(routed, other.routed) {
+            guard CompanionRawPath.sameUTF8(lhs.text, rhs.text) else { return false }
+        }
+        return true
+    }
 }
 
 /// One desktop `RoutedMessagePart`. Each part keeps its own sender, caption and bubble.
@@ -779,10 +791,10 @@ struct CompanionTool: Identifiable, Sendable, Equatable {
     /// Exact raw UTF-8 comparison of fields that can supply raw file targets (`output` and `images`),
     /// avoiding Swift canonical Unicode equivalence conflating distinct file paths (Refs #1241).
     func hasRawEqualFileInputs(to other: Self) -> Bool {
-        guard (output ?? "").utf8.elementsEqual((other.output ?? "").utf8),
+        guard CompanionRawPath.sameUTF8(output ?? "", other.output ?? ""),
               images.count == other.images.count else { return false }
         for (lhs, rhs) in zip(images, other.images) {
-            guard lhs.id.utf8.elementsEqual(rhs.id.utf8) else { return false }
+            guard CompanionRawPath.sameUTF8(lhs.id, rhs.id) else { return false }
         }
         return true
     }
