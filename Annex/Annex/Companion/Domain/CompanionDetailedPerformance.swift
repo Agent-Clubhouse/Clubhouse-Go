@@ -91,6 +91,9 @@ import UIKit
     private static var lastMainCPU: UInt64 = 0
     private static var lastSample: UInt64 = 0
     private static var canObserveChat: Bool {
+        #if DEBUG
+        guard CompanionPerformance.testOwnsCurrentRecording else { return false }
+        #endif
         guard enabled, foreground, ready, CompanionPerformance.visibleTarget != nil else { return false }
         #if canImport(UIKit)
         guard UIApplication.shared.applicationState == .active else { return false }
@@ -101,20 +104,34 @@ import UIKit
         canObserveChat && (typingStart != nil || scrollStart != nil || pendingKeyboard != nil || pendingStream != nil
             || (lastExternal != 0 && DispatchTime.now().uptimeNanoseconds - lastExternal < 1_000_000_000))
     }
-    static var hasPendingRecords: Bool { buffer.count > 0 || !buffer.dropped.isEmpty || TransportAdmission.hasTransportActivity }
+    static var hasPendingRecords: Bool {
+        #if DEBUG
+        guard CompanionPerformance.testOwnsCurrentRecording else { return false }
+        #endif
+        return buffer.count > 0 || !buffer.dropped.isEmpty || TransportAdmission.hasTransportActivity
+    }
 
     #if DEBUG
     static var testingScheduledCapture: Bool { flushTask != nil }
     static var testingActivity: UInt64 { externalActivity }
     static var testingRecords: [Record] { var copy = buffer; return copy.take().records }
+    static var testingDropped: Record.Overflow { buffer.dropped }
+    static func testingCancelScheduledCapture() { flushTask?.cancel(); flushTask = nil }
+    static func testingSampleResources() async { await sampleResources() }
     #endif
 
     static func configure(store: CompanionStore) async {
+        #if DEBUG
+        guard CompanionPerformance.testOwnsCurrentRecording else { return }
+        #endif
         self.store = store
         let preferred = UserDefaults.standard.object(forKey: preference) as? Bool ?? defaultEnabled
         await setEnabled(preferred, remember: false)
     }
     static func setEnabled(_ value: Bool, remember: Bool = true) async {
+        #if DEBUG
+        guard CompanionPerformance.testOwnsCurrentRecording else { return }
+        #endif
         if remember { UserDefaults.standard.set(value, forKey: preference) }
         guard value != enabled else { return }
         var final: Capture?
@@ -129,6 +146,9 @@ import UIKit
         if value && foreground { await prepare() }
     }
     static func activate(_ value: Bool, store: CompanionStore) async {
+        #if DEBUG
+        guard CompanionPerformance.testOwnsCurrentRecording else { return }
+        #endif
         guard !value || !Task.isCancelled else { return }
         self.store = store
         var final: Capture?
@@ -183,6 +203,9 @@ import UIKit
     /// Event/task callsites only. Never called by a view body or projection getter.
     static func emit(_ payload: Record.Payload, target: CompanionTarget? = nil, external: Bool = true,
                      atMilliseconds: Int64? = nil, relativeMicroseconds: UInt64? = nil) {
+        #if DEBUG
+        guard CompanionPerformance.testOwnsCurrentRecording else { return }
+        #endif
         guard enabled, foreground, ready, let captureGeneration else { return }
         if external { externalActivity &+= 1; lastExternal = DispatchTime.now().uptimeNanoseconds }
         let metadata = target.flatMap { store?.agent(for: $0) }.map { CompanionPerformance.metadata(agent: $0) }
@@ -194,6 +217,9 @@ import UIKit
         buffer.insert(value)
     }
     static func interval(_ value: AnnexPerformanceRecord) {
+        #if DEBUG
+        guard CompanionPerformance.testOwnsCurrentRecording else { return }
+        #endif
         guard enabled, foreground, ready, let captureGeneration else { return }
         externalActivity &+= 1; lastExternal = DispatchTime.now().uptimeNanoseconds
         buffer.insert(.init(session: session, captureGeneration: captureGeneration,
@@ -204,8 +230,16 @@ import UIKit
         fileprivate let generation: UInt64
         fileprivate let start: UInt64
     }
-    static func begin() -> Span? { enabled && foreground && ready && !clearing ? Span(generation: generation, start: DispatchTime.now().uptimeNanoseconds) : nil }
+    static func begin() -> Span? {
+        #if DEBUG
+        guard CompanionPerformance.testOwnsCurrentRecording else { return nil }
+        #endif
+        return enabled && foreground && ready && !clearing ? Span(generation: generation, start: DispatchTime.now().uptimeNanoseconds) : nil
+    }
     private static func current(_ span: Span?) -> Span? {
+        #if DEBUG
+        guard CompanionPerformance.testOwnsCurrentRecording else { return nil }
+        #endif
         guard let span, span.generation == generation, enabled, foreground, ready, !clearing else { return nil }
         return span
     }
@@ -263,6 +297,9 @@ import UIKit
         }
     }
     static func expectApplication(_ receipt: AnnexDiagnosticsLocalCorrelation?) {
+        #if DEBUG
+        guard CompanionPerformance.testOwnsCurrentRecording else { return }
+        #endif
         guard let receipt, ready, enabled, foreground, activeUpdates.contains(receipt) else { return }
         if applicationExpected.count < 256 { applicationExpected.insert(receipt) } else { phaseJoinsDropped &+= 1 }
     }
@@ -334,6 +371,9 @@ import UIKit
     /// Read the prepared handle after a run-loop turn. A body only increments
     /// scalars; observing its revision here cannot make samples rearm themselves.
     static func observeRedrawActivity() {
+        #if DEBUG
+        guard CompanionPerformance.testOwnsCurrentRecording else { return }
+        #endif
         guard enabled, foreground, ready, let counter = CompanionPerformance.visibleCounter else { return }
         let identity = ObjectIdentifier(counter), revision = counter.redrawRevision
         guard revision > 0, identity != lastRedrawHandle || revision != lastRedrawRevision else { return }
@@ -341,6 +381,9 @@ import UIKit
         externalActivity &+= 1; lastExternal = DispatchTime.now().uptimeNanoseconds
     }
     static func armIfNeeded() {
+        #if DEBUG
+        guard CompanionPerformance.testOwnsCurrentRecording else { return }
+        #endif
         guard flushTask == nil, enabled, foreground, ready,
               externalActivity != armedActivity || TransportAdmission.hasTransportActivity else { return }
         armedActivity = externalActivity
@@ -387,7 +430,12 @@ import UIKit
         guard AnnexDiagnosticsCaptureFence.isCurrent(capture.fence) else { return }
         try? await CompanionPerformance.detailedLog.append(capture.records, epoch: capture.epoch)
     }
-    static func flush(forceCoalesced: Bool = false) async { if let capture = takeCapture(forceCoalesced: forceCoalesced) { await persist(capture) } }
+    static func flush(forceCoalesced: Bool = false) async {
+        #if DEBUG
+        guard CompanionPerformance.testOwnsCurrentRecording else { return }
+        #endif
+        if let capture = takeCapture(forceCoalesced: forceCoalesced) { await persist(capture) }
+    }
     static func input(_ kind: Record.Interaction) {
         guard canObserveChat else { return }
         let now = DispatchTime.now().uptimeNanoseconds
@@ -456,6 +504,9 @@ import UIKit
         pendingKeyboard = nil; keyboardBegan = nil; keyboardCycle = nil; pendingStream = nil
     }
     static func flushCoalesced(now: UInt64 = DispatchTime.now().uptimeNanoseconds, force: Bool = false) {
+        #if DEBUG
+        guard CompanionPerformance.testOwnsCurrentRecording else { return }
+        #endif
         guard force || (now >= coalescedStarted && now - coalescedStarted >= coalescingNanoseconds) else { return }
         coalescedStarted = now
         if frameCounts.callbacks > 0 { emit(.frames(frameCounts), target: CompanionPerformance.visibleTarget, external: false); frameCounts = .init() }
@@ -468,6 +519,9 @@ import UIKit
         typingStart = nil; scrollStart = nil; typingInputs = 0; scrollInputs = 0
     }
     static func willChangeVisibleChat(to next: CompanionTarget?) {
+        #if DEBUG
+        guard CompanionPerformance.testOwnsCurrentRecording else { return }
+        #endif
         guard next != CompanionPerformance.visibleTarget else { return }
         finishPendingInputs(); finishPendingPresentations(); flushCoalesced(force: true)
         if let previous = CompanionPerformance.visibleTarget { emit(.lifecycle(.chatClosed, nil), target: previous) }
@@ -475,12 +529,18 @@ import UIKit
     }
     static func openedVisibleChat(_ target: CompanionTarget) { emit(.lifecycle(.chatOpened, nil), target: target) }
     static func resetActivity() {
+        #if DEBUG
+        guard CompanionPerformance.testOwnsCurrentRecording else { return }
+        #endif
         lastActivity = .unknown
         if keyboardBegan != nil || pendingKeyboard != nil { lastTrigger = .keyboardBegin; lastTriggerReceipt = nil }
         else if let pendingStream { lastTrigger = .firstStreamChunk; lastTriggerReceipt = pendingStream.receipt }
         else { lastTrigger = .unknown; lastTriggerReceipt = nil }
     }
     static func noteActivity(_ activity: Record.Activity, nanoseconds: UInt64) {
+        #if DEBUG
+        guard CompanionPerformance.testOwnsCurrentRecording else { return }
+        #endif
         if enabled && foreground && ready && nanoseconds >= 100_000_000 {
             lastActivity = activity
             if activity == .snapshotApply || activity == .catalogRebuild {
@@ -493,8 +553,16 @@ import UIKit
         emit(.stall(AnnexDetailedPerformanceRecord.Stall(value, activity: lastActivity, mainThreadMicroseconds: mainThreadMicroseconds,
             observedTrigger: lastTrigger, triggerReceipt: lastTriggerReceipt)), target: CompanionPerformance.visibleTarget)
     }
-    static func resumeAfterClear() async { clearing = false; if enabled && foreground { await prepare() } }
+    static func resumeAfterClear() async {
+        #if DEBUG
+        guard CompanionPerformance.testOwnsCurrentRecording else { return }
+        #endif
+        clearing = false; if enabled && foreground { await prepare() }
+    }
     static func invalidateForClear() {
+        #if DEBUG
+        guard CompanionPerformance.testOwnsCurrentRecording else { return }
+        #endif
         clearing = true
         generation &+= 1; flushTask?.cancel(); flushTask = nil; ready = false
         TransportAdmission.setActive(false)
@@ -506,7 +574,12 @@ import UIKit
         typingStart = nil; scrollStart = nil; typingInputs = 0; scrollInputs = 0
         lastUsage = nil; lastMainCPU = 0; lastSample = 0
     }
-    static func clearFiles() async throws { try await CompanionPerformance.detailedLog.clear() }
+    static func clearFiles() async throws {
+        #if DEBUG
+        guard CompanionPerformance.testOwnsCurrentRecording else { return }
+        #endif
+        try await CompanionPerformance.detailedLog.clear()
+    }
     nonisolated struct Usage: Sendable {
         var resident: UInt64 = 0, footprint: UInt64 = 0, user: UInt64 = 0, system: UInt64 = 0
         var memoryKnown = false, cpuKnown = false
