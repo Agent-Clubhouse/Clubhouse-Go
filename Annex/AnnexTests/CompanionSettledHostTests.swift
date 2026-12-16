@@ -2868,10 +2868,16 @@ import ClubhouseTransport
         var savedFromFramesHandler = 0
         var lastOpeningPhase: CompanionReadingOpeningProbe.Phase?
         var signalBumps = 0
+        var jumpedInsideEmitHook = false
         let oldSignalBump = CompanionSettledEnvironmentProbe.onFrameSignalBump
         defer { CompanionSettledEnvironmentProbe.onFrameSignalBump = oldSignalBump }
         CompanionSettledEnvironmentProbe.onFrameSignalBump = { _ in
             signalBumps += 1
+            guard !jumpedInsideEmitHook else { return }
+            jumpedInsideEmitHook = true
+            XCTAssertEqual(frameEventsAfterJump, 0,
+                           "Precondition: SwiftUI .onChange must not have delivered handleReadingFramesUpdated when frameSignal.revision emits")
+            jumpHandler("message:emit-consume-10", true)
         }
         CompanionReadingRestoreProbe.deliver = { _, attempt, _, _ in
             if attempt == 0 { spuriousDeliveries += 1 }
@@ -2884,23 +2890,18 @@ import ClubhouseTransport
             lastOpeningPhase = sample.phase
         }
 
-        // Trigger layout to queue the async signal bump, yield until `frameSignal.revision`
-        // actually advances while `.onChange` has not yet delivered `handleReadingFramesUpdated`,
-        // then synchronously consume via `jump(to:)` before flushing SwiftUI's `.onChange`.
+        // Trigger layout to queue the async signal bump. The synchronous jump runs directly inside
+        // `onFrameSignalBump` (immediately after `frameSignal.revision &+= 1` and deterministically
+        // before SwiftUI delivers `.onChange(of: frameSignal.revision)`).
         window.frame = CGRect(x: 0, y: 0, width: 320, height: 852)
         window.layoutIfNeeded()
-        let bumpDeadline = ContinuousClock.now.advanced(by: .seconds(2))
-        while signalBumps == 0 && ContinuousClock.now < bumpDeadline {
-            await Task.yield()
+        let emitted = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(2)) {
+            signalBumps > 0 && jumpedInsideEmitHook
         }
-        XCTAssertGreaterThan(signalBumps, 0,
-                             "Precondition: frameSignal.revision must advance before the synchronous jump")
-        XCTAssertEqual(frameEventsAfterJump, 0,
-                       "Precondition: SwiftUI .onChange must not have delivered handleReadingFramesUpdated before the synchronous jump")
-        jumpHandler("message:emit-consume-10", true)
+        XCTAssertTrue(emitted, "Precondition: frameSignal.revision must emit and trigger the synchronous jump inside the emit hook")
         // Flush SwiftUI so the already-emitted .onChange(of: frameSignal.revision) delivers now.
         window.layoutIfNeeded()
-        try await Task.sleep(for: .milliseconds(80))
+        try await pump(window, cycles: 5)
 
         XCTAssertEqual(spuriousDeliveries, 0,
                        "Late .onChange delivery after emit -> synchronous consume must not fire handleReadingFramesUpdated scrollTo")
@@ -3077,10 +3078,6 @@ import ClubhouseTransport
     }
 
     /// Regression for #1316 navigation-bar disappearance (`CompanionVoiceReturnBarGeometryTests`):
-    /// proves that `CompanionSettledChildHostingController` severs the ancestor `UINavigationController`
-    /// and `UITabBarController` bridge while preserving real UIKit parent/child containment, and that
-    /// a plain child `UIHostingController` (pre-fix pattern) bridges bar visibility preferences to the
-    /// ancestor `NavigationStack` whereas `CompanionSettledChildHostingController` does not.
     /// Regression for #1316: verifies the chat's navigation bar, title, toolbar controls, back button,
     /// and status-bar scroll-to-top stay intact across mount, late history load, approvals teardown,
     /// remount, live streaming, quiet-settle promotion, and landscape/portrait rotation, while
@@ -3111,7 +3108,32 @@ import ClubhouseTransport
             if let settled = vc as? CompanionSettledHostViewController { return settled }
             return vc.children.lazy.compactMap(findSettledVC).first
         }
-        func assertBarHealthy(in window: UIWindow, root: UIViewController, expectedTitle: String, expectSettledMounted: Bool, phase: String) throws {
+        func tapNavigationBarControl(in bar: UINavigationBar, matchingLabel: String? = nil, leadingFallback: Bool = false) -> Bool {
+            if let label = matchingLabel {
+                if let control = findControls(bar).first(where: { isShown($0) && $0.accessibilityLabel == label }) {
+                    control.sendActions(for: .touchUpInside)
+                    return true
+                }
+                if CompanionAnimatedGIFRouteTests.activate(label: label, in: bar) {
+                    return true
+                }
+            }
+            if leadingFallback {
+                let leadingControls = findControls(bar)
+                    .filter { isShown($0) && !$0.frame.isEmpty }
+                    .sorted { $0.convert($0.bounds, to: bar).minX < $1.convert($1.bounds, to: bar).minX }
+                if let leading = leadingControls.first(where: {
+                    let typeName = String(describing: type(of: $0))
+                    return typeName.contains("Button") && $0.convert($0.bounds, to: bar).minX < bar.bounds.midX
+                }) {
+                    leading.sendActions(for: .touchUpInside)
+                    return true
+                }
+            }
+            return false
+        }
+        @discardableResult
+        func assertBarHealthy(in window: UIWindow, root: UIViewController, expectedTitle: String, expectSettledMounted: Bool, phase: String) throws -> UINavigationBar {
             let nav = try XCTUnwrap(findNavController(root), "\(phase): UINavigationController must exist")
             XCTAssertFalse(nav.isNavigationBarHidden, "\(phase): UINavigationController must not hide navigation bar")
             let shownBars = findBars(window).filter { isShown($0) && !$0.frame.isEmpty }
@@ -3128,6 +3150,7 @@ import ClubhouseTransport
                 XCTAssertNil(settled.tabBarController, "\(phase): settled host VC must not link to ancestor UITabBarController")
                 XCTAssertNil(settled.hostingController?.tabBarController, "\(phase): child hosting VC must not link to ancestor UITabBarController")
             }
+            return bar
         }
 
         let store = CompanionStore(service: CompanionPreviewService(showsDispatcher: true))
@@ -3138,12 +3161,19 @@ import ClubhouseTransport
         store.apply(.hosts(CompanionPreviewService.hosts(now: .now, dispatcher: true)))
         let agent = try XCTUnwrap(store.agent(for: target))
 
+        var closeTapped = false
+        var hostUpdateCount = 0
+        let oldHostUpdate = CompanionSettledEnvironmentProbe.onHostUpdate
+        CompanionSettledEnvironmentProbe.onHostUpdate = { _ in hostUpdateCount += 1 }
+        defer { CompanionSettledEnvironmentProbe.onHostUpdate = oldHostUpdate }
+
         let (window, previous) = try makeKeyWindow()
         let root = UIHostingController(rootView: NavigationStack {
             CompanionConversationView(store: store, agent: agent, isVisible: true, hasExternalLeadingControls: true)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button("Close Dispatcher", systemImage: "xmark") {}.labelStyle(.iconOnly).frame(width: 44, height: 44)
+                        Button("Close Dispatcher", systemImage: "xmark") { closeTapped = true }
+                            .labelStyle(.iconOnly).frame(width: 44, height: 44)
                     }
                 }
         })
@@ -3171,46 +3201,73 @@ import ClubhouseTransport
                             options: [.init(id: "allow-\(index)", label: "Allow", kind: .allowOnce)]))
         }
         store.apply(.timeline(target, items: approvals, sequence: 1_000_000, reset: false, sessionID: "nav-reg"))
-        try await Task.sleep(for: .milliseconds(250))
-        window.layoutIfNeeded()
+        let tornDown = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return findSettledVC(root) == nil
+        }
+        XCTAssertTrue(tornDown, "Approvals timeline must tear down settled host")
         try assertBarHealthy(in: window, root: root, expectedTitle: agent.displayName, expectSettledMounted: false, phase: "after approvals teardown")
 
-        // 4. Remount settled host + streaming chunks + quiet-settle promotion
+        // 4. Remount settled host + streaming chunks + quiet-settle promotion (condition-based wait)
+        let bookmark = store.readingBookmark(for: target)
         var items: [CompanionTimelineItem] = (0..<24).map {
             .message(.init(id: "nav-m-\($0)", role: $0.isMultiple(of: 2) ? .user : .assistant,
                            text: "Navigation regression message \($0) with enough text to scroll cleanly."))
         }
         store.apply(.timeline(target, items: items, sequence: 1_000_001, reset: true, sessionID: "nav-reg-2"))
+        let remountedRevision = store.conversation(for: target).historyRevision
         let remounted = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
             window.layoutIfNeeded()
-            return findSettledVC(root)?.hostingController != nil
+            return bookmark.viewport.hasInitialized
+                && bookmark.viewport.historyRevision == remountedRevision
+                && findSettledVC(root)?.hostingController != nil
         }
         XCTAssertTrue(remounted)
+        // Allow one render after the history task completes so `splitState` anchors the idle tail start.
+        try await pump(window, cycles: 5)
+        let updatesBeforeStream = hostUpdateCount
         items.append(.message(.init(id: "nav-live", role: .assistant, text: "Streaming chunk 1...", isStreaming: true)))
         store.apply(.upsert(target, items.last!, sequence: 1_000_002))
         try await pump(window, cycles: 5)
+        XCTAssertEqual(hostUpdateCount, updatesBeforeStream,
+                       "Starting a live stream must keep the prior idle row in tail without rebuilding the settled host")
         try assertBarHealthy(in: window, root: root, expectedTitle: agent.displayName, expectSettledMounted: true, phase: "during stream")
 
+        let updatesBeforePromote = hostUpdateCount
         store.apply(.upsert(target, .message(.init(id: "nav-live", role: .assistant, text: "Streaming chunk 1 finished.", isStreaming: false)), sequence: 1_000_003))
-        try await Task.sleep(for: .milliseconds(500))
-        window.layoutIfNeeded()
+        let promoted = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return hostUpdateCount > updatesBeforePromote && findSettledVC(root)?.hostingController != nil
+        }
+        XCTAssertTrue(promoted, "Quiet-settle promotion must update the settled host")
         try assertBarHealthy(in: window, root: root, expectedTitle: agent.displayName, expectSettledMounted: true, phase: "after quiet-settle promotion")
 
-        // 5. Landscape and portrait size transitions
+        // 5. Landscape and portrait size transitions (condition-based waits on bar width)
         let originalFrame = window.frame
-        window.frame = CGRect(x: 0, y: 0, width: max(originalFrame.width, originalFrame.height), height: min(originalFrame.width, originalFrame.height))
-        window.layoutIfNeeded()
-        try await Task.sleep(for: .milliseconds(250))
+        let landscapeWidth = max(originalFrame.width, originalFrame.height)
+        window.frame = CGRect(x: 0, y: 0, width: landscapeWidth, height: min(originalFrame.width, originalFrame.height))
+        let landscapeSettled = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return findBars(window).contains { isShown($0) && abs($0.frame.width - landscapeWidth) < 1 }
+        }
+        XCTAssertTrue(landscapeSettled, "Navigation bar must resize to landscape width")
         try assertBarHealthy(in: window, root: root, expectedTitle: agent.displayName, expectSettledMounted: true, phase: "landscape rotation")
 
         window.frame = originalFrame
-        window.layoutIfNeeded()
-        try await Task.sleep(for: .milliseconds(250))
-        try assertBarHealthy(in: window, root: root, expectedTitle: agent.displayName, expectSettledMounted: true, phase: "portrait restore")
+        let portraitSettled = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return findBars(window).contains { isShown($0) && abs($0.frame.width - originalFrame.width) < 1 }
+        }
+        XCTAssertTrue(portraitSettled, "Navigation bar must resize back to portrait width")
+        let dispatcherBar = try assertBarHealthy(in: window, root: root, expectedTitle: agent.displayName, expectSettledMounted: true, phase: "portrait restore")
+
+        // Tap the leading toolbar control ("Close Dispatcher") and verify its action fires.
+        XCTAssertTrue(tapNavigationBarControl(in: dispatcherBar, matchingLabel: "Close Dispatcher", leadingFallback: true),
+                      "Toolbar control must be tappable inside the navigation bar")
+        XCTAssertTrue(closeTapped, "Tapping the toolbar control must invoke its action")
 
         // 6. Status-bar tap (`scrollViewShouldScrollToTop`) still works
         let scroll = try XCTUnwrap(findScrollView(in: window))
-        let bookmark = store.readingBookmark(for: target)
         let atBottom = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
             window.layoutIfNeeded()
             return bookmark.viewport.hasInitialized && (scroll.contentOffset.y + scroll.adjustedContentInset.top) > 20
@@ -3225,7 +3282,7 @@ import ClubhouseTransport
         try assertBarHealthy(in: window, root: root, expectedTitle: agent.displayName, expectSettledMounted: true, phase: "after status-bar tap")
 
         // 7. Pushed chat inside CompanionRootView (TabView + NavigationStack): back button, title,
-        //    toolbar, tab bar, and settled-host isolation all stay intact.
+        //    toolbar, tab bar, and settled-host isolation all stay intact — and tapping Back pops the chat.
         let pushedStore = CompanionStore(service: CompanionPreviewService(showsDispatcher: true))
         pushedStore.start()
         let pushedTarget = CompanionPreviewService.target
@@ -3260,9 +3317,191 @@ import ClubhouseTransport
         }
         XCTAssertTrue(pushedMounted)
         try await pump(pushedWindow, cycles: 6)
-        try assertBarHealthy(in: pushedWindow, root: pushedRoot, expectedTitle: pushedAgent.displayName, expectSettledMounted: true, phase: "pushed chat")
+        let pushedBar = try assertBarHealthy(in: pushedWindow, root: pushedRoot, expectedTitle: pushedAgent.displayName, expectSettledMounted: true, phase: "pushed chat")
         let pushedNav = try XCTUnwrap(findNavController(pushedRoot))
         XCTAssertGreaterThanOrEqual(pushedNav.viewControllers.count, 2, "Pushed chat must remain pushed on NavigationStack with back navigation intact")
+
+        // Tap the native Back button in the pushed navigation bar and verify it pops the stack.
+        XCTAssertTrue(tapNavigationBarControl(in: pushedBar, matchingLabel: "Back", leadingFallback: true),
+                      "Back button must be tappable inside the pushed navigation bar")
+        let popped = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            pushedWindow.layoutIfNeeded()
+            return pushedNav.viewControllers.count == 1
+        }
+        XCTAssertTrue(popped, "Tapping the native Back button must pop the pushed chat")
+    }
+
+    /// Regression for go-lag-log P2: if `frameContentHeight` never matches `metrics.contentHeight`
+    /// (nil or permanently stale) when native scroll-to-top reaches offset 0, ownership (`isScrollingToTop`)
+    /// must still clear immediately so subsequent saves and auto-follow are never blocked.
+    func testNativeTopArrivalClearsOwnershipEvenWhenFrameHeightNeverMatches() async throws {
+        let service = NativeTopArchiveHeaderMockService()
+        let store = CompanionStore(service: service)
+        let target = CompanionPreviewService.target
+        let hosts = CompanionPreviewService.hosts(now: .now)
+        store.apply(.hosts(hosts))
+        await store.load(target)
+        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+
+        let (window, previous) = try makeKeyWindow()
+        let host = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }.environment(\.scenePhase, .active))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+
+        let bookmark = store.readingBookmark(for: target)
+        let ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return bookmark.viewport.hasInitialized && bookmark.viewport.metrics?.isAtTrueBottom == true
+        }
+        XCTAssertTrue(ready)
+        let scroll = try XCTUnwrap(findScrollView(in: window))
+
+        XCTAssertTrue(scroll.delegate?.scrollViewShouldScrollToTop?(scroll) ?? false)
+        XCTAssertTrue(bookmark.viewport.isScrollingToTop)
+
+        // Force `frameContentHeight` to stay mismatched (nil) as native-top arrives at offset 0.
+        bookmark.viewport.frameContentHeight = nil
+        scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: -scroll.adjustedContentInset.top), animated: false)
+        let cleared = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return !bookmark.viewport.isScrollingToTop && abs(scroll.contentOffset.y + scroll.adjustedContentInset.top) <= 1
+        }
+        XCTAssertTrue(cleared, "Native-top ownership must clear immediately at offset 0 even when frameContentHeight is nil/mismatched")
+        XCTAssertEqual(bookmark.position.offset, 0, accuracy: 1)
+
+        // Subsequent saves must work when scrolling away from top.
+        bookmark.viewport.frameContentHeight = Double(scroll.contentSize.height)
+        let midOffset: CGFloat = 420
+        scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: midOffset - scroll.adjustedContentInset.top), animated: false)
+        let savedMid = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return abs(bookmark.position.offset - Double(midOffset)) <= 2
+        }
+        XCTAssertTrue(savedMid, "Reading position saves must work again after native-top clears with mismatched heights")
+
+        // Auto-follow must resume when scrolling back to bottom.
+        let bottomY = max(-scroll.adjustedContentInset.top,
+                          scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height)
+        scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: bottomY), animated: false)
+        let followedAgain = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return bookmark.position.followsLatest && bookmark.viewport.metrics?.isAtTrueBottom == true
+        }
+        XCTAssertTrue(followedAgain, "Auto-follow must work again after native-top clears with mismatched heights")
+    }
+
+    /// Regression for go-lag-log P2: continuous streaming height changes arriving while native
+    /// scroll-to-top reaches offset 0 must not trap `isScrollingToTop`, must keep the reader at
+    /// physical top, and must resume entry-relative bookmark capture once matching frames settle.
+    func testNativeTopArrivalDuringContinuousStreamingClearsOwnershipAndResumesEntryCapture() async throws {
+        let service = NativeTopArchiveHeaderMockService()
+        let store = CompanionStore(service: service)
+        let target = CompanionPreviewService.target
+        let hosts = CompanionPreviewService.hosts(now: .now)
+        store.apply(.hosts(hosts))
+        await store.load(target)
+        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+
+        let (window, previous) = try makeKeyWindow()
+        let host = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }.environment(\.scenePhase, .active))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+
+        let bookmark = store.readingBookmark(for: target)
+        let ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return bookmark.viewport.hasInitialized && bookmark.viewport.metrics?.isAtTrueBottom == true
+        }
+        XCTAssertTrue(ready)
+        let scroll = try XCTUnwrap(findScrollView(in: window))
+
+        XCTAssertTrue(scroll.delegate?.scrollViewShouldScrollToTop?(scroll) ?? false)
+        XCTAssertTrue(bookmark.viewport.isScrollingToTop)
+
+        // Stream growing chunks while moving to offset 0 so contentHeight keeps changing during arrival.
+        var accumulated = "Streaming during native-top arrival."
+        for chunk in 1...6 {
+            accumulated += "\n\nChunk \(chunk): " + String(repeating: "expanding height while arriving at top. ", count: 16)
+            store.apply(.upsert(target, .message(.init(id: "reading-helper", role: .assistant, text: accumulated, isStreaming: true, subagentID: "preview-helper")), sequence: nil))
+            if chunk == 2 {
+                scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: -scroll.adjustedContentInset.top), animated: false)
+            }
+            window.layoutIfNeeded()
+            await Task.yield()
+        }
+
+        let clearedAtTop = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return !bookmark.viewport.isScrollingToTop
+                && abs(scroll.contentOffset.y + scroll.adjustedContentInset.top) <= 1
+        }
+        XCTAssertTrue(clearedAtTop, "Native-top ownership must clear promptly despite streaming height changes during arrival")
+        XCTAssertEqual(bookmark.position.offset, 0, accuracy: 1)
+
+        // Finish stream and verify entry-relative capture resumes once frames match contentHeight.
+        store.apply(.upsert(target, .message(.init(id: "reading-helper", role: .assistant, text: accumulated + "\n\nDone.", isStreaming: false, subagentID: "preview-helper")), sequence: nil))
+        let resumedEntry = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            guard let metrics = bookmark.viewport.metrics, let frameH = bookmark.viewport.frameContentHeight else { return false }
+            return abs(metrics.contentHeight - frameH) < 1 && bookmark.position.entryID != nil
+        }
+        XCTAssertTrue(resumedEntry, "Entry-relative bookmark capture must resume at top once matching frames arrive")
+        XCTAssertEqual(scroll.contentOffset.y + scroll.adjustedContentInset.top, 0, accuracy: 1)
+        XCTAssertEqual(bookmark.position.offset, 0, accuracy: 1)
+    }
+
+    /// Regression for go-lag-log P2: replacing history with a short (single-message) or empty chat
+    /// while native scroll-to-top is pending must not leave `isScrollingToTop` stuck or block
+    /// auto-follow / subsequent saves.
+    func testNativeTopOnShortAndEmptyChatWithHistoryReplacementClearsOwnership() async throws {
+        for replacementItems in [
+            [CompanionTimelineItem.message(.init(id: "short-only", role: .assistant, text: "Single short reply."))],
+            [CompanionTimelineItem]()
+        ] {
+            let service = NativeTopArchiveHeaderMockService()
+            let store = CompanionStore(service: service)
+            let target = CompanionPreviewService.target
+            let hosts = CompanionPreviewService.hosts(now: .now)
+            store.apply(.hosts(hosts))
+            await store.load(target)
+            let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+
+            let (window, previous) = try makeKeyWindow()
+            let host = UIHostingController(rootView: NavigationStack {
+                CompanionConversationView(store: store, agent: agent)
+            }.environment(\.scenePhase, .active))
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+
+            let bookmark = store.readingBookmark(for: target)
+            let ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+                window.layoutIfNeeded()
+                return bookmark.viewport.hasInitialized && bookmark.viewport.metrics?.isAtTrueBottom == true
+            }
+            XCTAssertTrue(ready)
+            let scroll = try XCTUnwrap(findScrollView(in: window))
+
+            XCTAssertTrue(scroll.delegate?.scrollViewShouldScrollToTop?(scroll) ?? false)
+            XCTAssertTrue(bookmark.viewport.isScrollingToTop)
+
+            // Replace history with a short or empty chat while native-top is pending.
+            store.apply(.timeline(target, items: replacementItems, sequence: 999, reset: true, sessionID: "short-\(replacementItems.count)"))
+            let settled = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+                window.layoutIfNeeded()
+                return bookmark.viewport.hasInitialized
+                    && !bookmark.viewport.isScrollingToTop
+                    && bookmark.position.followsLatest
+            }
+            XCTAssertTrue(settled, "History replacement to \(replacementItems.count) item(s) must clear native-top ownership and restore following")
+            XCTAssertEqual(bookmark.position.offset, 0, accuracy: 1)
+        }
     }
 }
 

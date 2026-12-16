@@ -969,22 +969,8 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                     windowEndLimit = entries.count + CompanionTimelineWindow.pageSize
                 }
                 guard canRecordReadingPosition, !readingViewport.preserveBookmarkUntilUserAction else { return }
-                if readingViewport.isScrollingToTop {
-                    guard metrics.normalizedOffset <= 1 else { return }
-                    if frameSink.commitPending(to: readingViewport) {
-                        syncReadingFrameObservers(stops: stops)
-                    }
-                    // Pair completed native-top arrival with SwiftUI's target so a stale bottom/bookmark
-                    // ScrollPosition cannot reclaim the viewport on a subsequent streaming chunk (#462, #777).
-                    if !readingScrollPosition.isPositionedByUser, readingScrollPosition.edge != .top {
-                        readingScrollPosition.scrollTo(edge: .top)
-                    }
-                    // Wait until frames match this content height before clearing native-top ownership,
-                    // so a deferred frame update (e.g. an archive header or end-spacer resize) cannot
-                    // fire `handleReadingFramesUpdated` against a pre-header top bookmark.
-                    guard abs((readingViewport.frameContentHeight ?? -1) - metrics.contentHeight) < 1 else { return }
-                    readingViewport.isScrollingToTop = false
-                }
+                let completedNativeTop = completeNativeTopArrival(metrics, stops: stops)
+                if readingViewport.isScrollingToTop { return }
                 if readingViewport.isInteracting && readingViewport.gesture.movedUp(to: metrics.normalizedOffset) { setFollowing(false, reason: .gesture) }
                 // Rotation can reflow the rows and resize the inset viewport in separate passes.
                 // The default size-change anchor alone can retain the old tail's offset.
@@ -1006,7 +992,10 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                 else if !readingViewport.isInteracting && followLatest && scrolledUp { setFollowing(false, reason: .nativeUpward) }
                 // A native upward animation keeps its current bookmark even if a chunk's height preference lags.
                 // Otherwise restoration can undo the jump. Layout changes still restore the existing entry first.
-                if readingViewport.isInteracting || scrolledUp || abs((readingViewport.frameContentHeight ?? -1) - metrics.contentHeight) < 1 {
+                // When native-top just completed with lagging frames, keep the plain physical-top (offset 0)
+                // bookmark until matching frames arrive rather than re-capturing stale pre-header frames.
+                if (!completedNativeTop && (readingViewport.isInteracting || scrolledUp))
+                    || abs((readingViewport.frameContentHeight ?? -1) - metrics.contentHeight) < 1 {
                     saveReadingPosition(metrics)
                 }
             }
@@ -1034,19 +1023,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
             traceOpening(.frames, firstEntryID: entries.first?.id)
             #endif
             syncReadingFrameObservers(stops: stops)
-            if readingViewport.isScrollingToTop {
-                if canRecordReadingPosition, !readingViewport.preserveBookmarkUntilUserAction,
-                   let metrics = readingViewport.metrics, metrics.normalizedOffset <= 1,
-                   abs((readingViewport.frameContentHeight ?? -1) - metrics.contentHeight) < 1 {
-                    readingViewport.isScrollingToTop = false
-                    if !readingScrollPosition.isPositionedByUser, readingScrollPosition.edge != .top {
-                        readingScrollPosition.scrollTo(edge: .top)
-                    }
-                    saveReadingPosition(metrics)
-                }
-                return
-            }
-            guard !readingViewport.preserveBookmarkUntilUserAction,
+            guard !readingViewport.isScrollingToTop, !readingViewport.preserveBookmarkUntilUserAction,
                   readingViewport.restoration?.outcome != nil || readingViewport.restoration == nil else { return }
             guard canRecordReadingPosition, !followLatest, !readingViewport.isInteracting, !frames.isEmpty else { return }
             let saved = readingBookmark.position
@@ -1236,6 +1213,16 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                 proxy.scrollTo("latest", anchor: .bottom)
             }
             else if let restorationID { await restoreReadingPosition(saved, id: restorationID) }
+            // If native scroll-to-top already reached offset <= 1 during the history yield (e.g. a
+            // short/empty chat replacement or completed repair while `hasInitialized == false`),
+            // release ownership immediately so saves and auto-follow cannot stay blocked.
+            if readingViewport.isScrollingToTop, canRecordReadingPosition, !readingViewport.preserveBookmarkUntilUserAction,
+               let metrics = readingViewport.metrics, completeNativeTopArrival(metrics, stops: nil) {
+                if metrics.isAtTrueBottom { setFollowing(true, reason: .bottom) }
+                if abs((readingViewport.frameContentHeight ?? -1) - metrics.contentHeight) < 1 {
+                    saveReadingPosition(metrics)
+                }
+            }
         }
         .onChange(of: followLatest) { _, follows in readingBookmark.position.followsLatest = follows }
         .onChange(of: shownEntries) { _, count in readingBookmark.position.shownEntries = count }
@@ -1498,6 +1485,30 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         } else {
             proxy.scrollTo(id, anchor: .top)
         }
+    }
+
+    /// Completes pending native scroll-to-top immediately once the scroll view reaches physical top
+    /// (`normalizedOffset <= 1`), replacing any pre-arrival entry-relative bookmark with a plain
+    /// physical-top position (`offset = 0`, `entryID = nil`) so a lagging or mismatched
+    /// `frameContentHeight` cannot either trap `isScrollingToTop` or restore a shifted pre-header entry.
+    /// Returns `true` iff native-top ownership was active and completed here.
+    @discardableResult
+    private func completeNativeTopArrival(_ metrics: CompanionScrollMetrics, stops: [String]?) -> Bool {
+        guard readingViewport.isScrollingToTop, metrics.normalizedOffset <= 1 else { return false }
+        readingViewport.isScrollingToTop = false
+        // Pair completed native-top arrival with SwiftUI's target so a stale bottom/bookmark
+        // ScrollPosition cannot reclaim the viewport on a subsequent streaming chunk (#462, #777).
+        if !readingScrollPosition.isPositionedByUser, readingScrollPosition.edge != .top {
+            readingScrollPosition.scrollTo(edge: .top)
+        }
+        if frameSink.commitPending(to: readingViewport) {
+            syncReadingFrameObservers(stops: stops)
+        }
+        readingBookmark.position.followsLatest = followLatest
+        readingBookmark.position.entryID = nil
+        readingBookmark.position.distanceFromEntry = 0
+        readingBookmark.position.offset = 0
+        return true
     }
 
     private func nativeScrollToTopRequested() {
