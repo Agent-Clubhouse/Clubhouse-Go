@@ -66,9 +66,9 @@ import UIKit
             window.isHidden = true
             window.rootViewController = nil
         }
-        func pause(_ index: Int = 0, distance: Double = 0) {
+        func pause(_ index: Int = 0, distance: Double = 0, entryID: String = "message:reading-90") {
             let bookmark = store.readingBookmark(for: agents[index].id)
-            bookmark.position = .init(followsLatest: false, entryID: "message:reading-90", distanceFromEntry: distance,
+            bookmark.position = .init(followsLatest: false, entryID: entryID, distanceFromEntry: distance,
                                       offset: 0, shownEntries: 300)
             bookmark.hasMounted = true
         }
@@ -123,12 +123,12 @@ import UIKit
         CompanionReadingOpeningProbe.record = { samples.append($0) }
         f.mount()
         try await f.wait { samples.contains { $0.phase == .geometry } }
-        f.navigation.jump = CompanionDecisionChatJump(itemID: "message:reading-100")
+        f.navigation.jump = CompanionDecisionChatJump(itemID: "message:reading-160")
         try await f.wait { viewport.restoration?.outcome == .arrived && !viewport.isRestoring }
         var dropped = 0
         CompanionReadingRestoreProbe.deliver = { _, _, _, _ in dropped += 1; return false }
         // A taller row above the reading position asks the preference path for a new offset.
-        f.store.apply(.upsert(target, .message(.init(id: "reading-99", role: .assistant,
+        f.store.apply(.upsert(target, .message(.init(id: "reading-159", role: .assistant,
             text: String(repeating: "A later, longer paragraph.\n\n", count: 6))), sequence: nil))
         try await f.wait { dropped > 0 }
         #expect(viewport.isRestoring, "Waiting for the scroll that was dropped")
@@ -556,8 +556,13 @@ import UIKit
         #expect(viewport.hasLaterEntries, "182 rows follow the target; one page is laid out")
         #expect(viewport.frames["message:reading-180"] == nil)
         let scroll = try #require(transcript(f.window))
-        scroll.setContentOffset(CGPoint(x: 0, y: scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom),
-                                animated: false)
+        for _ in 0..<8 where viewport.hasLaterEntries {
+            let countBefore = viewport.frames.count
+            scroll.setContentOffset(CGPoint(x: 0, y: scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom),
+                                    animated: false)
+            try await f.wait { !viewport.hasLaterEntries || viewport.frames.count > countBefore }
+            f.window.layoutIfNeeded()
+        }
         try await f.wait { !viewport.hasLaterEntries && viewport.frames["message:reading-180"] != nil }
         #expect(samples.last { $0.phase == .body }?.followsLatest == false,
                 "The end of a bounded window is not the latest")
@@ -569,6 +574,8 @@ import UIKit
         jumpToLatest()
         try await f.wait { !viewport.hasLaterEntries && viewport.metrics?.isAtTrueBottom == true }
         #expect(samples.last { $0.phase == .body }?.followsLatest == true)
+        #expect(f.store.readingBookmark(for: f.agents[0].id).position.shownEntries == CompanionTranscriptWindow.pageSize,
+                "Returning to Latest re-bounds the mounted transcript window to one page (#1263)")
     }
 
     @Test func exactTopOpeningArrivesWithoutANumericCorrection() async throws {
@@ -614,7 +621,7 @@ import UIKit
     @Test func streamingTailReceiptAfterArrivalKeepsTheSavedBookmark() async throws {
         let f = try await Fixture()
         defer { f.close(); CompanionConversationBuildProbe.recordRenderReceipt = nil }
-        f.pause(distance: 40)
+        f.pause(distance: 40, entryID: "message:reading-160")
         let target = f.agents[0].id
         let bookmark = f.store.readingBookmark(for: target)
         let viewport = bookmark.viewport
@@ -626,7 +633,7 @@ import UIKit
         try await f.wait { viewport.restoration?.outcome == .arrived && receipts > 0 }
         try await f.settle()
         let arrival = try #require(saved.first)
-        #expect(arrival.entryID == "message:reading-90" && !arrival.followsLatest)
+        #expect(arrival.entryID == "message:reading-160" && !arrival.followsLatest)
         #expect(abs(arrival.distanceFromEntry - 40) <= 0.5, "Arrival saves the seeded bookmark, not a moved one")
         let offset = try #require(viewport.metrics?.normalizedOffset)
         // Force a receipt strictly after arrival: grow the tail below the anchor and require its layout re-save.
@@ -647,7 +654,7 @@ import UIKit
     @Test func reopenedPausedWindowKeepsItsFirstEntryWhenATailArrivesDuringRestore() async throws {
         let f = try await Fixture()
         defer { f.close() }
-        f.pause(distance: 40)
+        f.pause(distance: 40, entryID: "message:reading-160")
         let target = f.agents[0].id
         let bookmark = f.store.readingBookmark(for: target)
         var samples: [CompanionReadingOpeningProbe.Sample] = []
@@ -658,7 +665,7 @@ import UIKit
         CompanionReadingRestoreProbe.deliver = { _, attempt, pinnedOffset, _ in
             if !injected {
                 injected = true
-                firstLower = bookmark.viewport.frames["message:reading-90"]?.lowerBound
+                firstLower = bookmark.viewport.frames["message:reading-160"]?.lowerBound
                 #expect(bookmark.viewport.restoration?.offset == pinnedOffset)
                 f.store.apply(.upsert(target, .message(.init(id: "opening-tail", role: .assistant,
                     text: "A normal tail arrival during bookmark-first restoration.")), sequence: nil))
@@ -677,9 +684,9 @@ import UIKit
         try await f.wait { bookmark.viewport.restoration?.outcome == .arrived }
         #expect(injected && exercised)
         #expect(samples.filter { $0.phase == .body }.allSatisfy {
-            $0.windowFirstID == "message:reading-90" && $0.windowStartID == "message:reading-90" && $0.requestedEntryID == nil
+            $0.windowFirstID == "message:reading-160" && $0.windowStartID == "message:reading-160" && $0.requestedEntryID == nil
         })
-        let lower = try #require(bookmark.viewport.frames["message:reading-90"]?.lowerBound)
+        let lower = try #require(bookmark.viewport.frames["message:reading-160"]?.lowerBound)
         #expect(abs(lower - (firstLower ?? -.infinity)) <= 1,
                 "Tail growth cannot trim the bookmark-first prefix")
         let offset = try #require(bookmark.viewport.metrics?.normalizedOffset)

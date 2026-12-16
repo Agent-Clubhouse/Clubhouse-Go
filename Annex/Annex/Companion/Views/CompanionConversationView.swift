@@ -1344,7 +1344,9 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
                 setFollowing(true, reason: .latest)
                 openingWindowStartID = nil
                 windowEndLimit = nil
+                shownEntries = CompanionTimelineWindow.pageSize
                 readingBookmark.position.followsLatest = true
+                readingBookmark.position.shownEntries = CompanionTimelineWindow.pageSize
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { proxy.scrollTo("latest", anchor: .bottom) }
             }
             return
