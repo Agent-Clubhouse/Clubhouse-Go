@@ -3331,9 +3331,9 @@ import ClubhouseTransport
         XCTAssertTrue(popped, "Tapping the native Back button must pop the pushed chat")
     }
 
-    /// Regression for go-lag-log P2: if `frameContentHeight` never matches `metrics.contentHeight`
-    /// (nil or permanently stale) when native scroll-to-top reaches offset 0, ownership (`isScrollingToTop`)
-    /// must still clear immediately so subsequent saves and auto-follow are never blocked.
+    /// Regression for go-lag-log P2: if `frameContentHeight` stays nil/mismatched under test control
+    /// when native scroll-to-top reaches offset 0, ownership (`isScrollingToTop`) must still clear
+    /// immediately so subsequent saves and auto-follow are never blocked.
     func testNativeTopArrivalClearsOwnershipEvenWhenFrameHeightNeverMatches() async throws {
         let service = NativeTopArchiveHeaderMockService()
         let store = CompanionStore(service: service)
@@ -3342,6 +3342,9 @@ import ClubhouseTransport
         store.apply(.hosts(hosts))
         await store.load(target)
         let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+
+        let oldDefer = CompanionSettledEnvironmentProbe.deferFrameSignalWake
+        defer { CompanionSettledEnvironmentProbe.deferFrameSignalWake = oldDefer }
 
         let (window, previous) = try makeKeyWindow()
         let host = UIHostingController(rootView: NavigationStack {
@@ -3359,30 +3362,43 @@ import ClubhouseTransport
         XCTAssertTrue(ready)
         let scroll = try XCTUnwrap(findScrollView(in: window))
 
+        // Pause at mid-chat first so `followLatest == false` (`frameSink.shouldNotifySignal == true`)
+        // before installing the frame-hold gate and clearing `frameContentHeight`.
+        scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: 1200 - scroll.adjustedContentInset.top), animated: false)
+        let paused = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return !bookmark.position.followsLatest && (bookmark.viewport.metrics?.normalizedOffset ?? 0) > 500
+        }
+        XCTAssertTrue(paused)
+
+        // Hold all frame commits under test control so layout cannot overwrite `frameContentHeight = nil`.
+        CompanionSettledEnvironmentProbe.deferFrameSignalWake = { _ in true }
+        bookmark.viewport.frameContentHeight = nil
         XCTAssertTrue(scroll.delegate?.scrollViewShouldScrollToTop?(scroll) ?? false)
         XCTAssertTrue(bookmark.viewport.isScrollingToTop)
-
-        // Force `frameContentHeight` to stay mismatched (nil) as native-top arrives at offset 0.
-        bookmark.viewport.frameContentHeight = nil
         scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: -scroll.adjustedContentInset.top), animated: false)
         let cleared = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
             window.layoutIfNeeded()
             return !bookmark.viewport.isScrollingToTop && abs(scroll.contentOffset.y + scroll.adjustedContentInset.top) <= 1
         }
         XCTAssertTrue(cleared, "Native-top ownership must clear immediately at offset 0 even when frameContentHeight is nil/mismatched")
+        XCTAssertNil(bookmark.viewport.frameContentHeight, "Precondition: nil frameContentHeight must remain held under test control through arrival")
         XCTAssertEqual(bookmark.position.offset, 0, accuracy: 1)
+        XCTAssertNil(bookmark.position.entryID)
 
-        // Subsequent saves must work when scrolling away from top.
-        bookmark.viewport.frameContentHeight = Double(scroll.contentSize.height)
+        // Subsequent user saves must work even while `frameContentHeight` remains nil.
         let midOffset: CGFloat = 420
+        bookmark.viewport.isInteracting = true
         scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: midOffset - scroll.adjustedContentInset.top), animated: false)
         let savedMid = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
             window.layoutIfNeeded()
             return abs(bookmark.position.offset - Double(midOffset)) <= 2
         }
+        bookmark.viewport.isInteracting = false
         XCTAssertTrue(savedMid, "Reading position saves must work again after native-top clears with mismatched heights")
+        XCTAssertNil(bookmark.viewport.frameContentHeight, "Precondition: nil frameContentHeight must remain held during mid-scroll save")
 
-        // Auto-follow must resume when scrolling back to bottom.
+        // Auto-follow must resume when scrolling back to bottom even while `frameContentHeight` stays nil.
         let bottomY = max(-scroll.adjustedContentInset.top,
                           scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height)
         scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: bottomY), animated: false)
@@ -3391,6 +3407,335 @@ import ClubhouseTransport
             return bookmark.position.followsLatest && bookmark.viewport.metrics?.isAtTrueBottom == true
         }
         XCTAssertTrue(followedAgain, "Auto-follow must work again after native-top clears with mismatched heights")
+    }
+
+    /// Regression for go-lag-log P2: under a controlled frame/content height mismatch, if native
+    /// scroll-to-top arrival reports offset 0.8 and a subsequent non-interacting sample reports 0
+    /// before deferred shifted frames publish, the second sample (`scrolledUp == true`) must NOT
+    /// capture stale pre-header frames (which would shift the viewport to +36.33 pt on publish).
+    func testNativeTopArrivalSamplesZeroPointEightThenZeroUnderHeightMismatchKeepsOffsetZero() async throws {
+        let service = NativeTopArchiveHeaderMockService()
+        let store = CompanionStore(service: service)
+        let target = CompanionPreviewService.target
+        let hosts = CompanionPreviewService.hosts(now: .now)
+        store.apply(.hosts(hosts))
+        await store.load(target)
+        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+
+        let oldDefer = CompanionSettledEnvironmentProbe.deferFrameSignalWake
+        defer { CompanionSettledEnvironmentProbe.deferFrameSignalWake = oldDefer }
+
+        let (window, previous) = try makeKeyWindow()
+        let host = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }.environment(\.scenePhase, .active))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+
+        let bookmark = store.readingBookmark(for: target)
+        let ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return bookmark.viewport.hasInitialized && bookmark.viewport.metrics?.isAtTrueBottom == true
+        }
+        XCTAssertTrue(ready)
+        let scroll = try XCTUnwrap(findScrollView(in: window))
+
+        // Pause at mid-chat so `followLatest == false` (`frameSink.shouldNotifySignal == true`)
+        // before installing the frame-hold gate and loading the archive header.
+        scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: 1200 - scroll.adjustedContentInset.top), animated: false)
+        let paused = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            guard !bookmark.position.followsLatest,
+                  let metrics = bookmark.viewport.metrics,
+                  let frameH = bookmark.viewport.frameContentHeight else { return false }
+            return abs(metrics.contentHeight - frameH) < 1 && metrics.normalizedOffset > 500
+        }
+        XCTAssertTrue(paused)
+
+        // Hold deferred shifted frames under test control while the archive header loads.
+        var pendingReleases: [@MainActor () -> Void] = []
+        CompanionSettledEnvironmentProbe.deferFrameSignalWake = { release in
+            pendingReleases.append(release)
+            return true
+        }
+        service.hasEarlierMessages = true
+        await store.load(target, force: true)
+        let revision = store.conversation(for: target).historyRevision
+        let headerStaged = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            guard bookmark.viewport.historyRevision == revision,
+                  bookmark.viewport.hasInitialized,
+                  !pendingReleases.isEmpty,
+                  let metrics = bookmark.viewport.metrics,
+                  let frameH = bookmark.viewport.frameContentHeight else { return false }
+            return abs(metrics.contentHeight - frameH) > 20
+        }
+        XCTAssertTrue(headerStaged, "Precondition: archive header must grow contentHeight while shifted frames stay held")
+
+        // Start native scroll-to-top (cancels restoration) while shifted frames remain held,
+        // then deliver arrival samples 0.8 and 0 under the held height mismatch.
+        XCTAssertTrue(scroll.delegate?.scrollViewShouldScrollToTop?(scroll) ?? false)
+        XCTAssertTrue(bookmark.viewport.isScrollingToTop)
+        scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: -scroll.adjustedContentInset.top + 0.8), animated: false)
+        let arrivedFirst = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return !bookmark.viewport.isScrollingToTop
+                && (bookmark.viewport.metrics?.normalizedOffset ?? 99) <= 1
+        }
+        XCTAssertTrue(arrivedFirst)
+
+        // Deliver a second non-interacting 0.8 -> 0 sample while frames are STILL mismatched (`scrolledUp == true`).
+        scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: -scroll.adjustedContentInset.top + 0.8), animated: false)
+        let atZeroPointEight = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return abs((bookmark.viewport.metrics?.normalizedOffset ?? -1) - 0.8) < 0.2
+        }
+        XCTAssertTrue(atZeroPointEight)
+        scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: -scroll.adjustedContentInset.top), animated: false)
+        let arrivedZero = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return abs(bookmark.viewport.metrics?.normalizedOffset ?? -1) < 0.2
+        }
+        XCTAssertTrue(arrivedZero)
+        XCTAssertGreaterThan(abs((bookmark.viewport.metrics?.contentHeight ?? 0) - (bookmark.viewport.frameContentHeight ?? 0)), 20,
+                             "Precondition: frame/content height mismatch must still hold across both 0.8 and 0 samples")
+
+        // Now publish the shifted post-header frames.
+        CompanionSettledEnvironmentProbe.deferFrameSignalWake = nil
+        let releases = pendingReleases
+        pendingReleases.removeAll()
+        for release in releases { release() }
+
+        let framesPublished = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            guard let metrics = bookmark.viewport.metrics, let frameH = bookmark.viewport.frameContentHeight else { return false }
+            return abs(metrics.contentHeight - frameH) < 1
+        }
+        XCTAssertTrue(framesPublished)
+        try await pump(window, cycles: 10)
+
+        XCTAssertEqual(scroll.contentOffset.y + scroll.adjustedContentInset.top, 0, accuracy: 1,
+                       "Non-interacting 0.8 -> 0 arrival samples under height mismatch must keep offset at 0 when shifted frames publish")
+        XCTAssertEqual(bookmark.position.offset, 0, accuracy: 1)
+        XCTAssertNotNil(bookmark.position.entryID, "Entry-relative capture must resume once shifted frames publish")
+    }
+
+    /// Companion check for go-lag-log P2: under the exact same controlled height mismatch after
+    /// native-top arrival (0.8 -> 0), if the user moves away from top before frames catch up,
+    /// the user's position must win when shifted frames publish.
+    func testNativeTopArrivalUnderHeightMismatchThenUserMoveLetsUserPositionWin() async throws {
+        let service = NativeTopArchiveHeaderMockService()
+        let store = CompanionStore(service: service)
+        let target = CompanionPreviewService.target
+        let hosts = CompanionPreviewService.hosts(now: .now)
+        store.apply(.hosts(hosts))
+        await store.load(target)
+        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+
+        let oldDefer = CompanionSettledEnvironmentProbe.deferFrameSignalWake
+        defer { CompanionSettledEnvironmentProbe.deferFrameSignalWake = oldDefer }
+
+        let (window, previous) = try makeKeyWindow()
+        let host = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }.environment(\.scenePhase, .active))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+
+        let bookmark = store.readingBookmark(for: target)
+        let ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return bookmark.viewport.hasInitialized && bookmark.viewport.metrics?.isAtTrueBottom == true
+        }
+        XCTAssertTrue(ready)
+        let scroll = try XCTUnwrap(findScrollView(in: window))
+
+        scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: 1200 - scroll.adjustedContentInset.top), animated: false)
+        let paused = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            guard !bookmark.position.followsLatest,
+                  let metrics = bookmark.viewport.metrics,
+                  let frameH = bookmark.viewport.frameContentHeight else { return false }
+            return abs(metrics.contentHeight - frameH) < 1 && metrics.normalizedOffset > 500
+        }
+        XCTAssertTrue(paused)
+
+        var pendingReleases: [@MainActor () -> Void] = []
+        CompanionSettledEnvironmentProbe.deferFrameSignalWake = { release in
+            pendingReleases.append(release)
+            return true
+        }
+        service.hasEarlierMessages = true
+        await store.load(target, force: true)
+        let revision = store.conversation(for: target).historyRevision
+        let headerStaged = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            guard bookmark.viewport.historyRevision == revision,
+                  bookmark.viewport.hasInitialized,
+                  !pendingReleases.isEmpty,
+                  let metrics = bookmark.viewport.metrics,
+                  let frameH = bookmark.viewport.frameContentHeight else { return false }
+            return abs(metrics.contentHeight - frameH) > 20
+        }
+        XCTAssertTrue(headerStaged)
+
+        // Start native-top while shifted frames remain held, then deliver arrival 0.8 -> 0.
+        XCTAssertTrue(scroll.delegate?.scrollViewShouldScrollToTop?(scroll) ?? false)
+        scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: -scroll.adjustedContentInset.top + 0.8), animated: false)
+        let arrivedFirst = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return !bookmark.viewport.isScrollingToTop
+                && (bookmark.viewport.metrics?.normalizedOffset ?? 99) <= 1
+        }
+        XCTAssertTrue(arrivedFirst)
+
+        scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: -scroll.adjustedContentInset.top + 0.8), animated: false)
+        let at08 = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return abs((bookmark.viewport.metrics?.normalizedOffset ?? -1) - 0.8) < 0.2
+        }
+        XCTAssertTrue(at08)
+        scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: -scroll.adjustedContentInset.top), animated: false)
+        let arrived0 = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return abs(bookmark.viewport.metrics?.normalizedOffset ?? -1) < 0.2
+        }
+        XCTAssertTrue(arrived0)
+
+        // User touches and drags down to offset 420 before deferred frames publish.
+        func findTouchAnchor(in view: UIView) -> CompanionReadingTouchObserver.Anchor? {
+            if let anchor = view as? CompanionReadingTouchObserver.Anchor { return anchor }
+            return view.subviews.lazy.compactMap(findTouchAnchor).first
+        }
+        let touchAnchor = try XCTUnwrap(findTouchAnchor(in: window))
+        touchAnchor.touchBegan(at: CGPoint(x: touchAnchor.bounds.midX, y: touchAnchor.bounds.midY))
+        let userOffset: CGFloat = 420
+        bookmark.viewport.isInteracting = true
+        scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: userOffset - scroll.adjustedContentInset.top), animated: false)
+        let savedUserMove = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return abs(bookmark.position.offset - Double(userOffset)) <= 2
+        }
+        bookmark.viewport.isInteracting = false
+        XCTAssertTrue(savedUserMove, "User drag after arrival must save the user's offset immediately")
+
+        // Now publish the shifted frames and confirm the user's position wins (not pulled back to 0).
+        CompanionSettledEnvironmentProbe.deferFrameSignalWake = nil
+        let releases = pendingReleases
+        pendingReleases.removeAll()
+        for release in releases { release() }
+        let framesPublished = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            guard let metrics = bookmark.viewport.metrics, let frameH = bookmark.viewport.frameContentHeight else { return false }
+            return abs(metrics.contentHeight - frameH) < 1
+        }
+        XCTAssertTrue(framesPublished)
+        try await pump(window, cycles: 10)
+
+        XCTAssertGreaterThanOrEqual(scroll.contentOffset.y + scroll.adjustedContentInset.top, 400,
+                                    "User's move after arrival must win over the top bookmark once shifted frames publish")
+        XCTAssertGreaterThanOrEqual(bookmark.position.offset, 400)
+    }
+
+    /// Regression for go-rev-1214 P3: touching the transcript from `onFrameSignalBump` right after
+    /// "Show earlier messages" must NOT commit pending prepended frames inside `cancelReadingRestoration(.touch)`
+    /// or claim the unhandled signal update, so `handleReadingFramesUpdated` still scrolls to keep
+    /// the reader's message in place.
+    func testShowEarlierThenTouchFromEmitHookKeepsReadersMessageInPlace() async throws {
+        let store = CompanionStore(service: SettledHostMockService())
+        let target = CompanionPreviewService.target
+        let hosts = CompanionPreviewService.hosts(now: .now)
+        store.apply(.hosts(hosts))
+        await store.load(target)
+        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+        let items: [CompanionTimelineItem] = (0..<200).map { index in
+            .message(.init(id: "earlier-\(index)", role: index.isMultiple(of: 2) ? .user : .assistant,
+                           text: "Earlier message \(index) with enough words to give distinct row height."))
+        }
+        store.apply(.timeline(target, items: items, sequence: 10_000, reset: true, sessionID: "show-earlier-touch"))
+
+        var stopJump: (@MainActor (String?, Bool) -> Void)?
+        let oldStopJump = CompanionReadingRestoreProbe.stopJumpController
+        CompanionReadingRestoreProbe.stopJumpController = { t, handler in
+            if t == target { stopJump = handler }
+        }
+        let oldBump = CompanionSettledEnvironmentProbe.onFrameSignalBump
+        defer {
+            CompanionReadingRestoreProbe.stopJumpController = oldStopJump
+            CompanionSettledEnvironmentProbe.onFrameSignalBump = oldBump
+        }
+
+        let (window, previous) = try makeKeyWindow()
+        let host = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }.environment(\.scenePhase, .active))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+
+        func findTouchAnchor(in view: UIView) -> CompanionReadingTouchObserver.Anchor? {
+            if let anchor = view as? CompanionReadingTouchObserver.Anchor { return anchor }
+            return view.subviews.lazy.compactMap(findTouchAnchor).first
+        }
+
+        let bookmark = store.readingBookmark(for: target)
+        let readerEntryID = "message:earlier-50"
+        let ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return bookmark.viewport.hasInitialized
+                && bookmark.viewport.metrics?.isAtTrueBottom == true
+                && stopJump != nil
+                && findTouchAnchor(in: window) != nil
+        }
+        XCTAssertTrue(ready)
+        let scroll = try XCTUnwrap(findScrollView(in: window))
+        let touchAnchor = try XCTUnwrap(findTouchAnchor(in: window))
+        let jumpHandler = try XCTUnwrap(stopJump)
+
+        // Scroll up to the top of the initial 150-entry window (at `message:earlier-50`).
+        scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: -scroll.adjustedContentInset.top), animated: false)
+        let atWindowTop = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            guard !bookmark.position.followsLatest,
+                  abs(bookmark.position.offset) <= 1,
+                  bookmark.viewport.frames[readerEntryID] != nil,
+                  bookmark.viewport.frames["message:earlier-0"] == nil,
+                  let metrics = bookmark.viewport.metrics,
+                  let frameH = bookmark.viewport.frameContentHeight else { return false }
+            return abs(metrics.contentHeight - frameH) < 1
+        }
+        XCTAssertTrue(atWindowTop, "Precondition: reader must be paused at top of the 150-entry window")
+
+        let anchorBefore = try XCTUnwrap(bookmark.viewport.frames[readerEntryID])
+        let offsetBefore = Double(scroll.contentOffset.y + scroll.adjustedContentInset.top)
+        let visualBefore = anchorBefore.lowerBound - offsetBefore
+
+        var touchedInEmitHook = false
+        CompanionSettledEnvironmentProbe.onFrameSignalBump = { _ in
+            guard !touchedInEmitHook else { return }
+            touchedInEmitHook = true
+            touchAnchor.touchBegan(at: CGPoint(x: touchAnchor.bounds.midX, y: touchAnchor.bounds.midY))
+        }
+
+        // Trigger "Show earlier messages"; the emit hook delivers a touch before `.onChange` runs.
+        jumpHandler(nil, false)
+        let prepended = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return touchedInEmitHook && bookmark.viewport.frames["message:earlier-0"] != nil
+        }
+        XCTAssertTrue(prepended, "Precondition: Show earlier must prepend earlier-0 and fire the emit-hook touch")
+        try await pump(window, cycles: 15)
+
+        let anchorAfter = try XCTUnwrap(bookmark.viewport.frames[readerEntryID])
+        let offsetAfter = Double(scroll.contentOffset.y + scroll.adjustedContentInset.top)
+        XCTAssertGreaterThan(anchorAfter.lowerBound, anchorBefore.lowerBound + 500,
+                             "Precondition: prepended earlier messages must shift readerEntryID downward")
+        XCTAssertGreaterThan(offsetAfter, 500,
+                             "Touch inside Show Earlier emit hook must not drop the prepend compensation scroll")
+        XCTAssertEqual(anchorAfter.lowerBound - offsetAfter, visualBefore, accuracy: 4,
+                       "Reader's message must remain at the same viewport position after Show Earlier + emit-hook touch")
     }
 
     /// Regression for go-lag-log P2: continuous streaming height changes arriving while native

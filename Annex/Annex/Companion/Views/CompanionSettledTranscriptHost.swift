@@ -596,6 +596,12 @@ extension EnvironmentValues {
                 visibility.update(frames: activeFrames, offset: metrics.normalizedOffset, viewportHeight: height)
             }
             if shouldBump {
+                #if DEBUG
+                if let deferWake = CompanionSettledEnvironmentProbe.deferFrameSignalWake,
+                   deferWake({ [weak self] in self?.signal?.bump() }) {
+                    return
+                }
+                #endif
                 self.signal?.bump()
             }
         }
@@ -863,6 +869,7 @@ struct CompanionSettledEnvironmentRefs {
     static var onHostLifecycle: (@MainActor (_ event: String, _ hasParentVC: Bool, _ childHasParent: Bool) -> Void)?
     static var onHostUpdate: (@MainActor (_ settledRevision: UInt64) -> Void)?
     static var onFrameSignalBump: (@MainActor (_ revision: UInt64) -> Void)?
+    static var deferFrameSignalWake: (@MainActor (_ release: @escaping @MainActor () -> Void) -> Bool)?
 }
 #endif
 

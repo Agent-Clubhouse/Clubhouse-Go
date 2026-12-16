@@ -934,7 +934,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         // re-estimated, and each flip re-rendered the conversation, which never settled (#180). Rows loading, the
         // keyboard and the composer resizing don't stop following.
         .onScrollPhaseChange { old, phase, context in
-            readingScrollPhaseChanged(from: old, to: phase, metrics: Self.metrics(context.geometry), stops: stops)
+            readingScrollPhaseChanged(from: old, to: phase, metrics: Self.metrics(context.geometry))
         }
         // The viewport doesn't depend on the content, so limiting the end run can't feed back into this.
         .onScrollGeometryChange(for: CGFloat?.self) { geometry in
@@ -969,7 +969,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                     windowEndLimit = entries.count + CompanionTimelineWindow.pageSize
                 }
                 guard canRecordReadingPosition, !readingViewport.preserveBookmarkUntilUserAction else { return }
-                let completedNativeTop = completeNativeTopArrival(metrics, stops: stops)
+                completeNativeTopArrival(metrics)
                 if readingViewport.isScrollingToTop { return }
                 if readingViewport.isInteracting && readingViewport.gesture.movedUp(to: metrics.normalizedOffset) { setFollowing(false, reason: .gesture) }
                 // Rotation can reflow the rows and resize the inset viewport in separate passes.
@@ -992,11 +992,17 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                 else if !readingViewport.isInteracting && followLatest && scrolledUp { setFollowing(false, reason: .nativeUpward) }
                 // A native upward animation keeps its current bookmark even if a chunk's height preference lags.
                 // Otherwise restoration can undo the jump. Layout changes still restore the existing entry first.
-                // When native-top just completed with lagging frames, keep the plain physical-top (offset 0)
-                // bookmark until matching frames arrive rather than re-capturing stale pre-header frames.
-                if (!completedNativeTop && (readingViewport.isInteracting || scrolledUp))
-                    || abs((readingViewport.frameContentHeight ?? -1) - metrics.contentHeight) < 1 {
+                // While frame and content heights mismatch, a non-interacting sample at the physical top
+                // (`<= 1`, e.g. 0.8 -> 0) must not capture an entry against stale frames.
+                let framesMatchContent = abs((readingViewport.frameContentHeight ?? -1) - metrics.contentHeight) < 1
+                if framesMatchContent || readingViewport.isInteracting {
                     saveReadingPosition(metrics)
+                } else if scrolledUp {
+                    if metrics.normalizedOffset <= 1 {
+                        savePlainPhysicalTopBookmark()
+                    } else {
+                        saveReadingPosition(metrics)
+                    }
                 }
             }
         }
@@ -1052,8 +1058,8 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         .onChange(of: stops) { _, _ in updateNextAssistantMessage(in: stops) }
         .background {
             CompanionReadingTouchObserver {
-                cancelNativeScrollToTop(stops: stops)
-                cancelReadingRestoration(.touch, stops: stops)
+                cancelNativeScrollToTop()
+                cancelReadingRestoration(.touch)
             }.allowsHitTesting(false).accessibilityHidden(true)
         }
         // Soft at the top, like Messages: the transcript scrolls under the floating header instead of meeting a band.
@@ -1217,7 +1223,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
             // short/empty chat replacement or completed repair while `hasInitialized == false`),
             // release ownership immediately so saves and auto-follow cannot stay blocked.
             if readingViewport.isScrollingToTop, canRecordReadingPosition, !readingViewport.preserveBookmarkUntilUserAction,
-               let metrics = readingViewport.metrics, completeNativeTopArrival(metrics, stops: nil) {
+               let metrics = readingViewport.metrics, completeNativeTopArrival(metrics) {
                 if metrics.isAtTrueBottom { setFollowing(true, reason: .bottom) }
                 if abs((readingViewport.frameContentHeight ?? -1) - metrics.contentHeight) < 1 {
                     saveReadingPosition(metrics)
@@ -1304,14 +1310,14 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
     private var canRecordReadingPosition: Bool {
         hasInitializedMount && readingViewport.acceptsGeometry(historyRevision: conversation.historyRevision, isLoaded: conversation.isLoaded)
     }
-    private func readingScrollPhaseChanged(from old: ScrollPhase, to phase: ScrollPhase, metrics: CompanionScrollMetrics, stops: [String]? = nil) {
+    private func readingScrollPhaseChanged(from old: ScrollPhase, to phase: ScrollPhase, metrics: CompanionScrollMetrics) {
         #if DEBUG
         traceOpening(.phaseChanged, firstEntryID: nil, detail: String(describing: phase))
         #endif
         let userPhase = phase == .tracking || phase == .interacting || phase == .decelerating
         if userPhase {
-            cancelNativeScrollToTop(stops: stops)
-            cancelReadingRestoration(.scrollPhase, stops: stops)
+            cancelNativeScrollToTop()
+            cancelReadingRestoration(.scrollPhase)
         }
         traceScrollPhase(phase, metrics: metrics)
         CompanionChatPerformance.scroll(target: target, isUserScrolling: userPhase)
@@ -1325,9 +1331,6 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
             let hadGesture = readingViewport.gesture.hasStarted
             if hadGesture, canRecordReadingPosition,
                !readingViewport.preserveBookmarkUntilUserAction, !readingViewport.isRestoring {
-                if frameSink.commitPending(to: readingViewport) {
-                    syncReadingFrameObservers(stops: stops)
-                }
                 if readingViewport.gesture.movedUp(to: metrics.normalizedOffset) { setFollowing(false, reason: .gesture) }
                 transcriptLayout.recordAtLatest(metrics.isAtTrueBottom)
                 if metrics.isAtTrueBottom { setFollowing(true, reason: .bottom) }
@@ -1352,7 +1355,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         traceOpening(.saved, firstEntryID: nil)
         #endif
     }
-    private func cancelReadingRestoration(_ outcome: CompanionReadingRestoration.Outcome, stops: [String]? = nil) {
+    private func cancelReadingRestoration(_ outcome: CompanionReadingRestoration.Outcome) {
         #if DEBUG
         traceOpening(.cancelled, firstEntryID: nil)
         #endif
@@ -1364,9 +1367,6 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         // not resurrect the old bookmark while the user's gesture is getting started.
         // Navigation cancels delivery, but its pre-arrival geometry is not a new bookmark.
         if (outcome == .touch || outcome == .scrollPhase), let metrics = readingViewport.metrics {
-            if frameSink.commitPending(to: readingViewport) {
-                syncReadingFrameObservers(stops: stops)
-            }
             saveReadingPosition(metrics)
         }
     }
@@ -1487,13 +1487,20 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         }
     }
 
+    private func savePlainPhysicalTopBookmark() {
+        readingBookmark.position.followsLatest = followLatest
+        readingBookmark.position.entryID = nil
+        readingBookmark.position.distanceFromEntry = 0
+        readingBookmark.position.offset = 0
+    }
+
     /// Completes pending native scroll-to-top immediately once the scroll view reaches physical top
     /// (`normalizedOffset <= 1`), replacing any pre-arrival entry-relative bookmark with a plain
     /// physical-top position (`offset = 0`, `entryID = nil`) so a lagging or mismatched
     /// `frameContentHeight` cannot either trap `isScrollingToTop` or restore a shifted pre-header entry.
     /// Returns `true` iff native-top ownership was active and completed here.
     @discardableResult
-    private func completeNativeTopArrival(_ metrics: CompanionScrollMetrics, stops: [String]?) -> Bool {
+    private func completeNativeTopArrival(_ metrics: CompanionScrollMetrics) -> Bool {
         guard readingViewport.isScrollingToTop, metrics.normalizedOffset <= 1 else { return false }
         readingViewport.isScrollingToTop = false
         // Pair completed native-top arrival with SwiftUI's target so a stale bottom/bookmark
@@ -1501,13 +1508,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         if !readingScrollPosition.isPositionedByUser, readingScrollPosition.edge != .top {
             readingScrollPosition.scrollTo(edge: .top)
         }
-        if frameSink.commitPending(to: readingViewport) {
-            syncReadingFrameObservers(stops: stops)
-        }
-        readingBookmark.position.followsLatest = followLatest
-        readingBookmark.position.entryID = nil
-        readingBookmark.position.distanceFromEntry = 0
-        readingBookmark.position.offset = 0
+        savePlainPhysicalTopBookmark()
         return true
     }
 
@@ -1518,12 +1519,9 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         readingBookmark.position.capture(offset: 0, frames: readingViewport.frames)
     }
 
-    private func cancelNativeScrollToTop(stops: [String]? = nil) {
+    private func cancelNativeScrollToTop() {
         guard readingViewport.isScrollingToTop else { return }
         readingViewport.isScrollingToTop = false
-        if frameSink.commitPending(to: readingViewport) {
-            syncReadingFrameObservers(stops: stops)
-        }
         if let metrics = readingViewport.metrics { saveReadingPosition(metrics) }
     }
 
