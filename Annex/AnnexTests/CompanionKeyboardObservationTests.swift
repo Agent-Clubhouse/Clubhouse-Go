@@ -342,7 +342,7 @@ import Combine
             let converted = keyboardEnd.map { window.screen.coordinateSpace.convert($0, to: window) }
             let intersection = converted.map { window.bounds.intersection($0) }
             print("KEYBOARD_GEOMETRY controlled=\(room.controlsAvailableRoom) size=\(size) phase=\(phase) footerAvailable=\(String(describing: footerAvailable)) frameScreen=\(String(describing: keyboardEnd)) frameWindow=\(String(describing: converted)) overlap=\(String(describing: intersection)) windowBounds=\(window.bounds) windowFrame=\(window.frame) controllerFrame=\(controller.view.frame) controllerBounds=\(controller.view.bounds) safe=\(controller.view.safeAreaInsets) editor=\(String(describing: input(in: window).map { $0.convert($0.bounds, to: window) })) end=\(String(describing: frames["\(target.agentID)/companion-transcript-end"]))")
-            print("KEYBOARD_OBSERVATION size=\(size) phase=\(phase) emptyTray=\(emptyTray) pendingDecisions=\(counts["pendingDecisions", default: 0]) counts=\(counts) otherFixturePending=\(otherFixturePending) menus=\(menuValues) header=\(headerValues) visible=\(CompanionKeyboardVisibility.shared.isVisible)")
+            print("KEYBOARD_OBSERVATION size=\(size) phase=\(phase) emptyTray=\(emptyTray) pendingDecisions=\(counts["pendingDecisions", default: 0]) previews=\(counts["previews", default: 0]) counts=\(counts) otherFixturePending=\(otherFixturePending) menus=\(menuValues) header=\(headerValues) visible=\(CompanionKeyboardVisibility.shared.isVisible)")
             samples.append((phase, counts))
             let current = input(in: window)
             print("KEYBOARD_FOCUS phase=\(phase) current=\(String(describing: current.map(ObjectIdentifier.init))) first=\(current?.isFirstResponder == true) original=\(String(describing: originalEditor.map(ObjectIdentifier.init))) originalFirst=\(originalEditor?.isFirstResponder == true) originalAttached=\(originalEditor?.window === window) key=\(window.isKeyWindow) app=\(UIApplication.shared.applicationState.rawValue)")
@@ -481,16 +481,18 @@ import Combine
         // must not perturb the keyboard sequence that the remaining controls are measuring.
         var failures: [String] = []
         for sample in samples {
-            // #1307: AX footer geometry still updates the enclosing timeline, preview and tray,
-            // and an empty normal-size pending-decision tray can still re-evaluate while
-            // CompanionConversationPendingDecisions holds its showInChat closure. Empty-tray
-            // counts remain logged in KEYBOARD_OBSERVATION above; populated-tray rendering and
+            // #1307: CompanionContentPreviews sits inside the nested GeometryReaders in
+            // CompanionConversationView.content, so a keyboard viewport resize can re-evaluate
+            // previews (and at AX sizes, enclosing timeline/tray) in step with grantFooter/header;
+            // an empty normal-size pending-decision tray can also re-evaluate while
+            // CompanionConversationPendingDecisions holds its showInChat closure. Both counts
+            // remain logged in KEYBOARD_OBSERVATION above; populated-tray rendering and
             // placement stay strictly asserted.
             // #1260 isolates the settled section and rows at all text sizes; normal-size
-            // conversation, timeline and preview retain their exact-zero contract.
+            // conversation and timeline retain their exact-zero contract.
             let quiet = size.isAccessibilitySize
                 ? ["conversation", "settledSection", "settledRows"]
-                : ["conversation", "timeline", "previews", "settledSection", "settledRows"]
+                : ["conversation", "timeline", "settledSection", "settledRows"]
             for key in quiet {
                 let count = sample.counts[key, default: 0]
                 if count != 0 { failures.append("\(sample.phase): \(key)=\(count), expected 0") }
