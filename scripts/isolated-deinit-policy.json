@@ -1982,6 +1982,44 @@
         "storageMacros": []
       }
     },
+    "CompanionKeyboardVisibility": {
+      "policy": "main_actor_task",
+      "source": "Annex/Annex/Companion/Views/CompanionKeyboardVisibility.swift",
+      "reason": "Process keyboard source owns a Bool, CurrentValueSubject<Bool,Never>, erased publisher and NotificationCenter AnyCancellable tokens. Native callbacks capture self weakly. Publishers may retain subscriber callbacks into SwiftUI State, so nonisolated deinit transfers both publishers and all tokens into a real MainActor Task, cancels observers there and extends all captured storage through that task. No weak capture is treated as proof that subscriber graphs are UI-free.",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "changes": "AnyPublisher < Bool , Never >",
+          "isVisible": "Bool",
+          "subscriptions": "Set < AnyCancellable >",
+          "values": "CurrentValueSubject < Bool , Never >"
+        },
+        "storageMacros": []
+      },
+      "deinit": "nonisolated deinit { Task { @ MainActor [ values , changes , subscriptions ] in for subscription in subscriptions { subscription . cancel ( ) } withExtendedLifetime ( ( values , changes , subscriptions ) ) { } } }"
+    },
+    "CompanionTranscriptLayoutState": {
+      "policy": "main_actor_task",
+      "source": "Annex/Annex/Companion/Views/CompanionTranscriptLayoutState.swift",
+      "reason": "Viewport source owns only a Bool/optional CGFloat snapshot and its CurrentValueSubject/erased publisher. Subscriber callbacks can retain SwiftUI State. Nonisolated deinit transfers both publisher references into a real MainActor Task and extends their lifetime there, avoiding the iOS 26.0 isolated-deinit/task-local runtime fault without allowing final subscriber release off MainActor.",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {
+          "CompanionTranscriptLayoutState.Value": {
+            "atLatest": "Bool",
+            "limit": "CGFloat ?"
+          }
+        },
+        "properties": {
+          "changes": "AnyPublisher < Value , Never >",
+          "value": "Value",
+          "values": "CurrentValueSubject < Value , Never >"
+        },
+        "storageMacros": []
+      },
+      "deinit": "nonisolated deinit { Task { @ MainActor [ values , changes ] in withExtendedLifetime ( ( values , changes ) ) { } } }"
+    },
     "CompanionOpenURLRelay": {
       "policy": "main_actor_task",
       "source": "Annex/Annex/Companion/Views/CompanionContentView.swift",

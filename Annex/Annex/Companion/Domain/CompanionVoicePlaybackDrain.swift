@@ -79,6 +79,10 @@ import ClubhouseTransport
     #if DEBUG
     /// Negative-control seam: skips the audio-heard gate so tests can prove they fail if drain fires before audio is heard.
     var bypassAudioHeardGateForTesting = false
+    /// Whether the live playback-drain monitor task is currently active (clears when stopped or exited).
+    var isMonitoringForTesting: Bool { !monitorBox.isIdle }
+    /// Whether the armed goodbye drain-poll task is currently active (clears after `onDrain` completes).
+    var isPollingForTesting: Bool { !taskBox.isIdle }
     #endif
 
     private let clock: AnnexClock

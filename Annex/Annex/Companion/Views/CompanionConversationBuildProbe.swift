@@ -5,6 +5,9 @@
     static var record: ((Kind, CompanionTarget) -> Void)?
     enum ChromeKind: Equatable { case composer, header, grantFooter, pendingDecisions }
     static var recordChrome: ((ChromeKind, CompanionTarget) -> Void)?
+    enum KeyboardConsumer { case menus, header }
+    static var recordKeyboardConsumer: ((KeyboardConsumer, CompanionTarget, Bool) -> Void)?
+    static var recordFooterAvailableHeight: ((CompanionTarget, Double) -> Void)?
     static var tracePendingDecisions = false
     static var recordMessage: ((String) -> Void)?
     /// Fires when the settled-prefix transcript section evaluates its body (#1229).

@@ -17,21 +17,50 @@ import Testing
                                               pathMonitor: path, disclosure: disclosure, clock: clock.clock)
     }
     func start() async { await controller.start(hostID: "host-a", hostName: "Studio Mac", targetName: "Navi") }
-    func settle() async { for _ in 0..<30 { await Task.yield() } }
-    /// Moves time on in 5 s steps. `synced`: before each step, wait until the heartbeat loop is asleep again, so
-    /// every step is measured from where the loop really is (no scheduler-dependent drift). Unsynced steps are for
-    /// when no loop should exist.
-    func pass(seconds: Int, synced: Bool = true) async {
+    /// Waits until every active controller clock loop has finished its current tick and parked in `clock.sleep`
+    /// (or exited cleanly). Bounded so a missing or broken loop fails explicitly (#1317).
+    func settle(
+        _ context: String = "heartbeat clock loops quiescent",
+        timeout: Duration = .seconds(10),
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) async {
+        let deadline = ContinuousClock.now + timeout
+        var attempts = 0
+        while true {
+            let expected = controller.expectedClockSleeperCountForTesting
+            if clock.sleeperCount == expected { return }
+            if ContinuousClock.now >= deadline {
+                Issue.record(
+                    "Timed out waiting for \(context): sleeperCount=\(clock.sleeperCount) expected=\(expected)",
+                    sourceLocation: sourceLocation
+                )
+                return
+            }
+            attempts += 1
+            if attempts < 50 {
+                await Task.yield()
+            } else {
+                try? await Task.sleep(for: .milliseconds(1))
+            }
+        }
+    }
+    /// Moves time on in 5 s steps. `synced`: before and after each step, wait until every active clock loop is
+    /// asleep again, so every step is measured from where the loop really is (no scheduler-dependent drift).
+    /// Unsynced steps are for when no loop should exist.
+    func pass(seconds: Int, synced: Bool = true, sourceLocation: SourceLocation = #_sourceLocation) async {
         for _ in 0..<(seconds / 5) {
             if synced {
                 // Bounded: a loop that never sleeps (missing or broken) fails here instead of hanging the run.
-                // While live the hang-up drain monitor (#1116) sleeps on the same clock: wait for both loops.
-                let loops = controller.phase == .live ? 2 : 1
-                var asleep = false
-                for _ in 0..<5_000 { if clock.sleeperCount >= loops { asleep = true; break }; await Task.yield() }
-                guard asleep else { Issue.record("No heartbeat loop asleep to advance"); return }
+                let minimumLoops = controller.phase == .live ? 2 : 1
+                guard controller.hasActiveHeartbeatForTesting,
+                      controller.expectedClockSleeperCountForTesting >= minimumLoops else {
+                    Issue.record("No heartbeat loop active to advance", sourceLocation: sourceLocation)
+                    return
+                }
+                await settle("pre-step heartbeat barrier", sourceLocation: sourceLocation)
             }
-            clock.advance(by: .seconds(5)); await settle()
+            clock.advance(by: .seconds(5))
+            await settle(synced ? "post-step heartbeat barrier" : "unsynced heartbeat barrier", sourceLocation: sourceLocation)
         }
     }
     func seqs(_ session: String) -> [Int] { broker.heartbeats.filter { $0.sessionID == session }.map(\.seq) }
@@ -116,7 +145,16 @@ import Testing
         let h = HeartbeatHarness()
         h.broker.holdStart = true
         let starting = Task { await h.start() }
-        for _ in 0..<200 where h.broker.heldCount == 0 { await Task.yield() }
+        let holdDeadline = ContinuousClock.now + .seconds(10)
+        var attempts = 0
+        while h.broker.heldCount == 0 {
+            if ContinuousClock.now >= holdDeadline {
+                Issue.record("Timed out waiting for held voice start")
+                break
+            }
+            attempts += 1
+            if attempts < 50 { await Task.yield() } else { try? await Task.sleep(for: .milliseconds(1)) }
+        }
         await h.pass(seconds: 30, synced: false)
         #expect(h.broker.heartbeats.isEmpty, "No session id yet: nothing to beat for")
         h.broker.release()

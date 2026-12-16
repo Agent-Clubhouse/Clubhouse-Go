@@ -38,7 +38,6 @@ struct CompanionConversationView: View, Equatable {
     @State private var headerBarWidth: CGFloat = 0
     @State private var headerSpan = CompanionHeaderSpan()
     @State private var headerOverflowMonitor = CompanionHeaderOverflowMonitor()
-    @State private var keyboardVisible = false
     @State private var decisionChatJumps = CompanionDecisionChatJumps()
     // A stable, lazily created bookmark survives retained-tab content unmounts. Input State lives below.
     @State private var composerMemory = CompanionStateLifetime { CompanionComposerMemory() }
@@ -130,7 +129,7 @@ struct CompanionConversationView: View, Equatable {
             leadingReservation: Double(headerLeadingReservation), principalWidth: Double(headerPrincipalWidth(availableWidth)),
             trailingReservation: Double(headerTrailingReservation))
         headerOverflowMonitor.observe(part, frame: frame, layout: layout, working: agent.status == .working,
-                                      keyboardVisible: keyboardVisible)
+                                      keyboardVisible: CompanionKeyboardVisibility.shared.isVisible)
     }
 
 
@@ -153,9 +152,10 @@ struct CompanionConversationView: View, Equatable {
                     showInChat: { decisionChatJumps.request(.init(itemID: $0)) },
                     stackLimit: voiceReturn == nil ? nil : available.height - voiceReturnBarHeight,
                     onExceedsStackLimit: { footerExceedsVoiceStack = $0 }) {
-                        composerBar(compactHeight: footerMaximumHeight < 360)
-                            .environment(\.companionPermissionMenuAvailableHeight, footerMaximumHeight)
-                            .environment(\.companionPermissionMenuKeyboardVisible, keyboardVisible)
+                        CompanionKeyboardMenuEnvironment(target: target) {
+                            composerBar(compactHeight: footerMaximumHeight < 360)
+                                .environment(\.companionPermissionMenuAvailableHeight, footerMaximumHeight)
+                        }
                 }
             }
             if let voiceReturn {
@@ -262,8 +262,7 @@ struct CompanionConversationView: View, Equatable {
                     VStack(spacing: 0) {
                         CompanionConversationOtherAgentBanner(
                             store: store,
-                            target: target,
-                            compactAccessibilityHeader: compactAccessibilityHeader
+                            target: target
                         )
                     }
                         .frame(maxWidth: .infinity)
@@ -400,13 +399,6 @@ struct CompanionConversationView: View, Equatable {
                 AnnexTelemetry.shared.recordMainActorDelay(durationMs: max(0, ms - 250), messageCount: store.untrackedItemCount(for: target))
             }
         }
-        // System keyboard visibility is independent of draft/selection observation in the composer.
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-            if !keyboardVisible { keyboardVisible = true }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            if keyboardVisible { keyboardVisible = false }
-        }
         // The selected conversation's reconnect reload is the store's rule (`CompanionStore.selection`): it starts once
         // the desktop can serve history, before the catalog refresh finishes. Other mounted pages, such as Review's,
         // keep waiting for the connection; skipping the selection here keeps one reload per reconnect.
@@ -469,8 +461,6 @@ struct CompanionConversationView: View, Equatable {
 
     /// How far the identity's name pill hangs below the navigation bar, at most.
     private static let headerPillClearance: CGFloat = 8
-
-    private var compactAccessibilityHeader: Bool { dynamicTypeSize.isAccessibilitySize && keyboardVisible }
 
     private var contextButton: some View {
         Button { showContextSettings = true } label: {
@@ -670,14 +660,13 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
     let dismissComposer: () -> Void
     @ViewBuilder var header: () -> Header
     @State private var followLatest = true
-    @State private var atLatest = true
     @State private var nextAssistantMessageID: String?
     @State private var readingScrollPosition = ScrollPosition(edge: .bottom)
     @State private var openingWindowStartID: String?
     /// How many entries from `openingWindowStartID` to lay out; nil reaches the newest.
     @State private var windowEndLimit: Int?
     @ScaledMetric(relativeTo: .body) private var navigationClearance: CGFloat = 40
-    @State private var endHeightLimit: CGFloat?
+    @State private var transcriptLayout: CompanionTranscriptLayoutState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     #if DEBUG
@@ -721,7 +710,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         self.header = header
         // Repeated View initialization copies only this cached value. No Store lookup or text slicing runs here.
         _followLatest = State(initialValue: opening.followsLatest)
-        _atLatest = State(initialValue: opening.followsLatest)
+        _transcriptLayout = State(initialValue: CompanionTranscriptLayoutState(atLatest: opening.followsLatest))
         _shownEntries = State(initialValue: opening.shownEntries)
         _openingWindowStartID = State(initialValue: opening.entryID)
         _windowEndLimit = State(initialValue: opening.entryID == nil ? nil : opening.windowLimit)
@@ -745,7 +734,9 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
     /// Only the archive link precedes actual entries.
     private var hasTimelineHeader: Bool { conversation.hasEarlierMessages }
 
-    private var showsLatestControl: Bool {
+    private var showsLatestControl: Bool { showsLatestControl(atLatest: transcriptLayout.atLatest) }
+
+    private func showsLatestControl(atLatest: Bool) -> Bool {
         guard !conversation.items.isEmpty else { return false }
         if !followLatest && readingViewport.hasLaterEntries { return true }
         // The paused semantic choice can present Latest before layout, without saving or cancelling restoration.
@@ -878,11 +869,14 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                     .equatable()
                     .layoutValue(key: CompanionTranscriptPartKey.self, value: .tail)
                 }
-                CompanionTranscriptEndSpacer(horizontalPadding: horizontalPadding, navigationClearance: navigationClearance,
-                                             heightLimit: endHeightLimit) {
-                    !stops.isEmpty || showsLatestControl
+                CompanionTranscriptLayoutReader(layout: transcriptLayout) { value in
+                    CompanionTranscriptEndSpacer(horizontalPadding: horizontalPadding, navigationClearance: navigationClearance,
+                                                 heightLimit: value.limit) {
+                        !stops.isEmpty || showsLatestControl(atLatest: value.atLatest)
+                    }
                 }
                 .id("latest")
+                .companionLayoutProbe("companion-transcript-end")
                 .layoutValue(key: CompanionTranscriptPartKey.self, value: .endSpacer)
             }
             .scrollTargetLayout()
@@ -929,7 +923,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
             return CompanionTranscriptEnd.heightLimit(fullHeight: fullEndHeight, viewport: Double(viewport),
                                                       isAccessibilitySize: isAccessibilitySize).map { CGFloat($0) }
         } action: { _, limit in
-            endHeightLimit = limit
+            if transcriptLayout.limit != limit { transcriptLayout.limit = limit }
         }
         .onScrollGeometryChange(for: ScrollGeometry.self, of: { $0 }) { old, new in
             AnnexTelemetry.shared.measurePerformance(.scrollGeometry, messageCount: conversation.items.count) {
@@ -948,7 +942,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                     offset: metrics.normalizedOffset, height: max(0, metrics.containerHeight - metrics.topInset - metrics.bottomInset))
                 viewportVisibility.update(frames: readingViewport.frames, offset: metrics.normalizedOffset,
                     viewportHeight: max(0, metrics.containerHeight - metrics.topInset - metrics.bottomInset))
-                atLatest = metrics.isAtTrueBottom && !readingViewport.hasLaterEntries
+                transcriptLayout.recordAtLatest(metrics.isAtTrueBottom && !readingViewport.hasLaterEntries)
                 // Within a screen of a bounded window's end, add the next page below. The reading position stays put.
                 if readingViewport.hasLaterEntries, !readingViewport.isRestoring,
                    metrics.maximumOffset - metrics.normalizedOffset <= metrics.containerHeight {
@@ -1068,9 +1062,10 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         .contentShape(Rectangle())
         .simultaneousGesture(TapGesture().onEnded { dismissComposer() })
         .overlay(alignment: .bottom) {
-            if showsLatestControl {
-                CompanionTranscriptLatest { jump(to: nil, forward: true, proxy: proxy) }
-                    .padding(8)
+            CompanionTranscriptLayoutReader(layout: transcriptLayout) { value in
+                if showsLatestControl(atLatest: value.atLatest) {
+                    CompanionTranscriptLatest { jump(to: nil, forward: true, proxy: proxy) }.padding(8)
+                }
             }
         }
     }
@@ -1082,7 +1077,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
             let trailingID = entries.last?.id
             let trailingChanged = lastTrailingEntryID != trailingID
             lastTrailingEntryID = trailingID
-            if followLatest && !readingViewport.isScrollingToTop && (trailingChanged || !atLatest) {
+            if followLatest && !readingViewport.isScrollingToTop && (trailingChanged || !transcriptLayout.atLatest) {
                 #if DEBUG
                 CompanionConversationBuildProbe.recordScrollToLatest?(target)
                 #endif
@@ -1255,7 +1250,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
             guard readingViewport.gesture.hasStarted, canRecordReadingPosition,
                   !readingViewport.preserveBookmarkUntilUserAction, !readingViewport.isRestoring else { return }
             if readingViewport.gesture.movedUp(to: metrics.normalizedOffset) { setFollowing(false, reason: .gesture) }
-            atLatest = metrics.isAtTrueBottom
+            transcriptLayout.recordAtLatest(metrics.isAtTrueBottom)
             if metrics.isAtTrueBottom { setFollowing(true, reason: .bottom) }
             saveReadingPosition(metrics)
         }
@@ -2101,14 +2096,26 @@ private struct CompanionConversationActivityLine: View {
 private struct CompanionConversationOtherAgentBanner: View {
     @Bindable var store: CompanionStore
     let target: CompanionTarget
-    let compactAccessibilityHeader: Bool
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.companionOpenAgent) private var openAgent
+    @State private var keyboardVisible = CompanionKeyboardVisibility.shared.isVisible
 
     var body: some View {
+        Group { banner }
+            .onReceive(CompanionKeyboardVisibility.shared.changes) { _ in
+                keyboardVisible = CompanionKeyboardVisibility.shared.isVisible
+            }
+    }
+
+    @ViewBuilder private var banner: some View {
         // Compare by agent, not list entry: a desktop can list one agent under more than one project.
         if let other = store.needsYouBannerAgents.first(where: { $0.id.agentID != target.agentID || $0.id.hostID != target.hostID }) {
             #if DEBUG
             let _ = CompanionConversationBuildProbe.recordOtherAgentBanner?(other.id)
+            #endif
+            let compactAccessibilityHeader = dynamicTypeSize.isAccessibilitySize && keyboardVisible
+            #if DEBUG
+            let _ = CompanionConversationBuildProbe.recordKeyboardConsumer?(.header, target, compactAccessibilityHeader)
             #endif
             if compactAccessibilityHeader {
                 // Keep the other chat actionable without letting its banner consume this chat's viewport.

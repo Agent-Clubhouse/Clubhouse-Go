@@ -53,6 +53,8 @@ struct ClubhouseGoApp: App {
     }
 
     init() {
+        // Observe before pairing, settings or any other screen can present the native keyboard.
+        _ = CompanionKeyboardVisibility.shared
         AnnexClientInfo.configure()
         #if DEBUG
         // Hosting ClubhouseGoTests (XCTest injected; never set in the app UI tests launch): no Keychain feedback
