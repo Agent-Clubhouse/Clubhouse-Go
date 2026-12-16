@@ -334,14 +334,16 @@ struct CompanionTimelineWindow: Equatable, Sendable {
 
     /// Build newest rows first, stopping before parsing Markdown for hidden history. A whole reply still crosses
     /// the window edge intact. `hiddenCount` here counts omitted rows (only its nonzero state is presented).
-    /// When `maxRetainedEntries` is set, extending past `limit` to reach `retaining` stops and trims back to
-    /// `limit` if the expanded entry count would exceed `maxRetainedEntries`, using the exact same `deferred`
-    /// and `intent` view with zero extra parsing passes.
+    /// When `maxRetainedEntries` is set, extending past `limit` (and past any uncapped `fallbackRetaining`
+    /// bookmark row) to reach `retaining` stops and trims back to `limit` / `fallbackRetaining` if the
+    /// expanded entry count would exceed `maxRetainedEntries`, using the exact same `deferred` and `intent`
+    /// view in a single pass with zero extra parsing passes or duplicate intent reservations.
     init(
         rows: [CompanionTimelineRow],
         limit: Int,
         retaining entryID: String? = nil,
         maxRetainedEntries: Int? = nil,
+        fallbackRetaining: String? = nil,
         deferred: CompanionDeferredMarkdown.Presentation? = nil,
         intent: CompanionStreamRenderIntent? = nil
     ) {
@@ -354,25 +356,31 @@ struct CompanionTimelineWindow: Equatable, Sendable {
             let retainedRow = entryID.flatMap { entryID in
                 rows.lastIndex { $0.contains(entryID: entryID) }
             }
+            let fallbackRow = fallbackRetaining.flatMap { entryID in
+                rows.lastIndex { $0.contains(entryID: entryID) }
+            }
             var exceededCap = false
             while remaining > 0 {
                 let needsLimit = count < targetLimit
+                let needsFallback = fallbackRow.map { remaining > $0 } == true
                 let needsRetained = retainedRow.map { remaining > $0 } == true
-                guard needsLimit || needsRetained else { break }
-                if !needsLimit, let cap = maxRetainedEntries, count >= cap {
+                guard needsLimit || needsFallback || needsRetained else { break }
+                if !needsLimit && !needsFallback, let cap = maxRetainedEntries, count >= cap {
                     exceededCap = true
                     break
                 }
                 remaining -= 1
                 let group = CompanionTimelineEntry.entries(for: [rows[remaining]], deferred: deferred, intent: intent)
                 groups.append(group); count += group.count
-                if !needsLimit, let cap = maxRetainedEntries, count > cap {
+                if !needsLimit && !needsFallback, let cap = maxRetainedEntries, count > cap {
                     exceededCap = true
                     break
                 }
             }
             if exceededCap {
-                while groups.count > 1, let oldest = groups.last, count - oldest.count >= targetLimit {
+                while groups.count > 1, let oldest = groups.last,
+                      count - oldest.count >= targetLimit,
+                      fallbackRow.map({ remaining < $0 }) ?? true {
                     groups.removeLast()
                     count -= oldest.count
                     remaining += 1

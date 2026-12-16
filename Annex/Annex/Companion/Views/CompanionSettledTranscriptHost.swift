@@ -80,7 +80,7 @@ import ClubhouseTransport
         if !followLatest {
             if let bookmarkEntryID,
                let bookmarkRowIndex = rows.lastIndex(where: { $0.contains(entryID: bookmarkEntryID) }),
-               bookmarkRowIndex < heldRowIndex {
+               bookmarkRowIndex <= heldRowIndex {
                 return bookmarkEntryID
             }
             return held
@@ -90,7 +90,8 @@ import ClubhouseTransport
 
     /// Builds `CompanionTimelineWindow` in a single pass with the active `deferred` + `intent` view,
     /// enforcing the exact expanded-entry hold cap (`limit + maxWindowHoldGrowth`) with zero extra
-    /// Markdown parses or duplicate row walks.
+    /// Markdown parses, zero duplicate window builds, and zero duplicate intent reservations.
+    /// A paused reader's own `bookmarkEntryID` is never capped or trimmed away.
     func buildWindow(
         in rows: [CompanionTimelineRow],
         target nextTarget: CompanionTarget,
@@ -109,27 +110,21 @@ import ClubhouseTransport
             bookmarkEntryID: bookmarkEntryID,
             allowsHold: allowsHold
         )
-        let retainingActiveHold = retained != nil && retained == activeTurnWindowStartID
+        let bookmarkMatchesRetained = !followLatest && bookmarkEntryID != nil && retained == bookmarkEntryID
+        let retainingActiveHold = retained != nil && retained == activeTurnWindowStartID && !bookmarkMatchesRetained
         let maxEntries = retainingActiveHold ? (max(0, limit) + Self.maxWindowHoldGrowth) : nil
+        let fallbackBookmark = (retainingActiveHold && !followLatest) ? bookmarkEntryID : nil
         let window = CompanionTimelineWindow(
             rows: rows,
             limit: limit,
             retaining: retained,
             maxRetainedEntries: maxEntries,
+            fallbackRetaining: fallbackBookmark,
             deferred: deferred,
             intent: intent
         )
         if retainingActiveHold && window.didExceedRetainedEntryCap {
             activeTurnWindowStartID = nil
-            if !followLatest, let bookmarkEntryID, bookmarkEntryID != retained {
-                return CompanionTimelineWindow(
-                    rows: rows,
-                    limit: limit,
-                    retaining: bookmarkEntryID,
-                    deferred: deferred,
-                    intent: intent
-                )
-            }
         }
         return window
     }

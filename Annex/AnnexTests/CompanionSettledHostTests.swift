@@ -1832,6 +1832,92 @@ import ClubhouseTransport
         XCTAssertTrue(scrolledPending.blocks.isEmpty && scrolledPending.awaitingUpdate)
     }
 
+    /// Regression: a paused reader whose bookmark equals the held window start (or sits later than a
+    /// capped hold) must never lose their bookmarked row when multi-slice rows push the expanded entry
+    /// count over `limit + maxWindowHoldGrowth` while folded row count stays under it, and must build in
+    /// one pass with zero duplicate `CompanionStreamRenderIntent` requests.
+    func testPausedReaderBookmarkEqualToOrAfterHeldEntrySurvivesMultiSliceCapInSinglePass() throws {
+        let target = CompanionTarget(hostID: "h", projectID: "p", agentID: "a")
+        let scope = CompanionStreamRenderIntent.Scope(target: target, sessionID: "paused-bookmark-cap")
+        let limit = CompanionTimelineWindow.pageSize
+
+        let paragraph = String(repeating: "Multi-slice paused bookmark regression text for entry cap testing. ", count: 14)
+        let multiSliceText = (1...5).map { "Section \($0)\n\n\(paragraph)" }.joined(separator: "\n\n")
+        let sampleSlices = CompanionMessageSlices.slices(messageID: "sample-pb", text: multiSliceText, streaming: false)
+        XCTAssertGreaterThanOrEqual(sampleSlices.count, 3)
+
+        let rowCountForBudget = max(1, limit / sampleSlices.count)
+        let rows: [CompanionTimelineRow] = (0..<rowCountForBudget).map { index in
+            .item(.message(.init(id: "pb-\(index)", role: .assistant, text: multiSliceText)))
+        }
+        let liveFinal = CompanionMessage(id: "pb-live", role: .assistant, text: "Final **reply** awaiting worker.", isStreaming: false)
+        let liveStreaming = CompanionMessage(id: "pb-live", role: .assistant, text: "Streaming...", isStreaming: true)
+
+        // Case A: bookmark == held entry, multi-slice rows + notices exceed entry cap while row count < cap.
+        let stateA = CompanionTranscriptSplitState()
+        let intentA = CompanionStreamRenderIntent()
+        let initialRowsA = rows + [.item(.message(liveStreaming))]
+        let initialWindowA = CompanionTimelineWindow(rows: initialRowsA, limit: limit)
+        _ = CompanionTranscriptSplit.split(initialWindowA.entries, target: target, state: stateA, allowsWindowHold: true)
+        let heldID = try XCTUnwrap(stateA.activeTurnWindowStartID)
+        XCTAssertEqual(heldID, initialWindowA.entries.first?.id)
+
+        // Reserve streaming message on intentA, then replace with final before worker publication + 50 notices.
+        let d0 = intentA.beginFrame(scope: scope, receipt: .init())
+        _ = stateA.buildWindow(in: initialRowsA, target: target, limit: limit, followLatest: true, bookmarkEntryID: nil, allowsHold: true, deferred: d0, intent: intentA)
+        _ = intentA.endFrame()
+
+        let overCapRowsA = rows + (0..<50).map { CompanionTimelineRow.item(.notice(id: "pb-n-\($0)", text: "Notice \($0)")) } + [.item(.message(liveFinal))]
+        XCTAssertLessThan(overCapRowsA.count, limit + CompanionTranscriptSplitState.maxWindowHoldGrowth,
+                          "Precondition: folded row count must stay below cap")
+        var parsedA = 0
+        let d1 = intentA.beginFrame(scope: scope, receipt: .init())
+        let windowA = CompanionStreamWork.$record.withValue({ event in
+            if case .parsedBytes(let c) = event { parsedA += c }
+        }) {
+            stateA.buildWindow(
+                in: overCapRowsA, target: target, limit: limit,
+                followLatest: false, bookmarkEntryID: heldID, allowsHold: true,
+                deferred: d1, intent: intentA
+            )
+        }
+        let requestsA = intentA.endFrame()
+        XCTAssertTrue(windowA.entries.contains(where: { $0.id == heldID }),
+                      "Paused reader whose bookmark equals heldID must keep the bookmarked row even when multi-slice entries exceed the hold cap")
+        XCTAssertEqual(requestsA.count, 1, "Single-pass window must reserve/request the live message at most once")
+        XCTAssertEqual(parsedA, 0, "Reserved final message must not parse on the UI thread")
+
+        // Case B: heldID is EARLIER than bookmarkEntryID (both in settled history), multi-slice rows push
+        // heldID past the hold cap -> hold trims away heldID, while bookmarkEntryID stays in the window in 1 pass.
+        let stateB = CompanionTranscriptSplitState()
+        let intentB = CompanionStreamRenderIntent()
+        _ = CompanionTranscriptSplit.split(initialWindowA.entries, target: target, state: stateB, allowsWindowHold: true)
+        let bookmarkRowID = "message:pb-5"
+        let dB0 = intentB.beginFrame(scope: scope, receipt: .init())
+        _ = stateB.buildWindow(in: initialRowsA, target: target, limit: limit, followLatest: true, bookmarkEntryID: nil, allowsHold: true, deferred: dB0, intent: intentB)
+        _ = intentB.endFrame()
+
+        var parsedB = 0
+        let dB1 = intentB.beginFrame(scope: scope, receipt: .init())
+        let windowB = CompanionStreamWork.$record.withValue({ event in
+            if case .parsedBytes(let c) = event { parsedB += c }
+        }) {
+            stateB.buildWindow(
+                in: overCapRowsA, target: target, limit: limit,
+                followLatest: false, bookmarkEntryID: bookmarkRowID, allowsHold: true,
+                deferred: dB1, intent: intentB
+            )
+        }
+        let requestsB = intentB.endFrame()
+        XCTAssertTrue(windowB.didExceedRetainedEntryCap)
+        XCTAssertNil(stateB.activeTurnWindowStartID, "Capped active-turn hold must clear")
+        XCTAssertFalse(windowB.entries.contains(where: { $0.id == heldID }), "Held prefix earlier than bookmark must trim when over entry cap")
+        XCTAssertTrue(windowB.entries.contains(where: { $0.id == bookmarkRowID }),
+                      "Paused reader's own bookmark row must remain in the window when an earlier hold trims")
+        XCTAssertEqual(requestsB.count, 1, "Single-pass fallbackRetaining trim must never double-request in CompanionStreamRenderIntent")
+        XCTAssertEqual(parsedB, 0, "Reserved final message must not parse on the UI thread")
+    }
+
     private func findSettledHostController(in root: UIViewController) -> CompanionSettledHostViewController? {
         if let vc = root as? CompanionSettledHostViewController { return vc }
         for child in root.children {
