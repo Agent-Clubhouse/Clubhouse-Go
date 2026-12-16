@@ -39,21 +39,75 @@ import Testing
 
     func start(hostID: String = "host-a") async {
         await controller.start(hostID: hostID, hostName: "Studio Mac", targetName: "Navi")
-        await settle()
+        await settle("start clock barrier")
     }
 
-    func settle() async {
-        for _ in 0..<30 { await Task.yield() }
+    /// Waits until every active controller/detector clock loop has completed its current tick and
+    /// registered its next sleeper on `clock` (or exited cleanly on drain/teardown).
+    /// Fails explicitly on timeout instead of guessing with fixed `Task.yield()` counts (#1317).
+    func settle(
+        _ context: String = "voice clock loops quiescent",
+        timeout: Duration = .seconds(10),
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) async {
+        let deadline = ContinuousClock.now + timeout
+        var attempts = 0
+        while true {
+            let expected = controller.expectedClockSleeperCountForTesting
+            if clock.sleeperCount == expected { return }
+            if ContinuousClock.now >= deadline {
+                Issue.record(
+                    "Timed out waiting for \(context): sleeperCount=\(clock.sleeperCount) expected=\(expected)",
+                    sourceLocation: sourceLocation
+                )
+                return
+            }
+            attempts += 1
+            if attempts < 50 {
+                await Task.yield()
+            } else {
+                try? await Task.sleep(for: .milliseconds(1))
+            }
+        }
     }
 
-    /// Advances the manual clock in fixed 50 ms steps so polling ticks deterministically.
-    func advance(milliseconds total: Int, step: Int = 50) async {
+    /// Advances the manual clock in fixed 50 ms steps, waiting before and after each step until every
+    /// active monitor/poll/heartbeat loop has handled the tick and parked on `clock` (or exited).
+    func advance(
+        milliseconds total: Int,
+        step: Int = 50,
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) async {
+        await settle("pre-advance clock barrier", sourceLocation: sourceLocation)
         var remaining = total
         while remaining > 0 {
             let chunk = min(step, remaining)
             clock.advance(by: .milliseconds(chunk))
-            await settle()
+            await settle("post-advance(\(chunk)ms) clock barrier", sourceLocation: sourceLocation)
             remaining -= chunk
+        }
+    }
+
+    /// Waits for a non-clock-sleeper async side effect (e.g. fire-and-forget `broker.end`) with a bounded deadline.
+    func waitUntil(
+        _ context: String,
+        timeout: Duration = .seconds(10),
+        sourceLocation: SourceLocation = #_sourceLocation,
+        _ condition: () -> Bool
+    ) async {
+        let deadline = ContinuousClock.now + timeout
+        var attempts = 0
+        while !condition() {
+            if ContinuousClock.now >= deadline {
+                Issue.record("Timed out waiting for \(context)", sourceLocation: sourceLocation)
+                return
+            }
+            attempts += 1
+            if attempts < 50 {
+                await Task.yield()
+            } else {
+                try? await Task.sleep(for: .milliseconds(1))
+            }
         }
     }
 
@@ -62,7 +116,64 @@ import Testing
     }
 }
 
+@MainActor private final class MutableLevel {
+    var value: Double
+    init(_ value: Double) { self.value = value }
+}
+
 @Suite(.timeLimit(.minutes(1))) @MainActor struct CompanionVoicePlaybackDrainTests {
+    private func waitForDetector(
+        _ detector: CompanionVoicePlaybackDrainDetector,
+        on clock: AnnexManualClock,
+        _ context: String = "standalone detector quiescent",
+        timeout: Duration = .seconds(10),
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) async {
+        let deadline = ContinuousClock.now + timeout
+        var attempts = 0
+        while true {
+            let expected = (detector.isMonitoringForTesting ? 1 : 0) + (detector.isPollingForTesting ? 1 : 0)
+            if clock.sleeperCount == expected { return }
+            if ContinuousClock.now >= deadline {
+                Issue.record(
+                    "Timed out waiting for \(context): sleeperCount=\(clock.sleeperCount) expected=\(expected)",
+                    sourceLocation: sourceLocation
+                )
+                return
+            }
+            attempts += 1
+            if attempts < 50 {
+                await Task.yield()
+            } else {
+                try? await Task.sleep(for: .milliseconds(1))
+            }
+        }
+    }
+
+    private func waitForNoSleepers(
+        on clock: AnnexManualClock,
+        _ context: String = "all sleepers cancelled",
+        timeout: Duration = .seconds(10),
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) async {
+        let deadline = ContinuousClock.now + timeout
+        var attempts = 0
+        while clock.sleeperCount > 0 {
+            if ContinuousClock.now >= deadline {
+                Issue.record(
+                    "Timed out waiting for \(context): sleeperCount=\(clock.sleeperCount)",
+                    sourceLocation: sourceLocation
+                )
+                return
+            }
+            attempts += 1
+            if attempts < 50 {
+                await Task.yield()
+            } else {
+                try? await Task.sleep(for: .milliseconds(1))
+            }
+        }
+    }
 
     // MARK: Wire decoding
 
@@ -133,7 +244,8 @@ import Testing
 
         // User taps End before the 400 ms quiet window completes.
         h.controller.end()
-        await h.settle()
+        await h.settle("user end cancels clock sleepers")
+        await h.waitUntil("broker hang-up recorded") { !h.broker.hangUps.isEmpty }
         #expect(h.controller.phase == .idle, "The person's End returns straight to idle (#1070)")
         #expect(h.broker.hangUps == ["mock-session-1"])
         #expect(h.clock.sleeperCount == 0, "End cancels both heartbeat and drain detector sleepers immediately")
@@ -294,24 +406,25 @@ import Testing
 
         // Case 3: Standalone detector with injectable isPaused flag.
         let clock = AnnexManualClock(origin: Date(timeIntervalSince1970: 1_800_000_000))
-        var level = 0.5
-        var paused = true
+        let level = MutableLevel(0.5)
+        let paused = true
         var drained: [String] = []
         let detector = CompanionVoicePlaybackDrainDetector(
             clock: clock.clock,
-            readLevel: { level },
+            readLevel: { level.value },
             isPaused: { paused },
             onDrain: { drained.append($0) }
         )
         detector.arm(sessionID: "s1")
-        for _ in 0..<20 { await Task.yield() }
-        level = 0
+        await waitForDetector(detector, on: clock, "paused detector armed")
+        level.value = 0
         for _ in 0..<40 {
             clock.advance(by: .milliseconds(50))
-            for _ in 0..<10 { await Task.yield() }
+            await waitForDetector(detector, on: clock, "paused detector tick")
         }
         #expect(drained.isEmpty)
         detector.reset()
+        await waitForDetector(detector, on: clock, "paused detector reset")
         #expect(clock.sleeperCount == 0)
     }
 
@@ -358,13 +471,13 @@ import Testing
                 onDrain: { drainedAfterDeinit.append($0) }
             )
             detector.arm(sessionID: "ephemeral-session")
-            for _ in 0..<20 { await Task.yield() }
+            await waitForDetector(detector, on: clock, "ephemeral detector armed")
             #expect(clock.sleeperCount == 1, "Armed detector should be sleeping on the injected clock")
         }
-        for _ in 0..<20 { await Task.yield() }
+        await waitForNoSleepers(on: clock, "deinit cancels polling sleeper")
         #expect(clock.sleeperCount == 0, "Detector deinit must immediately cancel its polling task")
         clock.advance(by: .seconds(5))
-        for _ in 0..<20 { await Task.yield() }
+        await waitForNoSleepers(on: clock, "post-deinit advance leaves no sleepers")
         #expect(drainedAfterDeinit.isEmpty)
     }
 
@@ -528,16 +641,20 @@ import Testing
     /// no sleeper behind.
     @Test func aResetForgetsWhatTheMonitorHeardAndStopLeavesNoSleeper() async {
         let clock = AnnexManualClock(origin: Date(timeIntervalSince1970: 1_800_000_000))
-        var level = 0.4
+        let level = MutableLevel(0.4)
         var drained: [String] = []
-        let detector = CompanionVoicePlaybackDrainDetector(clock: clock.clock, readLevel: { level }, onDrain: { drained.append($0) })
+        let detector = CompanionVoicePlaybackDrainDetector(clock: clock.clock, readLevel: { level.value }, onDrain: { drained.append($0) })
         func tick(_ ms: Int) async {
-            for _ in 0..<(ms / 50) { clock.advance(by: .milliseconds(50)); for _ in 0..<10 { await Task.yield() } }
+            await waitForDetector(detector, on: clock, "standalone pre-tick")
+            for _ in 0..<(ms / 50) {
+                clock.advance(by: .milliseconds(50))
+                await waitForDetector(detector, on: clock, "standalone post-tick")
+            }
         }
         detector.startMonitoring()
         await tick(400)
         #expect(detector.lastAudibleAt != nil)
-        level = 0
+        level.value = 0
         detector.reset()
         #expect(detector.lastAudibleAt == nil)
         detector.arm(sessionID: "s2")
@@ -545,7 +662,7 @@ import Testing
         #expect(drained.isEmpty)
         detector.reset()
         detector.stopMonitoring()
-        for _ in 0..<20 { await Task.yield() }
+        await waitForDetector(detector, on: clock, "standalone monitor stopped")
         #expect(clock.sleeperCount == 0)
     }
 }
