@@ -37,24 +37,19 @@ import ClubhouseTransport
         wasLiveTurn = false
     }
 
-    /// Resolves the entry ID that `CompanionTimelineWindow` should retain for the current render pass.
-    ///
-    /// - While following an active turn (`followLatest && allowsHold`), holds `activeTurnWindowStartID`
-    ///   so new mid-turn tool insertions do not evict `settled[0]` and rebuild the settled host, up to
-    ///   `maxWindowHoldGrowth` extra mounted entries.
-    /// - When the turn ends while following, clears the hold so the window trims cleanly back to `limit`.
-    /// - When the user is scrolled up reading (`!followLatest`), never trims away the held prefix above
-    ///   their viewport when the turn goes idle; instead preserves whichever of `bookmarkEntryID` and
-    ///   `activeTurnWindowStartID` lies earlier in `rows` (within the hard entry cap), trimming only once the
-    ///   reader returns to following at the bottom (or on explicit `Show earlier` / disconnect / reload).
+    /// Fast pre-check resolving which entry ID `CompanionTimelineWindow` should retain without expanding
+    /// any rows or parsing Markdown:
+    /// - Checks `allowsHold`, `activeTurnWindowStartID`, live-turn presence (while following), and the
+    ///   fast row-count lower bound (`rows.count - heldRowIndex <= limit + maxWindowHoldGrowth`) first.
+    /// - Exact expanded entry-count capping for multi-slice rows is enforced during `buildWindow`'s single
+    ///   `CompanionTimelineWindow` walk using the active `deferred` + `intent` view.
     func retainedWindowStartID(
         in rows: [CompanionTimelineRow],
         target nextTarget: CompanionTarget,
         limit: Int,
         followLatest: Bool,
         bookmarkEntryID: String?,
-        allowsHold: Bool,
-        deferred: CompanionDeferredMarkdown.Presentation? = nil
+        allowsHold: Bool
     ) -> String? {
         if target != nextTarget {
             reset(for: nextTarget)
@@ -66,22 +61,23 @@ import ClubhouseTransport
         guard let held = activeTurnWindowStartID else {
             return followLatest ? nil : bookmarkEntryID
         }
-        let heldRowIndex = rows.lastIndex { $0.contains(entryID: held) }
+        guard let heldRowIndex = rows.lastIndex(where: { $0.contains(entryID: held) }) else {
+            activeTurnWindowStartID = nil
+            return followLatest ? nil : bookmarkEntryID
+        }
+        // Check live-turn status before any cap work when following so idle turns release immediately.
+        if followLatest && !rows[heldRowIndex...].contains(where: CompanionTranscriptSplit.isLiveRow) {
+            activeTurnWindowStartID = nil
+            return nil
+        }
+        // Fast lower bound: every row expands to >= 1 entry, so exceeding the cap by row count alone
+        // always exceeds the entry cap without expanding any row.
         let entryCap = max(0, limit) + Self.maxWindowHoldGrowth
-        let withinCap: Bool = {
-            guard let heldRowIndex else { return false }
-            var mountedEntries = 0
-            for index in stride(from: rows.count - 1, through: heldRowIndex, by: -1) {
-                mountedEntries += CompanionTimelineEntry.entries(for: [rows[index]], deferred: deferred).count
-                if mountedEntries > entryCap { return false }
-            }
-            return true
-        }()
+        guard rows.count - heldRowIndex <= entryCap else {
+            activeTurnWindowStartID = nil
+            return followLatest ? nil : bookmarkEntryID
+        }
         if !followLatest {
-            guard withinCap, let heldRowIndex else {
-                activeTurnWindowStartID = nil
-                return bookmarkEntryID
-            }
             if let bookmarkEntryID,
                let bookmarkRowIndex = rows.lastIndex(where: { $0.contains(entryID: bookmarkEntryID) }),
                bookmarkRowIndex < heldRowIndex {
@@ -89,11 +85,53 @@ import ClubhouseTransport
             }
             return held
         }
-        if withinCap, let heldRowIndex, rows[heldRowIndex...].contains(where: CompanionTranscriptSplit.isLiveRow) {
-            return held
+        return held
+    }
+
+    /// Builds `CompanionTimelineWindow` in a single pass with the active `deferred` + `intent` view,
+    /// enforcing the exact expanded-entry hold cap (`limit + maxWindowHoldGrowth`) with zero extra
+    /// Markdown parses or duplicate row walks.
+    func buildWindow(
+        in rows: [CompanionTimelineRow],
+        target nextTarget: CompanionTarget,
+        limit: Int,
+        followLatest: Bool,
+        bookmarkEntryID: String?,
+        allowsHold: Bool,
+        deferred: CompanionDeferredMarkdown.Presentation? = nil,
+        intent: CompanionStreamRenderIntent? = nil
+    ) -> CompanionTimelineWindow {
+        let retained = retainedWindowStartID(
+            in: rows,
+            target: nextTarget,
+            limit: limit,
+            followLatest: followLatest,
+            bookmarkEntryID: bookmarkEntryID,
+            allowsHold: allowsHold
+        )
+        let retainingActiveHold = retained != nil && retained == activeTurnWindowStartID
+        let maxEntries = retainingActiveHold ? (max(0, limit) + Self.maxWindowHoldGrowth) : nil
+        let window = CompanionTimelineWindow(
+            rows: rows,
+            limit: limit,
+            retaining: retained,
+            maxRetainedEntries: maxEntries,
+            deferred: deferred,
+            intent: intent
+        )
+        if retainingActiveHold && window.didExceedRetainedEntryCap {
+            activeTurnWindowStartID = nil
+            if !followLatest, let bookmarkEntryID, bookmarkEntryID != retained {
+                return CompanionTimelineWindow(
+                    rows: rows,
+                    limit: limit,
+                    retaining: bookmarkEntryID,
+                    deferred: deferred,
+                    intent: intent
+                )
+            }
         }
-        activeTurnWindowStartID = nil
-        return nil
+        return window
     }
 }
 

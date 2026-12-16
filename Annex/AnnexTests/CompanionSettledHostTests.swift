@@ -864,7 +864,15 @@ import ClubhouseTransport
 
         let didScroll = settledVC.handleAccessibilityFocus(element: obscuredElement, in: scrollView)
         XCTAssertTrue(didScroll, "Element obscured behind top header inset must scroll into the unobscured viewport")
-        try await pump(window, cycles: 10)
+        // Wait for UIKit's animated `setContentOffset` (~300 ms) to finish settling.
+        let scrollDeadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while ContinuousClock.now < scrollDeadline {
+            window.layoutIfNeeded()
+            if scrollView.contentOffset.y + scrollView.adjustedContentInset.top <= obscuredRectInScroll.minY + 1 {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
         let visibleTopAfter = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
         XCTAssertLessThanOrEqual(visibleTopAfter, obscuredRectInScroll.minY + 1,
                                  "Focused settled element must clear the top floating header inset after scrolling")
@@ -1670,23 +1678,32 @@ import ClubhouseTransport
         for index in 0..<10 {
             rows.append(.item(.notice(id: "ms-notice-\(index)", text: "Notice \(index)")))
         }
-        XCTAssertEqual(
-            state.retainedWindowStartID(in: rows, target: target, limit: limit, followLatest: true, bookmarkEntryID: nil, allowsHold: true),
-            heldID
+        let withinCapWindow = state.buildWindow(
+            in: rows, target: target, limit: limit,
+            followLatest: true, bookmarkEntryID: nil, allowsHold: true
         )
+        XCTAssertEqual(withinCapWindow.entries.first?.id, heldID)
+        XCTAssertEqual(state.activeTurnWindowStartID, heldID)
+        XCTAssertFalse(withinCapWindow.didExceedRetainedEntryCap)
 
         // Append 40 more one-entry notices: row count (~101) is STILL well below `limit + 32` (182),
-        // but expanded entry count (~201) exceeds `limit + maxWindowHoldGrowth` -> must trim!
+        // but expanded entry count (~201) exceeds `limit + maxWindowHoldGrowth` -> must trim back to `limit`!
         for index in 10..<50 {
             rows.append(.item(.notice(id: "ms-notice-\(index)", text: "Notice \(index)")))
         }
         XCTAssertLessThan(rows.count, limit + CompanionTranscriptSplitState.maxWindowHoldGrowth,
                           "Precondition: folded row count must still be below entry cap to prove entry counting")
-        XCTAssertNil(
-            state.retainedWindowStartID(in: rows, target: target, limit: limit, followLatest: true, bookmarkEntryID: nil, allowsHold: true),
-            "Exceeding limit + maxWindowHoldGrowth expanded entries with multi-slice rows must release the hold"
+        let trimmedWindow = state.buildWindow(
+            in: rows, target: target, limit: limit,
+            followLatest: true, bookmarkEntryID: nil, allowsHold: true
         )
-        XCTAssertNil(state.activeTurnWindowStartID)
+        XCTAssertTrue(trimmedWindow.didExceedRetainedEntryCap,
+                      "Exceeding limit + maxWindowHoldGrowth expanded entries with multi-slice rows must trip the entry cap")
+        XCTAssertNil(state.activeTurnWindowStartID,
+                     "Tripping the entry cap must clear activeTurnWindowStartID")
+        XCTAssertLessThanOrEqual(trimmedWindow.entries.count, limit + sampleSlices.count,
+                                 "Trimmed window must return to the shownEntries budget without splitting a row")
+        XCTAssertNotEqual(trimmedWindow.entries.first?.id, heldID)
     }
 
     /// Regression: calling `measureSize(forWidth: B)` followed by `viewDidLayoutSubviews()` restoring
@@ -1731,6 +1748,88 @@ import ClubhouseTransport
         let remeasuredA = settledVC.measureSize(forWidth: widthA).height
         XCTAssertEqual(remeasuredA, heightA, accuracy: 1.0,
                        "measureSize(forWidth: A) after viewDidLayoutSubviews at width A must return A's height, not B's stale cached height")
+    }
+
+    /// Regression: held-window version of `finalBeforeWorkerStartupOrPublicationNeverParsesOnTheUIBoundary`.
+    /// When a streaming reply's final text arrives before the deferred Markdown worker has started or
+    /// published while an active-turn window hold is engaged, enforcing the entry cap must use the exact
+    /// same `deferred` + `intent` view as `CompanionTimelineWindow` and perform 0 main-thread Markdown parses.
+    func testHeldWindowFinalBeforeWorkerStartupOrPublicationNeverParsesOnUIBoundary() throws {
+        let target = CompanionTarget(hostID: "h", projectID: "p", agentID: "a")
+        let scope = CompanionStreamRenderIntent.Scope(target: target, sessionID: "held-final-ui-boundary")
+        let intent = CompanionStreamRenderIntent()
+        let state = CompanionTranscriptSplitState()
+        let limit = 10
+
+        let baseRows: [CompanionTimelineRow] = (0..<12).map { index in
+            .item(.notice(id: "held-n-\(index)", text: "Settled notice \(index)"))
+        }
+        let runningTool = CompanionTimelineRow.item(.tool(.init(id: "held-tool", name: "Bash", summary: "run", output: nil, state: .running)))
+        let initial = CompanionMessage(id: "held-startup", role: .assistant, text: "Initial **prefix**.", isStreaming: true)
+        let final = CompanionMessage(id: "held-startup", role: .assistant, text: String(repeating: "Final **complete** reply with markdown. ", count: 25), isStreaming: false)
+
+        var parsedBytes = 0
+        let measure: (() -> CompanionTimelineWindow) -> CompanionTimelineWindow = { body in
+            CompanionStreamWork.$record.withValue({ event in
+                if case .parsedBytes(let count) = event { parsedBytes += count }
+            }, operation: body)
+        }
+
+        // Frame 1: streaming turn engages `activeTurnWindowStartID` while worker has not started yet.
+        let frame1Rows = baseRows + [runningTool, .item(.message(initial))]
+        let frame1Deferred = intent.beginFrame(scope: scope, receipt: .init())
+        let frame1Window = measure {
+            state.buildWindow(
+                in: frame1Rows, target: target, limit: limit,
+                followLatest: true, bookmarkEntryID: nil, allowsHold: true,
+                deferred: frame1Deferred, intent: intent
+            )
+        }
+        let initialRequests = intent.endFrame()
+        XCTAssertEqual(initialRequests.count, 1)
+        _ = CompanionTranscriptSplit.split(frame1Window.entries, target: target, state: state, allowsWindowHold: true)
+        XCTAssertNotNil(state.activeTurnWindowStartID, "Precondition: active turn must engage activeTurnWindowStartID")
+
+        // Frame 2: final non-streaming reply arrives before worker startup/publication while the running
+        // tool keeps the turn live (window hold is actively checked).
+        parsedBytes = 0
+        let frame2Rows = baseRows + [runningTool, .item(.message(final))]
+        let frame2Deferred = intent.beginFrame(scope: scope, receipt: .init())
+        let frame2Window = measure {
+            state.buildWindow(
+                in: frame2Rows, target: target, limit: limit,
+                followLatest: true, bookmarkEntryID: nil, allowsHold: true,
+                deferred: frame2Deferred, intent: intent
+            )
+        }
+        let finalRequests = intent.endFrame()
+        XCTAssertEqual(parsedBytes, 0,
+                       "Held-window entry-cap check must never parse a reserved final message on the UI thread before worker publication")
+        XCTAssertEqual(finalRequests.count, 1)
+        guard case .slice(_, let pending) = frame2Window.entries.last else {
+            return XCTFail("Expected pending reserved final slice")
+        }
+        XCTAssertTrue(pending.blocks.isEmpty && pending.awaitingUpdate && pending.isLast)
+
+        // Frame 3: scrolled-up reader (`followLatest == false`) with no live rows still holds the window
+        // start while the final reply awaits worker publication — must also perform 0 UI-thread parses.
+        parsedBytes = 0
+        let frame3Rows = baseRows + [.item(.message(final))]
+        let frame3Deferred = intent.beginFrame(scope: scope, receipt: .init())
+        let frame3Window = measure {
+            state.buildWindow(
+                in: frame3Rows, target: target, limit: limit,
+                followLatest: false, bookmarkEntryID: nil, allowsHold: true,
+                deferred: frame3Deferred, intent: intent
+            )
+        }
+        _ = intent.endFrame()
+        XCTAssertEqual(parsedBytes, 0,
+                       "Scrolled-up held window must also never parse a reserved final message on the UI thread")
+        guard case .slice(_, let scrolledPending) = frame3Window.entries.last else {
+            return XCTFail("Expected pending reserved final slice while scrolled up")
+        }
+        XCTAssertTrue(scrolledPending.blocks.isEmpty && scrolledPending.awaitingUpdate)
     }
 
     private func findSettledHostController(in root: UIViewController) -> CompanionSettledHostViewController? {

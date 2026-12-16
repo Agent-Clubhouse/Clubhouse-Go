@@ -764,17 +764,17 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         frameSink.shouldNotifySignal = !followLatest || viewport.isRestoring || !hasInitializedMount
         let renderScope = CompanionStreamRenderIntent.Scope(target: target, sessionID: conversation.sessionID)
         let renderPresentation = renderIntent.beginFrame(scope: renderScope, receipt: liveSnapshots.scoped)
-        let retainedWindowStart = splitState.retainedWindowStartID(
-            in: rows,
-            target: target,
-            limit: shownEntries,
-            followLatest: followLatest,
-            bookmarkEntryID: readingBookmark.position.entryID,
-            allowsHold: openingWindowStartID == nil && !entryState.recoveryIsVisible,
-            deferred: renderPresentation
-        )
         let window = openingWindowStartID.flatMap { CompanionTimelineWindow(rows: rows, startingAt: $0, limit: windowEndLimit ?? .max, deferred: renderPresentation, intent: renderIntent) }
-            ?? CompanionTimelineWindow(rows: rows, limit: shownEntries, retaining: retainedWindowStart, deferred: renderPresentation, intent: renderIntent)
+            ?? splitState.buildWindow(
+                in: rows,
+                target: target,
+                limit: shownEntries,
+                followLatest: followLatest,
+                bookmarkEntryID: readingBookmark.position.entryID,
+                allowsHold: openingWindowStartID == nil && !entryState.recoveryIsVisible,
+                deferred: renderPresentation,
+                intent: renderIntent
+            )
         let renderInputs = renderIntent.endFrame()
         let entries = window.entries
         viewport.hasLaterEntries = window.laterCount > 0
