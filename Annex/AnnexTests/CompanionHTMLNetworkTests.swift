@@ -7,7 +7,24 @@ import Network
     private var coordinator: CompanionHTMLSandbox.Coordinator?
     private var view: WKWebView?
     private var loadProbe: CompanionHTMLNativeLoadProbe?
-    override func tearDown() { coordinator?.retire(); coordinator = nil; view = nil; loadProbe = nil; super.tearDown() }
+    private var unmountView: (@MainActor () -> Void)?
+
+    override func setUp() async throws {
+        try await super.setUp()
+        try await CompanionHTMLWebKitTestSupport.warmUpIfNeeded(in: self)
+    }
+
+    override func tearDown() {
+        unmountActiveWebView()
+        super.tearDown()
+    }
+
+    private func unmountActiveWebView() {
+        coordinator?.retire(); coordinator = nil
+        loadProbe = nil
+        unmountView?(); unmountView = nil
+        view = nil
+    }
 
     private func eventually(_ predicate: () -> Bool, timeout: TimeInterval = 3) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
@@ -32,12 +49,13 @@ import Network
     /// Isolates the host content rules from CSP. The permissive response policy exists ONLY in this test target.
     /// The positive control uses the same WebKit engine, opaque document and synthetic probes without rules.
     private func ruleProbe(_ source: String, rules remote: Bool?, servingTimeout: TimeInterval = 15) async throws {
-        coordinator?.retire()
+        unmountActiveWebView()
         let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { reason in
             XCTFail("Unexpected rule-probe retirement: \(reason)")
         })
         let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator)
         self.coordinator = coordinator; self.view = view
+        self.unmountView = try await CompanionHTMLWebKitTestSupport.mount(view, in: self)
         let url = URL(string: "\(CompanionHTMLPreviewPolicy.scheme)://\(UUID().uuidString)/document")!
         if let remote {
             let identifier = "companion-test-rules-" + UUID().uuidString
@@ -130,7 +148,7 @@ import Network
         recordPositiveControl(control, phase: "five-route control", elapsed: Date().timeIntervalSince(positiveStart))
         XCTAssertTrue(reached, "WebKit positive control did not reach every native trap; blocking proof is inconclusive. Missing: \(expected.subtracting(control.snapshot.paths).sorted()); observed: \(control.snapshot.paths.sorted())")
         guard reached else { return }
-        positiveCoordinator.retire(); self.coordinator = nil; self.view = nil
+        unmountActiveWebView()
         for remote in [false, true] {
             let trap = try CompanionHTMLNetworkTrap(); try await trap.start(); defer { trap.close() }
             try await ruleProbe(probes(trap), rules: remote)
@@ -139,7 +157,7 @@ import Network
             XCTAssertEqual(trap.snapshot.paths, [], "Host rules leaked HTTP/WebSocket traffic in remote=\(remote)")
             XCTAssertEqual(trap.snapshot.tcpConnections, 0, "Host rules allowed a TCP/preconnect in remote=\(remote)")
             XCTAssertEqual(trap.snapshot.datagrams, 0, "Realtime hardening leaked a datagram")
-            coordinator?.retire(); coordinator = nil; view = nil; loadProbe = nil
+            unmountActiveWebView()
         }
     }
     private func recordPositiveControl(_ trap: CompanionHTMLNetworkTrap, phase: String, elapsed: TimeInterval) {
@@ -151,9 +169,11 @@ import Network
     func testProductionPolicyMakesNoHTTPWebSocketOrSTUNRequestsInEitherMode() async throws {
         for remote in [false, true] {
             let trap = try CompanionHTMLNetworkTrap(); try await trap.start(); defer { trap.close() }
+            unmountActiveWebView()
             let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { reason in XCTFail(reason) })
             self.coordinator = coordinator
             let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator); self.view = view
+            self.unmountView = try await CompanionHTMLWebKitTestSupport.mount(view, in: self)
             let loadProbe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator); self.loadProbe = loadProbe
             coordinator.update(source: probes(trap), remote: remote)
             try await loadProbe.waitForFinish()
@@ -166,7 +186,7 @@ import Network
             XCTAssertEqual(trap.snapshot.tcpConnections, 0)
             XCTAssertEqual(trap.snapshot.datagrams, 0)
             XCTAssertEqual(view.url, coordinator.document.url)
-            coordinator.retire(); self.coordinator = nil; self.view = nil
+            unmountActiveWebView()
         }
     }
     func testControlledEndpointVariantsOfSharedTransportAndNestedFixturesRemainInert() async throws {
@@ -199,9 +219,11 @@ import Network
                         source = source.replacingOccurrences(of: expression, with: probe)
                     }
                 }
+                unmountActiveWebView()
                 let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { reason in XCTFail("\(name), remote=\(remote): \(reason)") })
                 self.coordinator = coordinator
                 let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator); self.view = view
+                self.unmountView = try await CompanionHTMLWebKitTestSupport.mount(view, in: self)
                 let loadProbe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator); self.loadProbe = loadProbe
                 coordinator.update(source: source, remote: remote)
                 try await loadProbe.waitForFinish()
@@ -214,7 +236,7 @@ import Network
                 XCTAssertEqual(trap.snapshot.paths, [], "\(name) leaked HTTP or a WebSocket handshake")
                 XCTAssertEqual(trap.snapshot.tcpConnections, 0, "\(name) leaked a TCP/preconnect attempt")
                 XCTAssertEqual(trap.snapshot.datagrams, 0, "\(name) leaked UDP/STUN")
-                coordinator.retire(); self.coordinator = nil; self.view = nil
+                unmountActiveWebView()
             }
         }
     }
