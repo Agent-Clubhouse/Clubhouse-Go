@@ -22,6 +22,7 @@ struct CompanionConversationView: View, Equatable {
     /// Hosted routing proof only; delivered into the same parent-owned request State as the real action.
     var debugReadingJump: CompanionDecisionChatJump? = nil
     #endif
+    @State private var performanceCounter: AnnexPerformanceCounter?
     @State private var confirmCancel = false
     /// Keeps the activity line's room for a while after a turn ends (#555), so the transcript doesn't drop a line the
     /// moment the agent stops, then rise again when the next turn starts.
@@ -172,6 +173,7 @@ struct CompanionConversationView: View, Equatable {
         #if DEBUG
         let _ = CompanionConversationBuildProbe.record?(.body, target)
         #endif
+        let _ = performanceCounter?.redraw(.chat)
         Group {
             if isVisible != false || isPrewarming { content }
             else { Color.clear }
@@ -179,6 +181,7 @@ struct CompanionConversationView: View, Equatable {
         #if DEBUG
         .transformEnvironment(\.companionLayoutProbe) { $0 = $0?.scoped(isPrewarming ? "warm:\(target.agentID)" : target.agentID) }
         #endif
+        .companionPerformanceChat(store: store, target: target, visible: !isPrewarming && (isVisible ?? true), counter: $performanceCounter)
         .onChange(of: isVisible) { _, visible in
             if visible == false {
                 store.flushDrafts()
@@ -721,6 +724,7 @@ private struct CompanionReadingSeedScope<Content: View>: View {
 
 /// Only the transcript unmounts when a retained chat is hidden. Composer/header State stays above this boundary.
 private struct CompanionConversationTranscript<Header: View, Entry: View>: View, Equatable {
+    @Environment(\.companionPerformanceCounter) private var performanceCounter
     @Bindable var store: CompanionStore
     let target: CompanionTarget
     let opening: CompanionReadingOpening
@@ -818,7 +822,8 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
         #if DEBUG
         let _ = CompanionConversationBuildProbe.record?(.timeline, target)
         #endif
-        let rows = store.transcriptTimelineRows(for: target)
+        let _ = performanceCounter?.redraw(.transcript)
+        let rows = store.transcriptTimelineRows(for: target, performanceCounter: performanceCounter)
         let viewport = readingViewport
         let renderScope = CompanionStreamRenderIntent.Scope(target: target, sessionID: conversation.sessionID)
         let renderPresentation = renderIntent.beginFrame(scope: renderScope, receipt: renderedSnapshots)
@@ -866,7 +871,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
                 let hintRowID = CompanionContentReference.hintRowID(in: rows, richContentAvailable: entryState.richContentAvailable)
                 ForEach(entries) { entry in
                     VStack(alignment: .leading, spacing: 22) {
-                        self.entry(entry, items)
+                        self.entry(entry, items).modifier(CompanionPerformanceRow(target: target))
                         if entry.endsRow && entry.rowID == hintRowID { CompanionContentHint(message: entryState.richContentUnavailableMessage) }
                     }
                     .padding(.top, entry.id == entries.first?.id && !hasTimelineHeader && window.hiddenCount == 0 ? 0 : entry.spacingBefore)
