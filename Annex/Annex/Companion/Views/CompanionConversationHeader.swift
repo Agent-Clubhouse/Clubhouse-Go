@@ -113,6 +113,11 @@ struct CompanionToolbarIdentityCenter: UIViewRepresentable {
     }
 
     final class Anchor: UIView {
+        #if DEBUG
+        /// Invoked right after `correct` delivers an in-bounds sample so hosted tests can observe
+        /// header settlement without mutating or wrapping `correct` (#1299).
+        static var onSample: ((Anchor, UINavigationBar, CGRect, CGFloat, Bool) -> Void)?
+        #endif
         var correct: ((CGRect, CGFloat, Bool) -> Void)?
         var observe: ((CGRect, CGFloat) -> Void)?
         private var sampleQueued = false
@@ -160,6 +165,9 @@ struct CompanionToolbarIdentityCenter: UIViewRepresentable {
                         if decision.needsFollowUp { requestFollowUp() }
                         guard decision.emit else { return }
                         correct?(frame, bar.bounds.width, decision.settled)
+                        #if DEBUG
+                        Self.onSample?(self, bar, frame, bar.bounds.width, decision.settled)
+                        #endif
                         return
                     }
                     ancestor = view.superview
