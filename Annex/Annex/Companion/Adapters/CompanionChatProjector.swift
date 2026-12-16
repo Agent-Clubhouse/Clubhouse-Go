@@ -419,10 +419,15 @@ struct CompanionChatProjector {
         if let index = itemIndices[item.id] { items[index] = item }
         else { itemIndices[item.id] = items.count; items.append(item) }
     }
-    /// Text chunks/finals change one row. Queue, interaction and session transitions still publish a full reconciliation.
+    /// Text chunks/finals and single-tool mutations change one row in the active session.
+    /// Queue, interaction and session transitions still publish a full reconciliation.
     func liveUpdate(for event: AnnexJSON, target: CompanionTarget, previousSessionID: String?) -> CompanionEvent {
         if sessionID == previousSessionID, ["agent_message_chunk", "agent_message"].contains(event["type"]?.string),
            let id = event["data"]?["messageId"]?.string, let index = itemIndices["message:\(id)"] {
+            return .upsert(target, items[index], sequence: lastSequence)
+        }
+        if sessionID == previousSessionID, ["tool_call", "tool_call_update"].contains(event["type"]?.string),
+           let id = event["data"]?["toolCallId"]?.string, let index = itemIndices["tool:\(id)"] {
             return .upsert(target, items[index], sequence: lastSequence)
         }
         return .timeline(target, items: items, sequence: lastSequence, reset: previousSessionID != sessionID, sessionID: sessionID)

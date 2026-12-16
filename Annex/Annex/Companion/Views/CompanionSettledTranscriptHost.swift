@@ -29,12 +29,52 @@ import ClubhouseTransport
     var activeTurnTailStartID: String? = nil
     var activeTurnWindowStartID: String? = nil
     var wasLiveTurn: Bool = false
+    /// Set once a turn finishes (or while the tail/window grew above its idle baseline) until a
+    /// quiet post-turn pass promotes finished rows and trims the window back to `shownEntries`.
+    var pendingQuietSettle: Bool = false
+    /// Frozen `statRevision` captured while a live turn (or its quiet-settle window) is active so
+    /// unrelated tail tool `advanceFileStats` bumps never rebuild the settled host mid-turn.
+    /// Cleared on quiet settle, disconnect/recovery, error, scope change, or target switch.
+    var frozenStatScope: CompanionFileStatScope? = nil
+    var frozenStatRevision: UInt64? = nil
 
     func reset(for nextTarget: CompanionTarget? = nil) {
         target = nextTarget
         activeTurnTailStartID = nil
         activeTurnWindowStartID = nil
         wasLiveTurn = false
+        pendingQuietSettle = false
+        frozenStatScope = nil
+        frozenStatRevision = nil
+    }
+
+    /// Releases the deferred turn hold during a quiet post-turn moment so one single pass promotes
+    /// finished rows, trims the window back to `shownEntries`, and catches up any frozen `statRevision`.
+    func releaseForQuietSettle() {
+        activeTurnTailStartID = nil
+        activeTurnWindowStartID = nil
+        wasLiveTurn = false
+        pendingQuietSettle = false
+        frozenStatScope = nil
+        frozenStatRevision = nil
+    }
+
+    func effectiveSettledStatRevision(
+        for scope: CompanionFileStatScope?,
+        current: UInt64,
+        freeze: Bool
+    ) -> UInt64? {
+        guard freeze, let scope else {
+            frozenStatScope = nil
+            frozenStatRevision = nil
+            return nil
+        }
+        if frozenStatScope == scope, let frozenStatRevision {
+            return frozenStatRevision
+        }
+        frozenStatScope = scope
+        frozenStatRevision = current
+        return current
     }
 
     /// Fast pre-check resolving which entry ID `CompanionTimelineWindow` should retain without expanding
@@ -56,6 +96,11 @@ import ClubhouseTransport
         }
         guard allowsHold else {
             activeTurnWindowStartID = nil
+            activeTurnTailStartID = nil
+            wasLiveTurn = false
+            pendingQuietSettle = false
+            frozenStatScope = nil
+            frozenStatRevision = nil
             return followLatest ? nil : bookmarkEntryID
         }
         guard let held = activeTurnWindowStartID else {
@@ -63,18 +108,15 @@ import ClubhouseTransport
         }
         guard let heldRowIndex = rows.lastIndex(where: { $0.contains(entryID: held) }) else {
             activeTurnWindowStartID = nil
+            pendingQuietSettle = false
             return followLatest ? nil : bookmarkEntryID
-        }
-        // Check live-turn status before any cap work when following so idle turns release immediately.
-        if followLatest && !rows[heldRowIndex...].contains(where: CompanionTranscriptSplit.isLiveRow) {
-            activeTurnWindowStartID = nil
-            return nil
         }
         // Fast lower bound: every row expands to >= 1 entry, so exceeding the cap by row count alone
         // always exceeds the entry cap without expanding any row.
         let entryCap = max(0, limit) + Self.maxWindowHoldGrowth
         guard rows.count - heldRowIndex <= entryCap else {
             activeTurnWindowStartID = nil
+            pendingQuietSettle = false
             return followLatest ? nil : bookmarkEntryID
         }
         if !followLatest {
@@ -125,6 +167,7 @@ import ClubhouseTransport
         )
         if retainingActiveHold && window.didExceedRetainedEntryCap {
             activeTurnWindowStartID = nil
+            pendingQuietSettle = false
         }
         return window
     }
@@ -136,7 +179,7 @@ enum CompanionTranscriptSplit {
         var tail: [CompanionTimelineEntry]
     }
 
-    static func isLiveRow(_ row: CompanionTimelineRow) -> Bool {
+    nonisolated static func isLiveRow(_ row: CompanionTimelineRow) -> Bool {
         switch row {
         case .item(let item):
             switch item {
@@ -158,7 +201,7 @@ enum CompanionTranscriptSplit {
         }
     }
 
-    static func isLiveTailEntry(_ entry: CompanionTimelineEntry) -> Bool {
+    nonisolated static func isLiveTailEntry(_ entry: CompanionTimelineEntry) -> Bool {
         switch entry {
         case .slice(let message, _):
             return message.isStreaming
@@ -186,7 +229,8 @@ enum CompanionTranscriptSplit {
         _ entries: [CompanionTimelineEntry],
         target: CompanionTarget? = nil,
         state: CompanionTranscriptSplitState? = nil,
-        allowsWindowHold: Bool = false
+        allowsWindowHold: Bool = false,
+        shownEntries: Int = CompanionTimelineWindow.pageSize
     ) -> Result {
         if let state, state.target != target {
             state.reset(for: target)
@@ -199,15 +243,22 @@ enum CompanionTranscriptSplit {
         // regardless of how many non-live entries (e.g. >= 5 coalesced routed parts) follow it.
         let earliestLiveIndex = entries.firstIndex(where: isLiveTailEntry)
         let hasTrailingLive = earliestLiveIndex != nil
-        var tailStart = earliestLiveIndex ?? (entries.count - 1)
-        // Mid-turn stability: if we were already in a live turn and remain in one, hold the turn's
-        // starting tail row so a tool transitioning `running -> completed` (or folding into a tool
-        // or activity group) mid-turn does not promote and rebuild the settled hosting controller.
-        if hasTrailingLive, let state, state.wasLiveTurn,
+        var naturalTailStart = earliestLiveIndex ?? (entries.count - 1)
+        let naturalBoundaryRowID = entries[naturalTailStart].rowID
+        while naturalTailStart > 0 && entries[naturalTailStart - 1].rowID == naturalBoundaryRowID {
+            naturalTailStart -= 1
+        }
+        var tailStart = naturalTailStart
+        // Hold the tail start across turn start (keeping the previous newest idle row in `tail`),
+        // across mid-turn tool completions/folds, and while awaiting a quiet post-turn settle,
+        // bounded by `maxWindowHoldGrowth` entries so long turns never bring back large tail costs.
+        if let state,
            let previousID = state.activeTurnTailStartID,
            let previousIndex = entries.firstIndex(where: { Self.entry($0, matchesHeldID: previousID) }),
            entries.count - previousIndex <= CompanionTranscriptSplitState.maxWindowHoldGrowth {
-            tailStart = min(tailStart, previousIndex)
+            if hasTrailingLive || (allowsWindowHold && (state.wasLiveTurn || state.pendingQuietSettle || previousIndex < naturalTailStart)) {
+                tailStart = min(tailStart, previousIndex)
+            }
         }
         // Never split slices of the same row across settled and tail.
         let boundaryRowID = entries[tailStart].rowID
@@ -217,15 +268,33 @@ enum CompanionTranscriptSplit {
         if let state {
             if hasTrailingLive {
                 state.wasLiveTurn = true
+                state.pendingQuietSettle = false
                 state.activeTurnTailStartID = entries[tailStart].id
                 if allowsWindowHold && state.activeTurnWindowStartID == nil {
                     state.activeTurnWindowStartID = entries.first?.id
                 }
             } else {
+                let hadLiveTurn = state.wasLiveTurn
                 state.wasLiveTurn = false
-                state.activeTurnTailStartID = nil
                 if allowsWindowHold {
-                    state.activeTurnWindowStartID = nil
+                    let tailGrew = tailStart < naturalTailStart
+                    let windowGrew = state.activeTurnWindowStartID != nil && entries.count > max(0, shownEntries)
+                    if hadLiveTurn || state.pendingQuietSettle || tailGrew || windowGrew {
+                        state.pendingQuietSettle = true
+                        state.activeTurnTailStartID = entries[tailStart].id
+                        if state.activeTurnWindowStartID == nil {
+                            state.activeTurnWindowStartID = entries.first?.id
+                        }
+                    } else {
+                        // Anchor idle window start and tail start so the next turn's first chunk
+                        // causes 0 prefix evictions and 0 settled-host promotions.
+                        state.pendingQuietSettle = false
+                        state.activeTurnWindowStartID = entries.first?.id
+                        state.activeTurnTailStartID = entries[tailStart].id
+                    }
+                } else {
+                    state.pendingQuietSettle = false
+                    state.activeTurnTailStartID = nil
                 }
             }
         }
@@ -520,6 +589,15 @@ nonisolated struct CompanionEntryFrameIDsKey: LayoutValueKey {
     static let defaultValue: [String] = []
 }
 
+nonisolated struct CompanionSettledRowCacheKey: Hashable, Sendable {
+    var id: String
+    var revision: UInt64
+}
+
+nonisolated struct CompanionSettledRowCacheKeyValue: LayoutValueKey {
+    static let defaultValue: CompanionSettledRowCacheKey? = nil
+}
+
 /// Top-level vertical stack inside the transcript `ScrollView` that records the exact `minY` of the
 /// settled host and live tail plus total content height into `CompanionLayoutFrameSink`.
 struct CompanionTranscriptRootLayout: Layout {
@@ -590,6 +668,9 @@ struct CompanionTranscriptRootLayout: Layout {
     // ARC-only teardown; reviewed in docs/isolated-deinit.md.
     nonisolated deinit {}
     weak var controller: CompanionSettledHostViewController? = nil
+    /// Bumped on environment changes, width changes, and late in-row `invalidateChildLayout()`
+    /// callbacks so `CompanionSettledVStackLayout` drops all cached per-row heights immediately.
+    var layoutCacheEpoch: UInt64 = 0
 
     func acceptsLayoutWidth(_ width: CGFloat) -> Bool {
         guard width > 0 else { return false }
@@ -614,28 +695,93 @@ struct CompanionSettledVStackLayout: Layout {
         var sizes: [CGSize] = []
         var totalHeight: CGFloat = 0
         var width: CGFloat = -1
+        /// Per-row measured sizes reused ONLY across pure `settledRevision` advances (e.g. post-turn
+        /// promotion/eviction of 1–5 rows) at the same width, environment/invalidation epoch, and
+        /// disclosure expansion version. Any same-revision internal child resize, width change,
+        /// environment change, `invalidateChildLayout()`, or disclosure toggle drops this cache.
+        var rowSizes: [CompanionSettledRowCacheKey: CGSize] = [:]
+        var rowCacheWidth: CGFloat = -1
+        var lastSettledRevision: UInt64 = 0
+        var lastLayoutCacheEpoch: UInt64 = 0
+        var lastExpansionVersion: UInt64 = 0
     }
 
     func makeCache(subviews: Subviews) -> Cache { Cache() }
 
     func updateCache(_ cache: inout Cache, subviews: Subviews) {
         cache.width = -1
+        let (cacheEpoch, expansionVersion) = MainActor.assumeIsolated {
+            (heightObserver.layoutCacheEpoch, expansion.layoutVersion)
+        }
+        let pureRevisionAdvance = cache.lastSettledRevision != settledRevision
+            && cache.lastLayoutCacheEpoch == cacheEpoch
+            && cache.lastExpansionVersion == expansionVersion
+        if !pureRevisionAdvance {
+            cache.rowSizes.removeAll(keepingCapacity: true)
+            cache.rowCacheWidth = -1
+        }
+        cache.lastSettledRevision = settledRevision
+        cache.lastLayoutCacheEpoch = cacheEpoch
+        cache.lastExpansionVersion = expansionVersion
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         let width = proposal.width ?? 0
         let childProposal = ProposedViewSize(width: proposal.width, height: nil)
+        let (cacheEpoch, expansionVersion) = MainActor.assumeIsolated {
+            (heightObserver.layoutCacheEpoch, expansion.layoutVersion)
+        }
+        let canReuseRowSizes = width > 0
+            && abs(cache.rowCacheWidth - width) < 0.5
+            && cache.lastLayoutCacheEpoch == cacheEpoch
+            && cache.lastExpansionVersion == expansionVersion
+        if !canReuseRowSizes {
+            cache.rowSizes.removeAll(keepingCapacity: true)
+            cache.rowCacheWidth = width > 0 ? width : -1
+            cache.lastLayoutCacheEpoch = cacheEpoch
+            cache.lastExpansionVersion = expansionVersion
+        }
+        var nextRowSizes: [CompanionSettledRowCacheKey: CGSize] = [:]
+        nextRowSizes.reserveCapacity(subviews.count)
         var sizes: [CGSize] = []
         sizes.reserveCapacity(subviews.count)
         var total: CGFloat = 0
+        var measuredCount = 0
+        var reusedCount = 0
         for subview in subviews {
-            let size = subview.sizeThatFits(childProposal)
+            let size: CGSize
+            if let key = subview[CompanionSettledRowCacheKeyValue.self] {
+                if canReuseRowSizes, let cached = cache.rowSizes[key] {
+                    size = cached
+                    reusedCount += 1
+                } else {
+                    size = subview.sizeThatFits(childProposal)
+                    measuredCount += 1
+                }
+                if width > 0 {
+                    nextRowSizes[key] = size
+                }
+            } else {
+                size = subview.sizeThatFits(childProposal)
+                measuredCount += 1
+            }
             sizes.append(size)
             total += size.height
         }
         cache.sizes = sizes
         cache.totalHeight = total
         cache.width = width > 0 ? width : -1
+        if width > 0 {
+            cache.rowSizes = nextRowSizes
+            cache.rowCacheWidth = width
+        }
+        #if DEBUG
+        let reportedMeasured = measuredCount
+        let reportedReused = reusedCount
+        MainActor.assumeIsolated {
+            CompanionSettledEnvironmentProbe.onSettledLayoutMeasure?(reportedMeasured, reportedReused)
+        }
+        #endif
         return CGSize(width: proposal.width ?? (sizes.map(\.width).max() ?? 0), height: total)
     }
 
@@ -763,6 +909,7 @@ struct CompanionSettledEnvironmentRefs {
     static var onSettledImageTile: (@MainActor (_ imageID: String, _ open: @escaping @MainActor () -> Void) -> Void)?
     static var onHostLifecycle: (@MainActor (_ event: String, _ hasParentVC: Bool, _ childHasParent: Bool) -> Void)?
     static var onHostUpdate: (@MainActor (_ settledRevision: UInt64) -> Void)?
+    static var onSettledLayoutMeasure: (@MainActor (_ measuredCount: Int, _ reusedCount: Int) -> Void)?
 }
 #endif
 
@@ -862,6 +1009,7 @@ private struct CompanionSettledRowsList: View, Equatable {
                     .equatable()
                     .environment(\.companionEntryViewportVisibility, viewportVisibility.token(for: id))
                     .layoutValue(key: CompanionEntryFrameIDsKey.self, value: row.entry.frameIDs)
+                    .layoutValue(key: CompanionSettledRowCacheKeyValue.self, value: CompanionSettledRowCacheKey(id: id, revision: row.revision))
                     #if DEBUG
                     .background {
                         if CompanionSettledEnvironmentProbe.onSettledRow != nil, id == cache.rowOrder.first {
@@ -1026,6 +1174,7 @@ private struct CompanionSettledEnvironmentReader: View {
             if let cached = cachedMeasuredSize, abs(cached.width - view.bounds.width) >= 0.5 {
                 cachedMeasuredSize = nil
                 needsRemeasure = true
+                heightObserver.layoutCacheEpoch &+= 1
             }
             activeLayoutWidth = view.bounds.width
         }
@@ -1061,11 +1210,15 @@ private struct CompanionSettledEnvironmentReader: View {
             && lastEnvironment == environment
         guard !unchanged else { return }
 
+        let environmentChanged = lastEnvironment != environment
         lastSettledRevision = revision
         lastCacheID = cacheID
         lastStoreID = storeID
         lastExpansionID = expansionID
         lastEnvironment = environment
+        if environmentChanged {
+            heightObserver.layoutCacheEpoch &+= 1
+        }
         needsRemeasure = true
         refs.performanceCounter?.redraw(.transcript)
 
@@ -1162,6 +1315,7 @@ private struct CompanionSettledEnvironmentReader: View {
     }
 
     func invalidateChildLayout() {
+        heightObserver.layoutCacheEpoch &+= 1
         needsRemeasure = true
         guard !pendingLayoutInvalidation else { return }
         pendingLayoutInvalidation = true
@@ -1384,6 +1538,8 @@ struct CompanionSettledHostBridge: View {
     let frameSink: CompanionLayoutFrameSink
     let invalidator: CompanionSettledLayoutInvalidator
     let viewportVisibility: CompanionTranscriptViewportVisibility
+    var splitState: CompanionTranscriptSplitState? = nil
+    var freezeUnconfirmedStatRevision: Bool = false
     let onChildHeightChanged: @MainActor @Sendable () -> Void
     let onAccessibilityFocusInSettled: @MainActor @Sendable () -> Void
 
@@ -1409,10 +1565,16 @@ struct CompanionSettledHostBridge: View {
     }
 
     var body: some View {
+        let frozenStatRevision = splitState?.effectiveSettledStatRevision(
+            for: contentPresenter?.statScope,
+            current: contentPresenter?.statRevision ?? 0,
+            freeze: freezeUnconfirmedStatRevision
+        )
         let scopedContentPresenter = contentPresenter?.scopedForSettled(
             referenceIDs: cache.referencedContentIDs,
             statPaths: contentPresenter?.contentRoots.windows == true ? cache.referencedStatPathsWindows : cache.referencedStatPathsUnix,
-            htmlKeys: cache.referencedHTMLKeys
+            htmlKeys: cache.referencedHTMLKeys,
+            frozenStatRevision: frozenStatRevision
         )
         let scopedSenderResolver = senderResolver.scoped(
             agentIDs: cache.referencedSenderAgentIDs,

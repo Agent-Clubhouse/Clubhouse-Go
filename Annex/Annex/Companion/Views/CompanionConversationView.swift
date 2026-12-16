@@ -549,7 +549,8 @@ struct CompanionConversationView: View, Equatable {
         let state = entryState
         return CompanionReadingSeedScope(store: store, target: target, bookmark: readingBookmarkOverride) { opening in
             CompanionConversationTranscript(store: store, target: target, opening: opening,
-                isVisibilityManaged: isVisible != nil, bookmark: readingBookmarkOverride, decisionChatJump: decisionChatJumps.pending,
+                isVisibilityManaged: isVisible != nil, bookmark: readingBookmarkOverride, composerMemory: composerMemory.value,
+                decisionChatJump: decisionChatJumps.pending,
                 entryCapabilities: agent.capabilities, entryState: state,
                 beginDecisionChatJump: { decisionChatJumps.begin($0) },
                 finishDecisionChatJump: { decisionChatJumps.finish($0) },
@@ -650,6 +651,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
     let target: CompanionTarget
     let opening: CompanionReadingOpening
     let readingBookmarkOverride: CompanionReadingBookmark?
+    let composerMemory: CompanionComposerMemory
     let entryCapabilities: CompanionCapabilities
     /// Row inputs derived from hosts, compared here instead of observed by this body (#1127).
     let entryState: CompanionTranscriptEntryState
@@ -684,6 +686,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
     @State private var frameSignal = CompanionLayoutFrameSignal()
     @State private var settledInvalidator = CompanionSettledLayoutInvalidator()
     @State private var settledHeightVersion: UInt64 = 0
+    @State private var quietSettleGeneration: UInt64 = 0
     @State private var viewportVisibility = CompanionTranscriptViewportVisibility()
     @State private var renderIntent = CompanionStreamRenderIntent()
     @State private var mountID = UUID()
@@ -691,6 +694,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
     @State private var lastTrailingEntryID: String?
 
     init(store: CompanionStore, target: CompanionTarget, opening: CompanionReadingOpening, isVisibilityManaged: Bool, bookmark: CompanionReadingBookmark? = nil,
+         composerMemory: CompanionComposerMemory,
          decisionChatJump: CompanionDecisionChatJump?, entryCapabilities: CompanionCapabilities, entryState: CompanionTranscriptEntryState,
          beginDecisionChatJump: @escaping (UUID) -> Bool,
          finishDecisionChatJump: @escaping (UUID) -> Void,
@@ -700,6 +704,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         self.target = target
         self.opening = opening
         self.readingBookmarkOverride = bookmark
+        self.composerMemory = composerMemory
         self.entryCapabilities = entryCapabilities
         self.entryState = entryState
         self.isVisibilityManaged = isVisibilityManaged
@@ -724,6 +729,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         lhs.store === rhs.store && lhs.target == rhs.target && lhs.opening == rhs.opening
             && lhs.isVisibilityManaged == rhs.isVisibilityManaged
             && lhs.readingBookmarkOverride === rhs.readingBookmarkOverride
+            && lhs.composerMemory === rhs.composerMemory
             && lhs.decisionChatJump?.id == rhs.decisionChatJump?.id
             && lhs.entryCapabilities == rhs.entryCapabilities && lhs.entryState == rhs.entryState
     }
@@ -749,6 +755,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         let _ = CompanionConversationBuildProbe.record?(.timeline, target)
         #endif
         let _ = performanceCounter?.redraw(.transcript)
+        let _ = quietSettleGeneration
         let rows = store.transcriptTimelineRows(for: target, performanceCounter: performanceCounter)
         let viewport = readingViewport
         frameSink.bind(viewport: viewport, signal: frameSignal, visibility: viewportVisibility)
@@ -799,7 +806,15 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         let structuralEntries = entries.map(\.structuralNormalized)
         let leadingRemovesTopPadding = !hasTimelineHeader && window.hiddenCount == 0
         let allowsWindowHold = followLatest && openingWindowStartID == nil && !entryState.recoveryIsVisible
-        let split = CompanionTranscriptSplit.split(structuralEntries, target: target, state: splitState, allowsWindowHold: allowsWindowHold)
+        let split = CompanionTranscriptSplit.split(
+            structuralEntries,
+            target: target,
+            state: splitState,
+            allowsWindowHold: allowsWindowHold,
+            shownEntries: shownEntries
+        )
+        let hasTrailingLive = structuralEntries.contains(where: CompanionTranscriptSplit.isLiveTailEntry)
+        let freezeUnconfirmedStat = (hasTrailingLive || splitState.pendingQuietSettle) && allowsWindowHold
         let settledHintRowID = hintRowID.flatMap { id in
             split.settled.contains(where: { $0.endsRow && $0.rowID == id }) ? id : nil
         }
@@ -851,6 +866,8 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                         frameSink: frameSink,
                         invalidator: settledInvalidator,
                         viewportVisibility: viewportVisibility,
+                        splitState: splitState,
+                        freezeUnconfirmedStatRevision: freezeUnconfirmedStat,
                         onChildHeightChanged: { settledHeightVersion &+= 1 },
                         onAccessibilityFocusInSettled: { setFollowing(false, reason: .nativeUpward) }
                     )
@@ -1070,9 +1087,42 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         }
     }
 
+    private struct QuietSettleKey: Equatable {
+        var target: CompanionTarget
+        var needsSettle: Bool
+        var itemsRevision: UUID
+        var followLatest: Bool
+        var allowsHold: Bool
+    }
+
     private func observingTranscriptLifecycle(_ transcript: some View, rows: [CompanionTimelineRow], entries: [CompanionTimelineEntry],
                                               viewport: CompanionReadingViewport, proxy: ScrollViewProxy) -> some View {
-        transcript
+        let allowsWindowHold = followLatest && openingWindowStartID == nil && !entryState.recoveryIsVisible
+        let hasTrailingLive = entries.contains(where: CompanionTranscriptSplit.isLiveTailEntry)
+        let needsQuietSettle = splitState.pendingQuietSettle && !hasTrailingLive && allowsWindowHold
+        return transcript
+        .task(id: QuietSettleKey(
+            target: target,
+            needsSettle: needsQuietSettle,
+            itemsRevision: conversation.itemsRevision,
+            followLatest: followLatest,
+            allowsHold: allowsWindowHold
+        )) {
+            guard needsQuietSettle else { return }
+            let quietDelay: Duration = .milliseconds(350)
+            let typingCooldown: Double = 0.8
+            while !Task.isCancelled {
+                try? await Task.sleep(for: quietDelay)
+                guard !Task.isCancelled else { return }
+                guard followLatest, openingWindowStartID == nil, !entryState.recoveryIsVisible else { return }
+                if readingViewport.isInteracting || readingViewport.isRestoring { continue }
+                let lastEdit = composerMemory.lastTypingUptime
+                if lastEdit > 0 && ProcessInfo.processInfo.systemUptime - lastEdit < typingCooldown { continue }
+                splitState.releaseForQuietSettle()
+                quietSettleGeneration &+= 1
+                return
+            }
+        }
         .onChange(of: conversation.itemsRevision) { _, _ in
             let trailingID = entries.last?.id
             let trailingChanged = lastTrailingEntryID != trailingID
@@ -1210,6 +1260,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         readingViewport.holdForScroll()
         readingViewport.restoreOffset = nil
         splitState.activeTurnWindowStartID = nil
+        splitState.pendingQuietSettle = false
         if let start = openingWindowStartID {
             // A stale/oldest boundary has no predecessor: fall back to the normal widened window.
             openingWindowStartID = CompanionTimelineWindow.precedingStart(in: rows, before: start)
@@ -1594,6 +1645,15 @@ private struct CompanionTranscriptLatest: View {
         return result
     }
 
+    struct ScopeMetadata: Sendable {
+        var contentIDs: [CompanionRawPath] = []
+        var statUnix: [CompanionRawPath] = []
+        var statWindows: [CompanionRawPath] = []
+        var htmlKeys: [String] = []
+        var senderIDs: [String] = []
+        var senderNames: [String] = []
+    }
+
     struct RowSnapshot: Sendable {
         let id: String
         let revision: UInt64
@@ -1601,6 +1661,7 @@ private struct CompanionTranscriptLatest: View {
         let removesTopPadding: Bool
         let showsContentHint: Bool
         let approvalQueuePosition: String?
+        let scopeMetadata: ScopeMetadata?
     }
 
     let collectsScopeMetadata: Bool
@@ -1654,10 +1715,13 @@ private struct CompanionTranscriptLatest: View {
             let removesTop = removesLeadingTopPadding && index == 0
             let showsHint = entry.endsRow && entry.rowID == hintRowID
             let queuePosition = entry.approvalID.flatMap { queuePositions[$0] }
+            let previous = previousRows[entry.id]
+            let entryUnchanged = previous.map {
+                $0.entry == entry && $0.entry.hasRawEqualFileInputs(to: entry)
+            } ?? false
             if !sharedChanged,
-               let previous = previousRows[entry.id],
-               previous.entry == entry,
-               previous.entry.hasRawEqualFileInputs(to: entry),
+               let previous,
+               entryUnchanged,
                previous.removesTopPadding == removesTop,
                previous.showsContentHint == showsHint,
                previous.approvalQueuePosition == queuePosition {
@@ -1665,14 +1729,21 @@ private struct CompanionTranscriptLatest: View {
                 nextRows[previous.id] = previous
             } else {
                 nextRowRevision &+= 1
-                let canonicalID = previousRows[entry.id]?.id ?? entry.id
+                let canonicalID = previous?.id ?? entry.id
+                let metadata: ScopeMetadata?
+                if collectsScopeMetadata {
+                    metadata = (entryUnchanged ? previous?.scopeMetadata : nil) ?? Self.extractScopeMetadata(for: entry)
+                } else {
+                    metadata = nil
+                }
                 let snapshot = RowSnapshot(
                     id: canonicalID,
                     revision: nextRowRevision,
                     entry: entry,
                     removesTopPadding: removesTop,
                     showsContentHint: showsHint,
-                    approvalQueuePosition: queuePosition
+                    approvalQueuePosition: queuePosition,
+                    scopeMetadata: metadata
                 )
                 nextOrder.append(canonicalID)
                 nextRows[canonicalID] = snapshot
@@ -1689,13 +1760,82 @@ private struct CompanionTranscriptLatest: View {
         self.rowOrder = nextOrder
         self.rowSnapshots = nextRows
         if collectsScopeMetadata && !entriesMatch {
-            rebuildScopeMetadata(for: entries)
+            rebuildScopeMetadata(from: nextRows, order: nextOrder)
         }
         revision &+= 1
         return revision
     }
 
-    private func rebuildScopeMetadata(for entries: [CompanionTimelineEntry]) {
+    private static func extractScopeMetadata(for entry: CompanionTimelineEntry) -> ScopeMetadata {
+        var meta = ScopeMetadata()
+
+        func collectReferences(_ refs: [CompanionContentReference]) {
+            for ref in refs {
+                meta.contentIDs.append(CompanionRawPath(ref.id))
+                if ["html", "htm"].contains((ref.label as NSString).pathExtension.lowercased()) {
+                    meta.htmlKeys.append(CompanionHTMLThumbnailState.rawKey(ref.id + ":false"))
+                    meta.htmlKeys.append(CompanionHTMLThumbnailState.rawKey(ref.id + ":true"))
+                }
+                for path in ref.statPaths(windows: false) { meta.statUnix.append(CompanionRawPath(path)) }
+                for path in ref.statPaths(windows: true) { meta.statWindows.append(CompanionRawPath(path)) }
+            }
+        }
+
+        func collectSender(_ sender: CompanionRoutedMessagePart.Sender?) {
+            guard let sender else { return }
+            if let aid = sender.agentID, !aid.isEmpty { meta.senderIDs.append(aid) }
+            if !sender.name.isEmpty { meta.senderNames.append(sender.name) }
+        }
+
+        switch entry {
+        case .slice(let message, let slice):
+            if slice.isLast && message.role == .assistant {
+                collectReferences(CompanionContentReference.references(in: .message(message)))
+            }
+        case .row(let row):
+            switch row {
+            case .item(let item):
+                switch item {
+                case .message(let message):
+                    if message.role == .assistant {
+                        collectReferences(CompanionContentReference.references(in: .message(message)))
+                    }
+                    if case .others(let parts) = message.display {
+                        for part in parts { collectSender(part.sender) }
+                    }
+                case .tool(let tool):
+                    collectReferences(CompanionContentReference.references(in: .tool(tool)))
+                case .approval, .question, .notice, .voiceCall:
+                    break
+                }
+            case .tools(let tools):
+                for tool in tools {
+                    collectReferences(CompanionContentReference.references(in: .tool(tool)))
+                }
+            case .activity(let parts):
+                for part in parts {
+                    switch part {
+                    case .empty: break
+                    case .tool(let tool):
+                        collectReferences(CompanionContentReference.references(in: .tool(tool)))
+                    case .routed(let message, let index):
+                        if case .others(let routed) = message.display, routed.indices.contains(index) {
+                            collectSender(routed[index].sender)
+                        }
+                    }
+                }
+            case .routed(let message, let index):
+                if case .others(let routed) = message.display, routed.indices.contains(index) {
+                    collectSender(routed[index].sender)
+                }
+            case .desktopQuestions:
+                break
+            }
+        }
+        return meta
+    }
+
+    private func rebuildScopeMetadata(from rows: [String: RowSnapshot], order: [String]) {
         var contentIDs = Set<CompanionRawPath>()
         var statUnix = Set<CompanionRawPath>()
         var statWindows = Set<CompanionRawPath>()
@@ -1703,70 +1843,14 @@ private struct CompanionTranscriptLatest: View {
         var senderIDs = Set<String>()
         var senderNames = Set<String>()
 
-        func collectReferences(_ refs: [CompanionContentReference]) {
-            for ref in refs {
-                contentIDs.insert(CompanionRawPath(ref.id))
-                if ["html", "htm"].contains((ref.label as NSString).pathExtension.lowercased()) {
-                    htmlKeys.insert(CompanionHTMLThumbnailState.rawKey(ref.id + ":false"))
-                    htmlKeys.insert(CompanionHTMLThumbnailState.rawKey(ref.id + ":true"))
-                }
-                for path in ref.statPaths(windows: false) { statUnix.insert(CompanionRawPath(path)) }
-                for path in ref.statPaths(windows: true) { statWindows.insert(CompanionRawPath(path)) }
-            }
-        }
-
-        func collectSender(_ sender: CompanionRoutedMessagePart.Sender?) {
-            guard let sender else { return }
-            if let aid = sender.agentID, !aid.isEmpty { senderIDs.insert(aid) }
-            if !sender.name.isEmpty { senderNames.insert(sender.name) }
-        }
-
-        for entry in entries {
-            switch entry {
-            case .slice(let message, let slice):
-                if slice.isLast && message.role == .assistant {
-                    collectReferences(CompanionContentReference.references(in: .message(message)))
-                }
-            case .row(let row):
-                switch row {
-                case .item(let item):
-                    switch item {
-                    case .message(let message):
-                        if message.role == .assistant {
-                            collectReferences(CompanionContentReference.references(in: .message(message)))
-                        }
-                        if case .others(let parts) = message.display {
-                            for part in parts { collectSender(part.sender) }
-                        }
-                    case .tool(let tool):
-                        collectReferences(CompanionContentReference.references(in: .tool(tool)))
-                    case .approval, .question, .notice, .voiceCall:
-                        break
-                    }
-                case .tools(let tools):
-                    for tool in tools {
-                        collectReferences(CompanionContentReference.references(in: .tool(tool)))
-                    }
-                case .activity(let parts):
-                    for part in parts {
-                        switch part {
-                        case .empty: break
-                        case .tool(let tool):
-                            collectReferences(CompanionContentReference.references(in: .tool(tool)))
-                        case .routed(let message, let index):
-                            if case .others(let routed) = message.display, routed.indices.contains(index) {
-                                collectSender(routed[index].sender)
-                            }
-                        }
-                    }
-                case .routed(let message, let index):
-                    if case .others(let routed) = message.display, routed.indices.contains(index) {
-                        collectSender(routed[index].sender)
-                    }
-                case .desktopQuestions:
-                    break
-                }
-            }
+        for id in order {
+            guard let meta = rows[id]?.scopeMetadata else { continue }
+            contentIDs.formUnion(meta.contentIDs)
+            statUnix.formUnion(meta.statUnix)
+            statWindows.formUnion(meta.statWindows)
+            htmlKeys.formUnion(meta.htmlKeys)
+            senderIDs.formUnion(meta.senderIDs)
+            senderNames.formUnion(meta.senderNames)
         }
 
         referencedContentIDs = contentIDs

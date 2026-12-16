@@ -1105,7 +1105,7 @@
     "CompanionComposerMemory": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Views/CompanionConversationComposer.swift",
-      "reason": "Only an optional UTF-16 offset value, a COW String draft snapshot for exact remount validation, and numeric slash bookmarks; no String indices, TextSelection, UI objects, callbacks or teardown work. Snapshot is released at remount.",
+      "reason": "Only an optional UTF-16 offset value, a COW String draft snapshot for exact remount validation, numeric slash bookmarks, and a Double lastTypingUptime timestamp; no String indices, TextSelection, UI objects, callbacks or teardown work. Snapshot is released at remount.",
       "surface": {
         "bases": [],
         "nestedValueProperties": {},
@@ -1113,7 +1113,8 @@
           "selection": "CompanionComposerSelection ?",
           "selectionDraft": "String ?",
           "slashDismissedAt": "Int ?",
-          "slashHighlight": "Int"
+          "slashHighlight": "Int",
+          "lastTypingUptime": "Double"
         },
         "storageMacros": []
       }
@@ -1323,7 +1324,16 @@
             "id": "String",
             "removesTopPadding": "Bool",
             "revision": "UInt64",
-            "showsContentHint": "Bool"
+            "showsContentHint": "Bool",
+            "scopeMetadata": "ScopeMetadata ?"
+          },
+          "CompanionTranscriptSectionCache.ScopeMetadata": {
+            "contentIDs": "[ CompanionRawPath ]",
+            "htmlKeys": "[ String ]",
+            "senderIDs": "[ String ]",
+            "senderNames": "[ String ]",
+            "statUnix": "[ CompanionRawPath ]",
+            "statWindows": "[ CompanionRawPath ]"
           }
         },
         "properties": {
@@ -2076,7 +2086,7 @@
     "CompanionTranscriptSplitState": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Views/CompanionSettledTranscriptHost.swift",
-      "reason": "Stores only optional CompanionTarget, optional String activeTurnTailStartID/activeTurnWindowStartID, and Bool wasLiveTurn for mid-turn split and bounded window-start stability; no callbacks, tasks, or UI owners (#1313).",
+      "reason": "Stores only optional CompanionTarget, optional String activeTurnTailStartID/activeTurnWindowStartID, Bool wasLiveTurn/pendingQuietSettle, and optional CompanionFileStatScope/UInt64 frozen stat revision for idle-anchored mid-turn split and window-start stability; no callbacks, tasks, or UI owners (#1313).",
       "surface": {
         "bases": [],
         "nestedValueProperties": {},
@@ -2084,7 +2094,10 @@
           "activeTurnTailStartID": "String ?",
           "activeTurnWindowStartID": "String ?",
           "target": "CompanionTarget ?",
-          "wasLiveTurn": "Bool"
+          "wasLiveTurn": "Bool",
+          "pendingQuietSettle": "Bool",
+          "frozenStatScope": "CompanionFileStatScope ?",
+          "frozenStatRevision": "UInt64 ?"
         },
         "storageMacros": []
       }
@@ -2181,12 +2194,13 @@
     "CompanionSettledHostHeightObserver": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Views/CompanionSettledTranscriptHost.swift",
-      "reason": "Stores only a weak CompanionSettledHostViewController pointer so settled layout notifies height changes without retaining UIKit objects; empty nonisolated deinit (#1313).",
+      "reason": "Stores only a weak CompanionSettledHostViewController pointer and UInt64 layoutCacheEpoch so settled layout notifies height changes and invalidates cached per-row sizes without retaining UIKit objects; empty nonisolated deinit (#1313).",
       "surface": {
         "bases": [],
         "nestedValueProperties": {},
         "properties": {
-          "controller": "weak CompanionSettledHostViewController ?"
+          "controller": "weak CompanionSettledHostViewController ?",
+          "layoutCacheEpoch": "UInt64"
         },
         "storageMacros": []
       }

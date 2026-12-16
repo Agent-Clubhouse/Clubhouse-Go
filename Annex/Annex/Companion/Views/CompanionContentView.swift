@@ -42,6 +42,8 @@ struct CompanionContentPresenter: Equatable {
     var loadHTMLThumbnail: @MainActor (CompanionContentReference, Bool) async -> Data? = { _, _ in nil }
     var htmlReady = Set<String>()
     var htmlRevision = 0
+    var htmlResetRevision = 0
+    var htmlKeyRevisions: [String: Int] = [:]
     var computerName: String = "Computer"
     var cachedImage: @MainActor (CompanionMessageImage) -> Data? = { $0.local?.data }
     var loadImage: @MainActor (CompanionMessageImage) async -> Data? = { $0.local?.data }
@@ -71,26 +73,58 @@ struct CompanionContentPresenter: Equatable {
             && lhs.rawDetails == rhs.rawDetails && lhs.loadingDetailReferences == rhs.loadingDetailReferences
             && lhs.hasHoistedDetailsLoader == rhs.hasHoistedDetailsLoader
             && lhs.htmlReady == rhs.htmlReady && lhs.htmlRevision == rhs.htmlRevision
+            && lhs.htmlResetRevision == rhs.htmlResetRevision && lhs.htmlKeyRevisions == rhs.htmlKeyRevisions
             && lhs.computerName == rhs.computerName
     }
 
+    private static func settledHTMLRevision(reset: Int, keyRevisions: [String: Int]) -> Int {
+        guard !keyRevisions.isEmpty else { return reset }
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        func mix(_ value: UInt64) {
+            hash ^= value
+            hash = hash &* 1_099_511_628_211
+        }
+        mix(UInt64(bitPattern: Int64(reset)))
+        for key in keyRevisions.keys.sorted() {
+            for byte in key.utf8 { mix(UInt64(byte)) }
+            mix(0xff)
+            mix(UInt64(bitPattern: Int64(keyRevisions[key] ?? 0)))
+        }
+        return Int(truncatingIfNeeded: hash)
+    }
+
     /// Projects this presenter to only the file/HTML references present in settled rows so a live-tail
-    /// tool upsert (new file stats, `statRevision`, or tail chip details) never rebuilds the settled
-    /// hosting controller (Refs #1313).
+    /// tool upsert (new file stats, `statRevision`, unrelated HTML invalidations, or tail chip details)
+    /// never rebuilds the settled hosting controller (Refs #1313).
     func scopedForSettled(
         referenceIDs: Set<CompanionRawPath>,
         statPaths: Set<CompanionRawPath>,
-        htmlKeys: Set<String>
+        htmlKeys: Set<String>,
+        frozenStatRevision: UInt64? = nil
     ) -> Self {
         var copy = self
         copy.fileStats = fileStats.intersection(statPaths)
         // Only forward `statRevision` while settled rows still have unconfirmed paths waiting on stats;
-        // once every settled path is confirmed, a tail tool's `statRevision` bump cannot affect settled rows.
-        copy.statRevision = statPaths.isSubset(of: fileStats) ? 0 : statRevision
+        // while an active turn is live (`frozenStatRevision != nil`), defer tail-only `statRevision`
+        // bumps until the turn settles/disconnects/switches so missing settled paths never trigger
+        // mid-turn rebuilds while confirmed `fileStats` still propagate immediately.
+        if statPaths.isSubset(of: fileStats) {
+            copy.statRevision = 0
+        } else if let frozenStatRevision {
+            copy.statRevision = frozenStatRevision
+        }
         copy.rawDetails = rawDetails.filter { referenceIDs.contains($0.key) }
         copy.loadingDetailReferences = loadingDetailReferences.intersection(referenceIDs)
         copy.htmlReady = htmlReady.intersection(htmlKeys)
-        if htmlKeys.isEmpty { copy.htmlRevision = 0 }
+        if htmlKeys.isEmpty {
+            copy.htmlRevision = 0
+            copy.htmlResetRevision = 0
+            copy.htmlKeyRevisions = [:]
+        } else {
+            let scopedKeyRevisions = htmlKeyRevisions.filter { htmlKeys.contains($0.key) }
+            copy.htmlKeyRevisions = scopedKeyRevisions
+            copy.htmlRevision = Self.settledHTMLRevision(reset: htmlResetRevision, keyRevisions: scopedKeyRevisions)
+        }
         return copy
     }
 }
@@ -541,6 +575,8 @@ private struct CompanionContentPreviews: ViewModifier {
             guard !renderOnly, let relay, !relay.isRetired, relay.scope == originScope else { return nil }
             return relay.htmlState.cachedSnapshot(for: reference.id + ":" + String(dark))
         }
+        let requestResetRevision = relay.htmlState.resetRevision
+        let requestKeyRevisions = relay.htmlState.keyRevisions
         let loadHTMLThumbnail: @MainActor (CompanionContentReference, Bool) async -> Data? = { [weak relay, weak store] (reference: CompanionContentReference, dark: Bool) async -> Data? in
             guard !renderOnly, let relay, !relay.isRetired, relay.scope == originScope,
                   let store, ObjectIdentifier(store) == originScope.storeIdentity else { return nil }
@@ -552,8 +588,14 @@ private struct CompanionContentPreviews: ViewModifier {
                     relay.htmlState = next
                 }
             )
+            let rawKey = CompanionHTMLThumbnailState.rawKey(reference.id + ":" + String(dark))
+            let expectedKeyRevision = CompanionHTMLThumbnailState.KeyRevision(
+                reset: requestResetRevision,
+                key: requestKeyRevisions[rawKey] ?? 0
+            )
             return await CompanionHTMLThumbnailRequestPipeline.load(reference: reference, dark: dark,
                 scope: scope.map(AnyHashable.init), state: stateBinding, revision: requestRevision,
+                keyRevision: expectedKeyRevision,
                 isCurrent: { [weak relay, weak store] in
                     guard let relay, !relay.isRetired, relay.scope == originScope,
                           let store, ObjectIdentifier(store) == originScope.storeIdentity else { return false }
@@ -602,7 +644,9 @@ private struct CompanionContentPreviews: ViewModifier {
             rawDetails: relay.rawDetails, loadingDetailReferences: relay.loadingDetailReferences,
             hasHoistedDetailsLoader: !renderOnly, requestLoadDetails: requestLoadDetails, loadDetails: loadDetails,
             cachedHTMLThumbnail: cachedHTMLThumbnail, loadHTMLThumbnail: loadHTMLThumbnail,
-            htmlReady: relay.htmlState.ready, htmlRevision: relay.htmlState.revision, computerName: computerName,
+            htmlReady: relay.htmlState.ready, htmlRevision: relay.htmlState.revision,
+            htmlResetRevision: relay.htmlState.resetRevision, htmlKeyRevisions: relay.htmlState.keyRevisions,
+            computerName: computerName,
             cachedImage: cachedImage, loadImage: loadImage,
             cachedImageBytes: cachedImageBytes, loadImageBytes: loadImageBytes)
     }
@@ -672,9 +716,14 @@ private struct CompanionContentPreviews: ViewModifier {
                     let affected = paths + (previous.paths[event] ?? [])
                     for path in affected {
                         for reference in [CompanionContentReference.file(path), .link(path)] {
-                            relayBox.current?.rawDetails.removeValue(forKey: CompanionRawPath(reference.id))
-                            for dark in [false, true] {
-                                keys.append(reference.id + ":" + String(dark))
+                            let rawID = CompanionRawPath(reference.id)
+                            if relayBox.current?.rawDetails[rawID] != nil {
+                                relayBox.current?.rawDetails.removeValue(forKey: rawID)
+                            }
+                            if ["html", "htm"].contains((reference.label as NSString).pathExtension.lowercased()) {
+                                for dark in [false, true] {
+                                    keys.append(reference.id + ":" + String(dark))
+                                }
                             }
                         }
                     }

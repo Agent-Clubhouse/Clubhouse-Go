@@ -405,6 +405,11 @@ import Combine
             print("KEYBOARD_FOCUS phase=\(phase) current=\(String(describing: current.map(ObjectIdentifier.init))) first=\(current?.isFirstResponder == true) original=\(String(describing: originalEditor.map(ObjectIdentifier.init))) originalFirst=\(originalEditor?.isFirstResponder == true) originalAttached=\(originalEditor?.window === window) key=\(window.isKeyWindow) app=\(UIApplication.shared.applicationState.rawValue)")
         }
         try await settle(quietTicks: 20)
+        // Wait for the native header's delayed post-mount settled sample (#1315) before measuring show-1.
+        try await HostedHeaderSettlement.wait(in: window, target: target, title: agent.displayName) {
+            counts.values.reduce(0, +)
+        }
+        try await settle(quietTicks: 8)
         for key in ["conversation", "settledSection", "settledRows"] {
             XCTAssertGreaterThan(counts[key, default: 0], 0, "Mounted positive control: \(key)")
         }
