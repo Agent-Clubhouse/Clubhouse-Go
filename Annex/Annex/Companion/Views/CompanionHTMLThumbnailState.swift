@@ -13,6 +13,7 @@ struct CompanionHTMLThumbnailState {
         let generation: UUID
         let id = UUID()
     }
+    static func rawKey(_ key: String) -> String { CompanionRawPath(key).hexKey }
     private var scope: AnyHashable?
     private var generation = UUID()
     private var results: [String: Result] = [:]
@@ -29,11 +30,13 @@ struct CompanionHTMLThumbnailState {
         generation = UUID(); results.removeAll(); order.removeAll(); pending.removeAll(); revision += 1
     }
     mutating func cached(_ key: String) -> Result? {
+        let key = Self.rawKey(key)
         guard let result = results[key] else { return nil }
         order.removeAll { $0 == key }; order.append(key)
         return result
     }
     mutating func begin(_ key: String) -> Operation? {
+        let key = Self.rawKey(key)
         guard pending[key] == nil else { return nil }
         let operation = Operation(key: key, generation: generation)
         pending[key] = operation
@@ -55,6 +58,7 @@ struct CompanionHTMLThumbnailState {
         return true
     }
     mutating func invalidate(_ keys: [String]) {
+        let keys = keys.map(Self.rawKey)
         for key in keys { results.removeValue(forKey: key) }
         // Every chip task observes the global revision. Release every cancelled request's lease,
         // including unrelated held reads/renders, before replacement tasks can begin.
