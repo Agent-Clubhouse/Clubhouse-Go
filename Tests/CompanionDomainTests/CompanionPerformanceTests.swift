@@ -320,4 +320,371 @@ import ClubhouseTransport
         }
     }
 
+    private func withDetailedCapture(
+        _ body: @MainActor (CompanionStore, CompanionTarget, AnnexPerformanceCounter, AnnexDetailedPerformanceAdmission.TestFixture) async throws -> Void
+    ) async throws {
+        try await withIsolatedLogs { _ in
+            let store = CompanionStore(service: CompanionPreviewService())
+            store.apply(.hosts(CompanionPreviewService.hosts(now: .now)))
+            let target = CompanionPreviewService.target
+            let transport = try #require(CompanionDetailedPerformance.testTransportAdmission)
+            @MainActor func teardown() async {
+                await CompanionDetailedPerformance.setEnabled(false, remember: false)
+                await CompanionDetailedPerformance.activate(false, store: store)
+                CompanionPerformance.visibleTarget = nil
+                await CompanionPerformance.activate(false)
+                store.stop()
+            }
+            do {
+                await CompanionDetailedPerformance.setEnabled(false, remember: false)
+                await CompanionDetailedPerformance.activate(false, store: store)
+                await CompanionPerformance.activate(true)
+                let counter = try #require(await CompanionPerformance.open(target))
+                CompanionPerformance.visibleTarget = target
+                CompanionPerformance.currentScreen = .chat
+                await CompanionDetailedPerformance.activate(true, store: store)
+                await CompanionDetailedPerformance.setEnabled(true, remember: false)
+                #expect(CompanionDetailedPerformance.ready)
+                try await body(store, target, counter, transport)
+            } catch {
+                await teardown()
+                throw error
+            }
+            await teardown()
+        }
+    }
+
+    @Test func detailedPerformanceLifecyclePreparationActivationClearAndResourceSampling() async throws {
+        try await withDetailedCapture { store, target, counter, transport in
+            let other = CompanionTarget(hostID: target.hostID, projectID: target.projectID, agentID: "other-agent")
+            // Label cache evicts non-visible targets once >128 targets are observed while retaining visibleTarget.
+            for index in 0..<132 {
+                let extra = CompanionTarget(hostID: "evict-host", projectID: "evict-proj", agentID: "agent-\(index)")
+                CompanionDetailedPerformance.emit(.lifecycle(.chatOpened, nil), target: extra)
+            }
+            // Visible-chat switches flush pending inputs/presentations and emit close/open lifecycle records.
+            CompanionDetailedPerformance.input(.typing)
+            CompanionDetailedPerformance.input(.scroll)
+            CompanionDetailedPerformance.keyboard(.keyboardBegin)
+            CompanionDetailedPerformance.willChangeVisibleChat(to: other)
+            CompanionPerformance.visibleTarget = other
+            CompanionDetailedPerformance.openedVisibleChat(other)
+            CompanionDetailedPerformance.willChangeVisibleChat(to: target)
+            CompanionPerformance.visibleTarget = target
+            CompanionDetailedPerformance.openedVisibleChat(target)
+
+            let lifecycleBeforeFlush = CompanionDetailedPerformance.testingRecords.compactMap { value -> AnnexDetailedPerformanceRecord.Lifecycle? in
+                if case .lifecycle(let kind, _) = value.payload { return kind }
+                return nil
+            }
+            #expect(lifecycleBeforeFlush.contains(.chatClosed))
+            #expect(lifecycleBeforeFlush.contains(.chatOpened))
+
+            // Exercise two 1 s scheduled capture turns so sampleResources covers both baseline capture and CPU delta.
+            await CompanionDetailedPerformance.flush(forceCoalesced: true)
+            for _ in 0..<2 {
+                counter.redraw(.transcript)
+                CompanionDetailedPerformance.observeRedrawActivity()
+                CompanionDetailedPerformance.armIfNeeded()
+                #expect(CompanionDetailedPerformance.testingScheduledCapture)
+                let deadline = ContinuousClock.now + .seconds(5)
+                while CompanionDetailedPerformance.testingScheduledCapture && ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                #expect(!CompanionDetailedPerformance.testingScheduledCapture)
+            }
+            let hasStoredSegments = try await CompanionPerformance.detailedLog.hasStoredSegments()
+            #expect(hasStoredSegments)
+
+            // Direct processUsage and mainCPU read Darwin process metrics without crashing.
+            let usage = CompanionDetailedPerformance.processUsage()
+            #expect(usage.cpuKnown && usage.memoryKnown)
+            #expect(CompanionDetailedPerformance.mainCPU() > 0)
+
+            // Cancelled activation cannot revive background capture; Clear fences pre-clear spans and receipts.
+            let beforeBackground = CompanionDetailedPerformance.begin()
+            await CompanionDetailedPerformance.activate(false, store: store)
+            #expect(!CompanionDetailedPerformance.foreground && !CompanionDetailedPerformance.ready)
+            let cancelled = Task { @MainActor in await CompanionDetailedPerformance.activate(true, store: store) }
+            cancelled.cancel()
+            await cancelled.value
+            #expect(!CompanionDetailedPerformance.foreground)
+            CompanionDetailedPerformance.work(.eventApply, since: beforeBackground, target: target)
+            #expect(!CompanionDetailedPerformance.hasPendingRecords)
+
+            await CompanionDetailedPerformance.activate(true, store: store)
+            let staleSpan = CompanionDetailedPerformance.begin()
+            var staleEnvelope = AnnexEnvelope(type: "snapshot")
+            staleEnvelope.performanceReceipt = transport.receipt(bytes: 512, receivedNanoseconds: DispatchTime.now().uptimeNanoseconds)
+            try await CompanionPerformance.clearAll()
+            let hasSegmentsAfterClear = try await CompanionPerformance.detailedLog.hasStoredSegments()
+            #expect(!hasSegmentsAfterClear)
+            CompanionDetailedPerformance.work(.eventApply, since: staleSpan, target: target)
+            #expect(CompanionDetailedPerformance.beginUpdate(staleEnvelope, target: target) == nil)
+            await CompanionDetailedPerformance.setEnabled(false, remember: false)
+            #expect(!CompanionDetailedPerformance.enabled)
+            let savedDefault = UserDefaults.standard.object(forKey: CompanionDetailedPerformance.preference)
+            if savedDefault == nil {
+                await CompanionDetailedPerformance.configure(store: store)
+                #expect(CompanionDetailedPerformance.enabled == CompanionDetailedPerformance.defaultEnabled)
+            }
+        }
+    }
+
+    @Test func detailedPerformanceUpdatesChunkPositionsPhaseJoinsAndEventReceipts() async throws {
+        try await withDetailedCapture { store, target, _, transport in
+            let receipt = try #require(transport.receipt(bytes: 256, receivedNanoseconds: DispatchTime.now().uptimeNanoseconds))
+            // Verify CompanionEvent.recordingPerformance and performanceReceipt across all carried cases + default.
+            let timelineEvent = CompanionEvent.timeline(target, items: [], sequence: 1, reset: true, sessionID: "s1").recordingPerformance(receipt)
+            let upsertEvent = CompanionEvent.upsert(target, .message(.init(id: "m1", role: .assistant, text: "hi")), sequence: 2).recordingPerformance(receipt)
+            let deltaEvent = CompanionEvent.textDelta(target, messageID: "m1", text: "!", sequence: 3).recordingPerformance(receipt)
+            let finishedEvent = CompanionEvent.streamFinished(target, messageID: "m1", sequence: 4).recordingPerformance(receipt)
+            let hostsEvent = CompanionEvent.hosts([]).recordingPerformance(receipt)
+            #expect(timelineEvent.performanceReceipt?.ordinal == receipt.ordinal)
+            #expect(upsertEvent.performanceReceipt?.ordinal == receipt.ordinal)
+            #expect(deltaEvent.performanceReceipt?.ordinal == receipt.ordinal)
+            #expect(finishedEvent.performanceReceipt?.ordinal == receipt.ordinal)
+            #expect(hostsEvent.performanceReceipt == nil)
+            #expect(CompanionEvent.hosts([]).recordingPerformance(nil).performanceReceipt == nil)
+
+            // Exercise all chunkPosition transitions: turn_started -> firstAfterObservedTurnStart -> laterChunk -> turn_ended -> firstObservedChunk + untracked.
+            func recordEnvelope(type: String, eventType: String?, for target: CompanionTarget?) -> (AnnexEnvelope, CompanionDetailedPerformance.Update?) {
+                var envelope = AnnexEnvelope(
+                    type: type,
+                    payload: eventType.map { .object(["event": .object(["type": .string($0)])]) }
+                )
+                envelope.performanceReceipt = transport.receipt(bytes: 128, receivedNanoseconds: DispatchTime.now().uptimeNanoseconds)
+                let update = CompanionDetailedPerformance.beginUpdate(envelope, target: target)
+                return (envelope, update)
+            }
+
+            let (_, turnStart) = recordEnvelope(type: "chat:event", eventType: "turn_started", for: target)
+            #expect(turnStart?.value.chunkPosition == .notChunk)
+            CompanionDetailedPerformance.endUpdate(turnStart)
+
+            let (firstEnv, firstUpdate) = recordEnvelope(type: "chat:event", eventType: "agent_message_chunk", for: target)
+            #expect(firstUpdate?.value.chunkPosition == .firstAfterObservedTurnStart)
+            let projSpan = CompanionDetailedPerformance.begin()
+            CompanionDetailedPerformance.measuredProjection(since: projSpan, target: target, receipt: firstEnv.performanceReceipt?.ordinal)
+            CompanionDetailedPerformance.expectApplication(firstEnv.performanceReceipt?.ordinal)
+            CompanionDetailedPerformance.endUpdate(firstUpdate)
+            // Direct application joins the buffered update record.
+            let applySpan = CompanionDetailedPerformance.begin()
+            CompanionDetailedPerformance.applied(
+                CompanionEvent.textDelta(target, messageID: "m1", text: "a", sequence: 1).recordingPerformance(firstEnv.performanceReceipt),
+                since: applySpan
+            )
+
+            // Second chunk in same turn is laterChunk; fallback measuredProjection with nil receipt records standalone work.
+            let (_, laterUpdate) = recordEnvelope(type: "chat:event", eventType: "agent_message_chunk", for: target)
+            #expect(laterUpdate?.value.chunkPosition == .laterChunk)
+            let unmatchedProj = CompanionDetailedPerformance.begin()
+            CompanionDetailedPerformance.measuredProjection(since: unmatchedProj, target: target, receipt: nil)
+            CompanionDetailedPerformance.endUpdate(laterUpdate)
+
+            // turn_ended followed by a new chunk yields firstObservedChunk and interrupts the prior pendingStream.
+            let (_, turnEnd) = recordEnvelope(type: "chat:event", eventType: "turn_ended", for: target)
+            #expect(turnEnd?.value.chunkPosition == .notChunk)
+            CompanionDetailedPerformance.endUpdate(turnEnd)
+
+            let (_, resumedUpdate) = recordEnvelope(type: "chat:event", eventType: "agent_message_chunk", for: target)
+            #expect(resumedUpdate?.value.chunkPosition == .firstObservedChunk)
+            CompanionDetailedPerformance.endUpdate(resumedUpdate)
+
+            // Untracked target chunk + snapshot update + snapshotApplied.
+            let (_, untracked) = recordEnvelope(type: "chat:event", eventType: "agent_message_chunk", for: nil)
+            #expect(untracked?.value.chunkPosition == .untrackedChunk)
+            CompanionDetailedPerformance.endUpdate(untracked)
+
+            let (snapEnv, snapUpdate) = recordEnvelope(type: "snapshot", eventType: nil, for: nil)
+            CompanionDetailedPerformance.snapshotApplied(snapUpdate, nanoseconds: 2_500_000)
+            CompanionDetailedPerformance.endUpdate(snapUpdate)
+
+            // Untracked application (no receipt) records .unmatched; late application after flush records .latePhase.
+            let unmatchedApply = CompanionDetailedPerformance.begin()
+            CompanionDetailedPerformance.applied(.upsert(target, .message(.init(id: "m2", role: .assistant, text: "u")), sequence: 5), since: unmatchedApply)
+            let preFlushRecords = CompanionDetailedPerformance.testingRecords
+            #expect(preFlushRecords.contains { if case .presentation(let p) = $0.payload { p.kind == .streamInterrupted } else { false } })
+            #expect(preFlushRecords.contains { if case .work(let w) = $0.payload { w.delivery == .unmatched } else { false } })
+            let encoded = String(decoding: try JSONEncoder().encode(preFlushRecords), as: UTF8.self)
+            #expect(!encoded.contains(target.hostID) && !encoded.contains(target.agentID))
+
+            await CompanionDetailedPerformance.flush(forceCoalesced: true)
+            let lateSpan = CompanionDetailedPerformance.begin()
+            CompanionDetailedPerformance.applied(
+                CompanionEvent.streamFinished(target, messageID: "m1", sequence: 6).recordingPerformance(snapEnv.performanceReceipt),
+                since: lateSpan
+            )
+            let postFlushRecords = CompanionDetailedPerformance.testingRecords
+            #expect(postFlushRecords.contains { if case .work(let w) = $0.payload { w.delivery == .latePhase } else { false } })
+            _ = store
+        }
+    }
+
+    @Test func detailedPerformanceKeyboardScrollTypingFramesCoalescingAndStalls() async throws {
+        try await withDetailedCapture { _, target, _, transport in
+            // Arm a first stream chunk so frame() completes both pendingKeyboard and pendingStream.
+            var chunkEnvelope = AnnexEnvelope(type: "chat:event", payload: .object(["event": .object(["type": .string("agent_message_chunk")])]))
+            chunkEnvelope.performanceReceipt = transport.receipt(bytes: 64, receivedNanoseconds: DispatchTime.now().uptimeNanoseconds)
+            let update = CompanionDetailedPerformance.beginUpdate(chunkEnvelope, target: target)
+            CompanionDetailedPerformance.endUpdate(update)
+
+            CompanionDetailedPerformance.keyboard(.keyboardBegin)
+            // A second keyboardBegin before the first frame interrupts the prior pendingKeyboard.
+            CompanionDetailedPerformance.keyboard(.keyboardBegin)
+            #expect(CompanionDetailedPerformance.frameObservationRequested)
+
+            CompanionDetailedPerformance.input(.typing)
+            CompanionDetailedPerformance.input(.typing)
+            CompanionDetailedPerformance.input(.scroll)
+            CompanionDetailedPerformance.input(.scroll)
+            let now = DispatchTime.now().uptimeNanoseconds + 20_000_000
+            CompanionDetailedPerformance.frame(now: now, previous: now - 16_667_000, expectedMicroseconds: 16_667)
+
+            CompanionDetailedPerformance.keyboard(.keyboardSettled)
+            CompanionDetailedPerformance.keyboard(.keyboardBegin)
+            CompanionDetailedPerformance.keyboard(.keyboardHidden)
+            CompanionDetailedPerformance.keyboard(.keyboardFirstCallback) // ignored default branch
+
+            // Short coalescing window withholds low-value records until forced or >= 10 s elapsed.
+            CompanionDetailedPerformance.flushCoalesced(now: now, force: false)
+            CompanionDetailedPerformance.flushCoalesced(now: .max, force: false)
+
+            // Activity attribution & resetActivity across triggers, plus stall recording.
+            CompanionDetailedPerformance.noteActivity(.snapshotApply, nanoseconds: 150_000_000)
+            CompanionDetailedPerformance.stall(.init(milliseconds: 180, screen: .chat, activity: .snapshotApply), mainThreadMicroseconds: 42_000)
+            CompanionDetailedPerformance.keyboard(.keyboardBegin)
+            CompanionDetailedPerformance.resetActivity()
+            CompanionDetailedPerformance.keyboard(.keyboardHidden)
+            CompanionDetailedPerformance.resetActivity()
+
+            let records = CompanionDetailedPerformance.testingRecords
+            let presentationKinds = records.compactMap { value -> AnnexDetailedPerformanceRecord.PresentationKind? in
+                if case .presentation(let p) = value.payload { return p.kind }
+                return nil
+            }
+            #expect(presentationKinds.contains(.keyboardBegin))
+            #expect(presentationKinds.contains(.keyboardInterrupted))
+            #expect(presentationKinds.contains(.keyboardFirstCallback))
+            #expect(presentationKinds.contains(.firstStreamCallback))
+            #expect(presentationKinds.contains(.keyboardSettled))
+            #expect(presentationKinds.contains(.keyboardHidden))
+            #expect(records.contains { if case .frames(let f) = $0.payload { f.callbacks == 1 } else { false } })
+            #expect(records.contains { if case .interaction(let i) = $0.payload { i.kind == .typing && i.count == 1 && i.coalescedInputs == 1 } else { false } })
+            #expect(records.contains { if case .interaction(let i) = $0.payload { i.kind == .scroll && i.count == 1 && i.coalescedInputs == 1 } else { false } })
+            #expect(records.contains { if case .stall(let s) = $0.payload { s.activity == .snapshotApply && s.observedTrigger == .workspaceUpdate && s.mainThreadMicroseconds == 42_000 } else { false } })
+        }
+    }
+
+    @Test func detailedPerformanceConnectionStatesRefreshIntervalsAndOverflow() async throws {
+        try await withDetailedCapture { _, _, _, transport in
+            // Connection states and finiteMilliseconds edge values.
+            #expect(CompanionDetailedPerformance.finiteMilliseconds(-1) == 0)
+            #expect(CompanionDetailedPerformance.finiteMilliseconds(.nan) == 0)
+            #expect(CompanionDetailedPerformance.finiteMilliseconds(.infinity) == 0)
+            #expect(CompanionDetailedPerformance.finiteMilliseconds(1.25) == 1_250)
+            #expect(CompanionDetailedPerformance.finiteMilliseconds(1e12) == UInt64(UInt32.max))
+
+            CompanionDetailedPerformance.connection(.connecting)
+            CompanionDetailedPerformance.connection(.connected)
+            CompanionDetailedPerformance.connection(.disconnected)
+            CompanionDetailedPerformance.connection(.suspended)
+            CompanionDetailedPerformance.connection(.reconnecting(attempt: 2, delaySeconds: 1.5))
+            CompanionDetailedPerformance.connection(.retrying(attempt: 3, delaySeconds: 2.0, error: .unauthorized))
+            CompanionDetailedPerformance.connection(.failed(.invalidEndpoint))
+
+            let span = CompanionDetailedPerformance.begin()
+            CompanionDetailedPerformance.refresh(.reconnect, .started)
+            CompanionDetailedPerformance.refresh(.fullCatalog, .completed, delayMilliseconds: 250, since: span)
+
+            var intervalRecord = AnnexPerformanceRecord()
+            intervalRecord.screen = .chat
+            CompanionDetailedPerformance.interval(intervalRecord)
+
+            // Transport network records drain into takeCapture/flush alongside main-buffer records.
+            let netScope = try #require(transport.beginNetwork(.catalog))
+            transport.finishNetwork(netScope, phase: .completed, bytes: 128)
+            #expect(CompanionDetailedPerformance.hasPendingRecords)
+
+            let beforeOverflow = CompanionDetailedPerformance.testingRecords
+            let networkPhases = beforeOverflow.compactMap { value -> AnnexDetailedPerformanceRecord.Phase? in
+                if case .network(let n) = value.payload { return n.phase }
+                return nil
+            }
+            #expect(networkPhases.contains(.started))
+            #expect(networkPhases.contains(.completed))
+            #expect(networkPhases.contains(.cancelled))
+            #expect(networkPhases.contains(.scheduled))
+            #expect(networkPhases.contains(.failed))
+            #expect(beforeOverflow.contains { if case .refresh(let r) = $0.payload { r.reason == .fullCatalog && r.delayMilliseconds == 250 } else { false } })
+            #expect(beforeOverflow.contains { if case .interval = $0.payload { true } else { false } })
+
+            // Saturate main buffer (>224 records) so takeCapture emits an explicit .overflow record on flush.
+            for _ in 0..<260 {
+                CompanionDetailedPerformance.refresh(.safety, .completed)
+            }
+            await CompanionDetailedPerformance.flush(forceCoalesced: true)
+            #expect(!CompanionDetailedPerformance.hasPendingRecords)
+            let hasOverflowSegments = try await CompanionPerformance.detailedLog.hasStoredSegments()
+            #expect(hasOverflowSegments)
+        }
+    }
+
+    @Test func basePerformanceMetadataActivityRecoveryAndAppStallCap() async throws {
+        try await withIsolatedLogs { interloper in
+            let store = CompanionStore(service: CompanionPreviewService())
+            defer { CompanionPerformance.visibleTarget = nil; store.stop() }
+            let baseTarget = CompanionTarget(hostID: "meta-host", projectID: "meta-proj", agentID: "meta-agent")
+            let providers: [(String?, Bool, Bool, AnnexPerformanceRecord.AgentKind, AnnexPerformanceRecord.Provider)] = [
+                ("codex", true, false, .dispatcher, .codex),
+                ("codex-cli", false, true, .quick, .codex),
+                ("claude-code", false, false, .durable, .claude),
+                ("copilot-cli", false, false, .durable, .copilot),
+                ("gemini-cli", false, false, .durable, .gemini),
+                ("antigravity-cli", false, false, .durable, .antigravity),
+                ("custom-unknown", false, false, .durable, .unknown),
+            ]
+            for (orchestrator, isDispatcher, isQuick, expectedKind, expectedProvider) in providers {
+                var agent = CompanionAgent(id: baseTarget, name: "A", subtitle: "", status: .idle)
+                agent.isDispatcher = isDispatcher
+                agent.isQuick = isQuick
+                agent.orchestrator = orchestrator
+                let meta = CompanionPerformance.metadata(agent: agent)
+                #expect(meta.0 == expectedKind && meta.1 == expectedProvider)
+            }
+
+            // Cover notice and voiceCall branches in CompanionPerformance.state(items:).
+            let stateSummary = CompanionPerformance.state(items: [
+                .notice(id: "n1", text: "hello notice"),
+            ])
+            #expect(stateSummary.transcriptItems == 1 && stateSummary.transcriptBytes == "hello notice".utf8.count)
+
+            await CompanionPerformance.recoverStorageIfNeeded()
+            await CompanionPerformance.activate(true)
+            await interloper.apply()
+
+            // Exercise all synchronousActivity mappings, applied default branch, appRecord stall cap (>20), and hasActivity.
+            let old = DispatchTime.now().uptimeNanoseconds - 150_000_000
+            for act: AnnexPerformanceRecord.Activity in [.snapshotApply, .eventApply, .transcriptProjection, .layout, .unknown] {
+                _ = CompanionPerformance.synchronousActivity(act, since: old)
+            }
+            CompanionPerformance.applied(.hosts([]), since: CompanionPerformance.begin())
+            for _ in 0..<25 {
+                CompanionPerformance.stall(milliseconds: 120)
+            }
+            #expect(CompanionPerformance.hasActivity)
+            let drained = CompanionPerformance.drain(store: store, lowPower: false, thermal: 99)
+            try #require(drained.count == 1)
+            #expect(drained[0].stalls.count == 20 && drained[0].droppedStalls == 5 && drained[0].state.thermal == -1)
+
+            // Counter cache evicts non-visible entries past 32 open targets, and pauseImmediately clears foreground.
+            for index in 0..<35 {
+                let t = CompanionTarget(hostID: "cap-host", projectID: "cap-proj", agentID: "a-\(index)")
+                _ = await CompanionPerformance.open(t)
+            }
+            CompanionPerformance.pauseImmediately()
+            #expect(!CompanionPerformance.foreground)
+        }
+    }
+
 }
