@@ -70,4 +70,72 @@ struct CompanionHeaderSpanTests {
         print("HEADER_SPAN_ROTATION title own=\(title(span.span(measured: settled, barWidth: portrait))) paired=\(title(paired.span(measured: settled, barWidth: portrait)))")
         #expect(title(span.span(measured: settled, barWidth: portrait)) > title(paired.span(measured: settled, barWidth: portrait)))
     }
+
+    /// #1157: a mid-push frame sampled right after mount (before UIKit attaches a transition coordinator)
+    /// must not be marked settled or latch a narrow title floor in `CompanionHeaderSpan`.
+    @Test func midPushSampleBeforeTransitionCoordinatorDoesNotLatchFloor() {
+        var gate = CompanionHeaderSampleGate()
+        var span = CompanionHeaderSpan()
+        let bar = 375.0
+        gate.resetForMount(at: 10.0)
+
+        // Frame 0 arrives while leading is still at mid-push x=98.5 and transitionCoordinator is nil.
+        let premature = gate.evaluate(minX: 98.5, maxX: 142.5, barWidth: bar, transitioning: false, now: 10.02)
+        #expect(premature.emit && !premature.settled && premature.needsFollowUp)
+        if premature.settled { span.record(side: 98.5, leading: true, barWidth: bar) }
+        #expect(span.floor == 0, "A transient post-mount sample must never latch the floor")
+
+        // Item slides to its settled x=76.0 before the quiet window ends, then holds steady past it.
+        let moved = gate.evaluate(minX: 76.0, maxX: 120.0, barWidth: bar, transitioning: false, now: 10.20)
+        #expect(moved.emit && !moved.settled && moved.needsFollowUp)
+        let stillWaiting = gate.evaluate(minX: 76.0, maxX: 120.0, barWidth: bar, transitioning: false, now: 10.40)
+        #expect(!stillWaiting.settled && stillWaiting.needsFollowUp)
+        let settled = gate.evaluate(minX: 76.0, maxX: 120.0, barWidth: bar, transitioning: false, now: 10.55)
+        #expect(settled.emit && settled.settled && !settled.needsFollowUp)
+        span.record(side: 76.0, leading: true, barWidth: bar)
+        let principalWidth = max(44, bar - 2 * (span.span(measured: 120.0, barWidth: bar) + 16))
+        #expect(abs(principalWidth - 103.0) < 0.01, "Settled title keeps the full 103 pt slot instead of latching 58 pt")
+    }
+
+    /// #1157: if a slow device or main-thread hitch delays the bar slide past the initial 0.5 s quiet
+    /// window, a newly moved frame must still require stability before reporting settled.
+    @Test func slowPushMovingPastQuietWindowWaitsForFrameStability() {
+        var gate = CompanionHeaderSampleGate()
+        gate.resetForMount(at: 0.0)
+
+        let duringPush = gate.evaluate(minX: 121.0, maxX: 165.0, barWidth: 375.0, transitioning: true, now: 0.05)
+        #expect(!duringPush.settled && duringPush.needsFollowUp)
+
+        // Transition coordinator cleared after a slow stall, while the leading item is still at 121.0.
+        let postStallTransient = gate.evaluate(minX: 121.0, maxX: 165.0, barWidth: 375.0, transitioning: false, now: 0.80)
+        #expect(postStallTransient.emit && !postStallTransient.settled && postStallTransient.needsFollowUp)
+
+        // Next follow-up observes the settled x=76.0; still not settled until it stays stable for 0.15 s.
+        let arrived = gate.evaluate(minX: 76.0, maxX: 120.0, barWidth: 375.0, transitioning: false, now: 0.96)
+        #expect(arrived.emit && !arrived.settled && arrived.needsFollowUp)
+        let confirmed = gate.evaluate(minX: 76.0, maxX: 120.0, barWidth: 375.0, transitioning: false, now: 1.12)
+        #expect(confirmed.emit && confirmed.settled && !confirmed.needsFollowUp)
+    }
+
+    /// An anchor still sliding in from off-screen must keep requesting follow-up samples even if
+    /// `transitionCoordinator` is nil, while stopping after the bounded off-screen ceiling.
+    @Test func offscreenSampleKeepsPollingUntilInBoundsWithBoundedCeiling() {
+        var gate = CompanionHeaderSampleGate()
+        gate.resetForMount(at: 0.0)
+
+        let offscreen = gate.evaluate(minX: 451.0, maxX: 495.0, barWidth: 375.0, transitioning: false, now: 0.60)
+        #expect(!offscreen.emit && !offscreen.settled && offscreen.needsFollowUp)
+
+        let arrived = gate.evaluate(minX: 76.0, maxX: 120.0, barWidth: 375.0, transitioning: false, now: 0.76)
+        #expect(arrived.emit && !arrived.settled && arrived.needsFollowUp)
+        let settled = gate.evaluate(minX: 76.0, maxX: 120.0, barWidth: 375.0, transitioning: false, now: 0.92)
+        #expect(settled.emit && settled.settled && !settled.needsFollowUp)
+
+        // A genuinely permanently off-screen bar stops polling after the bounded ceiling.
+        var stuck = CompanionHeaderSampleGate()
+        stuck.resetForMount(at: 0.0)
+        _ = stuck.evaluate(minX: 500.0, maxX: 544.0, barWidth: 375.0, transitioning: false, now: 1.0)
+        let expired = stuck.evaluate(minX: 500.0, maxX: 544.0, barWidth: 375.0, transitioning: false, now: 6.1)
+        #expect(!expired.emit && !expired.settled && !expired.needsFollowUp)
+    }
 }
