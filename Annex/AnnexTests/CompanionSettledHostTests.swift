@@ -2647,6 +2647,146 @@ import ClubhouseTransport
         context.draw(center, in: CGRect(x: 0, y: 0, width: 1, height: 1))
         return (pixel[0], pixel[1], pixel[2])
     }
+
+    func testLayoutFrameSinkCommitPendingConsumesStaleSignalAndNotifiesOnSubsequentLayout() async throws {
+        let sink = CompanionLayoutFrameSink()
+        let signal = CompanionLayoutFrameSignal()
+        let viewport = CompanionReadingViewport()
+        let visibility = CompanionTranscriptViewportVisibility()
+        viewport.metrics = CompanionScrollMetrics(offset: 0, contentHeight: 600, containerHeight: 400, topInset: 0, bottomInset: 0)
+        sink.bind(viewport: viewport, signal: signal, visibility: visibility)
+        sink.shouldNotifySignal = true
+
+        // Layout #1 defers frames and queues an async post-layout signal.
+        sink.updateSettled(localFrames: ["m-1": 0...100, "m-2": 110...210])
+        sink.updateRoot(topPadding: 24, settledOriginY: 0, tailOriginY: nil, contentHeight: 220)
+        XCTAssertTrue(viewport.frames.isEmpty, "Deferred layout frames must wait until commit")
+        XCTAssertEqual(signal.revision, 0)
+
+        // Synchronous caller consumes pending frames before the queued task runs.
+        sink.commitPending(to: viewport)
+        XCTAssertEqual(viewport.frames["m-1"], 24...124)
+        XCTAssertEqual(viewport.frameContentHeight, 244)
+
+        // When the stale queued task wakes, it must still update viewport visibility without bumping signal.
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(signal.revision, 0,
+                       "A stale post-layout wake after synchronous commitPending must not bump frameSignal")
+        XCTAssertTrue(visibility.isVisible("m-1"),
+                      "Viewport visibility must still refresh even when the stale signal bump is suppressed")
+
+        // A newer layout after commitPending must still schedule and notify normally.
+        sink.updateSettled(localFrames: ["m-1": 0...100, "m-2": 110...260])
+        sink.updateRoot(topPadding: 24, settledOriginY: 0, tailOriginY: nil, contentHeight: 270)
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(signal.revision, 1, "A newer layout after commitPending must notify frameSignal")
+        sink.commitPending(to: viewport)
+        XCTAssertEqual(viewport.frameContentHeight, 294)
+
+        // Flipping shouldNotifySignal from false -> true after a visibility-only tail update must not
+        // spuriously bump signal when the async visibility task wakes.
+        sink.shouldNotifySignal = false
+        sink.updateTail(localFrames: ["t-1": 0...40])
+        sink.updateRoot(topPadding: 24, settledOriginY: 0, tailOriginY: 270, contentHeight: 310)
+        sink.shouldNotifySignal = true
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(signal.revision, 1,
+                       "Flipping shouldNotifySignal after a visibility-only recompute must not bump frameSignal")
+    }
+
+    func testSynchronousJumpAfterPendingLayoutDoesNotTriggerSpuriousScrollToOrDuplicateSave() async throws {
+        let store = CompanionStore(service: CompanionPreviewService())
+        let target = CompanionPreviewService.target
+        store.apply(.hosts(CompanionPreviewService.hosts(now: .now)))
+        await store.load(target)
+        let agent = try XCTUnwrap(store.agent(for: target))
+        let items: [CompanionTimelineItem] = (0..<30).map { index in
+            .message(.init(
+                id: "jump-race-\(index)",
+                role: index.isMultiple(of: 2) ? .user : .assistant,
+                text: "Jump race message \(index) with enough text to wrap across multiple lines when width changes."
+            ))
+        }
+        store.apply(.timeline(target, items: items, sequence: 50_000, reset: true, sessionID: "jump-race"))
+
+        let bookmark = store.readingBookmark(for: target)
+        bookmark.position = CompanionReadingPosition(followsLatest: false, entryID: "message:jump-race-2", offset: 0, shownEntries: 300)
+        bookmark.hasMounted = true
+
+        var triggerStopJump: ((String?, Bool) -> Void)?
+        let oldStopJump = CompanionReadingRestoreProbe.stopJumpController
+        let oldDeliver = CompanionReadingRestoreProbe.deliver
+        let oldOpening = CompanionReadingOpeningProbe.record
+        CompanionReadingRestoreProbe.stopJumpController = { observedTarget, handler in
+            if observedTarget == target { triggerStopJump = handler }
+        }
+
+        let (window, previous) = try makeKeyWindow()
+        let host = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }.environment(\.scenePhase, .active))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            CompanionReadingRestoreProbe.stopJumpController = oldStopJump
+            CompanionReadingRestoreProbe.deliver = oldDeliver
+            CompanionReadingOpeningProbe.record = oldOpening
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+        }
+
+        let arrived = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return bookmark.viewport.restoration?.outcome == .arrived
+                && triggerStopJump != nil
+                && bookmark.viewport.frames["message:jump-race-10"] != nil
+        }
+        XCTAssertTrue(arrived, "Paused transcript must arrive before jump race check")
+        try await pump(window, cycles: 6)
+        let jumpHandler = try XCTUnwrap(triggerStopJump)
+        let initialWidthFrame = try XCTUnwrap(bookmark.viewport.frames["message:jump-race-10"])
+
+        var spuriousDeliveries = 0
+        var frameEventsAfterJump = 0
+        CompanionReadingRestoreProbe.deliver = { _, attempt, _, _ in
+            if attempt == 0 { spuriousDeliveries += 1 }
+            return true
+        }
+        CompanionReadingOpeningProbe.record = { sample in
+            if sample.target == target && sample.phase == .frames { frameEventsAfterJump += 1 }
+        }
+
+        // Trigger a real settled layout pass (narrowing width so row heights grow) that populates
+        // `frameSink.pendingFrames` and queues `schedulePostLayoutUpdate`, then synchronously invoke
+        // `jump(to:)` on the same MainActor turn before the queued task runs.
+        window.frame = CGRect(x: 0, y: 0, width: 320, height: 852)
+        window.layoutIfNeeded()
+        jumpHandler("message:jump-race-10", true)
+
+        // Let the queued post-layout task wake without triggering another layout change.
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertEqual(spuriousDeliveries, 0,
+                       "Consuming pending frames in jump(to:) must suppress any stale handleReadingFramesUpdated scrollTo")
+        XCTAssertEqual(frameEventsAfterJump, 0,
+                       "Stale queued post-layout task must not re-fire handleReadingFramesUpdated after jump consumed pending frames")
+        XCTAssertEqual(bookmark.position.entryID, "message:jump-race-10")
+        let narrowedFrame = try XCTUnwrap(bookmark.viewport.frames["message:jump-race-10"])
+        XCTAssertNotEqual(narrowedFrame, initialWidthFrame,
+                          "Synchronous jump must commit the fresh narrowed frames immediately")
+
+        // A newer layout pass after the jump must still notify handleReadingFramesUpdated normally.
+        window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        window.layoutIfNeeded()
+        let notifiedAfterLaterLayout = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return frameEventsAfterJump >= 1
+        }
+        XCTAssertTrue(notifiedAfterLaterLayout,
+                      "A subsequent layout change after synchronous jump must still notify handleReadingFramesUpdated")
+    }
 }
 
 // MARK: - Test Helpers

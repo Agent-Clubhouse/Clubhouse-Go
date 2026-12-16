@@ -1009,6 +1009,16 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         }
     }
 
+    private func syncReadingFrameObservers(stops: [String]) {
+        let frames = readingViewport.frames
+        updateNextAssistantMessage(in: stops)
+        let visibleHeight = readingViewport.metrics.map { max(0, $0.containerHeight - $0.topInset - $0.bottomInset) } ?? 0
+        let currentOffset = readingViewport.metrics?.normalizedOffset ?? 0
+        CompanionChatPerformance.viewport(target: target, messageCount: conversation.items.count, frames: frames,
+            offset: currentOffset, height: visibleHeight)
+        viewportVisibility.update(frames: frames, offset: currentOffset, viewportHeight: visibleHeight)
+    }
+
     private func handleReadingFramesUpdated(rows: [CompanionTimelineRow], entries: [CompanionTimelineEntry], stops: [String]) {
         AnnexTelemetry.shared.measurePerformance(.readingPreference, messageCount: conversation.items.count) {
             frameSink.commitPending(to: readingViewport)
@@ -1016,12 +1026,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
             #if DEBUG
             traceOpening(.frames, firstEntryID: entries.first?.id)
             #endif
-            updateNextAssistantMessage(in: stops)
-            let visibleHeight = readingViewport.metrics.map { max(0, $0.containerHeight - $0.topInset - $0.bottomInset) } ?? 0
-            let currentOffset = readingViewport.metrics?.normalizedOffset ?? 0
-            CompanionChatPerformance.viewport(target: target, messageCount: conversation.items.count, frames: frames,
-                offset: currentOffset, height: visibleHeight)
-            viewportVisibility.update(frames: frames, offset: currentOffset, viewportHeight: visibleHeight)
+            syncReadingFrameObservers(stops: stops)
             guard !readingViewport.isScrollingToTop, !readingViewport.preserveBookmarkUntilUserAction,
                   readingViewport.restoration?.outcome != nil || readingViewport.restoration == nil else { return }
             guard canRecordReadingPosition, !followLatest, !readingViewport.isInteracting, !frames.isEmpty else { return }
@@ -1072,8 +1077,8 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
             CompanionReadingRestoreProbe.positionController?(target, { offset in
                 readingScrollPosition.scrollTo(y: offset)
             })
-            CompanionReadingRestoreProbe.latestController?(target, { jump(to: nil, forward: true, proxy: proxy) })
-            CompanionReadingRestoreProbe.stopJumpController?(target, { id, forward in jump(to: id, forward: forward, proxy: proxy) })
+            CompanionReadingRestoreProbe.latestController?(target, { jump(to: nil, stops: stops, forward: true, proxy: proxy) })
+            CompanionReadingRestoreProbe.stopJumpController?(target, { id, forward in jump(to: id, stops: stops, forward: forward, proxy: proxy) })
         }
         .accessibilityValue("Following: \(followLatest ? 1 : 0); pauses: \(followPauseCount); decelerated: \(followSawDeceleration ? 1 : 0)", isEnabled: tracesFollow)
         #endif
@@ -1084,7 +1089,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         .overlay(alignment: .bottom) {
             CompanionTranscriptLayoutReader(layout: transcriptLayout) { value in
                 if showsLatestControl(atLatest: value.atLatest) {
-                    CompanionTranscriptLatest { jump(to: nil, forward: true, proxy: proxy) }.padding(8)
+                    CompanionTranscriptLatest { jump(to: nil, stops: stops, forward: true, proxy: proxy) }.padding(8)
                 }
             }
         }
@@ -1357,7 +1362,6 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
             guard !Task.isCancelled else { readingViewport.finishRestoration(.taskCancelled); return }
             guard var attempt = readingViewport.restoration, attempt.outcome == nil else { return }
             guard !readingViewport.isScrollingToTop else { readingViewport.finishRestoration(.navigation); return }
-            frameSink.commitPending(to: readingViewport)
             let hasEntry = saved.entryID == nil || readingViewport.frames[saved.entryID ?? ""] != nil
             let step = attempt.next(now: ProcessInfo.processInfo.systemUptime, revision: conversation.historyRevision,
                 followsLatest: followLatest, metrics: readingViewport.metrics, frameContentHeight: readingViewport.frameContentHeight,
@@ -1410,14 +1414,19 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
     }
 
     private func jump(stops: [String], forward: Bool, proxy: ScrollViewProxy) {
-        frameSink.commitPending(to: readingViewport)
+        if frameSink.commitPending(to: readingViewport) {
+            syncReadingFrameObservers(stops: stops)
+        }
         let offset = readingViewport.metrics?.normalizedOffset ?? readingBookmark.position.offset
         jump(to: CompanionAssistantNavigation.destination(in: stops, frames: readingViewport.frames,
-                                                          viewportTop: offset, forward: forward), forward: forward, proxy: proxy)
+                                                          viewportTop: offset, forward: forward),
+             stops: stops, forward: forward, proxy: proxy)
     }
 
-    private func jump(to id: String?, forward: Bool, proxy: ScrollViewProxy) {
-        frameSink.commitPending(to: readingViewport)
+    private func jump(to id: String?, stops: [String], forward: Bool, proxy: ScrollViewProxy) {
+        if frameSink.commitPending(to: readingViewport) {
+            syncReadingFrameObservers(stops: stops)
+        }
         guard let id else {
             if !forward { showEarlier(in: store.timelineRows(for: target)) }
             else {

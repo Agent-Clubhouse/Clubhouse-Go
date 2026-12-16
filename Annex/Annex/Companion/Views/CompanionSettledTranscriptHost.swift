@@ -454,18 +454,29 @@ extension EnvironmentValues {
         self.viewportVisibility = visibility
     }
 
-    /// Commits deferred layout frames into `viewport` atomically at the start of `handleReadingFramesUpdated`,
-    /// preserving the exact preference-delivery ordering so an intervening `onScrollGeometryChange` cannot
-    /// overwrite a paused bookmark before restoration runs.
-    func commitPending(to viewport: CompanionReadingViewport) {
+    /// Commits deferred layout frames into `viewport` atomically and consumes any already-queued
+    /// post-layout signal so a stale wake cannot run `handleReadingFramesUpdated` for frames that
+    /// were already consumed. Returns `true` when deferred frames, height, or a pending signal
+    /// were consumed so synchronous callers (e.g. `jump`) can run non-restoring observers directly.
+    /// Any subsequent layout `recompute` after this call still schedules and notifies normally.
+    @discardableResult
+    func commitPending(to viewport: CompanionReadingViewport) -> Bool {
+        var consumed = false
         if let frames = pendingFrames {
             viewport.frames = frames
             pendingFrames = nil
+            consumed = true
         }
         if let height = pendingContentHeight {
             viewport.frameContentHeight = height
             pendingContentHeight = nil
+            consumed = true
         }
+        if pendingNotifySignal {
+            pendingNotifySignal = false
+            consumed = true
+        }
+        return consumed
     }
 
     func updateSettled(localFrames: [String: ClosedRange<Double>]) {
@@ -564,7 +575,7 @@ extension EnvironmentValues {
         Task { @MainActor [weak self] in
             guard let self else { return }
             self.pendingNotify = false
-            let shouldBump = self.pendingNotifySignal || self.shouldNotifySignal
+            let shouldBump = self.pendingNotifySignal
             self.pendingNotifySignal = false
             if let viewport = self.viewport, let metrics = viewport.metrics, let visibility = self.viewportVisibility {
                 let activeFrames = self.pendingFrames ?? viewport.frames
