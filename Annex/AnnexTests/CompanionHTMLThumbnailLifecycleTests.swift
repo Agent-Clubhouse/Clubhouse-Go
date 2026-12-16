@@ -11,6 +11,26 @@ import WebKit
     func testUnrelatedCompletionDoesNotStrandHeldRenderOnVisibleCard() async throws {
         try await twoCards(holdRender: true)
     }
+    func testTargetedInvalidationDoesNotCancelOrStrandLongHeldSiblingCard() async throws {
+        let held = expectation(description: "B long-held read started")
+        let model = ThumbnailRequestHarness(holdRender: false, activated: true, usesScopedKeyRevisions: true)
+        model.onHeld = { held.fulfill() }
+        let window = try mount(model, references: [model.a, model.b])
+        defer { model.release(); window.isHidden = true; window.rootViewController = nil }
+        await fulfillment(of: [held], timeout: 5)
+        // Invalidating A while B's read is held must not cancel B's task or force B to wait on its own lease.
+        model.state.invalidate([model.a.id + ":false"])
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(model.cancelledReads[model.b.id, default: 0], 0,
+                       "Invalidating key A must not cancel sibling chip B's task")
+        XCTAssertEqual(model.startedReads[model.b.id, default: 0], 1,
+                       "Invalidating key A must not start a competing second load for sibling chip B")
+        model.release()
+        let recovered = await eventually { model.published[model.b.id] != nil }
+        XCTAssertTrue(recovered, "Long-held sibling chip B must finish and publish cleanly after A is invalidated")
+        XCTAssertEqual(model.startedReads[model.b.id, default: 0], 1,
+                       "Sibling chip B must complete on its original single read without waiting out a lease timeout")
+    }
     private func twoCards(holdRender: Bool) async throws {
         let held = expectation(description: "B request held")
         let model = ThumbnailRequestHarness(holdRender: holdRender, activated: true)
@@ -311,13 +331,17 @@ import WebKit
     let a = CompanionContentReference.file("a.html")
     let b = CompanionContentReference.file("b.html")
     let holdRender: Bool
+    let usesScopedKeyRevisions: Bool
     var state = CompanionHTMLThumbnailState()
     var published: [String: Data] = [:]
+    var startedReads: [String: Int] = [:]
+    var cancelledReads: [String: Int] = [:]
     var onHeld: () -> Void = {}
     private var held: CheckedContinuation<Void, Never>?
     private var didHold = false
-    init(holdRender: Bool, activated: Bool) {
+    init(holdRender: Bool, activated: Bool, usesScopedKeyRevisions: Bool = false) {
         self.holdRender = holdRender
+        self.usesScopedKeyRevisions = usesScopedKeyRevisions
         if activated { state.activate("fixture") }
     }
     var binding: Binding<CompanionHTMLThumbnailState> { Binding(get: { self.state }, set: { self.state = $0 }) }
@@ -330,10 +354,18 @@ import WebKit
     var presenter: CompanionContentPresenter {
         // Like CompanionContentView: each presenter's loads carry the revision its chip task is keyed by.
         let revision = state.revision
+        let resetRev = state.resetRevision
+        let keyRevs = state.keyRevisions
+        let scoped = usesScopedKeyRevisions
         return .init(richContentAvailable: true, open: { _ in }, loadHTMLThumbnail: { reference, dark in
+            let expectedKeyRev: CompanionHTMLThumbnailState.KeyRevision? = scoped
+                ? .init(reset: resetRev, key: keyRevs[CompanionHTMLThumbnailState.rawKey(reference.id + ":" + String(dark))] ?? 0)
+                : nil
             let result = await CompanionHTMLThumbnailRequestPipeline.load(reference: reference, dark: dark,
-                scope: "fixture", state: self.binding, revision: revision, isCurrent: { true }, read: {
+                scope: "fixture", state: self.binding, revision: revision, keyRevision: expectedKeyRev, isCurrent: { true }, read: {
+                    self.startedReads[reference.id, default: 0] += 1
                     await self.hold(reference, duringRender: false)
+                    if Task.isCancelled { self.cancelledReads[reference.id, default: 0] += 1 }
                     return CompanionContent(kind: "text", name: reference.label, mimeType: "text/html", text: "<p>Card</p>")
                 }, render: { _, _, _ in
                     await self.hold(reference, duringRender: true)
@@ -341,7 +373,9 @@ import WebKit
                 })
             if !Task.isCancelled, let result { self.published[reference.id] = result }
             return result
-        }, htmlReady: state.ready, htmlRevision: state.revision)
+        }, htmlReady: state.ready, htmlRevision: state.revision,
+        htmlResetRevision: state.resetRevision, htmlKeyRevisions: state.keyRevisions,
+        usesScopedHTMLKeyRevisions: scoped)
     }
 }
 

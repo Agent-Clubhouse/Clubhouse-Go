@@ -73,6 +73,7 @@ struct CompanionContentChip: View {
         var visible: Bool
         var dark: Bool
         var revision: Int
+        var keyRevision: CompanionHTMLThumbnailState.KeyRevision?
         var ready: Bool
     }
     @State private var htmlScope: CompanionFileStatScope?
@@ -128,6 +129,7 @@ struct CompanionContentChip: View {
         let htmlVisible = isHTMLVisible
         let currentThumbnail = displayedHTMLThumbnail
         let loadingDetails = isLoadingDetails
+        let taskRevision = presenter.htmlTaskRevision(for: reference, dark: colorScheme == .dark)
         return HStack(spacing: 8) {
             Button { presenter.open(reference) } label: {
                 HStack(spacing: 10) {
@@ -166,7 +168,8 @@ struct CompanionContentChip: View {
             visible: $scrollVisible
         ))
         .task(id: ThumbnailRequest(reference: rawReference, scope: presenter.statScope, visible: htmlVisible,
-                                   dark: colorScheme == .dark, revision: presenter.htmlRevision,
+                                   dark: colorScheme == .dark, revision: taskRevision.revision,
+                                   keyRevision: taskRevision.keyRevision,
                                    ready: presenter.htmlReady.contains(CompanionHTMLThumbnailState.rawKey(reference.id + ":" + String(colorScheme == .dark))))) {
             guard isHTML, htmlVisible else {
                 if htmlThumbnail != nil { settledLayoutInvalidator?.invalidate() }

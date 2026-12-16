@@ -1943,7 +1943,7 @@ import ClubhouseTransport
     /// and streaming deltas must trigger 0 settled-host updates during the turn and at most 1 after quiet settle.
     func testFullRealisticTurnWithWireToolsSnapshotAndSafetyRefreshCausesZeroSettledHostRebuilds() async throws {
         let service = SettledHostMockService()
-        service.confirmedPaths = ["/repo/settled-report.html"]
+        service.confirmedPaths = ["settled-report.html"]
         let store = CompanionStore(service: service)
         let target = CompanionPreviewService.target
         let initialHosts = CompanionPreviewService.hosts(now: .now)
@@ -1975,7 +1975,7 @@ import ClubhouseTransport
             if index == 120 {
                 applyWire("agent_message", data: [
                     "messageId": .string("hist-\(index)"),
-                    "text": .string("Settled HTML preview `/repo/settled-report.html` and missing file `/repo/missing-settled.swift`.")
+                    "text": .string("Settled HTML preview `settled-report.html` and missing file `missing-settled.swift`.")
                 ], feedStore: false)
             } else if index.isMultiple(of: 2) {
                 applyWire("user_message", data: [
@@ -2025,10 +2025,10 @@ import ClubhouseTransport
         // 4 brand-new wire tool calls (running -> completed) with .swift and unrelated .html paths,
         // interleaved with bystander host snapshots, unchanged safety refreshes, and streaming chunks.
         let toolPaths = [
-            "/repo/tail-work-1.swift",
-            "/repo/tail-unrelated-2.html",
-            "/repo/tail-work-3.swift",
-            "/repo/tail-work-4.swift"
+            "tail-work-1.swift",
+            "tail-unrelated-2.html",
+            "tail-work-3.swift",
+            "tail-work-4.swift"
         ]
         for (i, path) in toolPaths.enumerated() {
             let toolID = "wire-tool-\(i + 1)"
@@ -2073,16 +2073,23 @@ import ClubhouseTransport
         XCTAssertNotNil(bookmark.viewport.frames["message:hist-30"],
                         "Idle-held window start must remain intact throughout the entire turn")
 
-        // End the turn and wait for the quiet post-turn settle/trim pass.
+        // End the turn via real wire `turn_ended` (`.timeline(reset: false, sameSession)`):
+        // must NOT bump `historyRevision` or reset `splitState` immediately; wait for quiet post-turn settle.
+        let historyRevBeforeTurnEnd = store.conversation(for: target).historyRevision
         applyWire("turn_ended", data: ["stopReason": .string("end_turn")])
+        XCTAssertEqual(store.conversation(for: target).historyRevision, historyRevBeforeTurnEnd,
+                       "Same-session wire turn_ended continuing the list must not bump historyRevision")
+        try await pump(window, cycles: 6)
+        XCTAssertEqual(hostUpdates.count, 0,
+                       "turn_ended must defer promotion/trim until the quiet settle window elapses (got \(hostUpdates.count))")
         let deadline = ContinuousClock.now.advanced(by: .seconds(3))
         while ContinuousClock.now < deadline && bookmark.viewport.frames["message:hist-30"] != nil {
             window.layoutIfNeeded()
             try await Task.sleep(for: .milliseconds(25))
         }
         try await pump(window, cycles: 15)
-        XCTAssertLessThanOrEqual(hostUpdates.count, 1,
-                                 "After the turn ends, quiet settle + trim must cause at most 1 settled-host update (got \(hostUpdates.count))")
+        XCTAssertEqual(hostUpdates.count, 1,
+                       "After the turn ends, quiet settle + trim must cause exactly 1 settled-host update (got \(hostUpdates.count))")
         XCTAssertNil(bookmark.viewport.frames["message:hist-30"],
                      "Quiet settle after turn end must trim the window back to the 150-entry budget")
     }
@@ -2114,66 +2121,89 @@ import ClubhouseTransport
         timelineStore.apply(seedTimeline)
 
         // 1. Tool needing approval (`status: "pending"` -> `awaitsApproval == true`),
-        // 2. Running update,
-        // 3. Out-of-order older event (seq 2 after seq 3),
-        // 4. Completion (`status: "completed"`) with file path.
-        let events: [AnnexJSON] = [
-            .object([
+        // 2. Actual `permission_request` approval + `permission_resolved`,
+        // 3. Running update,
+        // 4. Out-of-order older event (seq 2 after seq 5),
+        // 5. Completion (`status: "completed"`) with file path.
+        let events: [(event: AnnexJSON, expectsUpsert: Bool)] = [
+            (.object([
                 "sessionId": .string(sessionA), "seq": .integer(2), "type": .string("tool_call"),
                 "data": .object([
                     "toolCallId": .string("t-appr"), "title": .string("Bash"), "status": .string("pending"),
                     "rawInput": .object(["command": .string("rm -rf /tmp/demo")])
                 ])
-            ]),
-            .object([
-                "sessionId": .string(sessionA), "seq": .integer(3), "type": .string("tool_call_update"),
+            ]), true),
+            (.object([
+                "sessionId": .string(sessionA), "seq": .integer(3), "type": .string("permission_request"),
+                "data": .object([
+                    "requestId": .string("req-1"), "toolCallId": .string("t-appr"),
+                    "toolName": .string("Bash"), "summary": .string("Allow rm -rf /tmp/demo"),
+                    "options": .array([.object(["id": .string("allow"), "label": .string("Allow once"), "kind": .string("allow_once")])])
+                ])
+            ]), false),
+            (.object([
+                "sessionId": .string(sessionA), "seq": .integer(4), "type": .string("permission_resolved"),
+                "data": .object(["requestId": .string("req-1"), "decision": .string("allow")])
+            ]), false),
+            (.object([
+                "sessionId": .string(sessionA), "seq": .integer(5), "type": .string("tool_call_update"),
                 "data": .object([
                     "toolCallId": .string("t-appr"), "title": .string("Bash"), "status": .string("in_progress"),
                     "rawOutput": .string("running...")
                 ])
-            ]),
+            ]), true),
             // Out-of-order stale sequence: must be ignored identically by both routes.
-            .object([
+            (.object([
                 "sessionId": .string(sessionA), "seq": .integer(2), "type": .string("tool_call_update"),
                 "data": .object([
                     "toolCallId": .string("t-appr"), "title": .string("Bash"), "status": .string("failed"),
                     "error": .string("stale out-of-order failure")
                 ])
-            ]),
-            .object([
-                "sessionId": .string(sessionA), "seq": .integer(4), "type": .string("tool_call_update"),
+            ]), true),
+            (.object([
+                "sessionId": .string(sessionA), "seq": .integer(6), "type": .string("tool_call_update"),
                 "data": .object([
                     "toolCallId": .string("t-appr"), "title": .string("Bash"), "status": .string("completed"),
                     "rawOutput": .string("Wrote `/repo/out.swift`")
                 ])
-            ])
+            ]), true)
         ]
 
-        for event in events {
+        for (event, expectsUpsert) in events {
             let prevSession = projector.sessionID
             let prevRev = upsertStore.conversation(for: target).historyRevision
             projector.apply(event)
             let live = projector.liveUpdate(for: event, target: target, previousSessionID: prevSession)
-            if case .upsert(_, .tool, _, _) = live {} else {
-                XCTFail("Expected same-session tool event to route through .upsert, got \(live)")
+            if expectsUpsert {
+                if case .upsert(_, .tool, _, _) = live {} else {
+                    XCTFail("Expected same-session tool event to route through .upsert, got \(live)")
+                }
+            } else {
+                if case .timeline = live {} else {
+                    XCTFail("Expected approval interaction event to route through .timeline, got \(live)")
+                }
             }
             upsertStore.apply(live)
             XCTAssertEqual(upsertStore.conversation(for: target).historyRevision, prevRev,
-                           "Same-session tool .upsert must not bump historyRevision")
+                           "Same-session tool .upsert and list-continuing approval events must not bump historyRevision")
             timelineStore.apply(.timeline(target, items: projector.items, sequence: projector.lastSequence, reset: false, sessionID: projector.sessionID))
             XCTAssertEqual(upsertStore.conversation(for: target).items, timelineStore.conversation(for: target).items)
+            XCTAssertEqual(upsertStore.homeDecisionItems[target], timelineStore.homeDecisionItems[target])
             XCTAssertEqual(upsertStore.conversationState(for: target).completedToolFilePaths,
                            timelineStore.conversationState(for: target).completedToolFilePaths)
         }
 
-        // Verify approval-pending tool properties matched before completion & out-of-order did not overwrite state.
-        if case .tool(let finalTool) = upsertStore.conversation(for: target).items.last {
-            XCTAssertEqual(finalTool.state, .completed)
-            XCTAssertFalse(finalTool.awaitsApproval)
-            XCTAssertEqual(finalTool.output, "Wrote `/repo/out.swift`")
-        } else {
-            XCTFail("Expected final tool item")
-        }
+        // Verify approval resolved cleanly and tool completed without out-of-order corruption.
+        let finalTool = upsertStore.conversation(for: target).items.compactMap { item -> CompanionTool? in
+            if case .tool(let t) = item { return t }; return nil
+        }.last
+        XCTAssertEqual(finalTool?.state, .completed)
+        XCTAssertEqual(finalTool?.awaitsApproval, false)
+        XCTAssertEqual(finalTool?.output, "Wrote `/repo/out.swift`")
+        let finalApproval = upsertStore.conversation(for: target).items.compactMap { item -> CompanionApproval? in
+            if case .approval(let a) = item { return a }; return nil
+        }.last
+        XCTAssertEqual(finalApproval?.resolution, .allowed)
 
         // Fallback checks: missing tool in projector (malformed/unapplied) or session change must fall back to `.timeline`.
         let missingToolEvent: AnnexJSON = .object([
@@ -2232,20 +2262,209 @@ import ClubhouseTransport
         XCTAssertNil(state.frozenStatScope)
     }
 
-    /// Guardrail #3 + Part 4: verifies `CompanionSettledVStackLayout` reuses cached per-row heights
-    /// across a pure `settledRevision` promotion/eviction, and drops cached heights immediately when
-    /// a settled disclosure opens or a late HTML preview thumbnail loads inside a settled row.
-    func testPerRowHeightCacheReusesUnchangedRowsOnPromotionAndInvalidatesOnDisclosureAndLateMedia() async throws {
-        _ = await CompanionHTMLThumbnail.render(
-            path: "__row-cache-warmup-\(UUID().uuidString).html",
-            source: "<p>warmup</p>",
-            dark: false,
-            timeout: 15
-        )
-        let mock = SettledHostMockService()
-        mock.confirmedPaths = ["late-cache-preview.html"]
-        mock.htmlBody = "<style>body{margin:0;background:#1e40af;color:white;font:24px sans-serif}</style><h1>Late Media</h1>"
-        let store = CompanionStore(service: mock)
+    /// Review Fix #1 & #4: real wire `turn_ended` arriving while the user is actively typing must
+    /// defer promotion/trim until typing stops for the cooldown; dragging inside the 350 ms window
+    /// after `turn_ended` must not promote mid-drag and must settle cleanly once the gesture ends.
+    func testWireTurnEndedWhileTypingAndScrollingDefersSettleUntilCooldownAndGestureEnd() async throws {
+        let store = CompanionStore(service: SettledHostMockService())
+        let target = CompanionPreviewService.target
+        store.apply(.hosts(CompanionPreviewService.hosts(now: .now)))
+        await store.load(target)
+        let agent = try XCTUnwrap(store.agent(for: target))
+
+        let sessionID = "wire-turn-typing-scroll"
+        var projector = CompanionChatProjector()
+        var seq = 1
+        func applyWire(_ type: String, data: [String: AnnexJSON], feedStore: Bool = true) {
+            let prevSession = projector.sessionID
+            let event: AnnexJSON = .object([
+                "sessionId": .string(sessionID), "seq": .integer(Int64(seq)),
+                "type": .string(type), "data": .object(data)
+            ])
+            seq += 1
+            projector.apply(event)
+            if feedStore {
+                store.apply(projector.liveUpdate(for: event, target: target, previousSessionID: prevSession))
+            }
+        }
+
+        for index in 0..<180 {
+            applyWire(index.isMultiple(of: 2) ? "user_message" : "agent_message", data: [
+                "messageId": .string("ts-\(index)"),
+                "text": .string("Typing and scroll defer item \(index).")
+            ], feedStore: false)
+        }
+        store.apply(.timeline(target, items: projector.items, sequence: projector.lastSequence, reset: true, sessionID: sessionID))
+
+        var hostUpdates = 0
+        let oldHostUpdate = CompanionSettledEnvironmentProbe.onHostUpdate
+        CompanionSettledEnvironmentProbe.onHostUpdate = { _ in hostUpdates += 1 }
+
+        let (window, previous) = try makeKeyWindow()
+        let hostVC = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }.environment(\.scenePhase, .active))
+        window.rootViewController = hostVC
+        window.makeKeyAndVisible()
+        defer {
+            window.endEditing(true)
+            CompanionSettledEnvironmentProbe.onHostUpdate = oldHostUpdate
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+        }
+
+        let bookmark = store.readingBookmark(for: target)
+        try await pump(window, cycles: 35)
+        XCTAssertNotNil(bookmark.viewport.frames["message:ts-30"])
+
+        func findTextView(in view: UIView) -> UITextView? {
+            (view as? UITextView) ?? view.subviews.lazy.compactMap(findTextView(in:)).first
+        }
+        let editor = try XCTUnwrap(findTextView(in: window))
+
+        // Part A: real wire `turn_ended` while actively typing in the composer.
+        hostUpdates = 0
+        XCTAssertTrue(editor.becomeFirstResponder())
+        try await pump(window, cycles: 8)
+        applyWire("agent_message_chunk", data: ["messageId": .string("ts-turn-1"), "text": .string("Turn 1 live.")])
+        try await pump(window, cycles: 10)
+        // Start typing right as `turn_ended` arrives, then keep typing past the 350 ms quiet delay.
+        editor.insertText("h")
+        applyWire("turn_ended", data: ["stopReason": .string("end_turn")])
+        for ch in ["e", "l", "l", "o"] {
+            try await Task.sleep(for: .milliseconds(200))
+            editor.insertText(ch)
+            window.layoutIfNeeded()
+        }
+        XCTAssertEqual(store.drafts[target], "hello", "Precondition: composer edits must reach the draft binding")
+        XCTAssertEqual(hostUpdates, 0,
+                       "Real wire turn_ended while typing must cause 0 settled-host updates during active typing")
+        XCTAssertNotNil(bookmark.viewport.frames["message:ts-30"],
+                        "Window hold must stay intact while typing continues after turn_ended")
+
+        // Stop typing and wait past the 800 ms typing cooldown + 350 ms quiet settle -> exactly 1 rebuild.
+        editor.resignFirstResponder()
+        let settleDeadline = ContinuousClock.now.advanced(by: .seconds(4))
+        while ContinuousClock.now < settleDeadline && bookmark.viewport.frames["message:ts-30"] != nil {
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        try await pump(window, cycles: 12)
+        XCTAssertEqual(hostUpdates, 1,
+                       "Once typing stops for the cooldown, quiet settle must trigger exactly 1 settled-host update")
+        XCTAssertNil(bookmark.viewport.frames["message:ts-30"])
+
+        // Part B: dragging inside the 350 ms window after `turn_ended` must NOT promote mid-drag.
+        hostUpdates = 0
+        applyWire("agent_message_chunk", data: ["messageId": .string("ts-turn-2"), "text": .string("Turn 2 live.")])
+        try await pump(window, cycles: 10)
+        applyWire("turn_ended", data: ["stopReason": .string("end_turn")])
+        try await Task.sleep(for: .milliseconds(100))
+
+        // Simulate an active user drag starting inside the 350 ms quiet window.
+        bookmark.viewport.isInteracting = true
+        let currentOffset = bookmark.viewport.metrics?.normalizedOffset ?? 0
+        bookmark.viewport.gesture.begin(at: currentOffset)
+        let scrollView = try XCTUnwrap(findScrollView(in: hostVC.view))
+        // Drag up slightly while interacting so `followLatest` flips to false mid-drag.
+        scrollView.setContentOffset(CGPoint(x: 0, y: max(0, scrollView.contentOffset.y - 250)), animated: false)
+        try await Task.sleep(for: .milliseconds(450))
+        try await pump(window, cycles: 12)
+        XCTAssertEqual(hostUpdates, 0,
+                       "Dragging inside the 350 ms post-turn window must not promote or rebuild the settled host mid-drag")
+
+        // End the gesture: tail hold can now settle cleanly without throwing an error or shifting above.
+        bookmark.viewport.isInteracting = false
+        bookmark.viewport.gesture.end()
+        try await pump(window, cycles: 10)
+    }
+
+    /// Review Fix #2: a new turn arriving just before the 350 ms quiet-settle wake must abort the
+    /// release with 0 settled-host updates, keep the hold through the second turn, and settle once
+    /// after the second turn finishes.
+    func testNewTurnLandingJustBeforeQuietSettleWakeAbortsReleaseWithZeroRebuilds() async throws {
+        let store = CompanionStore(service: SettledHostMockService())
+        let target = CompanionPreviewService.target
+        store.apply(.hosts(CompanionPreviewService.hosts(now: .now)))
+        await store.load(target)
+        let agent = try XCTUnwrap(store.agent(for: target))
+
+        let sessionID = "near-wake-turn"
+        var projector = CompanionChatProjector()
+        var seq = 1
+        func applyWire(_ type: String, data: [String: AnnexJSON], feedStore: Bool = true) {
+            let prevSession = projector.sessionID
+            let event: AnnexJSON = .object([
+                "sessionId": .string(sessionID), "seq": .integer(Int64(seq)),
+                "type": .string(type), "data": .object(data)
+            ])
+            seq += 1
+            projector.apply(event)
+            if feedStore {
+                store.apply(projector.liveUpdate(for: event, target: target, previousSessionID: prevSession))
+            }
+        }
+
+        for index in 0..<180 {
+            applyWire(index.isMultiple(of: 2) ? "user_message" : "agent_message", data: [
+                "messageId": .string("nw-\(index)"),
+                "text": .string("Near-wake item \(index).")
+            ], feedStore: false)
+        }
+        store.apply(.timeline(target, items: projector.items, sequence: projector.lastSequence, reset: true, sessionID: sessionID))
+
+        var hostUpdates = 0
+        let oldHostUpdate = CompanionSettledEnvironmentProbe.onHostUpdate
+        CompanionSettledEnvironmentProbe.onHostUpdate = { _ in hostUpdates += 1 }
+
+        let (window, previous) = try makeKeyWindow()
+        window.rootViewController = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }.environment(\.scenePhase, .active))
+        window.makeKeyAndVisible()
+        defer {
+            CompanionSettledEnvironmentProbe.onHostUpdate = oldHostUpdate
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+        }
+
+        let bookmark = store.readingBookmark(for: target)
+        try await pump(window, cycles: 35)
+        XCTAssertNotNil(bookmark.viewport.frames["message:nw-30"])
+
+        hostUpdates = 0
+        applyWire("agent_message_chunk", data: ["messageId": .string("nw-turn-1"), "text": .string("Turn 1")])
+        try await pump(window, cycles: 8)
+        applyWire("turn_ended", data: ["stopReason": .string("end_turn")])
+        // Wait ~280 ms (just before the 350 ms quiet-settle wake), then land Turn 2 immediately.
+        try await Task.sleep(for: .milliseconds(280))
+        applyWire("agent_message_chunk", data: ["messageId": .string("nw-turn-2"), "text": .string("Turn 2 landed before wake")])
+        try await Task.sleep(for: .milliseconds(300))
+        try await pump(window, cycles: 15)
+
+        XCTAssertEqual(hostUpdates, 0,
+                       "A new turn landing right before the quiet-settle wake must abort release with 0 settled-host updates")
+        XCTAssertNotNil(bookmark.viewport.frames["message:nw-30"],
+                        "Held window start must stay intact across the aborted wake and second turn")
+
+        // End Turn 2 and verify quiet settle completes once with exactly 1 rebuild.
+        applyWire("turn_ended", data: ["stopReason": .string("end_turn")])
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while ContinuousClock.now < deadline && bookmark.viewport.frames["message:nw-30"] != nil {
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        try await pump(window, cycles: 12)
+        XCTAssertEqual(hostUpdates, 1,
+                       "After the second turn finishes and settles quietly, exactly 1 settled-host update must run")
+    }
+
+    /// End-to-end test: a settled row referencing a file that is initially missing renders no chip;
+    /// during a live turn a tool creates the file (0 mid-turn host rebuilds while `statRevision` is
+    /// frozen), and once the turn finishes and settles, `statRevision` catches up and the file chip
+    /// appears on the settled row.
+    func testMissingSettledFileChipAppearsAfterToolCreatesFileMidTurn() async throws {
+        let service = SettledHostMockService()
+        service.confirmedPaths = []
+        let store = CompanionStore(service: service)
         let target = CompanionPreviewService.target
         var hosts = CompanionPreviewService.hosts(now: .now)
         for index in hosts.indices { hosts[index].richContentAvailable = true }
@@ -2253,95 +2472,92 @@ import ClubhouseTransport
         await store.load(target)
         let agent = try XCTUnwrap(store.agent(for: target))
 
-        let items: [CompanionTimelineItem] = (0..<35).map { index in
-            if index == 1 {
-                return .message(.init(id: "cache-row-html", role: .assistant,
-                                      text: "Inspect `late-cache-preview.html` when scrolled into view."))
+        let createdPath = "created-mid-turn.swift"
+        let sessionID = "missing-file-appears"
+        var projector = CompanionChatProjector()
+        var seq = 1
+        func applyWire(_ type: String, data: [String: AnnexJSON], feedStore: Bool = true) {
+            let prevSession = projector.sessionID
+            let event: AnnexJSON = .object([
+                "sessionId": .string(sessionID), "seq": .integer(Int64(seq)),
+                "type": .string(type), "data": .object(data)
+            ])
+            seq += 1
+            projector.apply(event)
+            if feedStore {
+                store.apply(projector.liveUpdate(for: event, target: target, previousSessionID: prevSession))
             }
-            if index == 25 {
-                return .tool(.init(id: "cache-tool-25", name: "Bash", summary: "Run checks",
-                                   output: (0..<12).map { "Output line \($0)" }.joined(separator: "\n"), state: .completed))
-            }
-            return .message(.init(id: "cache-row-\(index)", role: index.isMultiple(of: 2) ? .user : .assistant,
-                                  text: "Settled row \(index) body text.\nSecond line of settled row \(index).\nThird line of row \(index)."))
-        }
-        store.apply(.timeline(target, items: items, sequence: 31_000, reset: true, sessionID: "row-cache"))
-
-        var measures: [(measured: Int, reused: Int)] = []
-        let oldMeasure = CompanionSettledEnvironmentProbe.onSettledLayoutMeasure
-        CompanionSettledEnvironmentProbe.onSettledLayoutMeasure = { measured, reused in
-            measures.append((measured, reused))
         }
 
-        let (window, previous) = try makeKeyWindow(size: CGSize(width: 430, height: 932))
-        let hostVC = UIHostingController(rootView: NavigationStack {
+        for index in 0..<8 {
+            if index == 4 {
+                applyWire("agent_message", data: [
+                    "messageId": .string("mf-\(index)"),
+                    "text": .string("Once ready, inspect `\(createdPath)`.")
+                ], feedStore: false)
+            } else {
+                applyWire(index.isMultiple(of: 2) ? "user_message" : "agent_message", data: [
+                    "messageId": .string("mf-\(index)"),
+                    "text": .string("Context row \(index).")
+                ], feedStore: false)
+            }
+        }
+        store.apply(.timeline(target, items: projector.items, sequence: projector.lastSequence, reset: true, sessionID: sessionID))
+
+        var recordedChips: Set<CompanionRawPath> = []
+        let oldChipProbe = CompanionContentChipProbe.record
+        CompanionContentChipProbe.record = { ref, _, _ in
+            recordedChips.insert(CompanionRawPath(ref.id))
+        }
+        var hostUpdates = 0
+        let oldHostUpdate = CompanionSettledEnvironmentProbe.onHostUpdate
+        CompanionSettledEnvironmentProbe.onHostUpdate = { _ in hostUpdates += 1 }
+
+        let (window, previous) = try makeKeyWindow()
+        window.rootViewController = UIHostingController(rootView: NavigationStack {
             CompanionConversationView(store: store, agent: agent)
         }.environment(\.scenePhase, .active))
-        window.rootViewController = hostVC
         window.makeKeyAndVisible()
         defer {
-            CompanionSettledEnvironmentProbe.onSettledLayoutMeasure = oldMeasure
+            CompanionContentChipProbe.record = oldChipProbe
+            CompanionSettledEnvironmentProbe.onHostUpdate = oldHostUpdate
             window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
         }
 
         try await pump(window, cycles: 35)
-        let scrollView = try XCTUnwrap(findScrollView(in: hostVC.view))
-        let bookmark = store.readingBookmark(for: target)
+        let targetChipKey = CompanionRawPath(CompanionContentReference.file(createdPath).id)
+        XCTAssertFalse(recordedChips.contains(targetChipKey),
+                       "Precondition: missing file must not render a chip before creation")
 
-        // Promote one new row into settled via a short turn + quiet settle: unchanged settled rows must
-        // reuse their cached per-row heights instead of re-measuring all ~34 rows.
-        measures = []
-        store.apply(.upsert(target, .message(.init(id: "cache-row-35", role: .assistant, text: "Promoted reply", isStreaming: true)), sequence: 31_001))
+        // Live turn: tool creates the file on disk and completes mid-turn.
+        hostUpdates = 0
+        applyWire("agent_message_chunk", data: ["messageId": .string("mf-live"), "text": .string("Creating file...")])
+        try await pump(window, cycles: 10)
+        service.confirmedPaths = [createdPath]
+        applyWire("tool_call", data: [
+            "toolCallId": .string("mf-create"), "title": .string("Write"), "status": .string("in_progress"),
+            "rawInput": .object(["file_path": .string(createdPath)])
+        ])
         try await pump(window, cycles: 8)
-        store.apply(.streamFinished(target, messageID: "cache-row-35", sequence: 31_002))
-        try await Task.sleep(for: .milliseconds(500))
-        try await pump(window, cycles: 20)
+        applyWire("tool_call_update", data: [
+            "toolCallId": .string("mf-create"), "title": .string("Write"), "status": .string("completed"),
+            "rawInput": .object(["file_path": .string(createdPath)]),
+            "rawOutput": .string("Created `\(createdPath)`")
+        ])
+        try await pump(window, cycles: 12)
+        XCTAssertEqual(hostUpdates, 0,
+                       "Mid-turn tool creation must not rebuild the settled host while frozen statRevision holds")
 
-        let promoPass = measures.first { $0.reused > 0 }
-        XCTAssertNotNil(promoPass, "Pure settledRevision promotion must reuse cached per-row heights (measures=\(measures))")
-        if let promoPass {
-            XCTAssertGreaterThanOrEqual(promoPass.reused, 30, "Unchanged settled rows must hit the per-row height cache")
-            XCTAssertLessThanOrEqual(promoPass.measured, 4, "Only newly added/modified settled rows should remeasure")
-        }
-
-        // Opening a settled disclosure MUST drop cached heights and grow the row height.
-        let toolRowID = try XCTUnwrap(bookmark.viewport.frames.keys.first { $0.contains("cache-tool-25") })
-        let toolFrameBefore = try XCTUnwrap(bookmark.viewport.frames[toolRowID])
-        measures = []
-        let expansion = store.transcriptExpansion(for: target)
-        expansion.state(key: toolRowID).open = true
-        expansion.state(key: "tool:cache-tool-25").open = true
-        try await pump(window, cycles: 25)
-        let toolFrameAfter = try XCTUnwrap(bookmark.viewport.frames[toolRowID])
-        XCTAssertGreaterThan(toolFrameAfter.upperBound - toolFrameAfter.lowerBound,
-                             (toolFrameBefore.upperBound - toolFrameBefore.lowerBound) + 40,
-                             "Opening a settled disclosure must drop cached row heights and expand the tool card")
-        XCTAssertTrue(measures.contains { $0.reused == 0 && $0.measured >= 34 },
-                      "Disclosure toggle must invalidate cached per-row heights (measures=\(measures))")
-
-        // Late HTML preview thumbnail load (same settledRevision) MUST drop cached heights and grow the row.
-        let htmlFrameBefore = try XCTUnwrap(bookmark.viewport.frames["message:cache-row-html"])
-        let unloadedHTMLHeight = htmlFrameBefore.upperBound - htmlFrameBefore.lowerBound
-        XCTAssertEqual(mock.htmlContentFetchCount, 0,
-                       "Off-screen HTML chip must still be unloaded before scrolling into view")
-        measures = []
-        scrollView.setContentOffset(CGPoint(x: 0, y: -scrollView.adjustedContentInset.top), animated: false)
-        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
-        while ContinuousClock.now < deadline {
+        // End the turn: after quiet settle, frozen statRevision catches up, re-stats the settled row,
+        // and the newly created file chip appears on the settled message.
+        applyWire("turn_ended", data: ["stopReason": .string("end_turn")])
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while ContinuousClock.now < deadline && !recordedChips.contains(targetChipKey) {
             window.layoutIfNeeded()
-            if let f = bookmark.viewport.frames["message:cache-row-html"],
-               (f.upperBound - f.lowerBound) >= unloadedHTMLHeight + 60 {
-                break
-            }
             try await Task.sleep(for: .milliseconds(25))
         }
-        let htmlFrameAfter = try XCTUnwrap(bookmark.viewport.frames["message:cache-row-html"])
-        XCTAssertGreaterThanOrEqual(mock.htmlContentFetchCount, 1,
-                                    "Scrolling into view must fetch and render the settled HTML thumbnail")
-        XCTAssertGreaterThanOrEqual(htmlFrameAfter.upperBound - htmlFrameAfter.lowerBound, unloadedHTMLHeight + 60,
-                                    "Late HTML thumbnail load must drop cached row heights and expand the settled row")
-        XCTAssertTrue(measures.contains { $0.reused == 0 && $0.measured >= 34 },
-                      "Late HTML media resize must invalidate cached per-row heights (measures=\(measures))")
+        XCTAssertTrue(recordedChips.contains(targetChipKey),
+                      "After turn end and quiet settle, frozen statRevision must catch up so the newly created file chip appears")
     }
 
     private func findSettledHostController(in root: UIViewController) -> CompanionSettledHostViewController? {

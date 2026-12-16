@@ -44,6 +44,7 @@ struct CompanionContentPresenter: Equatable {
     var htmlRevision = 0
     var htmlResetRevision = 0
     var htmlKeyRevisions: [String: Int] = [:]
+    var usesScopedHTMLKeyRevisions = false
     var computerName: String = "Computer"
     var cachedImage: @MainActor (CompanionMessageImage) -> Data? = { $0.local?.data }
     var loadImage: @MainActor (CompanionMessageImage) async -> Data? = { $0.local?.data }
@@ -74,7 +75,22 @@ struct CompanionContentPresenter: Equatable {
             && lhs.hasHoistedDetailsLoader == rhs.hasHoistedDetailsLoader
             && lhs.htmlReady == rhs.htmlReady && lhs.htmlRevision == rhs.htmlRevision
             && lhs.htmlResetRevision == rhs.htmlResetRevision && lhs.htmlKeyRevisions == rhs.htmlKeyRevisions
+            && lhs.usesScopedHTMLKeyRevisions == rhs.usesScopedHTMLKeyRevisions
             && lhs.computerName == rhs.computerName
+    }
+
+    /// Task-identity revision for an individual HTML chip. When scoped key revisions are enabled
+    /// (live chat & settled host), each chip keys on `htmlResetRevision` + its own key revision so
+    /// invalidating key A never cancels or strands a held load on sibling key B.
+    func htmlTaskRevision(
+        for reference: CompanionContentReference,
+        dark: Bool
+    ) -> (revision: Int, keyRevision: CompanionHTMLThumbnailState.KeyRevision?) {
+        guard usesScopedHTMLKeyRevisions else {
+            return (htmlRevision, nil)
+        }
+        let rawKey = CompanionHTMLThumbnailState.rawKey(reference.id + ":" + String(dark))
+        return (0, CompanionHTMLThumbnailState.KeyRevision(reset: htmlResetRevision, key: htmlKeyRevisions[rawKey] ?? 0))
     }
 
     private static func settledHTMLRevision(reset: Int, keyRevisions: [String: Int]) -> Int {
@@ -646,6 +662,7 @@ private struct CompanionContentPreviews: ViewModifier {
             cachedHTMLThumbnail: cachedHTMLThumbnail, loadHTMLThumbnail: loadHTMLThumbnail,
             htmlReady: relay.htmlState.ready, htmlRevision: relay.htmlState.revision,
             htmlResetRevision: relay.htmlState.resetRevision, htmlKeyRevisions: relay.htmlState.keyRevisions,
+            usesScopedHTMLKeyRevisions: true,
             computerName: computerName,
             cachedImage: cachedImage, loadImage: loadImage,
             cachedImageBytes: cachedImageBytes, loadImageBytes: loadImageBytes)

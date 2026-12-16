@@ -806,15 +806,18 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         let structuralEntries = entries.map(\.structuralNormalized)
         let leadingRemovesTopPadding = !hasTimelineHeader && window.hiddenCount == 0
         let allowsWindowHold = followLatest && openingWindowStartID == nil && !entryState.recoveryIsVisible
+        let holdTailForInteraction = (readingViewport.isInteracting || readingViewport.gesture.hasStarted || readingViewport.isRestoring)
+            && openingWindowStartID == nil && !entryState.recoveryIsVisible
         let split = CompanionTranscriptSplit.split(
             structuralEntries,
             target: target,
             state: splitState,
             allowsWindowHold: allowsWindowHold,
+            holdTailForInteraction: holdTailForInteraction,
             shownEntries: shownEntries
         )
         let hasTrailingLive = structuralEntries.contains(where: CompanionTranscriptSplit.isLiveTailEntry)
-        let freezeUnconfirmedStat = (hasTrailingLive || splitState.pendingQuietSettle) && allowsWindowHold
+        let freezeUnconfirmedStat = (hasTrailingLive || splitState.pendingQuietSettle) && (allowsWindowHold || holdTailForInteraction)
         let settledHintRowID = hintRowID.flatMap { id in
             split.settled.contains(where: { $0.endsRow && $0.rowID == id }) ? id : nil
         }
@@ -1091,6 +1094,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         var target: CompanionTarget
         var needsSettle: Bool
         var itemsRevision: UUID
+        var sessionID: String?
         var followLatest: Bool
         var allowsHold: Bool
     }
@@ -1100,11 +1104,14 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         let allowsWindowHold = followLatest && openingWindowStartID == nil && !entryState.recoveryIsVisible
         let hasTrailingLive = entries.contains(where: CompanionTranscriptSplit.isLiveTailEntry)
         let needsQuietSettle = splitState.pendingQuietSettle && !hasTrailingLive && allowsWindowHold
+        let expectedItemsRevision = conversation.itemsRevision
+        let expectedSessionID = conversation.sessionID
         return transcript
         .task(id: QuietSettleKey(
             target: target,
             needsSettle: needsQuietSettle,
-            itemsRevision: conversation.itemsRevision,
+            itemsRevision: expectedItemsRevision,
+            sessionID: expectedSessionID,
             followLatest: followLatest,
             allowsHold: allowsWindowHold
         )) {
@@ -1115,9 +1122,17 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                 try? await Task.sleep(for: quietDelay)
                 guard !Task.isCancelled else { return }
                 guard followLatest, openingWindowStartID == nil, !entryState.recoveryIsVisible else { return }
-                if readingViewport.isInteracting || readingViewport.isRestoring { continue }
+                if readingViewport.isInteracting || readingViewport.gesture.hasStarted || readingViewport.isRestoring { continue }
                 let lastEdit = composerMemory.lastTypingUptime
                 if lastEdit > 0 && ProcessInfo.processInfo.systemUptime - lastEdit < typingCooldown { continue }
+                // Re-check live store state right before releasing so a new turn landing just before
+                // the wake (prior to task cancellation) never triggers a mid-turn settled rebuild.
+                let latest = store.conversation(for: target)
+                guard latest.itemsRevision == expectedItemsRevision,
+                      latest.sessionID == expectedSessionID,
+                      !store.timelineRows(for: target).contains(where: CompanionTranscriptSplit.isLiveRow) else {
+                    return
+                }
                 splitState.releaseForQuietSettle()
                 quietSettleGeneration &+= 1
                 return
@@ -1296,14 +1311,20 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         }
         readingViewport.isInteracting = phase == .interacting || phase == .decelerating
         if phase == .idle {
-            defer { readingViewport.gesture.end() }
-            // A system animation or settling to idle is not a user's reading choice.
-            guard readingViewport.gesture.hasStarted, canRecordReadingPosition,
-                  !readingViewport.preserveBookmarkUntilUserAction, !readingViewport.isRestoring else { return }
-            if readingViewport.gesture.movedUp(to: metrics.normalizedOffset) { setFollowing(false, reason: .gesture) }
-            transcriptLayout.recordAtLatest(metrics.isAtTrueBottom)
-            if metrics.isAtTrueBottom { setFollowing(true, reason: .bottom) }
-            saveReadingPosition(metrics)
+            let hadGesture = readingViewport.gesture.hasStarted
+            if hadGesture, canRecordReadingPosition,
+               !readingViewport.preserveBookmarkUntilUserAction, !readingViewport.isRestoring {
+                if readingViewport.gesture.movedUp(to: metrics.normalizedOffset) { setFollowing(false, reason: .gesture) }
+                transcriptLayout.recordAtLatest(metrics.isAtTrueBottom)
+                if metrics.isAtTrueBottom { setFollowing(true, reason: .bottom) }
+                saveReadingPosition(metrics)
+            }
+            readingViewport.gesture.end()
+            // If a post-turn tail hold was kept alive while the user dragged up to pause, settle
+            // the tail now that the gesture has finished (leaving `activeTurnWindowStartID` intact).
+            if splitState.pendingQuietSettle && !followLatest {
+                quietSettleGeneration &+= 1
+            }
         }
     }
 

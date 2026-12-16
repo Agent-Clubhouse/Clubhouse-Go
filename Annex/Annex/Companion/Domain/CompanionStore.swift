@@ -2987,11 +2987,21 @@ import Observation
                 return item
             }
             let previousItems = conversation(for: target).items
-            conversations[target, default: .init()].items = merged + local
+            let finalItems = merged + local
+            // Same-session incremental reconciliations that continue the existing list (such as
+            // `turn_ended` flipping `isStreaming` to false) must not bump `historyRevision`, which
+            // is reserved for reloads, session changes, resets, or structural list replacements.
+            let continuesSameList = !replacesTimeline
+                && !previousItems.isEmpty
+                && finalItems.count >= previousItems.count
+                && zip(previousItems, finalItems).allSatisfy { $0.id == $1.id }
+            conversations[target, default: .init()].items = finalItems
             reconcileFileStatsAfterHistory(previousItems, target: target,
-                replacement: replacesTimeline || Self.replacesFileStatContent(previousItems, with: merged + local))
-            refreshHomeDecisionItems(merged + local, for: target)
-            conversations[target, default: .init()].historyRevision = UUID()
+                replacement: replacesTimeline || Self.replacesFileStatContent(previousItems, with: finalItems))
+            refreshHomeDecisionItems(finalItems, for: target)
+            if !continuesSameList {
+                conversations[target, default: .init()].historyRevision = UUID()
+            }
             conversations[target, default: .init()].lastSequence = sequence
             conversations[target, default: .init()].sessionID = sessionID
             reconcileDecisionNotices(authoritativeTarget: replacesTimeline ? target : nil)
