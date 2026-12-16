@@ -272,6 +272,14 @@ import Combine
         let window = UIWindow(windowScene: scene)
         // Appearance is fixed while this fixture changes keyboard state and available room.
         window.overrideUserInterfaceStyle = .light
+        window.frame = scene.screen.bounds
+        defer {
+            window.endEditing(true)
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey()
+            NotificationCenter.default.post(name: UIResponder.keyboardWillHideNotification, object: nil)
+            store.stop()
+        }
+        guard try await verifyNativeKeyboardAvoidanceControl(in: window) else { return }
         var counts: [String: Int] = [:]
         var mountedSettledEntryCount = 0
         var samples: [(phase: String, counts: [String: Int])] = []
@@ -333,19 +341,15 @@ import Combine
         // Real focus/notifications still drive visibility. The geometry controls also run with a
         // known viewport reduction, even when the simulator has a hardware keyboard attached.
         let room = KeyboardRoomController(hosted: controller)
-        window.frame = scene.screen.bounds; window.rootViewController = room; window.makeKeyAndVisible()
+        window.rootViewController = room; window.makeKeyAndVisible()
         defer {
-            window.endEditing(true)
-            window.isHidden = true; window.rootViewController = nil; previous?.makeKey()
             CompanionConversationBuildProbe.recordMessage = oldMessage
             CompanionConversationBuildProbe.recordSettledSection = oldSettledSection
             CompanionConversationBuildProbe.record = oldBody
             CompanionConversationBuildProbe.recordChrome = oldChrome
             CompanionConversationBuildProbe.recordContentPreviews = oldPreviews
             CompanionConversationBuildProbe.recordKeyboardConsumer = oldKeyboard
-            NotificationCenter.default.post(name: UIResponder.keyboardWillHideNotification, object: nil)
             ownerReceipt?.cancel()
-            store.stop()
         }
         var keyboardEnd: CGRect?
         var nativeKeyboardIntersectsWindow = false
@@ -547,6 +551,57 @@ import Combine
         }
         XCTAssertTrue(failures.isEmpty, failures.joined(separator: "\n"))
     }
+
+    /// Precondition for native keyboard-avoidance phases: prove with a minimal plain
+    /// `UIHostingController` (nothing of ours) in the same process and window that iOS applies
+    /// native SwiftUI keyboard avoidance. If an earlier test poisoned the host process, fail
+    /// explicitly with a message naming the poisoned process rather than skipping.
+    private func verifyNativeKeyboardAvoidanceControl(in window: UIWindow) async throws -> Bool {
+        var observedHeight: CGFloat?
+        let control = UIHostingController(rootView: PlainKeyboardAvoidanceControl { observedHeight = $0 })
+        let field = UITextField(frame: CGRect(x: 20, y: 100, width: 250, height: 44))
+        control.view.addSubview(field)
+        window.rootViewController = control
+        window.makeKeyAndVisible()
+        var keyboardEnd: CGRect?
+        let token = NotificationCenter.default.addObserver(forName: UIResponder.keyboardDidShowNotification,
+            object: nil, queue: .main) { note in
+            MainActor.assumeIsolated {
+                keyboardEnd = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
+            }
+        }
+        defer {
+            NotificationCenter.default.removeObserver(token)
+            window.endEditing(true)
+        }
+        for _ in 0..<50 {
+            window.layoutIfNeeded()
+            if observedHeight != nil { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let closedHeight = try XCTUnwrap(observedHeight, "Plain keyboard-avoidance control never laid out")
+        let shown = expectation(forNotification: UIResponder.keyboardDidShowNotification, object: nil)
+        XCTAssertTrue(field.becomeFirstResponder(), "Plain keyboard-avoidance control failed to focus")
+        await fulfillment(of: [shown], timeout: 10)
+        let overlapHeight: CGFloat = keyboardEnd.map {
+            window.bounds.intersection(window.screen.coordinateSpace.convert($0, to: window)).height
+        } ?? 0
+        for _ in 0..<50 {
+            window.layoutIfNeeded()
+            if let current = observedHeight, current < closedHeight - 0.5 { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let openHeight = try XCTUnwrap(observedHeight)
+        print("KEYBOARD_PLAIN_CONTROL closed=\(closedHeight) open=\(openHeight) overlap=\(overlapHeight) end=\(String(describing: keyboardEnd)) window=\(window.bounds)")
+        let hidden = expectation(forNotification: UIResponder.keyboardDidHideNotification, object: nil)
+        XCTAssertTrue(field.resignFirstResponder())
+        await fulfillment(of: [hidden], timeout: 10)
+        if overlapHeight > 0.5 && !(openHeight < closedHeight - 0.5) {
+            XCTFail("Poisoned test-host process: iOS/SwiftUI native keyboard avoidance did not reduce a plain UIHostingController GeometryReader height (stayed at \(openHeight) vs closed \(closedHeight) despite \(overlapHeight)pt keyboard overlap); an earlier test in this process left keyboard avoidance disabled")
+            return false
+        }
+        return true
+    }
 }
 
 /// A fixed child viewport keeps the layout acceptance independent of Simulator keyboard settings.
@@ -578,6 +633,18 @@ import Combine
         keyboardVisible = visible
         view.setNeedsLayout()
         view.layoutIfNeeded()
+    }
+}
+
+private struct PlainKeyboardAvoidanceControl: View {
+    let onHeight: (CGFloat) -> Void
+
+    var body: some View {
+        GeometryReader { proxy in
+            Color.clear
+                .onAppear { onHeight(proxy.size.height) }
+                .onChange(of: proxy.size.height) { _, next in onHeight(next) }
+        }
     }
 }
 
