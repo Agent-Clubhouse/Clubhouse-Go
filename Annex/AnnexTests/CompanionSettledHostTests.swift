@@ -1315,6 +1315,41 @@ import ClubhouseTransport
         XCTAssertLessThan(finalPixel.r, 80)
     }
 
+    /// Regression: swapping a mounted tile to a fresh `CompanionImageBytes` box holding identical
+    /// `Data` (as happens after the store's 24-image LRU evicts and re-fetches) must keep showing
+    /// the thumbnail instead of going permanently blank because `.task(id: data)` did not re-run.
+    func testImageThumbnailFreshBoxWithIdenticalBytesDoesNotGoBlank() async throws {
+        let redData = Self.makeSolidBMP(red: 235, green: 20, blue: 20)
+        let sharedID = "same-bytes-img-\(UUID().uuidString)"
+        let sharedRef = "same-bytes-ref-\(UUID().uuidString)"
+        let firstBox = CompanionImageBytes(redData)
+        let freshBoxWithIdenticalData = CompanionImageBytes(redData)
+        XCTAssertFalse(firstBox === freshBoxWithIdenticalData)
+        XCTAssertEqual(firstBox.data, freshBoxWithIdenticalData.data)
+
+        let firstImage = CompanionMessageImage(id: sharedID, mediaRef: sharedRef, name: "photo.bmp", local: firstBox)
+        let refreshedImage = CompanionMessageImage(id: sharedID, mediaRef: sharedRef, name: "photo.bmp", local: freshBoxWithIdenticalData)
+
+        let (window, previous) = try makeKeyWindow(size: CGSize(width: 240, height: 240))
+        let host = UIHostingController(rootView: CompanionMessageImages(images: [firstImage]))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey()
+        }
+
+        let initialPixel = try await waitForRenderedCenterPixel(in: host.view, window: window) { $0.r > 180 && $0.b < 80 }
+        XCTAssertGreaterThan(initialPixel.r, 180)
+
+        // Swap in a distinct CompanionImageBytes instance carrying identical Data.
+        host.rootView = CompanionMessageImages(images: [refreshedImage])
+        try await pump(window, cycles: 15)
+        let refreshedPixel = try await waitForRenderedCenterPixel(in: host.view, window: window) { $0.r > 180 && $0.b < 80 }
+        XCTAssertGreaterThan(refreshedPixel.r, 180,
+                             "Fresh CompanionImageBytes with identical Data must keep rendering the image instead of going blank (got \(refreshedPixel))")
+        XCTAssertLessThan(refreshedPixel.b, 80)
+    }
+
     /// Verifies a burst of `invalidateChildLayout()` callbacks within one main-actor turn coalesces
     /// into a single `sizeThatFits` measurement on the child hosting controller.
     func testInvalidateChildLayoutCoalescesBurstIntoSingleMeasurement() async throws {
@@ -1584,6 +1619,8 @@ import ClubhouseTransport
         let anchorBefore = try XCTUnwrap(bookmark.viewport.frames["message:paused-90"])
         scrollView.setContentOffset(CGPoint(x: 0, y: max(0, anchorBefore.lowerBound - scrollView.adjustedContentInset.top)), animated: false)
         try await pump(window, cycles: 25)
+        XCTAssertFalse(bookmark.position.followsLatest,
+                       "Scrolling up mid-turn must pause following before testing idle trim")
         let offsetBeforeIdle = scrollView.contentOffset.y
         let anchorBeforeIdle = try XCTUnwrap(bookmark.viewport.frames["message:paused-90"])
 
@@ -1601,6 +1638,99 @@ import ClubhouseTransport
                        "Scrolled-up reader's anchor row must not shift when a turn goes idle")
         XCTAssertEqual(scrollView.contentOffset.y, offsetBeforeIdle, accuracy: 1.0,
                        "Scrolled-up reader's viewport offset must not jump when a turn goes idle")
+    }
+
+    /// Verifies the active-turn window-hold hard cap counts expanded **entries** (including multi-slice
+    /// assistant messages), not folded rows, so multi-slice rows followed by notices cannot grow the
+    /// mounted entry count far past `shownEntries + maxWindowHoldGrowth`.
+    func testWindowHoldEnforcesEntryCapWithMultiSliceRows() {
+        let target = CompanionPreviewService.target
+        let state = CompanionTranscriptSplitState()
+        let limit = CompanionTimelineWindow.pageSize
+
+        // Build ~50 assistant messages each expanding into >= 3 slices (~150 entries total) plus 1 live row.
+        let paragraph = String(repeating: "Multi-slice paragraph content for window hold entry cap testing. ", count: 14)
+        let multiSliceText = (1...5).map { "Section \($0)\n\n\(paragraph)" }.joined(separator: "\n\n")
+        let sampleSlices = CompanionMessageSlices.slices(messageID: "sample", text: multiSliceText, streaming: false)
+        XCTAssertGreaterThanOrEqual(sampleSlices.count, 3, "Each test message must expand into at least 3 slices")
+
+        let rowCountForBudget = max(1, limit / sampleSlices.count)
+        var rows: [CompanionTimelineRow] = (0..<rowCountForBudget).map { index in
+            .item(.message(.init(id: "ms-\(index)", role: .assistant, text: multiSliceText)))
+        }
+        rows.append(.item(.message(.init(id: "ms-live", role: .assistant, text: "Live", isStreaming: true))))
+
+        let initialWindow = CompanionTimelineWindow(rows: rows, limit: limit)
+        XCTAssertGreaterThanOrEqual(initialWindow.entries.count, limit)
+        _ = CompanionTranscriptSplit.split(initialWindow.entries, target: target, state: state, allowsWindowHold: true)
+        let heldID = state.activeTurnWindowStartID
+        XCTAssertEqual(heldID, initialWindow.entries.first?.id)
+
+        // Append 10 one-entry notices: still within `limit + maxWindowHoldGrowth` entries -> hold stays active.
+        for index in 0..<10 {
+            rows.append(.item(.notice(id: "ms-notice-\(index)", text: "Notice \(index)")))
+        }
+        XCTAssertEqual(
+            state.retainedWindowStartID(in: rows, target: target, limit: limit, followLatest: true, bookmarkEntryID: nil, allowsHold: true),
+            heldID
+        )
+
+        // Append 40 more one-entry notices: row count (~101) is STILL well below `limit + 32` (182),
+        // but expanded entry count (~201) exceeds `limit + maxWindowHoldGrowth` -> must trim!
+        for index in 10..<50 {
+            rows.append(.item(.notice(id: "ms-notice-\(index)", text: "Notice \(index)")))
+        }
+        XCTAssertLessThan(rows.count, limit + CompanionTranscriptSplitState.maxWindowHoldGrowth,
+                          "Precondition: folded row count must still be below entry cap to prove entry counting")
+        XCTAssertNil(
+            state.retainedWindowStartID(in: rows, target: target, limit: limit, followLatest: true, bookmarkEntryID: nil, allowsHold: true),
+            "Exceeding limit + maxWindowHoldGrowth expanded entries with multi-slice rows must release the hold"
+        )
+        XCTAssertNil(state.activeTurnWindowStartID)
+    }
+
+    /// Regression: calling `measureSize(forWidth: B)` followed by `viewDidLayoutSubviews()` restoring
+    /// width A must invalidate B's cached height so a subsequent `measureSize(forWidth: A)` never
+    /// returns width B's stale height.
+    func testMeasureSizeNeverReturnsWidthBHeightAfterViewDidLayoutSubviewsRestoresWidthA() async throws {
+        let store = CompanionStore(service: CompanionPreviewService())
+        let target = CompanionPreviewService.target
+        store.apply(.hosts(CompanionPreviewService.hosts(now: .now)))
+        await store.load(target)
+        let agent = try XCTUnwrap(store.agent(for: target))
+
+        let items: [CompanionTimelineItem] = (0..<12).map { index in
+            .message(.init(id: "mw-\(index)", role: index.isMultiple(of: 2) ? .user : .assistant,
+                           text: "Width-paired cached height regression message \(index) with enough text to wrap at 386 pt."))
+        }
+        store.apply(.timeline(target, items: items, sequence: 19_500, reset: true, sessionID: "measure-width-pair"))
+
+        let (window, previous) = try makeKeyWindow(size: CGSize(width: 430, height: 932))
+        let host = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }.environment(\.scenePhase, .active))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+        }
+
+        try await pump(window, cycles: 25)
+        let settledVC = try XCTUnwrap(findSettledHostController(in: host))
+
+        let widthA: CGFloat = 386
+        let widthB: CGFloat = 716
+        let heightA = settledVC.measureSize(forWidth: widthA).height
+        let heightB = settledVC.measureSize(forWidth: widthB).height
+        XCTAssertGreaterThan(heightA - heightB, 50, "Precondition: 386 pt layout must be taller than 716 pt layout")
+
+        // Simulate UIKit laying out the VC at width A right after measureSize(forWidth: B) cached heightB.
+        settledVC.view.bounds = CGRect(x: 0, y: 0, width: widthA, height: heightA)
+        settledVC.viewDidLayoutSubviews()
+
+        let remeasuredA = settledVC.measureSize(forWidth: widthA).height
+        XCTAssertEqual(remeasuredA, heightA, accuracy: 1.0,
+                       "measureSize(forWidth: A) after viewDidLayoutSubviews at width A must return A's height, not B's stale cached height")
     }
 
     private func findSettledHostController(in root: UIViewController) -> CompanionSettledHostViewController? {

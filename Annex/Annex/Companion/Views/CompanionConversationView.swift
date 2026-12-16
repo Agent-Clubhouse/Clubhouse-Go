@@ -770,7 +770,8 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
             limit: shownEntries,
             followLatest: followLatest,
             bookmarkEntryID: readingBookmark.position.entryID,
-            allowsHold: openingWindowStartID == nil && !entryState.recoveryIsVisible
+            allowsHold: openingWindowStartID == nil && !entryState.recoveryIsVisible,
+            deferred: renderPresentation
         )
         let window = openingWindowStartID.flatMap { CompanionTimelineWindow(rows: rows, startingAt: $0, limit: windowEndLimit ?? .max, deferred: renderPresentation, intent: renderIntent) }
             ?? CompanionTimelineWindow(rows: rows, limit: shownEntries, retaining: retainedWindowStart, deferred: renderPresentation, intent: renderIntent)

@@ -41,11 +41,11 @@ import ClubhouseTransport
     ///
     /// - While following an active turn (`followLatest && allowsHold`), holds `activeTurnWindowStartID`
     ///   so new mid-turn tool insertions do not evict `settled[0]` and rebuild the settled host, up to
-    ///   `maxWindowHoldGrowth` extra rows.
+    ///   `maxWindowHoldGrowth` extra mounted entries.
     /// - When the turn ends while following, clears the hold so the window trims cleanly back to `limit`.
     /// - When the user is scrolled up reading (`!followLatest`), never trims away the held prefix above
     ///   their viewport when the turn goes idle; instead preserves whichever of `bookmarkEntryID` and
-    ///   `activeTurnWindowStartID` lies earlier in `rows` (within the hard cap), trimming only once the
+    ///   `activeTurnWindowStartID` lies earlier in `rows` (within the hard entry cap), trimming only once the
     ///   reader returns to following at the bottom (or on explicit `Show earlier` / disconnect / reload).
     func retainedWindowStartID(
         in rows: [CompanionTimelineRow],
@@ -53,7 +53,8 @@ import ClubhouseTransport
         limit: Int,
         followLatest: Bool,
         bookmarkEntryID: String?,
-        allowsHold: Bool
+        allowsHold: Bool,
+        deferred: CompanionDeferredMarkdown.Presentation? = nil
     ) -> String? {
         if target != nextTarget {
             reset(for: nextTarget)
@@ -66,7 +67,16 @@ import ClubhouseTransport
             return followLatest ? nil : bookmarkEntryID
         }
         let heldRowIndex = rows.lastIndex { $0.contains(entryID: held) }
-        let withinCap = heldRowIndex.map { rows.count - $0 <= max(0, limit) + Self.maxWindowHoldGrowth } ?? false
+        let entryCap = max(0, limit) + Self.maxWindowHoldGrowth
+        let withinCap: Bool = {
+            guard let heldRowIndex else { return false }
+            var mountedEntries = 0
+            for index in stride(from: rows.count - 1, through: heldRowIndex, by: -1) {
+                mountedEntries += CompanionTimelineEntry.entries(for: [rows[index]], deferred: deferred).count
+                if mountedEntries > entryCap { return false }
+            }
+            return true
+        }()
         if !followLatest {
             guard withinCap, let heldRowIndex else {
                 activeTurnWindowStartID = nil
@@ -889,12 +899,14 @@ private struct CompanionSettledEnvironmentReader: View {
     private var lastStoreID: ObjectIdentifier?
     private var lastExpansionID: ObjectIdentifier?
     private var lastEnvironment: CompanionSettledEnvironmentSnapshot?
-    private var lastMeasuredWidth: CGFloat = 0
+    private var activeLayoutWidth: CGFloat = 0
+    /// Pairs the last measured height with the exact width it was measured at so a layout-width
+    /// transition can never return a cached height belonging to a different width.
+    private var cachedMeasuredSize: CGSize? = nil
     var expectedLayoutWidth: CGFloat {
-        if lastMeasuredWidth > 0 { return lastMeasuredWidth }
+        if activeLayoutWidth > 0 { return activeLayoutWidth }
         return viewIfLoaded?.bounds.width ?? 0
     }
-    private var cachedHeight: CGFloat = 0
     private var needsRemeasure: Bool = true
     private var pendingOuterResize: Bool = false
     private var pendingLayoutInvalidation: Bool = false
@@ -978,7 +990,11 @@ private struct CompanionSettledEnvironmentReader: View {
         super.viewDidLayoutSubviews()
         guard let hosting = hostingController else { return }
         if view.bounds.width > 0 {
-            lastMeasuredWidth = view.bounds.width
+            if let cached = cachedMeasuredSize, abs(cached.width - view.bounds.width) >= 0.5 {
+                cachedMeasuredSize = nil
+                needsRemeasure = true
+            }
+            activeLayoutWidth = view.bounds.width
         }
         let targetFrame = CGRect(origin: .zero, size: view.bounds.size)
         if hosting.view.frame != targetFrame || needsChildLayoutSync {
@@ -1039,12 +1055,12 @@ private struct CompanionSettledEnvironmentReader: View {
             hosting.rootView = root
             // Synchronously size and lay out in the same CoreAnimation transaction so tail -> settled
             // promotion produces <= 1 pt jump and immediately updates layout-derived reading frames.
-            let measureWidth = lastMeasuredWidth > 0 ? lastMeasuredWidth : view.bounds.width
+            let measureWidth = activeLayoutWidth > 0 ? activeLayoutWidth : view.bounds.width
             if measureWidth > 0 {
                 let measured = hosting.sizeThatFits(in: CGSize(width: measureWidth, height: .greatestFiniteMagnitude)).height
-                let previous = cachedHeight
-                lastMeasuredWidth = measureWidth
-                cachedHeight = measured
+                let previous = cachedMeasuredSize?.height ?? 0
+                activeLayoutWidth = measureWidth
+                cachedMeasuredSize = CGSize(width: measureWidth, height: measured)
                 needsRemeasure = false
                 hosting.view.frame = CGRect(x: 0, y: 0, width: measureWidth, height: measured)
                 hosting.view.layoutIfNeeded()
@@ -1060,15 +1076,15 @@ private struct CompanionSettledEnvironmentReader: View {
 
     func measureSize(forWidth width: CGFloat) -> CGSize {
         let clamped = max(1, width)
-        if !needsRemeasure, abs(clamped - lastMeasuredWidth) < 0.5, lastMeasuredWidth > 0 {
-            return CGSize(width: clamped, height: cachedHeight)
+        activeLayoutWidth = clamped
+        if !needsRemeasure, let cached = cachedMeasuredSize, abs(cached.width - clamped) < 0.5 {
+            return CGSize(width: clamped, height: cached.height)
         }
         guard let hosting = hostingController else {
             return CGSize(width: clamped, height: 0)
         }
         let measured = hosting.sizeThatFits(in: CGSize(width: clamped, height: .greatestFiniteMagnitude)).height
-        lastMeasuredWidth = clamped
-        cachedHeight = measured
+        cachedMeasuredSize = CGSize(width: clamped, height: measured)
         needsRemeasure = false
         return CGSize(width: clamped, height: measured)
     }
@@ -1096,8 +1112,8 @@ private struct CompanionSettledEnvironmentReader: View {
         Task { @MainActor [weak self] in
             guard let self else { return }
             self.pendingOuterResize = false
-            if let hosting = self.hostingController, self.lastMeasuredWidth > 0 {
-                let targetFrame = CGRect(x: 0, y: 0, width: self.lastMeasuredWidth, height: self.cachedHeight)
+            if let hosting = self.hostingController, let cached = self.cachedMeasuredSize, cached.width > 0 {
+                let targetFrame = CGRect(origin: .zero, size: cached)
                 if hosting.view.frame != targetFrame || self.needsChildLayoutSync {
                     self.needsChildLayoutSync = false
                     UIView.performWithoutAnimation {
@@ -1122,13 +1138,14 @@ private struct CompanionSettledEnvironmentReader: View {
             guard let self else { return }
             self.pendingLayoutInvalidation = false
             guard let hosting = self.hostingController else { return }
-            let width = self.lastMeasuredWidth > 0 ? self.lastMeasuredWidth : self.view.bounds.width
+            let width = self.activeLayoutWidth > 0 ? self.activeLayoutWidth : self.view.bounds.width
             guard width > 0 else { return }
             #if DEBUG
             self.layoutInvalidationMeasureCount += 1
             #endif
             let measured = hosting.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height
-            if abs(measured - self.cachedHeight) >= 0.5 {
+            let previousHeight = self.cachedMeasuredSize?.height ?? 0
+            if abs(measured - previousHeight) >= 0.5 {
                 self.noteChildLayoutHeightChanged(measured)
             } else {
                 UIView.performWithoutAnimation {
@@ -1140,8 +1157,10 @@ private struct CompanionSettledEnvironmentReader: View {
     }
 
     func noteChildLayoutHeightChanged(_ height: CGFloat) {
-        guard height >= 0, abs(height - cachedHeight) >= 0.5 else { return }
-        cachedHeight = height
+        let previousHeight = cachedMeasuredSize?.height ?? 0
+        guard height >= 0, abs(height - previousHeight) >= 0.5 else { return }
+        let width = activeLayoutWidth > 0 ? activeLayoutWidth : (viewIfLoaded?.bounds.width ?? 0)
+        cachedMeasuredSize = width > 0 ? CGSize(width: width, height: height) : nil
         needsRemeasure = true
         needsChildLayoutSync = true
         scheduleOuterResize()

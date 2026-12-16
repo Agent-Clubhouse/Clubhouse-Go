@@ -594,13 +594,17 @@ import UIKit
         UIPasteboard.general.string = "SENTINEL_BEFORE_COPY"
         let copyAction = app.buttons["Copy message"]
         var appeared = false
-        for _ in 0..<3 {
+        var attemptsUsed = 0
+        for attempt in 1...3 {
+            attemptsUsed = attempt
             settledMarker.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.9)
             if copyAction.waitForExistence(timeout: 3) {
                 appeared = true
                 break
             }
         }
+        XCTContext.runActivity(named: "Copy message menu appeared=\(appeared) after \(attemptsUsed) long-press attempt(s)") { _ in }
+        NSLog("SETTLED_COPY_LONG_PRESS appeared=%d attempts=%d", appeared ? 1 : 0, attemptsUsed)
         XCTAssertTrue(appeared, "Long-pressing a settled message while a reply streams must present the Copy message context menu")
         copyAction.tap()
         XCTAssertTrue(copyAction.waitForNonExistence(timeout: 3), "Copy message context menu must dismiss after tapping")

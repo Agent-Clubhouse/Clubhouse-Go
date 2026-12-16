@@ -133,7 +133,7 @@ private struct CompanionMessageImageTile: View {
     @Environment(\.companionContentPresenter) private var presenter
     @Environment(\.companionPalette) private var palette
     @Environment(\.companionSettledLayoutInvalidator) private var settledLayoutInvalidator
-    @State private var loaded: (data: Data, box: CompanionImageBytes?)?
+    @State private var loaded: (key: LoadTaskID, data: Data, box: CompanionImageBytes?)?
     /// Why the tile isn't showing a normal image, if it isn't (#1031).
     @State private var status: String?
 
@@ -142,6 +142,10 @@ private struct CompanionMessageImageTile: View {
         let mediaRef: String?
         let richContentAvailable: Bool
         let local: CompanionImageBytes?
+    }
+
+    private var currentLoadTaskID: LoadTaskID {
+        LoadTaskID(id: image.id, mediaRef: image.mediaRef, richContentAvailable: presenter?.richContentAvailable == true, local: image.local)
     }
 
     private var reference: CompanionContentReference? {
@@ -153,7 +157,8 @@ private struct CompanionMessageImageTile: View {
     private var displayed: (data: Data, box: CompanionImageBytes?)? {
         if let local = image.local { return (local.data, local) }
         if let cached = presenter?.resolvedCachedImage(image) { return cached }
-        return loaded
+        if let loaded, loaded.key == currentLoadTaskID { return (loaded.data, loaded.box) }
+        return nil
     }
 
     var body: some View {
@@ -183,13 +188,15 @@ private struct CompanionMessageImageTile: View {
         .accessibilityValue(status ?? "")
         .accessibilityHint(reference == nil ? "" : "Opens the image")
         .accessibilityIdentifier("companion-message-image")
-        .task(id: LoadTaskID(id: image.id, mediaRef: image.mediaRef, richContentAvailable: presenter?.richContentAvailable == true, local: image.local)) {
-            if let local = image.local { loaded = (local.data, local); return }
-            if let cached = presenter?.resolvedCachedImage(image) { loaded = cached; return }
+        .task(id: currentLoadTaskID) {
+            let taskKey = currentLoadTaskID
+            if let local = image.local { loaded = (taskKey, local.data, local); return }
+            if let cached = presenter?.resolvedCachedImage(image) { loaded = (taskKey, cached.data, cached.box); return }
+            loaded = nil
             let fetched = await presenter?.resolvedLoadImage(image)
             // The tile moved to other bytes mid-fetch: never show the stale fetch (#1031 review).
             guard !Task.isCancelled else { return }
-            loaded = fetched
+            loaded = fetched.map { (taskKey, $0.data, $0.box) }
             settledLayoutInvalidator?.invalidate()
         }
     }
@@ -242,6 +249,16 @@ struct CompanionImageThumbnail: View {
         "\(pixelSize):\(byteCount):\(digestHex)" as NSString
     }
 
+    private enum DecodeTaskID: Equatable {
+        case boxed(CompanionImageBytes, Int)
+        case raw(Data, Int)
+    }
+
+    private var decodeTaskID: DecodeTaskID {
+        if let bytesBox { return .boxed(bytesBox, pixelSize) }
+        return .raw(data, pixelSize)
+    }
+
     private var displayedImage: UIImage? {
         if let bytesBox {
             if decodedForBox === bytesBox, let image { return image }
@@ -265,7 +282,7 @@ struct CompanionImageThumbnail: View {
                     .accessibilityLabel(Self.undecodableDescription)
             } else { Color(palette.fill) }
         }
-        .task(id: data) {
+        .task(id: decodeTaskID) {
             if let bytesBox,
                let hex = Self.digestTable.object(forKey: bytesBox),
                let cached = Self.decodedCache.object(forKey: Self.contentCacheKey(pixelSize: pixelSize, byteCount: data.count, digestHex: hex as String)) {
