@@ -7050,6 +7050,219 @@ import ClubhouseTransport
         XCTAssertTrue(repopulated,
                       "invalidateChildLayout() must repopulate missing settledLocalFrames even when measured height is unchanged")
     }
+
+    /// Regression for strict `CompanionReadingMountRegistry.isOwner`, unconditional clear on active
+    /// `isVisibilityManaged == true` `.onDisappear`, and fenced `onAccessibilityFocusInSettled`.
+    func testStrictOwnershipUnconditionalManagedClearAndFencedVoiceOverFocus() async throws {
+        // Part 1: Unit contract — `isOwner` is strictly `active[key] == mountToken` (false when nil).
+        do {
+            let viewport = CompanionReadingViewport()
+            let key = ObjectIdentifier(viewport)
+            let m1Token = CompanionReadingMountRegistry.makeToken()
+            let prewarmToken = CompanionReadingMountRegistry.makeToken()
+            defer {
+                CompanionReadingMountRegistry.release(viewport: viewport, mountToken: m1Token)
+                CompanionReadingMountRegistry.release(viewport: viewport, mountToken: prewarmToken)
+            }
+
+            XCTAssertNil(CompanionReadingMountRegistry.active[key])
+            XCTAssertFalse(CompanionReadingMountRegistry.isOwner(of: viewport, mountToken: m1Token),
+                           "Unclaimed viewport must not report an unmounted token as owner")
+            XCTAssertFalse(CompanionReadingMountRegistry.isOwner(of: viewport, mountToken: prewarmToken),
+                           "Unclaimed viewport must not report a prewarmer token as owner")
+
+            CompanionReadingMountRegistry.claim(viewport: viewport, mountToken: m1Token)
+            XCTAssertTrue(CompanionReadingMountRegistry.isOwner(of: viewport, mountToken: m1Token))
+            XCTAssertFalse(CompanionReadingMountRegistry.isOwner(of: viewport, mountToken: prewarmToken))
+
+            XCTAssertTrue(CompanionReadingMountRegistry.release(viewport: viewport, mountToken: m1Token))
+            XCTAssertNil(CompanionReadingMountRegistry.active[key])
+            XCTAssertFalse(CompanionReadingMountRegistry.isOwner(of: viewport, mountToken: m1Token),
+                           "Released mount must not remain owner when active[key] == nil")
+            XCTAssertFalse(CompanionReadingMountRegistry.isOwner(of: viewport, mountToken: prewarmToken),
+                           "Non-override prewarmer must not become owner when active[key] == nil")
+            XCTAssertFalse(CompanionReadingMountRegistry.claim(viewport: viewport, mountToken: m1Token),
+                           "Late teardown body re-evaluation must not re-claim a released mount")
+            XCTAssertNil(CompanionReadingMountRegistry.active[key])
+            XCTAssertFalse(CompanionReadingMountRegistry.claim(viewport: viewport, mountToken: m1Token, allowReappear: true))
+            XCTAssertTrue(CompanionReadingMountRegistry.isOwner(of: viewport, mountToken: m1Token),
+                          "Genuine .onAppear (allowReappear: true) must reclaim when unclaimed")
+            XCTAssertTrue(CompanionReadingMountRegistry.release(viewport: viewport, mountToken: m1Token))
+        }
+
+        // Part 2: Hosted proof for non-override prewarmer on unclaimed viewport, `isVisibilityManaged == true`
+        // active vs. superseded `.onDisappear`, and fenced `onAccessibilityFocusInSettled`.
+        let service = NativeTopArchiveHeaderMockService()
+        let store = CompanionStore(service: service)
+        let target = CompanionPreviewService.target
+        let hosts = CompanionPreviewService.hosts(now: .now)
+        store.apply(.hosts(hosts))
+        await store.load(target)
+        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+
+        let settledItems = store.conversation(for: target).items.map { item -> CompanionTimelineItem in
+            guard case .message(var message) = item, message.isStreaming else { return item }
+            message.isStreaming = false
+            return .message(message)
+        }
+        store.apply(.timeline(target, items: settledItems, sequence: 87_000, reset: true,
+                              sessionID: store.conversation(for: target).sessionID))
+
+        let (window, previous) = try makeKeyWindow()
+        let rootVC = UIViewController()
+        window.rootViewController = rootVC
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+            store.stop()
+        }
+
+        func attachChild(_ view: some View) -> UIViewController {
+            let child = UIHostingController(rootView: view)
+            rootVC.addChild(child)
+            child.view.frame = rootVC.view.bounds
+            child.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            rootVC.view.addSubview(child.view)
+            child.didMove(toParent: rootVC)
+            return child
+        }
+        func detachChild(_ child: UIViewController) {
+            child.willMove(toParent: nil)
+            child.view.removeFromSuperview()
+            child.removeFromParent()
+        }
+
+        let bookmark = store.readingBookmark(for: target)
+        let viewportKey = ObjectIdentifier(bookmark.viewport)
+        XCTAssertNil(CompanionReadingMountRegistry.active[viewportKey])
+
+        // 2a. Non-override prewarmer against an unclaimed viewport must not populate shared viewport geometry.
+        let unclaimedPrewarm = attachChild(
+            CompanionConversationView(store: store, agent: agent, isPrewarming: true)
+                .environment(\.scenePhase, .active)
+        )
+        try await pump(window, cycles: 10)
+        XCTAssertNil(CompanionReadingMountRegistry.active[viewportKey],
+                     "Non-override prewarmer must never claim an unclaimed shared viewport")
+        XCTAssertNil(bookmark.viewport.metrics,
+                     "Non-override prewarmer must not write metrics to an unclaimed shared viewport")
+        XCTAssertNil(bookmark.viewport.nativeMetrics,
+                     "Non-override prewarmer must not write nativeMetrics to an unclaimed shared viewport")
+        XCTAssertTrue(bookmark.viewport.frames.isEmpty,
+                      "Non-override prewarmer must not write frames to an unclaimed shared viewport")
+        XCTAssertFalse(bookmark.viewport.hasInitialized,
+                       "Non-override prewarmer must not initialize an unclaimed shared viewport")
+        detachChild(unclaimedPrewarm)
+        try await pump(window, cycles: 4)
+
+        // 2b. `isVisibilityManaged == true` disappearing as the active owner clears stale geometry,
+        //     and a late `onAccessibilityFocusInSettled` callback on the released mount is ignored.
+        let managedM1 = attachChild(
+            NavigationStack {
+                CompanionConversationView(store: store, agent: agent, isVisible: true)
+            }.environment(\.scenePhase, .active)
+        )
+        let m1Ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return bookmark.viewport.hasInitialized
+                && !bookmark.viewport.frames.isEmpty
+                && (bookmark.viewport.metrics != nil || bookmark.viewport.nativeMetrics != nil)
+                && CompanionReadingMountRegistry.active[viewportKey] != nil
+        }
+        XCTAssertTrue(m1Ready, "Managed M1 must initialize and claim the shared viewport")
+        let m1SettledVC = try XCTUnwrap(findSettledHostController(in: managedM1))
+        let m1FocusCallback = try XCTUnwrap(m1SettledVC.onAccessibilityFocusInSettled)
+
+        detachChild(managedM1)
+        let m1Released = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return CompanionReadingMountRegistry.active[viewportKey] == nil
+        }
+        XCTAssertTrue(m1Released, "Managed M1 must release ownership on disappear")
+        XCTAssertNil(bookmark.viewport.metrics,
+                     "Active isVisibilityManaged mount disappearing must clear stale metrics")
+        XCTAssertNil(bookmark.viewport.nativeMetrics,
+                     "Active isVisibilityManaged mount disappearing must clear stale nativeMetrics")
+        XCTAssertTrue(bookmark.viewport.frames.isEmpty,
+                      "Active isVisibilityManaged mount disappearing must clear stale frames")
+        XCTAssertNil(bookmark.viewport.frameContentHeight,
+                     "Active isVisibilityManaged mount disappearing must clear stale frameContentHeight")
+
+        // Late VoiceOver focus callback on released M1 (active[key] == nil) must be ignored.
+        let sentinelPosition = CompanionReadingPosition(
+            followsLatest: true,
+            entryID: "message:sentinel",
+            distanceFromEntry: 7,
+            offset: 42,
+            shownEntries: 300
+        )
+        bookmark.position = sentinelPosition
+        m1FocusCallback(.revealed(normalizedOffset: 333))
+        m1FocusCallback(.pausedInPlace(liveNormalizedOffset: 222))
+        XCTAssertEqual(bookmark.position, sentinelPosition,
+                       "onAccessibilityFocusInSettled must be ignored when mount no longer owns readingViewport")
+
+        // 2c. Superseded `isVisibilityManaged == true` mount: late disappear after M2 claimed must NOT
+        //     clear M2's geometry, and superseded M1's VoiceOver focus callback must not mutate M2's bookmark.
+        let managedM1B = attachChild(
+            NavigationStack {
+                CompanionConversationView(store: store, agent: agent, isVisible: true)
+            }.environment(\.scenePhase, .active)
+        )
+        let m1BReady = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return bookmark.viewport.hasInitialized
+                && !bookmark.viewport.frames.isEmpty
+                && CompanionReadingMountRegistry.active[viewportKey] != nil
+        }
+        XCTAssertTrue(m1BReady)
+        let m1BToken = try XCTUnwrap(CompanionReadingMountRegistry.active[viewportKey])
+        let m1BFocusCallback = try XCTUnwrap(findSettledHostController(in: managedM1B)?.onAccessibilityFocusInSettled)
+
+        // Mount M2 while M1B is still attached so M2 supersedes M1B before M1B's `.onDisappear`.
+        let managedM2 = attachChild(
+            NavigationStack {
+                CompanionConversationView(store: store, agent: agent, isVisible: true)
+            }.environment(\.scenePhase, .active)
+        )
+        let m2Ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            guard let active = CompanionReadingMountRegistry.active[viewportKey], active != m1BToken else {
+                return false
+            }
+            return bookmark.viewport.hasInitialized
+                && !bookmark.viewport.frames.isEmpty
+                && (bookmark.viewport.metrics != nil || bookmark.viewport.nativeMetrics != nil)
+        }
+        XCTAssertTrue(m2Ready, "M2 must supersede M1B and populate fresh geometry")
+        let m2Token = try XCTUnwrap(CompanionReadingMountRegistry.active[viewportKey])
+        let m2PositionBeforeLateFocus = bookmark.position
+
+        // Superseded M1B VoiceOver focus callback must be ignored while M2 owns the viewport.
+        m1BFocusCallback(.revealed(normalizedOffset: 777))
+        m1BFocusCallback(.pausedInPlace(liveNormalizedOffset: 555))
+        XCTAssertEqual(bookmark.position, m2PositionBeforeLateFocus,
+                       "Superseded mount's onAccessibilityFocusInSettled must not mutate M2's bookmark")
+
+        // Late disappear of superseded M1B must NOT clear M2's geometry or release M2's ownership.
+        detachChild(managedM1B)
+        try await pump(window, cycles: 8)
+        XCTAssertEqual(CompanionReadingMountRegistry.active[viewportKey], m2Token,
+                       "Superseded M1B disappear must not release M2's ownership")
+        XCTAssertFalse(bookmark.viewport.frames.isEmpty,
+                       "Superseded M1B disappear must not clear M2's frames")
+        XCTAssertTrue(bookmark.viewport.metrics != nil || bookmark.viewport.nativeMetrics != nil,
+                      "Superseded M1B disappear must not clear M2's metrics")
+
+        detachChild(managedM2)
+        let m2Released = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return CompanionReadingMountRegistry.active[viewportKey] == nil
+        }
+        XCTAssertTrue(m2Released)
+    }
 }
 
 // MARK: - Test Helpers

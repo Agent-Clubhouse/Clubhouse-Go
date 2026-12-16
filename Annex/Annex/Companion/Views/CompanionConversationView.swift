@@ -895,6 +895,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                         freezeUnconfirmedStatRevision: freezeUnconfirmedStat,
                         onChildHeightChanged: { settledHeightVersion &+= 1 },
                         onAccessibilityFocusInSettled: { focus in
+                            guard ownsReadingViewport else { return }
                             let wasFollowing = followLatest
                             setFollowing(false, reason: .nativeUpward)
                             switch focus {
@@ -1468,7 +1469,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         }
         .onAppear {
             if !isPrewarming {
-                CompanionReadingMountRegistry.claim(viewport: viewport, mountToken: mountToken)
+                CompanionReadingMountRegistry.claim(viewport: viewport, mountToken: mountToken, allowReappear: true)
             }
             if ownsReadingViewport {
                 frameSink.bind(
@@ -1487,14 +1488,12 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
             #endif
             hasInitializedMount = false
             splitState.reset(for: target)
-            // TabView can deliver an old disappear after the new transcript's frame preferences. A managed tab
-            // clears on the parent's visibility change instead, so that late callback cannot erase fresh geometry.
-            // On a quick back-and-reopen push, fence against a stale disappear clearing the new mount's restoration.
+            // Monotonic registry ownership fences late TabView/navigation disappears after a newer mount has
+            // already claimed the shared viewport; when this mount is still the active owner, always clear
+            // stale geometry and visibility so a subsequent mount cannot inherit it.
             if !isPrewarming, CompanionReadingMountRegistry.release(viewport: viewport, mountToken: mountToken) {
-                if !isVisibilityManaged {
-                    viewport.clearGeometry()
-                    viewportVisibility.reset()
-                }
+                viewport.clearGeometry()
+                viewportVisibility.reset()
             }
             frameSink.unbind()
         }
@@ -2426,6 +2425,8 @@ struct CompanionReadingMountToken: Equatable, Hashable {
     private static var nextGeneration: UInt64 = 0
     static var active: [ObjectIdentifier: CompanionReadingMountToken] = [:]
     private static var activeSinks: [ObjectIdentifier: WeakSinkBinding] = [:]
+    private static var releasedTokenSet: Set<UUID> = []
+    private static var releasedTokenOrder: [UUID] = []
 
     static func makeToken() -> CompanionReadingMountToken {
         nextGeneration &+= 1
@@ -2433,10 +2434,23 @@ struct CompanionReadingMountToken: Equatable, Hashable {
     }
 
     /// Claims ownership of `viewport` for `mountToken` iff no newer mount currently owns it.
+    /// A token that has already been released on `.onDisappear` cannot re-claim from a late
+    /// teardown `body` pass unless `allowReappear` is true (genuine `.onAppear`).
     /// Immediately unbinds any previously bound sink on `viewport` when ownership changes.
     /// Returns `true` if `viewport` was previously owned by an older mount.
     @discardableResult
-    static func claim(viewport: CompanionReadingViewport, mountToken: CompanionReadingMountToken) -> Bool {
+    static func claim(
+        viewport: CompanionReadingViewport,
+        mountToken: CompanionReadingMountToken,
+        allowReappear: Bool = false
+    ) -> Bool {
+        if releasedTokenSet.contains(mountToken.id) {
+            guard allowReappear else { return false }
+            releasedTokenSet.remove(mountToken.id)
+            if let index = releasedTokenOrder.firstIndex(of: mountToken.id) {
+                releasedTokenOrder.remove(at: index)
+            }
+        }
         let key = ObjectIdentifier(viewport)
         if let current = active[key] {
             guard current != mountToken else { return false }
@@ -2455,7 +2469,7 @@ struct CompanionReadingMountToken: Equatable, Hashable {
     }
 
     static func isOwner(of viewport: CompanionReadingViewport, mountToken: CompanionReadingMountToken) -> Bool {
-        active[ObjectIdentifier(viewport)].map { $0 == mountToken } ?? true
+        active[ObjectIdentifier(viewport)] == mountToken
     }
 
     /// Registers `sink` as the active layout sink for `viewport`.
@@ -2507,9 +2521,17 @@ struct CompanionReadingMountToken: Equatable, Hashable {
         return true
     }
 
-    /// Releases ownership if `mountToken` is still the active owner.
+    /// Releases ownership if `mountToken` is still the active owner, and marks `mountToken`
+    /// as released so a teardown `body` re-evaluation cannot re-claim an unclaimed viewport.
     @discardableResult
     static func release(viewport: CompanionReadingViewport, mountToken: CompanionReadingMountToken) -> Bool {
+        if releasedTokenSet.insert(mountToken.id).inserted {
+            releasedTokenOrder.append(mountToken.id)
+            if releasedTokenOrder.count > 256 {
+                let evicted = releasedTokenOrder.removeFirst()
+                releasedTokenSet.remove(evicted)
+            }
+        }
         let key = ObjectIdentifier(viewport)
         guard active[key] == mountToken else { return false }
         active.removeValue(forKey: key)
