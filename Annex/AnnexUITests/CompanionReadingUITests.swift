@@ -578,4 +578,24 @@ import UIKit
         XCTAssertFalse(latest.exists)
         screenshot(app, "Latest follows the streaming tail")
     }
+
+    func testLongPressOnSettledMessageSelectsAndCopiesWhileStreaming() {
+        let app = launchApp(["--companion-preview", "--companion-preview-reading", "--companion-preview-stream"], attempts: 1)
+        openRiver(app)
+        let viewport = transcriptViewport(app)
+        let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: viewport.minX + 8, dy: viewport.minY + 40))
+        start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: viewport.height * 0.55)),
+                    withVelocity: .slow, thenHoldForDuration: 0.2)
+        let markers = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Reading marker '")).allElementsBoundByIndex
+        guard let settledMarker = markers.first(where: { pixelContains(transcriptViewport(app), $0.frame) && $0.isHittable }) else {
+            return XCTFail("Expected a visible hittable settled Reading marker while streaming")
+        }
+        settledMarker.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.9)
+        let appeared = app.menuItems["Copy"].waitForExistence(timeout: 4) || app.buttons["Copy"].waitForExistence(timeout: 2)
+        XCTAssertTrue(appeared, "Long-pressing a settled message while a reply streams must present the system Copy menu")
+        let copyAction = app.menuItems["Copy"].exists ? app.menuItems["Copy"] : app.buttons["Copy"]
+        if copyAction.exists && copyAction.isHittable {
+            copyAction.tap()
+        }
+    }
 }

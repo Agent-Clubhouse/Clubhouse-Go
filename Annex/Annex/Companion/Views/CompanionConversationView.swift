@@ -1049,6 +1049,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                 readingScrollPosition.scrollTo(y: offset)
             })
             CompanionReadingRestoreProbe.latestController?(target, { jump(to: nil, forward: true, proxy: proxy) })
+            CompanionReadingRestoreProbe.stopJumpController?(target, { id, forward in jump(to: id, forward: forward, proxy: proxy) })
         }
         .accessibilityValue("Following: \(followLatest ? 1 : 0); pauses: \(followPauseCount); decelerated: \(followSawDeceleration ? 1 : 0)", isEnabled: tracesFollow)
         #endif
@@ -1329,12 +1330,14 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
     }
 
     private func jump(stops: [String], forward: Bool, proxy: ScrollViewProxy) {
+        frameSink.commitPending(to: readingViewport)
         let offset = readingViewport.metrics?.normalizedOffset ?? readingBookmark.position.offset
         jump(to: CompanionAssistantNavigation.destination(in: stops, frames: readingViewport.frames,
                                                           viewportTop: offset, forward: forward), forward: forward, proxy: proxy)
     }
 
     private func jump(to id: String?, forward: Bool, proxy: ScrollViewProxy) {
+        frameSink.commitPending(to: readingViewport)
         guard let id else {
             if !forward { showEarlier(in: store.timelineRows(for: target)) }
             else {
@@ -1347,12 +1350,25 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
             return
         }
         setFollowing(false, reason: .messageJump)
-        if let frame = readingViewport.frames[id] {
+        let resolvedFrameID: String = {
+            if readingViewport.frames[id] != nil { return id }
+            if let sliced = settledCache.entries.first(where: { $0.rowID == id || $0.frameIDs.contains(id) }) {
+                return sliced.id
+            }
+            return id
+        }()
+        if let frame = readingViewport.frames[resolvedFrameID] {
             let maxOffset = readingViewport.metrics?.maximumOffset ?? .greatestFiniteMagnitude
             let targetOffset = min(max(0, frame.lowerBound), max(0, maxOffset))
+            let saved = CompanionReadingPosition(followsLatest: false, entryID: resolvedFrameID,
+                offset: targetOffset, shownEntries: shownEntries)
+            readingBookmark.position = saved
+            readingViewport.holdForScroll()
+            readingViewport.restoreOffset = targetOffset
             readingScrollPosition.scrollTo(y: targetOffset)
-        } else if settledCache.rowSnapshots[id] != nil {
-            let saved = CompanionReadingPosition(followsLatest: false, entryID: id,
+        } else if settledCache.rowSnapshots[resolvedFrameID] != nil
+            || settledCache.entries.contains(where: { $0.id == id || $0.rowID == id || $0.frameIDs.contains(id) }) {
+            let saved = CompanionReadingPosition(followsLatest: false, entryID: resolvedFrameID,
                 offset: readingBookmark.position.offset, shownEntries: shownEntries)
             readingBookmark.position = saved
             readingViewport.isRestoring = true
@@ -1982,6 +1998,8 @@ private struct CompanionRecoveryPresentationID: Hashable {
     static var positionController: ((CompanionTarget, @escaping (Double) -> Void) -> Void)?
     /// The Latest control's action, for hosted tests.
     static var latestController: ((CompanionTarget, @escaping () -> Void) -> Void)?
+    /// Previous/Next stop jump action, for hosted tests (Refs #1313).
+    static var stopJumpController: ((CompanionTarget, @escaping (String?, Bool) -> Void) -> Void)?
 }
 #endif
 

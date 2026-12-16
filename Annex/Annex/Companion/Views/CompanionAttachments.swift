@@ -148,9 +148,22 @@ private struct CompanionMessageImageTile: View {
     }
 
     var body: some View {
+        #if DEBUG
+        let _ = {
+            if let probe = CompanionSettledEnvironmentProbe.onSettledImageTile, let ref = reference, let presenter {
+                probe(image.id) { presenter.open(ref) }
+            }
+        }()
+        #endif
         Button { if let reference { presenter?.open(reference) } } label: {
             Group {
-                if let bytes = displayedData { CompanionImageThumbnail(data: bytes, onStatus: { status = $0 }) } else { placeholder }
+                if let bytes = displayedData {
+                    CompanionImageThumbnail(
+                        data: bytes,
+                        cacheIdentity: "\(image.id):\(image.mediaRef ?? ""):\(bytes.count)",
+                        onStatus: { status = $0 }
+                    )
+                } else { placeholder }
             }
             .frame(width: 96, height: 96)
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -195,20 +208,30 @@ struct CompanionImageThumbnail: View {
     }()
     let data: Data
     var pixelSize = 300
+    /// Stable O(1) cache key supplied by message image tiles so `body` never hashes raw bytes on `@MainActor`.
+    var cacheIdentity: String? = nil
     /// Reports why the thumbnail isn't a normal image (undecodable, or a too-large GIF shown still); nil otherwise.
     var onStatus: ((String?) -> Void)? = nil
     @State private var image: UIImage?
     @State private var failed = false
     @Environment(\.companionPalette) private var palette
 
-    private nonisolated static func cacheKey(for data: Data, pixelSize: Int) -> NSString {
+    private nonisolated static func contentHashKey(for data: Data, pixelSize: Int) -> NSString {
         let digest = SHA256.hash(data: data)
         let hex = digest.map { String(format: "%02x", $0) }.joined()
         return "\(pixelSize):\(data.count):\(hex)" as NSString
     }
 
+    private var fastCacheKey: NSString? {
+        cacheIdentity.map { "\(pixelSize):\($0)" as NSString }
+    }
+
     private var displayedImage: UIImage? {
-        image ?? Self.decodedCache.object(forKey: Self.cacheKey(for: data, pixelSize: pixelSize))
+        if let image { return image }
+        if let fastKey = fastCacheKey {
+            return Self.decodedCache.object(forKey: fastKey)
+        }
+        return nil
     }
 
     var body: some View {
@@ -224,24 +247,29 @@ struct CompanionImageThumbnail: View {
             } else { Color(palette.fill) }
         }
         .task(id: data) {
-            let key = Self.cacheKey(for: data, pixelSize: pixelSize)
-            if let cached = Self.decodedCache.object(forKey: key) {
+            if let fastKey = fastCacheKey, let cached = Self.decodedCache.object(forKey: fastKey) {
                 image = cached
                 failed = false
                 onStatus?(Self.status(for: cached))
                 return
             }
-            let data = data, size = pixelSize
-            let decoded = await Task.detached(priority: .userInitiated) { Self.decode(data, maxPixelSize: size) }.value
+            let data = data, size = pixelSize, fastKey = fastCacheKey
+            let result: (key: NSString, decoded: UIImage?) = await Task.detached(priority: .userInitiated) {
+                let resolvedKey = fastKey ?? Self.contentHashKey(for: data, pixelSize: size)
+                if fastKey == nil, let cached = Self.decodedCache.object(forKey: resolvedKey) {
+                    return (resolvedKey, cached)
+                }
+                return (resolvedKey, Self.decode(data, maxPixelSize: size))
+            }.value
             // A newer image replaced this one mid-decode: never show the stale result (#1031).
             guard !Task.isCancelled else { return }
-            if let decoded {
+            if let decoded = result.decoded {
                 let cost = Int(decoded.size.width * decoded.scale * decoded.size.height * decoded.scale * 4)
-                Self.decodedCache.setObject(decoded, forKey: key, cost: max(1, cost))
+                Self.decodedCache.setObject(decoded, forKey: result.key, cost: max(1, cost))
             }
-            image = decoded
-            failed = decoded == nil
-            onStatus?(Self.status(for: decoded))
+            image = result.decoded
+            failed = result.decoded == nil
+            onStatus?(Self.status(for: result.decoded))
         }
     }
 

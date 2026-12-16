@@ -74,31 +74,11 @@ enum CompanionTranscriptSplit {
             state?.reset(for: target)
             return Result(settled: [], tail: entries)
         }
-        var tailStart = entries.count - 1
-        var hasTrailingLive = isLiveTailEntry(entries[tailStart])
-        // Include any contiguous trailing live entries (e.g. running tools + streaming reply).
-        while tailStart > 0 && isLiveTailEntry(entries[tailStart - 1]) {
-            tailStart -= 1
-            hasTrailingLive = true
-        }
-        // If there is a live entry just before a trailing completed/resolved item (e.g. a live reply
-        // followed by a completed tool or approval), keep from the earliest trailing live entry.
-        if !hasTrailingLive {
-            var probe = tailStart - 1
-            var steps = 0
-            while probe >= 0 && steps < 4 {
-                if isLiveTailEntry(entries[probe]) {
-                    hasTrailingLive = true
-                    tailStart = probe
-                    while tailStart > 0 && isLiveTailEntry(entries[tailStart - 1]) {
-                        tailStart -= 1
-                    }
-                    break
-                }
-                probe -= 1
-                steps += 1
-            }
-        }
+        // Guarantee that NO live entry (streaming slice or running tool) ever enters the settled host,
+        // regardless of how many non-live entries (e.g. >= 5 coalesced routed parts) follow it.
+        let earliestLiveIndex = entries.firstIndex(where: isLiveTailEntry)
+        let hasTrailingLive = earliestLiveIndex != nil
+        var tailStart = earliestLiveIndex ?? (entries.count - 1)
         // Mid-turn stability: if we were already in a live turn and remain in one, hold the turn's
         // starting tail row so a tool transitioning `running -> completed` mid-turn does not promote
         // and rebuild the settled hosting controller.
@@ -502,8 +482,6 @@ struct CompanionSettledVStackLayout: Layout {
         var sizes: [CGSize] = []
         var totalHeight: CGFloat = 0
         var width: CGFloat = -1
-        var expansionVersion: UInt64 = 0
-        var invalidatorVersion: UInt64 = 0
     }
 
     func makeCache(subviews: Subviews) -> Cache { Cache() }
@@ -514,16 +492,6 @@ struct CompanionSettledVStackLayout: Layout {
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         let width = proposal.width ?? 0
-        let (expansionVersion, invalidatorVersion) = MainActor.assumeIsolated {
-            (expansion.layoutVersion, heightObserver.layoutGeneration)
-        }
-        if cache.sizes.count == subviews.count,
-           abs(cache.width - width) < 0.5,
-           width > 0,
-           cache.expansionVersion == expansionVersion,
-           cache.invalidatorVersion == invalidatorVersion {
-            return CGSize(width: width, height: cache.totalHeight)
-        }
         let childProposal = ProposedViewSize(width: proposal.width, height: nil)
         var sizes: [CGSize] = []
         sizes.reserveCapacity(subviews.count)
@@ -535,9 +503,7 @@ struct CompanionSettledVStackLayout: Layout {
         }
         cache.sizes = sizes
         cache.totalHeight = total
-        cache.width = width
-        cache.expansionVersion = expansionVersion
-        cache.invalidatorVersion = invalidatorVersion
+        cache.width = width > 0 ? width : -1
         return CGSize(width: proposal.width ?? (sizes.map(\.width).max() ?? 0), height: total)
     }
 
@@ -546,14 +512,9 @@ struct CompanionSettledVStackLayout: Layout {
         var y = bounds.minY
         var localFrames: [String: ClosedRange<Double>] = [:]
         localFrames.reserveCapacity(subviews.count)
-        let (expansionVersion, invalidatorVersion) = MainActor.assumeIsolated {
-            (expansion.layoutVersion, heightObserver.layoutGeneration)
-        }
         let reuseCache = cache.sizes.count == subviews.count
             && abs(cache.width - bounds.width) < 0.5
             && bounds.width > 0
-            && cache.expansionVersion == expansionVersion
-            && cache.invalidatorVersion == invalidatorVersion
         for (index, subview) in subviews.enumerated() {
             let size = reuseCache ? cache.sizes[index] : subview.sizeThatFits(childProposal)
             let localMinY = Double(y - bounds.minY)
@@ -564,6 +525,8 @@ struct CompanionSettledVStackLayout: Layout {
             subview.place(at: CGPoint(x: bounds.minX, y: y), anchor: .topLeading, proposal: ProposedViewSize(width: bounds.width, height: size.height))
             y += size.height
         }
+        // Single-pass handoff from `sizeThatFits` -> `placeSubviews`; never reuse stale sizes across later passes.
+        cache.width = -1
         let totalHeight = y - bounds.minY
         MainActor.assumeIsolated {
             sink.updateSettled(localFrames: localFrames)
@@ -662,6 +625,7 @@ struct CompanionSettledEnvironmentRefs {
         var hasViewportVisibility: Bool
     }
     static var onSettledRow: (@MainActor (Observed, @escaping @MainActor (URL) -> Void) -> Void)?
+    static var onSettledImageTile: (@MainActor (_ imageID: String, _ open: @escaping @MainActor () -> Void) -> Void)?
     static var onHostLifecycle: (@MainActor (_ event: String, _ hasParentVC: Bool, _ childHasParent: Bool) -> Void)?
     static var onHostUpdate: (@MainActor (_ settledRevision: UInt64) -> Void)?
 }
@@ -952,6 +916,10 @@ private struct CompanionSettledEnvironmentReader: View {
         lastExpansionID = expansionID
         lastEnvironment = environment
         needsRemeasure = true
+        // Invalidate `CompanionSettledVStackLayout`'s height cache whenever environment or settled
+        // inputs change so environment-only updates (Dynamic Type, Bold Text, late file-stat chips,
+        // sender renames) remeasure at unchanged width instead of reusing stale row heights.
+        heightObserver.layoutGeneration &+= 1
 
         #if DEBUG
         CompanionSettledEnvironmentProbe.onHostUpdate?(revision)
@@ -983,6 +951,7 @@ private struct CompanionSettledEnvironmentReader: View {
                 hosting.view.layoutIfNeeded()
                 if abs(measured - previous) >= 0.5 {
                     view.invalidateIntrinsicContentSize()
+                    scheduleOuterResize()
                 }
             } else {
                 view.invalidateIntrinsicContentSize()
@@ -1009,8 +978,12 @@ private struct CompanionSettledEnvironmentReader: View {
         _ environment: CompanionSettledEnvironmentSnapshot,
         to hosting: UIHostingController<CompanionSettledHostedRoot>
     ) {
-        // UIKit's UITraitCollection overrides `.environment(\.legibilityWeight, ...)` inside a child
-        // `UIHostingController` unless `traitOverrides.legibilityWeight` is synchronized explicitly.
+        // Sync UIKit trait overrides with the bridged SwiftUI environment so UIKit-backed context
+        // menus, text-selection callouts/handles, RTL layout, Dynamic Type, and Bold Text stay
+        // consistent inside the child `UIHostingController`.
+        hosting.traitOverrides.userInterfaceStyle = (environment.colorScheme == .dark) ? .dark : .light
+        hosting.traitOverrides.layoutDirection = (environment.layoutDirection == .rightToLeft) ? .rightToLeft : .leftToRight
+        hosting.traitOverrides.preferredContentSizeCategory = UIContentSizeCategory(environment.dynamicTypeSize)
         if let weight = environment.legibilityWeight {
             hosting.traitOverrides.legibilityWeight = (weight == .bold) ? .bold : .regular
         } else {
@@ -1018,19 +991,35 @@ private struct CompanionSettledEnvironmentReader: View {
         }
     }
 
+    private func scheduleOuterResize() {
+        guard !pendingOuterResize else { return }
+        pendingOuterResize = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.pendingOuterResize = false
+            self.view.invalidateIntrinsicContentSize()
+            self.onChildHeightChanged?()
+        }
+    }
+
     func invalidateChildLayout() {
         heightObserver.layoutGeneration &+= 1
-        guard let hosting = hostingController else { return }
-        let width = lastMeasuredWidth > 0 ? lastMeasuredWidth : view.bounds.width
-        guard width > 0 else {
-            needsRemeasure = true
-            return
-        }
-        let measured = hosting.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height
-        if abs(measured - cachedHeight) >= 0.5 {
-            noteChildLayoutHeightChanged(measured)
-        } else {
-            needsRemeasure = true
+        needsRemeasure = true
+        // Defer remeasurement one main-actor turn so `@State` updates (e.g. an HTML thumbnail finishing
+        // inside a settled chip) commit to SwiftUI before `hosting.sizeThatFits` measures the new height.
+        Task { @MainActor [weak self] in
+            guard let self, let hosting = self.hostingController else { return }
+            let width = self.lastMeasuredWidth > 0 ? self.lastMeasuredWidth : self.view.bounds.width
+            guard width > 0 else { return }
+            let measured = hosting.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height
+            if abs(measured - self.cachedHeight) >= 0.5 {
+                self.noteChildLayoutHeightChanged(measured)
+            } else {
+                UIView.performWithoutAnimation {
+                    hosting.view.setNeedsLayout()
+                    hosting.view.layoutIfNeeded()
+                }
+            }
         }
     }
 
@@ -1043,14 +1032,7 @@ private struct CompanionSettledEnvironmentReader: View {
                 hosting.view.frame = CGRect(x: 0, y: 0, width: lastMeasuredWidth, height: height)
             }
         }
-        guard !pendingOuterResize else { return }
-        pendingOuterResize = true
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            self.pendingOuterResize = false
-            self.view.invalidateIntrinsicContentSize()
-            self.onChildHeightChanged?()
-        }
+        scheduleOuterResize()
     }
 
     func teardown() {
@@ -1098,8 +1080,11 @@ private struct CompanionSettledEnvironmentReader: View {
     @discardableResult
     func handleAccessibilityFocus(element: Any, in explicitScrollView: UIScrollView? = nil) -> Bool {
         guard let hostView = hostingController?.view,
-              Self.element(element, belongsTo: hostView),
-              let scrollView = explicitScrollView ?? enclosingScrollView() else { return false }
+              Self.element(element, belongsTo: hostView) else { return false }
+        // Pause auto-follow whenever VoiceOver lands on ANY settled row (including already-visible rows)
+        // so incoming streaming chunks do not pull the focused row away while VoiceOver is reading it.
+        onAccessibilityFocusInSettled?()
+        guard let scrollView = explicitScrollView ?? enclosingScrollView() else { return false }
         let screenFrame = Self.accessibilityScreenFrame(of: element)
         guard !screenFrame.isNull, !screenFrame.isEmpty, screenFrame.height > 0 else { return false }
 
@@ -1112,12 +1097,27 @@ private struct CompanionSettledEnvironmentReader: View {
         }
         guard !targetRect.isNull, !targetRect.isEmpty else { return false }
 
-        let visibleBounds = scrollView.bounds.inset(by: scrollView.adjustedContentInset)
+        let insets = scrollView.adjustedContentInset
+        let visibleTop = scrollView.contentOffset.y + insets.top
+        let visibleBottom = scrollView.contentOffset.y + scrollView.bounds.height - insets.bottom
+        let visibleHeight = visibleBottom - visibleTop
+        guard visibleHeight > 0 else { return false }
+
+        let visibleBounds = CGRect(x: scrollView.bounds.minX, y: visibleTop, width: scrollView.bounds.width, height: visibleHeight)
         guard !visibleBounds.contains(targetRect) else { return false }
 
-        onAccessibilityFocusInSettled?()
-        let padded = targetRect.insetBy(dx: 0, dy: -24)
-        scrollView.scrollRectToVisible(padded, animated: !UIAccessibility.isReduceMotionEnabled)
+        let margin: CGFloat = min(24, max(0, (visibleHeight - targetRect.height) * 0.5))
+        let minOffsetY = -insets.top
+        let maxOffsetY = max(minOffsetY, scrollView.contentSize.height - scrollView.bounds.height + insets.bottom)
+        var desiredOffsetY = scrollView.contentOffset.y
+        if targetRect.minY < visibleTop {
+            desiredOffsetY = targetRect.minY - insets.top - margin
+        } else if targetRect.maxY > visibleBottom {
+            desiredOffsetY = targetRect.maxY - (scrollView.bounds.height - insets.bottom) + margin
+        }
+        let clampedY = min(max(desiredOffsetY, minOffsetY), maxOffsetY)
+        guard abs(clampedY - scrollView.contentOffset.y) >= 0.5 else { return false }
+        scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: clampedY), animated: !UIAccessibility.isReduceMotionEnabled)
         return true
     }
 

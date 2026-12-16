@@ -253,6 +253,10 @@ extension View {
         htmlState.reset()
     }
 
+    func hasTrackedDetailTask(for key: CompanionRawPath) -> Bool {
+        detailTasks[key] != nil
+    }
+
     func startLoadDetails(
         _ reference: CompanionContentReference,
         store: CompanionStore,
@@ -267,7 +271,7 @@ extension View {
         let epoch = detailsEpoch
         let task = Task { @MainActor [weak self, weak store] in
             defer {
-                if let self {
+                if let self, self.detailsEpoch == epoch {
                     self.detailTasks.removeValue(forKey: rawKey)
                     self.loadingDetailReferences.remove(rawKey)
                     if self.loadingDetailReferences.isEmpty { self.detailsLoading = false }
@@ -493,8 +497,10 @@ private struct CompanionContentPreviews: ViewModifier {
             relay.loadingDetailReferences.insert(rawKey)
             let epoch = relay.detailsEpoch
             defer {
-                relay.loadingDetailReferences.remove(rawKey)
-                if relay.loadingDetailReferences.isEmpty { relay.detailsLoading = false }
+                if relay.detailsEpoch == epoch {
+                    relay.loadingDetailReferences.remove(rawKey)
+                    if relay.loadingDetailReferences.isEmpty { relay.detailsLoading = false }
+                }
             }
             do {
                 await relay.remember(

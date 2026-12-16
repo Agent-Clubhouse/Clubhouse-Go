@@ -686,6 +686,561 @@ import ClubhouseTransport
         XCTAssertGreaterThan(widePromo.lowerBound, wideRow6.upperBound, "Monotonic layout order must hold after width change")
         XCTAssertEqual(resizeUpdateCount, 0, "Width/rotation resize must not loop back into settled-host rootView updates")
     }
+
+    // MARK: - 7. Review Regression Tests (Failing-First on 3259aa347)
+
+    /// Regression for P1: a still-streaming reply followed by >= 5 non-live entries (e.g. coalesced routed parts)
+    /// must stay in `tail` (never enter `settled`, which has `liveSnapshots: nil`) and continue rendering live deltas.
+    func testStreamingReplyFollowedBySixNonLiveEntriesStaysInTailAndRendersLiveDeltas() {
+        let settledBefore: [CompanionTimelineEntry] = (0..<3).map {
+            .row(.item(.message(.init(id: "pre-\($0)", role: .assistant, text: "Before \($0)"))))
+        }
+        let streamingMsg = CompanionMessage(id: "live-far-back", role: .assistant, text: "Initial live text", isStreaming: true)
+        let streamingEntry = CompanionTimelineEntry.slice(
+            streamingMsg,
+            .init(id: "message:live-far-back", index: 0, isLast: true, continuesBlock: false, blocks: [], awaitingUpdate: false)
+        ).structuralNormalized
+        let trailingNonLive: [CompanionTimelineEntry] = (0..<6).map { index in
+            let routedMsg = CompanionMessage(
+                id: "routed-after-\(index)",
+                role: .user,
+                text: "Routed part \(index)",
+                source: "agent",
+                routed: [.init(sender: .init(name: "Helper \(index)"), text: "Update \(index)")]
+            )
+            return .row(.routed(routedMsg, 0))
+        }
+
+        let entries = settledBefore + [streamingEntry] + trailingNonLive
+        let state = CompanionTranscriptSplitState()
+        let split = CompanionTranscriptSplit.split(entries, target: CompanionPreviewService.target, state: state)
+
+        XCTAssertFalse(split.settled.contains(where: { $0.id == streamingEntry.id }),
+                       "A still-streaming slice followed by 6 non-live entries must never enter settled")
+        XCTAssertTrue(split.tail.contains(where: { $0.id == streamingEntry.id }),
+                      "A still-streaming slice followed by 6 non-live entries must stay in tail")
+        XCTAssertFalse(split.settled.contains(where: { CompanionTranscriptSplit.isLiveTailEntry($0) }),
+                       "Zero live entries may ever enter the settled host")
+    }
+
+    /// Regression for HIGH Finding #1: environment-only updates (Dynamic Type & Bold Text) at unchanged width
+    /// and unchanged `settledRevision` must invalidate `CompanionSettledVStackLayout`'s height cache so settled
+    /// rows grow without clipping/overlapping and preserve a paused reader's anchor.
+    func testEnvironmentOnlyDynamicTypeAndBoldTextChangesReflowSettledRowHeightsWithoutOverlap() async throws {
+        let store = CompanionStore(service: CompanionPreviewService())
+        let target = CompanionPreviewService.target
+        store.apply(.hosts(CompanionPreviewService.hosts(now: .now)))
+        await store.load(target)
+        let agent = try XCTUnwrap(store.agent(for: target))
+
+        let items: [CompanionTimelineItem] = (0..<8).map { index in
+            .message(.init(
+                id: "dt-\(index)",
+                role: index.isMultiple(of: 2) ? .user : .assistant,
+                text: "Dynamic Type reflow paragraph \(index) with enough words to wrap across multiple lines when text size grows."
+            ))
+        }
+        store.apply(.timeline(target, items: items, sequence: 11_000, reset: true, sessionID: "dt-reflow"))
+
+        let counter = AnnexPerformanceCounter(id: .random())
+        let driver = SettledEnvironmentTestDriver(
+            colorScheme: .light, dynamicTypeSize: .large, reduceMotion: false, legibilityWeight: .regular,
+            layoutDirection: .leftToRight, scenePhase: .active, palette: CompanionPalette(theme: .clubhouse, dark: false),
+            performanceCounter: counter, openURLTag: "dt", onOpenURL: { _, _ in }
+        )
+
+        let (window, previous) = try makeKeyWindow(size: CGSize(width: 390, height: 844))
+        let host = UIHostingController(rootView: SettledEnvironmentTestWrapper(driver: driver, store: store, agent: agent))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+        }
+
+        let bookmark = store.readingBookmark(for: target)
+        try await pump(window, cycles: 30)
+
+        let frame0Before = try XCTUnwrap(bookmark.viewport.frames["message:dt-0"])
+        let frame1Before = try XCTUnwrap(bookmark.viewport.frames["message:dt-1"])
+        let frame2Before = try XCTUnwrap(bookmark.viewport.frames["message:dt-2"])
+        let height0Before = frame0Before.upperBound - frame0Before.lowerBound
+        let height1Before = frame1Before.upperBound - frame1Before.lowerBound
+
+        // Mutate ONLY Dynamic Type (.large -> .xxxLarge — both non-accessibility sizes so horizontalPadding & width
+        // are IDENTICAL!) + Bold Text at unchanged width and settledRevision.
+        driver.dynamicTypeSize = .xxxLarge
+        driver.legibilityWeight = .bold
+        host.traitOverrides.legibilityWeight = .bold
+        try await pump(window, cycles: 30)
+
+        let frame0After = try XCTUnwrap(bookmark.viewport.frames["message:dt-0"])
+        let frame1After = try XCTUnwrap(bookmark.viewport.frames["message:dt-1"])
+        let frame2After = try XCTUnwrap(bookmark.viewport.frames["message:dt-2"])
+        let height0After = frame0After.upperBound - frame0After.lowerBound
+        let height1After = frame1After.upperBound - frame1After.lowerBound
+
+        XCTAssertGreaterThan(height0After, height0Before + 8,
+                             "Environment-only Dynamic Type Large -> XXXL (identical width) must remeasure settled row 0 height")
+        XCTAssertGreaterThan(height1After, height1Before + 8,
+                             "Environment-only Dynamic Type Large -> XXXL (identical width) must remeasure settled row 1 height")
+        XCTAssertGreaterThanOrEqual(frame1After.lowerBound, frame0After.upperBound - 1,
+                                    "Settled rows must not overlap after Dynamic Type/Bold Text reflow")
+        XCTAssertGreaterThanOrEqual(frame2After.lowerBound, frame1After.upperBound - 1,
+                                    "Settled rows must not overlap after Dynamic Type/Bold Text reflow")
+        XCTAssertGreaterThan(frame2After.lowerBound, frame2Before.lowerBound + 15,
+                             "Following settled rows must shift down as earlier rows grow")
+    }
+
+    /// Regression for HIGH Finding #2: VoiceOver focus inside settled history must clear floating header/composer
+    /// `adjustedContentInset` bounds AND pause `followLatest` even when focusing an already-visible settled row.
+    func testVoiceOverFocusClearsHeaderComposerInsetsAndPausesFollowingOnVisibleSettledRow() async throws {
+        let store = CompanionStore(service: CompanionPreviewService())
+        let target = CompanionPreviewService.target
+        store.apply(.hosts(CompanionPreviewService.hosts(now: .now)))
+        await store.load(target)
+        let agent = try XCTUnwrap(store.agent(for: target))
+
+        let items: [CompanionTimelineItem] = (0..<35).map { index in
+            .message(.init(id: "vo-inset-\(index)", role: index.isMultiple(of: 2) ? .user : .assistant,
+                           text: "VoiceOver inset test message \(index) with line 1\nand line 2."))
+        } + [
+            .message(.init(id: "vo-stream", role: .assistant, text: "Streaming live", isStreaming: true))
+        ]
+        store.apply(.timeline(target, items: items, sequence: 12_000, reset: true, sessionID: "vo-insets"))
+
+        let (window, previous) = try makeKeyWindow(size: CGSize(width: 430, height: 932))
+        let host = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }.environment(\.scenePhase, .active))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+        }
+
+        let bookmark = store.readingBookmark(for: target)
+        try await pump(window, cycles: 30)
+        let settledVC = try XCTUnwrap(findSettledHostController(in: host))
+        let childView = try XCTUnwrap(settledVC.hostingController?.view)
+        let scrollView = try XCTUnwrap(findScrollView(in: host.view))
+        XCTAssertTrue(bookmark.position.followsLatest, "Precondition: chat starts following latest")
+
+        // Part A: Focus an ALREADY-VISIBLE settled row near the middle of the visible viewport while streaming.
+        let insets = scrollView.adjustedContentInset
+        let visibleMidY = scrollView.contentOffset.y + insets.top + (scrollView.bounds.height - insets.top - insets.bottom) * 0.5
+        let visibleRectInScroll = CGRect(x: 20, y: visibleMidY - 22, width: 200, height: 44)
+        let visibleElement = UIAccessibilityElement(accessibilityContainer: childView)
+        visibleElement.accessibilityFrame = window.convert(scrollView.convert(visibleRectInScroll, to: window), to: nil)
+
+        _ = settledVC.handleAccessibilityFocus(element: visibleElement, in: scrollView)
+        try await pump(window, cycles: 10)
+        XCTAssertFalse(bookmark.position.followsLatest,
+                       "VoiceOver focus on an already-visible settled row must pause followLatest so streaming cannot pull it away")
+
+        // Part B: Focus a settled row hidden BEHIND the top floating header inset (inside raw scrollView.bounds
+        // but above `contentOffset.y + adjustedContentInset.top`).
+        let topInset = max(scrollView.adjustedContentInset.top, 80)
+        let obscuredY = scrollView.contentOffset.y + topInset * 0.25
+        let obscuredRectInScroll = CGRect(x: 20, y: obscuredY, width: 200, height: 40)
+        let obscuredElement = UIAccessibilityElement(accessibilityContainer: childView)
+        obscuredElement.accessibilityFrame = window.convert(scrollView.convert(obscuredRectInScroll, to: window), to: nil)
+
+        let didScroll = settledVC.handleAccessibilityFocus(element: obscuredElement, in: scrollView)
+        XCTAssertTrue(didScroll, "Element obscured behind top header inset must scroll into the unobscured viewport")
+        try await pump(window, cycles: 10)
+        let visibleTopAfter = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
+        XCTAssertLessThanOrEqual(visibleTopAfter, obscuredRectInScroll.minY + 1,
+                                 "Focused settled element must clear the top floating header inset after scrolling")
+    }
+
+    /// Regression for HIGH Finding #3: a forward Next-stop jump while `!followLatest` and actively streaming
+    /// must update `readingBookmark.position` and NOT snap back to the old bookmark on subsequent chunks.
+    func testForwardStopJumpWhileStreamingUpdatesBookmarkAndDoesNotSnapBack() async throws {
+        let store = CompanionStore(service: CompanionPreviewService())
+        let target = CompanionPreviewService.target
+        store.apply(.hosts(CompanionPreviewService.hosts(now: .now)))
+        await store.load(target)
+        let agent = try XCTUnwrap(store.agent(for: target))
+
+        let items: [CompanionTimelineItem] = (0..<40).map { index in
+            .message(.init(id: "stop-\(index)", role: index.isMultiple(of: 2) ? .user : .assistant,
+                           text: "Stop jump transcript message \(index) with line 1\nand line 2\nand line 3."))
+        } + [
+            .message(.init(id: "stop-stream", role: .assistant, text: "Streaming reply", isStreaming: true))
+        ]
+        store.apply(.timeline(target, items: items, sequence: 13_000, reset: true, sessionID: "stop-jump"))
+
+        var triggerStopJump: ((String?, Bool) -> Void)?
+        let oldStopJump = CompanionReadingRestoreProbe.stopJumpController
+        CompanionReadingRestoreProbe.stopJumpController = { observedTarget, handler in
+            if observedTarget == target { triggerStopJump = handler }
+        }
+
+        let (window, previous) = try makeKeyWindow()
+        let host = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }.environment(\.scenePhase, .active))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            CompanionReadingRestoreProbe.stopJumpController = oldStopJump
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+        }
+
+        let bookmark = store.readingBookmark(for: target)
+        try await pump(window, cycles: 30)
+        let jumpHandler = try XCTUnwrap(triggerStopJump)
+
+        // Jump up to an early settled stop (`message:stop-5`) first.
+        jumpHandler("message:stop-5", false)
+        try await pump(window, cycles: 25)
+        XCTAssertFalse(bookmark.position.followsLatest)
+
+        // Now jump FORWARD to a later settled stop (`message:stop-25`) while streaming grows contentHeight.
+        let targetFrame = try XCTUnwrap(bookmark.viewport.frames["message:stop-25"])
+        jumpHandler("message:stop-25", true)
+        XCTAssertEqual(bookmark.position.entryID, "message:stop-25",
+                       "Forward stop jump must update readingBookmark.position immediately so streaming cannot snap back")
+
+        // Stream several tall chunks right after the forward jump so `handleReadingFramesUpdated` fires.
+        for seq in 13_001...13_005 {
+            store.apply(.textDelta(target, messageID: "stop-stream", text: "\nNew streaming line \(seq) adding height.", sequence: seq))
+            try await pump(window, cycles: 6)
+        }
+        try await pump(window, cycles: 20)
+
+        let scrollView = try XCTUnwrap(findScrollView(in: host.view))
+        let normalizedOffset = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
+        XCTAssertEqual(bookmark.position.entryID, "message:stop-25",
+                       "Streaming after a forward stop jump must not revert readingBookmark.position")
+        XCTAssertEqual(normalizedOffset, targetFrame.lowerBound, accuracy: 8.0,
+                       "Viewport must stay at the jumped settled stop instead of snapping back to stop-5")
+    }
+
+    /// Regression for P2: unwinding a cancelled old `startLoadDetails` task after `clearDetails()` and starting
+    /// a replacement request for the same reference must not clear the replacement's loading state or task tracking.
+    func testCancelledLoadDetailsTaskDoesNotClearReplacementLoadingState() async throws {
+        let gated = GatedContentMockService()
+        let store = CompanionStore(service: gated)
+        let target = CompanionPreviewService.target
+        var hosts = CompanionPreviewService.hosts(now: .now)
+        for index in hosts.indices { hosts[index].richContentAvailable = true }
+        store.apply(.hosts(hosts))
+        await store.load(target)
+
+        let scope = CompanionOpenURLRelay.Scope(storeIdentity: ObjectIdentifier(store), target: target, archiveSessionID: nil, isArchive: false)
+        let relay = CompanionOpenURLRelay(scope: scope)
+        let ref = CompanionContentReference.file("/workspace/report.txt")
+        let rawKey = CompanionRawPath(ref.id)
+        let roots = CompanionContentRoots(paths: ["/workspace"])
+
+        // 1. Start load #1 and wait until it suspends inside `gated.content(...)`.
+        relay.startLoadDetails(ref, store: store, archiveRoots: roots, expectedScope: scope)
+        for _ in 0..<40 where gated.pendingCount < 1 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(gated.pendingCount, 1)
+        XCTAssertTrue(relay.loadingDetailReferences.contains(rawKey))
+        XCTAssertTrue(relay.detailsLoading)
+
+        // 2. Clear details (rotates `detailsEpoch`, cancels task #1) and start replacement load #2 while load #1 is still suspended.
+        relay.clearDetails()
+        relay.startLoadDetails(ref, store: store, archiveRoots: roots, expectedScope: scope)
+        for _ in 0..<40 where gated.pendingCount < 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(gated.pendingCount, 2)
+        XCTAssertTrue(relay.loadingDetailReferences.contains(rawKey))
+        XCTAssertTrue(relay.hasTrackedDetailTask(for: rawKey))
+
+        // 3. Resume OLD load #1 (unwinding as cancelled/error). Replacement load #2 MUST remain tracked & loading!
+        gated.resumeFirstWithError()
+        for _ in 0..<20 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(relay.loadingDetailReferences.contains(rawKey),
+                      "Old cancelled load unwinding must not remove replacement from loadingDetailReferences")
+        XCTAssertTrue(relay.detailsLoading,
+                      "Old cancelled load unwinding must not clear detailsLoading while replacement is in flight")
+        XCTAssertTrue(relay.hasTrackedDetailTask(for: rawKey),
+                      "Old cancelled load unwinding must not evict replacement task from detailTasks")
+
+        // 4. Now finish replacement load #2 and verify state clears cleanly.
+        gated.resumeRemainingWithSuccess()
+        for _ in 0..<40 where relay.detailsLoading {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertFalse(relay.detailsLoading)
+        XCTAssertFalse(relay.loadingDetailReferences.contains(rawKey))
+        XCTAssertFalse(relay.hasTrackedDetailTask(for: rawKey))
+    }
+
+    /// Regression for MEDIUM Finding #4: child `UIHostingController` must sync `userInterfaceStyle`,
+    /// `layoutDirection`, `preferredContentSizeCategory`, and `legibilityWeight` on `traitOverrides`.
+    func testChildHostingControllerSyncsAllFourUIKitTraitOverrides() async throws {
+        let store = CompanionStore(service: CompanionPreviewService())
+        let target = CompanionPreviewService.target
+        store.apply(.hosts(CompanionPreviewService.hosts(now: .now)))
+        await store.load(target)
+        let agent = try XCTUnwrap(store.agent(for: target))
+
+        store.apply(.timeline(target, items: [
+            .message(.init(id: "trait-0", role: .assistant, text: "Settled 0")),
+            .message(.init(id: "trait-1", role: .assistant, text: "Settled 1")),
+            .message(.init(id: "trait-tail", role: .assistant, text: "Tail"))
+        ], sequence: 14_000, reset: true, sessionID: "traits"))
+
+        let driver = SettledEnvironmentTestDriver(
+            colorScheme: .light, dynamicTypeSize: .large, reduceMotion: false, legibilityWeight: .regular,
+            layoutDirection: .leftToRight, scenePhase: .active, palette: CompanionPalette(theme: .clubhouse, dark: false),
+            performanceCounter: AnnexPerformanceCounter(id: .random()), openURLTag: "t", onOpenURL: { _, _ in }
+        )
+
+        let (window, previous) = try makeKeyWindow()
+        let host = UIHostingController(rootView: SettledEnvironmentTestWrapper(driver: driver, store: store, agent: agent))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+        }
+
+        try await pump(window, cycles: 25)
+        let settledVC = try XCTUnwrap(findSettledHostController(in: host))
+        let childHosting = try XCTUnwrap(settledVC.hostingController)
+
+        XCTAssertEqual(childHosting.traitOverrides.userInterfaceStyle, .light)
+        XCTAssertEqual(childHosting.traitOverrides.layoutDirection, .leftToRight)
+        XCTAssertEqual(childHosting.traitOverrides.preferredContentSizeCategory, .large)
+        XCTAssertEqual(childHosting.traitOverrides.legibilityWeight, .regular)
+
+        driver.colorScheme = .dark
+        driver.layoutDirection = .rightToLeft
+        driver.dynamicTypeSize = .accessibility3
+        driver.legibilityWeight = .bold
+        host.traitOverrides.legibilityWeight = .bold
+        try await pump(window, cycles: 25)
+
+        XCTAssertEqual(childHosting.traitOverrides.userInterfaceStyle, .dark)
+        XCTAssertEqual(childHosting.traitOverrides.layoutDirection, .rightToLeft)
+        XCTAssertEqual(childHosting.traitOverrides.preferredContentSizeCategory, .accessibilityExtraLarge)
+        XCTAssertEqual(childHosting.traitOverrides.legibilityWeight, .bold)
+    }
+
+    // MARK: - 8. Settled Previews, End-to-End Scroll-Into-View HTML Chip & Failed-Delivery Retry
+
+    /// Verifies settled rows can open an image preview, an HTML preview, and an external link cleanly
+    /// across the child `UIHostingController` boundary.
+    func testSettledRowsOpenImageHTMLAndExternalLinkPreviews() async throws {
+        let mock = SettledHostMockService()
+        mock.confirmedPaths = ["settled-preview.html"]
+        mock.htmlBody = "<h1>Settled HTML Preview</h1>"
+        let store = CompanionStore(service: mock)
+        let target = CompanionPreviewService.target
+        var hosts = CompanionPreviewService.hosts(now: .now)
+        for index in hosts.indices { hosts[index].richContentAvailable = true }
+        store.apply(.hosts(hosts))
+        await store.load(target)
+        let agent = try XCTUnwrap(store.agent(for: target))
+
+        let localImage = CompanionMessageImage(
+            id: "settled-img-1",
+            mimeType: "image/png",
+            name: "settled.png",
+            local: CompanionImageBytes(CompanionSampleImage.png(index: 0))
+        )
+        store.apply(.timeline(target, items: [
+            .message(.init(id: "settled-img-msg", role: .user, text: "Settled image", images: [localImage])),
+            .message(.init(id: "settled-html-msg", role: .assistant, text: "Inspect `settled-preview.html` and [docs](https://example.test/settled).")),
+            .message(.init(id: "tail-msg", role: .assistant, text: "Live tail", isStreaming: true))
+        ], sequence: 15_000, reset: true, sessionID: "settled-previews"))
+
+        var openedPreviews: [CompanionContentReference] = []
+        var openedExternalURLs: [URL] = []
+        var openHTMLChip: (@MainActor () -> Void)?
+        var openImageTile: (@MainActor () -> Void)?
+        var openExternalLink: (@MainActor (URL) -> Void)?
+
+        let oldChipProbe = CompanionContentChipProbe.record
+        let oldEnvProbe = CompanionSettledEnvironmentProbe.onSettledRow
+        let oldImageProbe = CompanionSettledEnvironmentProbe.onSettledImageTile
+        CompanionContentChipProbe.record = { reference, open, _ in
+            if reference.label == "settled-preview.html" { openHTMLChip = open }
+        }
+        CompanionSettledEnvironmentProbe.onSettledRow = { _, opener in
+            openExternalLink = opener
+        }
+        CompanionSettledEnvironmentProbe.onSettledImageTile = { imageID, open in
+            if imageID == "settled-img-1" { openImageTile = open }
+        }
+
+        let rootPreview = CompanionRootContentPreviewAction(
+            open: { request in openedPreviews.append(request.reference) },
+            dismissForTarget: { _ in }
+        )
+
+        let (window, previous) = try makeKeyWindow()
+        let host = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }
+        .environment(\.scenePhase, .active)
+        .environment(\.companionRootContentPreview, rootPreview)
+        .environment(\.openURL, OpenURLAction { url in
+            openedExternalURLs.append(url)
+            return .handled
+        }))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            CompanionContentChipProbe.record = oldChipProbe
+            CompanionSettledEnvironmentProbe.onSettledRow = oldEnvProbe
+            CompanionSettledEnvironmentProbe.onSettledImageTile = oldImageProbe
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+        }
+
+        for _ in 0..<80 where openHTMLChip == nil || openImageTile == nil || openExternalLink == nil {
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(25))
+        }
+
+        // 1. Open HTML chip from settled row.
+        try XCTUnwrap(openHTMLChip, "Settled HTML chip must mount and expose its open action")()
+        XCTAssertTrue(openedPreviews.contains(.file("settled-preview.html")),
+                      "Tapping an HTML chip in settled history must open its preview via companionRootContentPreview")
+
+        // 2. Open image preview from settled user image tile.
+        try XCTUnwrap(openImageTile, "Settled image tile must mount and expose its open action")()
+        XCTAssertTrue(openedPreviews.contains(.localImage("settled-img-1")),
+                      "Tapping an image tile in settled history must open its preview via companionRootContentPreview")
+
+        // 3. Open external link from settled row.
+        let externalURL = try XCTUnwrap(URL(string: "https://example.test/settled"))
+        try XCTUnwrap(openExternalLink)(externalURL)
+        XCTAssertTrue(openedExternalURLs.contains(externalURL),
+                      "External markdown link in settled history must route through openURL")
+    }
+
+    /// End-to-end verification that an off-screen settled HTML chip stays unloaded while scrolled to bottom,
+    /// then loads its 120x160 thumbnail and resizes the settled host with zero overlap once scrolled into view.
+    func testSettledHTMLChipLoadsThumbnailAndResizesHostWhenScrolledIntoViewEndToEnd() async throws {
+        // Warm WebKit outside the measured assertions so cold launch doesn't race the render limit.
+        _ = await CompanionHTMLThumbnail.render(
+            path: "__settled-warmup-\(UUID().uuidString).html",
+            source: "<p>warmup</p>",
+            dark: false,
+            timeout: 15
+        )
+
+        let mock = SettledHostMockService()
+        mock.confirmedPaths = ["top-scroll-preview.html"]
+        mock.htmlBody = "<style>body{margin:0;background:#1e40af;color:white;font:24px sans-serif}</style><h1>Scrolled In</h1>"
+        let store = CompanionStore(service: mock)
+        let target = CompanionPreviewService.target
+        var hosts = CompanionPreviewService.hosts(now: .now)
+        for index in hosts.indices { hosts[index].richContentAvailable = true }
+        store.apply(.hosts(hosts))
+        await store.load(target)
+        let agent = try XCTUnwrap(store.agent(for: target))
+
+        var items: [CompanionTimelineItem] = [
+            .message(.init(id: "top-0", role: .user, text: "First message")),
+            .message(.init(id: "top-html", role: .assistant, text: "Inspect `top-scroll-preview.html`.")),
+            .message(.init(id: "top-after-html", role: .assistant, text: "Row immediately below scrolled-in HTML chip."))
+        ]
+        for index in 3..<38 {
+            items.append(.message(.init(
+                id: "filler-\(index)",
+                role: index.isMultiple(of: 2) ? .user : .assistant,
+                text: "Filler transcript paragraph \(index)\nSecond line of filler \(index)\nThird line of filler \(index)."
+            )))
+        }
+        store.apply(.timeline(target, items: items, sequence: 16_000, reset: true, sessionID: "html-scroll-in"))
+
+        let (window, previous) = try makeKeyWindow(size: CGSize(width: 430, height: 932))
+        let host = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }.environment(\.scenePhase, .active))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+        }
+
+        let bookmark = store.readingBookmark(for: target)
+        try await pump(window, cycles: 35)
+        let scrollView = try XCTUnwrap(findScrollView(in: host.view))
+
+        // At bottom, `top-html` is off-screen -> must NOT have rendered its 160 pt thumbnail yet.
+        let offscreenFrame = try XCTUnwrap(bookmark.viewport.frames["message:top-html"])
+        let offscreenHeight = offscreenFrame.upperBound - offscreenFrame.lowerBound
+        XCTAssertLessThan(offscreenHeight, 150, "Off-screen settled HTML chip must stay unloaded while scrolled to bottom")
+        XCTAssertEqual(mock.htmlContentFetchCount, 0, "Off-screen settled HTML chip must not fetch HTML bytes while out of view")
+
+        // Scroll to the top to bring `top-html` into the viewport.
+        scrollView.setContentOffset(CGPoint(x: 0, y: -scrollView.adjustedContentInset.top), animated: false)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while ContinuousClock.now < deadline {
+            window.layoutIfNeeded()
+            if let f = bookmark.viewport.frames["message:top-html"], (f.upperBound - f.lowerBound) >= 155 {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+
+        let loadedFrame = try XCTUnwrap(bookmark.viewport.frames["message:top-html"])
+        let afterFrame = try XCTUnwrap(bookmark.viewport.frames["message:top-after-html"])
+        XCTAssertGreaterThanOrEqual(loadedFrame.upperBound - loadedFrame.lowerBound, 155,
+                                    "Scrolling a settled HTML chip into view must trigger thumbnail render and grow the settled host")
+        XCTAssertGreaterThanOrEqual(afterFrame.lowerBound, loadedFrame.upperBound - 1,
+                                    "Row below scrolled-in HTML chip must shift down with zero overlap")
+        XCTAssertGreaterThan(mock.htmlContentFetchCount, 0,
+                             "Scrolling the settled HTML chip into view must fetch its HTML content")
+    }
+
+    /// Verifies a settled user message transitioning to `.failed` remains visible inside the settled host
+    /// and retrying sends the command cleanly through `CompanionService.send`.
+    func testSettledFailedUserMessageStaysVisibleAndRetrySendsCommand() async throws {
+        let mock = SettledHostMockService()
+        let store = CompanionStore(service: mock)
+        let target = CompanionPreviewService.target
+        store.apply(.hosts(CompanionPreviewService.hosts(now: .now)))
+        await store.load(target)
+        let agent = try XCTUnwrap(store.agent(for: target))
+
+        let failedMsg = CompanionMessage(
+            id: "settled-failed-user",
+            role: .user,
+            text: "Please rerun the tests",
+            delivery: .failed("Disconnected before send"),
+            clientCommandID: "cmd-retry-1"
+        )
+        store.apply(.timeline(target, items: [
+            .message(.init(id: "u-0", role: .assistant, text: "Earlier reply")),
+            .message(failedMsg),
+            .message(.init(id: "u-tail", role: .assistant, text: "Latest tail"))
+        ], sequence: 17_000, reset: true, sessionID: "failed-retry"))
+
+        let (window, previous) = try makeKeyWindow()
+        let host = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }.environment(\.scenePhase, .active))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+        }
+
+        let bookmark = store.readingBookmark(for: target)
+        try await pump(window, cycles: 25)
+        let failedFrame = try XCTUnwrap(bookmark.viewport.frames["message:settled-failed-user"],
+                                        "Failed user message in settled history must stay mounted and visible")
+        XCTAssertGreaterThan(failedFrame.upperBound - failedFrame.lowerBound, 40)
+
+        // Retry the failed settled user message and verify `service.send` receives it.
+        await store.retry(messageID: failedMsg.id, target: target)
+        try await pump(window, cycles: 15)
+        XCTAssertEqual(mock.sentTexts, ["Please rerun the tests"],
+                       "Retrying a failed settled user message must deliver the command through CompanionService.send")
+    }
 }
 
 // MARK: - Test Helpers
@@ -785,6 +1340,9 @@ private struct DirectBridgeEnvironmentWrapper: View {
     nonisolated deinit {}
     let preview = CompanionPreviewService()
     var confirmedPaths: [String] = []
+    var htmlBody: String = "<h1>Preview</h1>"
+    var htmlContentFetchCount = 0
+    var sentTexts: [String] = []
 
     func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
     func history(for target: CompanionTarget) async throws -> CompanionHistory {
@@ -794,13 +1352,62 @@ private struct DirectBridgeEnvironmentWrapper: View {
         Set(paths.filter { path in confirmedPaths.contains(where: { $0.utf8.elementsEqual(path.utf8) }) })
     }
     func resolveLink(_ href: String, target: CompanionTarget) async throws -> CompanionLinkTarget {
-        .file(path: href, name: href, kind: "text", size: 42)
+        let size = href.hasSuffix(".html") ? htmlBody.utf8.count : 42
+        return .file(path: href, name: href, kind: "text", size: size)
     }
     func content(_ reference: CompanionContentReference, target: CompanionTarget) async throws -> CompanionContent {
         try await content(reference, target: target, maximumBytes: CompanionContent.maximumPreviewBytes)
     }
     func content(_ reference: CompanionContentReference, target: CompanionTarget, maximumBytes: Int) async throws -> CompanionContent {
-        try await preview.content(reference, target: target, maximumBytes: maximumBytes)
+        if reference.label.hasSuffix(".html") {
+            htmlContentFetchCount += 1
+            return CompanionContent(kind: "text", name: reference.label, mimeType: "text/html", size: htmlBody.utf8.count, text: htmlBody)
+        }
+        return try await preview.content(reference, target: target, maximumBytes: maximumBytes)
+    }
+    func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt {
+        sentTexts.append(request.text)
+        return try await preview.send(request)
+    }
+    func cancel(_ target: CompanionTarget, clientCommandID: String) async throws { try await preview.cancel(target, clientCommandID: clientCommandID) }
+    func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws {
+        try await preview.respond(to: approvalID, optionID: optionID, target: target, clientCommandID: clientCommandID)
+    }
+    func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { try await preview.spawn(request) }
+    func reconnect(hostID: String) async {}
+}
+
+@MainActor private final class GatedContentMockService: CompanionService {
+    nonisolated deinit {}
+    let preview = CompanionPreviewService()
+    private var continuations: [CheckedContinuation<CompanionContent, Error>] = []
+    var pendingCount: Int { continuations.count }
+
+    func resumeFirstWithError() {
+        guard !continuations.isEmpty else { return }
+        let first = continuations.removeFirst()
+        first.resume(throwing: CancellationError())
+    }
+
+    func resumeRemainingWithSuccess() {
+        let all = continuations
+        continuations.removeAll()
+        for cont in all {
+            cont.resume(returning: CompanionContent(kind: "text", name: "report.txt", mimeType: "text/plain", size: 42, bytes: nil, text: "hello"))
+        }
+    }
+
+    func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
+    func history(for target: CompanionTarget) async throws -> CompanionHistory { try await preview.history(for: target) }
+    func statFiles(_ paths: [String], target: CompanionTarget) async throws -> Set<String> { Set(paths) }
+    func resolveLink(_ href: String, target: CompanionTarget) async throws -> CompanionLinkTarget { .file(path: href, name: href, kind: "text", size: 42) }
+    func content(_ reference: CompanionContentReference, target: CompanionTarget) async throws -> CompanionContent {
+        try await content(reference, target: target, maximumBytes: CompanionContent.maximumPreviewBytes)
+    }
+    func content(_ reference: CompanionContentReference, target: CompanionTarget, maximumBytes: Int) async throws -> CompanionContent {
+        try await withCheckedThrowingContinuation { continuation in
+            continuations.append(continuation)
+        }
     }
     func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { try await preview.send(request) }
     func cancel(_ target: CompanionTarget, clientCommandID: String) async throws { try await preview.cancel(target, clientCommandID: clientCommandID) }
