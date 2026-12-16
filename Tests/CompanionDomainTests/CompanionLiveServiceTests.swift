@@ -1140,8 +1140,10 @@ private actor LiveTestTransport: AnnexTransporting {
         try await waitUntil { store.host(for: target)?.connection == .connected }
         await transport.overflow()
         try await waitUntil {
-            await transport.subscriptionCount == 2
-                && await transport.connectCount == 2
+            let subscriptions = await transport.subscriptionCount
+            let connects = await transport.connectCount
+            return subscriptions == 2
+                && connects == 2
                 && store.host(for: target)?.connection == .connected
         }
         #expect(await transport.connectCount == 2, "No human reconnect is needed")
