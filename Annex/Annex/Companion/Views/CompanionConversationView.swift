@@ -874,15 +874,25 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                         onChildHeightChanged: { settledHeightVersion &+= 1 },
                         onAccessibilityFocusInSettled: { revealedNormalizedOffset in
                             setFollowing(false, reason: .nativeUpward)
-                            guard let revealedNormalizedOffset else { return }
+                            guard let revealedNormalizedOffset else {
+                                // Detach `.bottom` anchor even when VoiceOver focuses an already-visible settled row
+                                // so subsequent streaming growth cannot snap the viewport back to the bottom on iOS 26.5.
+                                if readingScrollPosition.edge == .bottom,
+                                   let currentOffset = readingViewport.metrics?.normalizedOffset {
+                                    readingScrollPosition.scrollTo(y: max(0, currentOffset))
+                                }
+                                return
+                            }
+                            let targetOffset = max(0, revealedNormalizedOffset)
                             frameSink.advancePositionGeneration()
+                            readingScrollPosition.scrollTo(y: targetOffset)
                             guard canRecordReadingPosition, !readingViewport.preserveBookmarkUntilUserAction else { return }
                             readingViewport.isRestoring = false
                             readingViewport.restoreOffset = nil
                             readingBookmark.position.followsLatest = false
                             readingBookmark.position.entryID = nil
                             readingBookmark.position.distanceFromEntry = 0
-                            readingBookmark.position.offset = max(0, revealedNormalizedOffset)
+                            readingBookmark.position.offset = targetOffset
                         }
                     )
                     .layoutValue(key: CompanionTranscriptPartKey.self, value: .settled)
@@ -1005,12 +1015,14 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                 }
                 guard canRecordReadingPosition, !readingViewport.preserveBookmarkUntilUserAction else { return }
                 if readingViewport.isScrollingToTop { return }
-                // Rotation can reflow the rows and resize the inset viewport in separate passes.
+                // Rotation can reflow the rows and resize the inset viewport in separate passes (growing
+                // or shrinking `contentSize.height` when the settled host re-measures at the new width).
                 // The default size-change anchor alone can retain the old tail's offset.
                 if followLatest, !readingViewport.isInteracting, !readingViewport.gesture.hasStarted,
                    !readingViewport.isRestoring,
                    old.containerSize != new.containerSize || old.contentInsets != new.contentInsets
-                       || (!metrics.isAtTrueBottom && !readingViewport.isScrollingToTop && !scrolledUp && new.contentSize.height > old.contentSize.height) {
+                       || (!metrics.isAtTrueBottom && !readingViewport.isScrollingToTop && !scrolledUp
+                           && abs(new.contentSize.height - old.contentSize.height) >= 0.5) {
                     frameSink.advancePositionGeneration()
                     proxy.scrollTo("latest", anchor: .bottom)
                 }

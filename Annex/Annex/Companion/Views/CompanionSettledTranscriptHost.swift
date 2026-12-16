@@ -1444,12 +1444,15 @@ private struct CompanionSettledEnvironmentReader: View {
     func handleAccessibilityFocus(element: Any, in explicitScrollView: UIScrollView? = nil) -> Bool {
         guard let hostView = hostingController?.view,
               Self.element(element, belongsTo: hostView) else { return false }
-        // Pause auto-follow whenever VoiceOver lands on ANY settled row (including already-visible rows)
-        // so incoming streaming chunks do not pull the focused row away while VoiceOver is reading it.
-        onAccessibilityFocusInSettled?(nil)
-        guard let scrollView = explicitScrollView ?? enclosingScrollView() else { return false }
+        guard let scrollView = explicitScrollView ?? enclosingScrollView() else {
+            onAccessibilityFocusInSettled?(nil)
+            return false
+        }
         let screenFrame = Self.accessibilityScreenFrame(of: element)
-        guard !screenFrame.isNull, !screenFrame.isEmpty, screenFrame.height > 0 else { return false }
+        guard !screenFrame.isNull, !screenFrame.isEmpty, screenFrame.height > 0 else {
+            onAccessibilityFocusInSettled?(nil)
+            return false
+        }
 
         let targetRect: CGRect
         if let window = scrollView.window {
@@ -1458,33 +1461,55 @@ private struct CompanionSettledEnvironmentReader: View {
         } else {
             targetRect = scrollView.convert(screenFrame, from: nil)
         }
-        guard !targetRect.isNull, !targetRect.isEmpty else { return false }
+        guard !targetRect.isNull, !targetRect.isEmpty else {
+            onAccessibilityFocusInSettled?(nil)
+            return false
+        }
 
         let insets = scrollView.adjustedContentInset
         let visibleTop = scrollView.contentOffset.y + insets.top
         let visibleBottom = scrollView.contentOffset.y + scrollView.bounds.height - insets.bottom
         let visibleHeight = visibleBottom - visibleTop
-        guard visibleHeight > 0 else { return false }
+        guard visibleHeight > 0 else {
+            onAccessibilityFocusInSettled?(nil)
+            return false
+        }
 
         let visibleBounds = CGRect(x: scrollView.bounds.minX, y: visibleTop, width: scrollView.bounds.width, height: visibleHeight)
-        guard !visibleBounds.contains(targetRect) else { return false }
+        guard !visibleBounds.contains(targetRect) else {
+            // Pause auto-follow whenever VoiceOver lands on an already-visible settled row so
+            // incoming streaming chunks do not pull the focused row away, without advancing
+            // generation (keeping layout compensation intact).
+            onAccessibilityFocusInSettled?(nil)
+            return false
+        }
 
-        let margin: CGFloat = min(24, max(0, (visibleHeight - targetRect.height) * 0.5))
         let minOffsetY = -insets.top
         let maxOffsetY = max(minOffsetY, scrollView.contentSize.height - scrollView.bounds.height + insets.bottom)
         var desiredOffsetY = scrollView.contentOffset.y
-        if targetRect.minY < visibleTop {
-            desiredOffsetY = targetRect.minY - insets.top - margin
-        } else if targetRect.maxY > visibleBottom {
-            desiredOffsetY = targetRect.maxY - (scrollView.bounds.height - insets.bottom) + margin
+        if targetRect.height >= visibleHeight {
+            // A row taller than the visible viewport cannot fit whole; align its TOP with the
+            // unobscured viewport top so reading starts at the beginning, and re-focusing while
+            // already top-aligned is a no-op.
+            desiredOffsetY = targetRect.minY - insets.top
+        } else {
+            let margin: CGFloat = min(24, max(0, (visibleHeight - targetRect.height) * 0.5))
+            if targetRect.minY < visibleTop {
+                desiredOffsetY = targetRect.minY - insets.top - margin
+            } else if targetRect.maxY > visibleBottom {
+                desiredOffsetY = targetRect.maxY - (scrollView.bounds.height - insets.bottom) + margin
+            }
         }
         let clampedY = min(max(desiredOffsetY, minOffsetY), maxOffsetY)
-        guard abs(clampedY - scrollView.contentOffset.y) >= 0.5 else { return false }
-        // Advance generation and record the reveal destination ONLY when the VoiceOver reveal
-        // actually moves the scroll view; focusing an already-visible row returns above so
-        // layout compensation stays intact. Move instantaneously (`animated: false`) so there is
-        // no multi-frame animation window where a concurrent streaming chunk can run
-        // `handleReadingFramesUpdated` against an intermediate sample and pull focus away.
+        guard abs(clampedY - scrollView.contentOffset.y) >= 0.5 else {
+            onAccessibilityFocusInSettled?(nil)
+            return false
+        }
+        // Advance generation, pair SwiftUI's bound `readingScrollPosition`, and record the reveal
+        // destination ONLY when the VoiceOver reveal actually moves the scroll view. Move
+        // instantaneously (`animated: false`) so there is no multi-frame animation window where a
+        // concurrent streaming chunk can run `handleReadingFramesUpdated` against an intermediate
+        // sample and pull focus away.
         let normalizedTargetY = Double(clampedY + insets.top)
         onAccessibilityFocusInSettled?(normalizedTargetY)
         scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: clampedY), animated: false)
