@@ -138,7 +138,8 @@ import UIKit
         visit(window)
         if let bookmark {
             let viewport = bookmark.viewport, position = bookmark.position
-            lines.append("bookmark entry=\(position.entryID ?? "nil") distance=\(position.distanceFromEntry) offset=\(position.offset) follows=\(position.followsLatest) initialized=\(viewport.hasInitialized) restoring=\(viewport.isRestoring) nativeTop=\(viewport.isScrollingToTop) outcome=\(String(describing: viewport.restoration?.outcome))")
+            let hasEntry = position.entryID.map { viewport.frames[$0] != nil } ?? true
+            lines.append("bookmark entry=\(position.entryID ?? "nil") distance=\(position.distanceFromEntry) offset=\(position.offset) follows=\(position.followsLatest) initialized=\(viewport.hasInitialized) restoring=\(viewport.isRestoring) nativeTop=\(viewport.isScrollingToTop) outcome=\(String(describing: viewport.restoration?.outcome)) framesCount=\(viewport.frames.count) hasEntry=\(hasEntry) deliveryStarted=\(viewport.restoration?.deliveryStartedAt != nil)")
             lines.append("metrics=\(String(describing: viewport.metrics)) nativeMetrics=\(String(describing: viewport.nativeMetrics)) frameContentHeight=\(String(describing: viewport.frameContentHeight))")
         }
         let report = lines.joined(separator: "\n")

@@ -472,7 +472,19 @@ extension EnvironmentValues {
         positionGeneration &+= 1
     }
 
-    func bind(viewport: CompanionReadingViewport, signal: CompanionLayoutFrameSignal, visibility: CompanionTranscriptViewportVisibility) {
+    func bind(
+        viewport: CompanionReadingViewport,
+        signal: CompanionLayoutFrameSignal,
+        visibility: CompanionTranscriptViewportVisibility,
+        mountToken: CompanionReadingMountToken? = nil
+    ) {
+        if let previousViewport = self.viewport, previousViewport !== viewport {
+            CompanionReadingMountRegistry.unbindSink(self, from: previousViewport)
+        }
+        guard CompanionReadingMountRegistry.bindSink(self, to: viewport, mountToken: mountToken) else {
+            unbind()
+            return
+        }
         self.viewport = viewport
         self.signal = signal
         self.viewportVisibility = visibility
@@ -481,11 +493,27 @@ extension EnvironmentValues {
         #endif
     }
 
+    func unbind() {
+        if let viewport {
+            CompanionReadingMountRegistry.unbindSink(self, from: viewport)
+        }
+        self.viewport = nil
+        self.signal = nil
+        self.viewportVisibility = nil
+        self.pendingWake = false
+    }
+
     /// True when deferred frames/height or an unhandled layout update are waiting to be committed.
     /// Checked as a single O(1) flag on every `onScrollGeometryChange` frame during steady scrolling.
     var hasPendingCommit: Bool {
         pendingFrames != nil || pendingContentHeight != nil || hasUnhandledSignalUpdate
     }
+
+    /// True when the root layout includes a settled section (`settledOriginY != nil`).
+    var hasSettledSection: Bool { hasSettled }
+
+    /// True when `CompanionSettledVStackLayout.placeSubviews` has reported at least one settled row frame.
+    var hasSettledLocalFrames: Bool { !settledLocalFrames.isEmpty }
 
     /// Commits any deferred layout frames into `viewport` atomically and claims the unhandled
     /// layout-update bit. Returns `true` iff this caller claimed an unhandled layout update
@@ -608,6 +636,11 @@ extension EnvironmentValues {
         lastReportedFrames = combined
         lastReportedContentHeight = totalHeight
 
+        let canWriteToBoundViewport: Bool = {
+            guard let viewport else { return false }
+            return CompanionReadingMountRegistry.canSinkWrite(self, to: viewport)
+        }()
+
         if shouldNotifySignal {
             // Hold frames until `handleReadingFramesUpdated` commits them atomically with restoration,
             // matching `.onPreferenceChange(CompanionReadingFrames.self)` ordering.
@@ -615,16 +648,17 @@ extension EnvironmentValues {
             pendingContentHeight = totalHeight
             pendingGeneration = positionGeneration
             hasUnhandledSignalUpdate = true
-            schedulePostLayoutUpdate(notifySignal: true)
+            if canWriteToBoundViewport {
+                schedulePostLayoutUpdate(notifySignal: true)
+            }
             return
         }
 
         pendingFrames = nil
         pendingContentHeight = nil
-        if let viewport {
-            viewport.frames = combined
-            viewport.frameContentHeight = totalHeight
-        }
+        guard canWriteToBoundViewport, let viewport else { return }
+        viewport.frames = combined
+        viewport.frameContentHeight = totalHeight
         if settledChanged {
             lastReportedGeneration = positionGeneration
             hasUnhandledSignalUpdate = true
@@ -645,7 +679,11 @@ extension EnvironmentValues {
             self.pendingNotify = false
             let shouldBump = self.pendingWake && self.hasUnhandledSignalUpdate
             self.pendingWake = false
-            if let viewport = self.viewport, let metrics = viewport.metrics, let visibility = self.viewportVisibility {
+            guard let viewport = self.viewport,
+                  CompanionReadingMountRegistry.canSinkWrite(self, to: viewport) else {
+                return
+            }
+            if let metrics = viewport.metrics, let visibility = self.viewportVisibility {
                 let activeFrames = self.pendingFrames ?? viewport.frames
                 let height = max(0, metrics.containerHeight - metrics.topInset - metrics.bottomInset)
                 visibility.update(frames: activeFrames, offset: metrics.normalizedOffset, viewportHeight: height)
@@ -653,7 +691,11 @@ extension EnvironmentValues {
             if shouldBump {
                 #if DEBUG
                 if let deferWake = CompanionSettledEnvironmentProbe.deferFrameSignalWake,
-                   deferWake({ [weak self] in self?.signal?.bump() }) {
+                   deferWake({ [weak self] in
+                       guard let self, let viewport = self.viewport,
+                             CompanionReadingMountRegistry.canSinkWrite(self, to: viewport) else { return }
+                       self.signal?.bump()
+                   }) {
                     return
                 }
                 #endif
@@ -1225,6 +1267,46 @@ enum CompanionSettledAccessibilityFocus: Equatable, Sendable {
         #endif
     }
 
+    private var isMissingSettledFrames: Bool {
+        guard let hosting = hostingController else { return false }
+        return !hosting.rootView.cache.rowOrder.isEmpty && !hosting.rootView.frameSink.hasSettledLocalFrames
+    }
+
+    private func syncChildHostingLayout(
+        to targetFrame: CGRect,
+        hosting: UIHostingController<CompanionSettledHostedRoot>,
+        onWindow: Bool,
+        scheduleInvalidationIfMissing: Bool
+    ) {
+        UIView.performWithoutAnimation {
+            hosting.view.frame = targetFrame
+            hosting.view.setNeedsLayout()
+            hosting.view.layoutIfNeeded()
+            if onWindow && isMissingSettledFrames {
+                // UIHostingController can skip `CompanionSettledVStackLayout.placeSubviews` when
+                // `hosting.view.frame` was already equal to `targetFrame`. Nudging height by 0.25 pt
+                // (preserving exact width) forces a real bounds-change layout pass without altering
+                // any row height or tripping the 0.5 pt height-change threshold.
+                hosting.view.frame = CGRect(x: 0, y: 0, width: targetFrame.width, height: targetFrame.height + 0.25)
+                hosting.view.setNeedsLayout()
+                hosting.view.layoutIfNeeded()
+                hosting.view.frame = targetFrame
+            }
+        }
+        guard onWindow else { return }
+        if isMissingSettledFrames {
+            needsChildLayoutSync = true
+            if scheduleInvalidationIfMissing {
+                invalidateChildLayout()
+            }
+        } else {
+            needsChildLayoutSync = false
+            #if DEBUG
+            windowChildLayoutSyncCount += 1
+            #endif
+        }
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         guard let hosting = hostingController else { return }
@@ -1236,19 +1318,14 @@ enum CompanionSettledAccessibilityFocus: Equatable, Sendable {
             activeLayoutWidth = view.bounds.width
         }
         let targetFrame = CGRect(origin: .zero, size: view.bounds.size)
-        if hosting.view.frame != targetFrame || needsChildLayoutSync {
+        if hosting.view.frame != targetFrame || needsChildLayoutSync || isMissingSettledFrames {
             let onWindow = view.window != nil && view.bounds.width > 0 && view.bounds.height > 0
-            if onWindow {
-                needsChildLayoutSync = false
-                #if DEBUG
-                windowChildLayoutSyncCount += 1
-                #endif
-            }
-            UIView.performWithoutAnimation {
-                hosting.view.frame = targetFrame
-                hosting.view.setNeedsLayout()
-                hosting.view.layoutIfNeeded()
-            }
+            syncChildHostingLayout(
+                to: targetFrame,
+                hosting: hosting,
+                onWindow: onWindow,
+                scheduleInvalidationIfMissing: true
+            )
         }
     }
 
@@ -1359,19 +1436,14 @@ enum CompanionSettledAccessibilityFocus: Equatable, Sendable {
             self.pendingOuterResize = false
             if let hosting = self.hostingController, let cached = self.cachedMeasuredSize, cached.width > 0 {
                 let targetFrame = CGRect(origin: .zero, size: cached)
-                if hosting.view.frame != targetFrame || self.needsChildLayoutSync {
+                if hosting.view.frame != targetFrame || self.needsChildLayoutSync || self.isMissingSettledFrames {
                     let onWindow = self.view.window != nil && self.view.bounds.width > 0 && self.view.bounds.height > 0
-                    if onWindow {
-                        self.needsChildLayoutSync = false
-                        #if DEBUG
-                        self.windowChildLayoutSyncCount += 1
-                        #endif
-                    }
-                    UIView.performWithoutAnimation {
-                        hosting.view.frame = targetFrame
-                        hosting.view.setNeedsLayout()
-                        hosting.view.layoutIfNeeded()
-                    }
+                    self.syncChildHostingLayout(
+                        to: targetFrame,
+                        hosting: hosting,
+                        onWindow: onWindow,
+                        scheduleInvalidationIfMissing: false
+                    )
                 }
             }
             self.view.invalidateIntrinsicContentSize()
@@ -1399,9 +1471,20 @@ enum CompanionSettledAccessibilityFocus: Equatable, Sendable {
             if abs(measured - previousHeight) >= 0.5 {
                 self.noteChildLayoutHeightChanged(measured)
             } else {
-                UIView.performWithoutAnimation {
-                    hosting.view.setNeedsLayout()
-                    hosting.view.layoutIfNeeded()
+                let targetFrame = CGRect(x: 0, y: 0, width: width, height: measured)
+                let onWindow = self.view.window != nil && self.view.bounds.width > 0 && self.view.bounds.height > 0
+                if self.isMissingSettledFrames || self.needsChildLayoutSync {
+                    self.syncChildHostingLayout(
+                        to: targetFrame,
+                        hosting: hosting,
+                        onWindow: onWindow,
+                        scheduleInvalidationIfMissing: false
+                    )
+                } else {
+                    UIView.performWithoutAnimation {
+                        hosting.view.setNeedsLayout()
+                        hosting.view.layoutIfNeeded()
+                    }
                 }
             }
         }
