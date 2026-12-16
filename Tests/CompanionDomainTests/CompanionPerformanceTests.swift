@@ -448,7 +448,7 @@ import ClubhouseTransport
             #expect(CompanionEvent.hosts([]).recordingPerformance(nil).performanceReceipt == nil)
 
             // Exercise all chunkPosition transitions: turn_started -> firstAfterObservedTurnStart -> laterChunk -> turn_ended -> firstObservedChunk + untracked.
-            func recordEnvelope(type: String, eventType: String?, for target: CompanionTarget?) -> (AnnexEnvelope, CompanionDetailedPerformance.Update?) {
+            @MainActor func recordEnvelope(type: String, eventType: String?, for target: CompanionTarget?) -> (AnnexEnvelope, CompanionDetailedPerformance.Update?) {
                 var envelope = AnnexEnvelope(
                     type: type,
                     payload: eventType.map { .object(["event": .object(["type": .string($0)])]) }
