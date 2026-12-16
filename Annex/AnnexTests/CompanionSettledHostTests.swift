@@ -1334,6 +1334,75 @@ import ClubhouseTransport
                        "A burst of 10 invalidateChildLayout() calls in one turn must coalesce into 1 measurement")
     }
 
+    /// Verifies #1278 per-view redraw counters still observe the settled host (its host updates and
+    /// settled row bodies) and `CompanionPerformance.mountedRows`, while streaming chunks in the live
+    /// tail do not trigger settled host updates.
+    func testSettledHostAndRowBodiesReportToPerformanceCounter() async throws {
+        await CompanionPerformance.activate(true)
+        let store = CompanionStore(service: SettledHostMockService())
+        let target = CompanionPreviewService.target
+        let preparedCounter = await CompanionPerformance.open(target)
+        let counter = try XCTUnwrap(preparedCounter)
+        store.apply(.hosts(CompanionPreviewService.hosts(now: .now)))
+        await store.load(target)
+        let agent = try XCTUnwrap(store.agent(for: target))
+
+        store.apply(.timeline(target, items: [
+            .message(.init(id: "perf-0", role: .user, text: "Settled user message")),
+            .message(.init(id: "perf-1", role: .assistant, text: "Settled assistant reply")),
+            .tool(.init(id: "perf-tool", name: "Bash", summary: "swift test", output: "line 1\nline 2\nline 3", state: .failed, exitCode: 1)),
+            .message(.init(id: "perf-live", role: .assistant, text: "Live chunk 0", isStreaming: true))
+        ], sequence: 19_000, reset: true, sessionID: "perf-settled-counters"))
+
+        var hostUpdates = 0
+        CompanionSettledEnvironmentProbe.onHostUpdate = { _ in hostUpdates += 1 }
+        let (window, previous) = try makeKeyWindow()
+        let host = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }.environment(\.scenePhase, .active))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        let previousPerfEnabled = CompanionPerformance.enabled
+        defer {
+            CompanionSettledEnvironmentProbe.onHostUpdate = nil
+            CompanionPerformance.enabled = previousPerfEnabled
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+        }
+
+        try await pump(window, cycles: 35)
+        let initialRecord = try XCTUnwrap(counter.take(), "Initial mount must record redraws on AnnexPerformanceCounter")
+        XCTAssertGreaterThan(initialRecord.redraws[AnnexPerformanceRecord.Part.transcript.rawValue], 0,
+                             "Transcript and settled host updates must be counted in .transcript")
+        XCTAssertGreaterThanOrEqual(initialRecord.redraws[AnnexPerformanceRecord.Part.card.rawValue], 4,
+                                    "All settled rows and live tail card must report .card redraws through bridged performanceCounter")
+        XCTAssertGreaterThanOrEqual(CompanionPerformance.mountedRows[target] ?? 0, 4,
+                                    "CompanionPerformance.mountedRows must include rows mounted inside the settled host")
+
+        // Streaming chunks in the live tail must not trigger settled-host updates.
+        hostUpdates = 0
+        for chunk in 1...5 {
+            store.apply(.textDelta(target, messageID: "perf-live", text: " chunk \(chunk)", sequence: 19_000 + chunk))
+            try await pump(window, cycles: 6)
+        }
+        XCTAssertEqual(hostUpdates, 0, "Streaming text deltas must skip settled host updates")
+        let streamRecord = try XCTUnwrap(counter.take())
+        XCTAssertGreaterThan(streamRecord.redraws[AnnexPerformanceRecord.Part.card.rawValue], 0,
+                             "Live tail streaming card bodies must still report .card redraws")
+
+        // Promoting a new row into settled must trigger a settled host update and report both .transcript and .card.
+        let revisionBeforePromotion = counter.redrawRevision
+        store.apply(.streamFinished(target, messageID: "perf-live", sequence: 19_010))
+        store.apply(.upsert(target, .message(.init(id: "perf-next", role: .assistant, text: "Next turn", isStreaming: true)), sequence: 19_011))
+        try await pump(window, cycles: 15)
+        XCTAssertGreaterThan(hostUpdates, 0, "Promotion into settled must update the settled host")
+        XCTAssertGreaterThan(counter.redrawRevision, revisionBeforePromotion,
+                             "Settled host update and row bodies must advance counter.redrawRevision for detailed diagnostics")
+        let promotedRecord = try XCTUnwrap(counter.take())
+        XCTAssertGreaterThan(promotedRecord.redraws[AnnexPerformanceRecord.Part.transcript.rawValue], 0)
+        XCTAssertGreaterThan(promotedRecord.redraws[AnnexPerformanceRecord.Part.card.rawValue], 0)
+        await CompanionPerformance.activate(false)
+    }
+
     private func findSettledHostController(in root: UIViewController) -> CompanionSettledHostViewController? {
         if let vc = root as? CompanionSettledHostViewController { return vc }
         for child in root.children {

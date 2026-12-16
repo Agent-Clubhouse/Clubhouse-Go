@@ -1024,7 +1024,7 @@ private actor LiveTestTransport: AnnexTransporting {
         await transport.setHistory(.object(["sessionId": .null, "state": .string("sleeping"), "readOnly": .bool(true), "canStart": .bool(true)]))
         let (service, store) = try await setup(transport)
         defer { store.stop() }
-        try await waitUntil { store.hosts.first?.connection == .connected }
+        try await waitUntil { store.hosts.first?.connection == .connected && store.agent(for: target)?.hasSession == false }
         #expect(store.wakeChoices(for: target) == [.newSession])
         _ = try await service.history(for: target)
         _ = try await service.send(.init(target: target, text: "hello", clientCommandID: "fresh", isSteering: false))
@@ -1053,7 +1053,7 @@ private actor LiveTestTransport: AnnexTransporting {
         await transport.setHistory(.object(["sessionId": .null, "state": .string("sleeping"), "readOnly": .bool(true), "canStart": .bool(false)]))
         let (_, store) = try await setup(transport)
         defer { store.stop() }
-        try await waitUntil { store.hosts.first?.connection == .connected }
+        try await waitUntil { store.hosts.first?.connection == .connected && store.agent(for: target) != nil }
         let agent = try #require(store.agent(for: target))
         #expect(agent.branch == "agent/standby")
         #expect(agent.orchestrator == "claude-code")
@@ -1071,7 +1071,7 @@ private actor LiveTestTransport: AnnexTransporting {
         await transport.setHistory(.object(["sessionId": .null, "state": .string("sleeping"), "readOnly": .bool(true), "canStart": .bool(false)]))
         let (_, store) = try await setup(transport)
         defer { store.stop() }
-        try await waitUntil { store.hosts.first?.connection == .connected }
+        try await waitUntil { store.hosts.first?.connection == .connected && store.agent(for: target) != nil }
         await store.load(target)
         #expect(!store.canSend(target))
         // session_started (and its capabilities) went out before the agent was listed; only later events arrive.
@@ -1079,7 +1079,9 @@ private actor LiveTestTransport: AnnexTransporting {
         await transport.emit(chat(event("new", sequence: 2, text: "ready")))
         await transport.emit(chat(.object(["sessionId": .string("new"), "seq": .integer(3), "type": .string("turn_ended"),
                                            "data": .object(["stopReason": .string("end_turn")])])))
-        try await waitUntil { store.canSend(target) }
+        // Reloaded history makes the agent sendable before turn_ended's status update lands; wait for both (#1314).
+        try await waitUntil { store.canSend(target) && store.agent(for: target)?.status == .idle }
+        #expect(store.canSend(target))
         #expect(store.agent(for: target)?.status == .idle)
     }
     @Test func messageWakesThenNextMessageUsesTheLiveSession() async throws {
@@ -1137,7 +1139,13 @@ private actor LiveTestTransport: AnnexTransporting {
         defer { store.stop(); service.remove(hostID: target.hostID) }
         try await waitUntil { store.host(for: target)?.connection == .connected }
         await transport.overflow()
-        try await waitUntil { await transport.subscriptionCount == 2 && store.host(for: target)?.connection == .connected }
+        try await waitUntil {
+            let subscriptions = await transport.subscriptionCount
+            let connects = await transport.connectCount
+            return subscriptions == 2
+                && connects == 2
+                && store.host(for: target)?.connection == .connected
+        }
         #expect(await transport.connectCount == 2, "No human reconnect is needed")
         await transport.emit(chat(event("session", sequence: 2, text: "After reconnect")))
         try await waitUntil { store.conversation(for: target).items.contains { $0.id == "message:After reconnect" } }

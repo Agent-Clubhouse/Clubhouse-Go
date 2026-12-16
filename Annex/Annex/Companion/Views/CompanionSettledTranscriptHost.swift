@@ -842,6 +842,7 @@ private struct CompanionSettledEnvironmentReader: View {
         self.lastStoreID = ObjectIdentifier(store)
         self.lastExpansionID = ObjectIdentifier(expansion)
         self.lastEnvironment = environment
+        refs.performanceCounter?.redraw(.transcript)
     }
 
     @available(*, unavailable)
@@ -922,6 +923,7 @@ private struct CompanionSettledEnvironmentReader: View {
         lastExpansionID = expansionID
         lastEnvironment = environment
         needsRemeasure = true
+        refs.performanceCounter?.redraw(.transcript)
 
         #if DEBUG
         CompanionSettledEnvironmentProbe.onHostUpdate?(revision)

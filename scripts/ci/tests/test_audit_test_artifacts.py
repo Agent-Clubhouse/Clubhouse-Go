@@ -62,3 +62,12 @@ class ArtifactAuditTests(unittest.TestCase):
             workflows=root/'.github/workflows'; workflows.mkdir(parents=True)
             (workflows/'test.yml').write_text('TEST_RUNNER_CLUBHOUSE_RUN_EXAMPLE: 1')
             self.assertEqual(audit.inspect(root)['unset_opt_in_flags'], [])
+
+    def test_hosted_opt_in_flags_require_a_real_script_or_workflow_caller(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); hosted=root/'Annex/AnnexTests'; hosted.mkdir(parents=True)
+            (hosted/'OptInTests.swift').write_text('try XCTSkipUnless(env["CLUBHOUSE_RUN_HOSTED_EXAMPLE"] == "1")')
+            self.assertEqual(audit.inspect(root)['unset_opt_in_flags'], ['CLUBHOUSE_RUN_HOSTED_EXAMPLE'])
+            scripts=root/'scripts'; scripts.mkdir()
+            (scripts/'prepare_example.py').write_text('env["CLUBHOUSE_RUN_HOSTED_EXAMPLE"] = "1"')
+            self.assertEqual(audit.inspect(root)['unset_opt_in_flags'], [])

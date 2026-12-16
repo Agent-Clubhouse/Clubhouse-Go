@@ -62,6 +62,10 @@ import ClubhouseTransport
             }
             XCTFail("The mounted root never reached a quiet rendering boundary")
         }
+        let agent = try XCTUnwrap(store.agent(for: waiting))
+        try await HostedHeaderSettlement.wait(in: window, target: waiting, title: agent.displayName) {
+            counts.values.reduce(0, +)
+        }
         try await settle()
         XCTAssertGreaterThan(counts["timeline", default: 0], 0, "The waiting agent's transcript must be mounted")
         XCTAssertGreaterThan(counts["rows", default: 0], 0, "Its rows must be mounted")
