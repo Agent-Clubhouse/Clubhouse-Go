@@ -872,7 +872,18 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                         splitState: splitState,
                         freezeUnconfirmedStatRevision: freezeUnconfirmedStat,
                         onChildHeightChanged: { settledHeightVersion &+= 1 },
-                        onAccessibilityFocusInSettled: { setFollowing(false, reason: .nativeUpward) }
+                        onAccessibilityFocusInSettled: { revealedNormalizedOffset in
+                            setFollowing(false, reason: .nativeUpward)
+                            guard let revealedNormalizedOffset else { return }
+                            frameSink.advancePositionGeneration()
+                            guard canRecordReadingPosition, !readingViewport.preserveBookmarkUntilUserAction else { return }
+                            readingViewport.isRestoring = false
+                            readingViewport.restoreOffset = nil
+                            readingBookmark.position.followsLatest = false
+                            readingBookmark.position.entryID = nil
+                            readingBookmark.position.distanceFromEntry = 0
+                            readingBookmark.position.offset = max(0, revealedNormalizedOffset)
+                        }
                     )
                     .layoutValue(key: CompanionTranscriptPartKey.self, value: .settled)
                 }
@@ -957,11 +968,35 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                 #if DEBUG
                 traceOpening(.geometry, firstEntryID: entries.first?.id)
                 #endif
-                updateNextAssistantMessage(in: stops)
-                CompanionChatPerformance.viewport(target: target, messageCount: conversation.items.count, frames: readingViewport.frames,
-                    offset: metrics.normalizedOffset, height: max(0, metrics.containerHeight - metrics.topInset - metrics.bottomInset))
-                viewportVisibility.update(frames: readingViewport.frames, offset: metrics.normalizedOffset,
-                    viewportHeight: max(0, metrics.containerHeight - metrics.topInset - metrics.bottomInset))
+                // Process user/native scroll ownership before claiming pending layout frames so a drag,
+                // native-top arrival, or non-pan upward scroll is already reflected when frames commit
+                // synchronously in this same update.
+                let completedNativeTop: Bool
+                if canRecordReadingPosition, !readingViewport.preserveBookmarkUntilUserAction {
+                    completedNativeTop = completeNativeTopArrival(metrics)
+                    if !readingViewport.isScrollingToTop {
+                        if readingViewport.isInteracting {
+                            frameSink.advancePositionGeneration()
+                            if readingViewport.gesture.movedUp(to: metrics.normalizedOffset) { setFollowing(false, reason: .gesture) }
+                        }
+                        if !readingViewport.isInteracting && !readingViewport.isRestoring && !completedNativeTop && scrolledUp,
+                           readingViewport.restoration == nil || readingViewport.restoration?.outcome != nil {
+                            frameSink.advancePositionGeneration()
+                        }
+                    }
+                } else {
+                    completedNativeTop = false
+                }
+                // PRIMARY frame consumer: claim any pending layout frames synchronously in the same
+                // update as scroll geometry so frames and metrics form one coherent snapshot. Steady
+                // scroll/drag frames without a layout change pay only a single Bool flag check.
+                let savedInFramesHandler: Bool
+                if frameSink.hasPendingCommit {
+                    savedInFramesHandler = handleReadingFramesUpdated(rows: rows, entries: entries, stops: stops)
+                } else {
+                    savedInFramesHandler = false
+                    syncReadingFrameObservers(stops: stops)
+                }
                 transcriptLayout.recordAtLatest(metrics.isAtTrueBottom && !readingViewport.hasLaterEntries)
                 // Within a screen of a bounded window's end, add the next page below. The reading position stays put.
                 if readingViewport.hasLaterEntries, !readingViewport.isRestoring,
@@ -969,12 +1004,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                     windowEndLimit = entries.count + CompanionTimelineWindow.pageSize
                 }
                 guard canRecordReadingPosition, !readingViewport.preserveBookmarkUntilUserAction else { return }
-                completeNativeTopArrival(metrics)
                 if readingViewport.isScrollingToTop { return }
-                if readingViewport.isInteracting {
-                    frameSink.advancePositionGeneration()
-                    if readingViewport.gesture.movedUp(to: metrics.normalizedOffset) { setFollowing(false, reason: .gesture) }
-                }
                 // Rotation can reflow the rows and resize the inset viewport in separate passes.
                 // The default size-change anchor alone can retain the old tail's offset.
                 if followLatest, !readingViewport.isInteracting, !readingViewport.gesture.hasStarted,
@@ -984,6 +1014,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                     frameSink.advancePositionGeneration()
                     proxy.scrollTo("latest", anchor: .bottom)
                 }
+                let didCompleteRestore: Bool
                 if readingViewport.isRestoring {
                     guard let restoreOffset = readingViewport.restoreOffset,
                           abs((readingViewport.frameContentHeight ?? -1) - metrics.contentHeight) < 1 else { return }
@@ -991,9 +1022,13 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                     guard abs(metrics.normalizedOffset - desired) <= 1 else { return }
                     readingViewport.isRestoring = false
                     saveReadingPosition(metrics)
+                    didCompleteRestore = true
+                } else {
+                    didCompleteRestore = false
                 }
                 if metrics.isAtTrueBottom { setFollowing(true, reason: .bottom) }
                 else if !readingViewport.isInteracting && followLatest && scrolledUp { setFollowing(false, reason: .nativeUpward) }
+                if didCompleteRestore || savedInFramesHandler { return }
                 // A native upward animation keeps its current bookmark even if a chunk's height preference lags.
                 // Otherwise restoration can undo the jump. Layout changes still restore the existing entry first.
                 // While frame and content heights mismatch, a non-interacting sample at the physical top
@@ -1010,8 +1045,9 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                 }
             }
         }
+        // Fallback consumer for layouts that change row frames without changing ScrollGeometry.
         .onChange(of: frameSignal.revision, initial: true) { _, _ in
-            handleReadingFramesUpdated(rows: rows, entries: entries, stops: stops)
+            _ = handleReadingFramesUpdated(rows: rows, entries: entries, stops: stops)
         }
     }
 
@@ -1025,51 +1061,52 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         viewportVisibility.update(frames: frames, offset: currentOffset, viewportHeight: visibleHeight)
     }
 
-    private func handleReadingFramesUpdated(rows: [CompanionTimelineRow], entries: [CompanionTimelineEntry], stops: [String]) {
+    @discardableResult
+    private func handleReadingFramesUpdated(rows: [CompanionTimelineRow], entries: [CompanionTimelineEntry], stops: [String]) -> Bool {
         AnnexTelemetry.shared.measurePerformance(.readingPreference, messageCount: conversation.items.count) {
             let commit = frameSink.commitPendingWithGeneration(to: readingViewport)
-            guard commit.claimed else { return }
+            guard commit.claimed else { return false }
             let frames = readingViewport.frames
             syncReadingFrameObservers(stops: stops)
-            guard !frames.isEmpty else { return }
+            guard !frames.isEmpty else { return false }
             #if DEBUG
             traceOpening(.frames, firstEntryID: entries.first?.id)
             #endif
             guard !readingViewport.isScrollingToTop, !readingViewport.preserveBookmarkUntilUserAction,
-                  readingViewport.restoration?.outcome != nil || readingViewport.restoration == nil else { return }
-            guard canRecordReadingPosition, !followLatest, !readingViewport.isInteracting else { return }
+                  readingViewport.restoration?.outcome != nil || readingViewport.restoration == nil else { return false }
+            guard canRecordReadingPosition, !followLatest, !readingViewport.isInteracting else { return false }
             guard commit.isCurrentGeneration else {
-                // An older deferred batch still updated `frames` and observers above, but must never
-                // scroll back or overwrite a newer scroll-position command. If a newer `scrollTo(y:)`
-                // already arrived while `frameContentHeight` lagged, catch up the saved bookmark now
-                // that heights match.
+                // One rule: current batch -> may compensate; stale batch -> recapture only, never scroll.
+                // Once frame and content heights match, rebase the bookmark from the current offset against
+                // the coherent frames so a prior save against older frames (e.g. drag release while content
+                // above grew, or a non-pan/VoiceOver move) cannot leave a stale entry/distance behind.
                 if !readingViewport.isRestoring,
                    let metrics = readingViewport.metrics,
-                   let requestedY = readingScrollPosition.y.map(Double.init),
-                   abs(metrics.contentHeight - (readingViewport.frameContentHeight ?? -1)) < 1,
-                   abs(metrics.normalizedOffset - min(requestedY, metrics.maximumOffset)) <= 1,
-                   abs(readingBookmark.position.offset - metrics.normalizedOffset) > 1 {
+                   abs(metrics.contentHeight - (readingViewport.frameContentHeight ?? -1)) < 1 {
                     saveReadingPosition(metrics)
+                    return true
                 }
-                return
+                return false
             }
             let saved = readingBookmark.position
-            if let entryID = saved.entryID, frames[entryID] == nil { return }
+            if let entryID = saved.entryID, frames[entryID] == nil { return false }
             let offset = saved.restoredOffset(frames: frames, rows: rows)
             if let metrics = readingViewport.metrics,
                abs(metrics.contentHeight - (readingViewport.frameContentHeight ?? -1)) < 1,
                abs(metrics.normalizedOffset - min(offset, metrics.maximumOffset)) <= 1 {
                 readingViewport.isRestoring = false
                 saveReadingPosition(metrics)
+                return true
             } else if readingViewport.isRestoring || abs(offset - (readingViewport.metrics?.normalizedOffset ?? offset)) > 1 {
                 readingViewport.holdForScroll()
                 readingViewport.restoreOffset = offset
                 #if DEBUG
-                guard CompanionReadingRestoreProbe.deliver?(conversation.historyRevision, 0, offset, { _ in }) ?? true else { return }
+                guard CompanionReadingRestoreProbe.deliver?(conversation.historyRevision, 0, offset, { _ in }) ?? true else { return false }
                 #endif
                 frameSink.advancePositionGeneration()
                 readingScrollPosition.scrollTo(y: offset)
             }
+            return false
         }
     }
 
@@ -1343,7 +1380,12 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         #endif
         let userPhase = phase == .tracking || phase == .interacting || phase == .decelerating
         if userPhase {
-            frameSink.advancePositionGeneration()
+            // Advance generation only on actual scroll movement (`.interacting` / `.decelerating`),
+            // never on finger-down `.tracking`, so a touch without movement cannot drop compensation
+            // for Show earlier or a growing preview.
+            if phase != .tracking {
+                frameSink.advancePositionGeneration()
+            }
             cancelNativeScrollToTop()
             cancelReadingRestoration(.scrollPhase)
         }
@@ -1359,7 +1401,6 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
             let hadGesture = readingViewport.gesture.hasStarted
             if hadGesture, canRecordReadingPosition,
                !readingViewport.preserveBookmarkUntilUserAction, !readingViewport.isRestoring {
-                frameSink.advancePositionGeneration()
                 if readingViewport.gesture.movedUp(to: metrics.normalizedOffset) { setFollowing(false, reason: .gesture) }
                 transcriptLayout.recordAtLatest(metrics.isAtTrueBottom)
                 if metrics.isAtTrueBottom { setFollowing(true, reason: .bottom) }

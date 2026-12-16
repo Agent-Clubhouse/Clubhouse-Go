@@ -481,6 +481,12 @@ extension EnvironmentValues {
         #endif
     }
 
+    /// True when deferred frames/height or an unhandled layout update are waiting to be committed.
+    /// Checked as a single O(1) flag on every `onScrollGeometryChange` frame during steady scrolling.
+    var hasPendingCommit: Bool {
+        pendingFrames != nil || pendingContentHeight != nil || hasUnhandledSignalUpdate
+    }
+
     /// Commits any deferred layout frames into `viewport` atomically and claims the unhandled
     /// layout-update bit. Returns `true` iff this caller claimed an unhandled layout update
     /// (deferred frames/height or a direct-write settled change). Whichever consumer runs first
@@ -1109,7 +1115,7 @@ private struct CompanionSettledEnvironmentReader: View {
     private(set) var windowChildLayoutSyncCount: Int = 0
     #endif
     var onChildHeightChanged: (@MainActor () -> Void)?
-    var onAccessibilityFocusInSettled: (@MainActor () -> Void)?
+    var onAccessibilityFocusInSettled: (@MainActor (_ revealedNormalizedOffset: Double?) -> Void)?
 
     init(
         revision: UInt64,
@@ -1332,7 +1338,13 @@ private struct CompanionSettledEnvironmentReader: View {
             if let hosting = self.hostingController, let cached = self.cachedMeasuredSize, cached.width > 0 {
                 let targetFrame = CGRect(origin: .zero, size: cached)
                 if hosting.view.frame != targetFrame || self.needsChildLayoutSync {
-                    self.needsChildLayoutSync = false
+                    let onWindow = self.view.window != nil && self.view.bounds.width > 0 && self.view.bounds.height > 0
+                    if onWindow {
+                        self.needsChildLayoutSync = false
+                        #if DEBUG
+                        self.windowChildLayoutSyncCount += 1
+                        #endif
+                    }
                     UIView.performWithoutAnimation {
                         hosting.view.frame = targetFrame
                         hosting.view.setNeedsLayout()
@@ -1434,7 +1446,7 @@ private struct CompanionSettledEnvironmentReader: View {
               Self.element(element, belongsTo: hostView) else { return false }
         // Pause auto-follow whenever VoiceOver lands on ANY settled row (including already-visible rows)
         // so incoming streaming chunks do not pull the focused row away while VoiceOver is reading it.
-        onAccessibilityFocusInSettled?()
+        onAccessibilityFocusInSettled?(nil)
         guard let scrollView = explicitScrollView ?? enclosingScrollView() else { return false }
         let screenFrame = Self.accessibilityScreenFrame(of: element)
         guard !screenFrame.isNull, !screenFrame.isEmpty, screenFrame.height > 0 else { return false }
@@ -1468,6 +1480,11 @@ private struct CompanionSettledEnvironmentReader: View {
         }
         let clampedY = min(max(desiredOffsetY, minOffsetY), maxOffsetY)
         guard abs(clampedY - scrollView.contentOffset.y) >= 0.5 else { return false }
+        // Advance generation and record the reveal destination ONLY when the VoiceOver reveal
+        // actually moves the scroll view; focusing an already-visible row returns above so
+        // layout compensation stays intact.
+        let normalizedTargetY = Double(clampedY + insets.top)
+        onAccessibilityFocusInSettled?(normalizedTargetY)
         scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: clampedY), animated: !UIAccessibility.isReduceMotionEnabled)
         return true
     }
@@ -1571,7 +1588,7 @@ struct CompanionSettledHostBridge: View {
     var splitState: CompanionTranscriptSplitState? = nil
     var freezeUnconfirmedStatRevision: Bool = false
     let onChildHeightChanged: @MainActor @Sendable () -> Void
-    let onAccessibilityFocusInSettled: @MainActor @Sendable () -> Void
+    let onAccessibilityFocusInSettled: @MainActor @Sendable (Double?) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -1658,7 +1675,7 @@ private struct CompanionSettledHostRepresentable: UIViewControllerRepresentable 
     let refs: CompanionSettledEnvironmentRefs
     let usesFallbackOpenURL: Bool
     let onChildHeightChanged: @MainActor @Sendable () -> Void
-    let onAccessibilityFocusInSettled: @MainActor @Sendable () -> Void
+    let onAccessibilityFocusInSettled: @MainActor @Sendable (Double?) -> Void
 
     func makeCoordinator() -> CompanionSettledHostBridge.Coordinator { .init() }
 
