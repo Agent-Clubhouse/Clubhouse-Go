@@ -7263,6 +7263,279 @@ import ClubhouseTransport
         }
         XCTAssertTrue(m2Released)
     }
+
+    /// Regression (P2-1): A following-mode chat that disappears (e.g. covered by a pushed route or
+    /// `.fullScreenCover`) and reappears without layout changes must republish `viewport.frames`,
+    /// `viewport.frameContentHeight`, and `viewportVisibility` cleanly instead of staying empty/nil.
+    func testFollowingModeReappearRepublishesFramesHeightAndVisibility() async throws {
+        let service = NativeTopArchiveHeaderMockService()
+        let store = CompanionStore(service: service)
+        let target = CompanionPreviewService.target
+        let hosts = CompanionPreviewService.hosts(now: .now)
+        store.apply(.hosts(hosts))
+        await store.load(target)
+        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+
+        let settledItems = store.conversation(for: target).items.map { item -> CompanionTimelineItem in
+            guard case .message(var message) = item, message.isStreaming else { return item }
+            message.isStreaming = false
+            return .message(message)
+        }
+        store.apply(.timeline(target, items: settledItems, sequence: 88_000, reset: true,
+                              sessionID: store.conversation(for: target).sessionID))
+
+        let bookmark = store.readingBookmark(for: target)
+        bookmark.position.followsLatest = true
+        let viewportKey = ObjectIdentifier(bookmark.viewport)
+
+        let (window, previous) = try makeKeyWindow()
+        let host = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }.environment(\.scenePhase, .active))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+            store.stop()
+        }
+
+        let initialReady = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            guard bookmark.viewport.hasInitialized,
+                  !bookmark.viewport.frames.isEmpty,
+                  bookmark.viewport.frameContentHeight != nil,
+                  CompanionReadingMountRegistry.active[viewportKey] != nil,
+                  let visibility = self.findSettledHostController(in: host)?.hostingController?.rootView.refs.viewportVisibility else {
+                return false
+            }
+            return bookmark.viewport.frames.keys.contains(where: { visibility.isVisible($0) })
+        }
+        XCTAssertTrue(initialReady, "Following-mode chat must initialize with frames, content height, and visible entries")
+
+        let visibility = try XCTUnwrap(findSettledHostController(in: host)?.hostingController?.rootView.refs.viewportVisibility)
+        let initialFrameCount = bookmark.viewport.frames.count
+        let initialHeight = try XCTUnwrap(bookmark.viewport.frameContentHeight)
+        let initiallyVisibleIDs = bookmark.viewport.frames.keys.filter { visibility.isVisible($0) }
+        XCTAssertFalse(initiallyVisibleIDs.isEmpty, "At least one entry must be marked visible before cover")
+
+        // Present a full-screen cover over the chat (identical to `.fullScreenCover` such as Terminal)
+        // so `CompanionConversationTranscript` keeps its `@State` `frameSink` while `.onDisappear` runs.
+        let cover = UIViewController()
+        cover.modalPresentationStyle = .fullScreen
+        cover.view.backgroundColor = .systemBackground
+        host.present(cover, animated: false)
+
+        let disappeared = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return CompanionReadingMountRegistry.active[viewportKey] == nil
+        }
+        XCTAssertTrue(disappeared, "Presenting a full-screen cover must fire .onDisappear and release ownership")
+        XCTAssertTrue(bookmark.viewport.frames.isEmpty, ".onDisappear must clear viewport.frames")
+        XCTAssertNil(bookmark.viewport.frameContentHeight, ".onDisappear must clear viewport.frameContentHeight")
+        XCTAssertTrue(initiallyVisibleIDs.allSatisfy { !visibility.isVisible($0) },
+                      ".onDisappear must reset viewportVisibility")
+
+        // Dismiss the cover with zero layout changes.
+        cover.dismiss(animated: false)
+
+        let reappeared = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return CompanionReadingMountRegistry.active[viewportKey] != nil
+                && !bookmark.viewport.frames.isEmpty
+                && bookmark.viewport.frameContentHeight != nil
+                && bookmark.viewport.frames.keys.contains(where: { visibility.isVisible($0) })
+        }
+        XCTAssertTrue(reappeared,
+                      "Following-mode reappear without layout changes must repopulate frames, content height, and viewportVisibility")
+        XCTAssertEqual(bookmark.viewport.frames.count, initialFrameCount,
+                       "Republished frame count must match the pre-disappear layout")
+        XCTAssertEqual(try XCTUnwrap(bookmark.viewport.frameContentHeight), initialHeight, accuracy: 0.5,
+                       "Republished frameContentHeight must match the pre-disappear layout")
+    }
+
+    /// Regression (P2-2): Overlapping cover dismiss where `M1.onAppear` runs BEFORE `M2.onDisappear`
+    /// must mint a fresh monotonic token for `M1`, take over ownership cleanly (clearing `M2`'s stale
+    /// geometry), bind `M1`'s `frameSink`, repopulate frames, and remain active owner after `M2.onDisappear`.
+    /// Also verifies `CompanionReadingMountRegistry.claim(..., allowReappear: true)` is atomic on rejection.
+    func testOverlappingCoverDismissReappearBeforeDisappearAndAtomicClaim() async throws {
+        // Part 1: Unit contract — rejected `claim(..., allowReappear: true)` must leave `releasedTokenSet` untouched.
+        do {
+            let viewport = CompanionReadingViewport()
+            let key = ObjectIdentifier(viewport)
+            let t1 = CompanionReadingMountRegistry.makeToken()
+            let t2 = CompanionReadingMountRegistry.makeToken()
+            defer {
+                CompanionReadingMountRegistry.release(viewport: viewport, mountToken: t1)
+                CompanionReadingMountRegistry.release(viewport: viewport, mountToken: t2)
+            }
+
+            CompanionReadingMountRegistry.claim(viewport: viewport, mountToken: t1)
+            XCTAssertTrue(CompanionReadingMountRegistry.release(viewport: viewport, mountToken: t1))
+
+            CompanionReadingMountRegistry.claim(viewport: viewport, mountToken: t2)
+            XCTAssertEqual(CompanionReadingMountRegistry.active[key], t2)
+
+            // Rejected reappear claim for older token t1 while newer t2 owns viewport must have zero side effects.
+            XCTAssertFalse(CompanionReadingMountRegistry.claim(viewport: viewport, mountToken: t1, allowReappear: true),
+                           "Older token must be rejected when a newer token owns the viewport")
+            XCTAssertEqual(CompanionReadingMountRegistry.active[key], t2)
+
+            // After t2 releases, a non-reappear claim for t1 must STILL fail because t1 stayed in `releasedTokenSet`.
+            XCTAssertTrue(CompanionReadingMountRegistry.release(viewport: viewport, mountToken: t2))
+            XCTAssertNil(CompanionReadingMountRegistry.active[key])
+            XCTAssertFalse(CompanionReadingMountRegistry.claim(viewport: viewport, mountToken: t1, allowReappear: false),
+                           "Rejected allowReappear claim must not evict token from releasedTokenSet (atomic claim)")
+            XCTAssertNil(CompanionReadingMountRegistry.active[key])
+        }
+
+        // Part 2: Hosted overlapping dismiss (`M1` disappears -> `M2` claims -> `M1.onAppear` BEFORE `M2.onDisappear`).
+        let service = NativeTopArchiveHeaderMockService()
+        let store = CompanionStore(service: service)
+        let target = CompanionPreviewService.target
+        let hosts = CompanionPreviewService.hosts(now: .now)
+        store.apply(.hosts(hosts))
+        await store.load(target)
+        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+
+        let settledItems = store.conversation(for: target).items.map { item -> CompanionTimelineItem in
+            guard case .message(var message) = item, message.isStreaming else { return item }
+            message.isStreaming = false
+            return .message(message)
+        }
+        store.apply(.timeline(target, items: settledItems, sequence: 89_000, reset: true,
+                              sessionID: store.conversation(for: target).sessionID))
+
+        final class ManualAppearanceContainer: UIViewController {
+            override var shouldAutomaticallyForwardAppearanceMethods: Bool { false }
+        }
+
+        let (window, previous) = try makeKeyWindow()
+        let container = ManualAppearanceContainer()
+        window.rootViewController = container
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+            store.stop()
+        }
+
+        func attachChild(_ view: some View) -> UIViewController {
+            let child = UIHostingController(rootView: view)
+            container.addChild(child)
+            child.view.frame = container.view.bounds
+            child.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            container.view.addSubview(child.view)
+            child.didMove(toParent: container)
+            child.beginAppearanceTransition(true, animated: false)
+            child.endAppearanceTransition()
+            return child
+        }
+
+        let bookmark = store.readingBookmark(for: target)
+        let viewportKey = ObjectIdentifier(bookmark.viewport)
+
+        // 1. Mount M1 and wait for initial layout and ownership.
+        let m1 = attachChild(
+            NavigationStack {
+                CompanionConversationView(store: store, agent: agent)
+            }.environment(\.scenePhase, .active)
+        )
+        let m1Ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return bookmark.viewport.hasInitialized
+                && !bookmark.viewport.frames.isEmpty
+                && bookmark.viewport.frameContentHeight != nil
+                && CompanionReadingMountRegistry.active[viewportKey] != nil
+        }
+        XCTAssertTrue(m1Ready, "M1 must initialize and claim the shared viewport")
+        let m1InitialToken = try XCTUnwrap(CompanionReadingMountRegistry.active[viewportKey])
+        let m1Sink = try XCTUnwrap(findSettledHostController(in: m1)?.hostingController?.rootView.frameSink)
+
+        // 2. Disappear M1 (removing its view from the window fires `.onDisappear` while keeping
+        //    the `UIHostingController` and SwiftUI `@State` alive, just like a full-screen cover).
+        m1.beginAppearanceTransition(false, animated: false)
+        m1.view.removeFromSuperview()
+        m1.endAppearanceTransition()
+        let m1Disappeared = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return CompanionReadingMountRegistry.active[viewportKey] == nil
+        }
+        XCTAssertTrue(m1Disappeared, "M1 must release ownership on disappear")
+
+        // 3. Mount M2 sharing the same `readingViewport` (as in `CompanionReviewView` `.fullScreenCover`).
+        let m2 = attachChild(
+            NavigationStack {
+                CompanionConversationView(store: store, agent: agent)
+            }.environment(\.scenePhase, .active)
+        )
+        let m2Ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            guard let active = CompanionReadingMountRegistry.active[viewportKey],
+                  active.generation > m1InitialToken.generation else { return false }
+            return bookmark.viewport.hasInitialized
+                && !bookmark.viewport.frames.isEmpty
+                && bookmark.viewport.frameContentHeight != nil
+        }
+        XCTAssertTrue(m2Ready, "M2 must claim the shared viewport with a newer generation token")
+        let m2Token = try XCTUnwrap(CompanionReadingMountRegistry.active[viewportKey])
+        XCTAssertGreaterThan(m2Token.generation, m1InitialToken.generation)
+
+        // Plant a sentinel stale frame entry owned by M2 to prove M1's takeover clears M2's geometry.
+        bookmark.viewport.frames["message:m2-stale-sentinel"] = 0...12
+
+        // 4. Overlapping cover dismiss: re-add M1's view so M1.onAppear runs BEFORE M2.onDisappear.
+        m1.beginAppearanceTransition(true, animated: false)
+        m1.view.frame = container.view.bounds
+        container.view.addSubview(m1.view)
+        m1.endAppearanceTransition()
+
+        let m1Reclaimed = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            guard let active = CompanionReadingMountRegistry.active[viewportKey],
+                  active.generation > m2Token.generation else { return false }
+            return !bookmark.viewport.frames.isEmpty
+                && bookmark.viewport.frameContentHeight != nil
+        }
+        XCTAssertTrue(m1Reclaimed, "Reappearing M1 must mint a newer token, take over from M2, and republish frames")
+        let m1ReappearToken = try XCTUnwrap(CompanionReadingMountRegistry.active[viewportKey])
+        XCTAssertGreaterThan(m1ReappearToken.generation, m2Token.generation)
+        XCTAssertNil(bookmark.viewport.frames["message:m2-stale-sentinel"],
+                     "M1 takeover must clear M2's stale geometry before republishing M1's frames")
+        XCTAssertTrue(CompanionReadingMountRegistry.canSinkWrite(m1Sink, to: bookmark.viewport),
+                      "M1's frameSink must be bound as the active sink after takeover")
+
+        // 5. Late M2.onDisappear runs after M1 has already taken over.
+        m2.beginAppearanceTransition(false, animated: false)
+        m2.endAppearanceTransition()
+        m2.willMove(toParent: nil)
+        m2.view.removeFromSuperview()
+        m2.removeFromParent()
+        try await pump(window, cycles: 10)
+
+        XCTAssertEqual(CompanionReadingMountRegistry.active[viewportKey], m1ReappearToken,
+                       "Late M2.onDisappear must not release M1's ownership")
+        XCTAssertFalse(bookmark.viewport.frames.isEmpty,
+                       "Late M2.onDisappear must not clear M1's republished frames")
+        XCTAssertNotNil(bookmark.viewport.frameContentHeight,
+                        "Late M2.onDisappear must not clear M1's republished frameContentHeight")
+        XCTAssertTrue(CompanionReadingMountRegistry.canSinkWrite(m1Sink, to: bookmark.viewport),
+                      "M1's frameSink must remain bound after late M2.onDisappear")
+
+        // Clean up M1.
+        m1.beginAppearanceTransition(false, animated: false)
+        m1.endAppearanceTransition()
+        m1.willMove(toParent: nil)
+        m1.view.removeFromSuperview()
+        m1.removeFromParent()
+        let m1FinalReleased = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return CompanionReadingMountRegistry.active[viewportKey] == nil
+        }
+        XCTAssertTrue(m1FinalReleased)
+    }
 }
 
 // MARK: - Test Helpers

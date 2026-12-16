@@ -549,7 +549,7 @@ struct CompanionConversationView: View, Equatable {
         let state = entryState
         return CompanionReadingSeedScope(store: store, target: target, bookmark: readingBookmarkOverride) { opening in
             CompanionConversationTranscript(store: store, target: target, opening: opening,
-                isVisibilityManaged: isVisible != nil, isPrewarming: isPrewarming, bookmark: readingBookmarkOverride, composerMemory: composerMemory.value,
+                isPrewarming: isPrewarming, bookmark: readingBookmarkOverride, composerMemory: composerMemory.value,
                 decisionChatJump: decisionChatJumps.pending,
                 entryCapabilities: agent.capabilities, entryState: state,
                 beginDecisionChatJump: { decisionChatJumps.begin($0) },
@@ -655,7 +655,6 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
     let entryCapabilities: CompanionCapabilities
     /// Row inputs derived from hosts, compared here instead of observed by this body (#1127).
     let entryState: CompanionTranscriptEntryState
-    let isVisibilityManaged: Bool
     let isPrewarming: Bool
     let decisionChatJump: CompanionDecisionChatJump?
     let beginDecisionChatJump: (UUID) -> Bool
@@ -691,10 +690,11 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
     @State private var viewportVisibility = CompanionTranscriptViewportVisibility()
     @State private var renderIntent = CompanionStreamRenderIntent()
     @State private var mountToken = CompanionReadingMountRegistry.makeToken()
+    @State private var hasDisappeared = false
     @State private var hasInitializedMount = false
     @State private var lastTrailingEntryID: String?
 
-    init(store: CompanionStore, target: CompanionTarget, opening: CompanionReadingOpening, isVisibilityManaged: Bool, isPrewarming: Bool = false, bookmark: CompanionReadingBookmark? = nil,
+    init(store: CompanionStore, target: CompanionTarget, opening: CompanionReadingOpening, isPrewarming: Bool = false, bookmark: CompanionReadingBookmark? = nil,
          composerMemory: CompanionComposerMemory,
          decisionChatJump: CompanionDecisionChatJump?, entryCapabilities: CompanionCapabilities, entryState: CompanionTranscriptEntryState,
          beginDecisionChatJump: @escaping (UUID) -> Bool,
@@ -708,7 +708,6 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         self.composerMemory = composerMemory
         self.entryCapabilities = entryCapabilities
         self.entryState = entryState
-        self.isVisibilityManaged = isVisibilityManaged
         self.isPrewarming = isPrewarming
         self.decisionChatJump = decisionChatJump
         self.beginDecisionChatJump = beginDecisionChatJump
@@ -729,7 +728,6 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
     // still invalidate this view; only identical parent-to-child values skip the duplicate projection.
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.store === rhs.store && lhs.target == rhs.target && lhs.opening == rhs.opening
-            && lhs.isVisibilityManaged == rhs.isVisibilityManaged
             && lhs.isPrewarming == rhs.isPrewarming
             && lhs.readingBookmarkOverride === rhs.readingBookmarkOverride
             && lhs.composerMemory === rhs.composerMemory
@@ -761,7 +759,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         let _ = quietSettleGeneration
         let rows = store.transcriptTimelineRows(for: target, performanceCounter: performanceCounter)
         let viewport = readingViewport
-        if !isPrewarming {
+        if !isPrewarming && !hasDisappeared {
             if CompanionReadingMountRegistry.claim(viewport: viewport, mountToken: mountToken) {
                 // A prior mount has not yet delivered its deferred `.onDisappear`; clear its
                 // stale geometry before this mount lays out and claim ownership so that late
@@ -975,6 +973,10 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                     geometryChanged: {
                         guard ownsReadingViewport else { return }
                         readingViewport.nativeMetrics = $0
+                        if readingViewport.metrics == nil, $0.containerHeight > 0, $0.contentHeight > 0,
+                           !readingViewport.frames.isEmpty {
+                            syncReadingFrameObservers(stops: stops)
+                        }
                     })
                     .allowsHitTesting(false).accessibilityHidden(true)
             }
@@ -1109,11 +1111,18 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         }
     }
 
+    private var liveViewportMetrics: CompanionScrollMetrics? {
+        readingViewport.metrics ?? readingViewport.nativeMetrics.flatMap {
+            $0.containerHeight > 0 && $0.contentHeight > 0 ? $0 : nil
+        }
+    }
+
     private func syncReadingFrameObservers(stops: [String]?) {
         let frames = readingViewport.frames
         if let stops { updateNextAssistantMessage(in: stops) }
-        let visibleHeight = readingViewport.metrics.map { max(0, $0.containerHeight - $0.topInset - $0.bottomInset) } ?? 0
-        let currentOffset = readingViewport.metrics?.normalizedOffset ?? 0
+        let metrics = liveViewportMetrics
+        let visibleHeight = metrics.map { max(0, $0.containerHeight - $0.topInset - $0.bottomInset) } ?? 0
+        let currentOffset = metrics?.normalizedOffset ?? 0
         CompanionChatPerformance.viewport(target: target, messageCount: conversation.items.count, frames: frames,
             offset: currentOffset, height: visibleHeight)
         viewportVisibility.update(frames: frames, offset: currentOffset, viewportHeight: visibleHeight)
@@ -1341,9 +1350,8 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         // Full history can also reset the offset with unchanged estimated dimensions. Reject that preceding
         // generation's geometry/bookmark writes until this task restores the saved choice and issues its anchor.
         .task(id: CompanionReadingLayoutIdentity(revision: conversation.historyRevision, bookmark: ObjectIdentifier(readingBookmark))) {
-            if !isPrewarming {
-                CompanionReadingMountRegistry.claim(viewport: viewport, mountToken: mountToken)
-            }
+            guard !Task.isCancelled else { return }
+            claimViewportForAppear(viewport: viewport, stops: stops)
             guard ownsReadingViewport else { return }
             #if DEBUG
             traceOpening(.historyTask, firstEntryID: entries.first?.id)
@@ -1396,6 +1404,9 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
             readingViewport.hasInitialized = true
             hasInitializedMount = true
             lastTrailingEntryID = entries.last?.id
+            if frameSink.republishLastReportedIfMissing(to: readingViewport) {
+                syncReadingFrameObservers(stops: stops)
+            }
             if readingViewport.restoration?.outcome != nil, let metrics = readingViewport.metrics {
                 saveReadingPosition(metrics)
             }
@@ -1468,24 +1479,13 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
             await restoreReadingPosition(saved, id: restoration.id, stops: stops)
         }
         .onAppear {
-            if !isPrewarming {
-                CompanionReadingMountRegistry.claim(viewport: viewport, mountToken: mountToken, allowReappear: true)
-            }
-            if ownsReadingViewport {
-                frameSink.bind(
-                    viewport: viewport,
-                    signal: frameSignal,
-                    visibility: viewportVisibility,
-                    mountToken: isPrewarming ? nil : mountToken
-                )
-            } else {
-                frameSink.unbind()
-            }
+            claimViewportForAppear(viewport: viewport, stops: stops)
         }
         .onDisappear {
             #if DEBUG
             traceOpening(.unmounted, firstEntryID: entries.first?.id)
             #endif
+            hasDisappeared = true
             hasInitializedMount = false
             splitState.reset(for: target)
             // Monotonic registry ownership fences late TabView/navigation disappears after a newer mount has
@@ -1495,6 +1495,31 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                 viewport.clearGeometry()
                 viewportVisibility.reset()
             }
+            frameSink.unbind()
+        }
+    }
+
+    private func claimViewportForAppear(viewport: CompanionReadingViewport, stops: [String]) {
+        if !isPrewarming {
+            if hasDisappeared {
+                mountToken = CompanionReadingMountRegistry.makeToken()
+                hasDisappeared = false
+            }
+            if CompanionReadingMountRegistry.claim(viewport: viewport, mountToken: mountToken, allowReappear: true) {
+                viewport.clearGeometry()
+            }
+        }
+        if ownsReadingViewport {
+            frameSink.bind(
+                viewport: viewport,
+                signal: frameSignal,
+                visibility: viewportVisibility,
+                mountToken: isPrewarming ? nil : mountToken
+            )
+            if frameSink.republishLastReportedIfMissing(to: readingViewport) {
+                syncReadingFrameObservers(stops: stops)
+            }
+        } else {
             frameSink.unbind()
         }
     }
@@ -1629,9 +1654,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                 || frameSink.republishLastReportedIfMissing(to: readingViewport) {
                 syncReadingFrameObservers(stops: stops)
             }
-            let liveMetrics = readingViewport.metrics ?? readingViewport.nativeMetrics.flatMap {
-                $0.containerHeight > 0 && $0.contentHeight > 0 ? $0 : nil
-            }
+            let liveMetrics = liveViewportMetrics
             let hasEntry = saved.entryID == nil || readingViewport.frames[saved.entryID ?? ""] != nil
             if !hasEntry, frameSink.hasSettledSection, !frameSink.hasSettledLocalFrames {
                 settledInvalidator.invalidate()
@@ -1683,7 +1706,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
     }
 
     private func updateNextAssistantMessage(in stops: [String]) {
-        guard let metrics = readingViewport.metrics,
+        guard let metrics = liveViewportMetrics,
               abs((readingViewport.frameContentHeight ?? -1) - metrics.contentHeight) < 1 else { return }
         let next = CompanionAssistantNavigation.nextDestination(in: stops, frames: readingViewport.frames, metrics: metrics)
         // Only a changed destination invalidates controls, not each viewport pixel.
@@ -2444,6 +2467,11 @@ struct CompanionReadingMountToken: Equatable, Hashable {
         mountToken: CompanionReadingMountToken,
         allowReappear: Bool = false
     ) -> Bool {
+        let key = ObjectIdentifier(viewport)
+        if let current = active[key] {
+            guard current != mountToken else { return false }
+            guard mountToken.generation > current.generation else { return false }
+        }
         if releasedTokenSet.contains(mountToken.id) {
             guard allowReappear else { return false }
             releasedTokenSet.remove(mountToken.id)
@@ -2451,21 +2479,12 @@ struct CompanionReadingMountToken: Equatable, Hashable {
                 releasedTokenOrder.remove(at: index)
             }
         }
-        let key = ObjectIdentifier(viewport)
-        if let current = active[key] {
-            guard current != mountToken else { return false }
-            guard mountToken.generation > current.generation else { return false }
-            active[key] = mountToken
-            if let previous = activeSinks.removeValue(forKey: key), previous.viewport === viewport {
-                previous.sink?.unbind()
-            }
-            return true
-        }
+        let hadPreviousOwner = active[key] != nil
         active[key] = mountToken
         if let previous = activeSinks.removeValue(forKey: key), previous.viewport === viewport {
             previous.sink?.unbind()
         }
-        return false
+        return hadPreviousOwner
     }
 
     static func isOwner(of viewport: CompanionReadingViewport, mountToken: CompanionReadingMountToken) -> Bool {
