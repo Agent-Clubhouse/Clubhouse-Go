@@ -2038,12 +2038,13 @@
     "CompanionTranscriptSplitState": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Views/CompanionSettledTranscriptHost.swift",
-      "reason": "Stores only optional CompanionTarget, optional String activeTurnTailStartID, and Bool wasLiveTurn for mid-turn tail split stability; no callbacks, tasks, or UI owners (#1313).",
+      "reason": "Stores only optional CompanionTarget, optional String activeTurnTailStartID/activeTurnWindowStartID, and Bool wasLiveTurn for mid-turn split and bounded window-start stability; no callbacks, tasks, or UI owners (#1313).",
       "surface": {
         "bases": [],
         "nestedValueProperties": {},
         "properties": {
           "activeTurnTailStartID": "String ?",
+          "activeTurnWindowStartID": "String ?",
           "target": "CompanionTarget ?",
           "wasLiveTurn": "Bool"
         },

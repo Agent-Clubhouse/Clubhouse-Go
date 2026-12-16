@@ -16,19 +16,74 @@ import ClubhouseTransport
 /// - When idle, the newest row (all slices of the last `rowID`) stays in `tail` so a streaming reply
 ///   does not remount when `isStreaming` flips to `false`, and typing/keyboard updates never touch `settled`.
 /// - Tiny transcripts (`entries.count <= 2` or single `rowID`) stay entirely in `tail` with zero child host overhead.
-/// Tracks the active turn's tail start so a running tool completing mid-stream stays in `tail`
-/// instead of triggering a mid-turn settled-host rebuild (Refs #1313).
+/// Tracks the active turn's tail start and bounded window start so running->completed tools and new
+/// mid-turn tool insertions stay in `tail` without evicting `settled[0]` or rebuilding the settled
+/// hosting controller mid-turn (Refs #1313).
 @MainActor final class CompanionTranscriptSplitState {
     // ARC-only teardown; reviewed in docs/isolated-deinit.md.
     nonisolated deinit {}
+    /// Hard upper bound on extra rows retained above `shownEntries` during a live turn so a runaway
+    /// or uncleanly terminated turn can never grow the mounted window unboundedly.
+    static let maxWindowHoldGrowth = 32
     var target: CompanionTarget? = nil
     var activeTurnTailStartID: String? = nil
+    var activeTurnWindowStartID: String? = nil
     var wasLiveTurn: Bool = false
 
     func reset(for nextTarget: CompanionTarget? = nil) {
         target = nextTarget
         activeTurnTailStartID = nil
+        activeTurnWindowStartID = nil
         wasLiveTurn = false
+    }
+
+    /// Resolves the entry ID that `CompanionTimelineWindow` should retain for the current render pass.
+    ///
+    /// - While following an active turn (`followLatest && allowsHold`), holds `activeTurnWindowStartID`
+    ///   so new mid-turn tool insertions do not evict `settled[0]` and rebuild the settled host, up to
+    ///   `maxWindowHoldGrowth` extra rows.
+    /// - When the turn ends while following, clears the hold so the window trims cleanly back to `limit`.
+    /// - When the user is scrolled up reading (`!followLatest`), never trims away the held prefix above
+    ///   their viewport when the turn goes idle; instead preserves whichever of `bookmarkEntryID` and
+    ///   `activeTurnWindowStartID` lies earlier in `rows` (within the hard cap), trimming only once the
+    ///   reader returns to following at the bottom (or on explicit `Show earlier` / disconnect / reload).
+    func retainedWindowStartID(
+        in rows: [CompanionTimelineRow],
+        target nextTarget: CompanionTarget,
+        limit: Int,
+        followLatest: Bool,
+        bookmarkEntryID: String?,
+        allowsHold: Bool
+    ) -> String? {
+        if target != nextTarget {
+            reset(for: nextTarget)
+        }
+        guard allowsHold else {
+            activeTurnWindowStartID = nil
+            return followLatest ? nil : bookmarkEntryID
+        }
+        guard let held = activeTurnWindowStartID else {
+            return followLatest ? nil : bookmarkEntryID
+        }
+        let heldRowIndex = rows.lastIndex { $0.contains(entryID: held) }
+        let withinCap = heldRowIndex.map { rows.count - $0 <= max(0, limit) + Self.maxWindowHoldGrowth } ?? false
+        if !followLatest {
+            guard withinCap, let heldRowIndex else {
+                activeTurnWindowStartID = nil
+                return bookmarkEntryID
+            }
+            if let bookmarkEntryID,
+               let bookmarkRowIndex = rows.lastIndex(where: { $0.contains(entryID: bookmarkEntryID) }),
+               bookmarkRowIndex < heldRowIndex {
+                return bookmarkEntryID
+            }
+            return held
+        }
+        if withinCap, let heldRowIndex, rows[heldRowIndex...].contains(where: CompanionTranscriptSplit.isLiveRow) {
+            return held
+        }
+        activeTurnWindowStartID = nil
+        return nil
     }
 }
 
@@ -38,35 +93,58 @@ enum CompanionTranscriptSplit {
         var tail: [CompanionTimelineEntry]
     }
 
+    static func isLiveRow(_ row: CompanionTimelineRow) -> Bool {
+        switch row {
+        case .item(let item):
+            switch item {
+            case .message(let message):
+                return message.isStreaming
+            case .tool(let tool):
+                return tool.state == .running
+            case .approval, .question, .notice, .voiceCall:
+                return false
+            }
+        case .tools(let tools):
+            return tools.contains { $0.state == .running }
+        case .activity(let parts):
+            return parts.contains { $0.isRunning }
+        case .routed(let message, _):
+            return message.isStreaming
+        case .desktopQuestions:
+            return false
+        }
+    }
+
     static func isLiveTailEntry(_ entry: CompanionTimelineEntry) -> Bool {
         switch entry {
         case .slice(let message, _):
             return message.isStreaming
         case .row(let row):
-            switch row {
-            case .item(let item):
-                switch item {
-                case .message(let message):
-                    return message.isStreaming
-                case .tool(let tool):
-                    return tool.state == .running
-                case .approval, .question, .notice, .voiceCall:
-                    return false
-                }
-            case .tools(let tools):
-                return tools.contains { $0.state == .running }
-            case .activity(let parts):
-                return parts.contains { $0.isRunning }
-            case .routed(let message, _):
-                return message.isStreaming
-            case .desktopQuestions:
-                return false
-            }
+            return isLiveRow(row)
+        }
+    }
+
+    private static func entry(_ entry: CompanionTimelineEntry, matchesHeldID heldID: String) -> Bool {
+        if entry.id == heldID || entry.rowID == heldID { return true }
+        guard case .row(let row) = entry else { return false }
+        if row.contains(entryID: heldID) { return true }
+        switch row {
+        case .tools(let tools):
+            return tools.contains { "tool:\($0.id)" == heldID || "tools:\($0.id)" == heldID }
+        case .activity(let parts):
+            return parts.contains { $0.id == heldID || "activity:\($0.id)" == heldID }
+        case .item, .routed, .desktopQuestions:
+            return false
         }
     }
 
     @MainActor
-    static func split(_ entries: [CompanionTimelineEntry], target: CompanionTarget? = nil, state: CompanionTranscriptSplitState? = nil) -> Result {
+    static func split(
+        _ entries: [CompanionTimelineEntry],
+        target: CompanionTarget? = nil,
+        state: CompanionTranscriptSplitState? = nil,
+        allowsWindowHold: Bool = false
+    ) -> Result {
         if let state, state.target != target {
             state.reset(for: target)
         }
@@ -80,12 +158,12 @@ enum CompanionTranscriptSplit {
         let hasTrailingLive = earliestLiveIndex != nil
         var tailStart = earliestLiveIndex ?? (entries.count - 1)
         // Mid-turn stability: if we were already in a live turn and remain in one, hold the turn's
-        // starting tail row so a tool transitioning `running -> completed` mid-turn does not promote
-        // and rebuild the settled hosting controller.
+        // starting tail row so a tool transitioning `running -> completed` (or folding into a tool
+        // or activity group) mid-turn does not promote and rebuild the settled hosting controller.
         if hasTrailingLive, let state, state.wasLiveTurn,
            let previousID = state.activeTurnTailStartID,
-           let previousIndex = entries.firstIndex(where: { $0.id == previousID }),
-           entries.count - previousIndex <= 12 {
+           let previousIndex = entries.firstIndex(where: { Self.entry($0, matchesHeldID: previousID) }),
+           entries.count - previousIndex <= CompanionTranscriptSplitState.maxWindowHoldGrowth {
             tailStart = min(tailStart, previousIndex)
         }
         // Never split slices of the same row across settled and tail.
@@ -97,9 +175,15 @@ enum CompanionTranscriptSplit {
             if hasTrailingLive {
                 state.wasLiveTurn = true
                 state.activeTurnTailStartID = entries[tailStart].id
+                if allowsWindowHold && state.activeTurnWindowStartID == nil {
+                    state.activeTurnWindowStartID = entries.first?.id
+                }
             } else {
                 state.wasLiveTurn = false
                 state.activeTurnTailStartID = nil
+                if allowsWindowHold {
+                    state.activeTurnWindowStartID = nil
+                }
             }
         }
         guard tailStart > 0 else {

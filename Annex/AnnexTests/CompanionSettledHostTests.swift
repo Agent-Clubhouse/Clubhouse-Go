@@ -1435,6 +1435,174 @@ import ClubhouseTransport
         await CompanionPerformance.activate(false)
     }
 
+    // MARK: - 7. Bounded Active-Turn Window-Start Hold (Commit 2)
+
+    func testActiveTurnWindowHoldPreventsSettledRebuildsOnNewToolInsertionsAndTrimsAtIdle() async throws {
+        let store = CompanionStore(service: CompanionPreviewService())
+        let target = CompanionPreviewService.target
+        store.apply(.hosts(CompanionPreviewService.hosts(now: .now)))
+        await store.load(target)
+        let agent = try XCTUnwrap(store.agent(for: target))
+
+        // 180 items > initial 150-entry window so appending rows without the hold would evict settled[0].
+        let items: [CompanionTimelineItem] = (0..<180).map { index in
+            .message(.init(id: "wh-\(index)", role: index.isMultiple(of: 2) ? .user : .assistant,
+                           text: "Window hold item \(index)."))
+        }
+        store.apply(.timeline(target, items: items, sequence: 9_000, reset: true, sessionID: "window-hold"))
+
+        var hostUpdateCount = 0
+        let oldHostUpdate = CompanionSettledEnvironmentProbe.onHostUpdate
+        CompanionSettledEnvironmentProbe.onHostUpdate = { _ in hostUpdateCount += 1 }
+
+        let (window, previous) = try makeKeyWindow()
+        window.rootViewController = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }.environment(\.scenePhase, .active))
+        window.makeKeyAndVisible()
+        defer {
+            CompanionSettledEnvironmentProbe.onHostUpdate = oldHostUpdate
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+        }
+
+        let bookmark = store.readingBookmark(for: target)
+        try await pump(window, cycles: 30)
+
+        // Start a live streaming turn (one turn-start promotion is expected; window locks to entries[0]).
+        store.apply(.upsert(target, .message(.init(id: "wh-stream", role: .assistant, text: "Starting turn", isStreaming: true)), sequence: 9_001))
+        try await pump(window, cycles: 20)
+        let heldFirstID = try XCTUnwrap(bookmark.viewport.frames["message:wh-31"] != nil ? "message:wh-31" : bookmark.viewport.frames.keys.sorted().first)
+        XCTAssertNotNil(bookmark.viewport.frames[heldFirstID])
+
+        // Reset counter, then insert 4 brand-new tool rows mid-turn interleaved with streaming deltas.
+        hostUpdateCount = 0
+        var seq = 9_002
+        for toolIndex in 1...4 {
+            let toolID = "wh-new-tool-\(toolIndex)"
+            store.apply(.upsert(target, .tool(.init(id: toolID, name: "Bash", summary: "Step \(toolIndex)", output: nil, state: .running)), sequence: seq))
+            seq += 1
+            store.apply(.textDelta(target, messageID: "wh-stream", text: " progress \(toolIndex)", sequence: seq))
+            seq += 1
+            try await pump(window, cycles: 8)
+            store.apply(.upsert(target, .tool(.init(id: toolID, name: "Bash", summary: "Step \(toolIndex)", output: "done \(toolIndex)", state: .completed)), sequence: seq))
+            seq += 1
+            try await pump(window, cycles: 8)
+        }
+        XCTAssertEqual(hostUpdateCount, 0,
+                       "Inserting new tool rows mid-turn in a >150-entry chat must cause 0 settled host rebuilds")
+        XCTAssertNotNil(bookmark.viewport.frames["message:wh-31"],
+                        "Oldest mounted entry must stay held during the active turn")
+
+        // End the turn cleanly while following: the hold must release and trim back to shownEntries (150).
+        store.apply(.upsert(target, .message(.init(id: "wh-stream", role: .assistant, text: "Finished turn", isStreaming: false)), sequence: seq))
+        try await pump(window, cycles: 25)
+        XCTAssertNil(bookmark.viewport.frames["message:wh-31"],
+                     "Once the turn settles while following, the window must trim back to the 150-entry budget")
+    }
+
+    func testWindowHoldEnforcesHardCapAndResetsOnDisconnectOrUncleanTermination() {
+        let target = CompanionPreviewService.target
+        let state = CompanionTranscriptSplitState()
+        let limit = CompanionTimelineWindow.pageSize
+
+        // Seed 160 rows + 1 streaming reply so window starts at row 11.
+        var rows: [CompanionTimelineRow] = (0..<160).map {
+            .item(.message(.init(id: "cap-\($0)", role: $0.isMultiple(of: 2) ? .user : .assistant, text: "Row \($0)")))
+        }
+        rows.append(.item(.message(.init(id: "cap-stream", role: .assistant, text: "Live", isStreaming: true))))
+
+        let initialWindow = CompanionTimelineWindow(rows: rows, limit: limit)
+        _ = CompanionTranscriptSplit.split(initialWindow.entries, target: target, state: state, allowsWindowHold: true)
+        let heldID = state.activeTurnWindowStartID
+        XCTAssertEqual(heldID, initialWindow.entries.first?.id)
+
+        // Appending within hard cap keeps the held start (even when > 5 non-live rows follow the live row).
+        for index in 0..<10 {
+            rows.append(.item(.tool(.init(id: "cap-tool-\(index)", name: "Bash", summary: "Run", output: "done", state: .completed))))
+        }
+        XCTAssertEqual(
+            state.retainedWindowStartID(in: rows, target: target, limit: limit, followLatest: true, bookmarkEntryID: nil, allowsHold: true),
+            heldID
+        )
+
+        // Disconnect / recovery (`allowsHold == false`) clears the hold immediately even if the turn never ended cleanly.
+        XCTAssertNil(
+            state.retainedWindowStartID(in: rows, target: target, limit: limit, followLatest: true, bookmarkEntryID: nil, allowsHold: false)
+        )
+        XCTAssertNil(state.activeTurnWindowStartID, "Disconnect/recovery must clear activeTurnWindowStartID")
+
+        // Re-engage hold and exceed `maxWindowHoldGrowth`: hard cap must trim even while still streaming.
+        _ = CompanionTranscriptSplit.split(initialWindow.entries, target: target, state: state, allowsWindowHold: true)
+        XCTAssertNotNil(state.activeTurnWindowStartID)
+        for index in 10..<(CompanionTranscriptSplitState.maxWindowHoldGrowth + 5) {
+            rows.append(.item(.tool(.init(id: "cap-tool-\(index)", name: "Bash", summary: "Run", output: nil, state: .running))))
+        }
+        XCTAssertNil(
+            state.retainedWindowStartID(in: rows, target: target, limit: limit, followLatest: true, bookmarkEntryID: nil, allowsHold: true),
+            "Exceeding maxWindowHoldGrowth must trim even if a turn never ends cleanly"
+        )
+        XCTAssertNil(state.activeTurnWindowStartID)
+    }
+
+    func testWindowHoldIdleTrimDoesNotMoveScrolledUpReader() async throws {
+        let store = CompanionStore(service: CompanionPreviewService())
+        let target = CompanionPreviewService.target
+        store.apply(.hosts(CompanionPreviewService.hosts(now: .now)))
+        await store.load(target)
+        let agent = try XCTUnwrap(store.agent(for: target))
+
+        let items: [CompanionTimelineItem] = (0..<180).map { index in
+            .message(.init(id: "paused-\(index)", role: index.isMultiple(of: 2) ? .user : .assistant,
+                           text: "Paused reader continuity message \(index)."))
+        }
+        store.apply(.timeline(target, items: items, sequence: 10_000, reset: true, sessionID: "paused-trim"))
+
+        let (window, previous) = try makeKeyWindow()
+        let hostVC = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }.environment(\.scenePhase, .active))
+        window.rootViewController = hostVC
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+        }
+
+        let bookmark = store.readingBookmark(for: target)
+        try await pump(window, cycles: 30)
+
+        // Start a live turn and insert 4 new tools so the window holds `message:paused-31` above 150 entries.
+        store.apply(.upsert(target, .message(.init(id: "paused-stream", role: .assistant, text: "Streaming", isStreaming: true)), sequence: 10_001))
+        try await pump(window, cycles: 15)
+        for i in 1...4 {
+            store.apply(.upsert(target, .tool(.init(id: "paused-tool-\(i)", name: "Bash", summary: "Work \(i)", output: nil, state: .running)), sequence: 10_001 + i))
+        }
+        try await pump(window, cycles: 20)
+        XCTAssertNotNil(bookmark.viewport.frames["message:paused-31"])
+
+        // User scrolls up mid-turn to read `message:paused-90` (pausing followLatest).
+        let scrollView = try XCTUnwrap(findScrollView(in: hostVC.view))
+        let anchorBefore = try XCTUnwrap(bookmark.viewport.frames["message:paused-90"])
+        scrollView.setContentOffset(CGPoint(x: 0, y: max(0, anchorBefore.lowerBound - scrollView.adjustedContentInset.top)), animated: false)
+        try await pump(window, cycles: 25)
+        let offsetBeforeIdle = scrollView.contentOffset.y
+        let anchorBeforeIdle = try XCTUnwrap(bookmark.viewport.frames["message:paused-90"])
+
+        // End the turn while the user is scrolled up reading.
+        for i in 1...4 {
+            store.apply(.upsert(target, .tool(.init(id: "paused-tool-\(i)", name: "Bash", summary: "Work \(i)", output: "ok", state: .completed)), sequence: 10_010 + i))
+        }
+        store.apply(.upsert(target, .message(.init(id: "paused-stream", role: .assistant, text: "All done", isStreaming: false)), sequence: 10_020))
+        try await pump(window, cycles: 25)
+
+        let anchorAfterIdle = try XCTUnwrap(bookmark.viewport.frames["message:paused-90"])
+        XCTAssertNotNil(bookmark.viewport.frames["message:paused-31"],
+                        "Held rows above a scrolled-up reader must not be evicted when a turn goes idle")
+        XCTAssertEqual(anchorAfterIdle.lowerBound, anchorBeforeIdle.lowerBound, accuracy: 1.0,
+                       "Scrolled-up reader's anchor row must not shift when a turn goes idle")
+        XCTAssertEqual(scrollView.contentOffset.y, offsetBeforeIdle, accuracy: 1.0,
+                       "Scrolled-up reader's viewport offset must not jump when a turn goes idle")
+    }
+
     private func findSettledHostController(in root: UIViewController) -> CompanionSettledHostViewController? {
         if let vc = root as? CompanionSettledHostViewController { return vc }
         for child in root.children {

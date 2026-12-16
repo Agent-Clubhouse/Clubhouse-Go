@@ -764,8 +764,16 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         frameSink.shouldNotifySignal = !followLatest || viewport.isRestoring || !hasInitializedMount
         let renderScope = CompanionStreamRenderIntent.Scope(target: target, sessionID: conversation.sessionID)
         let renderPresentation = renderIntent.beginFrame(scope: renderScope, receipt: liveSnapshots.scoped)
+        let retainedWindowStart = splitState.retainedWindowStartID(
+            in: rows,
+            target: target,
+            limit: shownEntries,
+            followLatest: followLatest,
+            bookmarkEntryID: readingBookmark.position.entryID,
+            allowsHold: openingWindowStartID == nil && !entryState.recoveryIsVisible
+        )
         let window = openingWindowStartID.flatMap { CompanionTimelineWindow(rows: rows, startingAt: $0, limit: windowEndLimit ?? .max, deferred: renderPresentation, intent: renderIntent) }
-            ?? CompanionTimelineWindow(rows: rows, limit: shownEntries, retaining: followLatest ? nil : readingBookmark.position.entryID, deferred: renderPresentation, intent: renderIntent)
+            ?? CompanionTimelineWindow(rows: rows, limit: shownEntries, retaining: retainedWindowStart, deferred: renderPresentation, intent: renderIntent)
         let renderInputs = renderIntent.endFrame()
         let entries = window.entries
         viewport.hasLaterEntries = window.laterCount > 0
@@ -798,7 +806,8 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         let allQueuePositions = CompanionChatActivity.approvalQueuePositions(in: items)
         let structuralEntries = entries.map(\.structuralNormalized)
         let leadingRemovesTopPadding = !hasTimelineHeader && window.hiddenCount == 0
-        let split = CompanionTranscriptSplit.split(structuralEntries, target: target, state: splitState)
+        let allowsWindowHold = followLatest && openingWindowStartID == nil && !entryState.recoveryIsVisible
+        let split = CompanionTranscriptSplit.split(structuralEntries, target: target, state: splitState, allowsWindowHold: allowsWindowHold)
         let settledHintRowID = hintRowID.flatMap { id in
             split.settled.contains(where: { $0.endsRow && $0.rowID == id }) ? id : nil
         }
@@ -1095,6 +1104,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
             hasInitializedMount = false
             readingViewport.historyRevision = nil
             readingViewport.gesture.end()
+            splitState.reset(for: target)
             if let start = openingWindowStartID {
                 let row = rows.first { $0.contains(entryID: start) }
                 let exists = row.map { CompanionTimelineEntry.entries(for: [$0]).contains { $0.id == start } } ?? false
@@ -1184,6 +1194,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
             traceOpening(.unmounted, firstEntryID: entries.first?.id)
             #endif
             hasInitializedMount = false
+            splitState.reset(for: target)
             // TabView can deliver an old disappear after the new transcript's frame preferences. A managed tab
             // clears on the parent's visibility change instead, so that late callback cannot erase fresh geometry.
             // On a quick back-and-reopen push, fence against a stale disappear clearing the new mount's restoration.
@@ -1202,6 +1213,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         // Guard geometry saves BEFORE either State value can prepend content.
         readingViewport.holdForScroll()
         readingViewport.restoreOffset = nil
+        splitState.activeTurnWindowStartID = nil
         if let start = openingWindowStartID {
             // A stale/oldest boundary has no predecessor: fall back to the normal widened window.
             openingWindowStartID = CompanionTimelineWindow.precedingStart(in: rows, before: start)
