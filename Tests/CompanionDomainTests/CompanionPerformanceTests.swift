@@ -400,6 +400,9 @@ import ClubhouseTransport
             }
             #expect(evictedCount >= 4, "Non-visible labels beyond the 128-entry cap must be evicted")
 
+            // Drain the 266 eviction-loop update records so the 224-record main buffer does not drop low-priority interaction records below.
+            await CompanionDetailedPerformance.flush(forceCoalesced: true)
+
             // Visible-chat switches flush pending inputs/presentations and emit close/open lifecycle records.
             let other = CompanionTarget(hostID: target.hostID, projectID: target.projectID, agentID: "other-agent")
             CompanionDetailedPerformance.input(.typing)
