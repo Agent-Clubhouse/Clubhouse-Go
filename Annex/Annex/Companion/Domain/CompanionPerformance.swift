@@ -63,7 +63,7 @@ import ClubhouseTransport
         defer { activeTestRecordingOwner = nil }
         return try await $testRecordingOwner.withValue(owner) { try await operation() }
     }
-    private static var testOwnsCurrentRecording: Bool {
+    static var testOwnsCurrentRecording: Bool {
         guard let owner = activeTestRecordingOwner else { return true }
         return owner == testRecordingOwner
     }
