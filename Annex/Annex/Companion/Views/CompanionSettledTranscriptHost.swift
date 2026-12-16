@@ -866,6 +866,22 @@ struct CompanionSettledEnvironmentRefs {
 }
 #endif
 
+/// Child `UIHostingController` for settled transcript rows that severs its link to any ancestor
+/// `UINavigationController`, `UITabBarController`, or `UISplitViewController` while preserving real
+/// UIKit parent/child containment (`addChild` / `didMove(toParent:)`) for text selection, edit and
+/// context menus, keyboard handling, and VoiceOver focus.
+///
+/// Without this isolation, SwiftUI's `UIHostingController.resolveRequiredBridges`, `ToolbarBridge`,
+/// `_UIHostingView.isPresentedInNavigationController`, and `_willMove(toParent:)` discover the
+/// enclosing `NavigationStack`'s `UIKitNavigationController` via `self.navigationController`.
+///
+/// Main-actor UIKit lifecycle; reviewed in `docs/isolated-deinit.md` (`main_actor` policy).
+@MainActor private final class CompanionSettledChildHostingController: UIHostingController<CompanionSettledHostedRoot> {
+    override var navigationController: UINavigationController? { nil }
+    override var tabBarController: UITabBarController? { nil }
+    override var splitViewController: UISplitViewController? { nil }
+}
+
 // MARK: - Child Hosting Controller & UIViewControllerRepresentable Bridge
 
 /// Root view mounted inside the child `UIHostingController` for settled transcript rows.
@@ -1073,7 +1089,7 @@ private struct CompanionSettledEnvironmentReader: View {
             environment: environment,
             refs: refs
         )
-        let hosting = UIHostingController(rootView: root)
+        let hosting = CompanionSettledChildHostingController(rootView: root)
         // Keep `.intrinsicContentSize` so UIKit/SwiftUI keeps accessibility and hit-testing geometry
         // synchronized when settled rows resize dynamically (e.g. disclosure toggles), but omit
         // `.preferredContentSize` and guard `placeSubviews` by `expectedLayoutWidth` so unconstrained
@@ -1093,6 +1109,14 @@ private struct CompanionSettledEnvironmentReader: View {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// Sever the ancestor navigation/tab/split controller link so UIKit scroll-edge heuristics and
+    /// SwiftUI's child `UIHostingController` bridges never touch the enclosing `NavigationStack`'s
+    /// navigation bar, while keeping real `parent` containment for selection, menus, keyboard, and
+    /// accessibility.
+    override var navigationController: UINavigationController? { nil }
+    override var tabBarController: UITabBarController? { nil }
+    override var splitViewController: UISplitViewController? { nil }
 
     override func viewDidLoad() {
         super.viewDidLoad()

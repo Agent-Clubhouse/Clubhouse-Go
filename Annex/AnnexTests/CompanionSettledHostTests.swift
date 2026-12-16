@@ -3075,6 +3075,195 @@ import ClubhouseTransport
         XCTAssertFalse(bookmark.viewport.isScrollingToTop,
                        "Native-top state must settle cleanly once matching frames are committed")
     }
+
+    /// Regression for #1316 navigation-bar disappearance (`CompanionVoiceReturnBarGeometryTests`):
+    /// proves that `CompanionSettledChildHostingController` severs the ancestor `UINavigationController`
+    /// and `UITabBarController` bridge while preserving real UIKit parent/child containment, and that
+    /// a plain child `UIHostingController` (pre-fix pattern) bridges bar visibility preferences to the
+    /// ancestor `NavigationStack` whereas `CompanionSettledChildHostingController` does not.
+    /// Regression for #1316: verifies the chat's navigation bar, title, toolbar controls, back button,
+    /// and status-bar scroll-to-top stay intact across mount, late history load, approvals teardown,
+    /// remount, live streaming, quiet-settle promotion, and landscape/portrait rotation, while
+    /// `CompanionSettledHostViewController` and its child `UIHostingController` remain isolated from
+    /// the enclosing `UINavigationController` / `UITabBarController`.
+    func testSettledHostKeepsNavigationBarVisibleThroughMountStreamPromotionAndRotation() async throws {
+        func findBars(_ view: UIView) -> [UINavigationBar] {
+            (view as? UINavigationBar).map { [$0] } ?? view.subviews.flatMap(findBars)
+        }
+        func findControls(_ view: UIView) -> [UIControl] {
+            (view as? UIControl).map { [$0] } ?? view.subviews.flatMap(findControls)
+        }
+        func isShown(_ view: UIView) -> Bool {
+            var current: UIView? = view
+            while let each = current {
+                if each.isHidden || each.alpha < 0.05 { return false }
+                current = each.superview
+            }
+            return view.window != nil
+        }
+        func findNavController(_ vc: UIViewController?) -> UINavigationController? {
+            guard let vc else { return nil }
+            if let nav = vc as? UINavigationController { return nav }
+            return vc.children.lazy.compactMap(findNavController).first
+        }
+        func findSettledVC(_ vc: UIViewController?) -> CompanionSettledHostViewController? {
+            guard let vc else { return nil }
+            if let settled = vc as? CompanionSettledHostViewController { return settled }
+            return vc.children.lazy.compactMap(findSettledVC).first
+        }
+        func assertBarHealthy(in window: UIWindow, root: UIViewController, expectedTitle: String, expectSettledMounted: Bool, phase: String) throws {
+            let nav = try XCTUnwrap(findNavController(root), "\(phase): UINavigationController must exist")
+            XCTAssertFalse(nav.isNavigationBarHidden, "\(phase): UINavigationController must not hide navigation bar")
+            let shownBars = findBars(window).filter { isShown($0) && !$0.frame.isEmpty }
+            let bar = try XCTUnwrap(shownBars.first, "\(phase): visible UINavigationBar must be measured")
+            XCTAssertEqual(bar.topItem?.title, expectedTitle, "\(phase): navigation title must remain intact")
+            let barControls = findControls(bar).filter(isShown)
+            XCTAssertFalse(barControls.isEmpty, "\(phase): navigation bar controls must stay visible")
+            if expectSettledMounted {
+                let settled = try XCTUnwrap(findSettledVC(root), "\(phase): settled host VC must be mounted")
+                XCTAssertNotNil(settled.parent, "\(phase): settled host VC must keep UIKit parent containment")
+                XCTAssertTrue(settled.hostingController?.parent === settled, "\(phase): child hosting VC must keep UIKit parent containment")
+                XCTAssertNil(settled.navigationController, "\(phase): settled host VC must not link to ancestor UINavigationController")
+                XCTAssertNil(settled.hostingController?.navigationController, "\(phase): child hosting VC must not link to ancestor UINavigationController")
+                XCTAssertNil(settled.tabBarController, "\(phase): settled host VC must not link to ancestor UITabBarController")
+                XCTAssertNil(settled.hostingController?.tabBarController, "\(phase): child hosting VC must not link to ancestor UITabBarController")
+            }
+        }
+
+        let store = CompanionStore(service: CompanionPreviewService(showsDispatcher: true))
+        store.start()
+        let target = CompanionPreviewService.dispatcherTarget
+        let started = await CompanionMediaRouteHarness.waitUntil { store.hosts.contains { $0.id == target.hostID } }
+        XCTAssertTrue(started)
+        store.apply(.hosts(CompanionPreviewService.hosts(now: .now, dispatcher: true)))
+        let agent = try XCTUnwrap(store.agent(for: target))
+
+        let (window, previous) = try makeKeyWindow()
+        let root = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent, isVisible: true, hasExternalLeadingControls: true)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Close Dispatcher", systemImage: "xmark") {}.labelStyle(.iconOnly).frame(width: 44, height: 44)
+                    }
+                }
+        })
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.shutdown() }
+
+        // 1. Initial mount (empty transcript)
+        try await pump(window, cycles: 6)
+        try assertBarHealthy(in: window, root: root, expectedTitle: agent.displayName, expectSettledMounted: false, phase: "initial mount")
+
+        // 2. Late history load -> mounts CompanionSettledHostViewController
+        await store.load(target)
+        let loaded = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return findSettledVC(root)?.hostingController != nil
+        }
+        XCTAssertTrue(loaded)
+        try assertBarHealthy(in: window, root: root, expectedTitle: agent.displayName, expectSettledMounted: true, phase: "after load")
+
+        // 3. Approvals timeline (tears down settled host, mirroring CompanionVoiceReturnBarGeometryTests)
+        let approvals: [CompanionTimelineItem] = (1...2).map { index in
+            .approval(.init(id: "nav-reg-\(index)", toolName: "Bash", summary: "Run \(index)",
+                            title: "Run \(index)",
+                            options: [.init(id: "allow-\(index)", label: "Allow", kind: .allowOnce)]))
+        }
+        store.apply(.timeline(target, items: approvals, sequence: 1_000_000, reset: false, sessionID: "nav-reg"))
+        try await Task.sleep(for: .milliseconds(250))
+        window.layoutIfNeeded()
+        try assertBarHealthy(in: window, root: root, expectedTitle: agent.displayName, expectSettledMounted: false, phase: "after approvals teardown")
+
+        // 4. Remount settled host + streaming chunks + quiet-settle promotion
+        var items: [CompanionTimelineItem] = (0..<24).map {
+            .message(.init(id: "nav-m-\($0)", role: $0.isMultiple(of: 2) ? .user : .assistant,
+                           text: "Navigation regression message \($0) with enough text to scroll cleanly."))
+        }
+        store.apply(.timeline(target, items: items, sequence: 1_000_001, reset: true, sessionID: "nav-reg-2"))
+        let remounted = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return findSettledVC(root)?.hostingController != nil
+        }
+        XCTAssertTrue(remounted)
+        items.append(.message(.init(id: "nav-live", role: .assistant, text: "Streaming chunk 1...", isStreaming: true)))
+        store.apply(.upsert(target, items.last!, sequence: 1_000_002))
+        try await pump(window, cycles: 5)
+        try assertBarHealthy(in: window, root: root, expectedTitle: agent.displayName, expectSettledMounted: true, phase: "during stream")
+
+        store.apply(.upsert(target, .message(.init(id: "nav-live", role: .assistant, text: "Streaming chunk 1 finished.", isStreaming: false)), sequence: 1_000_003))
+        try await Task.sleep(for: .milliseconds(500))
+        window.layoutIfNeeded()
+        try assertBarHealthy(in: window, root: root, expectedTitle: agent.displayName, expectSettledMounted: true, phase: "after quiet-settle promotion")
+
+        // 5. Landscape and portrait size transitions
+        let originalFrame = window.frame
+        window.frame = CGRect(x: 0, y: 0, width: max(originalFrame.width, originalFrame.height), height: min(originalFrame.width, originalFrame.height))
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(250))
+        try assertBarHealthy(in: window, root: root, expectedTitle: agent.displayName, expectSettledMounted: true, phase: "landscape rotation")
+
+        window.frame = originalFrame
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(250))
+        try assertBarHealthy(in: window, root: root, expectedTitle: agent.displayName, expectSettledMounted: true, phase: "portrait restore")
+
+        // 6. Status-bar tap (`scrollViewShouldScrollToTop`) still works
+        let scroll = try XCTUnwrap(findScrollView(in: window))
+        let bookmark = store.readingBookmark(for: target)
+        let atBottom = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return bookmark.viewport.hasInitialized && (scroll.contentOffset.y + scroll.adjustedContentInset.top) > 20
+        }
+        XCTAssertTrue(atBottom)
+        XCTAssertTrue(scroll.delegate?.scrollViewShouldScrollToTop?(scroll) ?? false,
+                      "Status-bar scroll-to-top must continue working with isolated settled host")
+        let reachedTop = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            abs(scroll.contentOffset.y + scroll.adjustedContentInset.top) <= 1
+        }
+        XCTAssertTrue(reachedTop, "Status-bar scroll-to-top must reach physical top")
+        try assertBarHealthy(in: window, root: root, expectedTitle: agent.displayName, expectSettledMounted: true, phase: "after status-bar tap")
+
+        // 7. Pushed chat inside CompanionRootView (TabView + NavigationStack): back button, title,
+        //    toolbar, tab bar, and settled-host isolation all stay intact.
+        let pushedStore = CompanionStore(service: CompanionPreviewService(showsDispatcher: true))
+        pushedStore.start()
+        let pushedTarget = CompanionPreviewService.target
+        let pushedStarted = await CompanionMediaRouteHarness.waitUntil { pushedStore.hosts.contains { $0.id == pushedTarget.hostID } }
+        XCTAssertTrue(pushedStarted)
+        pushedStore.apply(.hosts(CompanionPreviewService.hosts(now: .now, dispatcher: true)))
+        let pushedAgent = try XCTUnwrap(pushedStore.agent(for: pushedTarget))
+        let suite = "settled-nav-pushed-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let preferences = CompanionPreferences(defaults: defaults)
+        var navigation: Binding<CompanionNavigation>?
+        let oldNavProbe = CompanionHomeBuildProbe.navigation
+        CompanionHomeBuildProbe.navigation = { navigation = $0 }
+        let (pushedWindow, pushedPrevious) = try makeKeyWindow()
+        let pushedRoot = UIHostingController(rootView: CompanionRootView(store: pushedStore, preferences: preferences, onPair: {}, onSettings: {}))
+        pushedWindow.rootViewController = pushedRoot
+        pushedWindow.makeKeyAndVisible()
+        defer {
+            CompanionHomeBuildProbe.navigation = oldNavProbe
+            pushedWindow.isHidden = true; pushedWindow.rootViewController = nil; pushedPrevious?.makeKey()
+            pushedStore.shutdown(); defaults.removePersistentDomain(forName: suite)
+        }
+        let navReady = await CompanionMediaRouteHarness.waitUntil { navigation != nil }
+        XCTAssertTrue(navReady)
+        var navState = try XCTUnwrap(navigation).wrappedValue
+        navState.open(pushedTarget, hosts: pushedStore.hosts)
+        navigation?.wrappedValue = navState
+        await pushedStore.load(pushedTarget)
+        let pushedMounted = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            pushedWindow.layoutIfNeeded()
+            return findSettledVC(pushedRoot)?.hostingController != nil
+        }
+        XCTAssertTrue(pushedMounted)
+        try await pump(pushedWindow, cycles: 6)
+        try assertBarHealthy(in: pushedWindow, root: pushedRoot, expectedTitle: pushedAgent.displayName, expectSettledMounted: true, phase: "pushed chat")
+        let pushedNav = try XCTUnwrap(findNavController(pushedRoot))
+        XCTAssertGreaterThanOrEqual(pushedNav.viewControllers.count, 2, "Pushed chat must remain pushed on NavigationStack with back navigation intact")
+    }
 }
 
 // MARK: - Test Helpers

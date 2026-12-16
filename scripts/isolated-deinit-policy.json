@@ -2218,6 +2218,11 @@
         "storageMacros": []
       }
     },
+    "CompanionSettledChildHostingController": {
+      "policy": "main_actor",
+      "source": "Annex/Annex/Companion/Views/CompanionSettledTranscriptHost.swift",
+      "reason": "UIHostingController<CompanionSettledHostedRoot> subclass severing ancestor navigationController/tabBarController/splitViewController links while retaining UIKit parent/child containment; retains synthesized isolated teardown with no ARC-only exemption (#1313)."
+    },
     "CompanionSettledHostViewController": {
       "policy": "main_actor",
       "source": "Annex/Annex/Companion/Views/CompanionSettledTranscriptHost.swift",
