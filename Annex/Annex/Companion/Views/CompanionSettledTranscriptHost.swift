@@ -417,6 +417,9 @@ extension EnvironmentValues {
 
     func bump() {
         revision &+= 1
+        #if DEBUG
+        CompanionSettledEnvironmentProbe.onFrameSignalBump?(revision)
+        #endif
     }
 }
 
@@ -859,6 +862,7 @@ struct CompanionSettledEnvironmentRefs {
     static var onSettledImageTile: (@MainActor (_ imageID: String, _ open: @escaping @MainActor () -> Void) -> Void)?
     static var onHostLifecycle: (@MainActor (_ event: String, _ hasParentVC: Bool, _ childHasParent: Bool) -> Void)?
     static var onHostUpdate: (@MainActor (_ settledRevision: UInt64) -> Void)?
+    static var onFrameSignalBump: (@MainActor (_ revision: UInt64) -> Void)?
 }
 #endif
 

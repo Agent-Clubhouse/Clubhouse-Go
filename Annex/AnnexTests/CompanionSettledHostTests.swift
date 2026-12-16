@@ -2867,6 +2867,12 @@ import ClubhouseTransport
         var frameEventsAfterJump = 0
         var savedFromFramesHandler = 0
         var lastOpeningPhase: CompanionReadingOpeningProbe.Phase?
+        var signalBumps = 0
+        let oldSignalBump = CompanionSettledEnvironmentProbe.onFrameSignalBump
+        defer { CompanionSettledEnvironmentProbe.onFrameSignalBump = oldSignalBump }
+        CompanionSettledEnvironmentProbe.onFrameSignalBump = { _ in
+            signalBumps += 1
+        }
         CompanionReadingRestoreProbe.deliver = { _, attempt, _, _ in
             if attempt == 0 { spuriousDeliveries += 1 }
             return true
@@ -2878,12 +2884,19 @@ import ClubhouseTransport
             lastOpeningPhase = sample.phase
         }
 
-        // Trigger layout to queue the async signal bump, yield once so the Task runs and bumps
-        // frameSignal.revision WITHOUT flushing SwiftUI's .onChange delivery yet, then synchronously
-        // consume via jump(to:) before flushing SwiftUI's .onChange.
+        // Trigger layout to queue the async signal bump, yield until `frameSignal.revision`
+        // actually advances while `.onChange` has not yet delivered `handleReadingFramesUpdated`,
+        // then synchronously consume via `jump(to:)` before flushing SwiftUI's `.onChange`.
         window.frame = CGRect(x: 0, y: 0, width: 320, height: 852)
         window.layoutIfNeeded()
-        await Task.yield()
+        let bumpDeadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while signalBumps == 0 && ContinuousClock.now < bumpDeadline {
+            await Task.yield()
+        }
+        XCTAssertGreaterThan(signalBumps, 0,
+                             "Precondition: frameSignal.revision must advance before the synchronous jump")
+        XCTAssertEqual(frameEventsAfterJump, 0,
+                       "Precondition: SwiftUI .onChange must not have delivered handleReadingFramesUpdated before the synchronous jump")
         jumpHandler("message:emit-consume-10", true)
         // Flush SwiftUI so the already-emitted .onChange(of: frameSignal.revision) delivers now.
         window.layoutIfNeeded()
@@ -2993,6 +3006,74 @@ import ClubhouseTransport
         try await Task.sleep(for: .milliseconds(30))
         XCTAssertEqual(signal.revision, 1, "Tail-only direct write must stay silent")
         XCTAssertFalse(sink.commitPending(to: viewport))
+    }
+
+    /// Regression for hosted `CompanionHistoryReadingTests.testNewHistoryRestorationCannotReclaimPendingNativeTop`:
+    /// when a history reload inserts the archive header (+36.33 pt) while native scroll-to-top is pending
+    /// and `onScrollGeometryChange` arrives at `offset == 0` before the deferred `frameSignal` `.onChange`
+    /// commits `pendingFrames`, completing native-top must not leave the pre-header bookmark active for
+    /// `handleReadingFramesUpdated` to scroll down by the header height.
+    func testNativeTopArrivalBeforeDeferredFrameCommitDoesNotReclaimArchiveHeaderOffset() async throws {
+        let service = NativeTopArchiveHeaderMockService()
+        let store = CompanionStore(service: service)
+        let target = CompanionPreviewService.target
+        let hosts = CompanionPreviewService.hosts(now: .now)
+        store.apply(.hosts(hosts))
+        await store.load(target)
+        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+
+        let (window, previous) = try makeKeyWindow()
+        let host = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }.environment(\.scenePhase, .active))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+
+        let bookmark = store.readingBookmark(for: target)
+        let ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return bookmark.viewport.hasInitialized && bookmark.viewport.metrics?.isAtTrueBottom == true
+        }
+        XCTAssertTrue(ready, "Fixture must settle at bottom")
+
+        let scroll = try XCTUnwrap(findScrollView(in: window))
+        let preHeaderHeight = try XCTUnwrap(bookmark.viewport.frameContentHeight)
+        XCTAssertTrue(scroll.delegate?.scrollViewShouldScrollToTop?(scroll) ?? false)
+        XCTAssertTrue(bookmark.viewport.isScrollingToTop)
+        XCTAssertEqual(bookmark.position.offset, 0, accuracy: 1)
+
+        // Reload with archive header enabled (+36.33 pt above the first entry),
+        // matching `CompanionHistoryReadingTests.testNewHistoryRestorationCannotReclaimPendingNativeTop`.
+        let oldDeliver = CompanionReadingRestoreProbe.deliver
+        var reclaimedOffsets: [Double] = []
+        CompanionReadingRestoreProbe.deliver = { _, attempt, offset, _ in
+            if attempt == 0, offset > 1 { reclaimedOffsets.append(offset) }
+            return true
+        }
+        defer { CompanionReadingRestoreProbe.deliver = oldDeliver }
+
+        service.hasEarlierMessages = true
+        await store.load(target, force: true)
+        let revision = store.conversation(for: target).historyRevision
+        let restored = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            bookmark.viewport.historyRevision == revision && bookmark.viewport.hasInitialized
+                && !bookmark.viewport.isRestoring && bookmark.viewport.restoration?.outcome != nil
+        }
+        XCTAssertTrue(restored)
+        XCTAssertEqual(bookmark.viewport.restoration?.outcome, .navigation)
+
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertGreaterThan(scroll.contentSize.height, preHeaderHeight + 20,
+                             "Archive header must expand content height during the native-top transition")
+        XCTAssertTrue(reclaimedOffsets.isEmpty,
+                      "Deferred frame commit after native-top arrival must not call scrollTo with a pre-header offset, got \(reclaimedOffsets)")
+        XCTAssertEqual(scroll.contentOffset.y + scroll.adjustedContentInset.top, 0, accuracy: 1,
+                       "Deferred frame commit after native-top arrival must not reclaim the archive-header offset")
+        XCTAssertEqual(bookmark.position.offset, 0, accuracy: 1,
+                       "Bookmark offset must remain at physical top (0)")
+        XCTAssertFalse(bookmark.viewport.isScrollingToTop,
+                       "Native-top state must settle cleanly once matching frames are committed")
     }
 }
 
@@ -3161,6 +3242,26 @@ private struct DirectBridgeEnvironmentWrapper: View {
         try await withCheckedThrowingContinuation { continuation in
             continuations.append(continuation)
         }
+    }
+    func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { try await preview.send(request) }
+    func cancel(_ target: CompanionTarget, clientCommandID: String) async throws { try await preview.cancel(target, clientCommandID: clientCommandID) }
+    func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws {
+        try await preview.respond(to: approvalID, optionID: optionID, target: target, clientCommandID: clientCommandID)
+    }
+    func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { try await preview.spawn(request) }
+    func reconnect(hostID: String) async {}
+}
+
+@MainActor private final class NativeTopArchiveHeaderMockService: CompanionService {
+    nonisolated deinit {}
+    let preview = CompanionPreviewService(showsReadingScenario: true)
+    var hasEarlierMessages = false
+
+    func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
+    func history(for target: CompanionTarget) async throws -> CompanionHistory {
+        var history = try await preview.history(for: target)
+        history.hasEarlierMessages = hasEarlierMessages
+        return history
     }
     func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { try await preview.send(request) }
     func cancel(_ target: CompanionTarget, clientCommandID: String) async throws { try await preview.cancel(target, clientCommandID: clientCommandID) }

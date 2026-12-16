@@ -934,7 +934,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         // re-estimated, and each flip re-rendered the conversation, which never settled (#180). Rows loading, the
         // keyboard and the composer resizing don't stop following.
         .onScrollPhaseChange { old, phase, context in
-            readingScrollPhaseChanged(from: old, to: phase, metrics: Self.metrics(context.geometry))
+            readingScrollPhaseChanged(from: old, to: phase, metrics: Self.metrics(context.geometry), stops: stops)
         }
         // The viewport doesn't depend on the content, so limiting the end run can't feed back into this.
         .onScrollGeometryChange(for: CGFloat?.self) { geometry in
@@ -971,12 +971,19 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                 guard canRecordReadingPosition, !readingViewport.preserveBookmarkUntilUserAction else { return }
                 if readingViewport.isScrollingToTop {
                     guard metrics.normalizedOffset <= 1 else { return }
-                    readingViewport.isScrollingToTop = false
+                    if frameSink.commitPending(to: readingViewport) {
+                        syncReadingFrameObservers(stops: stops)
+                    }
                     // Pair completed native-top arrival with SwiftUI's target so a stale bottom/bookmark
                     // ScrollPosition cannot reclaim the viewport on a subsequent streaming chunk (#462, #777).
                     if !readingScrollPosition.isPositionedByUser, readingScrollPosition.edge != .top {
                         readingScrollPosition.scrollTo(edge: .top)
                     }
+                    // Wait until frames match this content height before clearing native-top ownership,
+                    // so a deferred frame update (e.g. an archive header or end-spacer resize) cannot
+                    // fire `handleReadingFramesUpdated` against a pre-header top bookmark.
+                    guard abs((readingViewport.frameContentHeight ?? -1) - metrics.contentHeight) < 1 else { return }
+                    readingViewport.isScrollingToTop = false
                 }
                 if readingViewport.isInteracting && readingViewport.gesture.movedUp(to: metrics.normalizedOffset) { setFollowing(false, reason: .gesture) }
                 // Rotation can reflow the rows and resize the inset viewport in separate passes.
@@ -1009,9 +1016,9 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         }
     }
 
-    private func syncReadingFrameObservers(stops: [String]) {
+    private func syncReadingFrameObservers(stops: [String]?) {
         let frames = readingViewport.frames
-        updateNextAssistantMessage(in: stops)
+        if let stops { updateNextAssistantMessage(in: stops) }
         let visibleHeight = readingViewport.metrics.map { max(0, $0.containerHeight - $0.topInset - $0.bottomInset) } ?? 0
         let currentOffset = readingViewport.metrics?.normalizedOffset ?? 0
         CompanionChatPerformance.viewport(target: target, messageCount: conversation.items.count, frames: frames,
@@ -1027,7 +1034,19 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
             traceOpening(.frames, firstEntryID: entries.first?.id)
             #endif
             syncReadingFrameObservers(stops: stops)
-            guard !readingViewport.isScrollingToTop, !readingViewport.preserveBookmarkUntilUserAction,
+            if readingViewport.isScrollingToTop {
+                if canRecordReadingPosition, !readingViewport.preserveBookmarkUntilUserAction,
+                   let metrics = readingViewport.metrics, metrics.normalizedOffset <= 1,
+                   abs((readingViewport.frameContentHeight ?? -1) - metrics.contentHeight) < 1 {
+                    readingViewport.isScrollingToTop = false
+                    if !readingScrollPosition.isPositionedByUser, readingScrollPosition.edge != .top {
+                        readingScrollPosition.scrollTo(edge: .top)
+                    }
+                    saveReadingPosition(metrics)
+                }
+                return
+            }
+            guard !readingViewport.preserveBookmarkUntilUserAction,
                   readingViewport.restoration?.outcome != nil || readingViewport.restoration == nil else { return }
             guard canRecordReadingPosition, !followLatest, !readingViewport.isInteracting, !frames.isEmpty else { return }
             let saved = readingBookmark.position
@@ -1056,8 +1075,8 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         .onChange(of: stops) { _, _ in updateNextAssistantMessage(in: stops) }
         .background {
             CompanionReadingTouchObserver {
-                cancelNativeScrollToTop()
-                cancelReadingRestoration(.touch)
+                cancelNativeScrollToTop(stops: stops)
+                cancelReadingRestoration(.touch, stops: stops)
             }.allowsHitTesting(false).accessibilityHidden(true)
         }
         // Soft at the top, like Messages: the transcript scrolls under the floating header instead of meeting a band.
@@ -1298,14 +1317,14 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
     private var canRecordReadingPosition: Bool {
         hasInitializedMount && readingViewport.acceptsGeometry(historyRevision: conversation.historyRevision, isLoaded: conversation.isLoaded)
     }
-    private func readingScrollPhaseChanged(from old: ScrollPhase, to phase: ScrollPhase, metrics: CompanionScrollMetrics) {
+    private func readingScrollPhaseChanged(from old: ScrollPhase, to phase: ScrollPhase, metrics: CompanionScrollMetrics, stops: [String]? = nil) {
         #if DEBUG
         traceOpening(.phaseChanged, firstEntryID: nil, detail: String(describing: phase))
         #endif
         let userPhase = phase == .tracking || phase == .interacting || phase == .decelerating
         if userPhase {
-            cancelNativeScrollToTop()
-            cancelReadingRestoration(.scrollPhase)
+            cancelNativeScrollToTop(stops: stops)
+            cancelReadingRestoration(.scrollPhase, stops: stops)
         }
         traceScrollPhase(phase, metrics: metrics)
         CompanionChatPerformance.scroll(target: target, isUserScrolling: userPhase)
@@ -1319,6 +1338,9 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
             let hadGesture = readingViewport.gesture.hasStarted
             if hadGesture, canRecordReadingPosition,
                !readingViewport.preserveBookmarkUntilUserAction, !readingViewport.isRestoring {
+                if frameSink.commitPending(to: readingViewport) {
+                    syncReadingFrameObservers(stops: stops)
+                }
                 if readingViewport.gesture.movedUp(to: metrics.normalizedOffset) { setFollowing(false, reason: .gesture) }
                 transcriptLayout.recordAtLatest(metrics.isAtTrueBottom)
                 if metrics.isAtTrueBottom { setFollowing(true, reason: .bottom) }
@@ -1343,7 +1365,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         traceOpening(.saved, firstEntryID: nil)
         #endif
     }
-    private func cancelReadingRestoration(_ outcome: CompanionReadingRestoration.Outcome) {
+    private func cancelReadingRestoration(_ outcome: CompanionReadingRestoration.Outcome, stops: [String]? = nil) {
         #if DEBUG
         traceOpening(.cancelled, firstEntryID: nil)
         #endif
@@ -1354,7 +1376,12 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         // A touch owns the current position immediately; a later frame preference must
         // not resurrect the old bookmark while the user's gesture is getting started.
         // Navigation cancels delivery, but its pre-arrival geometry is not a new bookmark.
-        if (outcome == .touch || outcome == .scrollPhase), let metrics = readingViewport.metrics { saveReadingPosition(metrics) }
+        if (outcome == .touch || outcome == .scrollPhase), let metrics = readingViewport.metrics {
+            if frameSink.commitPending(to: readingViewport) {
+                syncReadingFrameObservers(stops: stops)
+            }
+            saveReadingPosition(metrics)
+        }
     }
 
     private func restoreReadingPosition(_ saved: CompanionReadingPosition, id: UUID) async {
@@ -1480,9 +1507,12 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         readingBookmark.position.capture(offset: 0, frames: readingViewport.frames)
     }
 
-    private func cancelNativeScrollToTop() {
+    private func cancelNativeScrollToTop(stops: [String]? = nil) {
         guard readingViewport.isScrollingToTop else { return }
         readingViewport.isScrollingToTop = false
+        if frameSink.commitPending(to: readingViewport) {
+            syncReadingFrameObservers(stops: stops)
+        }
         if let metrics = readingViewport.metrics { saveReadingPosition(metrics) }
     }
 
