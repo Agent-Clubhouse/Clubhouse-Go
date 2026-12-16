@@ -524,8 +524,10 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     private var mutedByPerson = false
     private var mutedForRouteLoss = false
     private var connectDeadline: Task<Void, Never>?
+    private var connectDeadlineGeneration: UInt64 = 0
     /// The heartbeat loop and shared sequence counter for the current session; replaced when a resume or fresh start changes the session.
     private var heartbeat: Task<Void, Never>?
+    private var heartbeatGeneration: UInt64 = 0
     private var heartbeatSeq = 0
     /// Watches for goodbye audio playback to finish after `voice.ending`, sending one immediate extra heartbeat with `playbackDrained: true`.
     private var drainDetector: CompanionVoicePlaybackDrainDetector?
@@ -537,6 +539,18 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         get { drainDetector?.bypassAudioHeardGateForTesting ?? false }
         set { drainDetector?.bypassAudioHeardGateForTesting = newValue }
     }
+    /// Active clock-sleeping tasks owned by this controller (heartbeat, connect deadline, live drain monitor,
+    /// armed drain poll). Because each active task holds at most one `AnnexManualClock` sleeper,
+    /// `clock.sleeperCount == expectedClockSleeperCountForTesting` holds iff every active loop has finished
+    /// handling its current tick and parked in `clock.sleep` (or exited cleanly).
+    var expectedClockSleeperCountForTesting: Int {
+        let heartbeatCount = heartbeat != nil ? 1 : 0
+        let deadlineCount = connectDeadline != nil ? 1 : 0
+        let monitorCount = (drainDetector?.isMonitoringForTesting ?? false) ? 1 : 0
+        let pollCount = (drainDetector?.isPollingForTesting ?? false) ? 1 : 0
+        return heartbeatCount + deadlineCount + monitorCount + pollCount
+    }
+    var hasActiveHeartbeatForTesting: Bool { heartbeat != nil }
     #endif
     /// Resumes in the current chain, and every session id that chain has replaced (their `replaced` ends are silent).
     private var chainResumes = 0
@@ -910,6 +924,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         guard owner == attempt else { return }
         switch state {
         case .connected:
+            connectDeadlineGeneration &+= 1
             connectDeadline?.cancel(); connectDeadline = nil
             if phase == .connecting || phase == .reconnecting { phase = .live; outage = nil }
             if usesSystemCall { systemCall?.reportConnected() }
@@ -925,12 +940,17 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     /// Never retried: a beat that fails is dropped and the next one follows. Stops when the session changes or
     /// ends, media is released, or `seq` would leave the host's range.
     private func startHeartbeat(hostID: String, sessionID: String) {
+        heartbeatGeneration &+= 1
+        let current = heartbeatGeneration
         heartbeat?.cancel()
         heartbeatSeq = 0
         isHangingUp = false
         drainDetector?.reset()
         let clock = clock
         heartbeat = Task { [weak self] in
+            defer {
+                if let self, self.heartbeatGeneration == current { self.heartbeat = nil }
+            }
             while !Task.isCancelled {
                 let sent: Bool
                 if let self {
@@ -955,14 +975,20 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     }
 
     private func stopHeartbeat() {
+        heartbeatGeneration &+= 1
         heartbeat?.cancel(); heartbeat = nil
         heartbeatSeq = 0
     }
 
     private func armConnectDeadline(_ owner: Int) {
+        connectDeadlineGeneration &+= 1
+        let current = connectDeadlineGeneration
         connectDeadline?.cancel()
         let clock = clock
         connectDeadline = Task { [weak self] in
+            defer {
+                if let self, self.connectDeadlineGeneration == current { self.connectDeadline = nil }
+            }
             do { try await clock.sleep(Self.connectTimeout) } catch { return }
             guard let self, owner == self.attempt else { return }
             switch self.phase {
@@ -999,6 +1025,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         guard phase == .live, let hostID, let sessionID, let peer else { return }
         outage = .init(lostAt: clock.now())
         phase = .reconnecting
+        connectDeadlineGeneration &+= 1
         connectDeadline?.cancel(); connectDeadline = nil
         // TODO(contract): currently PUT is once per outage, skipped for the rest of the call only after
         // renegotiate_unsupported; the adopted wording says once per call. Broker owner must reconcile.
@@ -1269,6 +1296,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
 
     private func releaseMedia() {
         flushPendingRelease()
+        connectDeadlineGeneration &+= 1
         connectDeadline?.cancel(); connectDeadline = nil
         drainDetector?.reset()
         stopHeartbeat()
