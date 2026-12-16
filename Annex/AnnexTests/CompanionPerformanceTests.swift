@@ -3,37 +3,22 @@ import SwiftUI
 import ClubhouseTransport
 @testable import ClubhouseGo
 
-/// Only the recorder uses these gates; unrelated transport callbacks keep their process-wide gates.
-@MainActor struct CompanionPerformanceTestAdmissions {
-    private let previousWorkspace = CompanionPerformance.testWorkspaceIngress
-    private let previousTransport = CompanionDetailedPerformance.testTransportAdmission
-    private let previousEnabled = CompanionPerformance.enabled
-    private let workspace = AnnexPerformanceIngress()
-    private let transport = AnnexDetailedPerformanceAdmission.TestFixture()
-    init() {
-        CompanionPerformance.testWorkspaceIngress = workspace
-        CompanionDetailedPerformance.testTransportAdmission = transport
-    }
-    func close() async {
-        CompanionPerformanceRunLoop.setActive(false); CompanionPerformanceSampler.stop()
-        await CompanionDetailedPerformance.setEnabled(false, remember: false)
-        await CompanionPerformance.activate(false)
-        workspace.setActive(false); transport.setActive(false)
-        CompanionPerformance.testWorkspaceIngress = previousWorkspace
-        CompanionDetailedPerformance.testTransportAdmission = previousTransport
-        CompanionPerformance.enabled = previousEnabled
-    }
-}
-
 @MainActor final class CompanionPerformanceTests: XCTestCase {
-    private var admissions: CompanionPerformanceTestAdmissions?
+    private var previousWorkspaceIngress: AnnexPerformanceIngress?
+    private var previousPerformanceEnabled = true
+
     override func setUp() async throws {
         try await super.setUp()
-        admissions = CompanionPerformanceTestAdmissions()
+        previousWorkspaceIngress = CompanionPerformance.testWorkspaceIngress
+        previousPerformanceEnabled = CompanionPerformance.enabled
+        CompanionPerformance.testWorkspaceIngress = AnnexPerformanceIngress()
     }
+
     override func tearDown() async throws {
-        await admissions?.close()
-        admissions = nil
+        await CompanionPerformance.activate(false)
+        CompanionPerformance.testWorkspaceIngress?.setActive(false)
+        CompanionPerformance.testWorkspaceIngress = previousWorkspaceIngress
+        CompanionPerformance.enabled = previousPerformanceEnabled
         try await super.tearDown()
     }
 

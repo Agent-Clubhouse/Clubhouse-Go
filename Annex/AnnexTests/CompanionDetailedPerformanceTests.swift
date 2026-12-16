@@ -2,6 +2,28 @@ import XCTest
 import ClubhouseTransport
 @testable import ClubhouseGo
 
+/// Only the recorder uses these gates; unrelated transport callbacks keep their process-wide gates.
+@MainActor struct CompanionPerformanceTestAdmissions {
+    private let previousWorkspace = CompanionPerformance.testWorkspaceIngress
+    private let previousTransport = CompanionDetailedPerformance.testTransportAdmission
+    private let previousEnabled = CompanionPerformance.enabled
+    private let workspace = AnnexPerformanceIngress()
+    private let transport = AnnexDetailedPerformanceAdmission.TestFixture()
+    init() {
+        CompanionPerformance.testWorkspaceIngress = workspace
+        CompanionDetailedPerformance.testTransportAdmission = transport
+    }
+    func close() async {
+        CompanionPerformanceRunLoop.setActive(false); CompanionPerformanceSampler.stop()
+        await CompanionDetailedPerformance.setEnabled(false, remember: false)
+        await CompanionPerformance.activate(false)
+        workspace.setActive(false); transport.setActive(false)
+        CompanionPerformance.testWorkspaceIngress = previousWorkspace
+        CompanionDetailedPerformance.testTransportAdmission = previousTransport
+        CompanionPerformance.enabled = previousEnabled
+    }
+}
+
 @MainActor final class CompanionDetailedPerformanceTests: XCTestCase {
     private var admissions: CompanionPerformanceTestAdmissions?
     override func setUp() async throws {
