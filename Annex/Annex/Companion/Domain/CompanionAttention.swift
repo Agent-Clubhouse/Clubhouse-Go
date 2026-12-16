@@ -241,6 +241,23 @@ enum CompanionTimelineRow: Identifiable, Sendable, Equatable {
         return false
     }
 
+    /// Preserves raw UTF-8 file-target distinctions for tools, tool groups, activities, and messages (#1229).
+    func hasRawEqualFileInputs(to other: Self) -> Bool {
+        switch (self, other) {
+        case (.item(.tool(let a)), .item(.tool(let b))): a.hasRawEqualFileInputs(to: b)
+        case (.item(.message(let a)), .item(.message(let b))): a.hasRawEqualFileInputs(to: b)
+        case (.tools(let a), .tools(let b)):
+            a.count == b.count && zip(a, b).allSatisfy { $0.hasRawEqualFileInputs(to: $1) }
+        case (.activity(let a), .activity(let b)):
+            a.count == b.count && zip(a, b).allSatisfy { $0.hasRawEqualFileInputs(to: $1) }
+        case (.routed(let a, let ia), .routed(let b, let ib)):
+            ia == ib && a.hasRawEqualFileInputs(to: b)
+        case (.item, .item), (.desktopQuestions, .desktopQuestions):
+            true
+        default: false
+        }
+    }
+
 }
 
 /// Ordered fragments retain message/part identity even when one delivery crosses a visible notice boundary.
@@ -260,6 +277,16 @@ enum CompanionActivityPart: Identifiable, Sendable, Equatable {
         switch self {
         case .tool(let tool): tool.subagentID
         case .routed(let message, _), .empty(let message): message.subagentID
+        }
+    }
+
+    /// Preserves raw UTF-8 file-target distinctions across activity parts (#1229).
+    func hasRawEqualFileInputs(to other: Self) -> Bool {
+        switch (self, other) {
+        case (.tool(let a), .tool(let b)): a.hasRawEqualFileInputs(to: b)
+        case (.routed(let a, let ia), .routed(let b, let ib)): ia == ib && a.hasRawEqualFileInputs(to: b)
+        case (.empty(let a), .empty(let b)): a.hasRawEqualFileInputs(to: b)
+        default: false
         }
     }
     var sender: String {

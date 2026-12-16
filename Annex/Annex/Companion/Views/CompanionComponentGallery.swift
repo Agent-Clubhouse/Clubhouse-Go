@@ -139,9 +139,9 @@ struct CompanionComponentGallery: View {
                     switch sample {
                     case .chrome: chrome
                     case .messages:
-                        CompanionMessageView(message: .init(id: "sample-user", role: .user, text: "Please review the sample components."), canRetry: false, retry: {}, expansion: expansion)
-                        CompanionMessageView(message: .init(id: "sample-assistant", role: .assistant, text: "The sample is ready for review."), canRetry: false, retry: {}, expansion: expansion)
-                        CompanionMessageView(message: .init(id: "sample-system", role: .system, text: "Sample session started."), canRetry: false, retry: {}, expansion: expansion)
+                        CompanionMessageView(message: .init(id: "sample-user", role: .user, text: "Please review the sample components."), expansion: expansion)
+                        CompanionMessageView(message: .init(id: "sample-assistant", role: .assistant, text: "The sample is ready for review."), expansion: expansion)
+                        CompanionMessageView(message: .init(id: "sample-system", role: .system, text: "Sample session started."), expansion: expansion)
                     case .tools:
                         CompanionToolCard(tool: CompanionGalleryData.tools[0])
                         CompanionToolGroupCard(tools: CompanionGalleryData.tools, store: store, target: target)
