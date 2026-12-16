@@ -27,7 +27,7 @@ class PrepareMeasurementsTests(unittest.TestCase):
             targets = plistlib.loads(output.read_bytes())['TestConfigurations'][0]['TestTargets']
             self.assertEqual(targets[0]['EnvironmentVariables'], {'KEEP': 'yes', prepare.FLAG: '1'})
             self.assertEqual(targets[0]['TestingEnvironmentVariables'], {'OTHER': 'kept', prepare.FLAG: '1'})
-            self.assertEqual(targets[0]['TestHostPath'], str(root/'Debug/App.app/App'))
+            self.assertEqual(targets[0]['TestHostPath'], str(root.resolve()/'Debug/App.app/App'))
             self.assertEqual(targets[1], self.fixture()['TestConfigurations'][0]['TestTargets'][1])
 
     def test_refuses_to_overwrite_input_or_existing_measurement_configuration(self):
