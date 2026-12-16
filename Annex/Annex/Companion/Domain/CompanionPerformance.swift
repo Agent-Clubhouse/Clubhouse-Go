@@ -42,10 +42,31 @@ import ClubhouseTransport
     static var keyboardOpen = false
     static var mountedRows: [CompanionTarget: Int] = [:]
     private(set) static var stallActivity: Record.Activity = .unknown
-    static func resetActivity() { stallActivity = .unknown; CompanionDetailedPerformance.resetActivity() }
+    static func resetActivity() {
+        #if DEBUG
+        guard testOwnsCurrentRecording else { return }
+        #endif
+        stallActivity = .unknown; CompanionDetailedPerformance.resetActivity()
+    }
     #if DEBUG
     // Test fixtures can own workspace admission without activating process-wide transport ingress.
     static var testWorkspaceIngress: AnnexPerformanceIngress?
+    @TaskLocal private static var testRecordingOwner: UInt64?
+    private static var activeTestRecordingOwner: UInt64?
+    private static var nextTestRecordingOwner: UInt64 = 0
+    /// Fixture child tasks inherit ownership; unrelated tasks cannot mutate the recorder while it is reserved.
+    static func withTestRecordingScope<T>(_ operation: @MainActor () async throws -> T) async rethrows -> T {
+        precondition(activeTestRecordingOwner == nil, "Overlapping recorder test scopes")
+        nextTestRecordingOwner &+= 1
+        let owner = nextTestRecordingOwner
+        activeTestRecordingOwner = owner
+        defer { activeTestRecordingOwner = nil }
+        return try await $testRecordingOwner.withValue(owner) { try await operation() }
+    }
+    private static var testOwnsCurrentRecording: Bool {
+        guard let owner = activeTestRecordingOwner else { return true }
+        return owner == testRecordingOwner
+    }
     #endif
     private static var workspaceIngress: AnnexPerformanceIngress {
         #if DEBUG
@@ -54,10 +75,16 @@ import ClubhouseTransport
         return .shared
     }
     private static func updateAdmission() {
+        #if DEBUG
+        guard testOwnsCurrentRecording else { return }
+        #endif
         workspaceIngress.setActive(enabled && foreground && !clearing)
         for counter in counters.values { counter.setEnabled(enabled && foreground && !clearing) }
     }
     @discardableResult static func synchronousActivity(_ activity: Record.Activity, since start: UInt64) -> UInt64 {
+        #if DEBUG
+        guard testOwnsCurrentRecording else { return 0 }
+        #endif
         guard start != 0, enabled, foreground, !clearing else { return 0 }
         let duration = DispatchTime.now().uptimeNanoseconds - start
         if duration >= 100_000_000 { stallActivity = activity }
@@ -72,9 +99,15 @@ import ClubhouseTransport
         return duration
     }
     static func pauseImmediately() {
+        #if DEBUG
+        guard testOwnsCurrentRecording else { return }
+        #endif
         foreground = false; resetActivity(); updateAdmission(); resetCounts()
     }
     static func activate(_ active: Bool) async {
+        #if DEBUG
+        guard testOwnsCurrentRecording else { return }
+        #endif
         guard !active || !Task.isCancelled else { return }
         if active && !foreground { started = DispatchTime.now().uptimeNanoseconds; resetActivity() }
         foreground = active; updateAdmission()
@@ -82,6 +115,9 @@ import ClubhouseTransport
     }
     /// Only chat-opening tasks and event handlers resolve keys. View bodies receive the handle.
     static func open(_ target: CompanionTarget) async -> AnnexPerformanceCounter? {
+        #if DEBUG
+        guard testOwnsCurrentRecording else { return nil }
+        #endif
         guard !clearing else { return nil }
         let generation = saltGeneration
         if salt == nil {
@@ -92,6 +128,9 @@ import ClubhouseTransport
         return counter(for: target, opening: true)
     }
     private static func counter(for target: CompanionTarget, opening: Bool = false) -> AnnexPerformanceCounter? {
+        #if DEBUG
+        guard testOwnsCurrentRecording else { return nil }
+        #endif
         guard enabled, foreground, !clearing, let salt else { return nil }
         if let counter = counters[target] { return counter }
         if counters.count >= 32 {
@@ -108,6 +147,9 @@ import ClubhouseTransport
         started = DispatchTime.now().uptimeNanoseconds
     }
     static func recoverStorageIfNeeded() async {
+        #if DEBUG
+        guard testOwnsCurrentRecording else { return }
+        #endif
         try? await detailedLog.cleanupOrphanedExports()
         let pending = (try? await baseLog.needsClearRecovery()) == true
         let ready = (try? await baseLog.hasReadyAuthority()) == true
@@ -115,6 +157,9 @@ import ClubhouseTransport
         if pending || (!ready && detailed) { try? await clearAll(recovering: true) }
     }
     static func clearAll(recovering: Bool = false) async throws {
+        #if DEBUG
+        guard testOwnsCurrentRecording else { return }
+        #endif
         if let clearTask { return try await clearTask.value }
         // All capture/identity/lease state is revoked before the first await.
         clearBoundaryNanoseconds = DispatchTime.now().uptimeNanoseconds
@@ -140,31 +185,48 @@ import ClubhouseTransport
     }
     struct Batch { let records: [Record]; let generation: Int; let epoch: UInt64? }
     static var hasActivity: Bool {
-        counters.values.contains(where: { $0.hasActivity }) || !appRecord.stalls.isEmpty
+        #if DEBUG
+        guard testOwnsCurrentRecording else { return false }
+        #endif
+        return counters.values.contains(where: { $0.hasActivity }) || !appRecord.stalls.isEmpty
             || appRecord.work.contains(where: { $0.count > 0 }) || workspaceIngress.hasActivity
     }
     static func capture(store: CompanionStore, lowPower: Bool, thermal: Int) -> Batch {
         Batch(records: drain(store: store, lowPower: lowPower, thermal: thermal), generation: saltGeneration, epoch: logEpoch)
     }
     static func persist(_ batch: Batch) async throws {
+        #if DEBUG
+        guard testOwnsCurrentRecording else { return }
+        #endif
         guard !batch.records.isEmpty, batch.generation == saltGeneration, !clearing else { return }
         let epoch: UInt64
         if let known = batch.epoch { epoch = known } else { epoch = await baseLog.currentEpoch() }
         guard batch.generation == saltGeneration, !clearing else { return }
         try await baseLog.append(batch.records, epoch: epoch)
     }
-    static func begin() -> UInt64 { enabled && foreground && !clearing ? DispatchTime.now().uptimeNanoseconds : 0 }
+    static func begin() -> UInt64 {
+        #if DEBUG
+        guard testOwnsCurrentRecording else { return 0 }
+        #endif
+        return enabled && foreground && !clearing ? DispatchTime.now().uptimeNanoseconds : 0
+    }
     static func end(_ work: Record.Work, target: CompanionTarget, since start: UInt64) {
         guard start != 0, let counter = counter(for: target) else { return }
         counter.measured(work, nanoseconds: synchronousActivity(work == .transcriptProjection ? .transcriptProjection : .eventApply, since: start))
     }
     static func endProjection(counter: AnnexPerformanceCounter?, since start: UInt64) {
+        #if DEBUG
+        guard testOwnsCurrentRecording else { return }
+        #endif
         guard start != 0, enabled, foreground else { return }
         let duration = synchronousActivity(.transcriptProjection, since: start)
         counter?.measured(.transcriptProjection, nanoseconds: duration)
     }
     static func incoming(target: CompanionTarget, kind: Record.Event) { counter(for: target)?.incoming(kind) }
     static func applied(_ event: CompanionEvent, since start: UInt64) {
+        #if DEBUG
+        guard testOwnsCurrentRecording else { return }
+        #endif
         let target: CompanionTarget
         switch event {
         case .timeline(let value, _, _, _, _, _), .upsert(let value, _, _, _), .textDelta(let value, _, _, _, _), .streamFinished(let value, _, _, _): target = value
@@ -176,6 +238,9 @@ import ClubhouseTransport
         end(.eventApplication, target: target, since: start)
     }
     static func stall(milliseconds: Int, mainThreadMicroseconds: UInt64? = nil) {
+        #if DEBUG
+        guard testOwnsCurrentRecording else { return }
+        #endif
         guard enabled, foreground, !clearing, milliseconds >= 100 else { return }
         let stall = Record.Stall(milliseconds: milliseconds, screen: currentScreen, activity: stallActivity)
         CompanionDetailedPerformance.stall(stall, mainThreadMicroseconds: mainThreadMicroseconds)
@@ -214,6 +279,9 @@ import ClubhouseTransport
         return result
     }
     static func drain(store: CompanionStore, lowPower: Bool, thermal: Int) -> [Record] {
+        #if DEBUG
+        guard testOwnsCurrentRecording else { return [] }
+        #endif
         guard enabled, foreground, !clearing else { return [] }
         let now = DispatchTime.now().uptimeNanoseconds
         let elapsed = Int((now - started) / 1_000_000)
