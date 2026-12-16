@@ -42,7 +42,7 @@ import ClubhouseTransport
         }.environment(\.scenePhase, .active))
 
         try await fixture.wait { pendingDecisionBodies > 0 && grantFooterBodies > 0 && streamedRowBodies > 0 }
-        try await fixture.settle { pendingDecisionBodies + grantFooterBodies + streamedRowBodies }
+        try await fixture.settleHeaderBeforeMeasuring { pendingDecisionBodies + grantFooterBodies + streamedRowBodies }
 
         pendingDecisionBodies = 0
         grantFooterBodies = 0
@@ -131,7 +131,7 @@ import ClubhouseTransport
                 && pendingDecisionBodies > 0
                 && streamedRowBodies > 0
         }
-        try await fixture.settle { hostedRootUpdates + pendingDecisionBodies + streamedRowBodies }
+        try await fixture.settleHeaderBeforeMeasuring { hostedRootUpdates + pendingDecisionBodies + streamedRowBodies }
         print("PENDING_DECISIONS_TRACE PHASE=2B_SETTLE_DONE pending=\(pendingDecisionBodies) stream=\(streamedRowBodies)")
 
         hostedRootUpdates = 0
@@ -414,7 +414,7 @@ import ClubhouseTransport
                 && needsYouFrozen
                 && streamedRowBodies > 0
         }
-        try await fixture.settle { needsYouContent + needsYouCards + streamedRowBodies }
+        try await fixture.settleHeaderBeforeMeasuring { needsYouContent + needsYouCards + streamedRowBodies }
 
         needsYouContent = 0
         needsYouCards = 0
@@ -1844,6 +1844,11 @@ import ClubhouseTransport
         }
     }
 
+    func settleHeaderBeforeMeasuring(counter: () -> Int) async throws {
+        let agent = try XCTUnwrap(store.agent(for: worker))
+        try await HostedHeaderSettlement.wait(in: window, target: worker, title: agent.displayName, counter: counter)
+    }
+
     func settle(counter: () -> Int) async throws {
         var last = counter(), quiet = 0
         for _ in 0..<120 {
@@ -1853,6 +1858,7 @@ import ClubhouseTransport
             if current == last { quiet += 1 } else { quiet = 0; last = current }
             if quiet >= 8 { return }
         }
+        XCTFail("Mounted approval fixture never reached a quiet rendering boundary")
     }
 
     func close() {

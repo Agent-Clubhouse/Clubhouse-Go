@@ -50,6 +50,13 @@ nonisolated public struct AnnexPerformanceRecord: Codable, Sendable {
         private let high: UInt64
         private let low: UInt64
         private init(high: UInt64, low: UInt64) { self.high = high; self.low = low }
+        var opaqueBytes: [UInt8] {
+            [high, low].flatMap { value in stride(from: 56, through: 0, by: -8).map { UInt8(truncatingIfNeeded: value >> $0) } }
+        }
+        init(opaqueDigest: [UInt8]) {
+            high = opaqueDigest.prefix(8).reduce(0) { ($0 << 8) | UInt64($1) }
+            low = opaqueDigest.dropFirst(8).prefix(8).reduce(0) { ($0 << 8) | UInt64($1) }
+        }
         public static func random() -> Self {
             .init(high: UInt64.random(in: .min ... .max), low: UInt64.random(in: .min ... .max))
         }
@@ -133,6 +140,11 @@ nonisolated public struct AnnexPerformanceRecord: Codable, Sendable {
 /// Exposed as immutable policy so unsupported simulator metadata never substitutes for
 /// checking what the production writer actually requests.
 nonisolated public enum AnnexPerformanceFilePolicy {
+    static func checkIOThread() throws {
+        #if os(iOS)
+        guard !Thread.isMainThread else { throw AnnexDiagnosticsFailure.unavailable }
+        #endif
+    }
     #if os(iOS)
     public static let protectionClass = FileProtectionType.completeUntilFirstUserAuthentication
     #endif
@@ -153,11 +165,14 @@ public actor AnnexPerformanceLog {
     private let directory: URL
     private var segment = 0
     private var epoch: UInt64 = 0
+    private var captureGeneration: AnnexDiagnosticsCaptureGeneration?
+    private var pendingGeneration: AnnexDiagnosticsCaptureGeneration?
     public init(directory: URL? = nil) {
         self.directory = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("LocalPerformance", isDirectory: true)
     }
     private func prepare() throws {
+        try AnnexPerformanceFilePolicy.checkIOThread()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var url = directory
         var values = URLResourceValues(); values.isExcludedFromBackup = true
@@ -167,6 +182,29 @@ public actor AnnexPerformanceLog {
             try protect(url)
         }
     }
+    public func hasReadyAuthority() throws -> Bool {
+        try prepare()
+        return (try? AnnexDiagnosticsBaseStorage.header(file(0)).phase) == .ready
+    }
+    public func needsClearRecovery() throws -> Bool {
+        try prepare()
+        if let header = try? AnnexDiagnosticsBaseStorage.header(file(0)) { return header.phase == .clearing }
+        return FileManager.default.fileExists(atPath: directory.appendingPathComponent("salt").path)
+            || (0..<Self.segments).contains { FileManager.default.fileExists(atPath: file($0).path) }
+    }
+    private func establishGeneration() throws -> AnnexDiagnosticsCaptureGeneration {
+        if let captureGeneration { return captureGeneration }
+        if let header = try? AnnexDiagnosticsBaseStorage.header(file(0)) {
+            guard header.phase == .ready else { throw AnnexDiagnosticsFailure.cancelled }
+            captureGeneration = header.generation; return header.generation
+        }
+        // Orphan/legacy files are never assigned to a new epoch. The cross-ring
+        // recovery coordinator must complete their tombstoned cleanup first.
+        guard try !needsClearRecovery() else { throw AnnexDiagnosticsFailure.cancelled }
+        let generation = AnnexDiagnosticsCaptureGeneration.random()
+        try AnnexDiagnosticsBaseStorage.commitHeader(generation, directory: directory)
+        captureGeneration = generation; return generation
+    }
     private func protect(_ url: URL) throws {
         #if os(iOS)
         try FileManager.default.setAttributes([.protectionKey: AnnexPerformanceFilePolicy.protectionClass], ofItemAtPath: url.path)
@@ -174,6 +212,7 @@ public actor AnnexPerformanceLog {
     }
     public func salt() throws -> Data {
         try prepare()
+        _ = try establishGeneration()
         let url = directory.appendingPathComponent("salt")
         if let bytes = try? Data(contentsOf: url), bytes.count == 32 { try protect(url); return bytes }
         var rng = SystemRandomNumberGenerator()
@@ -182,7 +221,10 @@ public actor AnnexPerformanceLog {
         try protect(url)
         return bytes
     }
-    public func identityMaterial() throws -> (salt: Data, epoch: UInt64) { (try salt(), epoch) }
+    public func identityMaterial() throws -> (salt: Data, epoch: UInt64, captureGeneration: AnnexDiagnosticsCaptureGeneration) {
+        let bytes = try salt()
+        return (bytes, epoch, try establishGeneration())
+    }
     public func currentEpoch() -> UInt64 { epoch }
     private func file(_ index: Int) -> URL { directory.appendingPathComponent("performance-\(index).jsonl") }
     /// A terminated line is the commit boundary. Discard an interrupted final write
@@ -205,55 +247,92 @@ public actor AnnexPerformanceLog {
     public func append(_ records: [AnnexPerformanceRecord], epoch expected: UInt64? = nil) throws {
         guard expected == nil || expected == epoch else { return }
         try prepare()
+        let generation = try establishGeneration()
+        let header = try AnnexDiagnosticsBaseStorage.encodedHeader(generation)
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         for var record in records.prefix(33) {
             record.stalls = Array(record.stalls.prefix(20))
-            var line = try encoder.encode(record); line.append(10)
-            guard line.count <= Self.segmentBytes else { continue }
+            try AnnexDiagnosticsExportTransform.validate(record)
+            var line = try encoder.encode(AnnexDiagnosticsBaseStorage.Line.record(record)); line.append(10)
+            guard line.count <= 32 * 1_024 else { continue }
             let url = file(segment)
             let size = try repairTail(url)
             if size + line.count > Self.segmentBytes {
                 segment = (segment + 1) % Self.segments
-                try line.write(to: file(segment), options: AnnexPerformanceFilePolicy.writingOptions)
+                try (header + line).write(to: file(segment), options: AnnexPerformanceFilePolicy.writingOptions)
                 try protect(file(segment))
-            } else if FileManager.default.fileExists(atPath: url.path) {
+            } else if FileManager.default.fileExists(atPath: url.path),
+                      (try? AnnexDiagnosticsBaseStorage.header(url).generation) == generation {
                 try protect(url)
                 let handle = try FileHandle(forWritingTo: url)
                 defer { try? handle.close() }
                 try handle.seekToEnd()
                 try handle.write(contentsOf: line)
             } else {
-                try line.write(to: url, options: AnnexPerformanceFilePolicy.writingOptions)
+                try (header + line).write(to: url, options: AnnexPerformanceFilePolicy.writingOptions)
                 try protect(url)
             }
         }
     }
-    /// Called only by the user's review/share control. Salt is never exported.
-    public func export() throws -> Data {
-        var result = Data(), aliases: [AnnexPerformanceRecord.ChatID: AnnexPerformanceRecord.ChatID] = [:]
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
-        for index in 0..<Self.segments {
-            guard let bytes = try? Data(contentsOf: file(index)), bytes.count <= Self.segmentBytes else { continue }
-            guard let boundary = bytes.lastIndex(of: 10) else { continue }
-            for line in bytes.prefix(through: boundary).split(separator: 10) {
-                guard var record = try? JSONDecoder().decode(AnnexPerformanceRecord.self, from: Data(line)) else { continue }
-                if let original = record.chat {
-                    let alias = aliases[original] ?? .random()
-                    aliases[original] = alias; record.chat = alias
-                }
-                result.append(try encoder.encode(record)); result.append(10)
-            }
-        }
-        return result
+    public func localSnapshot() throws -> AnnexDiagnosticsBaseStorage.Snapshot {
+        try prepare(); _ = try establishGeneration()
+        return try AnnexDiagnosticsBaseStorage.snapshot(directory: directory)
     }
-    public func clear() throws {
+    /// Base-only export uses the same typed identity/time transform as the detailed
+    /// exporter. The combined UI path shares one transform across both snapshots.
+    public func export(fence: AnnexDiagnosticsCaptureFence.Token = AnnexDiagnosticsCaptureFence.capture()) throws -> Data {
+        guard AnnexDiagnosticsCaptureFence.isCurrent(fence) else { throw AnnexDiagnosticsFailure.cancelled }
+        let snapshot = try localSnapshot(), records = snapshot.records
+        guard let first = records.first else { return Data() }
+        let origin = records.flatMap { [$0.unixMilliseconds] + $0.stalls.map(\.unixMilliseconds) }.min() ?? first.unixMilliseconds
+        let end = records.last?.unixMilliseconds ?? origin
+        var transform = AnnexDiagnosticsExportTransform(origin: origin)
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        var output = try encoder.encode(AnnexDiagnosticsExportLine.header(.init(origin: origin, end: end, missingSegments: snapshot.missingSegments | 0xFF0))); output.append(10)
+        for record in records {
+            guard AnnexDiagnosticsCaptureFence.isCurrent(fence) else { throw AnnexDiagnosticsFailure.cancelled }
+            output.append(try encoder.encode(AnnexDiagnosticsExportLine.record(transform.transform(record)))); output.append(10)
+        }
+        guard AnnexDiagnosticsCaptureFence.isCurrent(fence) else { throw AnnexDiagnosticsFailure.cancelled }
+        return output
+    }
+    @_spi(DiagnosticsTesting) public enum ClearCheckpoint: Int, Sendable { case committed, saltRemoved, baseRemoved }
+    @_spi(DiagnosticsTesting) public func interruptClear(after checkpoint: ClearCheckpoint) throws {
+        try performClear(recovering: false, deferFinish: true, stopAfter: checkpoint)
+    }
+    public func clear(recovering: Bool = false, deferFinish: Bool = false) throws {
+        try performClear(recovering: recovering, deferFinish: deferFinish, stopAfter: nil)
+    }
+    private func performClear(recovering: Bool, deferFinish: Bool, stopAfter: ClearCheckpoint?) throws {
         epoch &+= 1
+        try prepare()
+        let previous = try? AnnexDiagnosticsBaseStorage.header(file(0))
+        let generation = recovering && previous?.phase == .clearing ? previous!.generation : AnnexDiagnosticsCaptureGeneration.random()
+        // A durable clearing tombstone also prevents an old salt from being
+        // adopted if the process dies immediately after the header commit.
+        try AnnexDiagnosticsBaseStorage.commitHeader(generation, directory: directory, phase: .clearing)
+        captureGeneration = nil; pendingGeneration = generation; segment = 0
+        if stopAfter == .committed { throw AnnexDiagnosticsFailure.cancelled }
         let saltURL = directory.appendingPathComponent("salt")
         if FileManager.default.fileExists(atPath: saltURL.path) { try FileManager.default.removeItem(at: saltURL) }
-        for index in 0..<Self.segments {
-            if FileManager.default.fileExists(atPath: file(index).path) { try FileManager.default.removeItem(at: file(index)) }
-        }
+        if stopAfter == .saltRemoved { throw AnnexDiagnosticsFailure.cancelled }
+        for index in 1..<Self.segments where FileManager.default.fileExists(atPath: file(index).path) { try FileManager.default.removeItem(at: file(index)) }
+        if stopAfter == .baseRemoved { throw AnnexDiagnosticsFailure.cancelled }
+        if !deferFinish { try finishClear() }
     }
+    @_spi(DiagnosticsTesting) public func interruptBeforeReady() throws { try finishClear(stopBeforeReady: true) }
+    public func finishClear() throws { try finishClear(stopBeforeReady: false) }
+    private func finishClear(stopBeforeReady: Bool) throws {
+        let header = try AnnexDiagnosticsBaseStorage.header(file(0))
+        guard header.phase == .clearing,
+              !FileManager.default.fileExists(atPath: directory.appendingPathComponent("salt").path),
+              !(1..<Self.segments).contains(where: { FileManager.default.fileExists(atPath: file($0).path) }) else { throw AnnexDiagnosticsFailure.cancelled }
+        let generation = pendingGeneration ?? header.generation
+        if stopBeforeReady { throw AnnexDiagnosticsFailure.cancelled }
+        try AnnexDiagnosticsBaseStorage.commitHeader(generation, directory: directory, phase: .ready)
+        captureGeneration = generation; pendingGeneration = nil
+    }
+
 }
 
 /// Cross-executor numeric ingress. The lock protects only scalars; never holds content,
@@ -303,7 +382,8 @@ nonisolated public final class AnnexPerformanceCounter: @unchecked Sendable {
     nonisolated deinit {}
     /// No lookup, hashing, allocation, publication or disk work. Buffers are uniquely owned here.
     @MainActor public func setEnabled(_ value: Bool) { enabled = value }
-    @MainActor public func redraw(_ part: AnnexPerformanceRecord.Part) { if enabled { redraws[part.rawValue] += 1; dirty = true } }
+    @MainActor public private(set) var redrawRevision: UInt64 = 0
+    @MainActor public func redraw(_ part: AnnexPerformanceRecord.Part) { if enabled { redraws[part.rawValue] += 1; redrawRevision &+= 1; dirty = true } }
     @MainActor public func incoming(_ kind: AnnexPerformanceRecord.Event) { if enabled { events[kind.rawValue] += 1; dirty = true } }
     @MainActor public func measured(_ kind: AnnexPerformanceRecord.Work, nanoseconds: UInt64) { if enabled { work[kind.rawValue].add(nanoseconds: nanoseconds); dirty = true } }
     @MainActor public var hasActivity: Bool { dirty }

@@ -2786,28 +2786,29 @@ import Observation
 
     func apply(_ event: CompanionEvent) {
         #if canImport(Darwin)
+        let detailedStart = CompanionDetailedPerformance.begin(); defer { CompanionDetailedPerformance.applied(event, since: detailedStart) }
         let performanceStart = CompanionPerformance.begin(); defer { CompanionPerformance.applied(event, since: performanceStart) }
         #endif
         guard !isShutDown else { return }
         switch event {
-        case .textDelta(let target, let id, _, _): narrowConversationUpdate = (target, .delta(id))
-        case .streamFinished(let target, let id, _): narrowConversationUpdate = (target, .finished(id))
+        case .textDelta(let target, let id, _, _, _): narrowConversationUpdate = (target, .delta(id))
+        case .streamFinished(let target, let id, _, _): narrowConversationUpdate = (target, .finished(id))
         default: break
         }
         defer { narrowConversationUpdate = nil }
         AnnexTelemetry.shared.measurePerformance(.storeApply) {
             let assistant: (CompanionTarget, String)? = switch event {
-            case .upsert(let target, .message(let message), _) where message.role == .assistant: (target, message.id)
-            case .textDelta(let target, let id, _, _), .streamFinished(let target, let id, _): (target, id)
+            case .upsert(let target, .message(let message), _, _) where message.role == .assistant: (target, message.id)
+            case .textDelta(let target, let id, _, _, _), .streamFinished(let target, let id, _, _): (target, id)
             default: nil
             }
             let tool: (CompanionTarget, String)? = switch event {
-            case .upsert(let target, .tool(let tool), _): (target, tool.id)
+            case .upsert(let target, .tool(let tool), _, _): (target, tool.id)
             default: nil
             }
             let previousRevision = (assistant ?? tool).flatMap { conversations[$0.0]?.itemsRevision }
             let statToolChange: CompanionTarget? = {
-                guard case .upsert(let target, .tool(let incoming), _) = event,
+                guard case .upsert(let target, .tool(let incoming), _, _) = event,
                       Self.fileStatToolChanged(previous: conversations[target]?.tool(withID: incoming.id), incoming: incoming) else { return nil }
                 return target
             }()
@@ -2819,7 +2820,7 @@ import Observation
                 reloadSelectionIfStale()
             }
             switch event {
-            case .hosts, .upsert(_, .approval, _), .upsert(_, .question, _):
+            case .hosts, .upsert(_, .approval, _, _), .upsert(_, .question, _, _):
                 reconcileDecisionNotices()
             default: break
             }
@@ -2830,7 +2831,7 @@ import Observation
                 timelineProjections[target]?.updateTool(id, previousRevision: previousRevision, conversation: conversation(for: target))
             }
             switch event {
-            case .timeline(let target, _, _, _, _), .upsert(let target, _, _), .textDelta(let target, _, _, _), .streamFinished(let target, _, _):
+            case .timeline(let target, _, _, _, _, _), .upsert(let target, _, _, _), .textDelta(let target, _, _, _, _), .streamFinished(let target, _, _, _):
                 timelineProjections[target]?.discardIfStale(revision: conversation(for: target).itemsRevision)
             case .hosts(let hosts):
                 let hostIDs = Set(hosts.map(\.id))
@@ -2940,7 +2941,7 @@ import Observation
             }
             var runs = finishedRuns
             if runs.observe(hosts, now: Date()) { finishedRuns = runs }
-        case .timeline(let target, let incoming, let sequence, let reset, let sessionID):
+        case .timeline(let target, let incoming, let sequence, let reset, let sessionID, _):
             let replacesTimeline = reset || conversation(for: target).sessionID != sessionID
             if replacesTimeline { clearFullReviews(target) }
             if !reset, let previous = conversation(for: target).lastSequence, sequence < previous { return }
@@ -2986,7 +2987,7 @@ import Observation
             for target in conversations.keys where target.hostID == hostID {
                 conversations[target]?.requiresResync = true
             }
-        case .upsert(let target, let item, let sequence):
+        case .upsert(let target, let item, let sequence, _):
             guard accept(sequence, for: target) else { return }
             let replacedMessage: Bool
             if case .message(let message) = item {
@@ -2994,10 +2995,10 @@ import Observation
             } else { replacedMessage = false }
             upsert(item, target: target)
             if replacedMessage { advanceFileStats(for: target) }
-        case .textDelta(let target, let messageID, let text, let sequence):
+        case .textDelta(let target, let messageID, let text, let sequence, _):
             guard accept(sequence, for: target) else { return }
             conversations[target, default: .init()].appendTextDelta(messageID: messageID, text: text)
-        case .streamFinished(let target, let messageID, let sequence):
+        case .streamFinished(let target, let messageID, let sequence, _):
             guard accept(sequence, for: target) else { return }
             conversations[target]?.finishStream(messageID: messageID)
         }
