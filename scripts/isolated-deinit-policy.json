@@ -2164,10 +2164,15 @@
     "CompanionLayoutFrameSink": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Views/CompanionSettledTranscriptHost.swift",
-      "reason": "Stores only value reading-frame dictionaries/Doubles/Bools and weak references to ARC-only CompanionReadingViewport, CompanionLayoutFrameSignal, and CompanionTranscriptViewportVisibility; no strong UI owners or callbacks (#1313).",
+      "reason": "Stores only value reading-frame dictionaries/Doubles/Bools/UInt64 position-generation counters (plus Bool-only CommitResult) and weak references to ARC-only CompanionReadingViewport, CompanionLayoutFrameSignal, and CompanionTranscriptViewportVisibility; no strong UI owners or callbacks (#1313).",
       "surface": {
         "bases": [],
-        "nestedValueProperties": {},
+        "nestedValueProperties": {
+          "CompanionLayoutFrameSink.CommitResult": {
+            "claimed": "Bool",
+            "isCurrentGeneration": "Bool"
+          }
+        },
         "properties": {
           "contentHeight": "Double",
           "hasSettled": "Bool",
@@ -2175,10 +2180,13 @@
           "hasUnhandledSignalUpdate": "Bool",
           "lastReportedContentHeight": "Double",
           "lastReportedFrames": "[ String : ClosedRange < Double > ]",
+          "lastReportedGeneration": "UInt64",
           "pendingContentHeight": "Double ?",
           "pendingFrames": "[ String : ClosedRange < Double > ] ?",
+          "pendingGeneration": "UInt64",
           "pendingNotify": "Bool",
           "pendingWake": "Bool",
+          "positionGeneration": "UInt64",
           "settledLocalFrames": "[ String : ClosedRange < Double > ]",
           "settledOriginY": "Double",
           "shouldNotifySignal": "Bool",

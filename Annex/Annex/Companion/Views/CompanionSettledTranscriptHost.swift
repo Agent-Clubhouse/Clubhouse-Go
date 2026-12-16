@@ -446,19 +446,39 @@ extension EnvironmentValues {
     /// Whether a layout update requiring `handleReadingFramesUpdated` has not yet been claimed
     /// by either `handleReadingFramesUpdated` or a synchronous consumer (`jump`).
     private var hasUnhandledSignalUpdate: Bool = false
+    struct CommitResult: Equatable {
+        let claimed: Bool
+        let isCurrentGeneration: Bool
+    }
+
     private var pendingFrames: [String: ClosedRange<Double>]? = nil
     private var pendingContentHeight: Double? = nil
     private var lastReportedFrames: [String: ClosedRange<Double>] = [:]
     private var lastReportedContentHeight: Double = -1
+    private(set) var positionGeneration: UInt64 = 0
+    private var pendingGeneration: UInt64 = 0
+    private var lastReportedGeneration: UInt64 = 0
     var shouldNotifySignal: Bool = true
     weak var viewport: CompanionReadingViewport? = nil
     weak var signal: CompanionLayoutFrameSignal? = nil
     weak var viewportVisibility: CompanionTranscriptViewportVisibility? = nil
 
+    /// Advances the scroll-position/intent generation whenever any writer moves or claims the
+    /// viewport (restoration, jump, Latest, native top, Show earlier, drag, rotation compensation,
+    /// or test positionController). Already-staged deferred frame batches measured under an older
+    /// generation still update `viewport.frames` and observers on commit, but `handleReadingFramesUpdated`
+    /// will not scroll or overwrite the newer command from that stale batch.
+    func advancePositionGeneration() {
+        positionGeneration &+= 1
+    }
+
     func bind(viewport: CompanionReadingViewport, signal: CompanionLayoutFrameSignal, visibility: CompanionTranscriptViewportVisibility) {
         self.viewport = viewport
         self.signal = signal
         self.viewportVisibility = visibility
+        #if DEBUG
+        CompanionSettledEnvironmentProbe.onFrameSinkBind?(self, signal)
+        #endif
     }
 
     /// Commits any deferred layout frames into `viewport` atomically and claims the unhandled
@@ -469,23 +489,36 @@ extension EnvironmentValues {
     /// work. Any subsequent layout `recompute` after this call sets the bit again and notifies.
     @discardableResult
     func commitPending(to viewport: CompanionReadingViewport) -> Bool {
+        commitPendingWithGeneration(to: viewport).claimed
+    }
+
+    @discardableResult
+    func commitPendingWithGeneration(to viewport: CompanionReadingViewport) -> CommitResult {
         var claimed = false
+        var batchGeneration = lastReportedGeneration
+        var hadPendingPayload = false
         if let frames = pendingFrames {
             viewport.frames = frames
             pendingFrames = nil
             claimed = true
+            hadPendingPayload = true
         }
         if let height = pendingContentHeight {
             viewport.frameContentHeight = height
             pendingContentHeight = nil
             claimed = true
+            hadPendingPayload = true
+        }
+        if hadPendingPayload {
+            batchGeneration = pendingGeneration
         }
         if hasUnhandledSignalUpdate {
             hasUnhandledSignalUpdate = false
             claimed = true
         }
         pendingWake = false
-        return claimed
+        guard claimed else { return CommitResult(claimed: false, isCurrentGeneration: false) }
+        return CommitResult(claimed: true, isCurrentGeneration: batchGeneration == positionGeneration)
     }
 
     func updateSettled(localFrames: [String: ClosedRange<Double>]) {
@@ -560,6 +593,7 @@ extension EnvironmentValues {
             // matching `.onPreferenceChange(CompanionReadingFrames.self)` ordering.
             pendingFrames = combined
             pendingContentHeight = totalHeight
+            pendingGeneration = positionGeneration
             hasUnhandledSignalUpdate = true
             schedulePostLayoutUpdate(notifySignal: true)
             return
@@ -572,6 +606,7 @@ extension EnvironmentValues {
             viewport.frameContentHeight = totalHeight
         }
         if settledChanged {
+            lastReportedGeneration = positionGeneration
             hasUnhandledSignalUpdate = true
         }
 
@@ -870,6 +905,7 @@ struct CompanionSettledEnvironmentRefs {
     static var onHostUpdate: (@MainActor (_ settledRevision: UInt64) -> Void)?
     static var onFrameSignalBump: (@MainActor (_ revision: UInt64) -> Void)?
     static var deferFrameSignalWake: (@MainActor (_ release: @escaping @MainActor () -> Void) -> Bool)?
+    static var onFrameSinkBind: (@MainActor (_ sink: CompanionLayoutFrameSink, _ signal: CompanionLayoutFrameSignal) -> Void)?
 }
 #endif
 
@@ -1066,10 +1102,11 @@ private struct CompanionSettledEnvironmentReader: View {
     private var needsRemeasure: Bool = true
     private var pendingOuterResize: Bool = false
     private var pendingLayoutInvalidation: Bool = false
-    private var needsChildLayoutSync: Bool = false
+    private var needsChildLayoutSync: Bool = true
     private var accessibilityObserver: NSObjectProtocol?
     #if DEBUG
     private(set) var layoutInvalidationMeasureCount: Int = 0
+    private(set) var windowChildLayoutSyncCount: Int = 0
     #endif
     var onChildHeightChanged: (@MainActor () -> Void)?
     var onAccessibilityFocusInSettled: (@MainActor () -> Void)?
@@ -1138,10 +1175,20 @@ private struct CompanionSettledEnvironmentReader: View {
         #endif
     }
 
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        if needsChildLayoutSync {
+            viewIfLoaded?.setNeedsLayout()
+        }
+    }
+
     override func didMove(toParent parent: UIViewController?) {
         super.didMove(toParent: parent)
         if parent != nil {
             startObservingAccessibilityFocus()
+            if needsChildLayoutSync {
+                viewIfLoaded?.setNeedsLayout()
+            }
         } else {
             stopObservingAccessibilityFocus()
         }
@@ -1162,7 +1209,13 @@ private struct CompanionSettledEnvironmentReader: View {
         }
         let targetFrame = CGRect(origin: .zero, size: view.bounds.size)
         if hosting.view.frame != targetFrame || needsChildLayoutSync {
-            needsChildLayoutSync = false
+            let onWindow = view.window != nil && view.bounds.width > 0 && view.bounds.height > 0
+            if onWindow {
+                needsChildLayoutSync = false
+                #if DEBUG
+                windowChildLayoutSyncCount += 1
+                #endif
+            }
             UIView.performWithoutAnimation {
                 hosting.view.frame = targetFrame
                 hosting.view.setNeedsLayout()

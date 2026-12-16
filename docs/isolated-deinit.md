@@ -229,7 +229,7 @@ The root-owner replacement regression waits for an actual teardown event before 
 | `CompanionTranscriptViewportVisibility` | arc_only | Dictionary of ARC-only `CompanionEntryVisibilityToken` instances and `Set<String>` visible IDs (#1313). |
 | `CompanionSettledLayoutInvalidator` | arc_only | Weak `CompanionSettledHostViewController` pointer routing settled row media/detail height invalidations without retaining UIKit objects (#1313). |
 | `CompanionLayoutFrameSignal` | arc_only | Observable `UInt64` revision counter for layout-derived reading-frame notifications (#1313). |
-| `CompanionLayoutFrameSink` | arc_only | Value reading-frame maps/metrics (`Double`, `Bool`, `ClosedRange<Double>`) and weak pointers to ARC-only `CompanionReadingViewport`, `CompanionLayoutFrameSignal`, and `CompanionTranscriptViewportVisibility` (#1313). |
+| `CompanionLayoutFrameSink` | arc_only | Value reading-frame maps/metrics (`Double`, `Bool`, `UInt64` position-generation counters, Bool-only `CommitResult`, `ClosedRange<Double>`) and weak pointers to ARC-only `CompanionReadingViewport`, `CompanionLayoutFrameSignal`, and `CompanionTranscriptViewportVisibility` (#1313). |
 | `CompanionSettledHostHeightObserver` | arc_only | Weak `CompanionSettledHostViewController` pointer; no strong UIKit ownership or teardown work (#1313). |
 | `CompanionSettledHostBridge.Coordinator` | arc_only | `UInt64` standalone openURL token only (#1313). |
 | `CompanionSettledChildHostingController` | main_actor | `UIHostingController<CompanionSettledHostedRoot>` subclass isolating ancestor navigation/tab/split controller bridges while preserving UIKit containment; retains synthesized isolated teardown (#1313). |

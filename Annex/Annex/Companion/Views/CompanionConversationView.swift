@@ -788,7 +788,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
             let tracked = trackingReadingPosition(scroll, rows: rows, entries: entries, stops: stops, proxy: proxy,
                                                   fullEndHeight: fullEndHeight, isAccessibilitySize: isAccessibilitySize)
             let decorated = decoratingTranscript(tracked, stops: stops, renderScope: renderScope, renderInputs: renderInputs, proxy: proxy)
-            observingTranscriptLifecycle(decorated, rows: rows, entries: entries, viewport: viewport, proxy: proxy)
+            observingTranscriptLifecycle(decorated, rows: rows, entries: entries, stops: stops, viewport: viewport, proxy: proxy)
         }
     }
 
@@ -971,13 +971,17 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                 guard canRecordReadingPosition, !readingViewport.preserveBookmarkUntilUserAction else { return }
                 completeNativeTopArrival(metrics)
                 if readingViewport.isScrollingToTop { return }
-                if readingViewport.isInteracting && readingViewport.gesture.movedUp(to: metrics.normalizedOffset) { setFollowing(false, reason: .gesture) }
+                if readingViewport.isInteracting {
+                    frameSink.advancePositionGeneration()
+                    if readingViewport.gesture.movedUp(to: metrics.normalizedOffset) { setFollowing(false, reason: .gesture) }
+                }
                 // Rotation can reflow the rows and resize the inset viewport in separate passes.
                 // The default size-change anchor alone can retain the old tail's offset.
                 if followLatest, !readingViewport.isInteracting, !readingViewport.gesture.hasStarted,
                    !readingViewport.isRestoring,
                    old.containerSize != new.containerSize || old.contentInsets != new.contentInsets
                        || (!metrics.isAtTrueBottom && !readingViewport.isScrollingToTop && !scrolledUp && new.contentSize.height > old.contentSize.height) {
+                    frameSink.advancePositionGeneration()
                     proxy.scrollTo("latest", anchor: .bottom)
                 }
                 if readingViewport.isRestoring {
@@ -1006,7 +1010,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                 }
             }
         }
-        .onChange(of: frameSignal.revision) { _, _ in
+        .onChange(of: frameSignal.revision, initial: true) { _, _ in
             handleReadingFramesUpdated(rows: rows, entries: entries, stops: stops)
         }
     }
@@ -1023,15 +1027,32 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
 
     private func handleReadingFramesUpdated(rows: [CompanionTimelineRow], entries: [CompanionTimelineEntry], stops: [String]) {
         AnnexTelemetry.shared.measurePerformance(.readingPreference, messageCount: conversation.items.count) {
-            guard frameSink.commitPending(to: readingViewport) else { return }
+            let commit = frameSink.commitPendingWithGeneration(to: readingViewport)
+            guard commit.claimed else { return }
             let frames = readingViewport.frames
+            syncReadingFrameObservers(stops: stops)
+            guard !frames.isEmpty else { return }
             #if DEBUG
             traceOpening(.frames, firstEntryID: entries.first?.id)
             #endif
-            syncReadingFrameObservers(stops: stops)
             guard !readingViewport.isScrollingToTop, !readingViewport.preserveBookmarkUntilUserAction,
                   readingViewport.restoration?.outcome != nil || readingViewport.restoration == nil else { return }
-            guard canRecordReadingPosition, !followLatest, !readingViewport.isInteracting, !frames.isEmpty else { return }
+            guard canRecordReadingPosition, !followLatest, !readingViewport.isInteracting else { return }
+            guard commit.isCurrentGeneration else {
+                // An older deferred batch still updated `frames` and observers above, but must never
+                // scroll back or overwrite a newer scroll-position command. If a newer `scrollTo(y:)`
+                // already arrived while `frameContentHeight` lagged, catch up the saved bookmark now
+                // that heights match.
+                if !readingViewport.isRestoring,
+                   let metrics = readingViewport.metrics,
+                   let requestedY = readingScrollPosition.y.map(Double.init),
+                   abs(metrics.contentHeight - (readingViewport.frameContentHeight ?? -1)) < 1,
+                   abs(metrics.normalizedOffset - min(requestedY, metrics.maximumOffset)) <= 1,
+                   abs(readingBookmark.position.offset - metrics.normalizedOffset) > 1 {
+                    saveReadingPosition(metrics)
+                }
+                return
+            }
             let saved = readingBookmark.position
             if let entryID = saved.entryID, frames[entryID] == nil { return }
             let offset = saved.restoredOffset(frames: frames, rows: rows)
@@ -1046,6 +1067,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                 #if DEBUG
                 guard CompanionReadingRestoreProbe.deliver?(conversation.historyRevision, 0, offset, { _ in }) ?? true else { return }
                 #endif
+                frameSink.advancePositionGeneration()
                 readingScrollPosition.scrollTo(y: offset)
             }
         }
@@ -1077,6 +1099,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         #if DEBUG
         .onAppear {
             CompanionReadingRestoreProbe.positionController?(target, { offset in
+                frameSink.advancePositionGeneration()
                 readingScrollPosition.scrollTo(y: offset)
             })
             CompanionReadingRestoreProbe.latestController?(target, { jump(to: nil, stops: stops, forward: true, proxy: proxy) })
@@ -1107,7 +1130,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
     }
 
     private func observingTranscriptLifecycle(_ transcript: some View, rows: [CompanionTimelineRow], entries: [CompanionTimelineEntry],
-                                              viewport: CompanionReadingViewport, proxy: ScrollViewProxy) -> some View {
+                                              stops: [String], viewport: CompanionReadingViewport, proxy: ScrollViewProxy) -> some View {
         let allowsWindowHold = followLatest && openingWindowStartID == nil && !entryState.recoveryIsVisible
         let hasTrailingLive = entries.contains(where: CompanionTranscriptSplit.isLiveTailEntry)
         let needsQuietSettle = splitState.pendingQuietSettle && !hasTrailingLive && allowsWindowHold
@@ -1153,6 +1176,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                 #if DEBUG
                 CompanionConversationBuildProbe.recordScrollToLatest?(target)
                 #endif
+                frameSink.advancePositionGeneration()
                 proxy.scrollTo("latest", anchor: .bottom)
             }
         }
@@ -1216,9 +1240,10 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                 saveReadingPosition(metrics)
             }
             if saved.followsLatest && followLatest && !readingViewport.isScrollingToTop {
+                frameSink.advancePositionGeneration()
                 proxy.scrollTo("latest", anchor: .bottom)
             }
-            else if let restorationID { await restoreReadingPosition(saved, id: restorationID) }
+            else if let restorationID { await restoreReadingPosition(saved, id: restorationID, stops: stops) }
             // If native scroll-to-top already reached offset <= 1 during the history yield (e.g. a
             // short/empty chat replacement or completed repair while `hasInitialized == false`),
             // release ownership immediately so saves and auto-follow cannot stay blocked.
@@ -1249,6 +1274,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
             traceOpening(.jump, firstEntryID: entries.first?.id)
             #endif
             setFollowing(false, reason: .messageJump)
+            frameSink.advancePositionGeneration()
             let saved = CompanionReadingPosition(followsLatest: false, entryID: entryID,
                 offset: readingBookmark.position.offset, shownEntries: shownEntries)
             readingBookmark.position = saved
@@ -1262,7 +1288,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
             let restoration = CompanionReadingRestoration(revision: conversation.historyRevision,
                 startedAt: ProcessInfo.processInfo.systemUptime)
             readingViewport.restoration = restoration
-            await restoreReadingPosition(saved, id: restoration.id)
+            await restoreReadingPosition(saved, id: restoration.id, stops: stops)
         }
         .onAppear {
             CompanionReadingMountRegistry.active[ObjectIdentifier(viewport)] = mountID
@@ -1289,6 +1315,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         setFollowing(false, reason: .earlier)
         if let metrics = readingViewport.metrics { saveReadingPosition(metrics) }
         // Guard geometry saves BEFORE either State value can prepend content.
+        frameSink.advancePositionGeneration()
         readingViewport.holdForScroll()
         readingViewport.restoreOffset = nil
         splitState.activeTurnWindowStartID = nil
@@ -1316,6 +1343,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         #endif
         let userPhase = phase == .tracking || phase == .interacting || phase == .decelerating
         if userPhase {
+            frameSink.advancePositionGeneration()
             cancelNativeScrollToTop()
             cancelReadingRestoration(.scrollPhase)
         }
@@ -1331,6 +1359,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
             let hadGesture = readingViewport.gesture.hasStarted
             if hadGesture, canRecordReadingPosition,
                !readingViewport.preserveBookmarkUntilUserAction, !readingViewport.isRestoring {
+                frameSink.advancePositionGeneration()
                 if readingViewport.gesture.movedUp(to: metrics.normalizedOffset) { setFollowing(false, reason: .gesture) }
                 transcriptLayout.recordAtLatest(metrics.isAtTrueBottom)
                 if metrics.isAtTrueBottom { setFollowing(true, reason: .bottom) }
@@ -1371,11 +1400,14 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         }
     }
 
-    private func restoreReadingPosition(_ saved: CompanionReadingPosition, id: UUID) async {
+    private func restoreReadingPosition(_ saved: CompanionReadingPosition, id: UUID, stops: [String]) async {
         while readingViewport.restoration?.id == id {
             guard !Task.isCancelled else { readingViewport.finishRestoration(.taskCancelled); return }
             guard var attempt = readingViewport.restoration, attempt.outcome == nil else { return }
             guard !readingViewport.isScrollingToTop else { readingViewport.finishRestoration(.navigation); return }
+            if frameSink.commitPending(to: readingViewport) {
+                syncReadingFrameObservers(stops: stops)
+            }
             let hasEntry = saved.entryID == nil || readingViewport.frames[saved.entryID ?? ""] != nil
             let step = attempt.next(now: ProcessInfo.processInfo.systemUptime, revision: conversation.historyRevision,
                 followsLatest: followLatest, metrics: readingViewport.metrics, frameContentHeight: readingViewport.frameContentHeight,
@@ -1386,6 +1418,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
             case .finish(let outcome):
                 readingViewport.finishRestoration(outcome)
                 if outcome == .arrived, let metrics = readingViewport.metrics {
+                    frameSink.advancePositionGeneration()
                     #if DEBUG
                     traceOpening(.arrived, firstEntryID: nil)
                     #endif
@@ -1396,6 +1429,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
             case .scroll(let offset):
                 readingViewport.isRestoring = true
                 readingViewport.restoreOffset = offset
+                frameSink.advancePositionGeneration()
                 #if DEBUG
                 var priorPhase = ScrollPhase.idle
                 let deliver = CompanionReadingRestoreProbe.deliver?(attempt.revision, attempt.attempts, offset, { phase in
@@ -1445,6 +1479,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
             if !forward { showEarlier(in: store.timelineRows(for: target)) }
             else {
                 setFollowing(true, reason: .latest)
+                frameSink.advancePositionGeneration()
                 openingWindowStartID = nil
                 windowEndLimit = nil
                 readingBookmark.position.followsLatest = true
@@ -1453,6 +1488,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
             return
         }
         setFollowing(false, reason: .messageJump)
+        frameSink.advancePositionGeneration()
         let resolvedFrameID: String = {
             if readingViewport.frames[id] != nil { return id }
             if let sliced = settledCache.entries.first(where: { $0.rowID == id || $0.frameIDs.contains(id) }) {
@@ -1480,7 +1516,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                 startedAt: ProcessInfo.processInfo.systemUptime)
             readingViewport.restoration = restoration
             Task { @MainActor in
-                await restoreReadingPosition(saved, id: restoration.id)
+                await restoreReadingPosition(saved, id: restoration.id, stops: stops)
             }
         } else {
             proxy.scrollTo(id, anchor: .top)
@@ -1514,6 +1550,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
 
     private func nativeScrollToTopRequested() {
         setFollowing(false, reason: .nativeTop)
+        frameSink.advancePositionGeneration()
         readingViewport.isScrollingToTop = true
         readingBookmark.position.followsLatest = false
         readingBookmark.position.capture(offset: 0, frames: readingViewport.frames)
@@ -1522,6 +1559,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
     private func cancelNativeScrollToTop() {
         guard readingViewport.isScrollingToTop else { return }
         readingViewport.isScrollingToTop = false
+        frameSink.advancePositionGeneration()
         if let metrics = readingViewport.metrics { saveReadingPosition(metrics) }
     }
 

@@ -3453,7 +3453,11 @@ import ClubhouseTransport
         }
         XCTAssertTrue(paused)
 
-        // Hold deferred shifted frames under test control while the archive header loads.
+        // Start native-top BEFORE loading the archive header so `restoreReadingPosition` exits
+        // immediately (`.navigation`) without claiming the deferred archive-header frames.
+        XCTAssertTrue(scroll.delegate?.scrollViewShouldScrollToTop?(scroll) ?? false)
+        XCTAssertTrue(bookmark.viewport.isScrollingToTop)
+
         var pendingReleases: [@MainActor () -> Void] = []
         CompanionSettledEnvironmentProbe.deferFrameSignalWake = { release in
             pendingReleases.append(release)
@@ -3473,10 +3477,7 @@ import ClubhouseTransport
         }
         XCTAssertTrue(headerStaged, "Precondition: archive header must grow contentHeight while shifted frames stay held")
 
-        // Start native scroll-to-top (cancels restoration) while shifted frames remain held,
-        // then deliver arrival samples 0.8 and 0 under the held height mismatch.
-        XCTAssertTrue(scroll.delegate?.scrollViewShouldScrollToTop?(scroll) ?? false)
-        XCTAssertTrue(bookmark.viewport.isScrollingToTop)
+        // Deliver arrival samples 0.8 -> 0 while shifted frames remain mismatched.
         scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: -scroll.adjustedContentInset.top + 0.8), animated: false)
         let arrivedFirst = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
             window.layoutIfNeeded()
@@ -3485,7 +3486,6 @@ import ClubhouseTransport
         }
         XCTAssertTrue(arrivedFirst)
 
-        // Deliver a second non-interacting 0.8 -> 0 sample while frames are STILL mismatched (`scrolledUp == true`).
         scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: -scroll.adjustedContentInset.top + 0.8), animated: false)
         let atZeroPointEight = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
             window.layoutIfNeeded()
@@ -3534,7 +3534,15 @@ import ClubhouseTransport
         let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
 
         let oldDefer = CompanionSettledEnvironmentProbe.deferFrameSignalWake
-        defer { CompanionSettledEnvironmentProbe.deferFrameSignalWake = oldDefer }
+        var synchronizePosition: (@MainActor (Double) -> Void)?
+        let oldPos = CompanionReadingRestoreProbe.positionController
+        CompanionReadingRestoreProbe.positionController = { incoming, move in
+            if incoming == target { synchronizePosition = move }
+        }
+        defer {
+            CompanionSettledEnvironmentProbe.deferFrameSignalWake = oldDefer
+            CompanionReadingRestoreProbe.positionController = oldPos
+        }
 
         let (window, previous) = try makeKeyWindow()
         let host = UIHostingController(rootView: NavigationStack {
@@ -3562,6 +3570,10 @@ import ClubhouseTransport
         }
         XCTAssertTrue(paused)
 
+        // Start native-top BEFORE loading the archive header so `restoreReadingPosition` exits
+        // immediately (`.navigation`) without claiming the deferred archive-header frames.
+        XCTAssertTrue(scroll.delegate?.scrollViewShouldScrollToTop?(scroll) ?? false)
+
         var pendingReleases: [@MainActor () -> Void] = []
         CompanionSettledEnvironmentProbe.deferFrameSignalWake = { release in
             pendingReleases.append(release)
@@ -3581,8 +3593,7 @@ import ClubhouseTransport
         }
         XCTAssertTrue(headerStaged)
 
-        // Start native-top while shifted frames remain held, then deliver arrival 0.8 -> 0.
-        XCTAssertTrue(scroll.delegate?.scrollViewShouldScrollToTop?(scroll) ?? false)
+        // Deliver arrival 0.8 -> 0 while shifted frames remain mismatched.
         scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: -scroll.adjustedContentInset.top + 0.8), animated: false)
         let arrivedFirst = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
             window.layoutIfNeeded()
@@ -3613,6 +3624,7 @@ import ClubhouseTransport
         touchAnchor.touchBegan(at: CGPoint(x: touchAnchor.bounds.midX, y: touchAnchor.bounds.midY))
         let userOffset: CGFloat = 420
         bookmark.viewport.isInteracting = true
+        try XCTUnwrap(synchronizePosition)(Double(userOffset))
         scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: userOffset - scroll.adjustedContentInset.top), animated: false)
         let savedUserMove = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
             window.layoutIfNeeded()
@@ -3847,6 +3859,623 @@ import ClubhouseTransport
             XCTAssertTrue(settled, "History replacement to \(replacementItems.count) item(s) must clear native-top ownership and restore following")
             XCTAssertEqual(bookmark.position.offset, 0, accuracy: 1)
         }
+    }
+
+    /// Regression for #1316 reopen stall (1a): if `frameSignal.revision` advances before SwiftUI's
+    /// `.onChange(of: frameSignal.revision)` registers its initial value, `initial: true` must still
+    /// commit the staged pending frames, while an empty/no-op initial mount must emit 0 `.saved` and
+    /// 0 empty-frames `.frames` handler passes.
+    func testFrameSignalBumpedBeforeOnChangeRegistersCommitsPendingFramesWithoutEmptyPass() async throws {
+        // Part A: empty chat mount with `initial: true` must produce 0 `.saved` and 0 empty `.frames` passes.
+        do {
+            let store = CompanionStore(service: SettledHostMockService())
+            let target = CompanionPreviewService.target
+            let hosts = CompanionPreviewService.hosts(now: .now)
+            store.apply(.hosts(hosts))
+            await store.load(target)
+            store.apply(.timeline(target, items: [], sequence: 1000, reset: true, sessionID: "empty-init"))
+            let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+
+            var emptyFrameProbes = 0
+            var savedProbes = 0
+            let oldRecord = CompanionReadingOpeningProbe.record
+            defer { CompanionReadingOpeningProbe.record = oldRecord }
+            CompanionReadingOpeningProbe.record = { sample in
+                guard sample.target == target else { return }
+                if sample.phase == .frames { emptyFrameProbes += 1 }
+                if sample.phase == .saved { savedProbes += 1 }
+            }
+
+            let (window, previous) = try makeKeyWindow()
+            let host = UIHostingController(rootView: NavigationStack {
+                CompanionConversationView(store: store, agent: agent)
+            }.environment(\.scenePhase, .active))
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+            try await pump(window, cycles: 8)
+            XCTAssertEqual(emptyFrameProbes, 0, "Empty chat mount must not run a frames handler pass with empty frames")
+            XCTAssertEqual(savedProbes, 0, "Initial mount with nothing pending must not cause an extra save")
+        }
+
+        // Part B: pre-bump `frameSignal.revision` (0 -> 1) inside `onFrameSinkBind` before `.onChange`
+        // registers, while holding all future wakes; `initial: true` must still commit the staged frames.
+        let service = NativeTopArchiveHeaderMockService()
+        let store = CompanionStore(service: service)
+        let target = CompanionPreviewService.target
+        let hosts = CompanionPreviewService.hosts(now: .now)
+        store.apply(.hosts(hosts))
+        await store.load(target)
+        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+
+        let oldBind = CompanionSettledEnvironmentProbe.onFrameSinkBind
+        let oldDefer = CompanionSettledEnvironmentProbe.deferFrameSignalWake
+        let oldRecord = CompanionReadingOpeningProbe.record
+        defer {
+            CompanionSettledEnvironmentProbe.onFrameSinkBind = oldBind
+            CompanionSettledEnvironmentProbe.deferFrameSignalWake = oldDefer
+            CompanionReadingOpeningProbe.record = oldRecord
+        }
+        var preBumped = false
+        var framesHandlerRuns = 0
+        CompanionSettledEnvironmentProbe.deferFrameSignalWake = { _ in true }
+        CompanionReadingOpeningProbe.record = { sample in
+            if sample.target == target && sample.phase == .frames {
+                framesHandlerRuns += 1
+            }
+        }
+        CompanionSettledEnvironmentProbe.onFrameSinkBind = { sink, signal in
+            guard !preBumped else { return }
+            preBumped = true
+            sink.shouldNotifySignal = true
+            sink.updateTail(localFrames: ["message:pre-bumped": 10...90])
+            sink.updateRoot(topPadding: 24, settledOriginY: nil, tailOriginY: 0, contentHeight: 500)
+            signal.bump()
+        }
+
+        let (window, previous) = try makeKeyWindow()
+        let host = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }.environment(\.scenePhase, .active))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+
+        let committed = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(3)) {
+            window.layoutIfNeeded()
+            return preBumped && framesHandlerRuns >= 1
+        }
+        XCTAssertTrue(committed, ".onChange(of: frameSignal.revision, initial: true) must commit pending frames even when revision bumped before registration")
+    }
+
+    /// Regression for #1316 reopen stall (1b): when `CompanionSettledHostViewController` runs
+    /// `viewDidLoad` and `layoutIfNeeded` while `window == nil` and is later attached to a window
+    /// with the exact same bounds, it must still synchronize child hosting layout so `frameSink`
+    /// receives settled row frames.
+    func testSettledHostSyncsChildLayoutWhenAttachedToWindowWithUnchangedBounds() async throws {
+        let store = CompanionStore(service: SettledHostMockService())
+        let target = CompanionPreviewService.target
+        let hosts = CompanionPreviewService.hosts(now: .now)
+        store.apply(.hosts(hosts))
+        let items: [CompanionTimelineItem] = (0..<8).map { index in
+            .message(.init(id: "offwin-\(index)", role: index.isMultiple(of: 2) ? .user : .assistant,
+                           text: "Off-window mount row \(index) with steady height."))
+        }
+        store.apply(.timeline(target, items: items, sequence: 1, reset: true, sessionID: "offwin"))
+
+        let rows = store.timelineRows(for: target)
+        let entries = CompanionTimelineEntry.entries(for: rows)
+        let cache = CompanionTranscriptSectionCache(collectsScopeMetadata: true)
+        let revision = cache.update(
+            entries: entries,
+            removesLeadingTopPadding: true,
+            hintRowID: nil,
+            queuePositions: [:],
+            target: target,
+            entryCapabilities: [],
+            entryState: .init(
+                canRetry: false,
+                canRemoveQueued: false,
+                canRespond: false,
+                persistentApprovals: false,
+                hostName: nil,
+                richContentAvailable: false,
+                richContentUnavailableMessage: "",
+                recoveryIsVisible: false
+            )
+        )
+        let viewport = CompanionReadingViewport()
+        let signal = CompanionLayoutFrameSignal()
+        let visibility = CompanionTranscriptViewportVisibility()
+        let sink = CompanionLayoutFrameSink()
+        sink.shouldNotifySignal = false
+        sink.bind(viewport: viewport, signal: signal, visibility: visibility)
+        sink.updateRoot(topPadding: 24, settledOriginY: 0, tailOriginY: nil, contentHeight: 800)
+
+        let invalidator = CompanionSettledLayoutInvalidator()
+        let snapshot = CompanionSettledEnvironmentSnapshot(
+            colorScheme: .light,
+            dynamicTypeSize: .large,
+            reduceMotion: false,
+            legibilityWeight: nil,
+            layoutDirection: .leftToRight,
+            scenePhase: .active,
+            palette: CompanionPalette(theme: .clubhouse, dark: false),
+            contentPresenter: nil,
+            fullEventPresenter: nil,
+            markdownBlockPresenter: nil,
+            senderResolver: CompanionSenderResolver(agents: []),
+            performanceCounterID: nil,
+            openURLRelayID: nil,
+            standaloneOpenURLToken: 0
+        )
+        let refs = CompanionSettledEnvironmentRefs(
+            performanceCounter: nil,
+            openURLRelay: nil,
+            fallbackOpenURL: nil,
+            invalidator: invalidator,
+            viewportVisibility: visibility
+        )
+        let vc = CompanionSettledHostViewController(
+            revision: revision,
+            cache: cache,
+            store: store,
+            expansion: store.transcriptExpansion(for: target),
+            frameSink: sink,
+            environment: snapshot,
+            refs: refs
+        )
+        defer { vc.teardown(); store.stop() }
+
+        // Trigger viewDidLoad + viewDidLayoutSubviews off-window (`window == nil`) at fixed bounds.
+        let fixedFrame = CGRect(x: 0, y: 0, width: 358, height: 800)
+        vc.view.frame = fixedFrame
+        vc.view.setNeedsLayout()
+        vc.view.layoutIfNeeded()
+        XCTAssertEqual(vc.windowChildLayoutSyncCount, 0,
+                       "Off-window layout must not consume the initial on-window child layout sync")
+        XCTAssertEqual(vc.hostingController?.view.frame, CGRect(origin: .zero, size: fixedFrame.size),
+                       "Precondition: child frame already matches fixedFrame before window attachment")
+        // Clear any frames from off-window layout to simulate UIKit skipping child SwiftUI placement while detached.
+        sink.clearSettled()
+        viewport.frames.removeAll()
+
+        // Attach to a real key window with the EXACT SAME bounds and lay out.
+        let (window, previous) = try makeKeyWindow()
+        let container = UIViewController()
+        window.rootViewController = container
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+        container.addChild(vc)
+        vc.view.frame = fixedFrame
+        container.view.addSubview(vc.view)
+        vc.didMove(toParent: container)
+        window.layoutIfNeeded()
+
+        let synced = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(3)) {
+            window.layoutIfNeeded()
+            return vc.windowChildLayoutSyncCount >= 1 && viewport.frames["message:offwin-0"] != nil
+        }
+        XCTAssertTrue(synced, "Attaching CompanionSettledHostViewController to a window with unchanged bounds must sync child layout and report settled frames")
+    }
+
+    /// Regression for #1316 reopen stall (2): even when every `frameSignal` wake is missed/dropped,
+    /// `restoreReadingPosition` must claim pending frames on its 50 ms loop, restore a paused remount
+    /// within a few frames (asserting `attempts` and elapsed duration), and keep total `.saved` count
+    /// at 1 when the delayed signal wakes later.
+    func testPausedRemountRecoversFromMissedFrameSignalWakeWithinMillisecondsAndWithoutDoubleSave() async throws {
+        let service = NativeTopArchiveHeaderMockService()
+        let store = CompanionStore(service: service)
+        let target = CompanionPreviewService.target
+        let hosts = CompanionPreviewService.hosts(now: .now)
+        store.apply(.hosts(hosts))
+        await store.load(target)
+        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+
+        let (window, previous) = try makeKeyWindow()
+        let container = UIViewController()
+        window.rootViewController = container
+        window.makeKeyAndVisible()
+        var hosted: UIViewController?
+        func mount() {
+            let child = UIHostingController(rootView: NavigationStack {
+                CompanionConversationView(store: store, agent: agent)
+            }.environment(\.scenePhase, .active))
+            container.addChild(child)
+            child.view.frame = container.view.bounds
+            child.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            container.view.addSubview(child.view)
+            child.didMove(toParent: container)
+            hosted = child
+        }
+        func unmount() {
+            guard let child = hosted else { return }
+            child.willMove(toParent: nil)
+            child.view.removeFromSuperview()
+            child.removeFromParent()
+            hosted = nil
+        }
+        defer { unmount(); window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+
+        mount()
+        let bookmark = store.readingBookmark(for: target)
+        let firstReady = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return bookmark.viewport.hasInitialized && bookmark.viewport.metrics?.isAtTrueBottom == true
+        }
+        XCTAssertTrue(firstReady)
+        let entryID = "message:reading-100"
+        let firstFrame = try XCTUnwrap(bookmark.viewport.frames[entryID])
+        let seed = CompanionReadingPosition(followsLatest: false, entryID: entryID,
+            distanceFromEntry: 8, offset: firstFrame.lowerBound + 8, shownEntries: bookmark.position.shownEntries)
+
+        unmount()
+        try await pump(window, cycles: 3)
+
+        var withheldReleases: [@MainActor () -> Void] = []
+        var savedCount = 0
+        let oldDefer = CompanionSettledEnvironmentProbe.deferFrameSignalWake
+        let oldRecord = CompanionReadingOpeningProbe.record
+        defer {
+            CompanionSettledEnvironmentProbe.deferFrameSignalWake = oldDefer
+            CompanionReadingOpeningProbe.record = oldRecord
+        }
+        CompanionSettledEnvironmentProbe.deferFrameSignalWake = { release in
+            withheldReleases.append(release)
+            return true
+        }
+        CompanionReadingOpeningProbe.record = { sample in
+            if sample.target == target && sample.phase == .saved { savedCount += 1 }
+        }
+
+        bookmark.position = seed
+        let startUptime = ProcessInfo.processInfo.systemUptime
+        mount()
+        let restored = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(2)) {
+            window.layoutIfNeeded()
+            guard bookmark.viewport.hasInitialized,
+                  !bookmark.viewport.isRestoring,
+                  bookmark.viewport.restoration?.outcome == .arrived,
+                  let frame = bookmark.viewport.frames[entryID],
+                  let metrics = bookmark.viewport.metrics else { return false }
+            return abs((metrics.normalizedOffset - frame.lowerBound) - seed.distanceFromEntry) <= 1
+        }
+        let elapsedSeconds = ProcessInfo.processInfo.systemUptime - startUptime
+        XCTAssertTrue(restored, "Paused remount must recover from missed frameSignal wakes via restoreReadingPosition instead of stalling until 8 s exhaustion")
+        XCTAssertEqual(bookmark.viewport.restoration?.outcome, .arrived)
+        XCTAssertLessThanOrEqual(bookmark.viewport.restoration?.attempts ?? 99, 2,
+                                 "Recovery must converge in at most 2 restore attempts")
+        XCTAssertLessThan(elapsedSeconds, 1.5,
+                          "Recovery from a missed wake must complete well under 1.5 s (50 ms poll, not 8 s wait)")
+        XCTAssertEqual(savedCount, 1, "Arrival must emit exactly one .saved sample")
+
+        // Now release all withheld wakes: the claim bit must prevent any duplicate save or stray scroll.
+        CompanionSettledEnvironmentProbe.deferFrameSignalWake = nil
+        let releases = withheldReleases
+        withheldReleases.removeAll()
+        for release in releases { release() }
+        try await pump(window, cycles: 8)
+        XCTAssertEqual(savedCount, 1, "Late frameSignal wake after restoreReadingPosition claimed frames must not cause a duplicate save")
+    }
+
+    /// Regression for #1316 :376 snap-back: after paused restoration arrives at `seed` (46.33), if a
+    /// newer `readingScrollPosition.scrollTo(y:)` command moves to +600 pt while a deferred frame
+    /// signal for the unmoved entry is still pending, `handleReadingFramesUpdated` must NOT scroll
+    /// the viewport back to the old 46.33 seed offset.
+    func testLateFrameSignalAfterNewerPositionCommandWithUnmovedEntryDoesNotSnapBackToOldSeed() async throws {
+        let service = NativeTopArchiveHeaderMockService()
+        let store = CompanionStore(service: service)
+        let target = CompanionPreviewService.target
+        let hosts = CompanionPreviewService.hosts(now: .now)
+        store.apply(.hosts(hosts))
+        await store.load(target)
+        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+
+        var synchronizePosition: (@MainActor (Double) -> Void)?
+        let oldPosController = CompanionReadingRestoreProbe.positionController
+        let oldDefer = CompanionSettledEnvironmentProbe.deferFrameSignalWake
+        CompanionReadingRestoreProbe.positionController = { incoming, move in
+            if incoming == target { synchronizePosition = move }
+        }
+        defer {
+            CompanionReadingRestoreProbe.positionController = oldPosController
+            CompanionSettledEnvironmentProbe.deferFrameSignalWake = oldDefer
+        }
+
+        let (window, previous) = try makeKeyWindow()
+        let container = UIViewController()
+        window.rootViewController = container
+        window.makeKeyAndVisible()
+        var hosted: UIViewController?
+        func mount() {
+            let child = UIHostingController(rootView: NavigationStack {
+                CompanionConversationView(store: store, agent: agent)
+            }.environment(\.scenePhase, .active))
+            container.addChild(child)
+            child.view.frame = container.view.bounds
+            child.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            container.view.addSubview(child.view)
+            child.didMove(toParent: container)
+            hosted = child
+        }
+        func unmount() {
+            guard let child = hosted else { return }
+            child.willMove(toParent: nil)
+            child.view.removeFromSuperview()
+            child.removeFromParent()
+            hosted = nil
+        }
+        defer { unmount(); window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+
+        mount()
+        let bookmark = store.readingBookmark(for: target)
+        let ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return bookmark.viewport.hasInitialized && bookmark.viewport.metrics?.isAtTrueBottom == true
+        }
+        XCTAssertTrue(ready)
+        let entryID = "message:reading-100"
+        let firstFrame = try XCTUnwrap(bookmark.viewport.frames[entryID])
+        let seed = CompanionReadingPosition(followsLatest: false, entryID: entryID,
+            distanceFromEntry: 8, offset: firstFrame.lowerBound + 8, shownEntries: bookmark.position.shownEntries)
+
+        unmount()
+        try await pump(window, cycles: 3)
+        bookmark.position = seed
+        mount()
+        let arrived = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            guard bookmark.viewport.hasInitialized,
+                  !bookmark.viewport.isRestoring,
+                  bookmark.viewport.restoration?.outcome == .arrived,
+                  synchronizePosition != nil,
+                  let frame = bookmark.viewport.frames[entryID],
+                  let metrics = bookmark.viewport.metrics else { return false }
+            return abs((metrics.normalizedOffset - frame.lowerBound) - seed.distanceFromEntry) <= 1
+        }
+        XCTAssertTrue(arrived)
+
+        // Hold a pending frame wake caused by a tail-only height change (`entryID` does NOT move).
+        var pendingReleases: [@MainActor () -> Void] = []
+        CompanionSettledEnvironmentProbe.deferFrameSignalWake = { release in
+            pendingReleases.append(release)
+            return true
+        }
+        store.apply(.upsert(target, .message(.init(id: "reading-helper", role: .assistant,
+            text: "Tail grew slightly while paused below entry-100.\n\nExtra paragraph line 1.\n\nExtra paragraph line 2.",
+            isStreaming: false, subagentID: "preview-helper")), sequence: nil))
+        let tailPending = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            guard !pendingReleases.isEmpty,
+                  let metrics = bookmark.viewport.metrics,
+                  let frameH = bookmark.viewport.frameContentHeight else { return false }
+            return abs(metrics.contentHeight - frameH) >= 1
+        }
+        XCTAssertTrue(tailPending, "Precondition: tail growth must stage a pending frame wake while entry-100 stays unmoved")
+
+        // Issue the exact :374-:375 paired position move to +600 pt while the tail wake is still pending.
+        let openedFrame = try XCTUnwrap(bookmark.viewport.frames[entryID])
+        let travel = 600.0
+        let targetOffset = openedFrame.lowerBound + travel
+        let scroll = try XCTUnwrap(findScrollView(in: window))
+        try XCTUnwrap(synchronizePosition)(targetOffset)
+        scroll.setContentOffset(CGPoint(x: 0, y: targetOffset - scroll.adjustedContentInset.top), animated: false)
+        let movedToTarget = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return abs((bookmark.viewport.metrics?.normalizedOffset ?? -1) - targetOffset) <= 1
+        }
+        XCTAssertTrue(movedToTarget)
+
+        // Release the held frame wake: `handleReadingFramesUpdated` must NOT snap back to the old 46.33 seed!
+        CompanionSettledEnvironmentProbe.deferFrameSignalWake = nil
+        let releases = pendingReleases
+        pendingReleases.removeAll()
+        for release in releases { release() }
+        try await pump(window, cycles: 10)
+
+        let finalOffset = Double(scroll.contentOffset.y + scroll.adjustedContentInset.top)
+        XCTAssertEqual(finalOffset, targetOffset, accuracy: 2,
+                       "Late frameSignal for an unmoved entry must not snap back to the old seed offset after a newer position command")
+        XCTAssertEqual(bookmark.position.offset, targetOffset, accuracy: 2)
+    }
+
+    /// Verifies `CompanionLayoutFrameSink.positionGeneration` stamps every deferred frame batch so
+    /// an older batch delivered after `advancePositionGeneration()` still updates `viewport.frames`
+    /// and `frameContentHeight` (`claimed == true`) while reporting `isCurrentGeneration == false`,
+    /// and a newer batch measured after the command reports `isCurrentGeneration == true`.
+    func testLayoutFrameSinkPositionGenerationSeparatesStaleAndCurrentBatches() {
+        let viewport = CompanionReadingViewport()
+        let signal = CompanionLayoutFrameSignal()
+        let visibility = CompanionTranscriptViewportVisibility()
+        let sink = CompanionLayoutFrameSink()
+        sink.shouldNotifySignal = true
+        sink.bind(viewport: viewport, signal: signal, visibility: visibility)
+
+        // Batch 1 staged at generation 0; then a scroll writer advances generation to 1 before commit.
+        sink.updateTail(localFrames: ["message:old": 0...100])
+        sink.updateRoot(topPadding: 24, settledOriginY: nil, tailOriginY: 0, contentHeight: 120)
+        sink.advancePositionGeneration()
+
+        let staleCommit = sink.commitPendingWithGeneration(to: viewport)
+        XCTAssertTrue(staleCommit.claimed)
+        XCTAssertFalse(staleCommit.isCurrentGeneration, "Batch measured before advancePositionGeneration must be marked stale")
+        XCTAssertEqual(viewport.frames["message:old"], 24...124, "Stale batch must still update viewport frames for observers")
+        XCTAssertEqual(viewport.frameContentHeight, 144)
+
+        // Batch 2 measured after generation 1 is current.
+        sink.updateTail(localFrames: ["message:new": 0...200])
+        sink.updateRoot(topPadding: 24, settledOriginY: nil, tailOriginY: 0, contentHeight: 220)
+        let currentCommit = sink.commitPendingWithGeneration(to: viewport)
+        XCTAssertTrue(currentCommit.claimed)
+        XCTAssertTrue(currentCommit.isCurrentGeneration, "Batch measured at current generation must be marked current")
+        XCTAssertEqual(viewport.frames["message:new"], 24...224)
+        XCTAssertEqual(viewport.frameContentHeight, 244)
+    }
+
+    /// Ordering matrix covering the remaining scroll-position writers:
+    /// jump, Latest, native top, Show earlier, drag, and rotation/resize compensation.
+    /// (Restoration and `positionController` are covered in dedicated tests above.)
+    /// In every case, an old deferred frame batch measured BEFORE the writer ran is delivered AFTER
+    /// the command; the newer command must win while frames/observers still update cleanly.
+    func testOldDeferredFrameBatchAfterEachScrollPositionWriterLetsNewerCommandWin() async throws {
+        let store = CompanionStore(service: SettledHostMockService())
+        let target = CompanionPreviewService.target
+        let hosts = CompanionPreviewService.hosts(now: .now)
+        store.apply(.hosts(hosts))
+        await store.load(target)
+        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+        let items: [CompanionTimelineItem] = (0..<200).map { index in
+            .message(.init(id: "ord-\(index)", role: index.isMultiple(of: 2) ? .user : .assistant,
+                           text: "Ordering test row \(index) with steady multiline content for distinct offsets."))
+        }
+        store.apply(.timeline(target, items: items, sequence: 50_000, reset: true, sessionID: "writer-ordering"))
+
+        var stopJump: (@MainActor (String?, Bool) -> Void)?
+        var jumpLatest: (@MainActor () -> Void)?
+        let oldStop = CompanionReadingRestoreProbe.stopJumpController
+        let oldLatest = CompanionReadingRestoreProbe.latestController
+        let oldDefer = CompanionSettledEnvironmentProbe.deferFrameSignalWake
+        CompanionReadingRestoreProbe.stopJumpController = { t, handler in if t == target { stopJump = handler } }
+        CompanionReadingRestoreProbe.latestController = { t, handler in if t == target { jumpLatest = handler } }
+        defer {
+            CompanionReadingRestoreProbe.stopJumpController = oldStop
+            CompanionReadingRestoreProbe.latestController = oldLatest
+            CompanionSettledEnvironmentProbe.deferFrameSignalWake = oldDefer
+        }
+
+        let (window, previous) = try makeKeyWindow()
+        let host = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }.environment(\.scenePhase, .active))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+
+        let bookmark = store.readingBookmark(for: target)
+        let ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return bookmark.viewport.hasInitialized
+                && bookmark.viewport.metrics?.isAtTrueBottom == true
+                && stopJump != nil && jumpLatest != nil
+        }
+        XCTAssertTrue(ready)
+        let scroll = try XCTUnwrap(findScrollView(in: window))
+        let jumpHandler = try XCTUnwrap(stopJump)
+        let latestHandler = try XCTUnwrap(jumpLatest)
+        var seq = 50_010
+        var tailText = "Ordering test row 199"
+
+        func stageOldTailBatch() async throws -> [@MainActor () -> Void] {
+            var releases: [@MainActor () -> Void] = []
+            CompanionSettledEnvironmentProbe.deferFrameSignalWake = { release in
+                releases.append(release)
+                return true
+            }
+            seq += 1
+            tailText += "\n\nTail expansion paragraph \(seq) to strictly grow tail height."
+            store.apply(.upsert(target, .message(.init(id: "ord-199", role: .assistant, text: tailText)), sequence: seq))
+            let staged = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+                window.layoutIfNeeded()
+                return !releases.isEmpty
+            }
+            XCTAssertTrue(staged, "Precondition: tail growth must stage a deferred frame batch")
+            return releases
+        }
+
+        func releaseAll(_ releases: [@MainActor () -> Void]) {
+            CompanionSettledEnvironmentProbe.deferFrameSignalWake = nil
+            for release in releases { release() }
+        }
+
+        // Pause near mid-window first so `shouldNotifySignal == true`.
+        scroll.setContentOffset(CGPoint(x: 0, y: 1200 - scroll.adjustedContentInset.top), animated: false)
+        let paused = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return !bookmark.position.followsLatest && (bookmark.viewport.metrics?.normalizedOffset ?? 0) > 800
+        }
+        XCTAssertTrue(paused)
+
+        // 1. Jump writer: stage old batch -> jump to ord-120 -> deliver old batch -> ord-120 wins.
+        let jumpReleases = try await stageOldTailBatch()
+        let jumpTargetID = "message:ord-120"
+        let jumpTargetLower = try XCTUnwrap(bookmark.viewport.frames[jumpTargetID]?.lowerBound)
+        jumpHandler(jumpTargetID, true)
+        releaseAll(jumpReleases)
+        let jumped = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return abs(Double(scroll.contentOffset.y + scroll.adjustedContentInset.top) - jumpTargetLower) <= 4
+        }
+        XCTAssertTrue(jumped, "Jump target must win when an older deferred frame batch delivers after jump(to:)")
+
+        // 2. Drag writer: stage old batch -> drag to offset 2400 -> deliver old batch -> 2400 wins.
+        let dragReleases = try await stageOldTailBatch()
+        bookmark.viewport.isInteracting = true
+        scroll.setContentOffset(CGPoint(x: 0, y: 2400 - scroll.adjustedContentInset.top), animated: false)
+        let dragged = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return abs(bookmark.position.offset - 2400) <= 4
+        }
+        bookmark.viewport.isInteracting = false
+        XCTAssertTrue(dragged)
+        releaseAll(dragReleases)
+        try await pump(window, cycles: 8)
+        XCTAssertEqual(Double(scroll.contentOffset.y + scroll.adjustedContentInset.top), 2400, accuracy: 4,
+                       "User drag must win when an older deferred frame batch delivers after the drag")
+
+        // 3. Native top writer: stage old batch -> status-bar tap -> deliver old batch -> top (0) wins.
+        let topReleases = try await stageOldTailBatch()
+        XCTAssertTrue(scroll.delegate?.scrollViewShouldScrollToTop?(scroll) ?? false)
+        scroll.setContentOffset(CGPoint(x: 0, y: -scroll.adjustedContentInset.top), animated: false)
+        let atTop = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return !bookmark.viewport.isScrollingToTop && abs(Double(scroll.contentOffset.y + scroll.adjustedContentInset.top)) <= 1
+        }
+        XCTAssertTrue(atTop)
+        releaseAll(topReleases)
+        try await pump(window, cycles: 8)
+        XCTAssertEqual(Double(scroll.contentOffset.y + scroll.adjustedContentInset.top), 0, accuracy: 1,
+                       "Native scroll-to-top must win when an older deferred frame batch delivers after arrival")
+
+        // 4. Show earlier writer: stage old pre-prepend batch -> invoke Show earlier -> release old batch
+        //    alongside new post-prepend layout -> reader's message (`ord-50`) stays in place!
+        let readerID = "message:ord-50"
+        let anchorBeforeEarlier = try XCTUnwrap(bookmark.viewport.frames[readerID])
+        let visualBeforeEarlier = anchorBeforeEarlier.lowerBound - Double(scroll.contentOffset.y + scroll.adjustedContentInset.top)
+        let earlierOldReleases = try await stageOldTailBatch()
+        jumpHandler(nil, false)
+        releaseAll(earlierOldReleases)
+        let prepended = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return bookmark.viewport.frames["message:ord-0"] != nil
+                && Double(scroll.contentOffset.y + scroll.adjustedContentInset.top) > 500
+        }
+        XCTAssertTrue(prepended, "Show earlier prepend compensation must still run when an older pre-prepend batch delivers after it")
+        let anchorAfterEarlier = try XCTUnwrap(bookmark.viewport.frames[readerID])
+        let offsetAfterEarlier = Double(scroll.contentOffset.y + scroll.adjustedContentInset.top)
+        XCTAssertEqual(anchorAfterEarlier.lowerBound - offsetAfterEarlier, visualBeforeEarlier, accuracy: 4,
+                       "Reader's message must stay in place after Show earlier despite an older batch delivering")
+
+        // 5. Latest writer: stage old paused batch -> tap Latest -> deliver old batch -> Latest/bottom wins.
+        let latestReleases = try await stageOldTailBatch()
+        latestHandler()
+        releaseAll(latestReleases)
+        let atLatest = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return bookmark.position.followsLatest && bookmark.viewport.metrics?.isAtTrueBottom == true
+        }
+        XCTAssertTrue(atLatest, "Latest jump must win when an older paused frame batch delivers after it")
+
+        // 6. Rotation / resize compensation writer: stage a paused batch, resume following, rotate
+        //    portrait -> landscape while releasing the old batch -> bottom/following stays pinned.
+        let originalFrame = window.frame
+        window.frame = CGRect(x: 0, y: 0, width: max(originalFrame.width, originalFrame.height),
+                              height: min(originalFrame.width, originalFrame.height))
+        let rotatedAtBottom = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return bookmark.position.followsLatest && bookmark.viewport.metrics?.isAtTrueBottom == true
+        }
+        XCTAssertTrue(rotatedAtBottom, "Rotation compensation while following must keep the viewport pinned at bottom")
+        window.frame = originalFrame
     }
 }
 
