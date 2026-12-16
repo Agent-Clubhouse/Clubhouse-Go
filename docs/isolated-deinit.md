@@ -251,6 +251,8 @@ The root-owner replacement regression waits for an actual teardown event before 
 | `CompanionTerminalUIView` | main_actor | UIView subclass strongly owns key-input view, layers and UI state; preserve isolation. |
 | `CompanionTranscriptExpansion` | arc_only | Dictionary owns only ARC-safe CompanionPartExpansion values. |
 | `PassthroughWindow` | main_actor | UIWindow subclass owns UIKit/controller/layer state. |
+| `CompanionKeyboardVisibility` | main_actor_task | Process keyboard source owns a Bool, CurrentValueSubject, erased publisher and NotificationCenter cancellables. Notification closures capture self weakly, but subscriber callbacks can retain SwiftUI State. Nonisolated deinit moves both publishers and all tokens into a real MainActor Task, cancels observers there, and extends their lifetime through that task. |
+| `CompanionTranscriptLayoutState` | main_actor_task | Owns a Bool/optional CGFloat viewport snapshot and its CurrentValueSubject/erased publisher. Publisher subscribers can retain SwiftUI State, so both references move into a real MainActor retirement Task. This avoids the iOS 26.0 task-local isolated-deinit abort without claiming the subscriber graph is ARC-only. |
 | `ResourceBundleClass` | generated | Xcode-generated bundle-accessor class; no source patch. Runtime path remains unprotected. |
 
 ## Enforcement and validation

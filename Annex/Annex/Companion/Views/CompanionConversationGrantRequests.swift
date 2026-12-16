@@ -39,6 +39,7 @@ struct CompanionConversationGrantFooter<Composer: View>: View {
         let _ = performanceCounter?.redraw(.footer)
         #if DEBUG
         let _ = CompanionConversationBuildProbe.recordChrome?(.grantFooter, target)
+        let _ = CompanionConversationBuildProbe.recordFooterAvailableHeight?(target, Double(maximumHeight))
         let _ = CompanionConversationBuildProbe.tracePendingDecisions ? Self._printChanges() : ()
         let _ = CompanionConversationBuildProbe.tracePendingDecisions ? print("PENDING_DECISIONS_TRACE where=grantFooter agent=\(target.agentID) maxH=\(maximumHeight) idealComposerH=\(idealComposerHeight) footerH=\(footerHeight) showsActivity=\(showsWorkingActivity)") : ()
         #endif
@@ -51,11 +52,14 @@ struct CompanionConversationGrantFooter<Composer: View>: View {
                     CompanionConversationGrantRequests(store: store, target: target,
                         maximumHeight: max(0, maximumHeight - idealComposerHeight) / 2).equatable()
                     CompanionConversationPendingDecisions(store: store, target: target,
-                        maximumHeight: max(0, maximumHeight - idealComposerHeight)
-                            / (store.grantRequests(for: target).isEmpty ? 1 : 2),
+                        // An empty tray has no fit decision. Keep its sheet host mounted, but do not
+                        // invalidate its body as the keyboard moves the unused budget across a threshold.
+                        maximumHeight: hasPendingDecisions ? max(0, maximumHeight - idealComposerHeight)
+                            / (store.grantRequests(for: target).isEmpty ? 1 : 2) : 0,
                         // The tray shares this room with the composer. An expanded text-action row must
                         // not consume the transcript/editor space just because the whole viewport is tall.
-                        compactHeight: max(0, maximumHeight - idealComposerHeight) < 360, showInChat: showInChat).equatable()
+                        compactHeight: hasPendingDecisions && max(0, maximumHeight - idealComposerHeight) < 360,
+                        showInChat: showInChat).equatable()
                 }
                 VStack(spacing: 0) { composer }
                 .environment(\.companionComposerFitsGrantFooter, true)

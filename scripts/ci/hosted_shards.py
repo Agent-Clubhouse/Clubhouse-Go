@@ -33,6 +33,27 @@ BUNDLE = "ClubhouseGoTests"
 TIMINGS = Path(__file__).resolve().parent / "hosted_timings.json"
 SHARDS = 2
 UNSAMPLED_SECONDS = 30.0  # a class that has no hosted measurement yet
+# #1144: CompanionApprovalLagTests mounts CompanionRootView's TabView in a secondary UIWindow and
+# pushes/pops Needs you with `.toolbar(.hidden, for: .tabBar)`, which disables SwiftUI native
+# keyboard avoidance for subsequent UIWindows in the same process on iOS 26. Pre-seed it and the
+# keyboard-avoidance-dependent XCTest classes onto opposite shards before longest-first balancing.
+KEYBOARD_AVOIDANCE_POISONERS = frozenset({
+    "CompanionApprovalLagTests",
+})
+KEYBOARD_AVOIDANCE_CLASSES = frozenset({
+    "CompanionChatPerformanceTests",
+    "CompanionComposerApprovalReviewTests",
+    "CompanionComposerIsolationTests",
+    "CompanionComposerLoadTests",
+    "CompanionComposerReturnTests",
+    "CompanionConversationFooterSurfaceTests",
+    "CompanionDetailedPerformanceMeasurementTests",
+    "CompanionDispatcherSettingsDraftTests",
+    "CompanionKeyboardObservationTests",
+    "CompanionSessionModelTests",
+    "CompanionUnicodeFocusTests",
+    "CompanionWakeFocusTests",
+})
 
 
 def sources(root):
@@ -76,7 +97,18 @@ def timings(path=TIMINGS):
 def partition(classes, seconds, swift_seconds):
     """[shard 1 classes, shard 2 classes] and their predicted test seconds."""
     loads, members = [0.0, swift_seconds], [[], []]
+    pinned = []
     for name in sorted(classes, key=lambda c: (-seconds.get(c, UNSAMPLED_SECONDS), c)):
+        if name in KEYBOARD_AVOIDANCE_CLASSES:
+            target = 0
+        elif name in KEYBOARD_AVOIDANCE_POISONERS:
+            target = 1
+        else:
+            pinned.append(name)
+            continue
+        members[target].append(name)
+        loads[target] += seconds.get(name, UNSAMPLED_SECONDS)
+    for name in pinned:
         target = 0 if loads[0] <= loads[1] else 1
         members[target].append(name)
         loads[target] += seconds.get(name, UNSAMPLED_SECONDS)
