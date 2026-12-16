@@ -481,23 +481,13 @@ import SwiftUI
                        "Settled standalone-tool chip must open the exact new NFD UTF-8 bytes after a byte-different replacement")
     }
 
-    /// Warms WebKit helper processes (`WebContent`, `Networking`, `GPU`) outside a chip's 4 s
-    /// thumbnail render budget so cold process launch on loaded CI runners cannot trigger the
-    /// product's timeout fallback. Uses a distinct path so test fixtures stay uncached.
-    private func warmUpHTMLThumbnailRenderer() async {
-        _ = await CompanionHTMLThumbnail.render(
-            path: "__observation-warmup-\(UUID().uuidString).html",
-            source: "<p>warmup</p>",
-            dark: false,
-            timeout: 15
-        )
-    }
-
     /// Rendered verification for #1260 media/chip edge cases: loaded 120x160 HTML chip thumbnail,
     /// remote user image tile, and an in-flight "Load details" request all survive subsequent replies
     /// appending, streaming, and settling without remounting, dropping size, re-fetching, or cancelling.
     func testHTMLChipLoadedThumbnailImageTileAndLoadDetailsInFlightSurviveStreaming() async throws {
-        await warmUpHTMLThumbnailRenderer()
+        // Keep the mounted warm-up WKWebView alive until the chip finishes its 4 s thumbnail render (#1323).
+        let releaseWarmUp = try await CompanionHTMLWebKitTestSupport.warmUpAndHold(in: self)
+        defer { releaseWarmUp() }
 
         let mock = ObservationContentMockService()
         mock.confirmedPaths = ["preview.html", "notes.txt"]
@@ -557,6 +547,7 @@ import SwiftUI
         XCTAssertEqual(mock.imageReads, 1, "Positive control: user image tile loaded once")
         let htmlReadsBeforeStreaming = mock.htmlReads
         XCTAssertGreaterThanOrEqual(htmlReadsBeforeStreaming, 1, "Positive control: HTML thumbnail read during initial load")
+        releaseWarmUp()
 
         // Start "Load details" for notes.txt and wait until the fetch is actively in-flight.
         let triggerLoadDetails = try XCTUnwrap(loadNotesDetails, "Positive control: notes.txt Load details action must mount")
@@ -690,7 +681,8 @@ import SwiftUI
     /// NFC's confirmed stat, detail, or HTML thumbnail; it must re-stat NFD and, once confirmed,
     /// fetch and render NFD's own thumbnail and open exact NFD UTF-8 bytes.
     func testCompletedHTMLToolNFCtoNFDInvalidatesMetadataDetailAndThumbnail() async throws {
-        await warmUpHTMLThumbnailRenderer()
+        let releaseWarmUp = try await CompanionHTMLWebKitTestSupport.warmUpAndHold(in: self)
+        defer { releaseWarmUp() }
 
         let nfcHTML = "docs/caf\u{00E9}.html"
         let nfdHTML = "docs/cafe\u{0301}.html"

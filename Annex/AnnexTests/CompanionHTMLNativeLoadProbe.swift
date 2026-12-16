@@ -153,9 +153,145 @@ import WebKit
         throw URLError(.cannotLoadFromNetwork)
     }
 
+    /// Warms WebKit helper processes (`WebContent`, `Networking`, `GPU`) and keeps the mounted,
+    /// network-blocked warm-up `WKWebView` alive in a non-key scene window until the returned cleanup
+    /// closure is invoked. Keeping the warm-up view attached prevents iOS 26.5 WebKit from idle-exiting
+    /// `GPUProcess` or `WebContent` before a subsequent `CompanionHTMLThumbnail.render` (4 s budget) runs,
+    /// without touching `CompanionHTMLThumbnail`'s single-owner foreground/active gate (#1323).
+    static func warmUpAndHold(in testCase: XCTestCase, timeout: Duration = .seconds(30)) async throws -> @MainActor () -> Void {
+        let ruleID = "companion-html-warmup-hold-\(UUID().uuidString)"
+        let ruleURL = URL(string: "\(CompanionHTMLPreviewPolicy.scheme)://warmup/document")!
+        let compiledRules = try await WKContentRuleListStore.default().compileContentRuleList(
+            forIdentifier: ruleID,
+            encodedContentRuleList: try CompanionHTMLPreviewPolicy.rules(remote: false, documentURL: ruleURL)
+        )
+        var ownershipTransferred = false
+        defer {
+            if !ownershipTransferred {
+                WKContentRuleListStore.default().removeContentRuleList(forIdentifier: ruleID) { _ in }
+            }
+        }
+        var attemptNotes: [String] = []
+        for attempt in 1...2 {
+            switch try await startHeldWarmUpAttempt(compiledRules: compiledRules, in: testCase, timeout: timeout) {
+            case .succeeded(let releaseView):
+                webKitLaunched = true
+                ownershipTransferred = true
+                var cleanup: (@MainActor () -> Void)? = releaseView
+                return {
+                    guard let release = cleanup else { return }
+                    cleanup = nil
+                    release()
+                    WKContentRuleListStore.default().removeContentRuleList(forIdentifier: ruleID) { _ in }
+                }
+            case .failed(let reason):
+                attemptNotes.append("attempt \(attempt): \(reason)")
+                if attempt == 1 {
+                    print("WEBKIT_WARMUP_HOLD_RETRY attempt=1 reason=\(reason)")
+                }
+            }
+        }
+        let summary = attemptNotes.joined(separator: "; ")
+        XCTFail("WebKit thumbnail warm-up failed after retry (\(summary))")
+        throw URLError(.cannotLoadFromNetwork)
+    }
+
     private enum WarmUpOutcome {
         case succeeded
         case failed(String)
+    }
+
+    private enum HeldWarmUpOutcome {
+        case succeeded(@MainActor () -> Void)
+        case failed(String)
+    }
+
+    private static func startHeldWarmUpAttempt(
+        compiledRules: WKContentRuleList?,
+        in testCase: XCTestCase,
+        timeout: Duration
+    ) async throws -> HeldWarmUpOutcome {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        if let compiledRules {
+            configuration.userContentController.add(compiledRules)
+        }
+        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 640), configuration: configuration)
+        let unmount = try await mountNonKey(view, in: testCase)
+        let observer = PlainWebKitWarmupObserver()
+        view.navigationDelegate = observer
+        let release: @MainActor () -> Void = {
+            view.navigationDelegate = nil
+            view.stopLoading()
+            unmount()
+            withExtendedLifetime(observer) {}
+        }
+        view.loadHTMLString("<!doctype html><p>WebKit thumbnail warm-up</p>", baseURL: nil)
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        while !observer.finished && observer.failure == nil && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        if let failure = observer.failure {
+            release()
+            return .failed(failure)
+        }
+        guard observer.finished else {
+            release()
+            return .failed("timed out after \(timeout) without didFinish")
+        }
+        // Take one snapshot so WebKit's GPU compositor process is also warm before the chip's 4 s render.
+        var snapshotFinished = false
+        var snapshotFailure: String?
+        let snapshotConfiguration = WKSnapshotConfiguration()
+        snapshotConfiguration.rect = view.bounds.isEmpty ? CGRect(x: 0, y: 0, width: 390, height: 640) : view.bounds
+        snapshotConfiguration.snapshotWidth = 195
+        view.takeSnapshot(with: snapshotConfiguration) { image, error in
+            if let error {
+                snapshotFailure = "takeSnapshot failed: \(error.localizedDescription)"
+            } else if image == nil {
+                snapshotFailure = "takeSnapshot returned nil image"
+            }
+            snapshotFinished = true
+        }
+        while !snapshotFinished && observer.failure == nil && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        if let failure = observer.failure ?? snapshotFailure {
+            release()
+            return .failed(failure)
+        }
+        guard snapshotFinished else {
+            release()
+            return .failed("timed out after \(timeout) without takeSnapshot")
+        }
+        return .succeeded(release)
+    }
+
+    /// Attaches a warm-up `WKWebView` to a visible non-key `UIWindow` behind normal test windows so
+    /// iOS 26.5 WebKit keeps helper processes active without stealing key-window status or disturbing
+    /// the caller's window teardown (#1323).
+    private static func mountNonKey(_ view: WKWebView, in testCase: XCTestCase) async throws -> @MainActor () -> Void {
+        await testCase.waitForCondition(timeout: 10, "window scene connected") {
+            UIApplication.shared.connectedScenes.contains { $0 is UIWindowScene }
+        }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 640)
+        window.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.normal.rawValue - 1)
+        let host = UIViewController()
+        host.view.backgroundColor = .white
+        host.view.frame = window.bounds
+        view.frame = host.view.bounds
+        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        host.view.addSubview(view)
+        window.rootViewController = host
+        window.isHidden = false
+        window.layoutIfNeeded()
+        return {
+            view.removeFromSuperview()
+            window.isHidden = true
+            window.rootViewController = nil
+        }
     }
 
     private static func runWarmUpAttempt(
