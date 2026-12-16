@@ -1,69 +1,138 @@
 import XCTest
+import UIKit
 import WebKit
 @testable import ClubhouseGo
 
 @MainActor final class CompanionHTMLLivenessTests: XCTestCase {
-    /// The first page in a test process pays for launching WebKit's WebContent and Networking processes (about a second
-    /// each on a hosted runner, more under load). These tests time native deliveries against seconds-long budgets, so
-    /// launch WebKit once before the first of them instead of relying on an earlier suite having done it (#975: on the
-    /// hosted shard that runs this suite first, the first delivery missed its 5-second wait).
+    /// The first page in a test process pays for launching WebKit's WebContent, Networking and GPU processes plus
+    /// compiling the first content rule list (up to ~17 s on a loaded hosted runner). Warm those up once in a plain
+    /// attached `WKWebView` outside `Coordinator`'s 15-second setup watchdog so tests measure liveness budgets rather
+    /// than cold simulator XPC launch (#975, #1144).
     private static var webKitLaunched = false
 
     override func setUp() async throws {
         try await super.setUp()
         guard !Self.webKitLaunched else { return }
-        let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { _ in })
-        let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator)
-        let warmup = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator)
-        defer { coordinator.retire(); withExtendedLifetime(warmup) {} }
-        coordinator.update(source: "<p>WebKit launch warm-up</p>", remote: false)
-        try await warmup.waitForFinish()
+        let ruleID = "companion-html-warmup-\(UUID().uuidString)"
+        let ruleURL = URL(string: "\(CompanionHTMLPreviewPolicy.scheme)://warmup/document")!
+        _ = try await WKContentRuleListStore.default().compileContentRuleList(
+            forIdentifier: ruleID,
+            encodedContentRuleList: try CompanionHTMLPreviewPolicy.rules(remote: false, documentURL: ruleURL)
+        )
+        defer { WKContentRuleListStore.default().removeContentRuleList(forIdentifier: ruleID) { _ in } }
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let view = WKWebView(frame: .zero, configuration: configuration)
+        let unmount = try await mount(view)
+        let observer = PlainWebKitWarmupObserver()
+        view.navigationDelegate = observer
+        defer { view.navigationDelegate = nil; view.stopLoading(); unmount(); withExtendedLifetime(observer) {} }
+        view.loadHTMLString("<!doctype html><p>WebKit launch warm-up</p>", baseURL: nil)
+        await waitForCondition(timeout: 45, "WebKit cold launch warm-up finished") { observer.finished || observer.failure != nil }
+        if let failure = observer.failure {
+            XCTFail("WebKit cold launch warm-up failed: \(failure)")
+            throw URLError(.cannotLoadFromNetwork)
+        }
+        XCTAssertTrue(observer.finished, "WebKit cold launch warm-up did not finish")
+        _ = try await view.evaluateJavaScript("true")
         Self.webKitLaunched = true
+    }
+
+    private func connectedWindowScene() async throws -> UIWindowScene {
+        await waitForCondition(timeout: 10, "window scene connected") {
+            UIApplication.shared.connectedScenes.contains { $0 is UIWindowScene }
+        }
+        return try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    }
+
+    /// Attaches the test `WKWebView` to a key `UIWindow` matching the real preview sheet, so iOS 26.5 WebKit does
+    /// not mark the unattached WebContent process freezable or idle-exit the GPU process mid-test.
+    private func mount(_ view: WKWebView) async throws -> @MainActor () -> Void {
+        let scene = try await connectedWindowScene()
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let host = UIViewController()
+        host.view.backgroundColor = .white
+        view.frame = host.view.bounds
+        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        host.view.addSubview(view)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        return {
+            view.removeFromSuperview()
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
     }
 
     func testDelayedIsolationSetupDoesNotConsumeContentResponseBudget() async throws {
         var release: CheckedContinuation<Void, Never>?
+        var stopReason: String?
         let compiling = expectation(description: "Isolation compiler held")
-        let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { _ in }, compileRules: { identifier, source in
+        let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { stopReason = $0 }, compileRules: { identifier, source in
             compiling.fulfill()
             await withCheckedContinuation { release = $0 }
             return try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: source)
         })
         let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator)
+        let unmount = try await mount(view)
         let probe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator)
-        defer { release?.resume(); coordinator.retire() }
+        defer { release?.resume(); coordinator.retire(); unmount() }
         coordinator.update(source: "<h1>Delayed setup</h1>", remote: false)
         await fulfillment(of: [compiling], timeout: 3)
         try await Task.sleep(for: .milliseconds(5300))
-        XCTAssertFalse(coordinator.retired, "No page has executed or received a liveness probe during isolation setup")
+        XCTAssertFalse(coordinator.retired, "No page has executed or received a liveness probe during isolation setup (stopReason=\(stopReason ?? "nil"))")
         guard !coordinator.retired else { return }
         release?.resume(); release = nil
-        try await probe.waitForFinish()
+        do {
+            try await probe.waitForFinish()
+        } catch {
+            if let stopReason { XCTFail("Coordinator stopped before finish: \(stopReason)") }
+            throw error
+        }
+        XCTAssertNil(stopReason)
         XCTAssertFalse(coordinator.retired)
     }
     func testDelayedFirstDeliveryDoesNotConsumeContentResponseBudget() async throws {
         let requested = expectation(description: "First delivery held")
-        let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { _ in })
+        var stopReason: String?
+        let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { stopReason = $0 })
         let handler = HeldHTMLDelivery(document: coordinator.document, requested: { requested.fulfill() })
         let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator, documentHandler: handler)
+        let unmount = try await mount(view)
         let probe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator)
-        defer { coordinator.retire(); handler.clear() }
+        defer { coordinator.retire(); handler.clear(); unmount() }
         coordinator.update(source: "<h1>Delayed delivery</h1>", remote: false)
         await fulfillment(of: [requested], timeout: 5)
         try await Task.sleep(for: .milliseconds(5300))
-        XCTAssertFalse(coordinator.retired, "A held native response has not committed any page content")
+        XCTAssertFalse(coordinator.retired, "A held native response has not committed any page content (stopReason=\(stopReason ?? "nil"))")
         guard !coordinator.retired else { return }
         handler.deliver(to: view)
-        try await probe.waitForFinish()
+        do {
+            try await probe.waitForFinish()
+        } catch {
+            if let stopReason { XCTFail("Coordinator stopped before finish: \(stopReason)") }
+            throw error
+        }
+        XCTAssertNil(stopReason)
         XCTAssertFalse(coordinator.retired)
     }
     func testDelayedIdlePollingDoesNotInventAnUnansweredProbe() async throws {
-        let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { _ in })
+        var stopReason: String?
+        let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { stopReason = $0 })
         let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator)
+        let unmount = try await mount(view)
         let probe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator)
-        defer { coordinator.retire() }
+        defer { coordinator.retire(); unmount() }
         coordinator.update(source: "<h1>Responsive idle page</h1>", remote: false)
-        try await probe.waitForFinish()
+        do {
+            try await probe.waitForFinish()
+        } catch {
+            if let stopReason { XCTFail("Coordinator stopped before finish: \(stopReason)") }
+            throw error
+        }
         // A native round trip fences didFinish's outstanding isolation check before delaying its next poll.
         _ = try await view.evaluateJavaScript("true")
         let confirmed = await eventually { coordinator.heartbeat != nil }
@@ -71,11 +140,12 @@ import WebKit
         // Simulate an idle poll whose main-actor scheduling is delayed, not an outstanding WebKit request.
         coordinator.heartbeat?.cancel(); coordinator.heartbeat = nil
         try await Task.sleep(for: .milliseconds(5300))
-        XCTAssertFalse(coordinator.retired, "No probe was issued during this idle interval")
+        XCTAssertFalse(coordinator.retired, "No probe was issued during this idle interval (stopReason=\(stopReason ?? "nil"))")
         guard !coordinator.retired else { return }
         coordinator.ping()
         let answered = await eventually { coordinator.heartbeat != nil }
         XCTAssertTrue(answered)
+        XCTAssertNil(stopReason)
     }
     func testNeverCommittingPageStopsAtBoundedSetupDeadline() async throws {
         let stopped = expectation(description: "Setup deadline stops page")
@@ -84,7 +154,8 @@ import WebKit
         let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { reason = $0; stoppedAt = .now; stopped.fulfill() })
         let handler = HeldHTMLDelivery(document: coordinator.document, requested: {})
         let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator, documentHandler: handler)
-        defer { coordinator.retire(); handler.clear(); withExtendedLifetime(view) {} }
+        let unmount = try await mount(view)
+        defer { coordinator.retire(); handler.clear(); unmount(); withExtendedLifetime(view) {} }
         let start = ContinuousClock.now
         coordinator.update(source: "<h1>Never delivered</h1>", remote: false)
         await fulfillment(of: [stopped], timeout: 17)
@@ -103,8 +174,9 @@ import WebKit
         var reason = ""
         let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { stoppedAt = .now; reason = $0; stopped.fulfill() })
         let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator)
+        let unmount = try await mount(view)
         let probe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator)
-        defer { coordinator.retire() }
+        defer { coordinator.retire(); unmount() }
         coordinator.update(source: "<h1>Committed before the hang</h1>", remote: false)
         try await probe.waitForFinish()
         // A native round trip fences didFinish's outstanding isolation check before delaying its next poll.
@@ -145,8 +217,9 @@ import WebKit
             return try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: source)
         })
         let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator)
+        let unmount = try await mount(view)
         let probe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator)
-        defer { release?.resume(); coordinator.retire() }
+        defer { release?.resume(); coordinator.retire(); unmount() }
         coordinator.update(source: "<h1>Old committed page</h1>", remote: false)
         try await probe.waitForFinish()
         _ = try await view.evaluateJavaScript("true")
@@ -169,8 +242,9 @@ import WebKit
             return try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: source)
         })
         let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator)
+        let unmount = try await mount(view)
         let probe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator)
-        defer { coordinator.retire(); releases.forEach { $0.resume() } }
+        defer { coordinator.retire(); releases.forEach { $0.resume() }; unmount() }
         coordinator.update(source: "<h1>Committed old page</h1>", remote: false)
         try await probe.waitForFinish()
         _ = try await view.evaluateJavaScript("true")
@@ -202,6 +276,22 @@ import WebKit
             try? await Task.sleep(for: .milliseconds(20))
         }
         return predicate()
+    }
+}
+
+@MainActor private final class PlainWebKitWarmupObserver: NSObject, WKNavigationDelegate {
+    private(set) var finished = false
+    private(set) var failure: String?
+    nonisolated deinit {}
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { finished = true }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+        failure = "didFail: \(error.localizedDescription)"
+    }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+        failure = "didFailProvisional: \(error.localizedDescription)"
+    }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        failure = "WebContent terminated during warm-up"
     }
 }
 

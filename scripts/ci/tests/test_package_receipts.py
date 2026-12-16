@@ -100,6 +100,23 @@ class PackageReceiptTests(unittest.TestCase):
     def test_passing_package_retains_receipts_and_success(self):
         self.assertEqual(self.run_package_step(0).returncode, 0)
 
+    def test_swift_packages_caps_parallelization_width_and_logs_it_with_toolchain(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        packages = workflow.split("\n  swift-packages:\n", 1)[1].split("\n  build:\n", 1)[0]
+        self.assertIn('SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: "6"', packages)
+        step = packages.split("      - name: Report Swift test toolchain\n", 1)[1].split("      - name: Test transport package", 1)[0]
+        script = "\n".join(line[10:] for line in step.split("        run: |\n", 1)[1].splitlines())
+        with tempfile.TemporaryDirectory() as directory:
+            prefix = ("swift() { printf 'Apple Swift version 6.3.2\\n'; }\n"
+                      "xcodebuild() { printf 'Xcode 26.5\\n'; }\n"
+                      "sw_vers() { printf 'ProductVersion: 26.7.3\\n'; }\n")
+            env = dict(os.environ, SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH="6")
+            result = subprocess.run(["/bin/bash", "-c", prefix + script], cwd=directory, env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0)
+            log = (pathlib.Path(directory) / "swift-test-toolchain.log").read_text()
+            self.assertIn("Apple Swift version 6.3.2", log)
+            self.assertIn("SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=6", log)
+
 
 if __name__ == "__main__":
     unittest.main()
