@@ -6131,6 +6131,331 @@ import ClubhouseTransport
                            "Case 3: bookmark restoredOffset must match what is on screen (restored=\(restored), offset=\(offsetAfter), bookmark=\(bookmark.position))")
         }
     }
+
+    /// Regression for Failure (A):
+    /// 1. `CompanionConversationTranscript.body` claims `CompanionReadingMountRegistry.active`
+    ///    immediately (clearing stale prior-mount geometry) when `!isPrewarming`, so a deferred
+    ///    prior-mount `.onDisappear` arriving after the new mount's layout/geometry pass cannot
+    ///    wipe the new mount's `viewport` and stall restoration for 8 s.
+    /// 2. A prewarming view never steals `CompanionReadingMountRegistry.active` from a visible mount.
+    /// 3. `CompanionLayoutFrameSink.republishLastReportedIfMissing(to:)` and the `nativeMetrics`
+    ///    fallback in `restoreReadingPosition` self-heal cleared `frames`/`frameContentHeight`/`metrics`
+    ///    after `pending*` was already consumed without stalling 8 s or bumping `frameSignal`.
+    func testRemountClaimsViewportOwnershipInBodyBeforeLatePriorDisappearAndSelfHealsRestoration() async throws {
+        // Part 1: unit contract for `republishLastReportedIfMissing`.
+        do {
+            let sink = CompanionLayoutFrameSink()
+            let signal = CompanionLayoutFrameSignal()
+            let viewport = CompanionReadingViewport()
+            let visibility = CompanionTranscriptViewportVisibility()
+            sink.bind(viewport: viewport, signal: signal, visibility: visibility)
+            sink.shouldNotifySignal = true
+
+            // Before any layout has been measured, nothing is republished.
+            XCTAssertFalse(sink.republishLastReportedIfMissing(to: viewport))
+            XCTAssertNil(viewport.frameContentHeight)
+            XCTAssertTrue(viewport.frames.isEmpty)
+
+            sink.updateSettled(localFrames: ["message:a": 0...120, "message:b": 120...260])
+            sink.updateRoot(topPadding: 24, settledOriginY: 0, tailOriginY: nil, contentHeight: 260)
+            XCTAssertTrue(sink.commitPending(to: viewport))
+            XCTAssertEqual(viewport.frameContentHeight, 284)
+            XCTAssertEqual(viewport.frames.count, 2)
+            let revBefore = signal.revision
+
+            // Nothing missing -> no-op.
+            XCTAssertFalse(sink.republishLastReportedIfMissing(to: viewport))
+
+            // Simulate cleared viewport after pending* was already consumed.
+            viewport.frames = [:]
+            viewport.frameContentHeight = nil
+            XCTAssertFalse(sink.commitPending(to: viewport), "Precondition: pending* already consumed")
+            XCTAssertTrue(sink.republishLastReportedIfMissing(to: viewport))
+            XCTAssertEqual(viewport.frameContentHeight, 284)
+            XCTAssertEqual(viewport.frames["message:a"], 24...144)
+            XCTAssertEqual(signal.revision, revBefore, "Self-heal must not bump frameSignal")
+        }
+
+        // Part 2: hosted overlap where M2 mounts and lays out BEFORE M1 tears down (late `.onDisappear`),
+        // plus verification that `isPrewarming: true` never steals active mount ownership.
+        let service = NativeTopArchiveHeaderMockService()
+        let store = CompanionStore(service: service)
+        let target = CompanionPreviewService.target
+        let hosts = CompanionPreviewService.hosts(now: .now)
+        store.apply(.hosts(hosts))
+        await store.load(target)
+        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+
+        let settledItems = store.conversation(for: target).items.map { item -> CompanionTimelineItem in
+            guard case .message(var message) = item, message.isStreaming else { return item }
+            message.isStreaming = false
+            return .message(message)
+        }
+        store.apply(.timeline(target, items: settledItems, sequence: 81_000, reset: true,
+                              sessionID: store.conversation(for: target).sessionID))
+
+        let (window, previous) = try makeKeyWindow()
+        let rootVC = UIViewController()
+        window.rootViewController = rootVC
+        window.makeKeyAndVisible()
+        defer {
+            CompanionReadingRestoreProbe.beforeHistoryResume = nil
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+            store.stop()
+        }
+
+        func attachChild(_ view: some View) -> UIViewController {
+            let child = UIHostingController(rootView: view)
+            rootVC.addChild(child)
+            child.view.frame = rootVC.view.bounds
+            child.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            rootVC.view.addSubview(child.view)
+            child.didMove(toParent: rootVC)
+            return child
+        }
+        func detachChild(_ child: UIViewController) {
+            child.willMove(toParent: nil)
+            child.view.removeFromSuperview()
+            child.removeFromParent()
+        }
+
+        let bookmark = store.readingBookmark(for: target)
+        let viewportKey = ObjectIdentifier(bookmark.viewport)
+        let entry = "message:reading-100"
+
+        // Mount M1.
+        let m1 = attachChild(NavigationStack { CompanionConversationView(store: store, agent: agent) }.environment(\.scenePhase, .active))
+        let m1Ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return bookmark.viewport.hasInitialized
+                && bookmark.viewport.metrics?.isAtTrueBottom == true
+                && bookmark.viewport.frames[entry] != nil
+        }
+        XCTAssertTrue(m1Ready)
+        let m1MountID = try XCTUnwrap(CompanionReadingMountRegistry.active[viewportKey])
+
+        // Mount a prewarming view for the same target (even without a private override) and verify
+        // it never steals active ownership or clears M1's geometry.
+        let prewarm = attachChild(CompanionConversationView(store: store, agent: agent, isPrewarming: true).environment(\.scenePhase, .active))
+        try await pump(window, cycles: 5)
+        XCTAssertEqual(CompanionReadingMountRegistry.active[viewportKey], m1MountID,
+                       "Prewarming view must never steal CompanionReadingMountRegistry.active from a visible mount")
+        XCTAssertNotNil(bookmark.viewport.metrics, "Prewarming view must not clear visible mount geometry")
+        detachChild(prewarm)
+        try await pump(window, cycles: 3)
+        XCTAssertEqual(CompanionReadingMountRegistry.active[viewportKey], m1MountID,
+                       "Disappearing prewarming view must not clear visible mount ownership")
+        XCTAssertNotNil(bookmark.viewport.metrics)
+
+        // Prepare paused bookmark seed and mount M2 WHILE M1 is still attached, so M2's body + layout
+        // run BEFORE M1's `.onDisappear` (simulating a deferred prior-mount disappear).
+        let frame = try XCTUnwrap(bookmark.viewport.frames[entry])
+        let seed = CompanionReadingPosition(followsLatest: false, entryID: entry,
+            distanceFromEntry: 12, offset: frame.lowerBound + 12, shownEntries: bookmark.position.shownEntries)
+        bookmark.position = seed
+
+        var resumeM2: CheckedContinuation<Void, Never>?
+        var m2PausedAtYield = false
+        CompanionReadingRestoreProbe.beforeHistoryResume = { _ in
+            m2PausedAtYield = true
+            await withCheckedContinuation { resumeM2 = $0 }
+        }
+        defer { resumeM2?.resume(); resumeM2 = nil }
+
+        let m2 = attachChild(NavigationStack { CompanionConversationView(store: store, agent: agent) }.environment(\.scenePhase, .active))
+        window.layoutIfNeeded()
+        // M2's body must ALREADY have claimed ownership synchronously before M1 disappears.
+        let m2MountID = try XCTUnwrap(CompanionReadingMountRegistry.active[viewportKey])
+        XCTAssertNotEqual(m2MountID, m1MountID, "M2.body must claim monotonic active ownership immediately on remount")
+
+        // Wait until M2 has laid out and paused at the initial yield, then detach M1 so M1's late
+        // `.onDisappear` fires AFTER M2's layout/geometry pass.
+        let m2Yielded = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return m2PausedAtYield && bookmark.viewport.frameContentHeight != nil && bookmark.viewport.metrics != nil
+        }
+        XCTAssertTrue(m2Yielded)
+
+        detachChild(m1)
+        try await pump(window, cycles: 5)
+        XCTAssertEqual(CompanionReadingMountRegistry.active[viewportKey], m2MountID,
+                       "Late M1.onDisappear must not overwrite or remove M2's ownership")
+        XCTAssertNotNil(bookmark.viewport.metrics, "Late M1.onDisappear must not wipe M2's metrics")
+        XCTAssertNotNil(bookmark.viewport.frameContentHeight, "Late M1.onDisappear must not wipe M2's frameContentHeight")
+
+        // Part 3: Now explicitly clear `metrics`, `frames`, and `frameContentHeight` (keeping
+        // `nativeMetrics` from M2's attached `CompanionNativeScrollTopObserver`) while `pending*`
+        // was already consumed, then resume M2's restoration and prove it self-heals without an 8 s stall.
+        XCTAssertNotNil(bookmark.viewport.nativeMetrics, "Precondition: M2's native observer must hold live nativeMetrics")
+        bookmark.viewport.metrics = nil
+        bookmark.viewport.frames = [:]
+        bookmark.viewport.frameContentHeight = nil
+
+        let started = ContinuousClock.now
+        resumeM2?.resume()
+        resumeM2 = nil
+
+        let arrived = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(4)) {
+            window.layoutIfNeeded()
+            guard bookmark.viewport.hasInitialized,
+                  !bookmark.viewport.isRestoring,
+                  bookmark.viewport.restoration?.outcome == .arrived,
+                  let openedFrame = bookmark.viewport.frames[entry],
+                  let metrics = bookmark.viewport.metrics else { return false }
+            return abs((metrics.normalizedOffset - openedFrame.lowerBound) - seed.distanceFromEntry) <= 1
+        }
+        let elapsed = ContinuousClock.now - started
+        XCTAssertTrue(arrived,
+                      "Remount after late prior disappear + cleared viewport must self-heal and arrive (outcome=\(String(describing: bookmark.viewport.restoration?.outcome)), metrics=\(String(describing: bookmark.viewport.metrics)), frameH=\(String(describing: bookmark.viewport.frameContentHeight)))")
+        XCTAssertLessThan(elapsed, .seconds(3), "Self-healed restoration must not stall for maximumLayoutWait (8 s)")
+        detachChild(m2)
+    }
+
+    /// Regression for Failure (B):
+    /// After `cancelReadingRestoration(.touch)` saves the live position, late `frameSink` batches
+    /// (both current-generation and stale-generation) where the saved entry did not move and the
+    /// live position already matches the saved bookmark must NOT emit a duplicate `.saved` sample,
+    /// while a real position change (or plain-offset bookmark) still recaptures and a real gesture
+    /// `.idle` still emits its expected save.
+    func testLateUnchangedFrameBatchAfterOpeningTouchEmitsNoDuplicateSaveWhileChangedPositionStillRecaptures() async throws {
+        let service = NativeTopArchiveHeaderMockService()
+        let store = CompanionStore(service: service)
+        let target = CompanionPreviewService.target
+        let hosts = CompanionPreviewService.hosts(now: .now)
+        store.apply(.hosts(hosts))
+        await store.load(target)
+        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+
+        let settledItems = store.conversation(for: target).items.map { item -> CompanionTimelineItem in
+            guard case .message(var message) = item, message.isStreaming else { return item }
+            message.isStreaming = false
+            return .message(message)
+        }
+        store.apply(.timeline(target, items: settledItems, sequence: 82_000, reset: true,
+                              sessionID: store.conversation(for: target).sessionID))
+
+        let bookmark = store.readingBookmark(for: target)
+        bookmark.position = .init(followsLatest: false, entryID: "message:reading-90",
+                                  distanceFromEntry: 40, offset: 0, shownEntries: 300)
+        bookmark.hasMounted = true
+
+        var boundSink: CompanionLayoutFrameSink?
+        var synchronizePosition: (@MainActor (Double) -> Void)?
+        var drivePhase: ((ScrollPhase) -> Void)?
+        var savedCount = 0
+
+        let oldBind = CompanionSettledEnvironmentProbe.onFrameSinkBind
+        let oldPosition = CompanionReadingRestoreProbe.positionController
+        let oldDeliver = CompanionReadingRestoreProbe.deliver
+        let oldRecord = CompanionReadingOpeningProbe.record
+        defer {
+            CompanionSettledEnvironmentProbe.onFrameSinkBind = oldBind
+            CompanionReadingRestoreProbe.positionController = oldPosition
+            CompanionReadingRestoreProbe.deliver = oldDeliver
+            CompanionReadingOpeningProbe.record = oldRecord
+        }
+
+        let (window, previous) = try makeKeyWindow()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+
+        func findTouchAnchor(in view: UIView?) -> CompanionReadingTouchObserver.Anchor? {
+            guard let view else { return nil }
+            if let anchor = view as? CompanionReadingTouchObserver.Anchor { return anchor }
+            for sub in view.subviews {
+                if let found = findTouchAnchor(in: sub) { return found }
+            }
+            return nil
+        }
+
+        CompanionSettledEnvironmentProbe.onFrameSinkBind = { sink, _ in boundSink = sink }
+        CompanionReadingRestoreProbe.positionController = { t, handler in
+            if t == target { synchronizePosition = handler }
+        }
+        CompanionReadingOpeningProbe.record = { sample in
+            if sample.target == target && sample.phase == .saved { savedCount += 1 }
+        }
+        CompanionReadingRestoreProbe.deliver = { _, _, _, phaseChanged in
+            drivePhase = phaseChanged
+            let anchor = findTouchAnchor(in: window)
+            XCTAssertNotNil(anchor)
+            anchor?.touchBegan(at: CGPoint(x: 10, y: 10))
+            return false
+        }
+
+        let host = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }.environment(\.scenePhase, .active))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+
+        let touched = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return drivePhase != nil
+                && bookmark.viewport.restoration?.outcome == .touch
+                && boundSink != nil
+                && synchronizePosition != nil
+        }
+        XCTAssertTrue(touched)
+        try await pump(window, cycles: 6)
+
+        let savesAfterTouch = savedCount
+        XCTAssertEqual(savesAfterTouch, 1, "Light opening touch must emit exactly one initial save")
+        let sink = try XCTUnwrap(boundSink)
+        let scroll = try XCTUnwrap(findScrollView(in: window))
+        let positionBefore = bookmark.position
+
+        // 1. Current-generation late tail frame update with unchanged total height and unmoved saved entry:
+        //    must NOT emit a duplicate `.saved` sample.
+        sink.updateTail(localFrames: ["message:reading-helper": 0...111])
+        try await pump(window, cycles: 8)
+        XCTAssertEqual(savedCount, savesAfterTouch,
+                       "Current-generation unchanged-height late frame batch after touch must not emit a duplicate .saved")
+        XCTAssertEqual(bookmark.position, positionBefore)
+
+        // 2. Stale-generation late tail frame update (generation advances before commit) with unchanged
+        //    live position: must NOT emit a duplicate `.saved` sample.
+        sink.updateTail(localFrames: ["message:reading-helper": 0...112])
+        sink.advancePositionGeneration()
+        try await pump(window, cycles: 8)
+        XCTAssertEqual(savedCount, savesAfterTouch,
+                       "Stale-generation unchanged-position late frame batch after touch must not emit a duplicate .saved")
+
+        // 3. Real plain-offset / stale bookmark mismatch MUST still recapture on a late frame batch.
+        bookmark.position.entryID = nil
+        bookmark.position.distanceFromEntry = 0
+        sink.updateTail(localFrames: ["message:reading-helper": 0...113])
+        let recapturedPlain = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(3)) {
+            window.layoutIfNeeded()
+            return bookmark.position.entryID != nil && savedCount == savesAfterTouch + 1
+        }
+        XCTAssertTrue(recapturedPlain, "A stale plain-offset bookmark must still recapture on a coherent frame batch")
+
+        // 4. Real live scroll offset change MUST still recapture.
+        let savesBeforeMove = savedCount
+        let newOffset = Double(scroll.contentOffset.y + scroll.adjustedContentInset.top) + 220
+        try XCTUnwrap(synchronizePosition)(newOffset)
+        scroll.setContentOffset(CGPoint(x: 0, y: newOffset - scroll.adjustedContentInset.top), animated: false)
+        let recapturedMove = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(3)) {
+            window.layoutIfNeeded()
+            return abs(bookmark.position.offset - newOffset) <= 2 && savedCount > savesBeforeMove
+        }
+        XCTAssertTrue(recapturedMove, "A real scroll move must still save the new reading position")
+
+        // 5. Real gesture (`.tracking` -> `.interacting` -> `.idle`) without further movement MUST
+        //    still emit its expected gesture-idle save.
+        try await pump(window, cycles: 4)
+        let savesBeforeGesture = savedCount
+        let phase = try XCTUnwrap(drivePhase)
+        phase(.tracking)
+        phase(.interacting)
+        phase(.idle)
+        try await pump(window, cycles: 4)
+        XCTAssertEqual(savedCount, savesBeforeGesture + 1,
+                       "A real gesture ending in .idle must still emit its gesture-idle save")
+        drivePhase = nil
+    }
 }
 
 // MARK: - Test Helpers

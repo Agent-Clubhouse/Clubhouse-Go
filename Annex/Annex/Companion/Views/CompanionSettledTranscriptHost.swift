@@ -527,6 +527,20 @@ extension EnvironmentValues {
         return CommitResult(claimed: true, isCurrentGeneration: batchGeneration == positionGeneration)
     }
 
+    /// Re-publishes this sink's most recently measured layout into `viewport` if the viewport's
+    /// frames or content height are currently missing (e.g. cleared after `pending*` was already
+    /// consumed) without re-triggering layout or bumping `frameSignal`.
+    @discardableResult
+    func republishLastReportedIfMissing(to viewport: CompanionReadingViewport) -> Bool {
+        guard lastReportedContentHeight >= 0 else { return false }
+        let needsHeight = viewport.frameContentHeight == nil
+        let needsFrames = viewport.frames.isEmpty && !lastReportedFrames.isEmpty
+        guard needsHeight || needsFrames else { return false }
+        if needsFrames { viewport.frames = lastReportedFrames }
+        if needsHeight { viewport.frameContentHeight = lastReportedContentHeight }
+        return true
+    }
+
     func updateSettled(localFrames: [String: ClosedRange<Double>]) {
         guard settledLocalFrames != localFrames else { return }
         settledLocalFrames = localFrames
