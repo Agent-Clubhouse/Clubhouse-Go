@@ -590,12 +590,64 @@ import UIKit
         guard let settledMarker = markers.first(where: { pixelContains(transcriptViewport(app), $0.frame) && $0.isHittable }) else {
             return XCTFail("Expected a visible hittable settled Reading marker while streaming")
         }
-        settledMarker.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.9)
-        let appeared = app.menuItems["Copy"].waitForExistence(timeout: 4) || app.buttons["Copy"].waitForExistence(timeout: 2)
-        XCTAssertTrue(appeared, "Long-pressing a settled message while a reply streams must present the system Copy menu")
-        let copyAction = app.menuItems["Copy"].exists ? app.menuItems["Copy"] : app.buttons["Copy"]
-        if copyAction.exists && copyAction.isHittable {
-            copyAction.tap()
+        let expectedPrefix = String(settledMarker.label.prefix(20))
+        UIPasteboard.general.string = ""
+        let copyAction = app.buttons["Copy message"]
+        var appeared = false
+        for _ in 0..<3 {
+            settledMarker.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.9)
+            if copyAction.waitForExistence(timeout: 3) {
+                appeared = true
+                break
+            }
         }
+        XCTAssertTrue(appeared, "Long-pressing a settled message while a reply streams must present the Copy message context menu")
+        copyAction.tap()
+        XCTAssertTrue(waitFor(settledMarker, NSPredicate { _, _ in
+            (UIPasteboard.general.string ?? "").contains(expectedPrefix)
+        }, timeout: 5), "Tapping Copy message on a settled row while streaming must write the message text to the pasteboard")
+    }
+
+    func testSettledRowRealTapsOpenImageLinkDisclosureAndRetryFailedSend() {
+        let app = launchApp(["--companion-preview", "--companion-preview-settled-interactions"], attempts: 1)
+        openRiver(app)
+
+        // 1. Real tap on a settled image opens the preview sheet.
+        let imageButton = app.buttons.matching(identifier: "companion-message-image").firstMatch
+        XCTAssertTrue(imageButton.waitForExistence(timeout: 10), "Settled image button must exist")
+        XCTAssertTrue(bringTranscriptRowIntoView(imageButton, in: app))
+        imageButton.tap()
+        let done = app.buttons["companion-preview-done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5), "Tapping a settled image must open the preview sheet")
+        XCTAssertTrue(app.scrollViews["Image you sent"].waitForExistence(timeout: 5), "Preview sheet must display the settled image")
+        waitAndTap(done, untilGone: done)
+
+        // 2. Real tap on a settled local-file link opens the file preview sheet.
+        let link = app.links["Conversation.swift"].firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 5), "Settled link must exist")
+        XCTAssertTrue(bringTranscriptRowIntoView(link, in: app))
+        link.tap()
+        XCTAssertTrue(app.navigationBars["Conversation.swift"].waitForExistence(timeout: 10),
+                      "Tapping a settled file link must open the file preview sheet")
+        waitAndTap(done, untilGone: done)
+
+        // 3. Real tap on a settled disclosure toggles output open and closed again.
+        let toggle = app.buttons["companion-tool-toggle-settled-disclosure"]
+        let output = element(app, "companion-tool-output-settled-disclosure")
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        XCTAssertFalse(output.exists, "Settled failed tool output starts folded")
+        XCTAssertTrue(bringTranscriptRowIntoView(toggle, in: app))
+        toggle.tap()
+        XCTAssertTrue(output.waitForExistence(timeout: 5), "First tap on settled disclosure must expand output")
+        toggle.tap()
+        XCTAssertTrue(output.waitForNonExistence(timeout: 5), "Second tap on settled disclosure must fold output again")
+
+        // 4. Real tap on "Try sending again" on a settled failed user message retries through CompanionStore.
+        let retry = app.buttons["Try sending again"].firstMatch
+        XCTAssertTrue(retry.waitForExistence(timeout: 5), "Settled failed user message must show Try sending again")
+        XCTAssertTrue(bringTranscriptRowIntoView(retry, in: app))
+        retry.tap()
+        XCTAssertTrue(app.staticTexts["Preview only. Pair a desktop to send messages."].waitForExistence(timeout: 10),
+                      "Tapping Try sending again on a settled failed user message must execute retry and update delivery status")
     }
 }

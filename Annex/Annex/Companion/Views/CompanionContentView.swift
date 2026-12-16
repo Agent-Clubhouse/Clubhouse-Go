@@ -45,6 +45,25 @@ struct CompanionContentPresenter: Equatable {
     var computerName: String = "Computer"
     var cachedImage: @MainActor (CompanionMessageImage) -> Data? = { $0.local?.data }
     var loadImage: @MainActor (CompanionMessageImage) async -> Data? = { $0.local?.data }
+    var cachedImageBytes: (@MainActor (CompanionMessageImage) -> CompanionImageBytes?)? = nil
+    var loadImageBytes: (@MainActor (CompanionMessageImage) async -> CompanionImageBytes?)? = nil
+
+    @MainActor func resolvedCachedImage(_ image: CompanionMessageImage) -> (data: Data, box: CompanionImageBytes?)? {
+        if let local = image.local { return (local.data, local) }
+        if let box = cachedImageBytes?(image) { return (box.data, box) }
+        if let data = cachedImage(image) { return (data, nil) }
+        return nil
+    }
+
+    @MainActor func resolvedLoadImage(_ image: CompanionMessageImage) async -> (data: Data, box: CompanionImageBytes?)? {
+        if let local = image.local { return (local.data, local) }
+        if let loadImageBytes {
+            guard let box = await loadImageBytes(image) else { return nil }
+            return (box.data, box)
+        }
+        guard let data = await loadImage(image) else { return nil }
+        return (data, nil)
+    }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.actionSource == rhs.actionSource && lhs.richContentAvailable == rhs.richContentAvailable && lhs.contentRoots == rhs.contentRoots
@@ -550,17 +569,23 @@ private struct CompanionContentPreviews: ViewModifier {
                     relay.rawDetails[CompanionRawPath(reference.id)] = .init(type: content.typeLabel, status: content.sizeLabel)
                 })
         }
-        let cachedImage: @MainActor (CompanionMessageImage) -> Data? = { [weak relay, weak store] (image: CompanionMessageImage) -> Data? in
-            if renderOnly { return image.local?.data }
+        let cachedImageBytes: @MainActor (CompanionMessageImage) -> CompanionImageBytes? = { [weak relay, weak store] (image: CompanionMessageImage) -> CompanionImageBytes? in
+            if renderOnly { return image.local }
             guard let relay, !relay.isRetired, relay.scope == originScope,
-                  let store, ObjectIdentifier(store) == originScope.storeIdentity else { return image.local?.data }
-            return store.cachedImageData(image, target: originScope.target)
+                  let store, ObjectIdentifier(store) == originScope.storeIdentity else { return image.local }
+            return store.cachedImageBytes(image, target: originScope.target)
         }
-        let loadImage: @MainActor (CompanionMessageImage) async -> Data? = { [weak relay, weak store] (image: CompanionMessageImage) async -> Data? in
-            if renderOnly { return image.local?.data }
+        let loadImageBytes: @MainActor (CompanionMessageImage) async -> CompanionImageBytes? = { [weak relay, weak store] (image: CompanionMessageImage) async -> CompanionImageBytes? in
+            if renderOnly { return image.local }
             guard let relay, !relay.isRetired, relay.scope == originScope,
                   let store, ObjectIdentifier(store) == originScope.storeIdentity else { return nil }
-            return await store.imageData(image, target: originScope.target)
+            return await store.imageBytes(image, target: originScope.target)
+        }
+        let cachedImage: @MainActor (CompanionMessageImage) -> Data? = { image in
+            cachedImageBytes(image)?.data
+        }
+        let loadImage: @MainActor (CompanionMessageImage) async -> Data? = { image in
+            await loadImageBytes(image)?.data
         }
         let computerName: String = store.hostMetadata(for: target)?.name ?? "Computer"
         let source = CompanionContentPresenter.ActionSource(
@@ -578,7 +603,8 @@ private struct CompanionContentPreviews: ViewModifier {
             hasHoistedDetailsLoader: !renderOnly, requestLoadDetails: requestLoadDetails, loadDetails: loadDetails,
             cachedHTMLThumbnail: cachedHTMLThumbnail, loadHTMLThumbnail: loadHTMLThumbnail,
             htmlReady: relay.htmlState.ready, htmlRevision: relay.htmlState.revision, computerName: computerName,
-            cachedImage: cachedImage, loadImage: loadImage)
+            cachedImage: cachedImage, loadImage: loadImage,
+            cachedImageBytes: cachedImageBytes, loadImageBytes: loadImageBytes)
     }
     func body(content: Content) -> some View {
         #if DEBUG

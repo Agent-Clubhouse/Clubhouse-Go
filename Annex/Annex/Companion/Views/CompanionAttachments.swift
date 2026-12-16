@@ -83,7 +83,7 @@ struct CompanionAttachmentStrip: View {
                 HStack(spacing: 10) {
                     ForEach(Array(images.enumerated()), id: \.element.id) { index, image in
                         ZStack(alignment: .topTrailing) {
-                            CompanionImageThumbnail(data: image.bytes.data)
+                            CompanionImageThumbnail(data: image.bytes.data, bytesBox: image.bytes)
                                 .frame(width: 64, height: 64)
                                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                                 .padding(6)
@@ -133,9 +133,16 @@ private struct CompanionMessageImageTile: View {
     @Environment(\.companionContentPresenter) private var presenter
     @Environment(\.companionPalette) private var palette
     @Environment(\.companionSettledLayoutInvalidator) private var settledLayoutInvalidator
-    @State private var data: Data?
+    @State private var loaded: (data: Data, box: CompanionImageBytes?)?
     /// Why the tile isn't showing a normal image, if it isn't (#1031).
     @State private var status: String?
+
+    private struct LoadTaskID: Equatable {
+        let id: String
+        let mediaRef: String?
+        let richContentAvailable: Bool
+        let local: CompanionImageBytes?
+    }
 
     private var reference: CompanionContentReference? {
         if image.local != nil { return .localImage(image.id) }
@@ -143,8 +150,10 @@ private struct CompanionMessageImageTile: View {
         return nil
     }
 
-    private var displayedData: Data? {
-        data ?? image.local?.data ?? presenter?.cachedImage(image)
+    private var displayed: (data: Data, box: CompanionImageBytes?)? {
+        if let local = image.local { return (local.data, local) }
+        if let cached = presenter?.resolvedCachedImage(image) { return cached }
+        return loaded
     }
 
     var body: some View {
@@ -157,10 +166,10 @@ private struct CompanionMessageImageTile: View {
         #endif
         Button { if let reference { presenter?.open(reference) } } label: {
             Group {
-                if let bytes = displayedData {
+                if let item = displayed {
                     CompanionImageThumbnail(
-                        data: bytes,
-                        cacheIdentity: "\(image.id):\(image.mediaRef ?? ""):\(bytes.count)",
+                        data: item.data,
+                        bytesBox: item.box,
                         onStatus: { status = $0 }
                     )
                 } else { placeholder }
@@ -174,13 +183,13 @@ private struct CompanionMessageImageTile: View {
         .accessibilityValue(status ?? "")
         .accessibilityHint(reference == nil ? "" : "Opens the image")
         .accessibilityIdentifier("companion-message-image")
-        .task(id: [image.id, image.mediaRef ?? "", presenter?.richContentAvailable == true ? "rich" : ""]) {
-            if let local = image.local { data = local.data; return }
-            if let cached = presenter?.cachedImage(image) { data = cached; return }
-            let loaded = await presenter?.loadImage(image)
+        .task(id: LoadTaskID(id: image.id, mediaRef: image.mediaRef, richContentAvailable: presenter?.richContentAvailable == true, local: image.local)) {
+            if let local = image.local { loaded = (local.data, local); return }
+            if let cached = presenter?.resolvedCachedImage(image) { loaded = cached; return }
+            let fetched = await presenter?.resolvedLoadImage(image)
             // The tile moved to other bytes mid-fetch: never show the stale fetch (#1031 review).
             guard !Task.isCancelled else { return }
-            data = loaded
+            loaded = fetched
             settledLayoutInvalidator?.invalidate()
         }
     }
@@ -200,38 +209,48 @@ private struct CompanionMessageImageTile: View {
 /// A small decode of image bytes, made off the main thread at about the size it's shown.
 struct CompanionImageThumbnail: View {
     nonisolated static let undecodableDescription = "This image couldn't be shown on this device"
+    /// Content-addressed decoded thumbnail cache keyed strictly by `pixelSize:byteCount:sha256Hex`.
     private static let decodedCache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
         cache.countLimit = 48
         cache.totalCostLimit = 12 * 1024 * 1024
         return cache
     }()
+    /// Weak pointer-identity table mapping an immutable `CompanionImageBytes` instance to its off-main
+    /// SHA-256 hex digest so `@MainActor` `body` can do an O(1) content-addressed cache lookup without
+    /// hashing bytes on the main actor or retaining image memory.
+    @MainActor private static let digestTable: NSMapTable<CompanionImageBytes, NSString> = {
+        NSMapTable(keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: [.strongMemory])
+    }()
     let data: Data
     var pixelSize = 300
-    /// Stable O(1) cache key supplied by message image tiles so `body` never hashes raw bytes on `@MainActor`.
-    var cacheIdentity: String? = nil
+    /// Optional immutable byte container whose off-main SHA-256 digest can be reused across remounts
+    /// (e.g. tail -> settled promotion) without re-hashing on `@MainActor`.
+    var bytesBox: CompanionImageBytes? = nil
     /// Reports why the thumbnail isn't a normal image (undecodable, or a too-large GIF shown still); nil otherwise.
     var onStatus: ((String?) -> Void)? = nil
     @State private var image: UIImage?
+    @State private var decodedForBox: CompanionImageBytes?
     @State private var failed = false
     @Environment(\.companionPalette) private var palette
 
-    private nonisolated static func contentHashKey(for data: Data, pixelSize: Int) -> NSString {
-        let digest = SHA256.hash(data: data)
-        let hex = digest.map { String(format: "%02x", $0) }.joined()
-        return "\(pixelSize):\(data.count):\(hex)" as NSString
+    private nonisolated static func sha256Hex(of data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    private var fastCacheKey: NSString? {
-        cacheIdentity.map { "\(pixelSize):\($0)" as NSString }
+    private nonisolated static func contentCacheKey(pixelSize: Int, byteCount: Int, digestHex: String) -> NSString {
+        "\(pixelSize):\(byteCount):\(digestHex)" as NSString
     }
 
     private var displayedImage: UIImage? {
-        if let image { return image }
-        if let fastKey = fastCacheKey {
-            return Self.decodedCache.object(forKey: fastKey)
+        if let bytesBox {
+            if decodedForBox === bytesBox, let image { return image }
+            if let hex = Self.digestTable.object(forKey: bytesBox) {
+                return Self.decodedCache.object(forKey: Self.contentCacheKey(pixelSize: pixelSize, byteCount: data.count, digestHex: hex as String))
+            }
+            return nil
         }
-        return nil
+        return image
     }
 
     var body: some View {
@@ -247,27 +266,39 @@ struct CompanionImageThumbnail: View {
             } else { Color(palette.fill) }
         }
         .task(id: data) {
-            if let fastKey = fastCacheKey, let cached = Self.decodedCache.object(forKey: fastKey) {
+            if let bytesBox,
+               let hex = Self.digestTable.object(forKey: bytesBox),
+               let cached = Self.decodedCache.object(forKey: Self.contentCacheKey(pixelSize: pixelSize, byteCount: data.count, digestHex: hex as String)) {
                 image = cached
+                decodedForBox = bytesBox
                 failed = false
                 onStatus?(Self.status(for: cached))
                 return
             }
-            let data = data, size = pixelSize, fastKey = fastCacheKey
-            let result: (key: NSString, decoded: UIImage?) = await Task.detached(priority: .userInitiated) {
-                let resolvedKey = fastKey ?? Self.contentHashKey(for: data, pixelSize: size)
-                if fastKey == nil, let cached = Self.decodedCache.object(forKey: resolvedKey) {
-                    return (resolvedKey, cached)
+            // Clear any image from previous bytes immediately so a replaced tile never keeps stale pixels.
+            image = nil
+            decodedForBox = nil
+            failed = false
+            let data = data, size = pixelSize
+            let result: (digestHex: String, key: NSString, decoded: UIImage?) = await Task.detached(priority: .userInitiated) {
+                let digestHex = Self.sha256Hex(of: data)
+                let key = Self.contentCacheKey(pixelSize: size, byteCount: data.count, digestHex: digestHex)
+                if let cached = Self.decodedCache.object(forKey: key) {
+                    return (digestHex, key, cached)
                 }
-                return (resolvedKey, Self.decode(data, maxPixelSize: size))
+                return (digestHex, key, Self.decode(data, maxPixelSize: size))
             }.value
             // A newer image replaced this one mid-decode: never show the stale result (#1031).
             guard !Task.isCancelled else { return }
+            if let bytesBox {
+                Self.digestTable.setObject(result.digestHex as NSString, forKey: bytesBox)
+            }
             if let decoded = result.decoded {
                 let cost = Int(decoded.size.width * decoded.scale * decoded.size.height * decoded.scale * 4)
                 Self.decodedCache.setObject(decoded, forKey: result.key, cost: max(1, cost))
             }
             image = result.decoded
+            decodedForBox = bytesBox
             failed = result.decoded == nil
             onStatus?(Self.status(for: result.decoded))
         }

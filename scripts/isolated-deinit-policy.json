@@ -2142,13 +2142,12 @@
     "CompanionSettledHostHeightObserver": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Views/CompanionSettledTranscriptHost.swift",
-      "reason": "Stores only a weak CompanionSettledHostViewController pointer and UInt64 layoutGeneration counter so settled layout notifies height changes without retaining UIKit objects; empty nonisolated deinit (#1313).",
+      "reason": "Stores only a weak CompanionSettledHostViewController pointer so settled layout notifies height changes without retaining UIKit objects; empty nonisolated deinit (#1313).",
       "surface": {
         "bases": [],
         "nestedValueProperties": {},
         "properties": {
-          "controller": "weak CompanionSettledHostViewController ?",
-          "layoutGeneration": "UInt64"
+          "controller": "weak CompanionSettledHostViewController ?"
         },
         "storageMacros": []
       }

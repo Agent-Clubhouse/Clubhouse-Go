@@ -230,7 +230,7 @@ The root-owner replacement regression waits for an actual teardown event before 
 | `CompanionSettledLayoutInvalidator` | arc_only | Weak `CompanionSettledHostViewController` pointer routing settled row media/detail height invalidations without retaining UIKit objects (#1313). |
 | `CompanionLayoutFrameSignal` | arc_only | Observable `UInt64` revision counter for layout-derived reading-frame notifications (#1313). |
 | `CompanionLayoutFrameSink` | arc_only | Value reading-frame maps/metrics (`Double`, `Bool`, `ClosedRange<Double>`) and weak pointers to ARC-only `CompanionReadingViewport`, `CompanionLayoutFrameSignal`, and `CompanionTranscriptViewportVisibility` (#1313). |
-| `CompanionSettledHostHeightObserver` | arc_only | Weak `CompanionSettledHostViewController` pointer and `UInt64` layout generation counter; no strong UIKit ownership or teardown work (#1313). |
+| `CompanionSettledHostHeightObserver` | arc_only | Weak `CompanionSettledHostViewController` pointer; no strong UIKit ownership or teardown work (#1313). |
 | `CompanionSettledHostBridge.Coordinator` | arc_only | `UInt64` standalone openURL token only (#1313). |
 | `CompanionSettledHostViewController` | main_actor | `UIViewController` owning the child `UIHostingController<CompanionSettledHostedRoot>`, VoiceOver focus observer token, and main-actor callbacks. Dismantle detaches child containment and removes the observer on MainActor; retains synthesized isolated teardown (#1313). |
 | `CompanionReadingBookmark` | arc_only | Reading-position values and Bool plus the reviewed ARC-only ReadingViewport; no UI objects or callback captures. |

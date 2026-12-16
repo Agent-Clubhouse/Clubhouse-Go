@@ -865,24 +865,35 @@ import Observation
 
     /// Synchronous cache lookup for already-fetched or local message image bytes so remounted
     /// settled rows render without a placeholder flash (Refs #1313).
-    func cachedImageData(_ image: CompanionMessageImage, target: CompanionTarget) -> Data? {
-        if let local = image.local { return local.data }
+    /// Synchronously returns the cached image byte container when already held locally or fetched remotely.
+    func cachedImageBytes(_ image: CompanionMessageImage, target: CompanionTarget) -> CompanionImageBytes? {
+        if let local = image.local { return local }
         guard let reference = image.mediaRef, richContentAvailable(for: target), host(for: target)?.connection.canOperate == true else { return nil }
-        return remoteImages[reference]?.data
+        return remoteImages[reference]
+    }
+
+    func cachedImageData(_ image: CompanionMessageImage, target: CompanionTarget) -> Data? {
+        cachedImageBytes(image, target: target)?.data
+    }
+
+    /// The byte container behind a message image: the phone's own copy, or the desktop's when its Rich chat content is on.
+    func imageBytes(_ image: CompanionMessageImage, target: CompanionTarget) async -> CompanionImageBytes? {
+        if let local = image.local { return local }
+        guard let reference = image.mediaRef, richContentAvailable(for: target), host(for: target)?.connection.canOperate == true else { return nil }
+        if let cached = remoteImages[reference] { return cached }
+        guard let content = try? await service.content(.image(reference), target: target), content.kind == "image",
+              let data = content.bytes else { return nil }
+        let box = CompanionImageBytes(data)
+        remoteImages[reference] = box
+        remoteImageOrder.removeAll { $0 == reference }
+        remoteImageOrder.append(reference)
+        while remoteImageOrder.count > 24 { remoteImages.removeValue(forKey: remoteImageOrder.removeFirst()) }
+        return box
     }
 
     /// The bytes behind a message image: the phone's own copy, or the desktop's when its Rich chat content is on.
     func imageData(_ image: CompanionMessageImage, target: CompanionTarget) async -> Data? {
-        if let local = image.local { return local.data }
-        guard let reference = image.mediaRef, richContentAvailable(for: target), host(for: target)?.connection.canOperate == true else { return nil }
-        if let cached = remoteImages[reference] { return cached.data }
-        guard let content = try? await service.content(.image(reference), target: target), content.kind == "image",
-              let data = content.bytes else { return nil }
-        remoteImages[reference] = .init(data)
-        remoteImageOrder.removeAll { $0 == reference }
-        remoteImageOrder.append(reference)
-        while remoteImageOrder.count > 24 { remoteImages.removeValue(forKey: remoteImageOrder.removeFirst()) }
-        return data
+        await imageBytes(image, target: target)?.data
     }
 
     private func messageImage(id: String, target: CompanionTarget) -> CompanionMessageImage? {

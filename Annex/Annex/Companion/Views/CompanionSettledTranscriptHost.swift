@@ -463,7 +463,6 @@ struct CompanionTranscriptRootLayout: Layout {
     // ARC-only teardown; reviewed in docs/isolated-deinit.md.
     nonisolated deinit {}
     weak var controller: CompanionSettledHostViewController? = nil
-    var layoutGeneration: UInt64 = 0
 
     func noteMeasuredHeight(_ height: CGFloat) {
         controller?.noteChildLayoutHeightChanged(height)
@@ -801,7 +800,12 @@ private struct CompanionSettledEnvironmentReader: View {
     private var cachedHeight: CGFloat = 0
     private var needsRemeasure: Bool = true
     private var pendingOuterResize: Bool = false
+    private var pendingLayoutInvalidation: Bool = false
+    private var needsChildLayoutSync: Bool = false
     private var accessibilityObserver: NSObjectProtocol?
+    #if DEBUG
+    private(set) var layoutInvalidationMeasureCount: Int = 0
+    #endif
     var onChildHeightChanged: (@MainActor () -> Void)?
     var onAccessibilityFocusInSettled: (@MainActor () -> Void)?
 
@@ -881,9 +885,11 @@ private struct CompanionSettledEnvironmentReader: View {
         super.viewDidLayoutSubviews()
         guard let hosting = hostingController else { return }
         let targetFrame = CGRect(origin: .zero, size: view.bounds.size)
-        if hosting.view.frame != targetFrame {
+        if hosting.view.frame != targetFrame || needsChildLayoutSync {
+            needsChildLayoutSync = false
             UIView.performWithoutAnimation {
                 hosting.view.frame = targetFrame
+                hosting.view.setNeedsLayout()
                 hosting.view.layoutIfNeeded()
             }
         }
@@ -916,10 +922,6 @@ private struct CompanionSettledEnvironmentReader: View {
         lastExpansionID = expansionID
         lastEnvironment = environment
         needsRemeasure = true
-        // Invalidate `CompanionSettledVStackLayout`'s height cache whenever environment or settled
-        // inputs change so environment-only updates (Dynamic Type, Bold Text, late file-stat chips,
-        // sender renames) remeasure at unchanged width instead of reusing stale row heights.
-        heightObserver.layoutGeneration &+= 1
 
         #if DEBUG
         CompanionSettledEnvironmentProbe.onHostUpdate?(revision)
@@ -997,20 +999,37 @@ private struct CompanionSettledEnvironmentReader: View {
         Task { @MainActor [weak self] in
             guard let self else { return }
             self.pendingOuterResize = false
+            if let hosting = self.hostingController, self.lastMeasuredWidth > 0 {
+                let targetFrame = CGRect(x: 0, y: 0, width: self.lastMeasuredWidth, height: self.cachedHeight)
+                if hosting.view.frame != targetFrame || self.needsChildLayoutSync {
+                    self.needsChildLayoutSync = false
+                    UIView.performWithoutAnimation {
+                        hosting.view.frame = targetFrame
+                        hosting.view.setNeedsLayout()
+                        hosting.view.layoutIfNeeded()
+                    }
+                }
+            }
             self.view.invalidateIntrinsicContentSize()
             self.onChildHeightChanged?()
         }
     }
 
     func invalidateChildLayout() {
-        heightObserver.layoutGeneration &+= 1
         needsRemeasure = true
-        // Defer remeasurement one main-actor turn so `@State` updates (e.g. an HTML thumbnail finishing
-        // inside a settled chip) commit to SwiftUI before `hosting.sizeThatFits` measures the new height.
+        guard !pendingLayoutInvalidation else { return }
+        pendingLayoutInvalidation = true
+        // Coalesce bursts of invalidation callbacks into one measurement on the next main-actor turn
+        // so `@State` updates (e.g. an HTML thumbnail finishing inside a settled chip) commit first.
         Task { @MainActor [weak self] in
-            guard let self, let hosting = self.hostingController else { return }
+            guard let self else { return }
+            self.pendingLayoutInvalidation = false
+            guard let hosting = self.hostingController else { return }
             let width = self.lastMeasuredWidth > 0 ? self.lastMeasuredWidth : self.view.bounds.width
             guard width > 0 else { return }
+            #if DEBUG
+            self.layoutInvalidationMeasureCount += 1
+            #endif
             let measured = hosting.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height
             if abs(measured - self.cachedHeight) >= 0.5 {
                 self.noteChildLayoutHeightChanged(measured)
@@ -1027,16 +1046,15 @@ private struct CompanionSettledEnvironmentReader: View {
         guard height >= 0, abs(height - cachedHeight) >= 0.5 else { return }
         cachedHeight = height
         needsRemeasure = true
-        if let hosting = hostingController, lastMeasuredWidth > 0 {
-            UIView.performWithoutAnimation {
-                hosting.view.frame = CGRect(x: 0, y: 0, width: lastMeasuredWidth, height: height)
-            }
-        }
+        needsChildLayoutSync = true
         scheduleOuterResize()
     }
 
     func teardown() {
         stopObservingAccessibilityFocus()
+        pendingOuterResize = false
+        pendingLayoutInvalidation = false
+        needsChildLayoutSync = false
         onChildHeightChanged = nil
         onAccessibilityFocusInSettled = nil
         heightObserver.controller = nil

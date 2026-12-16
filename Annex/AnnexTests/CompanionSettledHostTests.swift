@@ -1241,6 +1241,186 @@ import ClubhouseTransport
         XCTAssertEqual(mock.sentTexts, ["Please rerun the tests"],
                        "Retrying a failed settled user message must deliver the command through CompanionService.send")
     }
+
+    /// Regression for content-addressed image thumbnail cache: two images with the exact same `id`,
+    /// `mediaRef`, and byte length but different pixels must never collide in `decodedCache` (whether
+    /// mounted in a different chat/host or replacing an existing tile in place).
+    func testImageThumbnailCacheSeparatesSameIDAndEqualByteLengthDifferentPixels() async throws {
+        let redData = Self.makeSolidBMP(red: 235, green: 20, blue: 20)
+        let blueData = Self.makeSolidBMP(red: 20, green: 20, blue: 235)
+        XCTAssertEqual(redData.count, blueData.count, "Test images must have identical byte counts")
+        XCTAssertNotEqual(redData, blueData)
+
+        let sharedID = "same-image-\(UUID().uuidString)"
+        let sharedRef = "same-media-ref-\(UUID().uuidString)"
+        let redImage = CompanionMessageImage(
+            id: sharedID,
+            mediaRef: sharedRef,
+            name: "photo.bmp",
+            local: CompanionImageBytes(redData)
+        )
+        let blueImage = CompanionMessageImage(
+            id: sharedID,
+            mediaRef: sharedRef,
+            name: "photo.bmp",
+            local: CompanionImageBytes(blueData)
+        )
+
+        let (window, previous) = try makeKeyWindow(size: CGSize(width: 240, height: 240))
+        let host = UIHostingController(rootView: CompanionMessageImages(images: [redImage]))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey()
+        }
+
+        // Wait for the red image to decode and render on screen.
+        let redPixel = try await waitForRenderedCenterPixel(in: host.view, window: window) { $0.r > 180 && $0.b < 80 }
+        XCTAssertGreaterThan(redPixel.r, 180, "Initial tile must render red pixels (got \(redPixel))")
+        XCTAssertLessThan(redPixel.b, 80, "Initial tile must not be blue (got \(redPixel))")
+
+        // Case 1: Separate mount (e.g. another chat or computer) with the exact same id, mediaRef, and byte count.
+        let secondHost = UIHostingController(rootView: CompanionMessageImages(images: [blueImage]))
+        window.rootViewController = secondHost
+        let blueSeparatePixel = try await waitForRenderedCenterPixel(in: secondHost.view, window: window) { $0.b > 180 && $0.r < 80 }
+        XCTAssertGreaterThan(blueSeparatePixel.b, 180,
+                             "Separate image with same id, mediaRef, and byte count must render its own blue pixels (got \(blueSeparatePixel))")
+        XCTAssertLessThan(blueSeparatePixel.r, 80,
+                          "Separate image must never reuse stale red pixels from another image (got \(blueSeparatePixel))")
+
+        // Case 2: In-place replacement of the same tile from red -> blue with identical id, mediaRef, and byte count.
+        let inPlaceHost = UIHostingController(rootView: CompanionMessageImages(images: [redImage]))
+        window.rootViewController = inPlaceHost
+        _ = try await waitForRenderedCenterPixel(in: inPlaceHost.view, window: window) { $0.r > 180 && $0.b < 80 }
+        inPlaceHost.rootView = CompanionMessageImages(images: [blueImage])
+        let finalPixel = try await waitForRenderedCenterPixel(in: inPlaceHost.view, window: window) { $0.b > 180 && $0.r < 80 }
+        XCTAssertGreaterThan(finalPixel.b, 180, "In-place equal-length image replacement must render new blue pixels (got \(finalPixel))")
+        XCTAssertLessThan(finalPixel.r, 80)
+    }
+
+    /// Verifies a burst of `invalidateChildLayout()` callbacks within one main-actor turn coalesces
+    /// into a single `sizeThatFits` measurement on the child hosting controller.
+    func testInvalidateChildLayoutCoalescesBurstIntoSingleMeasurement() async throws {
+        let store = CompanionStore(service: SettledHostMockService())
+        let target = CompanionPreviewService.target
+        store.apply(.hosts(CompanionPreviewService.hosts(now: .now)))
+        await store.load(target)
+        let agent = try XCTUnwrap(store.agent(for: target))
+
+        store.apply(.timeline(target, items: [
+            .message(.init(id: "c-0", role: .user, text: "Earlier prompt")),
+            .message(.init(id: "c-1", role: .assistant, text: "Settled response")),
+            .message(.init(id: "c-2", role: .assistant, text: "Latest tail"))
+        ], sequence: 18_000, reset: true, sessionID: "coalesce-invalidations"))
+
+        let (window, previous) = try makeKeyWindow()
+        let host = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }.environment(\.scenePhase, .active))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+        }
+
+        try await pump(window, cycles: 25)
+        let settledVC = try XCTUnwrap(findSettledHostController(in: host))
+        let before = settledVC.layoutInvalidationMeasureCount
+        for _ in 0..<10 {
+            settledVC.invalidateChildLayout()
+        }
+        try await pump(window, cycles: 10)
+        XCTAssertEqual(settledVC.layoutInvalidationMeasureCount, before + 1,
+                       "A burst of 10 invalidateChildLayout() calls in one turn must coalesce into 1 measurement")
+    }
+
+    private func findSettledHostController(in root: UIViewController) -> CompanionSettledHostViewController? {
+        if let vc = root as? CompanionSettledHostViewController { return vc }
+        for child in root.children {
+            if let found = findSettledHostController(in: child) { return found }
+        }
+        return nil
+    }
+
+    private func waitForRenderedCenterPixel(
+        in view: UIView,
+        window: UIWindow,
+        predicate: ((r: UInt8, g: UInt8, b: UInt8)) -> Bool
+    ) async throws -> (r: UInt8, g: UInt8, b: UInt8) {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        var lastPixel: (r: UInt8, g: UInt8, b: UInt8) = (0, 0, 0)
+        while ContinuousClock.now < deadline {
+            window.layoutIfNeeded()
+            let bounds = view.bounds
+            if bounds.width > 0 && bounds.height > 0 {
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = 1
+                format.opaque = false
+                let snapshot = UIGraphicsImageRenderer(size: bounds.size, format: format).image { _ in
+                    view.drawHierarchy(in: bounds, afterScreenUpdates: true)
+                }
+                if let px = Self.sampleCenterPixel(of: snapshot) {
+                    lastPixel = px
+                    if predicate(px) { return px }
+                }
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTFail("Timed out waiting for expected rendered pixel; last center pixel was \(lastPixel)")
+        return lastPixel
+    }
+
+    private static func makeSolidBMP(red: UInt8, green: UInt8, blue: UInt8, width: Int = 16, height: Int = 16) -> Data {
+        let rowStride = ((width * 3 + 3) / 4) * 4
+        let pixelBytes = rowStride * height
+        let fileSize = 54 + pixelBytes
+        var data = Data(count: fileSize)
+        data[0] = 0x42; data[1] = 0x4D // "BM"
+        func writeU32(_ offset: Int, _ value: UInt32) {
+            var v = value.littleEndian
+            withUnsafeBytes(of: &v) { data.replaceSubrange(offset..<(offset + 4), with: $0) }
+        }
+        func writeU16(_ offset: Int, _ value: UInt16) {
+            var v = value.littleEndian
+            withUnsafeBytes(of: &v) { data.replaceSubrange(offset..<(offset + 2), with: $0) }
+        }
+        writeU32(2, UInt32(fileSize))
+        writeU32(10, 54) // pixel data offset
+        writeU32(14, 40) // BITMAPINFOHEADER size
+        writeU32(18, UInt32(width))
+        writeU32(22, UInt32(height))
+        writeU16(26, 1)  // planes
+        writeU16(28, 24) // 24-bit BGR
+        writeU32(34, UInt32(pixelBytes))
+        for y in 0..<height {
+            let rowStart = 54 + y * rowStride
+            for x in 0..<width {
+                let p = rowStart + x * 3
+                data[p] = blue
+                data[p + 1] = green
+                data[p + 2] = red
+            }
+        }
+        return data
+    }
+
+    private static func sampleCenterPixel(of image: UIImage) -> (r: UInt8, g: UInt8, b: UInt8)? {
+        guard let cgImage = image.cgImage, cgImage.width >= 4, cgImage.height >= 4 else { return nil }
+        let cropRect = CGRect(x: cgImage.width / 2 - 2, y: cgImage.height / 2 - 2, width: 4, height: 4)
+        guard let center = cgImage.cropping(to: cropRect) else { return nil }
+        var pixel: [UInt8] = [0, 0, 0, 0]
+        guard let context = CGContext(
+            data: &pixel,
+            width: 1,
+            height: 1,
+            bitsPerComponent: 8,
+            bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        context.draw(center, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        return (pixel[0], pixel[1], pixel[2])
+    }
 }
 
 // MARK: - Test Helpers
