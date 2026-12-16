@@ -12,31 +12,43 @@ extension EnvironmentValues {
     private static var observer: CFRunLoopObserver?
     static var isActive: Bool { observer != nil }
     private static var busySince: UInt64?
+    private static var busyCPU: UInt64?
     static func setActive(_ active: Bool) {
         if let observer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
-        observer = nil; busySince = nil
+        observer = nil; busySince = nil; busyCPU = nil
         guard active else { return }
         // Installation can happen inside an already-awake main-queue turn. Seed that
         // partial turn immediately; waiting for afterWaiting would miss its first stall.
         busySince = DispatchTime.now().uptimeNanoseconds
+        busyCPU = CompanionDetailedPerformance.enabled ? CompanionDetailedPerformance.mainCPU() : nil
         CompanionPerformance.resetActivity()
         let activities = CFRunLoopActivity.entry.rawValue | CFRunLoopActivity.beforeTimers.rawValue
             | CFRunLoopActivity.beforeSources.rawValue | CFRunLoopActivity.afterWaiting.rawValue
             | CFRunLoopActivity.beforeWaiting.rawValue | CFRunLoopActivity.exit.rawValue
         observer = CFRunLoopObserverCreateWithHandler(nil, activities, true, 0) { _, activity in
             MainActor.assumeIsolated {
+                guard UIApplication.shared.applicationState == .active else { busySince = nil; busyCPU = nil; return }
                 if activity == .beforeWaiting || activity == .exit {
                     if let start = busySince {
-                        busySince = nil
-                        CompanionPerformance.stall(milliseconds: Int((DispatchTime.now().uptimeNanoseconds - start) / 1_000_000))
+                        let clear = CompanionPerformance.clearBoundaryNanoseconds
+                        let cpuStart = clear > start ? CompanionPerformance.clearBoundaryCPU : busyCPU
+                        let cpu: UInt64? = CompanionDetailedPerformance.enabled ? cpuStart.map { previous in
+                            let now = CompanionDetailedPerformance.mainCPU(); return now >= previous ? now - previous : 0
+                        } : nil
+                        busySince = nil; busyCPU = nil
+                        CompanionPerformance.stall(milliseconds: Int((DispatchTime.now().uptimeNanoseconds - max(start, clear)) / 1_000_000), mainThreadMicroseconds: cpu)
                     }
                 } else if busySince == nil {
                     // A polling turn may process timers/sources without an afterWaiting
                     // callback. These phase callbacks do not add wakeups or a timer.
                     busySince = DispatchTime.now().uptimeNanoseconds
+                    busyCPU = CompanionDetailedPerformance.enabled ? CompanionDetailedPerformance.mainCPU() : nil
                     CompanionPerformance.resetActivity()
                 }
-                if activity == .beforeWaiting { CompanionPerformanceSampler.armIfNeeded() }
+                if activity == .beforeWaiting {
+                    CompanionDetailedPerformance.observeRedrawActivity()
+                    CompanionPerformanceSampler.armIfNeeded(); CompanionDetailedPerformance.armIfNeeded(); CompanionChatPerformance.diagnosticActivity()
+                }
             }
         }
         if let observer { CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes) }
@@ -123,13 +135,33 @@ private struct CompanionPerformanceLifecycle: ViewModifier {
                 CompanionPerformanceSampler.stop()
                 let batch = CompanionPerformance.capture(store: store, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled,
                                                          thermal: ProcessInfo.processInfo.thermalState.rawValue)
-                await CompanionPerformance.activate(false)
+                CompanionPerformance.pauseImmediately()
+                await CompanionDetailedPerformance.activate(false, store: store)
                 try? await CompanionPerformance.persist(batch)
-            } else { await CompanionPerformance.activate(true) }
+            } else {
+                await CompanionPerformance.recoverStorageIfNeeded()
+                guard !Task.isCancelled else { return }
+                await CompanionPerformance.activate(true)
+                guard !Task.isCancelled else { return }
+                await CompanionDetailedPerformance.configure(store: store)
+                guard !Task.isCancelled else { return }
+                await CompanionDetailedPerformance.activate(true, store: store)
+            }
         }
-        .onDisappear { CompanionPerformanceSampler.stop(); CompanionPerformanceRunLoop.setActive(false); Task { await CompanionPerformance.activate(false) } }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in CompanionPerformance.keyboardOpen = true }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in CompanionPerformance.keyboardOpen = false }
+        .onDisappear { CompanionPerformanceSampler.stop(); CompanionPerformanceRunLoop.setActive(false); CompanionPerformance.pauseImmediately(); Task { await CompanionDetailedPerformance.activate(false, store: store); await CompanionPerformance.activate(false) } }
+        .companionPerformanceKeyboard()
+    }
+}
+
+
+/// Shared with the mounted measurement harness, so keyboard sampling uses the
+/// production notification handlers without installing a second lifecycle owner.
+private struct CompanionPerformanceKeyboard: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in CompanionDetailedPerformance.keyboard(.keyboardBegin) }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in CompanionPerformance.keyboardOpen = true; CompanionDetailedPerformance.keyboard(.keyboardSettled) }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in CompanionPerformance.keyboardOpen = false; CompanionDetailedPerformance.keyboard(.keyboardHidden) }
     }
 }
 
@@ -145,14 +177,19 @@ private struct CompanionPerformanceChat: ViewModifier {
     func body(content: Content) -> some View {
         content.environment(\.companionPerformanceCounter, counter)
             .onChange(of: visible, initial: true) { _, value in
-                if value { CompanionPerformance.visibleTarget = target; CompanionPerformanceScreens.update(token, screen: .chat) }
-                else { CompanionPerformanceScreens.update(token, screen: nil); if CompanionPerformance.visibleTarget == target { CompanionPerformance.visibleTarget = nil; CompanionPerformanceSampler.stop() } }
+                if value {
+                    CompanionDetailedPerformance.willChangeVisibleChat(to: target)
+                    CompanionPerformance.visibleTarget = target; CompanionPerformanceScreens.update(token, screen: .chat)
+                    CompanionDetailedPerformance.openedVisibleChat(target)
+                }
+                else { CompanionPerformanceScreens.update(token, screen: nil); if CompanionPerformance.visibleTarget == target { CompanionDetailedPerformance.willChangeVisibleChat(to: nil); CompanionPerformance.visibleTarget = nil; CompanionPerformanceSampler.stop() } }
             }
-            .onDisappear { CompanionPerformanceScreens.update(token, screen: nil); if CompanionPerformance.visibleTarget == target { CompanionPerformance.visibleTarget = nil; CompanionPerformanceSampler.stop() } }
+            .onDisappear { CompanionPerformanceScreens.update(token, screen: nil); if CompanionPerformance.visibleTarget == target { CompanionDetailedPerformance.willChangeVisibleChat(to: nil); CompanionPerformance.visibleTarget = nil; CompanionPerformanceSampler.stop() } }
             .onReceive(NotificationCenter.default.publisher(for: CompanionPerformance.cleared)) { _ in CompanionPerformanceSampler.stop(); counter = nil; generation += 1 }
             .task(id: Admission(active: visible && phase == .active, generation: generation)) {
-                guard visible && phase == .active else { counter = nil; return }
+                guard !Task.isCancelled, visible && phase == .active else { counter = nil; return }
                 await CompanionPerformance.activate(true)
+                guard !Task.isCancelled else { return }
                 let resolved = await CompanionPerformance.open(target)
                 guard !Task.isCancelled else { return }
                 counter = resolved
@@ -174,6 +211,7 @@ struct CompanionPerformanceRow: ViewModifier {
 }
 
 extension View {
+    func companionPerformanceKeyboard() -> some View { modifier(CompanionPerformanceKeyboard()) }
     func companionPerformanceLifecycle(store: CompanionStore) -> some View { modifier(CompanionPerformanceLifecycle(store: store)) }
     func companionPerformanceChat(store: CompanionStore, target: CompanionTarget, visible: Bool, counter: Binding<AnnexPerformanceCounter?>) -> some View { modifier(CompanionPerformanceChat(store: store, target: target, visible: visible, counter: counter)) }
 }

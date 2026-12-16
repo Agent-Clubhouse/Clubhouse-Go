@@ -51,10 +51,14 @@ import ClubhouseTransport
             try await CompanionPerformance.withTestRecordingScope {
                 let previous = CompanionPerformance.testWorkspaceIngress
                 let previousEnabled = CompanionPerformance.enabled
+                let previousTransport = CompanionDetailedPerformance.testTransportAdmission
+                let transport = AnnexDetailedPerformanceAdmission.TestFixture()
+                CompanionDetailedPerformance.testTransportAdmission = transport
                 let ingress = AnnexPerformanceIngress()
                 CompanionPerformance.testWorkspaceIngress = ingress
                 defer {
-                    ingress.setActive(false)
+                    ingress.setActive(false); transport.setActive(false)
+                    CompanionDetailedPerformance.testTransportAdmission = previousTransport
                     CompanionPerformance.testWorkspaceIngress = previous
                     CompanionPerformance.enabled = previousEnabled
                 }
@@ -72,6 +76,30 @@ import ClubhouseTransport
         } catch {
             await foreign.finish()
             throw error
+        }
+    }
+
+    private func withIsolatedLogs(_ body: @MainActor (ForeignMainActorWork) async throws -> Void) async throws {
+        try await withOwnIngress { _, interloper in
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let base = AnnexPerformanceLog(directory: directory.appendingPathComponent("base"))
+            let detailed = AnnexDetailedPerformanceLog(directory: directory.appendingPathComponent("deep"))
+            CompanionPerformance.enabled = true
+            CompanionPerformance.useTestingLogs(base: base, detailed: detailed)
+            @MainActor func cleanup() async {
+                await CompanionPerformance.activate(false)
+                await interloper.apply()
+                try? await CompanionPerformance.clearAll()
+                await interloper.apply()
+                CompanionPerformance.useTestingLogs(base: nil, detailed: nil)
+                try? FileManager.default.removeItem(at: directory)
+            }
+            do {
+                try await CompanionPerformance.clearAll()
+                await interloper.apply()
+                try await body(interloper)
+            } catch { await cleanup(); throw error }
+            await cleanup()
         }
     }
 
@@ -125,7 +153,7 @@ import ClubhouseTransport
     }
 
     @Test func intervalCountsQuietLoopsAndBackgroundPausesWithoutContent() async throws {
-        try await withOwnIngress { _, interloper in
+        try await withIsolatedLogs { interloper in
         await interloper.apply()
             let store = CompanionStore(service: CompanionPreviewService())
             let target = CompanionTarget(hostID: "HOST_SECRET_912", projectID: "PROJECT_PRIVATE", agentID: "AGENT_SECRET_312")
@@ -175,7 +203,7 @@ import ClubhouseTransport
     }
 
     @Test func projectionOfAnUnopenedChatCannotPrepareACounterInsideBody() async throws {
-        try await withOwnIngress { _, interloper in
+        try await withIsolatedLogs { interloper in
         await interloper.apply()
             let store = CompanionStore(service: CompanionPreviewService())
             let a = CompanionTarget(hostID: "projection-host", projectID: "project", agentID: "open-a")
@@ -201,7 +229,7 @@ import ClubhouseTransport
     }
 
     @Test func firstRedrawAfterCaptureAndClearUsesFreshPreparedState() async throws {
-        try await withOwnIngress { _, interloper in
+        try await withIsolatedLogs { interloper in
         await interloper.apply()
             let store = CompanionStore(service: CompanionPreviewService())
             let target = CompanionTarget(hostID: "clear-host", projectID: "clear-project", agentID: "clear-agent")
@@ -220,7 +248,7 @@ import ClubhouseTransport
             await interloper.apply()
             try await CompanionPerformance.persist(stale)
             await interloper.apply()
-            #expect(try await AnnexPerformanceLog.shared.export().isEmpty)
+            #expect(try await CompanionPerformance.baseLog.export().isEmpty)
             await interloper.apply()
             original.redraw(.card)
             _ = store.transcriptTimelineRows(for: target, performanceCounter: original)
@@ -237,7 +265,7 @@ import ClubhouseTransport
     }
 
     @Test func streamingCounterBudgetOnAndOff() async throws {
-        try await withOwnIngress { _, interloper in
+        try await withIsolatedLogs { interloper in
         await interloper.apply()
             await CompanionPerformance.activate(true)
             await interloper.apply()
@@ -269,7 +297,7 @@ import ClubhouseTransport
         }
     }
     @Test func unrelatedTasksCannotAdmitCountersChangeActivityOrRecordStalls() async throws {
-        try await withOwnIngress { _, interloper in
+        try await withIsolatedLogs { interloper in
             let store = CompanionStore(service: CompanionPreviewService())
             let target = CompanionTarget(hostID: "owned-host", projectID: "owned-project", agentID: "owned-agent")
             defer { CompanionPerformance.visibleTarget = nil; store.stop() }

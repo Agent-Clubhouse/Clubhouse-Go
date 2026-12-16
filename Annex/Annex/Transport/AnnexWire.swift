@@ -67,6 +67,10 @@ nonisolated public struct AnnexEnvelope: Codable, Sendable, Equatable {
     public var iconReferencesEnabled: Bool? = nil
     /// Capabilities epoch bound to this authenticated socket, never supplied by wire JSON.
     public var controlEpoch: String? = nil
+    #if canImport(Darwin)
+    /// Local numeric performance receipt; never decoded from or encoded to the wire.
+    public var performanceReceipt: AnnexPerformanceReceipt? = nil
+    #endif
     private enum CodingKeys: String, CodingKey {
         case type, payload, seq, replayed, oldestAvailable, lastSeq, fromSeq, toSeq, count, epoch, tc
     }

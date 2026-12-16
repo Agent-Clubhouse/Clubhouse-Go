@@ -433,4 +433,31 @@ stored; its explicit empty nonisolated deinit only releases values. The writer i
 separate actor. App integration uses enums and value ViewModifiers, with no new
 actor-isolated class or change to existing class storage/captures.
 
+
+Detailed local diagnostics (#1276) adds `AnnexDiagnosticsCaptureFence` in the
+nonisolated Transport package. It owns an `NSLock` and a `UInt64` generation;
+all mutation/read access is locked. Its tokens retain that scalar fence owner,
+which retains no token, callback, task, UI object or file handle, so there is no
+cycle or thread-affine teardown. Its explicit empty nonisolated deinit only
+releases the lock. The single production fence is process-lifetime; internal
+constructors isolate fixture stores from each other's Clear probes. The detailed
+writer remains an actor, and its export file writer is a value holding a file
+handle with explicit finish/cancel on the owning off-main caller. No new
+actor-isolated app class or UI teardown waiver is added.
+
+`AnnexDetailedPerformanceAdmissionState` is a nonisolated transport owner. Its
+NSLock protects scalar admission state, opaque numeric identity metadata and a
+bounded value-record buffer. It retains no UI owner, callback, task or IO handle.
+Its empty nonisolated deinit requires no executor hop or teardown side effect;
+production owns one static instance and package fixtures own separate instances.
+
+`AnnexPerformanceReceipt` is an immutable nonisolated Sendable transport class,
+allocated only by enabled recorder admission. It holds locally minted numeric
+ordinal/time/size/epoch values and an ObjectIdentifier value, with no reference
+back to the admission state, UI, callback, task or file. Its empty nonisolated deinit
+has no side effect. An optional reference adds one pointer to in-memory event
+cases instead of copying the full receipt into every event while capture is off.
+The event is not Codable; conversation application discards this metadata rather
+than retaining it in transcript state or persistence.
+
 Stable per-scope `openURL` environment relay (#1264) adds `CompanionOpenURLRelay` and `CompanionOpenURLRelayBox` (both `main_actor_task`). `CompanionOpenURLRelay` holds value scope/state fields (`scope`, `presentationID`, `selected`, `fullEvent`, `details`, `detailsEpoch`, `detailsLoading`, `htmlState`, `roots`, `archiveRoots`), an `OSAllocatedUnfairLock<Bool>` (`retiredLock`) for synchronous nonisolated retirement marking, a weak `CompanionStore`, and three `nonisolated(unsafe)` optional action values (`actionStorage` built once in `init` capturing `self` weakly, plus `openExternalURL` and `rootPreview` updated synchronously on MainActor during `body(content:)` and cleared in `retire()`). No stored closure captures `CompanionContentPreviews` or any SwiftUI `@State`/`Binding` box, both `static contentPresenter` and `static fullEventPresenter` capture `relay` and `store` weakly so retained presenters never retain `relayBox` across unmount, and actions fail closed synchronously when retired or when `store` is released. `CompanionOpenURLRelayBox` holds only the active optional `CompanionOpenURLRelay`, retiring the old relay on scope change and in its nonisolated `deinit` synchronously calling `current?.markRetired()` before `Task { @MainActor [current] in current?.retire() }` so there is no one-turn opening window. Neither class emits an isolated deinit (#1129).
