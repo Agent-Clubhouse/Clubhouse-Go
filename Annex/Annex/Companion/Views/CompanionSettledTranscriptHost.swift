@@ -464,6 +464,12 @@ struct CompanionTranscriptRootLayout: Layout {
     nonisolated deinit {}
     weak var controller: CompanionSettledHostViewController? = nil
 
+    func acceptsLayoutWidth(_ width: CGFloat) -> Bool {
+        guard width > 0 else { return false }
+        guard let controller, controller.expectedLayoutWidth > 0 else { return true }
+        return abs(width - controller.expectedLayoutWidth) < 0.5
+    }
+
     func noteMeasuredHeight(_ height: CGFloat) {
         controller?.noteChildLayoutHeightChanged(height)
     }
@@ -528,6 +534,9 @@ struct CompanionSettledVStackLayout: Layout {
         cache.width = -1
         let totalHeight = y - bounds.minY
         MainActor.assumeIsolated {
+            // Ignore unconstrained-width intrinsic-sizing probes from `UIHostingController` so they
+            // never overwrite width-constrained settled row frames or cached height with single-line metrics.
+            guard heightObserver.acceptsLayoutWidth(bounds.width) else { return }
             sink.updateSettled(localFrames: localFrames)
             heightObserver.noteMeasuredHeight(totalHeight)
         }
@@ -797,6 +806,10 @@ private struct CompanionSettledEnvironmentReader: View {
     private var lastExpansionID: ObjectIdentifier?
     private var lastEnvironment: CompanionSettledEnvironmentSnapshot?
     private var lastMeasuredWidth: CGFloat = 0
+    var expectedLayoutWidth: CGFloat {
+        if lastMeasuredWidth > 0 { return lastMeasuredWidth }
+        return viewIfLoaded?.bounds.width ?? 0
+    }
     private var cachedHeight: CGFloat = 0
     private var needsRemeasure: Bool = true
     private var pendingOuterResize: Bool = false
@@ -832,7 +845,11 @@ private struct CompanionSettledEnvironmentReader: View {
             refs: refs
         )
         let hosting = UIHostingController(rootView: root)
-        hosting.sizingOptions = [.intrinsicContentSize, .preferredContentSize]
+        // Keep `.intrinsicContentSize` so UIKit/SwiftUI keeps accessibility and hit-testing geometry
+        // synchronized when settled rows resize dynamically (e.g. disclosure toggles), but omit
+        // `.preferredContentSize` and guard `placeSubviews` by `expectedLayoutWidth` so unconstrained
+        // intrinsic-size probes never overwrite width-constrained frames or cached height.
+        hosting.sizingOptions = [.intrinsicContentSize]
         hosting.safeAreaRegions = []
         hosting.view.backgroundColor = .clear
         Self.applyEnvironmentTraits(environment, to: hosting)
@@ -873,18 +890,12 @@ private struct CompanionSettledEnvironmentReader: View {
         #endif
     }
 
-    override func preferredContentSizeDidChange(forChildContentContainer container: any UIContentContainer) {
-        super.preferredContentSizeDidChange(forChildContentContainer: container)
-        guard container === hostingController else { return }
-        let nextHeight = container.preferredContentSize.height
-        if nextHeight > 0 {
-            noteChildLayoutHeightChanged(nextHeight)
-        }
-    }
-
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         guard let hosting = hostingController else { return }
+        if view.bounds.width > 0 {
+            lastMeasuredWidth = view.bounds.width
+        }
         let targetFrame = CGRect(origin: .zero, size: view.bounds.size)
         if hosting.view.frame != targetFrame || needsChildLayoutSync {
             needsChildLayoutSync = false

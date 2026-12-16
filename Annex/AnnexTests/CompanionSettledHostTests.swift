@@ -684,7 +684,24 @@ import ClubhouseTransport
         let widePromo = try XCTUnwrap(bookmark.viewport.frames["message:promo-11"])
         XCTAssertGreaterThanOrEqual(wideRow6.lowerBound, wideRow5.upperBound - 1, "Settled rows must not overlap after rotation/width change")
         XCTAssertGreaterThan(widePromo.lowerBound, wideRow6.upperBound, "Monotonic layout order must hold after width change")
+        XCTAssertLessThan(widePromo.lowerBound, afterPromo.lowerBound - 50,
+                          "Widening from 430 -> 760 must update recorded settled row positions (expectedLayoutWidth must not go stale)")
+        XCTAssertLessThan(widePromo.upperBound - widePromo.lowerBound, (afterPromo.upperBound - afterPromo.lowerBound) - 10,
+                          "Widening from 430 -> 760 must update recorded settled row height as wrapped lines flatten")
         XCTAssertEqual(resizeUpdateCount, 0, "Width/rotation resize must not loop back into settled-host rootView updates")
+
+        // Narrow again (split-view / compact width) and verify recorded frames expand back cleanly.
+        window.frame = CGRect(x: 0, y: 0, width: 320, height: 760)
+        try await pump(window, cycles: 25)
+        let narrowRow5 = try XCTUnwrap(bookmark.viewport.frames["message:promo-5"])
+        let narrowRow6 = try XCTUnwrap(bookmark.viewport.frames["message:promo-6"])
+        let narrowPromo = try XCTUnwrap(bookmark.viewport.frames["message:promo-11"])
+        XCTAssertGreaterThanOrEqual(narrowRow6.lowerBound, narrowRow5.upperBound - 1, "Settled rows must not overlap after narrowing width")
+        XCTAssertGreaterThan(narrowPromo.lowerBound, widePromo.lowerBound + 50,
+                             "Narrowing from 760 -> 320 must update recorded settled row positions downward")
+        XCTAssertGreaterThan(narrowPromo.upperBound - narrowPromo.lowerBound, (widePromo.upperBound - widePromo.lowerBound) + 10,
+                             "Narrowing from 760 -> 320 must update recorded settled row height as lines re-wrap")
+        XCTAssertEqual(resizeUpdateCount, 0, "Narrowing resize must not loop back into settled-host rootView updates")
     }
 
     // MARK: - 7. Review Regression Tests (Failing-First on 3259aa347)
@@ -1338,6 +1355,14 @@ import ClubhouseTransport
     /// settled row bodies) and `CompanionPerformance.mountedRows`, while streaming chunks in the live
     /// tail do not trigger settled host updates.
     func testSettledHostAndRowBodiesReportToPerformanceCounter() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("settled-perf-\(UUID().uuidString)", isDirectory: true)
+        let baseLog = AnnexPerformanceLog(directory: tempDir.appendingPathComponent("base", isDirectory: true))
+        let detailedLog = AnnexDetailedPerformanceLog(directory: tempDir.appendingPathComponent("detailed", isDirectory: true))
+        let previousPerfEnabled = CompanionPerformance.enabled
+        let previousIngress = CompanionPerformance.testWorkspaceIngress
+        CompanionPerformance.testWorkspaceIngress = AnnexPerformanceIngress()
+        CompanionPerformance.useTestingLogs(base: baseLog, detailed: detailedLog)
+        CompanionPerformance.enabled = true
         await CompanionPerformance.activate(true)
         let store = CompanionStore(service: SettledHostMockService())
         let target = CompanionPreviewService.target
@@ -1362,11 +1387,14 @@ import ClubhouseTransport
         }.environment(\.scenePhase, .active))
         window.rootViewController = host
         window.makeKeyAndVisible()
-        let previousPerfEnabled = CompanionPerformance.enabled
         defer {
             CompanionSettledEnvironmentProbe.onHostUpdate = nil
+            CompanionPerformance.useTestingLogs(base: nil, detailed: nil)
+            CompanionPerformance.testWorkspaceIngress?.setActive(false)
+            CompanionPerformance.testWorkspaceIngress = previousIngress
             CompanionPerformance.enabled = previousPerfEnabled
             window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+            try? FileManager.default.removeItem(at: tempDir)
         }
 
         try await pump(window, cycles: 35)
@@ -1389,9 +1417,13 @@ import ClubhouseTransport
         XCTAssertGreaterThan(streamRecord.redraws[AnnexPerformanceRecord.Part.card.rawValue], 0,
                              "Live tail streaming card bodies must still report .card redraws")
 
-        // Promoting a new row into settled must trigger a settled host update and report both .transcript and .card.
-        let revisionBeforePromotion = counter.redrawRevision
+        // Finish the turn so it settles, then start a new turn so `perf-live` promotes into settled
+        // and triggers a settled host update reporting both `.transcript` and `.card`.
         store.apply(.streamFinished(target, messageID: "perf-live", sequence: 19_010))
+        try await pump(window, cycles: 12)
+        _ = counter.take()
+        hostUpdates = 0
+        let revisionBeforePromotion = counter.redrawRevision
         store.apply(.upsert(target, .message(.init(id: "perf-next", role: .assistant, text: "Next turn", isStreaming: true)), sequence: 19_011))
         try await pump(window, cycles: 15)
         XCTAssertGreaterThan(hostUpdates, 0, "Promotion into settled must update the settled host")

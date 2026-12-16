@@ -591,7 +591,7 @@ import UIKit
             return XCTFail("Expected a visible hittable settled Reading marker while streaming")
         }
         let expectedPrefix = String(settledMarker.label.prefix(20))
-        UIPasteboard.general.string = ""
+        UIPasteboard.general.string = "SENTINEL_BEFORE_COPY"
         let copyAction = app.buttons["Copy message"]
         var appeared = false
         for _ in 0..<3 {
@@ -603,9 +603,17 @@ import UIKit
         }
         XCTAssertTrue(appeared, "Long-pressing a settled message while a reply streams must present the Copy message context menu")
         copyAction.tap()
-        XCTAssertTrue(waitFor(settledMarker, NSPredicate { _, _ in
-            (UIPasteboard.general.string ?? "").contains(expectedPrefix)
-        }, timeout: 5), "Tapping Copy message on a settled row while streaming must write the message text to the pasteboard")
+        XCTAssertTrue(copyAction.waitForNonExistence(timeout: 3), "Copy message context menu must dismiss after tapping")
+        // Verify pasteboard contents by pasting inside the same app (avoids the cross-process iOS paste prompt).
+        let composer = element(app, "companion-composer")
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        openSoftwareKeyboard(composer, in: app)
+        let pasteItem = app.menuItems["Paste"]
+        _ = pasteItem.waitForExistence(timeout: 1)
+        waitAndTap(composer, until: pasteItem, timeout: 3, "The composer offers Paste after Copy message")
+        pasteItem.tap()
+        XCTAssertTrue(waitFor(composer, NSPredicate(format: "value CONTAINS %@", expectedPrefix), timeout: 5),
+                      "Tapping Copy message on a settled row while streaming must copy the settled message text to the pasteboard")
     }
 
     func testSettledRowRealTapsOpenImageLinkDisclosureAndRetryFailedSend() {

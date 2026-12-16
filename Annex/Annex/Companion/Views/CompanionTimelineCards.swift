@@ -512,8 +512,14 @@ struct CompanionToolCard: View, Equatable {
                 header
                 if tool.awaitsApproval { detail }
                 else if let result = tool.output, !result.isEmpty {
-                    Button { expansion.open = !expanded } label: { Label(expanded ? "Hide output" : "Show output", systemImage: expanded ? "chevron.up" : "chevron.down") }
-                        .font(.caption).accessibilityIdentifier("companion-tool-toggle-\(tool.id)")
+                    Button {
+                        var transaction = Transaction()
+                        transaction.disablesAnimations = true
+                        withTransaction(transaction) { expansion.open = !expanded }
+                    } label: { Label(expanded ? "Hide output" : "Show output", systemImage: expanded ? "chevron.up" : "chevron.down") }
+                        .font(.caption)
+                        .transaction { $0.disablesAnimations = true }
+                        .accessibilityIdentifier("companion-tool-toggle-\(tool.id)")
                     if expanded { detail }
                     else { Text(tool.outputPreview).font(.caption.monospaced()).lineLimit(2).accessibilityIdentifier("companion-tool-preview-\(tool.id)") }
                 }
