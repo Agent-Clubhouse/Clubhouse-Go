@@ -4,67 +4,13 @@ import WebKit
 @testable import ClubhouseGo
 
 @MainActor final class CompanionHTMLLivenessTests: XCTestCase {
-    /// The first page in a test process pays for launching WebKit's WebContent, Networking and GPU processes plus
-    /// compiling the first content rule list (up to ~17 s on a loaded hosted runner). Warm those up once in a plain
-    /// attached `WKWebView` outside `Coordinator`'s 15-second setup watchdog so tests measure liveness budgets rather
-    /// than cold simulator XPC launch (#975, #1144).
-    private static var webKitLaunched = false
-
     override func setUp() async throws {
         try await super.setUp()
-        guard !Self.webKitLaunched else { return }
-        let ruleID = "companion-html-warmup-\(UUID().uuidString)"
-        let ruleURL = URL(string: "\(CompanionHTMLPreviewPolicy.scheme)://warmup/document")!
-        _ = try await WKContentRuleListStore.default().compileContentRuleList(
-            forIdentifier: ruleID,
-            encodedContentRuleList: try CompanionHTMLPreviewPolicy.rules(remote: false, documentURL: ruleURL)
-        )
-        defer { WKContentRuleListStore.default().removeContentRuleList(forIdentifier: ruleID) { _ in } }
-        let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
-        let view = WKWebView(frame: .zero, configuration: configuration)
-        let unmount = try await mount(view)
-        let observer = PlainWebKitWarmupObserver()
-        view.navigationDelegate = observer
-        defer { view.navigationDelegate = nil; view.stopLoading(); unmount(); withExtendedLifetime(observer) {} }
-        view.loadHTMLString("<!doctype html><p>WebKit launch warm-up</p>", baseURL: nil)
-        await waitForCondition(timeout: 45, "WebKit cold launch warm-up finished") { observer.finished || observer.failure != nil }
-        if let failure = observer.failure {
-            XCTFail("WebKit cold launch warm-up failed: \(failure)")
-            throw URLError(.cannotLoadFromNetwork)
-        }
-        XCTAssertTrue(observer.finished, "WebKit cold launch warm-up did not finish")
-        _ = try await view.evaluateJavaScript("true")
-        Self.webKitLaunched = true
+        try await CompanionHTMLWebKitTestSupport.warmUpIfNeeded(in: self)
     }
 
-    private func connectedWindowScene() async throws -> UIWindowScene {
-        await waitForCondition(timeout: 10, "window scene connected") {
-            UIApplication.shared.connectedScenes.contains { $0 is UIWindowScene }
-        }
-        return try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-    }
-
-    /// Attaches the test `WKWebView` to a key `UIWindow` matching the real preview sheet, so iOS 26.5 WebKit does
-    /// not mark the unattached WebContent process freezable or idle-exit the GPU process mid-test.
     private func mount(_ view: WKWebView) async throws -> @MainActor () -> Void {
-        let scene = try await connectedWindowScene()
-        let previous = scene.windows.first(where: \.isKeyWindow)
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
-        let host = UIViewController()
-        host.view.backgroundColor = .white
-        view.frame = host.view.bounds
-        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        host.view.addSubview(view)
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        return {
-            view.removeFromSuperview()
-            window.isHidden = true
-            window.rootViewController = nil
-            previous?.makeKey()
-        }
+        try await CompanionHTMLWebKitTestSupport.mount(view, in: self)
     }
 
     func testDelayedIsolationSetupDoesNotConsumeContentResponseBudget() async throws {
@@ -276,22 +222,6 @@ import WebKit
             try? await Task.sleep(for: .milliseconds(20))
         }
         return predicate()
-    }
-}
-
-@MainActor private final class PlainWebKitWarmupObserver: NSObject, WKNavigationDelegate {
-    private(set) var finished = false
-    private(set) var failure: String?
-    nonisolated deinit {}
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { finished = true }
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
-        failure = "didFail: \(error.localizedDescription)"
-    }
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
-        failure = "didFailProvisional: \(error.localizedDescription)"
-    }
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        failure = "WebContent terminated during warm-up"
     }
 }
 

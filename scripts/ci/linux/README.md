@@ -54,7 +54,7 @@ so its existing test-step limits and historical worst-case guards are retained.
 | Hosted | 23.95 / 18.43 min | 42 / 25 | 34 / 22 |
 | iPad hosted | No recent successful sample | 38 / 25 | 35 / 25 |
 | iPad smoke | 10.62 / 7.07 min | 25 / 12 | 22 / 12 |
-| Swift packages | 8.48 min | 20 | 12 |
+| Swift packages | 8.48 min | 20 | 20 (lowered to 12 in #941; restored to 20 in #1304) |
 
 The hosted advisory runtime observation shrinks from six to two minutes; observed
 successful probes finished in about 32 seconds. Job limits still include setup,
@@ -65,9 +65,9 @@ of a successful job. Actual Mac minutes saved are reported from the PR/main run,
 not inferred from timeout reductions.
 
 Current successful-run Mac test-runtime savings: **0 minutes**, because native
-coverage still requires the duplicate tests. The package timeout cap saves up to
-eight minutes on a timed-out PR package job; this is not a steady-state runtime
-claim. The required Linux preflight can avoid starting the Mac package job on a
+coverage still requires the duplicate tests. The package timeout cap was lowered
+from 20 to 12 minutes in #941 and later restored to 20 minutes in #1304 after
+passing package jobs approached 12 minutes. The required Linux preflight can avoid starting the Mac package job on a
 portable regression. The broader portable closure is proven independently before duplicate Mac tests
 can be removed with a validated coverage union. No successful-run Mac speedup is
 claimed merely because Linux now executes more tests.
