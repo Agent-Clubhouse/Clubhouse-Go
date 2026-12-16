@@ -222,6 +222,8 @@ The root-owner replacement regression waits for an actual teardown event before 
 | `CompanionPreviewService` | arc_only | Boolean flags and Sendable AsyncStream continuation; no UI object/callback fields. #810 removes the retired v1 fixture String/Set/receipt dictionary. Current v2 fixtures retain only their reviewed Sendable value evidence; no UI, transport, process, session or callback owners. Existing ARC-only teardown/capture policy remains. |
 | `CompanionPreviewTerminalChannel` | arc_only | Value scope/text/size and Sendable stream continuation; no UI fields. |
 | `CompanionReadingSeed` | arc_only | Immutable opening values only: Bool, Int and optional String. Constructor Store/target are not retained; no UI handle, task, callback or mutable ScrollPosition. StateObject computes once per mounted target. |
+| `CompanionTranscriptLiveSnapshots` | arc_only | Sendable `CompanionDeferredMarkdown.ScopedPresentation` value and Observation registrar only; no tasks, callbacks or UIKit objects. |
+| `CompanionTranscriptSectionCache` | arc_only | Pure Sendable value snapshot fields (`UInt64` section/row revisions, `[CompanionTimelineEntry]`, `Bool`, optional `String`/`CompanionTarget`/`CompanionTranscriptEntryState`, `CompanionCapabilities`, `[String]`, `[String: String]`, `[String: RowSnapshot]`); no tasks, callbacks, Observation registrar or UIKit objects. |
 | `CompanionReadingBookmark` | arc_only | Reading-position values and Bool plus the reviewed ARC-only ReadingViewport; no UI objects or callback captures. |
 | `CompanionReadingViewport` | arc_only | Numeric SwiftUI/UIKit geometry snapshots and a bounded restoration value (UUIDs, numeric target/time/attempts, closed outcome); no SwiftUI scroll handles, tasks, UI objects or callbacks. UIKit publishes only value metrics here, never a view/delegate reference. |
 | `CompanionReadingTouchObserver.Anchor` | main_actor | UIKit window/recognizer attachment and a view callback require main-thread teardown. |
@@ -421,5 +423,16 @@ leg's peer is closed exactly once, its timers are cancelled and its hooks cleare
 shutdown releases the primary leg, CallKit and audio. Only CompanionRuntime's reviewed surface and deinit body change.
 
 Narrowly observed root settings (#1204) add `CompanionRootSettings` (`main_actor_task`: five `Bool` values, `UserDefaults`, and an optional `nonisolated(unsafe)` MainActor Sendable `observerCleanup` closure written once in `init` and cleared in `stop()`; its nonisolated `deinit` transfers `observerCleanup` by value into `Task { @MainActor in ... }` to remove its `NotificationCenter` observer without capturing `self`). `CompanionRuntime` adds `rootSettings` and retains it in its deferred MainActor cleanup task, calling `rootSettings.stop()` right after `terminationCleanup?()` before any await. `CompanionStore` adds one value-only `Bool` (`hasHosts`).
+
+Local performance logging (#1270) adds `AnnexPerformanceIngress` in the nonisolated
+Transport package. Its NSLock guards a Bool and numeric-only Workspace value
+(counts and Timing scalars). It owns no callback, task, UI object or disk handle;
+its explicit empty nonisolated deinit performs no teardown. `AnnexPerformanceCounter` is also a nonisolated Transport class with MainActor-only
+methods: it stores an opaque numeric key, Bool, numeric count/timing arrays and bounded
+closed-schema stall values. Its buffers are prepared at chat opening and replaced
+only during interval capture. No UI, callback, task, transport or teardown owner is
+stored; its explicit empty nonisolated deinit only releases values. The writer is a
+separate actor. App integration uses enums and value ViewModifiers, with no new
+actor-isolated class or change to existing class storage/captures.
 
 Stable per-scope `openURL` environment relay (#1264) adds `CompanionOpenURLRelay` and `CompanionOpenURLRelayBox` (both `main_actor_task`). `CompanionOpenURLRelay` holds value scope/state fields (`scope`, `presentationID`, `selected`, `fullEvent`, `details`, `detailsEpoch`, `detailsLoading`, `htmlState`, `roots`, `archiveRoots`), an `OSAllocatedUnfairLock<Bool>` (`retiredLock`) for synchronous nonisolated retirement marking, a weak `CompanionStore`, and three `nonisolated(unsafe)` optional action values (`actionStorage` built once in `init` capturing `self` weakly, plus `openExternalURL` and `rootPreview` updated synchronously on MainActor during `body(content:)` and cleared in `retire()`). No stored closure captures `CompanionContentPreviews` or any SwiftUI `@State`/`Binding` box, both `static contentPresenter` and `static fullEventPresenter` capture `relay` and `store` weakly so retained presenters never retain `relayBox` across unmount, and actions fail closed synchronously when retired or when `store` is released. `CompanionOpenURLRelayBox` holds only the active optional `CompanionOpenURLRelay`, retiring the old relay on scope change and in its nonisolated `deinit` synchronously calling `current?.markRetired()` before `Task { @MainActor [current] in current?.retire() }` so there is no one-turn opening window. Neither class emits an isolated deinit (#1129).

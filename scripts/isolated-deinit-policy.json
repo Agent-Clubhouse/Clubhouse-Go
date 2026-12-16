@@ -157,7 +157,7 @@
           "justCreatedContext": "CompanionCreatedContext ?",
           "wakeMessageChoices": "[ CompanionTarget : CompanionWakeChoice ]",
           "pendingPolicyUpdates": "[ CompanionTarget : PendingPolicyUpdate ]",
-          "confirmedFileStats": "[ CompanionFileStatScope : Set < String > ]",
+          "confirmedFileStats": "[ CompanionFileStatScope : Set < CompanionRawPath > ]",
           "fileStatClock": "UInt64",
           "fileStatContexts": "[ CompanionTarget : CompanionFileStatContext ]",
           "fileStatPairingsInFlight": "Set < String >",
@@ -1293,6 +1293,53 @@
         "storageMacros": []
       }
     },
+    "CompanionTranscriptLiveSnapshots": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Views/CompanionConversationView.swift",
+      "reason": "Sendable CompanionDeferredMarkdown.ScopedPresentation value and Observation registrar only; no tasks, callbacks, or UIKit objects.",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "scoped": "CompanionDeferredMarkdown . ScopedPresentation"
+        },
+        "storageMacros": [
+          "@ Observable"
+        ]
+      }
+    },
+    "CompanionTranscriptSectionCache": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Views/CompanionConversationView.swift",
+      "reason": "Pure Sendable value snapshot fields (UInt64 section/row revisions, CompanionTimelineEntry array, Bool, optional String/Target/EntryState, Capabilities, String arrays/dictionaries, and Sendable RowSnapshot values); no tasks, callbacks, Observation registrar, or UIKit objects.",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {
+          "CompanionTranscriptSectionCache.RowSnapshot": {
+            "approvalQueuePosition": "String ?",
+            "entry": "CompanionTimelineEntry",
+            "id": "String",
+            "removesTopPadding": "Bool",
+            "revision": "UInt64",
+            "showsContentHint": "Bool"
+          }
+        },
+        "properties": {
+          "entries": "[ CompanionTimelineEntry ]",
+          "entryCapabilities": "CompanionCapabilities",
+          "entryState": "CompanionTranscriptEntryState ?",
+          "hintRowID": "String ?",
+          "nextRowRevision": "UInt64",
+          "queuePositions": "[ String : String ]",
+          "removesLeadingTopPadding": "Bool",
+          "revision": "UInt64",
+          "rowOrder": "[ String ]",
+          "rowSnapshots": "[ String : RowSnapshot ]",
+          "target": "CompanionTarget ?"
+        },
+        "storageMacros": []
+      }
+    },
     "CompanionProviderV2Flow": {
       "policy": "main_actor",
       "source": "Annex/Annex/Companion/Domain/CompanionProviderV2Flow.swift",
@@ -1486,7 +1533,7 @@
         "properties": {
           "chrome": "CompanionConversationChrome",
           "completedToolFileImages": "[ String : [ String ] ]",
-          "completedToolFilePaths": "[ String : [ String ] ]",
+          "storedCompletedToolFilePaths": "[ String : [ String ] ]",
           "completedToolOutputs": "[ String : String ]",
           "decisionState": "CompanionConversationDecisionState",
           "hasDuplicateToolIDs": "Bool",
@@ -1982,13 +2029,13 @@
         "properties": {
           "actionStorage": "OpenURLAction ?",
           "archiveRoots": "CompanionContentRoots ?",
-          "details": "[ String : CompanionContentChipDetails ]",
           "detailsEpoch": "UUID",
           "detailsLoading": "Bool",
           "fullEvent": "CompanionEventReference ?",
           "htmlState": "CompanionHTMLThumbnailState",
           "openExternalURL": "OpenURLAction ?",
           "presentationID": "UUID",
+          "rawDetails": "[ CompanionRawPath : CompanionContentChipDetails ]",
           "retiredLock": "OSAllocatedUnfairLock < Bool >",
           "rootPreview": "CompanionRootContentPreviewAction ?",
           "roots": "CompanionContentRoots",

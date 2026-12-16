@@ -104,6 +104,18 @@ nonisolated enum CompanionChatActivity {
         return "\(index + 1) of \(pending.count)"
     }
 
+    /// Precomputed `"i of n"` badges for all pending approvals when several are waiting, else empty (#1229).
+    static func approvalQueuePositions(in items: [CompanionTimelineItem]) -> [String: String] {
+        let pending = pendingApprovals(in: items)
+        guard pending.count > 1 else { return [:] }
+        var positions: [String: String] = [:]
+        positions.reserveCapacity(pending.count)
+        for (index, approval) in pending.enumerated() {
+            positions[approval.id] = "\(index + 1) of \(pending.count)"
+        }
+        return positions
+    }
+
     /// m:ss, as the desktop's `formatElapsed`.
     static func elapsed(_ interval: TimeInterval) -> String {
         let seconds = max(0, Int(interval))

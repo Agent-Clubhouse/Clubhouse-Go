@@ -10,6 +10,8 @@
     static var recordFooterAvailableHeight: ((CompanionTarget, Double) -> Void)?
     static var tracePendingDecisions = false
     static var recordMessage: ((String) -> Void)?
+    /// Fires when the settled-prefix transcript section evaluates its body (#1229).
+    static var recordSettledSection: ((CompanionTarget, Int) -> Void)?
     /// A row's content links body: they follow the conversation's content presenter (#1127).
     static var recordContentLinks: (() -> Void)?
     /// The conversation content previews modifier body (Refs #1239).

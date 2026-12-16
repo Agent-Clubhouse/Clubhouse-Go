@@ -146,7 +146,7 @@ private struct CompanionArchivedSessionView: View {
         case .row(.routed(let message, let index)):
             CompanionRoutedFragmentView(message: message, index: index, expansion: store.transcriptExpansion(for: target, sessionID: session.id))
         case .slice(let message, let slice):
-            CompanionMessageView(message: message, canRetry: false, retry: {}, slice: slice, expansion: store.transcriptExpansion(for: target, sessionID: session.id))
+            CompanionMessageView(message: message, slice: slice, expansion: store.transcriptExpansion(for: target, sessionID: session.id))
             if slice.isLast && message.role == .assistant {
                 CompanionContentLinks(references: CompanionContentReference.references(in: .message(message)))
             }
@@ -156,7 +156,7 @@ private struct CompanionArchivedSessionView: View {
     @ViewBuilder private func archiveItem(_ item: CompanionTimelineItem) -> some View {
         switch item {
         case .message(let message):
-            CompanionMessageView(message: archived(message), canRetry: false, retry: {}, expansion: store.transcriptExpansion(for: target, sessionID: session.id))
+            CompanionMessageView(message: archived(message), expansion: store.transcriptExpansion(for: target, sessionID: session.id))
             CompanionContentLinks(references: CompanionContentReference.references(in: item))
         case .tool(let tool):
             CompanionToolCard(tool: tool, expansion: store.transcriptExpansion(for: target, sessionID: session.id).state(key: "tool:\(tool.id)"))

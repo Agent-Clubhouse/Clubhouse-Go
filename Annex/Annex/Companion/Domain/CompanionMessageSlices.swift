@@ -200,6 +200,48 @@ enum CompanionTimelineEntry: Identifiable, Equatable, Sendable {
         case .slice(_, let slice): slice.isLast
         }
     }
+    /// True when this entry belongs to an actively streaming message or an awaiting deferred slice (#1229).
+    var isStreamingEntry: Bool {
+        switch self {
+        case .row(.item(.message(let message))): message.isStreaming
+        case .slice(let message, let slice): message.isStreaming || slice.awaitingUpdate
+        default: false
+        }
+    }
+    /// Structural identity projection for the single transcript `ForEach` (#1229).
+    /// Strips volatile streaming text, timestamps, and deferred Markdown blocks from actively
+    /// streaming assistant slices while preserving row identity, metadata, images, and slice layout
+    /// flags so streaming chunks never re-evaluate settled rows or remount any row across a section
+    /// boundary.
+    var structuralNormalized: Self {
+        guard isStreamingEntry, case .slice(let message, let slice) = self else { return self }
+        var normalizedMessage = message
+        normalizedMessage.text = ""
+        normalizedMessage.timestamp = nil
+        normalizedMessage.isStreaming = true
+        let normalizedSlice = CompanionMessageSlice(
+            id: slice.id,
+            index: slice.index,
+            isLast: slice.isLast,
+            continuesBlock: slice.continuesBlock,
+            blocks: [],
+            awaitingUpdate: true
+        )
+        return .slice(normalizedMessage, normalizedSlice)
+    }
+    /// The approval identifier when this entry renders a single approval card, else nil (#1229).
+    var approvalID: String? {
+        if case .row(.item(.approval(let approval))) = self { return approval.id }
+        return nil
+    }
+    /// Preserves raw UTF-8 file-target distinctions across cached section/row equality gates (#1229).
+    func hasRawEqualFileInputs(to other: Self) -> Bool {
+        switch (self, other) {
+        case (.row(let a), .row(let b)): a.hasRawEqualFileInputs(to: b)
+        case (.slice(let a, _), .slice(let b, _)): a.hasRawEqualFileInputs(to: b)
+        default: false
+        }
+    }
 
     /// Agent replies and activity become one entry per slice; everything else stays one entry per row.
     static func entries(for rows: [CompanionTimelineRow], budget: Int = CompanionMessageSlices.defaultBudget, deferred: CompanionDeferredMarkdown.Presentation? = nil, intent: CompanionStreamRenderIntent? = nil) -> [CompanionTimelineEntry] {

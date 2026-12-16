@@ -1,4 +1,5 @@
 import SwiftUI
+import ClubhouseTransport
 
 extension EnvironmentValues {
     @Entry var companionComposerFitsGrantFooter = false
@@ -7,6 +8,7 @@ extension EnvironmentValues {
 
 /// Footer measurements stay out of the conversation's observation boundary, just like draft edits.
 struct CompanionConversationGrantFooter<Composer: View>: View {
+    @Environment(\.companionPerformanceCounter) private var performanceCounter
     @Bindable var store: CompanionStore
     let target: CompanionTarget
     let maximumHeight: CGFloat
@@ -34,6 +36,7 @@ struct CompanionConversationGrantFooter<Composer: View>: View {
     }
 
     var body: some View {
+        let _ = performanceCounter?.redraw(.footer)
         #if DEBUG
         let _ = CompanionConversationBuildProbe.recordChrome?(.grantFooter, target)
         let _ = CompanionConversationBuildProbe.recordFooterAvailableHeight?(target, Double(maximumHeight))
