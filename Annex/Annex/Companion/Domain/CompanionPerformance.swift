@@ -41,8 +41,8 @@ import ClubhouseTransport
         return try await $testRecordingOwner.withValue(owner) { try await operation() }
     }
     private static var testOwnsCurrentRecording: Bool {
-        // Red-proof variant deliberately preserves the former process-wide admission.
-        return true
+        guard let owner = activeTestRecordingOwner else { return true }
+        return owner == testRecordingOwner
     }
     #endif
     private static var workspaceIngress: AnnexPerformanceIngress {
