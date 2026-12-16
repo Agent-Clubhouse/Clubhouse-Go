@@ -438,7 +438,11 @@ extension EnvironmentValues {
     private var hasSettled: Bool = false
     private var hasTail: Bool = false
     private var pendingNotify: Bool = false
-    private var pendingNotifySignal: Bool = false
+    /// Whether the queued post-layout task should bump `signal` on wake.
+    private var pendingWake: Bool = false
+    /// Whether a layout update requiring `handleReadingFramesUpdated` has not yet been claimed
+    /// by either `handleReadingFramesUpdated` or a synchronous consumer (`jump`).
+    private var hasUnhandledSignalUpdate: Bool = false
     private var pendingFrames: [String: ClosedRange<Double>]? = nil
     private var pendingContentHeight: Double? = nil
     private var lastReportedFrames: [String: ClosedRange<Double>] = [:]
@@ -454,29 +458,31 @@ extension EnvironmentValues {
         self.viewportVisibility = visibility
     }
 
-    /// Commits deferred layout frames into `viewport` atomically and consumes any already-queued
-    /// post-layout signal so a stale wake cannot run `handleReadingFramesUpdated` for frames that
-    /// were already consumed. Returns `true` when deferred frames, height, or a pending signal
-    /// were consumed so synchronous callers (e.g. `jump`) can run non-restoring observers directly.
-    /// Any subsequent layout `recompute` after this call still schedules and notifies normally.
+    /// Commits any deferred layout frames into `viewport` atomically and claims the unhandled
+    /// layout-update bit. Returns `true` iff this caller claimed an unhandled layout update
+    /// (deferred frames/height or a direct-write settled change). Whichever consumer runs first
+    /// (`handleReadingFramesUpdated` or a synchronous `jump`) claims the bit; a later `.onChange`
+    /// delivery for an already-claimed revision receives `false` and skips duplicate save/`scrollTo`
+    /// work. Any subsequent layout `recompute` after this call sets the bit again and notifies.
     @discardableResult
     func commitPending(to viewport: CompanionReadingViewport) -> Bool {
-        var consumed = false
+        var claimed = false
         if let frames = pendingFrames {
             viewport.frames = frames
             pendingFrames = nil
-            consumed = true
+            claimed = true
         }
         if let height = pendingContentHeight {
             viewport.frameContentHeight = height
             pendingContentHeight = nil
-            consumed = true
+            claimed = true
         }
-        if pendingNotifySignal {
-            pendingNotifySignal = false
-            consumed = true
+        if hasUnhandledSignalUpdate {
+            hasUnhandledSignalUpdate = false
+            claimed = true
         }
-        return consumed
+        pendingWake = false
+        return claimed
     }
 
     func updateSettled(localFrames: [String: ClosedRange<Double>]) {
@@ -551,6 +557,7 @@ extension EnvironmentValues {
             // matching `.onPreferenceChange(CompanionReadingFrames.self)` ordering.
             pendingFrames = combined
             pendingContentHeight = totalHeight
+            hasUnhandledSignalUpdate = true
             schedulePostLayoutUpdate(notifySignal: true)
             return
         }
@@ -561,6 +568,9 @@ extension EnvironmentValues {
             viewport.frames = combined
             viewport.frameContentHeight = totalHeight
         }
+        if settledChanged {
+            hasUnhandledSignalUpdate = true
+        }
 
         // In steady-state following mode, update viewport visibility asynchronously outside layout.
         if viewportVisibility != nil || settledChanged {
@@ -569,14 +579,14 @@ extension EnvironmentValues {
     }
 
     private func schedulePostLayoutUpdate(notifySignal: Bool) {
-        if notifySignal { pendingNotifySignal = true }
+        if notifySignal { pendingWake = true }
         guard !pendingNotify else { return }
         pendingNotify = true
         Task { @MainActor [weak self] in
             guard let self else { return }
             self.pendingNotify = false
-            let shouldBump = self.pendingNotifySignal
-            self.pendingNotifySignal = false
+            let shouldBump = self.pendingWake && self.hasUnhandledSignalUpdate
+            self.pendingWake = false
             if let viewport = self.viewport, let metrics = viewport.metrics, let visibility = self.viewportVisibility {
                 let activeFrames = self.pendingFrames ?? viewport.frames
                 let height = max(0, metrics.containerHeight - metrics.topInset - metrics.bottomInset)

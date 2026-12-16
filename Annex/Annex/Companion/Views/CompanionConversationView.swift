@@ -1021,7 +1021,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
 
     private func handleReadingFramesUpdated(rows: [CompanionTimelineRow], entries: [CompanionTimelineEntry], stops: [String]) {
         AnnexTelemetry.shared.measurePerformance(.readingPreference, messageCount: conversation.items.count) {
-            frameSink.commitPending(to: readingViewport)
+            guard frameSink.commitPending(to: readingViewport) else { return }
             let frames = readingViewport.frames
             #if DEBUG
             traceOpening(.frames, firstEntryID: entries.first?.id)

@@ -2787,6 +2787,213 @@ import ClubhouseTransport
         XCTAssertTrue(notifiedAfterLaterLayout,
                       "A subsequent layout change after synchronous jump must still notify handleReadingFramesUpdated")
     }
+
+    func testEmitThenSynchronousConsumeBeforeOnChangeDeliverySkipsHandlerSaveAndScroll() async throws {
+        // 1. Unit contract on CompanionLayoutFrameSink: after the queued task bumps signal.revision,
+        // a synchronous consumer claims the unhandled update bit so the later handler call gets false.
+        let sink = CompanionLayoutFrameSink()
+        let signal = CompanionLayoutFrameSignal()
+        let viewport = CompanionReadingViewport()
+        let visibility = CompanionTranscriptViewportVisibility()
+        viewport.metrics = CompanionScrollMetrics(offset: 0, contentHeight: 600, containerHeight: 400, topInset: 0, bottomInset: 0)
+        sink.bind(viewport: viewport, signal: signal, visibility: visibility)
+        sink.shouldNotifySignal = true
+
+        sink.updateSettled(localFrames: ["m-1": 0...100])
+        sink.updateRoot(topPadding: 24, settledOriginY: 0, tailOriginY: nil, contentHeight: 100)
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(25))
+        XCTAssertEqual(signal.revision, 1, "Queued wake must emit frameSignal revision")
+
+        let firstClaim = sink.commitPending(to: viewport)
+        XCTAssertTrue(firstClaim, "Synchronous consumer before .onChange delivery must claim the unhandled layout update")
+        XCTAssertEqual(viewport.frames["m-1"], 24...124)
+
+        let secondClaim = sink.commitPending(to: viewport)
+        XCTAssertFalse(secondClaim, "Late .onChange handler delivery after synchronous consume must not claim the already-handled update")
+
+        // 2. Mounted view contract: emit (queued task bumps signal) -> synchronous jump consumes BEFORE
+        // SwiftUI delivers .onChange -> .onChange delivery must not trigger save or scrollTo.
+        let store = CompanionStore(service: CompanionPreviewService())
+        let target = CompanionPreviewService.target
+        store.apply(.hosts(CompanionPreviewService.hosts(now: .now)))
+        await store.load(target)
+        let agent = try XCTUnwrap(store.agent(for: target))
+        let items: [CompanionTimelineItem] = (0..<30).map { index in
+            .message(.init(
+                id: "emit-consume-\(index)",
+                role: index.isMultiple(of: 2) ? .user : .assistant,
+                text: "Emit-then-consume message \(index) with enough text to wrap across multiple lines when width narrows."
+            ))
+        }
+        store.apply(.timeline(target, items: items, sequence: 51_000, reset: true, sessionID: "emit-consume"))
+
+        let bookmark = store.readingBookmark(for: target)
+        bookmark.position = CompanionReadingPosition(followsLatest: false, entryID: "message:emit-consume-2", offset: 0, shownEntries: 300)
+        bookmark.hasMounted = true
+
+        var triggerStopJump: ((String?, Bool) -> Void)?
+        let oldStopJump = CompanionReadingRestoreProbe.stopJumpController
+        let oldDeliver = CompanionReadingRestoreProbe.deliver
+        let oldOpening = CompanionReadingOpeningProbe.record
+        CompanionReadingRestoreProbe.stopJumpController = { observedTarget, handler in
+            if observedTarget == target { triggerStopJump = handler }
+        }
+
+        let (window, previous) = try makeKeyWindow()
+        let host = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }.environment(\.scenePhase, .active))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            CompanionReadingRestoreProbe.stopJumpController = oldStopJump
+            CompanionReadingRestoreProbe.deliver = oldDeliver
+            CompanionReadingOpeningProbe.record = oldOpening
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+        }
+
+        let arrived = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return bookmark.viewport.restoration?.outcome == .arrived
+                && triggerStopJump != nil
+                && bookmark.viewport.frames["message:emit-consume-10"] != nil
+        }
+        XCTAssertTrue(arrived)
+        try await pump(window, cycles: 6)
+        let jumpHandler = try XCTUnwrap(triggerStopJump)
+
+        var spuriousDeliveries = 0
+        var frameEventsAfterJump = 0
+        var savedFromFramesHandler = 0
+        var lastOpeningPhase: CompanionReadingOpeningProbe.Phase?
+        CompanionReadingRestoreProbe.deliver = { _, attempt, _, _ in
+            if attempt == 0 { spuriousDeliveries += 1 }
+            return true
+        }
+        CompanionReadingOpeningProbe.record = { sample in
+            guard sample.target == target else { return }
+            if sample.phase == .frames { frameEventsAfterJump += 1 }
+            if sample.phase == .saved && lastOpeningPhase == .frames { savedFromFramesHandler += 1 }
+            lastOpeningPhase = sample.phase
+        }
+
+        // Trigger layout to queue the async signal bump, yield once so the Task runs and bumps
+        // frameSignal.revision WITHOUT flushing SwiftUI's .onChange delivery yet, then synchronously
+        // consume via jump(to:) before flushing SwiftUI's .onChange.
+        window.frame = CGRect(x: 0, y: 0, width: 320, height: 852)
+        window.layoutIfNeeded()
+        await Task.yield()
+        jumpHandler("message:emit-consume-10", true)
+        // Flush SwiftUI so the already-emitted .onChange(of: frameSignal.revision) delivers now.
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(80))
+
+        XCTAssertEqual(spuriousDeliveries, 0,
+                       "Late .onChange delivery after emit -> synchronous consume must not fire handleReadingFramesUpdated scrollTo")
+        XCTAssertEqual(frameEventsAfterJump, 0,
+                       "Late .onChange delivery after emit -> synchronous consume must skip handleReadingFramesUpdated")
+        XCTAssertEqual(savedFromFramesHandler, 0,
+                       "Late .onChange delivery after emit -> synchronous consume must not save from handleReadingFramesUpdated")
+    }
+
+    func testConsumeThenNewLayoutBeforeOldQueuedTaskRunsDeliversExactlyOneNotificationWithLatestFrames() async throws {
+        let sink = CompanionLayoutFrameSink()
+        let signal = CompanionLayoutFrameSignal()
+        let viewport = CompanionReadingViewport()
+        let visibility = CompanionTranscriptViewportVisibility()
+        viewport.metrics = CompanionScrollMetrics(offset: 0, contentHeight: 600, containerHeight: 400, topInset: 0, bottomInset: 0)
+        sink.bind(viewport: viewport, signal: signal, visibility: visibility)
+        sink.shouldNotifySignal = true
+
+        // Layout #1 queues Task #1.
+        sink.updateSettled(localFrames: ["m-1": 0...100])
+        sink.updateRoot(topPadding: 24, settledOriginY: 0, tailOriginY: nil, contentHeight: 100)
+        XCTAssertEqual(signal.revision, 0)
+
+        // Synchronous consume claims Layout #1 BEFORE Task #1 wakes.
+        XCTAssertTrue(sink.commitPending(to: viewport))
+        XCTAssertEqual(viewport.frameContentHeight, 124)
+
+        // New Layout #2 arrives BEFORE Task #1 wakes.
+        sink.updateSettled(localFrames: ["m-1": 0...180])
+        sink.updateRoot(topPadding: 24, settledOriginY: 0, tailOriginY: nil, contentHeight: 180)
+
+        // Task #1 wakes and emits exactly one notification for the latest frames.
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(signal.revision, 1, "Consume -> new layout before old queued task must emit exactly one notification")
+        XCTAssertTrue(sink.commitPending(to: viewport), "Handler must claim the new layout update")
+        XCTAssertEqual(viewport.frames["m-1"], 24...204, "Handler must receive the latest frames")
+        XCTAssertEqual(viewport.frameContentHeight, 204)
+
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(25))
+        XCTAssertEqual(signal.revision, 1, "No second notification may fire after the latest frames were claimed")
+    }
+
+    func testEmitThenNewLayoutBeforeDeliveryHandlesLatestFramesOnceWithoutLoss() async throws {
+        let sink = CompanionLayoutFrameSink()
+        let signal = CompanionLayoutFrameSignal()
+        let viewport = CompanionReadingViewport()
+        let visibility = CompanionTranscriptViewportVisibility()
+        viewport.metrics = CompanionScrollMetrics(offset: 0, contentHeight: 600, containerHeight: 400, topInset: 0, bottomInset: 0)
+        sink.bind(viewport: viewport, signal: signal, visibility: visibility)
+        sink.shouldNotifySignal = true
+
+        // Layout #1 emits revision 1.
+        sink.updateSettled(localFrames: ["m-1": 0...100])
+        sink.updateRoot(topPadding: 24, settledOriginY: 0, tailOriginY: nil, contentHeight: 100)
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(25))
+        XCTAssertEqual(signal.revision, 1)
+
+        // Before delivery of revision 1, Layout #2 supersedes it with newer frames.
+        sink.updateSettled(localFrames: ["m-1": 0...220])
+        sink.updateRoot(topPadding: 24, settledOriginY: 0, tailOriginY: nil, contentHeight: 220)
+
+        // Delivery of revision 1 handles Layout #2 (latest frames) once.
+        XCTAssertTrue(sink.commitPending(to: viewport))
+        XCTAssertEqual(viewport.frames["m-1"], 24...244, "Delivery must commit the latest superseded frames without loss")
+        XCTAssertEqual(viewport.frameContentHeight, 244)
+
+        // Layout #2's queued task wakes after the latest frames were already handled: no duplicate bump or claim.
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(signal.revision, 1, "Already-handled superseded layout must not emit a duplicate notification")
+        XCTAssertFalse(sink.commitPending(to: viewport), "Latest frames must be handled only once")
+    }
+
+    func testDirectWrittenFramesWithSettledChangeStillReachHandler() async throws {
+        let sink = CompanionLayoutFrameSink()
+        let signal = CompanionLayoutFrameSignal()
+        let viewport = CompanionReadingViewport()
+        let visibility = CompanionTranscriptViewportVisibility()
+        viewport.metrics = CompanionScrollMetrics(offset: 0, contentHeight: 600, containerHeight: 400, topInset: 0, bottomInset: 0)
+        sink.bind(viewport: viewport, signal: signal, visibility: visibility)
+        sink.shouldNotifySignal = false
+
+        // Direct write with settledChanged == true leaves pendingFrames == nil, yet must still reach handler.
+        sink.updateSettled(localFrames: ["m-1": 0...100])
+        sink.updateRoot(topPadding: 24, settledOriginY: 0, tailOriginY: nil, contentHeight: 100)
+        XCTAssertEqual(viewport.frames["m-1"], 24...124)
+        XCTAssertEqual(viewport.frameContentHeight, 124)
+
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(signal.revision, 1, "Directly written frames with a settled change must still notify frameSignal")
+        XCTAssertTrue(sink.commitPending(to: viewport),
+                      "Handler must claim the direct-write settled change even though pendingFrames is nil")
+        XCTAssertFalse(sink.commitPending(to: viewport), "Second claim after handler ran must return false")
+
+        // A subsequent tail-only direct write (settledChanged == false) must not notify or mark unhandled.
+        sink.updateTail(localFrames: ["t-1": 0...40])
+        sink.updateRoot(topPadding: 24, settledOriginY: 0, tailOriginY: 100, contentHeight: 140)
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(signal.revision, 1, "Tail-only direct write must stay silent")
+        XCTAssertFalse(sink.commitPending(to: viewport))
+    }
 }
 
 // MARK: - Test Helpers
