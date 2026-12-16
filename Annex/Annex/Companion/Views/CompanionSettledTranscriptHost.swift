@@ -1482,10 +1482,12 @@ private struct CompanionSettledEnvironmentReader: View {
         guard abs(clampedY - scrollView.contentOffset.y) >= 0.5 else { return false }
         // Advance generation and record the reveal destination ONLY when the VoiceOver reveal
         // actually moves the scroll view; focusing an already-visible row returns above so
-        // layout compensation stays intact.
+        // layout compensation stays intact. Move instantaneously (`animated: false`) so there is
+        // no multi-frame animation window where a concurrent streaming chunk can run
+        // `handleReadingFramesUpdated` against an intermediate sample and pull focus away.
         let normalizedTargetY = Double(clampedY + insets.top)
         onAccessibilityFocusInSettled?(normalizedTargetY)
-        scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: clampedY), animated: !UIAccessibility.isReduceMotionEnabled)
+        scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: clampedY), animated: false)
         return true
     }
 

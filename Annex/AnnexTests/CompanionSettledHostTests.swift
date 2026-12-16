@@ -394,7 +394,12 @@ import ClubhouseTransport
 
         var observed: CompanionSettledEnvironmentProbe.Observed?
         let oldProbe = CompanionSettledEnvironmentProbe.onSettledRow
-        CompanionSettledEnvironmentProbe.onSettledRow = { snapshot, _ in observed = snapshot }
+        let idA = ObjectIdentifier(counterA)
+        let idB = ObjectIdentifier(counterB)
+        CompanionSettledEnvironmentProbe.onSettledRow = { snapshot, _ in
+            guard snapshot.performanceCounterID == idA || snapshot.performanceCounterID == idB else { return }
+            observed = snapshot
+        }
 
         let (window, previous) = try makeKeyWindow()
         window.rootViewController = UIHostingController(rootView: ScrollView {
@@ -408,14 +413,22 @@ import ClubhouseTransport
             window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
         }
 
-        try await pump(window, cycles: 25)
-        XCTAssertEqual(observed?.performanceCounterID, ObjectIdentifier(counterA))
+        let gotA = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return observed?.performanceCounterID == idA && observed?.legibilityWeight == .regular
+        }
+        XCTAssertTrue(gotA)
+        XCTAssertEqual(observed?.performanceCounterID, idA)
         XCTAssertEqual(observed?.legibilityWeight, .regular)
 
         directDriver.performanceCounter = counterB
         directDriver.legibilityWeight = .bold
-        try await pump(window, cycles: 25)
-        XCTAssertEqual(observed?.performanceCounterID, ObjectIdentifier(counterB),
+        let gotB = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return observed?.performanceCounterID == idB && observed?.legibilityWeight == .bold
+        }
+        XCTAssertTrue(gotB)
+        XCTAssertEqual(observed?.performanceCounterID, idB,
                        "Replacement companionPerformanceCounter must propagate across CompanionSettledHostBridge")
         XCTAssertEqual(observed?.legibilityWeight, .bold,
                        "Direct SwiftUI legibilityWeight environment override must propagate across CompanionSettledHostBridge")
@@ -1184,6 +1197,11 @@ import ClubhouseTransport
         }
         store.apply(.timeline(target, items: items, sequence: 16_000, reset: true, sessionID: "html-scroll-in"))
 
+        var stopJump: (@MainActor (String?, Bool) -> Void)?
+        let oldStop = CompanionReadingRestoreProbe.stopJumpController
+        CompanionReadingRestoreProbe.stopJumpController = { t, handler in if t == target { stopJump = handler } }
+        defer { CompanionReadingRestoreProbe.stopJumpController = oldStop }
+
         let (window, previous) = try makeKeyWindow(size: CGSize(width: 430, height: 932))
         let host = UIHostingController(rootView: NavigationStack {
             CompanionConversationView(store: store, agent: agent)
@@ -1195,8 +1213,14 @@ import ClubhouseTransport
         }
 
         let bookmark = store.readingBookmark(for: target)
-        try await pump(window, cycles: 35)
-        let scrollView = try XCTUnwrap(findScrollView(in: host.view))
+        let mounted = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return bookmark.viewport.hasInitialized
+                && bookmark.viewport.frames["message:top-html"] != nil
+                && stopJump != nil
+        }
+        XCTAssertTrue(mounted)
+        try await pump(window, cycles: 10)
 
         // At bottom, `top-html` is off-screen -> must NOT have rendered its 160 pt thumbnail yet.
         let offscreenFrame = try XCTUnwrap(bookmark.viewport.frames["message:top-html"])
@@ -1204,8 +1228,9 @@ import ClubhouseTransport
         XCTAssertLessThan(offscreenHeight, 150, "Off-screen settled HTML chip must stay unloaded while scrolled to bottom")
         XCTAssertEqual(mock.htmlContentFetchCount, 0, "Off-screen settled HTML chip must not fetch HTML bytes while out of view")
 
-        // Scroll to the top to bring `top-html` into the viewport.
-        scrollView.setContentOffset(CGPoint(x: 0, y: -scrollView.adjustedContentInset.top), animated: false)
+        // Scroll to `top-html` through the real jump controller so SwiftUI's `scrollPosition` leaves
+        // `edge: .bottom` (preventing iOS 26.5 from snapping back to bottom and cancelling the render task).
+        try XCTUnwrap(stopJump)("message:top-html", false)
         let deadline = ContinuousClock.now.advanced(by: .seconds(10))
         while ContinuousClock.now < deadline {
             window.layoutIfNeeded()
@@ -3326,10 +3351,16 @@ import ClubhouseTransport
         await pushedStore.load(pushedTarget)
         let pushedMounted = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
             pushedWindow.layoutIfNeeded()
-            return findSettledVC(pushedRoot)?.hostingController != nil
+            guard findSettledVC(pushedRoot)?.hostingController != nil,
+                  let nav = findNavController(pushedRoot),
+                  nav.viewControllers.count >= 2,
+                  nav.transitionCoordinator == nil else {
+                return false
+            }
+            return true
         }
         XCTAssertTrue(pushedMounted)
-        try await pump(pushedWindow, cycles: 6)
+        try await pump(pushedWindow, cycles: 4)
         let pushedBar = try assertBarHealthy(in: pushedWindow, root: pushedRoot, expectedTitle: pushedAgent.displayName, expectSettledMounted: true, phase: "pushed chat")
         let pushedNav = try XCTUnwrap(findNavController(pushedRoot))
         XCTAssertGreaterThanOrEqual(pushedNav.viewControllers.count, 2, "Pushed chat must remain pushed on NavigationStack with back navigation intact")
@@ -4100,6 +4131,18 @@ import ClubhouseTransport
         let seed = CompanionReadingPosition(followsLatest: false, entryID: entryID,
             distanceFromEntry: 8, offset: firstFrame.lowerBound + 8, shownEntries: bookmark.position.shownEntries)
 
+        // Finish the preview fixture's live streaming tail (`message:reading-helper`) before remount,
+        // matching `CompanionReadingOpeningTests.exactTopOpeningArrivesWithoutANumericCorrection`, so a
+        // background deferred-Markdown snapshot (#959) does not emit an unrelated post-arrival re-save.
+        let settledItems = store.conversation(for: target).items.map { item -> CompanionTimelineItem in
+            guard case .message(var message) = item, message.isStreaming else { return item }
+            message.isStreaming = false
+            return .message(message)
+        }
+        store.apply(.timeline(target, items: settledItems, sequence: 100_000, reset: true,
+                              sessionID: store.conversation(for: target).sessionID))
+        try await pump(window, cycles: 5)
+
         unmount()
         try await pump(window, cycles: 3)
 
@@ -4213,6 +4256,18 @@ import ClubhouseTransport
         let firstFrame = try XCTUnwrap(bookmark.viewport.frames[entryID])
         let seed = CompanionReadingPosition(followsLatest: false, entryID: entryID,
             distanceFromEntry: 8, offset: firstFrame.lowerBound + 8, shownEntries: bookmark.position.shownEntries)
+
+        // Finish the preview fixture's live streaming tail (`message:reading-helper`) before remount,
+        // matching `CompanionReadingOpeningTests.exactTopOpeningArrivesWithoutANumericCorrection`, so a
+        // background deferred-Markdown snapshot (#959) does not emit an unrelated post-arrival re-save.
+        let settledItems = store.conversation(for: target).items.map { item -> CompanionTimelineItem in
+            guard case .message(var message) = item, message.isStreaming else { return item }
+            message.isStreaming = false
+            return .message(message)
+        }
+        store.apply(.timeline(target, items: settledItems, sequence: 100_000, reset: true,
+                              sessionID: store.conversation(for: target).sessionID))
+        try await pump(window, cycles: 5)
 
         unmount()
         try await pump(window, cycles: 3)
@@ -4373,21 +4428,27 @@ import ClubhouseTransport
         let sink = try XCTUnwrap(boundSink)
         var fallbackTick = 0
 
-        func stageOldTailBatch() async throws -> [@MainActor () -> Void] {
+        func stageOldTailBatch(_ label: String) async throws -> [@MainActor () -> Void] {
+            // Drain any in-flight layout/geometry ticks first so `onScrollGeometryChange` on iOS 26.5
+            // does not consume the fallback batch synchronously before the async wake task runs.
+            try await pump(window, cycles: 3)
             var releases: [@MainActor () -> Void] = []
             CompanionSettledEnvironmentProbe.deferFrameSignalWake = { release in
                 releases.append(release)
                 return true
             }
             fallbackTick += 1
+            let shouldNotifyBefore = sink.shouldNotifySignal
+            let followsBefore = bookmark.position.followsLatest
             // Stage a real async fallback frame batch (without changing ScrollGeometry so
             // `onScrollGeometryChange` does not consume it before the writer runs).
             sink.updateTail(localFrames: ["message:ord-199": 0...Double(80 + fallbackTick * 10)])
+            let hasPendingAfter = sink.hasPendingCommit
             let staged = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-                window.layoutIfNeeded()
                 return !releases.isEmpty
             }
-            XCTAssertTrue(staged, "Precondition: non-ScrollGeometry tail update must stage a deferred fallback frame batch")
+            XCTAssertTrue(staged,
+                          "Precondition(\(label)): non-ScrollGeometry tail update must stage a deferred fallback frame batch (shouldNotify=\(shouldNotifyBefore), follows=\(followsBefore), hasPendingAfter=\(hasPendingAfter), hasPendingNow=\(sink.hasPendingCommit), offset=\(scroll.contentOffset.y + scroll.adjustedContentInset.top))")
             return releases
         }
 
@@ -4396,16 +4457,20 @@ import ClubhouseTransport
             for release in releases { release() }
         }
 
-        // Pause near mid-window first so `shouldNotifySignal == true`.
-        scroll.setContentOffset(CGPoint(x: 0, y: 1200 - scroll.adjustedContentInset.top), animated: false)
+        // Pause near mid-window via the real jump controller so SwiftUI's `scrollPosition` moves off
+        // `edge: .bottom` (preventing iOS 26.5's `.bottom` anchor from snapping back during pump)
+        // and `shouldNotifySignal` becomes `true`.
+        jumpHandler("message:ord-100", false)
         let paused = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
             window.layoutIfNeeded()
-            return !bookmark.position.followsLatest && (bookmark.viewport.metrics?.normalizedOffset ?? 0) > 800
+            return !bookmark.position.followsLatest
+                && sink.shouldNotifySignal
+                && (bookmark.viewport.metrics?.normalizedOffset ?? 0) > 800
         }
         XCTAssertTrue(paused)
 
         // 1. Jump writer: stage old batch -> jump to ord-120 -> deliver old batch -> ord-120 wins.
-        let jumpReleases = try await stageOldTailBatch()
+        let jumpReleases = try await stageOldTailBatch("jump")
         let jumpTargetID = "message:ord-120"
         let jumpTargetLower = try XCTUnwrap(bookmark.viewport.frames[jumpTargetID]?.lowerBound)
         jumpHandler(jumpTargetID, true)
@@ -4417,7 +4482,7 @@ import ClubhouseTransport
         XCTAssertTrue(jumped, "Jump target must win when an older deferred frame batch delivers after jump(to:)")
 
         // 2. Drag writer: stage old batch -> drag to offset 2400 -> deliver old batch -> 2400 wins.
-        let dragReleases = try await stageOldTailBatch()
+        let dragReleases = try await stageOldTailBatch("drag")
         bookmark.viewport.isInteracting = true
         scroll.setContentOffset(CGPoint(x: 0, y: 2400 - scroll.adjustedContentInset.top), animated: false)
         let dragged = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
@@ -4432,7 +4497,7 @@ import ClubhouseTransport
                        "User drag must win when an older deferred frame batch delivers after the drag")
 
         // 3. Native top writer: stage old batch -> status-bar tap -> deliver old batch -> top (0) wins.
-        let topReleases = try await stageOldTailBatch()
+        let topReleases = try await stageOldTailBatch("top")
         XCTAssertTrue(scroll.delegate?.scrollViewShouldScrollToTop?(scroll) ?? false)
         scroll.setContentOffset(CGPoint(x: 0, y: -scroll.adjustedContentInset.top), animated: false)
         let atTop = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
@@ -4450,7 +4515,7 @@ import ClubhouseTransport
         let readerID = "message:ord-50"
         let anchorBeforeEarlier = try XCTUnwrap(bookmark.viewport.frames[readerID])
         let visualBeforeEarlier = anchorBeforeEarlier.lowerBound - Double(scroll.contentOffset.y + scroll.adjustedContentInset.top)
-        let earlierOldReleases = try await stageOldTailBatch()
+        let earlierOldReleases = try await stageOldTailBatch("earlier")
         jumpHandler(nil, false)
         releaseAll(earlierOldReleases)
         let prepended = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
@@ -4465,7 +4530,7 @@ import ClubhouseTransport
                        "Reader's message must stay in place after Show earlier despite an older batch delivering")
 
         // 5. Latest writer: stage old paused batch -> tap Latest -> deliver old batch -> Latest/bottom wins.
-        let latestReleases = try await stageOldTailBatch()
+        let latestReleases = try await stageOldTailBatch("latest")
         latestHandler()
         releaseAll(latestReleases)
         let atLatest = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
@@ -4500,11 +4565,13 @@ import ClubhouseTransport
         await store.load(target)
         let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
 
+        let longSwapBlock = (0..<10).map { "Equal-height swap paragraph \($0) shifting rows above the reader without changing total height." }.joined(separator: "\n\n")
+        let shortSwapText = "Drag rebase message swap row with steady single-block height."
         var items: [CompanionTimelineItem] = (0..<40).map { index in
             .message(.init(
                 id: "drag-rebase-\(index)",
                 role: index.isMultiple(of: 2) ? .user : .assistant,
-                text: "Drag rebase message \(index) with steady multiline content for clear row offsets."
+                text: index == 38 ? longSwapBlock : (index == 2 ? shortSwapText : "Drag rebase message \(index) with steady multiline content for clear row offsets.")
             ))
         }
         service.customHistoryItems = items
@@ -4609,22 +4676,24 @@ import ClubhouseTransport
         )
         XCTAssertEqual(rebasedRestoredOffset, dragEndOffset, accuracy: 4)
 
-        // Part 2 (Fallback stale-batch rebase): stage a shifted non-ScrollGeometry fallback batch during drag,
-        // advance generation via drag movement, release drag, then deliver the stale batch -> must NOT scroll
-        // and must rebase the saved bookmark to the newly committed coherent frames.
+        // Part 2 (Equal-height settled swap during drag — real SwiftUI layout, zero fake frames):
+        // Swap `drag-rebase-2` (above reader: short -> 10 paragraphs) and `drag-rebase-38` (below reader:
+        // 10 paragraphs -> short) during a drag so settled rows shift by >300 pt with unchanged total
+        // contentHeight (exercising the async fallback / stale-batch rebase path without contradicting
+        // the real SwiftUI layout).
+        let entryBeforeSwapID = try XCTUnwrap(bookmark.position.entryID)
+        let entryBeforeSwapLower = try XCTUnwrap(bookmark.viewport.frames[entryBeforeSwapID]?.lowerBound)
         var fallbackReleases: [@MainActor () -> Void] = []
         CompanionSettledEnvironmentProbe.deferFrameSignalWake = { release in
             fallbackReleases.append(release)
             return true
         }
         bookmark.viewport.isInteracting = true
-        var shiftedLocal: [String: ClosedRange<Double>] = [:]
-        for (id, range) in bookmark.viewport.frames where id != "message:drag-rebase-39" {
-            shiftedLocal[id] = (range.lowerBound - 24 + 120)...(range.upperBound - 24 + 120)
-        }
-        sink.updateSettled(localFrames: shiftedLocal)
-        let fallbackStaged = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(2)) { !fallbackReleases.isEmpty }
-        XCTAssertTrue(fallbackStaged)
+        items[2] = .message(.init(id: "drag-rebase-2", role: .user, text: longSwapBlock))
+        items[38] = .message(.init(id: "drag-rebase-38", role: .user, text: shortSwapText))
+        service.customHistoryItems = items
+        store.apply(.timeline(target, items: items, sequence: 60_002, reset: false, sessionID: "drag-rebase"))
+        try await pump(window, cycles: 5)
         let fallbackDragOffset = dragEndOffset + 8
         scroll.setContentOffset(CGPoint(x: 0, y: fallbackDragOffset - scroll.adjustedContentInset.top), animated: false)
         let moved2 = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
@@ -4636,17 +4705,23 @@ import ClubhouseTransport
         CompanionSettledEnvironmentProbe.deferFrameSignalWake = nil
         for release in fallbackReleases { release() }
         fallbackReleases.removeAll()
+        let swapFramesCommitted = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            guard let shiftedLower = bookmark.viewport.frames[entryBeforeSwapID]?.lowerBound else { return false }
+            return shiftedLower > entryBeforeSwapLower + 150
+        }
+        XCTAssertTrue(swapFramesCommitted, "Precondition: equal-height swap above reader must shift settled rows down by >150 pt")
         try await pump(window, cycles: 8)
         XCTAssertEqual(Double(scroll.contentOffset.y + scroll.adjustedContentInset.top), fallbackDragOffset, accuracy: 4,
-                       "Stale fallback batch commit after drag release must never move the scroll view")
+                       "Committing a stale/deferred swap batch after drag release must never move the scroll view")
         let fallbackRestored = bookmark.position.restoredOffset(
             frames: bookmark.viewport.frames,
             rows: store.timelineRows(for: target)
         )
         XCTAssertEqual(fallbackRestored, fallbackDragOffset, accuracy: 4,
-                       "Stale fallback batch commit at matching heights must rebase the bookmark to the current offset")
+                       "Bookmark after equal-height swap during drag must be rebased to the coherent frames at fallbackDragOffset")
 
-        // Restore real layout via an unrelated tail layout pass below the reader: must NOT jump!
+        // Unrelated tail layout pass below the reader must NOT jump!
         let tailUpdate: CompanionTimelineItem = .message(.init(
             id: "drag-rebase-39",
             role: .assistant,
@@ -4654,7 +4729,7 @@ import ClubhouseTransport
         ))
         items[39] = tailUpdate
         service.customHistoryItems = items
-        store.apply(.upsert(target, tailUpdate, sequence: 60_002))
+        store.apply(.upsert(target, tailUpdate, sequence: 60_003))
         try await pump(window, cycles: 15)
         let offsetAfterUnrelatedLayout = Double(scroll.contentOffset.y + scroll.adjustedContentInset.top)
         XCTAssertEqual(offsetAfterUnrelatedLayout, fallbackDragOffset, accuracy: 4,
@@ -5075,6 +5150,204 @@ import ClubhouseTransport
                                     "Actual drag `.interacting` must advance positionGeneration")
         XCTAssertGreaterThanOrEqual(observedDeceleratingDelta ?? 0, 1,
                                     "Actual momentum `.decelerating` must advance positionGeneration")
+    }
+
+    /// Regression for go-lag-log P2 / go-rev-1214 P3:
+    /// While paused and chunks stream on every frame (~16 ms), VoiceOver focusing an offscreen settled
+    /// row BELOW (and then ABOVE) must reveal the row and keep it visible with matching bookmark —
+    /// an animated `setContentOffset` lets an intermediate animation sample overwrite the bookmark and
+    /// causes a concurrent streaming chunk's current-generation `handleReadingFramesUpdated` to pull
+    /// the scroll view back away from the focused row.
+    func testVoiceOverOffscreenRevealBelowAndAboveStayVisibleWhileStreamingEveryFrame() async throws {
+        let store = CompanionStore(service: SettledHostMockService())
+        let target = CompanionPreviewService.target
+        let hosts = CompanionPreviewService.hosts(now: .now)
+        store.apply(.hosts(hosts))
+        await store.load(target)
+        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+
+        var items: [CompanionTimelineItem] = (0..<44).map { index in
+            .message(.init(
+                id: "vo-stream-\(index)",
+                role: index.isMultiple(of: 2) ? .user : .assistant,
+                text: "VoiceOver streaming reveal row \(index) with enough multiline copy to space rows clearly."
+            ))
+        }
+        items.append(.message(.init(
+            id: "vo-stream-live",
+            role: .user,
+            text: "Streaming tail start."
+        )))
+        store.apply(.timeline(target, items: items, sequence: 64_000, reset: true, sessionID: "vo-stream"))
+
+        var stopJump: (@MainActor (String?, Bool) -> Void)?
+        let oldStop = CompanionReadingRestoreProbe.stopJumpController
+        CompanionReadingRestoreProbe.stopJumpController = { t, handler in if t == target { stopJump = handler } }
+        defer { CompanionReadingRestoreProbe.stopJumpController = oldStop }
+
+        let (window, previous) = try makeKeyWindow(size: CGSize(width: 430, height: 932))
+        let host = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }.environment(\.scenePhase, .active))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+
+        let bookmark = store.readingBookmark(for: target)
+        let ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return bookmark.viewport.hasInitialized
+                && bookmark.viewport.metrics?.isAtTrueBottom == true
+                && stopJump != nil
+                && bookmark.viewport.frames["message:vo-stream-35"] != nil
+        }
+        XCTAssertTrue(ready)
+        let scroll = try XCTUnwrap(findScrollView(in: window))
+        let settledVC = try XCTUnwrap(findSettledHostController(in: host))
+        let childView = try XCTUnwrap(settledVC.hostingController?.view)
+        let jumpHandler = try XCTUnwrap(stopJump)
+
+        // Pause near the top (`vo-stream-3`) so rows 28..38 are well BELOW the viewport.
+        let topAnchorLower = try XCTUnwrap(bookmark.viewport.frames["message:vo-stream-3"]?.lowerBound)
+        jumpHandler("message:vo-stream-3", false)
+        let pausedTop = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return !bookmark.position.followsLatest
+                && !bookmark.viewport.isRestoring
+                && abs((bookmark.viewport.metrics?.normalizedOffset ?? 0) - topAnchorLower) <= 4
+        }
+        XCTAssertTrue(pausedTop)
+        try await pump(window, cycles: 6)
+
+        var seq = 64_010
+        var strayFrameScrollTargets: [Double] = []
+        let oldDeliver = CompanionReadingRestoreProbe.deliver
+        CompanionReadingRestoreProbe.deliver = { _, attempt, offset, _ in
+            if attempt == 0 { strayFrameScrollTargets.append(offset) }
+            return true
+        }
+        defer { CompanionReadingRestoreProbe.deliver = oldDeliver }
+
+        @MainActor final class DisplayLinkStreamer: NSObject {
+            var remaining: Int
+            var skip: Int
+            let onTick: @MainActor () -> Void
+            var link: CADisplayLink?
+            init(frames: Int, skip: Int = 2, onTick: @escaping @MainActor () -> Void) {
+                self.remaining = frames
+                self.skip = skip
+                self.onTick = onTick
+            }
+            @objc func step(_ sender: CADisplayLink) {
+                if skip > 0 {
+                    skip -= 1
+                    return
+                }
+                guard remaining > 0 else {
+                    sender.invalidate()
+                    link = nil
+                    return
+                }
+                remaining -= 1
+                onTick()
+            }
+            func start() {
+                let dl = CADisplayLink(target: self, selector: #selector(step(_:)))
+                dl.add(to: .main, forMode: .common)
+                link = dl
+            }
+            func stop() {
+                link?.invalidate()
+                link = nil
+            }
+        }
+
+        var tailText = "Streaming tail start."
+        func streamOnDisplayLink(frames: Int, afterFrames triggerAfter: Int, action: @escaping @MainActor () -> Void) async throws {
+            var ticked = 0
+            let streamer = DisplayLinkStreamer(frames: frames, skip: 0) {
+                ticked += 1
+                if ticked == triggerAfter {
+                    action()
+                }
+                seq += 1
+                tailText += "\n\nStreamed chunk \(seq) adding lines on every display frame."
+                store.apply(.upsert(target, .message(.init(
+                    id: "vo-stream-live",
+                    role: .user,
+                    text: tailText
+                )), sequence: seq))
+            }
+            defer { streamer.stop() }
+            streamer.start()
+            let done = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+                streamer.remaining == 0
+            }
+            XCTAssertTrue(done)
+        }
+
+        // Part 1: VoiceOver focuses an offscreen settled row BELOW the viewport while chunks are
+        // actively streaming on every display frame.
+        let belowID = "message:vo-stream-30"
+        let belowFrame = try XCTUnwrap(bookmark.viewport.frames[belowID])
+        let belowLocalRect = CGRect(x: 16, y: belowFrame.lowerBound - 24, width: 220, height: max(30, belowFrame.upperBound - belowFrame.lowerBound))
+        let belowElement = UIAccessibilityElement(accessibilityContainer: childView)
+        belowElement.accessibilityFrame = window.convert(childView.convert(belowLocalRect, to: window), to: nil)
+
+        strayFrameScrollTargets.removeAll()
+        var scrolledBelow = false
+        try await streamOnDisplayLink(frames: 36, afterFrames: 3) {
+            scrolledBelow = settledVC.handleAccessibilityFocus(element: belowElement, in: scroll)
+        }
+        XCTAssertTrue(scrolledBelow, "Offscreen row below viewport must trigger VoiceOver reveal")
+        try await pump(window, cycles: 6)
+
+        let insetsAfterBelow = scroll.adjustedContentInset
+        let visibleTopBelow = Double(scroll.contentOffset.y + insetsAfterBelow.top)
+        let visibleBottomBelow = visibleTopBelow + Double(scroll.bounds.height - insetsAfterBelow.top - insetsAfterBelow.bottom)
+        let belowFrameAfter = try XCTUnwrap(bookmark.viewport.frames[belowID])
+        XCTAssertTrue(strayFrameScrollTargets.isEmpty,
+                      "Unanimated VoiceOver reveal during streaming must not trigger stray handleReadingFramesUpdated scrollTo (got \(strayFrameScrollTargets))")
+        XCTAssertLessThanOrEqual(visibleTopBelow, belowFrameAfter.lowerBound + 2,
+                                 "Offscreen row BELOW must become and remain visible while streaming every frame (visibleTop=\(visibleTopBelow), row=\(belowFrameAfter), stray=\(strayFrameScrollTargets))")
+        XCTAssertGreaterThanOrEqual(visibleBottomBelow, belowFrameAfter.upperBound - 2,
+                                    "Offscreen row BELOW must not be pulled away below viewport while streaming every frame (visibleBottom=\(visibleBottomBelow), row=\(belowFrameAfter), stray=\(strayFrameScrollTargets))")
+        XCTAssertEqual(bookmark.position.offset, visibleTopBelow, accuracy: 4,
+                       "Bookmark offset must match the revealed viewport after downward VoiceOver reveal during streaming")
+        let restoredBelow = bookmark.position.restoredOffset(frames: bookmark.viewport.frames, rows: store.timelineRows(for: target))
+        XCTAssertEqual(restoredBelow, visibleTopBelow, accuracy: 4,
+                       "Bookmark entry/distance must match the revealed viewport after downward VoiceOver reveal during streaming")
+
+        // Part 2: VoiceOver focuses an offscreen settled row ABOVE the viewport while chunks stream on every frame.
+        let aboveID = "message:vo-stream-2"
+        let aboveFrame = try XCTUnwrap(bookmark.viewport.frames[aboveID])
+        let aboveLocalRect = CGRect(x: 16, y: aboveFrame.lowerBound - 24, width: 220, height: max(30, aboveFrame.upperBound - aboveFrame.lowerBound))
+        let aboveElement = UIAccessibilityElement(accessibilityContainer: childView)
+        aboveElement.accessibilityFrame = window.convert(childView.convert(aboveLocalRect, to: window), to: nil)
+
+        strayFrameScrollTargets.removeAll()
+        var scrolledAbove = false
+        try await streamOnDisplayLink(frames: 36, afterFrames: 3) {
+            scrolledAbove = settledVC.handleAccessibilityFocus(element: aboveElement, in: scroll)
+        }
+        XCTAssertTrue(scrolledAbove, "Offscreen row above viewport must trigger VoiceOver reveal")
+        try await pump(window, cycles: 6)
+
+        let insetsAfterAbove = scroll.adjustedContentInset
+        let visibleTopAbove = Double(scroll.contentOffset.y + insetsAfterAbove.top)
+        let visibleBottomAbove = visibleTopAbove + Double(scroll.bounds.height - insetsAfterAbove.top - insetsAfterAbove.bottom)
+        let aboveFrameAfter = try XCTUnwrap(bookmark.viewport.frames[aboveID])
+        XCTAssertTrue(strayFrameScrollTargets.isEmpty,
+                      "Unanimated VoiceOver reveal above during streaming must not trigger stray handleReadingFramesUpdated scrollTo (got \(strayFrameScrollTargets))")
+        XCTAssertLessThanOrEqual(visibleTopAbove, aboveFrameAfter.lowerBound + 2,
+                                 "Offscreen row ABOVE must become and remain visible while streaming every frame (visibleTop=\(visibleTopAbove), row=\(aboveFrameAfter), stray=\(strayFrameScrollTargets))")
+        XCTAssertGreaterThanOrEqual(visibleBottomAbove, aboveFrameAfter.upperBound - 2,
+                                    "Offscreen row ABOVE must remain inside viewport while streaming every frame (visibleBottom=\(visibleBottomAbove), row=\(aboveFrameAfter), stray=\(strayFrameScrollTargets))")
+        XCTAssertEqual(bookmark.position.offset, visibleTopAbove, accuracy: 4,
+                       "Bookmark offset must match the revealed viewport after upward VoiceOver reveal during streaming")
+        let restoredAbove = bookmark.position.restoredOffset(frames: bookmark.viewport.frames, rows: store.timelineRows(for: target))
+        XCTAssertEqual(restoredAbove, visibleTopAbove, accuracy: 4,
+                       "Bookmark entry/distance must match the revealed viewport after upward VoiceOver reveal during streaming")
     }
 }
 
