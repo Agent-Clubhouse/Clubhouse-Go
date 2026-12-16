@@ -1084,6 +1084,14 @@ private struct CompanionSettledEnvironmentReader: View {
 }
 #endif
 
+enum CompanionSettledAccessibilityFocus: Equatable, Sendable {
+    /// VoiceOver focused a settled row without moving the scroll view (already visible or top-aligned).
+    /// Carries the live `UIScrollView` normalized offset (`contentOffset.y + adjustedContentInset.top`) when available.
+    case pausedInPlace(liveNormalizedOffset: Double?)
+    /// VoiceOver revealed an offscreen settled row by moving synchronously to `normalizedOffset`.
+    case revealed(normalizedOffset: Double)
+}
+
 /// Container `UIViewController` that embeds the settled transcript `UIHostingController` with real UIKit
 /// parent/child containment (`addChild`/`didMove(toParent:)`) so text selection edit menus, context menus,
 /// and VoiceOver accessibility focus work seamlessly inside the outer SwiftUI `ScrollView`.
@@ -1115,7 +1123,7 @@ private struct CompanionSettledEnvironmentReader: View {
     private(set) var windowChildLayoutSyncCount: Int = 0
     #endif
     var onChildHeightChanged: (@MainActor () -> Void)?
-    var onAccessibilityFocusInSettled: (@MainActor (_ revealedNormalizedOffset: Double?) -> Void)?
+    var onAccessibilityFocusInSettled: (@MainActor (CompanionSettledAccessibilityFocus) -> Void)?
 
     init(
         revision: UInt64,
@@ -1445,12 +1453,13 @@ private struct CompanionSettledEnvironmentReader: View {
         guard let hostView = hostingController?.view,
               Self.element(element, belongsTo: hostView) else { return false }
         guard let scrollView = explicitScrollView ?? enclosingScrollView() else {
-            onAccessibilityFocusInSettled?(nil)
+            onAccessibilityFocusInSettled?(.pausedInPlace(liveNormalizedOffset: nil))
             return false
         }
+        let liveNormalizedOffset = Double(scrollView.contentOffset.y + scrollView.adjustedContentInset.top)
         let screenFrame = Self.accessibilityScreenFrame(of: element)
         guard !screenFrame.isNull, !screenFrame.isEmpty, screenFrame.height > 0 else {
-            onAccessibilityFocusInSettled?(nil)
+            onAccessibilityFocusInSettled?(.pausedInPlace(liveNormalizedOffset: liveNormalizedOffset))
             return false
         }
 
@@ -1462,7 +1471,7 @@ private struct CompanionSettledEnvironmentReader: View {
             targetRect = scrollView.convert(screenFrame, from: nil)
         }
         guard !targetRect.isNull, !targetRect.isEmpty else {
-            onAccessibilityFocusInSettled?(nil)
+            onAccessibilityFocusInSettled?(.pausedInPlace(liveNormalizedOffset: liveNormalizedOffset))
             return false
         }
 
@@ -1471,7 +1480,7 @@ private struct CompanionSettledEnvironmentReader: View {
         let visibleBottom = scrollView.contentOffset.y + scrollView.bounds.height - insets.bottom
         let visibleHeight = visibleBottom - visibleTop
         guard visibleHeight > 0 else {
-            onAccessibilityFocusInSettled?(nil)
+            onAccessibilityFocusInSettled?(.pausedInPlace(liveNormalizedOffset: liveNormalizedOffset))
             return false
         }
 
@@ -1480,7 +1489,7 @@ private struct CompanionSettledEnvironmentReader: View {
             // Pause auto-follow whenever VoiceOver lands on an already-visible settled row so
             // incoming streaming chunks do not pull the focused row away, without advancing
             // generation (keeping layout compensation intact).
-            onAccessibilityFocusInSettled?(nil)
+            onAccessibilityFocusInSettled?(.pausedInPlace(liveNormalizedOffset: liveNormalizedOffset))
             return false
         }
 
@@ -1502,7 +1511,7 @@ private struct CompanionSettledEnvironmentReader: View {
         }
         let clampedY = min(max(desiredOffsetY, minOffsetY), maxOffsetY)
         guard abs(clampedY - scrollView.contentOffset.y) >= 0.5 else {
-            onAccessibilityFocusInSettled?(nil)
+            onAccessibilityFocusInSettled?(.pausedInPlace(liveNormalizedOffset: liveNormalizedOffset))
             return false
         }
         // Advance generation, pair SwiftUI's bound `readingScrollPosition`, and record the reveal
@@ -1511,7 +1520,7 @@ private struct CompanionSettledEnvironmentReader: View {
         // concurrent streaming chunk can run `handleReadingFramesUpdated` against an intermediate
         // sample and pull focus away.
         let normalizedTargetY = Double(clampedY + insets.top)
-        onAccessibilityFocusInSettled?(normalizedTargetY)
+        onAccessibilityFocusInSettled?(.revealed(normalizedOffset: normalizedTargetY))
         scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: clampedY), animated: false)
         return true
     }
@@ -1615,7 +1624,7 @@ struct CompanionSettledHostBridge: View {
     var splitState: CompanionTranscriptSplitState? = nil
     var freezeUnconfirmedStatRevision: Bool = false
     let onChildHeightChanged: @MainActor @Sendable () -> Void
-    let onAccessibilityFocusInSettled: @MainActor @Sendable (Double?) -> Void
+    let onAccessibilityFocusInSettled: @MainActor @Sendable (CompanionSettledAccessibilityFocus) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -1702,7 +1711,7 @@ private struct CompanionSettledHostRepresentable: UIViewControllerRepresentable 
     let refs: CompanionSettledEnvironmentRefs
     let usesFallbackOpenURL: Bool
     let onChildHeightChanged: @MainActor @Sendable () -> Void
-    let onAccessibilityFocusInSettled: @MainActor @Sendable (Double?) -> Void
+    let onAccessibilityFocusInSettled: @MainActor @Sendable (CompanionSettledAccessibilityFocus) -> Void
 
     func makeCoordinator() -> CompanionSettledHostBridge.Coordinator { .init() }
 

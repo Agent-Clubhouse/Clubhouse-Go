@@ -4338,6 +4338,125 @@ import ClubhouseTransport
         XCTAssertEqual(bookmark.position.offset, targetOffset, accuracy: 2)
     }
 
+    /// Deterministic regression for the hosted 2/3 failure on 0b5c9476e:
+    /// After a position command (`synchronizePosition(targetOffset)`) advances `positionGeneration`,
+    /// a FRESH current-generation frame batch whose saved entry did NOT move arrives in the SAME
+    /// `onScrollGeometryChange` callback BEFORE `targetOffset` is saved. Because the saved entry
+    /// did not move, `handleReadingFramesUpdated` must NOT compensate back to the old bookmark
+    /// (`46.33`) and must instead keep the viewport at `targetOffset` (`~638`) and recapture it.
+    func testCurrentGenerationBatchForUnmovedEntryInSameGeometryCallbackDoesNotSnapBackToOldBookmark() async throws {
+        let service = NativeTopArchiveHeaderMockService()
+        let store = CompanionStore(service: service)
+        let target = CompanionPreviewService.target
+        let hosts = CompanionPreviewService.hosts(now: .now)
+        store.apply(.hosts(hosts))
+        await store.load(target)
+        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+
+        var boundSink: CompanionLayoutFrameSink?
+        let oldBind = CompanionSettledEnvironmentProbe.onFrameSinkBind
+        CompanionSettledEnvironmentProbe.onFrameSinkBind = { sink, _ in boundSink = sink }
+        var synchronizePosition: (@MainActor (Double) -> Void)?
+        let oldPosition = CompanionReadingRestoreProbe.positionController
+        CompanionReadingRestoreProbe.positionController = { t, handler in
+            if t == target { synchronizePosition = handler }
+        }
+        defer {
+            CompanionSettledEnvironmentProbe.onFrameSinkBind = oldBind
+            CompanionReadingRestoreProbe.positionController = oldPosition
+        }
+
+        let (window, previous) = try makeKeyWindow()
+        var host: UIHostingController<AnyView>?
+        func mount() {
+            let controller = UIHostingController(rootView: AnyView(
+                NavigationStack {
+                    CompanionConversationView(store: store, agent: agent)
+                }.environment(\.scenePhase, .active)
+            ))
+            host = controller
+            window.rootViewController = controller
+            window.makeKeyAndVisible()
+        }
+        defer { window.isHidden = true; window.rootViewController = nil; host = nil; previous?.makeKey(); store.stop() }
+
+        let settledItems = store.conversation(for: target).items.map { item -> CompanionTimelineItem in
+            guard case .message(var message) = item, message.isStreaming else { return item }
+            message.isStreaming = false
+            return .message(message)
+        }
+        store.apply(.timeline(target, items: settledItems, sequence: 100_500, reset: true,
+                              sessionID: store.conversation(for: target).sessionID))
+
+        mount()
+        let bookmark = store.readingBookmark(for: target)
+        let entryID = "message:reading-100"
+        let mounted = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return bookmark.viewport.hasInitialized
+                && bookmark.viewport.frames[entryID] != nil
+                && boundSink != nil
+                && synchronizePosition != nil
+        }
+        XCTAssertTrue(mounted)
+        let firstFrame = try XCTUnwrap(bookmark.viewport.frames[entryID])
+        let seed = CompanionReadingPosition(followsLatest: false, entryID: entryID,
+            distanceFromEntry: 8, offset: firstFrame.lowerBound + 8, shownEntries: bookmark.position.shownEntries)
+        window.rootViewController = nil; host = nil
+        try await pump(window, cycles: 3)
+        bookmark.position = seed
+        mount()
+
+        let arrived = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            guard bookmark.viewport.hasInitialized,
+                  !bookmark.viewport.isRestoring,
+                  bookmark.viewport.restoration?.outcome == .arrived,
+                  synchronizePosition != nil,
+                  boundSink != nil,
+                  let frame = bookmark.viewport.frames[entryID],
+                  let metrics = bookmark.viewport.metrics else { return false }
+            return abs((metrics.normalizedOffset - frame.lowerBound) - seed.distanceFromEntry) <= 1
+        }
+        XCTAssertTrue(arrived)
+
+        let sink = try XCTUnwrap(boundSink)
+        let scroll = try XCTUnwrap(findScrollView(in: window))
+        let openedFrame = try XCTUnwrap(bookmark.viewport.frames[entryID])
+        let targetOffset = openedFrame.lowerBound + 600.0
+        var straySnapBacks: [Double] = []
+        let oldDeliver = CompanionReadingRestoreProbe.deliver
+        CompanionReadingRestoreProbe.deliver = { _, attempt, offset, _ in
+            if attempt == 0 { straySnapBacks.append(offset) }
+            return true
+        }
+        defer { CompanionReadingRestoreProbe.deliver = oldDeliver }
+
+        // 1. Position command advances `positionGeneration` while `bookmark.position` still holds `seed` (~46.33).
+        try XCTUnwrap(synchronizePosition)(targetOffset)
+        // 2. A FRESH layout batch stamped at that CURRENT generation arrives with `entryID` UNMOVED
+        //    (only the tail entry frame changed) BEFORE `onScrollGeometryChange` saves `targetOffset`.
+        sink.updateTail(localFrames: ["message:reading-helper": 0...145])
+        XCTAssertTrue(sink.hasPendingCommit, "Precondition: current-generation unmoved batch must be pending for the same geometry callback")
+        // 3. Deliver the new scroll offset so `onScrollGeometryChange` runs `handleReadingFramesUpdated`
+        //    on that current-generation batch before saving `targetOffset`.
+        scroll.setContentOffset(CGPoint(x: 0, y: targetOffset - scroll.adjustedContentInset.top), animated: false)
+
+        let movedToTarget = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return abs((bookmark.viewport.metrics?.normalizedOffset ?? -1) - targetOffset) <= 2
+                && abs(bookmark.position.offset - targetOffset) <= 2
+        }
+        try await pump(window, cycles: 8)
+        let finalOffset = Double(scroll.contentOffset.y + scroll.adjustedContentInset.top)
+        XCTAssertTrue(movedToTarget,
+                      "Current-generation batch for an unmoved entry must not snap back to old seed (target=\(targetOffset), final=\(finalOffset), bookmark=\(bookmark.position), stray=\(straySnapBacks))")
+        XCTAssertTrue(straySnapBacks.isEmpty,
+                      "Unmoved entry must never trigger a compensation scrollTo (got \(straySnapBacks))")
+        XCTAssertEqual(finalOffset, targetOffset, accuracy: 2)
+        XCTAssertEqual(bookmark.position.offset, targetOffset, accuracy: 2)
+    }
+
     /// Verifies `CompanionLayoutFrameSink.positionGeneration` stamps every deferred frame batch so
     /// an older batch delivered after `advancePositionGeneration()` still updates `viewport.frames`
     /// and `frameContentHeight` (`claimed == true`) while reporting `isCurrentGeneration == false`,
@@ -5662,6 +5781,355 @@ import ClubhouseTransport
         let visibleTopAfterBelow = Double(scroll.contentOffset.y + scroll.adjustedContentInset.top)
         XCTAssertEqual(visibleTopAfterBelow, tallFrame.lowerBound, accuracy: 2,
                        "A row taller than the visible viewport must align its TOP when revealed from below")
+    }
+
+    /// Regression for go-rev-1214 (PR comment 7780587306):
+    /// In a freshly opened, following chat with no prior scrolling:
+    /// 1. Focusing an ALREADY-VISIBLE settled row straight from mount while streaming every frame must
+    ///    keep the offset in place (never jump to top/0) and capture a bookmark matching what is on screen.
+    /// 2. With a pending height change ABOVE that row, focusing the already-visible row must still allow
+    ///    layout compensation to keep the focused row visually steady on screen.
+    /// 3. Focusing an already-visible settled row during the initial `Task.yield()` inside `.task` (before
+    ///    `hasInitializedMount` becomes true) must still capture the live position on resume so subsequent
+    ///    streaming chunks never jump to 0.
+    func testVoiceOverFocusAlreadyVisibleSettledRowFromFollowingMountKeepsPositionAndCompensates() async throws {
+        @MainActor final class VisibleFocusDisplayLinkStreamer: NSObject {
+            var remaining: Int
+            let onTick: @MainActor () -> Void
+            var link: CADisplayLink?
+            var continuation: CheckedContinuation<Void, Never>?
+            init(frames: Int, onTick: @escaping @MainActor () -> Void) {
+                self.remaining = frames
+                self.onTick = onTick
+            }
+            @objc func step(_ sender: CADisplayLink) {
+                guard remaining > 0 else {
+                    finish()
+                    return
+                }
+                remaining -= 1
+                onTick()
+                if remaining == 0 { finish() }
+            }
+            func runToCompletion() async {
+                guard remaining > 0 else { return }
+                await withCheckedContinuation { continuation in
+                    self.continuation = continuation
+                    let dl = CADisplayLink(target: self, selector: #selector(step(_:)))
+                    dl.add(to: .main, forMode: .common)
+                    self.link = dl
+                }
+            }
+            func finish() {
+                link?.invalidate()
+                link = nil
+                let cont = continuation
+                continuation = nil
+                cont?.resume()
+            }
+        }
+
+        func findSettledVC(_ vc: UIViewController?) -> CompanionSettledHostViewController? {
+            guard let vc else { return nil }
+            if let settled = vc as? CompanionSettledHostViewController { return settled }
+            return vc.children.lazy.compactMap(findSettledVC).first
+        }
+
+        func makeItems(prefix: String) -> [CompanionTimelineItem] {
+            var items: [CompanionTimelineItem] = (0..<34).map { index in
+                .message(.init(
+                    id: "\(prefix)-\(index)",
+                    role: index.isMultiple(of: 2) ? .user : .assistant,
+                    text: "Already-visible focus test message \(index) with enough multiline text for multiple screens.\nSecond steady line for row \(index)."
+                ))
+            }
+            items.append(.message(.init(id: "\(prefix)-live", role: .user, text: "Streaming tail start.")))
+            return items
+        }
+
+        func makeVisibleElement(
+            frame: ClosedRange<Double>,
+            in childView: UIView,
+            window: UIWindow
+        ) -> UIAccessibilityElement {
+            let localRect = CGRect(x: 16, y: frame.lowerBound - 24, width: 220,
+                                   height: max(30, frame.upperBound - frame.lowerBound))
+            let el = UIAccessibilityElement(accessibilityContainer: childView)
+            el.accessibilityFrame = window.convert(childView.convert(localRect, to: window), to: nil)
+            return el
+        }
+
+        // Case 1: Freshly opened, following chat, no prior scrolling -> focus already-visible row
+        // (`vo-vis-32`), stream 24 frames on CADisplayLink -> offset must NOT jump to 0 and bookmark
+        // must match what is on screen.
+        do {
+            let service = SettledHostMockService()
+            let store = CompanionStore(service: service)
+            let target = CompanionPreviewService.target
+            let hosts = CompanionPreviewService.hosts(now: .now)
+            store.apply(.hosts(hosts))
+            await store.load(target)
+            let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+            let items = makeItems(prefix: "vo-vis")
+            service.customHistoryItems = items
+            service.customHistorySessionID = "vo-vis-1"
+            store.apply(.timeline(target, items: items, sequence: 70_000, reset: true, sessionID: "vo-vis-1"))
+
+            let (window, previous) = try makeKeyWindow()
+            let host = UIHostingController(rootView: NavigationStack {
+                CompanionConversationView(store: store, agent: agent)
+            }.environment(\.scenePhase, .active))
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+
+            let bookmark = store.readingBookmark(for: target)
+            let visibleID = "message:vo-vis-32"
+            let ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+                window.layoutIfNeeded()
+                return bookmark.viewport.hasInitialized
+                    && bookmark.position.followsLatest
+                    && bookmark.viewport.metrics?.isAtTrueBottom == true
+                    && findSettledVC(host)?.hostingController != nil
+                    && bookmark.viewport.frames[visibleID] != nil
+            }
+            XCTAssertTrue(ready, "Case 1: freshly mounted chat must start following at bottom")
+            let scroll = try XCTUnwrap(findScrollView(in: window))
+            let settledVC = try XCTUnwrap(findSettledVC(host))
+            let childView = try XCTUnwrap(settledVC.hostingController?.view)
+
+            let offsetBefore = Double(scroll.contentOffset.y + scroll.adjustedContentInset.top)
+            XCTAssertGreaterThan(offsetBefore, 500, "Precondition: chat must be scrolled down well past top")
+            let visibleFrame = try XCTUnwrap(bookmark.viewport.frames[visibleID])
+            let visTopBefore = offsetBefore
+            let visBottomBefore = visTopBefore + Double(scroll.bounds.height - scroll.adjustedContentInset.top - scroll.adjustedContentInset.bottom)
+            XCTAssertTrue(visibleFrame.lowerBound >= visTopBefore && visibleFrame.upperBound <= visBottomBefore,
+                          "Precondition: \(visibleID) (\(visibleFrame)) must already be fully inside visible viewport (\(visTopBefore)...\(visBottomBefore))")
+
+            var strayScrollTargets: [Double] = []
+            let oldDeliver = CompanionReadingRestoreProbe.deliver
+            CompanionReadingRestoreProbe.deliver = { _, attempt, offset, _ in
+                if attempt == 0 { strayScrollTargets.append(offset) }
+                return true
+            }
+            defer { CompanionReadingRestoreProbe.deliver = oldDeliver }
+
+            var seq = 70_010
+            var tailText = "Streaming tail start."
+            var ticked = 0
+            var didScroll = true
+            let streamer = VisibleFocusDisplayLinkStreamer(frames: 24) {
+                ticked += 1
+                if ticked == 1 {
+                    let el = makeVisibleElement(frame: visibleFrame, in: childView, window: window)
+                    didScroll = settledVC.handleAccessibilityFocus(element: el, in: scroll)
+                }
+                seq += 1
+                tailText += "\n\nCase 1 streamed chunk \(seq) growing tail every frame."
+                store.apply(.upsert(target, .message(.init(id: "vo-vis-live", role: .user, text: tailText)), sequence: seq))
+            }
+            defer { streamer.finish() }
+            await streamer.runToCompletion()
+            XCTAssertEqual(ticked, 24)
+            XCTAssertFalse(didScroll, "Case 1: focusing an already-visible row must not trigger a reveal scroll")
+            try await pump(window, cycles: 8)
+
+            let offsetAfter = Double(scroll.contentOffset.y + scroll.adjustedContentInset.top)
+            XCTAssertFalse(bookmark.position.followsLatest,
+                           "Case 1: focusing an already-visible settled row must pause following and stay paused")
+            XCTAssertTrue(strayScrollTargets.isEmpty,
+                          "Case 1: focusing an already-visible settled row from fresh following mount must not trigger stray scrollTo (got \(strayScrollTargets))")
+            XCTAssertEqual(offsetAfter, offsetBefore, accuracy: 2,
+                           "Case 1: offset must stay in place and NOT jump to 0 or snap back to bottom (before=\(offsetBefore), after=\(offsetAfter), bookmark=\(bookmark.position))")
+            XCTAssertEqual(bookmark.position.offset, offsetAfter, accuracy: 4,
+                           "Case 1: bookmark offset must match what is on screen (bookmark=\(bookmark.position), offset=\(offsetAfter))")
+            let restored = bookmark.position.restoredOffset(frames: bookmark.viewport.frames, rows: store.timelineRows(for: target))
+            XCTAssertEqual(restored, offsetAfter, accuracy: 4,
+                           "Case 1: bookmark restoredOffset must match what is on screen (restored=\(restored), offset=\(offsetAfter), bookmark=\(bookmark.position))")
+        }
+
+        // Case 2: Same fresh-mount following chat, WITH a pending height change ABOVE the already-visible
+        // row when VoiceOver focuses it -> layout compensation must still keep the focused row visually steady.
+        do {
+            let service = SettledHostMockService()
+            let store = CompanionStore(service: service)
+            let target = CompanionPreviewService.target
+            let hosts = CompanionPreviewService.hosts(now: .now)
+            store.apply(.hosts(hosts))
+            await store.load(target)
+            let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+            var items = makeItems(prefix: "vo-comp")
+            service.customHistoryItems = items
+            service.customHistorySessionID = "vo-comp-2"
+            store.apply(.timeline(target, items: items, sequence: 71_000, reset: true, sessionID: "vo-comp-2"))
+
+            let (window, previous) = try makeKeyWindow()
+            let host = UIHostingController(rootView: NavigationStack {
+                CompanionConversationView(store: store, agent: agent)
+            }.environment(\.scenePhase, .active))
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+
+            let bookmark = store.readingBookmark(for: target)
+            let visibleID = "message:vo-comp-32"
+            let ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+                window.layoutIfNeeded()
+                return bookmark.viewport.hasInitialized
+                    && bookmark.position.followsLatest
+                    && bookmark.viewport.metrics?.isAtTrueBottom == true
+                    && findSettledVC(host)?.hostingController != nil
+                    && bookmark.viewport.frames[visibleID] != nil
+            }
+            XCTAssertTrue(ready)
+            let scroll = try XCTUnwrap(findScrollView(in: window))
+            let settledVC = try XCTUnwrap(findSettledVC(host))
+            let childView = try XCTUnwrap(settledVC.hostingController?.view)
+
+            let offsetBefore = Double(scroll.contentOffset.y + scroll.adjustedContentInset.top)
+            let frameBefore = try XCTUnwrap(bookmark.viewport.frames[visibleID])
+            let visualYBefore = frameBefore.lowerBound - offsetBefore
+
+            var compScrollTargets: [Double] = []
+            let oldDeliver2 = CompanionReadingRestoreProbe.deliver
+            CompanionReadingRestoreProbe.deliver = { _, attempt, offset, _ in
+                compScrollTargets.append(offset)
+                return true
+            }
+            defer { CompanionReadingRestoreProbe.deliver = oldDeliver2 }
+
+            // Focus the already-visible row straight from following mount, then grow a settled row
+            // ABOVE it by >200 pt while paused: compensation must shift scroll offset by the growth
+            // so `visibleID` stays at the exact same visual Y on screen.
+            let el = makeVisibleElement(frame: frameBefore, in: childView, window: window)
+            XCTAssertFalse(settledVC.handleAccessibilityFocus(element: el, in: scroll))
+
+            let grownAbove1 = (0..<8).map { "Compensation batch 1 paragraph \($0) growing settled content above the VoiceOver-focused row." }.joined(separator: "\n\n")
+            items[4] = .message(.init(id: "vo-comp-4", role: .assistant, text: grownAbove1))
+            service.customHistoryItems = items
+            store.apply(.upsert(target, items[4], sequence: 71_001))
+            window.layoutIfNeeded()
+            let grownAbove2 = (0..<8).map { "Compensation batch 2 paragraph \($0) adding a second growth batch above the focused row." }.joined(separator: "\n\n")
+            items[6] = .message(.init(id: "vo-comp-6", role: .assistant, text: grownAbove2))
+            service.customHistoryItems = items
+            store.apply(.upsert(target, items[6], sequence: 71_002))
+
+            let compensated = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+                window.layoutIfNeeded()
+                guard let afterFrame = bookmark.viewport.frames[visibleID] else { return false }
+                let afterOffset = Double(scroll.contentOffset.y + scroll.adjustedContentInset.top)
+                return afterFrame.lowerBound > frameBefore.lowerBound + 500
+                    && abs((afterFrame.lowerBound - afterOffset) - visualYBefore) <= 4
+            }
+            try await pump(window, cycles: 6)
+            let frameAfter = try XCTUnwrap(bookmark.viewport.frames[visibleID])
+            let offsetAfter = Double(scroll.contentOffset.y + scroll.adjustedContentInset.top)
+            XCTAssertTrue(compensated,
+                          "Case 2: two-batch height growth above a VoiceOver-focused already-visible row must add up and compensate (visualBefore=\(visualYBefore), visualAfter=\(frameAfter.lowerBound - offsetAfter), offsetBefore=\(offsetBefore), offsetAfter=\(offsetAfter), max=\(bookmark.viewport.metrics?.maximumOffset ?? -1), contentH=\(bookmark.viewport.metrics?.contentHeight ?? -1), frameH=\(bookmark.viewport.frameContentHeight ?? -1), scrollCS=\(scroll.contentSize.height), targets=\(compScrollTargets), bookmark=\(bookmark.position))")
+            XCTAssertFalse(bookmark.position.followsLatest,
+                           "Case 2: compensation must keep following paused")
+            XCTAssertEqual(frameAfter.lowerBound - offsetAfter, visualYBefore, accuracy: 4,
+                           "Case 2: focused row must keep its exact visual Y after two-batch growth above")
+        }
+
+        // Case 3: VoiceOver focus on an already-visible settled row arrives DURING the initial
+        // `Task.yield()` in `.task` (before `hasInitializedMount == true`, while bookmark is still
+        // the default `(entryID: nil, offset: 0)`). After `.task` resumes and chunks stream every
+        // frame, offset must NOT jump to 0 and bookmark must match what is on screen.
+        do {
+            let service = SettledHostMockService()
+            let store = CompanionStore(service: service)
+            let target = CompanionPreviewService.target
+            let hosts = CompanionPreviewService.hosts(now: .now)
+            store.apply(.hosts(hosts))
+            await store.load(target)
+            let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+            let items = makeItems(prefix: "vo-yield")
+            service.customHistoryItems = items
+            service.customHistorySessionID = "vo-yield-3"
+            store.apply(.timeline(target, items: items, sequence: 72_000, reset: true, sessionID: "vo-yield-3"))
+            let targetRevision = store.conversation(for: target).historyRevision
+
+            var enteredYield = false
+            var resumeYield: CheckedContinuation<Void, Never>?
+            let oldBeforeResume = CompanionReadingRestoreProbe.beforeHistoryResume
+            CompanionReadingRestoreProbe.beforeHistoryResume = { rev in
+                guard rev == targetRevision, !enteredYield else { return }
+                enteredYield = true
+                await withCheckedContinuation { cont in
+                    resumeYield = cont
+                }
+            }
+            defer {
+                CompanionReadingRestoreProbe.beforeHistoryResume = oldBeforeResume
+                resumeYield?.resume()
+                resumeYield = nil
+            }
+
+            let (window, previous) = try makeKeyWindow()
+            let host = UIHostingController(rootView: NavigationStack {
+                CompanionConversationView(store: store, agent: agent)
+            }.environment(\.scenePhase, .active))
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+
+            let bookmark = store.readingBookmark(for: target)
+            let visibleID = "message:vo-yield-32"
+            let pausedInYield = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+                window.layoutIfNeeded()
+                return enteredYield
+                    && !bookmark.viewport.hasInitialized
+                    && bookmark.viewport.metrics?.isAtTrueBottom == true
+                    && findSettledVC(host)?.hostingController != nil
+                    && bookmark.viewport.frames[visibleID] != nil
+            }
+            XCTAssertTrue(pausedInYield, "Case 3: must pause inside initial .task yield with default uninitialized bookmark")
+            XCTAssertNil(bookmark.position.entryID, "Precondition: bookmark must still be default (entryID == nil) during initial yield")
+            XCTAssertEqual(bookmark.position.offset, 0, accuracy: 0.5, "Precondition: bookmark must still be default (offset == 0) during initial yield")
+
+            let scroll = try XCTUnwrap(findScrollView(in: window))
+            let settledVC = try XCTUnwrap(findSettledVC(host))
+            let childView = try XCTUnwrap(settledVC.hostingController?.view)
+            let offsetBefore = Double(scroll.contentOffset.y + scroll.adjustedContentInset.top)
+            XCTAssertGreaterThan(offsetBefore, 500)
+            let visibleFrame = try XCTUnwrap(bookmark.viewport.frames[visibleID])
+
+            // Focus already-visible settled row WHILE `.task` is suspended at `Task.yield()`.
+            let el = makeVisibleElement(frame: visibleFrame, in: childView, window: window)
+            XCTAssertFalse(settledVC.handleAccessibilityFocus(element: el, in: scroll))
+
+            // Resume `.task`, wait for initialization, then stream 24 frames on CADisplayLink.
+            resumeYield?.resume()
+            resumeYield = nil
+            let initialized = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+                window.layoutIfNeeded()
+                return bookmark.viewport.hasInitialized
+            }
+            XCTAssertTrue(initialized)
+
+            var seq = 72_010
+            var tailText = "Streaming tail start."
+            let streamer = VisibleFocusDisplayLinkStreamer(frames: 24) {
+                seq += 1
+                tailText += "\n\nCase 3 streamed chunk \(seq) growing tail every frame."
+                store.apply(.upsert(target, .message(.init(id: "vo-yield-live", role: .user, text: tailText)), sequence: seq))
+            }
+            defer { streamer.finish() }
+            await streamer.runToCompletion()
+            try await pump(window, cycles: 8)
+
+            let offsetAfter = Double(scroll.contentOffset.y + scroll.adjustedContentInset.top)
+            XCTAssertFalse(bookmark.position.followsLatest,
+                           "Case 3: VoiceOver focus during initial yield must remain paused after .task resumes")
+            XCTAssertEqual(offsetAfter, offsetBefore, accuracy: 4,
+                           "Case 3: VoiceOver focus during initial yield must NOT jump to 0 on subsequent chunks (before=\(offsetBefore), after=\(offsetAfter), bookmark=\(bookmark.position))")
+            XCTAssertEqual(bookmark.position.offset, offsetAfter, accuracy: 4,
+                           "Case 3: bookmark offset must match what is on screen after initial yield resume (bookmark=\(bookmark.position), offset=\(offsetAfter))")
+            let restored = bookmark.position.restoredOffset(frames: bookmark.viewport.frames, rows: store.timelineRows(for: target))
+            XCTAssertEqual(restored, offsetAfter, accuracy: 4,
+                           "Case 3: bookmark restoredOffset must match what is on screen (restored=\(restored), offset=\(offsetAfter), bookmark=\(bookmark.position))")
+        }
     }
 }
 

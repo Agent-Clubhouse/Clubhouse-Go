@@ -872,27 +872,40 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                         splitState: splitState,
                         freezeUnconfirmedStatRevision: freezeUnconfirmedStat,
                         onChildHeightChanged: { settledHeightVersion &+= 1 },
-                        onAccessibilityFocusInSettled: { revealedNormalizedOffset in
+                        onAccessibilityFocusInSettled: { focus in
+                            let wasFollowing = followLatest
                             setFollowing(false, reason: .nativeUpward)
-                            guard let revealedNormalizedOffset else {
-                                // Detach `.bottom` anchor even when VoiceOver focuses an already-visible settled row
-                                // so subsequent streaming growth cannot snap the viewport back to the bottom on iOS 26.5.
-                                if readingScrollPosition.edge == .bottom,
-                                   let currentOffset = readingViewport.metrics?.normalizedOffset {
-                                    readingScrollPosition.scrollTo(y: max(0, currentOffset))
+                            switch focus {
+                            case .pausedInPlace(let liveNormalizedOffset):
+                                // Only when transitioning from following -> paused: capture the bookmark
+                                // from the live scroll position (not cached metrics) BEFORE detaching
+                                // `.bottom`, so a freshly opened following chat's default (nil, 0) bookmark
+                                // cannot jump to top on the next chunk. Leave already-paused state untouched
+                                // so any pending layout compensation above the reader stays intact.
+                                guard wasFollowing else { return }
+                                let currentOffset = liveNormalizedOffset.map { max(0, $0) }
+                                    ?? readingViewport.metrics.map { max(0, $0.normalizedOffset) }
+                                if let currentOffset {
+                                    if canRecordReadingPosition, !readingViewport.preserveBookmarkUntilUserAction {
+                                        readingBookmark.position.followsLatest = false
+                                        readingBookmark.position.capture(offset: currentOffset, frames: readingViewport.frames)
+                                    }
+                                    if readingScrollPosition.edge == .bottom {
+                                        readingScrollPosition.scrollTo(y: currentOffset)
+                                    }
                                 }
-                                return
+                            case .revealed(let revealedNormalizedOffset):
+                                let targetOffset = max(0, revealedNormalizedOffset)
+                                frameSink.advancePositionGeneration()
+                                readingScrollPosition.scrollTo(y: targetOffset)
+                                guard canRecordReadingPosition, !readingViewport.preserveBookmarkUntilUserAction else { return }
+                                readingViewport.isRestoring = false
+                                readingViewport.restoreOffset = nil
+                                readingBookmark.position.followsLatest = false
+                                readingBookmark.position.entryID = nil
+                                readingBookmark.position.distanceFromEntry = 0
+                                readingBookmark.position.offset = targetOffset
                             }
-                            let targetOffset = max(0, revealedNormalizedOffset)
-                            frameSink.advancePositionGeneration()
-                            readingScrollPosition.scrollTo(y: targetOffset)
-                            guard canRecordReadingPosition, !readingViewport.preserveBookmarkUntilUserAction else { return }
-                            readingViewport.isRestoring = false
-                            readingViewport.restoreOffset = nil
-                            readingBookmark.position.followsLatest = false
-                            readingBookmark.position.entryID = nil
-                            readingBookmark.position.distanceFromEntry = 0
-                            readingBookmark.position.offset = targetOffset
                         }
                     )
                     .layoutValue(key: CompanionTranscriptPartKey.self, value: .settled)
@@ -1002,7 +1015,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                 // scroll/drag frames without a layout change pay only a single Bool flag check.
                 let savedInFramesHandler: Bool
                 if frameSink.hasPendingCommit {
-                    savedInFramesHandler = handleReadingFramesUpdated(rows: rows, entries: entries, stops: stops)
+                    savedInFramesHandler = handleReadingFramesUpdated(rows: rows, entries: entries, stops: stops, fromScrollGeometry: true)
                 } else {
                     savedInFramesHandler = false
                     syncReadingFrameObservers(stops: stops)
@@ -1038,7 +1051,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                 } else {
                     didCompleteRestore = false
                 }
-                if metrics.isAtTrueBottom { setFollowing(true, reason: .bottom) }
+                if !didCompleteRestore && metrics.isAtTrueBottom { setFollowing(true, reason: .bottom) }
                 else if !readingViewport.isInteracting && followLatest && scrolledUp { setFollowing(false, reason: .nativeUpward) }
                 if didCompleteRestore || savedInFramesHandler { return }
                 // A native upward animation keeps its current bookmark even if a chunk's height preference lags.
@@ -1074,8 +1087,14 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
     }
 
     @discardableResult
-    private func handleReadingFramesUpdated(rows: [CompanionTimelineRow], entries: [CompanionTimelineEntry], stops: [String]) -> Bool {
+    private func handleReadingFramesUpdated(
+        rows: [CompanionTimelineRow],
+        entries: [CompanionTimelineEntry],
+        stops: [String],
+        fromScrollGeometry: Bool = false
+    ) -> Bool {
         AnnexTelemetry.shared.measurePerformance(.readingPreference, messageCount: conversation.items.count) {
+            let previousFrames = readingViewport.frames
             let commit = frameSink.commitPendingWithGeneration(to: readingViewport)
             guard commit.claimed else { return false }
             let frames = readingViewport.frames
@@ -1087,36 +1106,82 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
             guard !readingViewport.isScrollingToTop, !readingViewport.preserveBookmarkUntilUserAction,
                   readingViewport.restoration?.outcome != nil || readingViewport.restoration == nil else { return false }
             guard canRecordReadingPosition, !followLatest, !readingViewport.isInteracting else { return false }
-            guard commit.isCurrentGeneration else {
-                // One rule: current batch -> may compensate; stale batch -> recapture only, never scroll.
-                // Once frame and content heights match, rebase the bookmark from the current offset against
-                // the coherent frames so a prior save against older frames (e.g. drag release while content
-                // above grew, or a non-pan/VoiceOver move) cannot leave a stale entry/distance behind.
-                if !readingViewport.isRestoring,
-                   let metrics = readingViewport.metrics,
+
+            @MainActor func issueCompensationScroll(to offset: Double, deferOffGeometry: Bool) {
+                readingViewport.holdForScroll()
+                readingViewport.restoreOffset = offset
+                #if DEBUG
+                guard CompanionReadingRestoreProbe.deliver?(conversation.historyRevision, 0, offset, { _ in }) ?? true else { return }
+                #endif
+                frameSink.advancePositionGeneration()
+                if deferOffGeometry {
+                    // Defer fresh layout-growth compensation off the re-entrant `onScrollGeometryChange`
+                    // stack so a same-frame `.bottom -> y` detach cannot drop the scroll; explicit
+                    // in-flight holds (e.g. `Show earlier`) still scroll synchronously.
+                    let expectedGeneration = frameSink.positionGeneration
+                    Task { @MainActor in
+                        guard readingViewport.isRestoring,
+                              readingViewport.restoreOffset == offset,
+                              frameSink.positionGeneration == expectedGeneration,
+                              !followLatest else { return }
+                        readingScrollPosition.scrollTo(y: offset)
+                    }
+                } else {
+                    readingScrollPosition.scrollTo(y: offset)
+                }
+            }
+
+            let saved = readingBookmark.position
+            let savedEntryMoved: Bool = {
+                guard let entryID = saved.entryID,
+                      let oldFrame = previousFrames[entryID],
+                      let newFrame = frames[entryID] else { return false }
+                return abs(newFrame.lowerBound - oldFrame.lowerBound) >= 0.5
+            }()
+
+            // Explicit in-flight scroll hold (Show earlier prepend, jump(to:), or multi-batch compensation).
+            if readingViewport.isRestoring {
+                // Prepend hold (`restoreOffset == nil`) requires a current-generation batch measured after
+                // `showEarlier`; an in-flight compensation (`restoreOffset != nil`) also folds in a
+                // second growth batch if the saved entry moved again so multi-batch movement adds up.
+                guard commit.isCurrentGeneration || (readingViewport.restoreOffset != nil && savedEntryMoved) else {
+                    return false
+                }
+                if let entryID = saved.entryID, frames[entryID] == nil { return false }
+                let offset = saved.restoredOffset(frames: frames, rows: rows)
+                if let metrics = readingViewport.metrics,
+                   abs(metrics.contentHeight - (readingViewport.frameContentHeight ?? -1)) < 1,
+                   abs(metrics.normalizedOffset - min(offset, metrics.maximumOffset)) <= 1 {
+                    readingViewport.isRestoring = false
+                    saveReadingPosition(metrics)
+                    return true
+                } else {
+                    issueCompensationScroll(to: offset, deferOffGeometry: false)
+                }
+                return false
+            }
+
+            // Normal paused state: compensate ONLY if the saved bookmark has an entry, that entry
+            // has a frame in BOTH the previous and new committed maps, its position moved (>= 0.5 pt),
+            // and the batch is current generation. Otherwise never scroll; recapture from the live
+            // offset once heights match.
+            guard commit.isCurrentGeneration && savedEntryMoved else {
+                if let metrics = readingViewport.metrics,
                    abs(metrics.contentHeight - (readingViewport.frameContentHeight ?? -1)) < 1 {
                     saveReadingPosition(metrics)
                     return true
                 }
                 return false
             }
-            let saved = readingBookmark.position
-            if let entryID = saved.entryID, frames[entryID] == nil { return false }
+
             let offset = saved.restoredOffset(frames: frames, rows: rows)
             if let metrics = readingViewport.metrics,
                abs(metrics.contentHeight - (readingViewport.frameContentHeight ?? -1)) < 1,
                abs(metrics.normalizedOffset - min(offset, metrics.maximumOffset)) <= 1 {
-                readingViewport.isRestoring = false
                 saveReadingPosition(metrics)
                 return true
-            } else if readingViewport.isRestoring || abs(offset - (readingViewport.metrics?.normalizedOffset ?? offset)) > 1 {
-                readingViewport.holdForScroll()
-                readingViewport.restoreOffset = offset
-                #if DEBUG
-                guard CompanionReadingRestoreProbe.deliver?(conversation.historyRevision, 0, offset, { _ in }) ?? true else { return false }
-                #endif
-                frameSink.advancePositionGeneration()
-                readingScrollPosition.scrollTo(y: offset)
+            } else if abs(offset - (readingViewport.metrics?.normalizedOffset ?? offset)) > 1 {
+                issueCompensationScroll(to: offset, deferOffGeometry: fromScrollGeometry)
             }
             return false
         }
@@ -1291,6 +1356,16 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
             if saved.followsLatest && followLatest && !readingViewport.isScrollingToTop {
                 frameSink.advancePositionGeneration()
                 proxy.scrollTo("latest", anchor: .bottom)
+            } else if saved.followsLatest && !followLatest && !readingViewport.isScrollingToTop,
+                      canRecordReadingPosition, !readingViewport.preserveBookmarkUntilUserAction,
+                      let metrics = readingViewport.metrics {
+                // Following was paused during the initial history yield (e.g. VoiceOver focus)
+                // before `canRecordReadingPosition` became true; commit pending frames and capture
+                // the live position so the default (entryID: nil, offset: 0) bookmark cannot jump to top.
+                if frameSink.commitPending(to: readingViewport) {
+                    syncReadingFrameObservers(stops: stops)
+                }
+                saveReadingPosition(metrics)
             }
             else if let restorationID { await restoreReadingPosition(saved, id: restorationID, stops: stops) }
             // If native scroll-to-top already reached offset <= 1 during the history yield (e.g. a
