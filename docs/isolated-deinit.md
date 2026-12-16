@@ -216,14 +216,23 @@ The root-owner replacement regression waits for an actual teardown event before 
 | `CompanionStreamByteMeter` | arc_only | NSLock and an Int. The synchronous TaskLocal accounting observer is not stored; no caller, callback or UI owner survives the parse. Empty nonisolated teardown. |
 | `CompanionStreamRenderInbox` | arc_only | NSLock, Bool/UInt64 admission flags and at most one pending array of String/UUID/Int/Bool input values. No task, continuation, service or UI owner. All storage access is locked; empty nonisolated teardown. |
 | `CompanionStreamRenderIntent` | arc_only | Non-observable synchronous frame ledger: NSLock, target/session String values, String ID set/order and one frame of immutable String/UUID/Int/Bool input values. No publisher, callback, task, continuation, UI or Store owner. Frame calls are serialized by the UI and storage access is locked; empty nonisolated teardown. |
-| `CompanionPartExpansion` | arc_only | Optional Bool and Observation registrar only. |
+| `CompanionPartExpansion` | arc_only | Optional Bool, weak `CompanionTranscriptExpansion` back-reference for `layoutVersion` bumps, and Observation registrar only (#1313). |
 | `CompanionProviderV2Flow` | main_actor | Injected service and two callbacks keep synthesized MainActor teardown. Production closures capture Store weakly plus a value target; Store.shutdown releases providerV2Flows before any await inside Runtime’s task. Other fields are typed Sendable value evidence, with no resend queue or teardown work. |
 | `CompanionPreferences` | arc_only | Stored choices are values and UserDefaults; the last-tab choice is a Sendable raw-value enum, and recent choices contain only Sendable CompanionTarget values. UIDevice is read during init, not retained. No callback, UI owner or teardown change. |
 | `CompanionPreviewService` | arc_only | Boolean flags and Sendable AsyncStream continuation; no UI object/callback fields. #810 removes the retired v1 fixture String/Set/receipt dictionary. Current v2 fixtures retain only their reviewed Sendable value evidence; no UI, transport, process, session or callback owners. Existing ARC-only teardown/capture policy remains. |
 | `CompanionPreviewTerminalChannel` | arc_only | Value scope/text/size and Sendable stream continuation; no UI fields. |
 | `CompanionReadingSeed` | arc_only | Immutable opening values only: Bool, Int and optional String. Constructor Store/target are not retained; no UI handle, task, callback or mutable ScrollPosition. StateObject computes once per mounted target. |
 | `CompanionTranscriptLiveSnapshots` | arc_only | Sendable `CompanionDeferredMarkdown.ScopedPresentation` value and Observation registrar only; no tasks, callbacks or UIKit objects. |
-| `CompanionTranscriptSectionCache` | arc_only | Pure Sendable value snapshot fields (`UInt64` section/row revisions, `[CompanionTimelineEntry]`, `Bool`, optional `String`/`CompanionTarget`/`CompanionTranscriptEntryState`, `CompanionCapabilities`, `[String]`, `[String: String]`, `[String: RowSnapshot]`); no tasks, callbacks, Observation registrar or UIKit objects. |
+| `CompanionTranscriptSectionCache` | arc_only | Pure Sendable value snapshot fields (`UInt64` section/row revisions, `[CompanionTimelineEntry]`, `Bool` flags, optional `String`/`CompanionTarget`/`CompanionTranscriptEntryState`, `CompanionCapabilities`, `[String]`, `[String: String]`, `[String: RowSnapshot]`, plus six `Set<CompanionRawPath>`/`Set<String>` settled scope-metadata sets); no tasks, callbacks, Observation registrar or UIKit objects (#1313). |
+| `CompanionTranscriptSplitState` | arc_only | Optional `CompanionTarget`, optional `String` tail start ID, and `Bool` live-turn marker for mid-turn split stability (#1313). |
+| `CompanionEntryVisibilityToken` | arc_only | Observable `Bool` visibility flag driven by outer transcript viewport; no UI owners or callbacks (#1313). |
+| `CompanionTranscriptViewportVisibility` | arc_only | Dictionary of ARC-only `CompanionEntryVisibilityToken` instances and `Set<String>` visible IDs (#1313). |
+| `CompanionSettledLayoutInvalidator` | arc_only | Weak `CompanionSettledHostViewController` pointer routing settled row media/detail height invalidations without retaining UIKit objects (#1313). |
+| `CompanionLayoutFrameSignal` | arc_only | Observable `UInt64` revision counter for layout-derived reading-frame notifications (#1313). |
+| `CompanionLayoutFrameSink` | arc_only | Value reading-frame maps/metrics (`Double`, `Bool`, `ClosedRange<Double>`) and weak pointers to ARC-only `CompanionReadingViewport`, `CompanionLayoutFrameSignal`, and `CompanionTranscriptViewportVisibility` (#1313). |
+| `CompanionSettledHostHeightObserver` | arc_only | Weak `CompanionSettledHostViewController` pointer and `UInt64` layout generation counter; no strong UIKit ownership or teardown work (#1313). |
+| `CompanionSettledHostBridge.Coordinator` | arc_only | `UInt64` standalone openURL token only (#1313). |
+| `CompanionSettledHostViewController` | main_actor | `UIViewController` owning the child `UIHostingController<CompanionSettledHostedRoot>`, VoiceOver focus observer token, and main-actor callbacks. Dismantle detaches child containment and removes the observer on MainActor; retains synthesized isolated teardown (#1313). |
 | `CompanionReadingBookmark` | arc_only | Reading-position values and Bool plus the reviewed ARC-only ReadingViewport; no UI objects or callback captures. |
 | `CompanionReadingViewport` | arc_only | Numeric SwiftUI/UIKit geometry snapshots and a bounded restoration value (UUIDs, numeric target/time/attempts, closed outcome); no SwiftUI scroll handles, tasks, UI objects or callbacks. UIKit publishes only value metrics here, never a view/delegate reference. |
 | `CompanionReadingTouchObserver.Anchor` | main_actor | UIKit window/recognizer attachment and a view callback require main-thread teardown. |
@@ -249,7 +258,7 @@ The root-owner replacement regression waits for an actual teardown event before 
 | `CompanionToolbarIdentityCenter.Anchor` | main_actor | UIView layout state and SwiftUI State callback; queued samples capture weakly, dismantle clears callback. |
 | `CompanionTerminalSession` | main_actor | Injected terminal-channel protocol can own main-only objects; preserve isolation. |
 | `CompanionTerminalUIView` | main_actor | UIView subclass strongly owns key-input view, layers and UI state; preserve isolation. |
-| `CompanionTranscriptExpansion` | arc_only | Dictionary owns only ARC-safe CompanionPartExpansion values. |
+| `CompanionTranscriptExpansion` | arc_only | Dictionary owns only ARC-safe CompanionPartExpansion values plus a `UInt64` `layoutVersion` counter (#1313). |
 | `PassthroughWindow` | main_actor | UIWindow subclass owns UIKit/controller/layer state. |
 | `ResourceBundleClass` | generated | Xcode-generated bundle-accessor class; no source patch. Runtime path remains unprotected. |
 

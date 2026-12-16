@@ -863,6 +863,14 @@ import Observation
     }
     func reportAttachmentProblem(_ text: String, target: CompanionTarget) { notices[.operation(target)] = text }
 
+    /// Synchronous cache lookup for already-fetched or local message image bytes so remounted
+    /// settled rows render without a placeholder flash (Refs #1313).
+    func cachedImageData(_ image: CompanionMessageImage, target: CompanionTarget) -> Data? {
+        if let local = image.local { return local.data }
+        guard let reference = image.mediaRef, richContentAvailable(for: target), host(for: target)?.connection.canOperate == true else { return nil }
+        return remoteImages[reference]?.data
+    }
+
     /// The bytes behind a message image: the phone's own copy, or the desktop's when its Rich chat content is on.
     func imageData(_ image: CompanionMessageImage, target: CompanionTarget) async -> Data? {
         if let local = image.local { return local.data }

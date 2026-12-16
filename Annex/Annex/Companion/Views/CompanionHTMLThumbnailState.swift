@@ -35,6 +35,13 @@ struct CompanionHTMLThumbnailState {
         order.removeAll { $0 == key }; order.append(key)
         return result
     }
+    /// Non-mutating lookup of an already-rendered thumbnail snapshot so a promoted settled chip
+    /// seeds its first frame synchronously without flashing back to a 48 pt icon (Refs #1313).
+    func cachedSnapshot(for key: String) -> Data? {
+        let key = Self.rawKey(key)
+        guard let result = results[key], result.status == .rendered else { return nil }
+        return result.snapshot
+    }
     mutating func begin(_ key: String) -> Operation? {
         let key = Self.rawKey(key)
         guard pending[key] == nil else { return nil }

@@ -1,0 +1,1354 @@
+import SwiftUI
+import UIKit
+import os
+import ClubhouseTransport
+
+// MARK: - Settled / Tail Split
+
+/// Deterministic split of the mounted transcript window into a settled prefix (hosted in a child
+/// `UIHostingController`) and an active tail (rendered in the outer `ScrollView`).
+///
+/// Rules:
+/// - Every entry in `entries` appears in either `settled` or `tail` (`settled.count + tail.count == entries.count`).
+/// - Slices of the same `rowID` are never split across the boundary.
+/// - While any trailing entry is actively streaming or running, the trailing live run stays in `tail`
+///   and all preceding entries live in `settled`.
+/// - When idle, the newest row (all slices of the last `rowID`) stays in `tail` so a streaming reply
+///   does not remount when `isStreaming` flips to `false`, and typing/keyboard updates never touch `settled`.
+/// - Tiny transcripts (`entries.count <= 2` or single `rowID`) stay entirely in `tail` with zero child host overhead.
+/// Tracks the active turn's tail start so a running tool completing mid-stream stays in `tail`
+/// instead of triggering a mid-turn settled-host rebuild (Refs #1313).
+@MainActor final class CompanionTranscriptSplitState {
+    // ARC-only teardown; reviewed in docs/isolated-deinit.md.
+    nonisolated deinit {}
+    var target: CompanionTarget? = nil
+    var activeTurnTailStartID: String? = nil
+    var wasLiveTurn: Bool = false
+
+    func reset(for nextTarget: CompanionTarget? = nil) {
+        target = nextTarget
+        activeTurnTailStartID = nil
+        wasLiveTurn = false
+    }
+}
+
+enum CompanionTranscriptSplit {
+    struct Result: Sendable {
+        var settled: [CompanionTimelineEntry]
+        var tail: [CompanionTimelineEntry]
+    }
+
+    static func isLiveTailEntry(_ entry: CompanionTimelineEntry) -> Bool {
+        switch entry {
+        case .slice(let message, _):
+            return message.isStreaming
+        case .row(let row):
+            switch row {
+            case .item(let item):
+                switch item {
+                case .message(let message):
+                    return message.isStreaming
+                case .tool(let tool):
+                    return tool.state == .running
+                case .approval, .question, .notice, .voiceCall:
+                    return false
+                }
+            case .tools(let tools):
+                return tools.contains { $0.state == .running }
+            case .activity(let parts):
+                return parts.contains { $0.isRunning }
+            case .routed(let message, _):
+                return message.isStreaming
+            case .desktopQuestions:
+                return false
+            }
+        }
+    }
+
+    @MainActor
+    static func split(_ entries: [CompanionTimelineEntry], target: CompanionTarget? = nil, state: CompanionTranscriptSplitState? = nil) -> Result {
+        if let state, state.target != target {
+            state.reset(for: target)
+        }
+        guard entries.count > 2 else {
+            state?.reset(for: target)
+            return Result(settled: [], tail: entries)
+        }
+        var tailStart = entries.count - 1
+        var hasTrailingLive = isLiveTailEntry(entries[tailStart])
+        // Include any contiguous trailing live entries (e.g. running tools + streaming reply).
+        while tailStart > 0 && isLiveTailEntry(entries[tailStart - 1]) {
+            tailStart -= 1
+            hasTrailingLive = true
+        }
+        // If there is a live entry just before a trailing completed/resolved item (e.g. a live reply
+        // followed by a completed tool or approval), keep from the earliest trailing live entry.
+        if !hasTrailingLive {
+            var probe = tailStart - 1
+            var steps = 0
+            while probe >= 0 && steps < 4 {
+                if isLiveTailEntry(entries[probe]) {
+                    hasTrailingLive = true
+                    tailStart = probe
+                    while tailStart > 0 && isLiveTailEntry(entries[tailStart - 1]) {
+                        tailStart -= 1
+                    }
+                    break
+                }
+                probe -= 1
+                steps += 1
+            }
+        }
+        // Mid-turn stability: if we were already in a live turn and remain in one, hold the turn's
+        // starting tail row so a tool transitioning `running -> completed` mid-turn does not promote
+        // and rebuild the settled hosting controller.
+        if hasTrailingLive, let state, state.wasLiveTurn,
+           let previousID = state.activeTurnTailStartID,
+           let previousIndex = entries.firstIndex(where: { $0.id == previousID }),
+           entries.count - previousIndex <= 12 {
+            tailStart = min(tailStart, previousIndex)
+        }
+        // Never split slices of the same row across settled and tail.
+        let boundaryRowID = entries[tailStart].rowID
+        while tailStart > 0 && entries[tailStart - 1].rowID == boundaryRowID {
+            tailStart -= 1
+        }
+        if let state {
+            if hasTrailingLive {
+                state.wasLiveTurn = true
+                state.activeTurnTailStartID = entries[tailStart].id
+            } else {
+                state.wasLiveTurn = false
+                state.activeTurnTailStartID = nil
+            }
+        }
+        guard tailStart > 0 else {
+            return Result(settled: [], tail: entries)
+        }
+        return Result(
+            settled: Array(entries[..<tailStart]),
+            tail: Array(entries[tailStart...])
+        )
+    }
+}
+
+// MARK: - Viewport Visibility & Layout Invalidation
+
+/// Per-entry visibility token driven by the outer transcript viewport rather than `.onScrollVisibilityChange`
+/// inside a nested `UIHostingController`. Only HTML chips observe their own row's token, so scrolling causes
+/// zero unrelated row rebuilds.
+@MainActor @Observable final class CompanionEntryVisibilityToken: Equatable {
+    // ARC-only teardown; reviewed in docs/isolated-deinit.md.
+    nonisolated deinit {}
+    var isVisible: Bool
+
+    init(isVisible: Bool = false) {
+        self.isVisible = isVisible
+    }
+
+    nonisolated static func == (lhs: CompanionEntryVisibilityToken, rhs: CompanionEntryVisibilityToken) -> Bool {
+        lhs === rhs
+    }
+}
+
+/// Maps transcript entry IDs to stable per-entry visibility tokens and updates only entries whose
+/// viewport intersection actually changed.
+@MainActor final class CompanionTranscriptViewportVisibility {
+    // ARC-only teardown; reviewed in docs/isolated-deinit.md.
+    nonisolated deinit {}
+    private var tokens: [String: CompanionEntryVisibilityToken] = [:]
+    private var visibleIDs: Set<String> = []
+
+    func token(for entryID: String) -> CompanionEntryVisibilityToken {
+        if let existing = tokens[entryID] { return existing }
+        let created = CompanionEntryVisibilityToken(isVisible: visibleIDs.contains(entryID))
+        tokens[entryID] = created
+        return created
+    }
+
+    func isVisible(_ entryID: String) -> Bool {
+        visibleIDs.contains(entryID)
+    }
+
+    /// Updates visibility from layout-derived row frames and scroll viewport metrics.
+    /// Returns true if any entry flipped visibility.
+    @discardableResult
+    func update(frames: [String: ClosedRange<Double>], offset: Double, viewportHeight: Double, margin: Double = 40) -> Bool {
+        guard viewportHeight > 0, !frames.isEmpty else { return false }
+        let top = offset - margin
+        let bottom = offset + viewportHeight + margin
+        var next = Set<String>()
+        for (id, range) in frames where range.upperBound > top && range.lowerBound < bottom {
+            next.insert(id)
+        }
+        guard next != visibleIDs else { return false }
+        let turnedOff = visibleIDs.subtracting(next)
+        let turnedOn = next.subtracting(visibleIDs)
+        visibleIDs = next
+        for id in turnedOff { tokens[id]?.isVisible = false }
+        for id in turnedOn { tokens[id]?.isVisible = true }
+        return true
+    }
+
+    func prune(keeping validIDs: Set<String>) {
+        guard tokens.count > validIDs.count + 64 else { return }
+        for key in tokens.keys where !validIDs.contains(key) {
+            tokens.removeValue(forKey: key)
+        }
+        visibleIDs.formIntersection(validIDs)
+    }
+
+    func reset() {
+        for id in visibleIDs { tokens[id]?.isVisible = false }
+        visibleIDs.removeAll()
+    }
+}
+
+/// Non-observable invalidation bridge called when asynchronous row content inside the settled section
+/// changes height (HTML thumbnail loaded, image decoded, or details loaded). Routes straight to the
+/// settled host controller's remeasure path without re-evaluating `CompanionSettledHostedRoot.body`.
+@MainActor final class CompanionSettledLayoutInvalidator {
+    // ARC-only teardown; reviewed in docs/isolated-deinit.md.
+    nonisolated deinit {}
+    weak var controller: CompanionSettledHostViewController? = nil
+
+    func invalidate() {
+        controller?.invalidateChildLayout()
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var companionEntryViewportVisibility: CompanionEntryVisibilityToken? = nil
+    @Entry var companionSettledLayoutInvalidator: CompanionSettledLayoutInvalidator? = nil
+    @Entry var companionTranscriptViewportVisibility: CompanionTranscriptViewportVisibility? = nil
+}
+
+// MARK: - Layout-Derived Reading Frame Sink
+
+/// Observable revision bumped only when the outer transcript needs to run `handleReadingFramesUpdated`
+/// (e.g. bookmark restoration, `Show earlier`, jumps, or non-following geometry shifts). Stays silent
+/// during pinned streaming chunks so tail height changes do not trigger a second transcript pass.
+@MainActor @Observable final class CompanionLayoutFrameSignal {
+    // ARC-only teardown; reviewed in docs/isolated-deinit.md.
+    nonisolated deinit {}
+    var revision: UInt64 = 0
+
+    func bump() {
+        revision &+= 1
+    }
+}
+
+/// Non-observable bridge between `CompanionSettledVStackLayout`, `CompanionTailVStackLayout`,
+/// `CompanionTranscriptRootLayout`, and `CompanionReadingViewport`.
+///
+/// Writes `readingViewport.frames` and `readingViewport.frameContentHeight` synchronously during
+/// `placeSubviews` so restoration and jumps immediately see exact coordinates, while coalescing
+/// asynchronous signal notifications outside the SwiftUI layout pass.
+@MainActor final class CompanionLayoutFrameSink {
+    // ARC-only teardown; reviewed in docs/isolated-deinit.md.
+    nonisolated deinit {}
+    private var settledLocalFrames: [String: ClosedRange<Double>] = [:]
+    private var tailLocalFrames: [String: ClosedRange<Double>] = [:]
+    private var settledOriginY: Double = 0
+    private var tailOriginY: Double = 0
+    private var topPadding: Double = 24
+    private var contentHeight: Double = 0
+    private var hasSettled: Bool = false
+    private var hasTail: Bool = false
+    private var pendingNotify: Bool = false
+    private var pendingNotifySignal: Bool = false
+    private var pendingFrames: [String: ClosedRange<Double>]? = nil
+    private var pendingContentHeight: Double? = nil
+    private var lastReportedFrames: [String: ClosedRange<Double>] = [:]
+    private var lastReportedContentHeight: Double = -1
+    var shouldNotifySignal: Bool = true
+    weak var viewport: CompanionReadingViewport? = nil
+    weak var signal: CompanionLayoutFrameSignal? = nil
+    weak var viewportVisibility: CompanionTranscriptViewportVisibility? = nil
+
+    func bind(viewport: CompanionReadingViewport, signal: CompanionLayoutFrameSignal, visibility: CompanionTranscriptViewportVisibility) {
+        self.viewport = viewport
+        self.signal = signal
+        self.viewportVisibility = visibility
+    }
+
+    /// Commits deferred layout frames into `viewport` atomically at the start of `handleReadingFramesUpdated`,
+    /// preserving the exact preference-delivery ordering so an intervening `onScrollGeometryChange` cannot
+    /// overwrite a paused bookmark before restoration runs.
+    func commitPending(to viewport: CompanionReadingViewport) {
+        if let frames = pendingFrames {
+            viewport.frames = frames
+            pendingFrames = nil
+        }
+        if let height = pendingContentHeight {
+            viewport.frameContentHeight = height
+            pendingContentHeight = nil
+        }
+    }
+
+    func updateSettled(localFrames: [String: ClosedRange<Double>]) {
+        guard settledLocalFrames != localFrames else { return }
+        settledLocalFrames = localFrames
+        recompute(settledChanged: true)
+    }
+
+    func clearSettled() {
+        guard !settledLocalFrames.isEmpty else { return }
+        settledLocalFrames.removeAll()
+        recompute(settledChanged: true)
+    }
+
+    func updateTail(localFrames: [String: ClosedRange<Double>]) {
+        guard tailLocalFrames != localFrames else { return }
+        tailLocalFrames = localFrames
+        recompute(settledChanged: false)
+    }
+
+    func clearTail() {
+        guard !tailLocalFrames.isEmpty else { return }
+        tailLocalFrames.removeAll()
+        recompute(settledChanged: false)
+    }
+
+    func updateRoot(topPadding: Double, settledOriginY: Double?, tailOriginY: Double?, contentHeight: Double) {
+        let nextHasSettled = settledOriginY != nil
+        let nextHasTail = tailOriginY != nil
+        let nextSettledY = settledOriginY ?? 0
+        let nextTailY = tailOriginY ?? 0
+        let settledMoved = hasSettled != nextHasSettled || abs(self.settledOriginY - nextSettledY) >= 0.5
+        let changed = settledMoved
+            || hasTail != nextHasTail
+            || abs(self.tailOriginY - nextTailY) >= 0.5
+            || abs(self.topPadding - topPadding) >= 0.5
+            || abs(self.contentHeight - contentHeight) >= 0.5
+        guard changed else { return }
+        self.topPadding = topPadding
+        self.hasSettled = nextHasSettled
+        self.settledOriginY = nextSettledY
+        self.hasTail = nextHasTail
+        self.tailOriginY = nextTailY
+        self.contentHeight = contentHeight
+        recompute(settledChanged: settledMoved)
+    }
+
+    private func recompute(settledChanged: Bool) {
+        var combined: [String: ClosedRange<Double>] = [:]
+        combined.reserveCapacity((hasSettled ? settledLocalFrames.count : 0) + (hasTail ? tailLocalFrames.count : 0))
+        if hasSettled {
+            let offset = topPadding + settledOriginY
+            for (id, range) in settledLocalFrames {
+                combined[id] = (range.lowerBound + offset)...(range.upperBound + offset)
+            }
+        }
+        if hasTail {
+            let offset = topPadding + tailOriginY
+            for (id, range) in tailLocalFrames {
+                combined[id] = (range.lowerBound + offset)...(range.upperBound + offset)
+            }
+        }
+        let totalHeight = topPadding + contentHeight
+        let framesChanged = combined != lastReportedFrames
+        let heightChanged = abs(totalHeight - lastReportedContentHeight) >= 0.5
+        guard framesChanged || heightChanged else { return }
+        lastReportedFrames = combined
+        lastReportedContentHeight = totalHeight
+
+        if shouldNotifySignal {
+            // Hold frames until `handleReadingFramesUpdated` commits them atomically with restoration,
+            // matching `.onPreferenceChange(CompanionReadingFrames.self)` ordering.
+            pendingFrames = combined
+            pendingContentHeight = totalHeight
+            schedulePostLayoutUpdate(notifySignal: true)
+            return
+        }
+
+        pendingFrames = nil
+        pendingContentHeight = nil
+        if let viewport {
+            viewport.frames = combined
+            viewport.frameContentHeight = totalHeight
+        }
+
+        // In steady-state following mode, update viewport visibility asynchronously outside layout.
+        if viewportVisibility != nil || settledChanged {
+            schedulePostLayoutUpdate(notifySignal: settledChanged)
+        }
+    }
+
+    private func schedulePostLayoutUpdate(notifySignal: Bool) {
+        if notifySignal { pendingNotifySignal = true }
+        guard !pendingNotify else { return }
+        pendingNotify = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.pendingNotify = false
+            let shouldBump = self.pendingNotifySignal || self.shouldNotifySignal
+            self.pendingNotifySignal = false
+            if let viewport = self.viewport, let metrics = viewport.metrics, let visibility = self.viewportVisibility {
+                let activeFrames = self.pendingFrames ?? viewport.frames
+                let height = max(0, metrics.containerHeight - metrics.topInset - metrics.bottomInset)
+                visibility.update(frames: activeFrames, offset: metrics.normalizedOffset, viewportHeight: height)
+            }
+            if shouldBump {
+                self.signal?.bump()
+            }
+        }
+    }
+}
+
+// MARK: - Layout Keys & Stack Layouts
+
+nonisolated enum CompanionTranscriptPartKind: Equatable, Sendable {
+    case header
+    case settled
+    case tail
+    case endSpacer
+}
+
+nonisolated struct CompanionTranscriptPartKey: LayoutValueKey {
+    static let defaultValue: CompanionTranscriptPartKind = .header
+}
+
+nonisolated struct CompanionEntryFrameIDsKey: LayoutValueKey {
+    static let defaultValue: [String] = []
+}
+
+/// Top-level vertical stack inside the transcript `ScrollView` that records the exact `minY` of the
+/// settled host and live tail plus total content height into `CompanionLayoutFrameSink`.
+struct CompanionTranscriptRootLayout: Layout {
+    let topPadding: Double
+    let sink: CompanionLayoutFrameSink
+    let settledHeightVersion: UInt64
+
+    struct Cache {
+        var sizes: [CGSize] = []
+        var totalHeight: CGFloat = 0
+        var width: CGFloat = -1
+    }
+
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        cache.width = -1
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        let width = proposal.width ?? 0
+        var total: CGFloat = 0
+        var sizes: [CGSize] = []
+        sizes.reserveCapacity(subviews.count)
+        let childProposal = ProposedViewSize(width: proposal.width, height: nil)
+        for subview in subviews {
+            let size = subview.sizeThatFits(childProposal)
+            sizes.append(size)
+            total += size.height
+        }
+        cache.sizes = sizes
+        cache.totalHeight = total
+        cache.width = width
+        return CGSize(width: proposal.width ?? (sizes.map(\.width).max() ?? 0), height: total)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        let childProposal = ProposedViewSize(width: bounds.width, height: nil)
+        var y = bounds.minY
+        var settledOriginY: Double? = nil
+        var tailOriginY: Double? = nil
+        for (index, subview) in subviews.enumerated() {
+            let size: CGSize
+            if cache.sizes.count == subviews.count, abs(cache.width - bounds.width) < 0.5 {
+                size = cache.sizes[index]
+            } else {
+                size = subview.sizeThatFits(childProposal)
+            }
+            let localY = Double(y - bounds.minY)
+            switch subview[CompanionTranscriptPartKey.self] {
+            case .settled: settledOriginY = localY
+            case .tail: tailOriginY = localY
+            case .header, .endSpacer: break
+            }
+            subview.place(at: CGPoint(x: bounds.minX, y: y), anchor: .topLeading, proposal: ProposedViewSize(width: bounds.width, height: size.height))
+            y += size.height
+        }
+        let totalHeight = Double(y - bounds.minY)
+        MainActor.assumeIsolated {
+            sink.updateRoot(topPadding: topPadding, settledOriginY: settledOriginY, tailOriginY: tailOriginY, contentHeight: totalHeight)
+        }
+    }
+}
+
+/// Weak observer bridge so `CompanionSettledVStackLayout` inside the child `UIHostingController` can notify
+/// `CompanionSettledHostViewController` synchronously when an expansion toggle or late media load changes height.
+@MainActor final class CompanionSettledHostHeightObserver {
+    // ARC-only teardown; reviewed in docs/isolated-deinit.md.
+    nonisolated deinit {}
+    weak var controller: CompanionSettledHostViewController? = nil
+    var layoutGeneration: UInt64 = 0
+
+    func noteMeasuredHeight(_ height: CGFloat) {
+        controller?.noteChildLayoutHeightChanged(height)
+    }
+}
+
+/// Vertical stack for settled rows inside the child `UIHostingController`. Computes exact row frames for
+/// `CompanionLayoutFrameSink` and notifies `CompanionSettledHostHeightObserver` when total height changes.
+struct CompanionSettledVStackLayout: Layout {
+    let sink: CompanionLayoutFrameSink
+    let heightObserver: CompanionSettledHostHeightObserver
+    let expansion: CompanionTranscriptExpansion
+    let settledRevision: UInt64
+
+    struct Cache {
+        var sizes: [CGSize] = []
+        var totalHeight: CGFloat = 0
+        var width: CGFloat = -1
+        var expansionVersion: UInt64 = 0
+        var invalidatorVersion: UInt64 = 0
+    }
+
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        cache.width = -1
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        let width = proposal.width ?? 0
+        let (expansionVersion, invalidatorVersion) = MainActor.assumeIsolated {
+            (expansion.layoutVersion, heightObserver.layoutGeneration)
+        }
+        if cache.sizes.count == subviews.count,
+           abs(cache.width - width) < 0.5,
+           width > 0,
+           cache.expansionVersion == expansionVersion,
+           cache.invalidatorVersion == invalidatorVersion {
+            return CGSize(width: width, height: cache.totalHeight)
+        }
+        let childProposal = ProposedViewSize(width: proposal.width, height: nil)
+        var sizes: [CGSize] = []
+        sizes.reserveCapacity(subviews.count)
+        var total: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(childProposal)
+            sizes.append(size)
+            total += size.height
+        }
+        cache.sizes = sizes
+        cache.totalHeight = total
+        cache.width = width
+        cache.expansionVersion = expansionVersion
+        cache.invalidatorVersion = invalidatorVersion
+        return CGSize(width: proposal.width ?? (sizes.map(\.width).max() ?? 0), height: total)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        let childProposal = ProposedViewSize(width: bounds.width, height: nil)
+        var y = bounds.minY
+        var localFrames: [String: ClosedRange<Double>] = [:]
+        localFrames.reserveCapacity(subviews.count)
+        let (expansionVersion, invalidatorVersion) = MainActor.assumeIsolated {
+            (expansion.layoutVersion, heightObserver.layoutGeneration)
+        }
+        let reuseCache = cache.sizes.count == subviews.count
+            && abs(cache.width - bounds.width) < 0.5
+            && bounds.width > 0
+            && cache.expansionVersion == expansionVersion
+            && cache.invalidatorVersion == invalidatorVersion
+        for (index, subview) in subviews.enumerated() {
+            let size = reuseCache ? cache.sizes[index] : subview.sizeThatFits(childProposal)
+            let localMinY = Double(y - bounds.minY)
+            let localMaxY = localMinY + Double(size.height)
+            for id in subview[CompanionEntryFrameIDsKey.self] {
+                localFrames[id] = localMinY...localMaxY
+            }
+            subview.place(at: CGPoint(x: bounds.minX, y: y), anchor: .topLeading, proposal: ProposedViewSize(width: bounds.width, height: size.height))
+            y += size.height
+        }
+        let totalHeight = y - bounds.minY
+        MainActor.assumeIsolated {
+            sink.updateSettled(localFrames: localFrames)
+            heightObserver.noteMeasuredHeight(totalHeight)
+        }
+    }
+}
+
+/// Uncached vertical stack for the small live streaming tail in the outer `ScrollView`.
+struct CompanionTailVStackLayout: Layout {
+    let sink: CompanionLayoutFrameSink
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let childProposal = ProposedViewSize(width: proposal.width, height: nil)
+        var total: CGFloat = 0
+        var maxWidth: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(childProposal)
+            total += size.height
+            maxWidth = max(maxWidth, size.width)
+        }
+        return CGSize(width: proposal.width ?? maxWidth, height: total)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let childProposal = ProposedViewSize(width: bounds.width, height: nil)
+        var y = bounds.minY
+        var localFrames: [String: ClosedRange<Double>] = [:]
+        localFrames.reserveCapacity(subviews.count)
+        for subview in subviews {
+            let size = subview.sizeThatFits(childProposal)
+            let localMinY = Double(y - bounds.minY)
+            let localMaxY = localMinY + Double(size.height)
+            for id in subview[CompanionEntryFrameIDsKey.self] {
+                localFrames[id] = localMinY...localMaxY
+            }
+            subview.place(at: CGPoint(x: bounds.minX, y: y), anchor: .topLeading, proposal: ProposedViewSize(width: bounds.width, height: size.height))
+            y += size.height
+        }
+        MainActor.assumeIsolated {
+            sink.updateTail(localFrames: localFrames)
+        }
+    }
+}
+
+// MARK: - Equatable Environment Bridge
+
+/// Single `Equatable` snapshot of every environment value bridged across the child `UIHostingController`
+/// boundary. Any change in any listed key updates the child host; unchanged streaming/typing ticks skip
+/// child host updates completely.
+struct CompanionSettledEnvironmentSnapshot: Equatable {
+    var colorScheme: ColorScheme
+    var dynamicTypeSize: DynamicTypeSize
+    var reduceMotion: Bool
+    var legibilityWeight: LegibilityWeight?
+    var layoutDirection: LayoutDirection
+    var scenePhase: ScenePhase
+    var palette: CompanionPalette
+    var contentPresenter: CompanionContentPresenter?
+    var fullEventPresenter: CompanionFullEventPresenter?
+    var markdownBlockPresenter: CompanionMarkdownBlockPresenter?
+    var senderResolver: CompanionSenderResolver
+    var performanceCounterID: ObjectIdentifier?
+    var openURLRelayID: ObjectIdentifier?
+    /// Used only when no `CompanionOpenURLRelay` is in the environment (e.g. standalone test mounts).
+    var standaloneOpenURLToken: UInt64 = 0
+}
+
+/// Non-`Equatable` object references paired with `CompanionSettledEnvironmentSnapshot` so the child
+/// host receives live object instances without breaking value equality.
+struct CompanionSettledEnvironmentRefs {
+    var performanceCounter: AnnexPerformanceCounter?
+    var openURLRelay: CompanionOpenURLRelay?
+    var fallbackOpenURL: OpenURLAction?
+    var invalidator: CompanionSettledLayoutInvalidator
+    var viewportVisibility: CompanionTranscriptViewportVisibility
+}
+
+#if DEBUG
+@MainActor enum CompanionSettledEnvironmentProbe {
+    struct Observed: Equatable {
+        var colorScheme: ColorScheme
+        var dynamicTypeSize: DynamicTypeSize
+        var reduceMotion: Bool
+        var legibilityWeight: LegibilityWeight?
+        var layoutDirection: LayoutDirection
+        var scenePhase: ScenePhase
+        var palette: CompanionPalette
+        var hasContentPresenter: Bool
+        var hasFullEventPresenter: Bool
+        var hasMarkdownBlockPresenter: Bool
+        var senderResolver: CompanionSenderResolver
+        var performanceCounterID: ObjectIdentifier?
+        var openURLRelayID: ObjectIdentifier?
+        var hasInvalidator: Bool
+        var hasViewportVisibility: Bool
+    }
+    static var onSettledRow: (@MainActor (Observed, @escaping @MainActor (URL) -> Void) -> Void)?
+    static var onHostLifecycle: (@MainActor (_ event: String, _ hasParentVC: Bool, _ childHasParent: Bool) -> Void)?
+    static var onHostUpdate: (@MainActor (_ settledRevision: UInt64) -> Void)?
+}
+#endif
+
+// MARK: - Child Hosting Controller & UIViewControllerRepresentable Bridge
+
+/// Root view mounted inside the child `UIHostingController` for settled transcript rows.
+/// Applies all bridged environment values above an `.equatable()` `CompanionSettledRowsList` so
+/// environment-only updates (e.g. an HTML thumbnail finishing or a theme/palette change) propagate
+/// straight to interested leaf rows without re-evaluating `ForEach(cache.rowOrder)`.
+struct CompanionSettledHostedRoot: View {
+    let revision: UInt64
+    let cache: CompanionTranscriptSectionCache
+    let store: CompanionStore
+    let expansion: CompanionTranscriptExpansion
+    let frameSink: CompanionLayoutFrameSink
+    let heightObserver: CompanionSettledHostHeightObserver
+    let environment: CompanionSettledEnvironmentSnapshot
+    let refs: CompanionSettledEnvironmentRefs
+
+    var body: some View {
+        let content = CompanionSettledRowsList(
+            revision: revision,
+            cache: cache,
+            store: store,
+            expansion: expansion,
+            frameSink: frameSink,
+            heightObserver: heightObserver,
+            viewportVisibility: refs.viewportVisibility
+        )
+        .equatable()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .environment(\.colorScheme, environment.colorScheme)
+        .environment(\.dynamicTypeSize, environment.dynamicTypeSize)
+        .environment(\.legibilityWeight, environment.legibilityWeight)
+        .environment(\.layoutDirection, environment.layoutDirection)
+        .environment(\.scenePhase, environment.scenePhase)
+        .environment(\.companionPalette, environment.palette)
+        .environment(\.companionContentPresenter, environment.contentPresenter)
+        .environment(\.companionFullEventPresenter, environment.fullEventPresenter)
+        .environment(\.companionMarkdownBlockPresenter, environment.markdownBlockPresenter)
+        .environment(\.companionSenderResolver, environment.senderResolver)
+        .environment(\.companionPerformanceCounter, refs.performanceCounter)
+        .environment(\.companionSettledLayoutInvalidator, refs.invalidator)
+        .environment(\.companionTranscriptViewportVisibility, refs.viewportVisibility)
+
+        if let relay = refs.openURLRelay {
+            content.modifier(CompanionStableOpenURLModifier(relay: relay))
+        } else if let fallbackOpenURL = refs.fallbackOpenURL {
+            content.environment(\.openURL, fallbackOpenURL)
+        } else {
+            content
+        }
+    }
+}
+
+private struct CompanionSettledRowsList: View, Equatable {
+    let revision: UInt64
+    let cache: CompanionTranscriptSectionCache
+    let store: CompanionStore
+    let expansion: CompanionTranscriptExpansion
+    let frameSink: CompanionLayoutFrameSink
+    let heightObserver: CompanionSettledHostHeightObserver
+    let viewportVisibility: CompanionTranscriptViewportVisibility
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.revision == rhs.revision
+            && lhs.cache === rhs.cache
+            && lhs.store === rhs.store
+            && lhs.expansion === rhs.expansion
+            && lhs.frameSink === rhs.frameSink
+            && lhs.heightObserver === rhs.heightObserver
+            && lhs.viewportVisibility === rhs.viewportVisibility
+    }
+
+    var body: some View {
+        #if DEBUG
+        if let target = cache.target {
+            let _ = CompanionConversationBuildProbe.recordSettledSection?(target, cache.rowOrder.count)
+        }
+        #endif
+        CompanionSettledVStackLayout(
+            sink: frameSink,
+            heightObserver: heightObserver,
+            expansion: expansion,
+            settledRevision: revision
+        ) {
+            ForEach(cache.rowOrder, id: \.self) { id in
+                if let row = cache.rowSnapshots[id] {
+                    CompanionTranscriptEntryRow(
+                        id: id,
+                        revision: row.revision,
+                        cache: cache,
+                        store: store,
+                        expansion: expansion,
+                        liveSnapshots: nil
+                    )
+                    .equatable()
+                    .environment(\.companionEntryViewportVisibility, viewportVisibility.token(for: id))
+                    .layoutValue(key: CompanionEntryFrameIDsKey.self, value: row.entry.frameIDs)
+                    #if DEBUG
+                    .background {
+                        if CompanionSettledEnvironmentProbe.onSettledRow != nil, id == cache.rowOrder.first {
+                            CompanionSettledEnvironmentReader()
+                        }
+                    }
+                    #endif
+                }
+            }
+        }
+    }
+}
+
+#if DEBUG
+private struct CompanionSettledEnvironmentReader: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.legibilityWeight) private var legibilityWeight
+    @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.companionPalette) private var palette
+    @Environment(\.companionContentPresenter) private var contentPresenter
+    @Environment(\.companionFullEventPresenter) private var fullEventPresenter
+    @Environment(\.companionMarkdownBlockPresenter) private var markdownBlockPresenter
+    @Environment(\.companionSenderResolver) private var senderResolver
+    @Environment(\.companionPerformanceCounter) private var performanceCounter
+    @Environment(\.companionOpenURLRelay) private var openURLRelay
+    @Environment(\.companionSettledLayoutInvalidator) private var invalidator
+    @Environment(\.companionTranscriptViewportVisibility) private var viewportVisibility
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        let observed = CompanionSettledEnvironmentProbe.Observed(
+            colorScheme: colorScheme,
+            dynamicTypeSize: dynamicTypeSize,
+            reduceMotion: reduceMotion,
+            legibilityWeight: legibilityWeight,
+            layoutDirection: layoutDirection,
+            scenePhase: scenePhase,
+            palette: palette,
+            hasContentPresenter: contentPresenter != nil,
+            hasFullEventPresenter: fullEventPresenter != nil,
+            hasMarkdownBlockPresenter: markdownBlockPresenter != nil,
+            senderResolver: senderResolver,
+            performanceCounterID: performanceCounter.map(ObjectIdentifier.init),
+            openURLRelayID: openURLRelay.map(ObjectIdentifier.init),
+            hasInvalidator: invalidator != nil,
+            hasViewportVisibility: viewportVisibility != nil
+        )
+        let action = openURL
+        let _ = CompanionSettledEnvironmentProbe.onSettledRow?(observed, { url in action(url) })
+        return Color.clear.allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+#endif
+
+/// Container `UIViewController` that embeds the settled transcript `UIHostingController` with real UIKit
+/// parent/child containment (`addChild`/`didMove(toParent:)`) so text selection edit menus, context menus,
+/// and VoiceOver accessibility focus work seamlessly inside the outer SwiftUI `ScrollView`.
+///
+/// Main-actor UIKit lifecycle; reviewed in `docs/isolated-deinit.md` (`main_actor` policy).
+@MainActor final class CompanionSettledHostViewController: UIViewController {
+    private(set) var hostingController: UIHostingController<CompanionSettledHostedRoot>?
+    private let heightObserver = CompanionSettledHostHeightObserver()
+    private var lastSettledRevision: UInt64 = 0
+    private var lastCacheID: ObjectIdentifier?
+    private var lastStoreID: ObjectIdentifier?
+    private var lastExpansionID: ObjectIdentifier?
+    private var lastEnvironment: CompanionSettledEnvironmentSnapshot?
+    private var lastMeasuredWidth: CGFloat = 0
+    private var cachedHeight: CGFloat = 0
+    private var needsRemeasure: Bool = true
+    private var pendingOuterResize: Bool = false
+    private var accessibilityObserver: NSObjectProtocol?
+    var onChildHeightChanged: (@MainActor () -> Void)?
+    var onAccessibilityFocusInSettled: (@MainActor () -> Void)?
+
+    init(
+        revision: UInt64,
+        cache: CompanionTranscriptSectionCache,
+        store: CompanionStore,
+        expansion: CompanionTranscriptExpansion,
+        frameSink: CompanionLayoutFrameSink,
+        environment: CompanionSettledEnvironmentSnapshot,
+        refs: CompanionSettledEnvironmentRefs
+    ) {
+        super.init(nibName: nil, bundle: nil)
+        heightObserver.controller = self
+        refs.invalidator.controller = self
+        let root = CompanionSettledHostedRoot(
+            revision: revision,
+            cache: cache,
+            store: store,
+            expansion: expansion,
+            frameSink: frameSink,
+            heightObserver: heightObserver,
+            environment: environment,
+            refs: refs
+        )
+        let hosting = UIHostingController(rootView: root)
+        hosting.sizingOptions = [.intrinsicContentSize, .preferredContentSize]
+        hosting.safeAreaRegions = []
+        hosting.view.backgroundColor = .clear
+        Self.applyEnvironmentTraits(environment, to: hosting)
+        self.hostingController = hosting
+        self.lastSettledRevision = revision
+        self.lastCacheID = ObjectIdentifier(cache)
+        self.lastStoreID = ObjectIdentifier(store)
+        self.lastExpansionID = ObjectIdentifier(expansion)
+        self.lastEnvironment = environment
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+        guard let hosting = hostingController else { return }
+        addChild(hosting)
+        hosting.view.frame = view.bounds
+        view.addSubview(hosting.view)
+        hosting.didMove(toParent: self)
+        #if DEBUG
+        CompanionSettledEnvironmentProbe.onHostLifecycle?("viewDidLoad", parent != nil, hosting.parent === self)
+        #endif
+    }
+
+    override func didMove(toParent parent: UIViewController?) {
+        super.didMove(toParent: parent)
+        if parent != nil {
+            startObservingAccessibilityFocus()
+        } else {
+            stopObservingAccessibilityFocus()
+        }
+        #if DEBUG
+        CompanionSettledEnvironmentProbe.onHostLifecycle?(parent != nil ? "didMoveToParent" : "removedFromParent", parent != nil, hostingController?.parent === self)
+        #endif
+    }
+
+    override func preferredContentSizeDidChange(forChildContentContainer container: any UIContentContainer) {
+        super.preferredContentSizeDidChange(forChildContentContainer: container)
+        guard container === hostingController else { return }
+        let nextHeight = container.preferredContentSize.height
+        if nextHeight > 0 {
+            noteChildLayoutHeightChanged(nextHeight)
+        }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        guard let hosting = hostingController else { return }
+        let targetFrame = CGRect(origin: .zero, size: view.bounds.size)
+        if hosting.view.frame != targetFrame {
+            UIView.performWithoutAnimation {
+                hosting.view.frame = targetFrame
+                hosting.view.layoutIfNeeded()
+            }
+        }
+    }
+
+    func update(
+        revision: UInt64,
+        cache: CompanionTranscriptSectionCache,
+        store: CompanionStore,
+        expansion: CompanionTranscriptExpansion,
+        frameSink: CompanionLayoutFrameSink,
+        environment: CompanionSettledEnvironmentSnapshot,
+        refs: CompanionSettledEnvironmentRefs
+    ) {
+        guard let hosting = hostingController else { return }
+        refs.invalidator.controller = self
+        let cacheID = ObjectIdentifier(cache)
+        let storeID = ObjectIdentifier(store)
+        let expansionID = ObjectIdentifier(expansion)
+        let unchanged = lastSettledRevision == revision
+            && lastCacheID == cacheID
+            && lastStoreID == storeID
+            && lastExpansionID == expansionID
+            && lastEnvironment == environment
+        guard !unchanged else { return }
+
+        lastSettledRevision = revision
+        lastCacheID = cacheID
+        lastStoreID = storeID
+        lastExpansionID = expansionID
+        lastEnvironment = environment
+        needsRemeasure = true
+
+        #if DEBUG
+        CompanionSettledEnvironmentProbe.onHostUpdate?(revision)
+        #endif
+
+        let root = CompanionSettledHostedRoot(
+            revision: revision,
+            cache: cache,
+            store: store,
+            expansion: expansion,
+            frameSink: frameSink,
+            heightObserver: heightObserver,
+            environment: environment,
+            refs: refs
+        )
+        UIView.performWithoutAnimation {
+            Self.applyEnvironmentTraits(environment, to: hosting)
+            hosting.rootView = root
+            // Synchronously size and lay out in the same CoreAnimation transaction so tail -> settled
+            // promotion produces <= 1 pt jump and immediately updates layout-derived reading frames.
+            let measureWidth = lastMeasuredWidth > 0 ? lastMeasuredWidth : view.bounds.width
+            if measureWidth > 0 {
+                let measured = hosting.sizeThatFits(in: CGSize(width: measureWidth, height: .greatestFiniteMagnitude)).height
+                let previous = cachedHeight
+                lastMeasuredWidth = measureWidth
+                cachedHeight = measured
+                needsRemeasure = false
+                hosting.view.frame = CGRect(x: 0, y: 0, width: measureWidth, height: measured)
+                hosting.view.layoutIfNeeded()
+                if abs(measured - previous) >= 0.5 {
+                    view.invalidateIntrinsicContentSize()
+                }
+            } else {
+                view.invalidateIntrinsicContentSize()
+            }
+        }
+    }
+
+    func measureSize(forWidth width: CGFloat) -> CGSize {
+        let clamped = max(1, width)
+        if !needsRemeasure, abs(clamped - lastMeasuredWidth) < 0.5, lastMeasuredWidth > 0 {
+            return CGSize(width: clamped, height: cachedHeight)
+        }
+        guard let hosting = hostingController else {
+            return CGSize(width: clamped, height: 0)
+        }
+        let measured = hosting.sizeThatFits(in: CGSize(width: clamped, height: .greatestFiniteMagnitude)).height
+        lastMeasuredWidth = clamped
+        cachedHeight = measured
+        needsRemeasure = false
+        return CGSize(width: clamped, height: measured)
+    }
+
+    private static func applyEnvironmentTraits(
+        _ environment: CompanionSettledEnvironmentSnapshot,
+        to hosting: UIHostingController<CompanionSettledHostedRoot>
+    ) {
+        // UIKit's UITraitCollection overrides `.environment(\.legibilityWeight, ...)` inside a child
+        // `UIHostingController` unless `traitOverrides.legibilityWeight` is synchronized explicitly.
+        if let weight = environment.legibilityWeight {
+            hosting.traitOverrides.legibilityWeight = (weight == .bold) ? .bold : .regular
+        } else {
+            hosting.traitOverrides.remove(UITraitLegibilityWeight.self)
+        }
+    }
+
+    func invalidateChildLayout() {
+        heightObserver.layoutGeneration &+= 1
+        guard let hosting = hostingController else { return }
+        let width = lastMeasuredWidth > 0 ? lastMeasuredWidth : view.bounds.width
+        guard width > 0 else {
+            needsRemeasure = true
+            return
+        }
+        let measured = hosting.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        if abs(measured - cachedHeight) >= 0.5 {
+            noteChildLayoutHeightChanged(measured)
+        } else {
+            needsRemeasure = true
+        }
+    }
+
+    func noteChildLayoutHeightChanged(_ height: CGFloat) {
+        guard height >= 0, abs(height - cachedHeight) >= 0.5 else { return }
+        cachedHeight = height
+        needsRemeasure = true
+        if let hosting = hostingController, lastMeasuredWidth > 0 {
+            UIView.performWithoutAnimation {
+                hosting.view.frame = CGRect(x: 0, y: 0, width: lastMeasuredWidth, height: height)
+            }
+        }
+        guard !pendingOuterResize else { return }
+        pendingOuterResize = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.pendingOuterResize = false
+            self.view.invalidateIntrinsicContentSize()
+            self.onChildHeightChanged?()
+        }
+    }
+
+    func teardown() {
+        stopObservingAccessibilityFocus()
+        onChildHeightChanged = nil
+        onAccessibilityFocusInSettled = nil
+        heightObserver.controller = nil
+        if let hosting = hostingController {
+            hosting.willMove(toParent: nil)
+            hosting.view.removeFromSuperview()
+            hosting.removeFromParent()
+            hostingController = nil
+        }
+        #if DEBUG
+        CompanionSettledEnvironmentProbe.onHostLifecycle?("teardown", parent != nil, false)
+        #endif
+    }
+
+    // MARK: - VoiceOver Focus Scrolling
+
+    private func startObservingAccessibilityFocus() {
+        guard accessibilityObserver == nil else { return }
+        accessibilityObserver = NotificationCenter.default.addObserver(
+            forName: UIAccessibility.elementFocusedNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            MainActor.assumeIsolated {
+                guard let self,
+                      let element = notification.userInfo?[UIAccessibility.focusedElementUserInfoKey] else { return }
+                _ = self.handleAccessibilityFocus(element: element)
+            }
+        }
+    }
+
+    private func stopObservingAccessibilityFocus() {
+        if let observer = accessibilityObserver {
+            NotificationCenter.default.removeObserver(observer)
+            accessibilityObserver = nil
+        }
+    }
+
+    /// Scrolls the enclosing `UIScrollView` to reveal a VoiceOver-focused element inside the child
+    /// `UIHostingController` when UIKit's built-in scroll-to-visible does not cross the hosting boundary.
+    @discardableResult
+    func handleAccessibilityFocus(element: Any, in explicitScrollView: UIScrollView? = nil) -> Bool {
+        guard let hostView = hostingController?.view,
+              Self.element(element, belongsTo: hostView),
+              let scrollView = explicitScrollView ?? enclosingScrollView() else { return false }
+        let screenFrame = Self.accessibilityScreenFrame(of: element)
+        guard !screenFrame.isNull, !screenFrame.isEmpty, screenFrame.height > 0 else { return false }
+
+        let targetRect: CGRect
+        if let window = scrollView.window {
+            let windowRect = window.convert(screenFrame, from: nil)
+            targetRect = scrollView.convert(windowRect, from: window)
+        } else {
+            targetRect = scrollView.convert(screenFrame, from: nil)
+        }
+        guard !targetRect.isNull, !targetRect.isEmpty else { return false }
+
+        let visibleBounds = scrollView.bounds.inset(by: scrollView.adjustedContentInset)
+        guard !visibleBounds.contains(targetRect) else { return false }
+
+        onAccessibilityFocusInSettled?()
+        let padded = targetRect.insetBy(dx: 0, dy: -24)
+        scrollView.scrollRectToVisible(padded, animated: !UIAccessibility.isReduceMotionEnabled)
+        return true
+    }
+
+    private func enclosingScrollView() -> UIScrollView? {
+        var current = view.superview
+        while let candidate = current {
+            if let scroll = candidate as? UIScrollView { return scroll }
+            current = candidate.superview
+        }
+        return nil
+    }
+
+    private static func element(_ element: Any, belongsTo hostView: UIView) -> Bool {
+        if let uiView = element as? UIView {
+            return uiView.isDescendant(of: hostView)
+        }
+        var current: Any? = (element as? UIAccessibilityElement)?.accessibilityContainer
+        var depth = 0
+        while let container = current, depth < 32 {
+            if let uiView = container as? UIView {
+                return uiView.isDescendant(of: hostView)
+            }
+            current = (container as? UIAccessibilityElement)?.accessibilityContainer
+            depth += 1
+        }
+        return false
+    }
+
+    private static func accessibilityScreenFrame(of element: Any) -> CGRect {
+        if let uiView = element as? UIView {
+            let axFrame = uiView.accessibilityFrame
+            if !axFrame.isEmpty { return axFrame }
+            if let window = uiView.window {
+                return window.convert(uiView.bounds, from: uiView)
+            }
+            return uiView.bounds
+        }
+        if let object = element as? NSObject {
+            return object.accessibilityFrame
+        }
+        return .null
+    }
+}
+
+/// Tail transcript section rendered inside the outer `ScrollView` for the active turn so streaming
+/// chunks and typing stay decoupled from the child `UIHostingController` (Refs #1313).
+struct CompanionTranscriptTailSection: View, Equatable {
+    let revision: UInt64
+    let cache: CompanionTranscriptSectionCache
+    let store: CompanionStore
+    let expansion: CompanionTranscriptExpansion
+    let liveSnapshots: CompanionTranscriptLiveSnapshots
+    let frameSink: CompanionLayoutFrameSink
+    let viewportVisibility: CompanionTranscriptViewportVisibility
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.revision == rhs.revision
+            && lhs.cache === rhs.cache
+            && lhs.store === rhs.store
+            && lhs.expansion === rhs.expansion
+            && lhs.liveSnapshots === rhs.liveSnapshots
+            && lhs.frameSink === rhs.frameSink
+            && lhs.viewportVisibility === rhs.viewportVisibility
+    }
+
+    var body: some View {
+        let rowOrder = cache.rowOrder
+        CompanionTailVStackLayout(sink: frameSink) {
+            ForEach(rowOrder, id: \.self) { rowID in
+                if let row = cache.rowSnapshots[rowID] {
+                    CompanionTranscriptEntryRow(
+                        id: rowID,
+                        revision: row.revision,
+                        cache: cache,
+                        store: store,
+                        expansion: expansion,
+                        liveSnapshots: liveSnapshots
+                    )
+                    .equatable()
+                    .environment(\.companionEntryViewportVisibility, viewportVisibility.token(for: rowID))
+                    .layoutValue(key: CompanionEntryFrameIDsKey.self, value: row.entry.frameIDs)
+                    .id(rowID)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// SwiftUI `View` bridge reading every settled-row `@Environment` key once and handing a single
+/// `Equatable` snapshot to `CompanionSettledHostRepresentable` (`UIViewControllerRepresentable`).
+struct CompanionSettledHostBridge: View {
+    let revision: UInt64
+    let cache: CompanionTranscriptSectionCache
+    let store: CompanionStore
+    let expansion: CompanionTranscriptExpansion
+    let frameSink: CompanionLayoutFrameSink
+    let invalidator: CompanionSettledLayoutInvalidator
+    let viewportVisibility: CompanionTranscriptViewportVisibility
+    let onChildHeightChanged: @MainActor @Sendable () -> Void
+    let onAccessibilityFocusInSettled: @MainActor @Sendable () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.legibilityWeight) private var legibilityWeight
+    @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.companionPalette) private var palette
+    @Environment(\.companionContentPresenter) private var contentPresenter
+    @Environment(\.companionFullEventPresenter) private var fullEventPresenter
+    @Environment(\.companionMarkdownBlockPresenter) private var markdownBlockPresenter
+    @Environment(\.companionSenderResolver) private var senderResolver
+    @Environment(\.companionPerformanceCounter) private var performanceCounter
+    @Environment(\.companionOpenURLRelay) private var openURLRelay
+    @Environment(\.openURL) private var openURL
+
+    @MainActor final class Coordinator {
+        // ARC-only teardown; reviewed in docs/isolated-deinit.md.
+        nonisolated deinit {}
+        var standaloneOpenURLToken: UInt64 = 0
+    }
+
+    var body: some View {
+        let scopedContentPresenter = contentPresenter?.scopedForSettled(
+            referenceIDs: cache.referencedContentIDs,
+            statPaths: contentPresenter?.contentRoots.windows == true ? cache.referencedStatPathsWindows : cache.referencedStatPathsUnix,
+            htmlKeys: cache.referencedHTMLKeys
+        )
+        let scopedSenderResolver = senderResolver.scoped(
+            agentIDs: cache.referencedSenderAgentIDs,
+            names: cache.referencedSenderNames
+        )
+        let snapshot = CompanionSettledEnvironmentSnapshot(
+            colorScheme: colorScheme,
+            dynamicTypeSize: dynamicTypeSize,
+            reduceMotion: reduceMotion,
+            legibilityWeight: legibilityWeight,
+            layoutDirection: layoutDirection,
+            scenePhase: scenePhase,
+            palette: palette,
+            contentPresenter: scopedContentPresenter,
+            fullEventPresenter: fullEventPresenter,
+            markdownBlockPresenter: markdownBlockPresenter,
+            senderResolver: scopedSenderResolver,
+            performanceCounterID: performanceCounter.map(ObjectIdentifier.init),
+            openURLRelayID: openURLRelay.map(ObjectIdentifier.init),
+            standaloneOpenURLToken: 0
+        )
+        let refs = CompanionSettledEnvironmentRefs(
+            performanceCounter: performanceCounter,
+            openURLRelay: openURLRelay,
+            fallbackOpenURL: openURLRelay == nil ? openURL : nil,
+            invalidator: invalidator,
+            viewportVisibility: viewportVisibility
+        )
+        CompanionSettledHostRepresentable(
+            revision: revision,
+            cache: cache,
+            store: store,
+            expansion: expansion,
+            frameSink: frameSink,
+            environment: snapshot,
+            refs: refs,
+            usesFallbackOpenURL: openURLRelay == nil,
+            onChildHeightChanged: onChildHeightChanged,
+            onAccessibilityFocusInSettled: onAccessibilityFocusInSettled
+        )
+    }
+}
+
+private struct CompanionSettledHostRepresentable: UIViewControllerRepresentable {
+    let revision: UInt64
+    let cache: CompanionTranscriptSectionCache
+    let store: CompanionStore
+    let expansion: CompanionTranscriptExpansion
+    let frameSink: CompanionLayoutFrameSink
+    let environment: CompanionSettledEnvironmentSnapshot
+    let refs: CompanionSettledEnvironmentRefs
+    let usesFallbackOpenURL: Bool
+    let onChildHeightChanged: @MainActor @Sendable () -> Void
+    let onAccessibilityFocusInSettled: @MainActor @Sendable () -> Void
+
+    func makeCoordinator() -> CompanionSettledHostBridge.Coordinator { .init() }
+
+    func makeUIViewController(context: Context) -> CompanionSettledHostViewController {
+        let token: UInt64 = usesFallbackOpenURL ? 1 : 0
+        context.coordinator.standaloneOpenURLToken = token
+        var resolved = environment
+        resolved.standaloneOpenURLToken = token
+        let controller = CompanionSettledHostViewController(
+            revision: revision,
+            cache: cache,
+            store: store,
+            expansion: expansion,
+            frameSink: frameSink,
+            environment: resolved,
+            refs: refs
+        )
+        controller.onChildHeightChanged = onChildHeightChanged
+        controller.onAccessibilityFocusInSettled = onAccessibilityFocusInSettled
+        return controller
+    }
+
+    func updateUIViewController(_ controller: CompanionSettledHostViewController, context: Context) {
+        controller.onChildHeightChanged = onChildHeightChanged
+        controller.onAccessibilityFocusInSettled = onAccessibilityFocusInSettled
+        if usesFallbackOpenURL {
+            context.coordinator.standaloneOpenURLToken &+= 1
+        } else {
+            context.coordinator.standaloneOpenURLToken = 0
+        }
+        var resolved = environment
+        resolved.standaloneOpenURLToken = context.coordinator.standaloneOpenURLToken
+        controller.update(
+            revision: revision,
+            cache: cache,
+            store: store,
+            expansion: expansion,
+            frameSink: frameSink,
+            environment: resolved,
+            refs: refs
+        )
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiViewController: CompanionSettledHostViewController, context: Context) -> CGSize? {
+        guard let width = proposal.width, width > 0 else { return nil }
+        return uiViewController.measureSize(forWidth: width)
+    }
+
+    static func dismantleUIViewController(_ controller: CompanionSettledHostViewController, coordinator: CompanionSettledHostBridge.Coordinator) {
+        controller.teardown()
+    }
+}

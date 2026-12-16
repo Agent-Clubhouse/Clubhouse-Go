@@ -32,19 +32,47 @@ struct CompanionContentPresenter: Equatable {
     var details: [String: CompanionContentChipDetails] {
         Dictionary(rawDetails.map { ($0.key.string, $0.value) }, uniquingKeysWith: { _, newer in newer })
     }
+    var loadingDetailReferences = Set<CompanionRawPath>()
+    var hasHoistedDetailsLoader = false
+    var requestLoadDetails: @MainActor (CompanionContentReference) -> Void = { _ in }
     var loadDetails: @MainActor (CompanionContentReference) async -> Void = { _ in }
+    /// Synchronous lookup of an already-rendered HTML thumbnail for zero-flash promotion (Refs #1313).
+    var cachedHTMLThumbnail: @MainActor (CompanionContentReference, Bool) -> Data? = { _, _ in nil }
     /// The bytes for an image in a user message, for its inline thumbnail.
     var loadHTMLThumbnail: @MainActor (CompanionContentReference, Bool) async -> Data? = { _, _ in nil }
     var htmlReady = Set<String>()
     var htmlRevision = 0
     var computerName: String = "Computer"
+    var cachedImage: @MainActor (CompanionMessageImage) -> Data? = { $0.local?.data }
     var loadImage: @MainActor (CompanionMessageImage) async -> Data? = { $0.local?.data }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.actionSource == rhs.actionSource && lhs.richContentAvailable == rhs.richContentAvailable && lhs.contentRoots == rhs.contentRoots
             && lhs.fileStats == rhs.fileStats && lhs.statScope == rhs.statScope && lhs.statRevision == rhs.statRevision
-            && lhs.rawDetails == rhs.rawDetails && lhs.htmlReady == rhs.htmlReady && lhs.htmlRevision == rhs.htmlRevision
+            && lhs.rawDetails == rhs.rawDetails && lhs.loadingDetailReferences == rhs.loadingDetailReferences
+            && lhs.hasHoistedDetailsLoader == rhs.hasHoistedDetailsLoader
+            && lhs.htmlReady == rhs.htmlReady && lhs.htmlRevision == rhs.htmlRevision
             && lhs.computerName == rhs.computerName
+    }
+
+    /// Projects this presenter to only the file/HTML references present in settled rows so a live-tail
+    /// tool upsert (new file stats, `statRevision`, or tail chip details) never rebuilds the settled
+    /// hosting controller (Refs #1313).
+    func scopedForSettled(
+        referenceIDs: Set<CompanionRawPath>,
+        statPaths: Set<CompanionRawPath>,
+        htmlKeys: Set<String>
+    ) -> Self {
+        var copy = self
+        copy.fileStats = fileStats.intersection(statPaths)
+        // Only forward `statRevision` while settled rows still have unconfirmed paths waiting on stats;
+        // once every settled path is confirmed, a tail tool's `statRevision` bump cannot affect settled rows.
+        copy.statRevision = statPaths.isSubset(of: fileStats) ? 0 : statRevision
+        copy.rawDetails = rawDetails.filter { referenceIDs.contains($0.key) }
+        copy.loadingDetailReferences = loadingDetailReferences.intersection(referenceIDs)
+        copy.htmlReady = htmlReady.intersection(htmlKeys)
+        if htmlKeys.isEmpty { copy.htmlRevision = 0 }
+        return copy
     }
 }
 
@@ -95,6 +123,9 @@ extension EnvironmentValues {
     /// Presents content previews at the root container instead of inside a child hosting controller (#1058).
     /// Modal sheets and covers clear this to nil so they present previews locally over themselves.
     @Entry var companionRootContentPreview: CompanionRootContentPreviewAction? = nil
+    /// Stable `OpenURLAction` relay installed by `CompanionStableOpenURLModifier` so child hosting
+    /// controllers (settled transcript history) can bridge `\.openURL` without invalidating rows (Refs #1313).
+    @Entry var companionOpenURLRelay: CompanionOpenURLRelay? = nil
     #if DEBUG
     /// Negative-control seam (#1058): keep previews on the local conversation sheet, as before the fix.
     /// Never set by the app.
@@ -136,9 +167,12 @@ extension View {
     var details: [String: CompanionContentChipDetails] {
         Dictionary(rawDetails.map { ($0.key.string, $0.value) }, uniquingKeysWith: { _, newer in newer })
     }
+    /// Hoisted in-flight "Load details" references so tail -> settled row promotion never cancels or drops a spinner (Refs #1313).
+    var loadingDetailReferences: Set<CompanionRawPath> = []
     var htmlState: CompanionHTMLThumbnailState = CompanionHTMLThumbnailState()
     @ObservationIgnored var detailsEpoch: UUID = UUID()
     @ObservationIgnored var detailsLoading: Bool = false
+    @ObservationIgnored private var detailTasks: [CompanionRawPath: Task<Void, Never>] = [:]
     @ObservationIgnored private let retiredLock: OSAllocatedUnfairLock<Bool> = OSAllocatedUnfairLock(initialState: false)
     @ObservationIgnored private var roots: CompanionContentRoots = CompanionContentRoots()
     @ObservationIgnored private weak var store: CompanionStore? = nil
@@ -201,6 +235,9 @@ extension View {
         selected = nil
         fullEvent = nil
         detailsLoading = false
+        for task in detailTasks.values { task.cancel() }
+        detailTasks.removeAll()
+        loadingDetailReferences.removeAll()
         detailsEpoch = UUID()
         rawDetails.removeAll()
         htmlState.reset()
@@ -208,8 +245,54 @@ extension View {
 
     func clearDetails() {
         detailsEpoch = UUID()
+        for task in detailTasks.values { task.cancel() }
+        detailTasks.removeAll()
+        loadingDetailReferences.removeAll()
+        detailsLoading = false
         rawDetails.removeAll()
         htmlState.reset()
+    }
+
+    func startLoadDetails(
+        _ reference: CompanionContentReference,
+        store: CompanionStore,
+        archiveRoots: CompanionContentRoots?,
+        expectedScope: Scope
+    ) {
+        guard !isRetired, scope == expectedScope else { return }
+        let rawKey = CompanionRawPath(reference.id)
+        guard !detailsLoading, !loadingDetailReferences.contains(rawKey) else { return }
+        detailsLoading = true
+        loadingDetailReferences.insert(rawKey)
+        let epoch = detailsEpoch
+        let task = Task { @MainActor [weak self, weak store] in
+            defer {
+                if let self {
+                    self.detailTasks.removeValue(forKey: rawKey)
+                    self.loadingDetailReferences.remove(rawKey)
+                    if self.loadingDetailReferences.isEmpty { self.detailsLoading = false }
+                }
+            }
+            guard let self, let store, !self.isRetired, self.scope == expectedScope,
+                  ObjectIdentifier(store) == expectedScope.storeIdentity else { return }
+            do {
+                let content = try await store.content(reference, target: expectedScope.target, contentRoots: archiveRoots)
+                await self.remember(
+                    content,
+                    for: reference,
+                    store: store,
+                    archiveRoots: archiveRoots,
+                    expectedScope: expectedScope,
+                    expectedEpoch: epoch
+                )
+            } catch {
+                guard !Task.isCancelled, !self.isRetired, self.scope == expectedScope,
+                      epoch == self.detailsEpoch, store.richContentAvailable(for: expectedScope.target) else { return }
+                if self.rawDetails.count >= 24 { self.rawDetails.removeAll() }
+                self.rawDetails[rawKey] = .init(type: CompanionContentChipDetails.type(for: reference), status: "Details unavailable. Open to retry.")
+            }
+        }
+        detailTasks[rawKey] = task
     }
 
     func invalidateDetails() {
@@ -320,7 +403,7 @@ extension View {
 /// Writes `\.openURL` once per `CompanionOpenURLRelay` identity so ancestor rebuilds of
 /// `CompanionContentPreviews` do not re-execute `.environment(\.openURL, ...)` with the
 /// non-`Equatable` `OpenURLAction` closure struct (Refs #1264).
-private struct CompanionStableOpenURLModifier: ViewModifier, Equatable {
+struct CompanionStableOpenURLModifier: ViewModifier, Equatable {
     let relay: CompanionOpenURLRelay
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
@@ -328,7 +411,9 @@ private struct CompanionStableOpenURLModifier: ViewModifier, Equatable {
     }
 
     func body(content: Content) -> some View {
-        content.environment(\.openURL, relay.action)
+        content
+            .environment(\.openURL, relay.action)
+            .environment(\.companionOpenURLRelay, relay)
     }
 }
 
@@ -395,12 +480,22 @@ private struct CompanionContentPreviews: ViewModifier {
                   let store, ObjectIdentifier(store) == originScope.storeIdentity else { return }
             await store.requestFileStats(paths, in: scope)
         }
+        let requestLoadDetails: @MainActor (CompanionContentReference) -> Void = { [weak relay, weak store] (reference: CompanionContentReference) -> Void in
+            guard !renderOnly, let relay, !relay.isRetired, relay.scope == originScope,
+                  let store, ObjectIdentifier(store) == originScope.storeIdentity else { return }
+            relay.startLoadDetails(reference, store: store, archiveRoots: archiveRoots, expectedScope: originScope)
+        }
         let loadDetails: @MainActor (CompanionContentReference) async -> Void = { [weak relay, weak store] (reference: CompanionContentReference) async -> Void in
             guard !renderOnly, let relay, !relay.detailsLoading, !relay.isRetired, relay.scope == originScope,
                   let store, ObjectIdentifier(store) == originScope.storeIdentity else { return }
+            let rawKey = CompanionRawPath(reference.id)
             relay.detailsLoading = true
+            relay.loadingDetailReferences.insert(rawKey)
             let epoch = relay.detailsEpoch
-            defer { relay.detailsLoading = false }
+            defer {
+                relay.loadingDetailReferences.remove(rawKey)
+                if relay.loadingDetailReferences.isEmpty { relay.detailsLoading = false }
+            }
             do {
                 await relay.remember(
                     try await store.content(reference, target: originScope.target, contentRoots: archiveRoots),
@@ -414,8 +509,12 @@ private struct CompanionContentPreviews: ViewModifier {
                 guard !Task.isCancelled, !relay.isRetired, relay.scope == originScope,
                       epoch == relay.detailsEpoch, store.richContentAvailable(for: originScope.target) else { return }
                 if relay.rawDetails.count >= 24 { relay.rawDetails.removeAll() }
-                relay.rawDetails[CompanionRawPath(reference.id)] = .init(type: CompanionContentChipDetails.type(for: reference), status: "Details unavailable. Open to retry.")
+                relay.rawDetails[rawKey] = .init(type: CompanionContentChipDetails.type(for: reference), status: "Details unavailable. Open to retry.")
             }
+        }
+        let cachedHTMLThumbnail: @MainActor (CompanionContentReference, Bool) -> Data? = { [weak relay] (reference: CompanionContentReference, dark: Bool) -> Data? in
+            guard !renderOnly, let relay, !relay.isRetired, relay.scope == originScope else { return nil }
+            return relay.htmlState.cachedSnapshot(for: reference.id + ":" + String(dark))
         }
         let loadHTMLThumbnail: @MainActor (CompanionContentReference, Bool) async -> Data? = { [weak relay, weak store] (reference: CompanionContentReference, dark: Bool) async -> Data? in
             guard !renderOnly, let relay, !relay.isRetired, relay.scope == originScope,
@@ -445,6 +544,12 @@ private struct CompanionContentPreviews: ViewModifier {
                     relay.rawDetails[CompanionRawPath(reference.id)] = .init(type: content.typeLabel, status: content.sizeLabel)
                 })
         }
+        let cachedImage: @MainActor (CompanionMessageImage) -> Data? = { [weak relay, weak store] (image: CompanionMessageImage) -> Data? in
+            if renderOnly { return image.local?.data }
+            guard let relay, !relay.isRetired, relay.scope == originScope,
+                  let store, ObjectIdentifier(store) == originScope.storeIdentity else { return image.local?.data }
+            return store.cachedImageData(image, target: originScope.target)
+        }
         let loadImage: @MainActor (CompanionMessageImage) async -> Data? = { [weak relay, weak store] (image: CompanionMessageImage) async -> Data? in
             if renderOnly { return image.local?.data }
             guard let relay, !relay.isRetired, relay.scope == originScope,
@@ -463,8 +568,11 @@ private struct CompanionContentPreviews: ViewModifier {
             contentRoots: roots, open: open,
             fileStats: store.confirmedRawFilePaths(in: scope), statScope: scope,
             statRevision: store.fileStatRevision(in: scope), requestStats: requestStats,
-            rawDetails: relay.rawDetails, loadDetails: loadDetails, loadHTMLThumbnail: loadHTMLThumbnail,
-            htmlReady: relay.htmlState.ready, htmlRevision: relay.htmlState.revision, computerName: computerName, loadImage: loadImage)
+            rawDetails: relay.rawDetails, loadingDetailReferences: relay.loadingDetailReferences,
+            hasHoistedDetailsLoader: !renderOnly, requestLoadDetails: requestLoadDetails, loadDetails: loadDetails,
+            cachedHTMLThumbnail: cachedHTMLThumbnail, loadHTMLThumbnail: loadHTMLThumbnail,
+            htmlReady: relay.htmlState.ready, htmlRevision: relay.htmlState.revision, computerName: computerName,
+            cachedImage: cachedImage, loadImage: loadImage)
     }
     func body(content: Content) -> some View {
         #if DEBUG

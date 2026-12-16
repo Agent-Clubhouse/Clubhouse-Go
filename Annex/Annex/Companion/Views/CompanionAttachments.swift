@@ -1,6 +1,7 @@
 import SwiftUI
 import PhotosUI
 import ImageIO
+import CryptoKit
 
 /// Picks images for the next message. The system photo picker runs out of process, so no library permission is asked.
 struct CompanionAttachButton: View {
@@ -131,6 +132,7 @@ private struct CompanionMessageImageTile: View {
     let image: CompanionMessageImage
     @Environment(\.companionContentPresenter) private var presenter
     @Environment(\.companionPalette) private var palette
+    @Environment(\.companionSettledLayoutInvalidator) private var settledLayoutInvalidator
     @State private var data: Data?
     /// Why the tile isn't showing a normal image, if it isn't (#1031).
     @State private var status: String?
@@ -141,10 +143,14 @@ private struct CompanionMessageImageTile: View {
         return nil
     }
 
+    private var displayedData: Data? {
+        data ?? image.local?.data ?? presenter?.cachedImage(image)
+    }
+
     var body: some View {
         Button { if let reference { presenter?.open(reference) } } label: {
             Group {
-                if let data { CompanionImageThumbnail(data: data, onStatus: { status = $0 }) } else { placeholder }
+                if let bytes = displayedData { CompanionImageThumbnail(data: bytes, onStatus: { status = $0 }) } else { placeholder }
             }
             .frame(width: 96, height: 96)
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -157,10 +163,12 @@ private struct CompanionMessageImageTile: View {
         .accessibilityIdentifier("companion-message-image")
         .task(id: [image.id, image.mediaRef ?? "", presenter?.richContentAvailable == true ? "rich" : ""]) {
             if let local = image.local { data = local.data; return }
+            if let cached = presenter?.cachedImage(image) { data = cached; return }
             let loaded = await presenter?.loadImage(image)
             // The tile moved to other bytes mid-fetch: never show the stale fetch (#1031 review).
             guard !Task.isCancelled else { return }
             data = loaded
+            settledLayoutInvalidator?.invalidate()
         }
     }
 
@@ -179,6 +187,12 @@ private struct CompanionMessageImageTile: View {
 /// A small decode of image bytes, made off the main thread at about the size it's shown.
 struct CompanionImageThumbnail: View {
     nonisolated static let undecodableDescription = "This image couldn't be shown on this device"
+    private static let decodedCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 48
+        cache.totalCostLimit = 12 * 1024 * 1024
+        return cache
+    }()
     let data: Data
     var pixelSize = 300
     /// Reports why the thumbnail isn't a normal image (undecodable, or a too-large GIF shown still); nil otherwise.
@@ -187,11 +201,21 @@ struct CompanionImageThumbnail: View {
     @State private var failed = false
     @Environment(\.companionPalette) private var palette
 
+    private nonisolated static func cacheKey(for data: Data, pixelSize: Int) -> NSString {
+        let digest = SHA256.hash(data: data)
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        return "\(pixelSize):\(data.count):\(hex)" as NSString
+    }
+
+    private var displayedImage: UIImage? {
+        image ?? Self.decodedCache.object(forKey: Self.cacheKey(for: data, pixelSize: pixelSize))
+    }
+
     var body: some View {
         Group {
-            if let image { CompanionDecodedImage(image: image, contentMode: .fill) }
+            if let displayed = displayedImage { CompanionDecodedImage(image: displayed, contentMode: .fill) }
             else if failed {
-                // Never a silent blank: show that the image couldn't be decoded here.
+                // Never a silent blank: show that the image couldn't be shown here.
                 Image(systemName: "photo.badge.exclamationmark").font(.title3)
                     .foregroundStyle(Color(palette.secondaryLabel))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -200,10 +224,21 @@ struct CompanionImageThumbnail: View {
             } else { Color(palette.fill) }
         }
         .task(id: data) {
+            let key = Self.cacheKey(for: data, pixelSize: pixelSize)
+            if let cached = Self.decodedCache.object(forKey: key) {
+                image = cached
+                failed = false
+                onStatus?(Self.status(for: cached))
+                return
+            }
             let data = data, size = pixelSize
             let decoded = await Task.detached(priority: .userInitiated) { Self.decode(data, maxPixelSize: size) }.value
             // A newer image replaced this one mid-decode: never show the stale result (#1031).
             guard !Task.isCancelled else { return }
+            if let decoded {
+                let cost = Int(decoded.size.width * decoded.scale * decoded.size.height * decoded.scale * 4)
+                Self.decodedCache.setObject(decoded, forKey: key, cost: max(1, cost))
+            }
             image = decoded
             failed = decoded == nil
             onStatus?(Self.status(for: decoded))
