@@ -405,6 +405,11 @@ import Combine
             print("KEYBOARD_FOCUS phase=\(phase) current=\(String(describing: current.map(ObjectIdentifier.init))) first=\(current?.isFirstResponder == true) original=\(String(describing: originalEditor.map(ObjectIdentifier.init))) originalFirst=\(originalEditor?.isFirstResponder == true) originalAttached=\(originalEditor?.window === window) key=\(window.isKeyWindow) app=\(UIApplication.shared.applicationState.rawValue)")
         }
         try await settle(quietTicks: 20)
+        // Wait for the native header's delayed post-mount settled sample (#1315) before measuring show-1.
+        try await HostedHeaderSettlement.wait(in: window, target: target, title: agent.displayName) {
+            counts.values.reduce(0, +)
+        }
+        try await settle(quietTicks: 8)
         for key in ["conversation", "settledSection", "settledRows"] {
             XCTAssertGreaterThan(counts[key, default: 0], 0, "Mounted positive control: \(key)")
         }
@@ -472,7 +477,9 @@ import Combine
         var approval = CompanionApproval(id: "keyboard-request", toolName: "Edit", summary: "Request arriving while editing",
             options: [.init(id: "allow", label: "Allow once", kind: .allowOnce)])
         store.apply(.upsert(target, .approval(approval), sequence: 5_001))
-        try await settle()
+        // Wait past the 350 ms post-turn quiet-settle window for this approval upsert before
+        // zeroing counters to measure the subsequent keyboard hide transition.
+        try await settle(quietTicks: 24)
         let tray = try XCTUnwrap(frames["\(target.agentID)/companion-pinned-decision"])
         XCTAssertGreaterThanOrEqual(tray.height, 44, "The new request has real controls, not an empty fit budget")
         XCTAssertLessThanOrEqual(tray.maxY, editor.convert(editor.bounds, to: window).minY + 1)
@@ -498,7 +505,7 @@ import Combine
         XCTAssertLessThanOrEqual(compactTray.maxY, editor.convert(editor.bounds, to: window).minY + 1)
         approval.resolution = .allowed
         store.apply(.upsert(target, .approval(approval), sequence: 5_002))
-        try await settle()
+        try await settle(quietTicks: 24)
         counts = [:]; otherFixturePending = 0
         let hiddenAfterRequest = expectation(forNotification: UIResponder.keyboardDidHideNotification, object: nil)
         XCTAssertTrue(editor.resignFirstResponder())

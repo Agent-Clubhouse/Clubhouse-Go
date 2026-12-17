@@ -5,18 +5,25 @@ import SwiftUI
     static func load(reference: CompanionContentReference, dark: Bool, scope: AnyHashable?,
                      state: Binding<CompanionHTMLThumbnailState>,
                      revision: Int? = nil,
+                     keyRevision: CompanionHTMLThumbnailState.KeyRevision? = nil,
                      isCurrent: @MainActor () -> Bool,
                      read: @MainActor () async -> CompanionContent?,
                      didRead: @MainActor (CompanionContent) -> Void = { _ in },
                      render: @MainActor (String, String, Bool) async -> Data? = {
                          await CompanionHTMLThumbnail.render(path: $0, source: $1, dark: $2)
                      }) async -> Data? {
+        let key = reference.id + ":" + String(dark)
+        func revisionMatches() -> Bool {
+            if let keyRevision {
+                return keyRevision == state.wrappedValue.keyRevision(for: key)
+            }
+            return revision.map { $0 == state.wrappedValue.revision } ?? true
+        }
         // Scope changes publish task identity before any request acquires pending ownership.
         // A request built for an earlier revision is already superseded by a replacement task: it must
         // not take the lease, or its cancellation would strand the replacement (first scope activation).
         guard let scope, isCurrent(), state.wrappedValue.accepts(scope),
-              revision.map({ $0 == state.wrappedValue.revision }) ?? true else { return nil }
-        let key = reference.id + ":" + String(dark)
+              revisionMatches() else { return nil }
         if let result = state.wrappedValue.cached(key) { return result.snapshot }
         var lease = state.wrappedValue.begin(key)
         // A superseded task can still hold this key's lease while its cancelled read unwinds. Returning nil
@@ -29,7 +36,7 @@ import SwiftUI
             try? await Task.sleep(for: .milliseconds(50))
             // invalidate() can release every lease and bump the revision before SwiftUI cancels this task.
             guard !Task.isCancelled, isCurrent(), state.wrappedValue.accepts(scope),
-                  revision.map({ $0 == state.wrappedValue.revision }) ?? true else { return nil }
+                  revisionMatches() else { return nil }
             if let result = state.wrappedValue.cached(key) { return result.snapshot }
             lease = state.wrappedValue.begin(key)
         }

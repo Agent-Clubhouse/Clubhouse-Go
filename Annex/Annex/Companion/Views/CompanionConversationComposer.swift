@@ -15,6 +15,9 @@ extension EnvironmentValues {
     var selectionDraft: String?
     var slashHighlight = 0
     var slashDismissedAt: Int?
+    /// Monotonic uptime of the latest literal draft edit so quiet post-turn settled-host trims wait
+    /// until the user pauses typing (non-observable; never invalidates the transcript, Refs #1313).
+    var lastTypingUptime: Double = 0
 }
 
 /// Input observation and layout stop at this subtree. The transcript never reads the draft or slash word.
@@ -84,7 +87,10 @@ struct CompanionConversationComposer: View {
     private var composerText: Binding<String> {
         Binding(get: { draft.wrappedValue }, set: { text in
             // SwiftUI can invoke the setter twice with the same value for one native edit.
-            if text != draft.wrappedValue { CompanionChatPerformance.edit(target: target, messageCount: store.untrackedItemCount(for: target)) }
+            if text != draft.wrappedValue {
+                memory.lastTypingUptime = ProcessInfo.processInfo.systemUptime
+                CompanionChatPerformance.edit(target: target, messageCount: store.untrackedItemCount(for: target))
+            }
             #if DEBUG
             if CompanionImagePaste.tracesPreviewTyping {
                 print("COMPOSER_BINDING length=\(text.utf16.count) focused=\(composerFocused)")

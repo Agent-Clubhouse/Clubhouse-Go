@@ -174,6 +174,18 @@ import SwiftUI
         XCTAssertGreaterThan(openHeight, collapsedHeight + 12,
                              "Positive control: approval card must render expanded before a new reply arrives")
 
+        // Wait for async mount tasks (e.g. cold CompanionPerformance.open) to settle before measuring streaming rebuilds.
+        do {
+            var last = messageCounts, quiet = 0
+            for _ in 0..<80 {
+                window.layoutIfNeeded()
+                try await Task.sleep(for: .milliseconds(20))
+                if last == messageCounts { quiet += 1 } else { quiet = 0 }
+                last = messageCounts
+                if quiet >= 15 { break }
+            }
+        }
+
         // Reset counters, then append a streaming reply, stream deltas, settle it, and append a second reply.
         messageCounts = [:]
         store.apply(.upsert(target, .message(.init(id: "next-stream", role: .assistant, text: "First chunk", isStreaming: true)), sequence: 5_001))

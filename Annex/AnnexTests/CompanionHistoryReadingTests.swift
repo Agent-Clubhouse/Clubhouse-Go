@@ -138,7 +138,8 @@ import UIKit
         visit(window)
         if let bookmark {
             let viewport = bookmark.viewport, position = bookmark.position
-            lines.append("bookmark entry=\(position.entryID ?? "nil") distance=\(position.distanceFromEntry) offset=\(position.offset) follows=\(position.followsLatest) initialized=\(viewport.hasInitialized) restoring=\(viewport.isRestoring) nativeTop=\(viewport.isScrollingToTop) outcome=\(String(describing: viewport.restoration?.outcome))")
+            let hasEntry = position.entryID.map { viewport.frames[$0] != nil } ?? true
+            lines.append("bookmark entry=\(position.entryID ?? "nil") distance=\(position.distanceFromEntry) offset=\(position.offset) follows=\(position.followsLatest) initialized=\(viewport.hasInitialized) restoring=\(viewport.isRestoring) nativeTop=\(viewport.isScrollingToTop) outcome=\(String(describing: viewport.restoration?.outcome)) framesCount=\(viewport.frames.count) hasEntry=\(hasEntry) deliveryStarted=\(viewport.restoration?.deliveryStartedAt != nil)")
             lines.append("metrics=\(String(describing: viewport.metrics)) nativeMetrics=\(String(describing: viewport.nativeMetrics)) frameContentHeight=\(String(describing: viewport.frameContentHeight))")
         }
         let report = lines.joined(separator: "\n")
@@ -348,7 +349,7 @@ import UIKit
         mount()
         defer { host.unmount(); window.isHidden = true; window.rootViewController = nil; previousWindow?.makeKey() }
         let bookmark = store.readingBookmark(for: target)
-        try await waitUntil(in: window) { bookmark.viewport.hasInitialized && bookmark.viewport.metrics?.isAtTrueBottom == true }
+        try await waitUntil(in: window, bookmark: bookmark) { bookmark.viewport.hasInitialized && bookmark.viewport.metrics?.isAtTrueBottom == true }
         let entry = "message:reading-100"
         XCTAssertEqual(CompanionTimelineEntry.entries(for: store.timelineRows(for: target).filter { $0.contains(entryID: entry) }).map(\.id),
                        [entry], "Native travel must stay within the same actual, unsliced semantic entry")
@@ -359,7 +360,7 @@ import UIKit
         try await nextDisplayFrame(in: window)
         bookmark.position = seed
         mount()
-        try await waitUntil(in: window) { self.isRestored(seed, bookmark: bookmark) }
+        try await waitUntil(in: window, bookmark: bookmark) { self.isRestored(seed, bookmark: bookmark) }
         XCTAssertEqual(try XCTUnwrap(visibleEntryDistance(entry, bookmark: bookmark)), seed.distanceFromEntry, accuracy: 1)
 
         // The approved opening starts at this row, so its old global offset is no longer meaningful.
@@ -373,7 +374,7 @@ import UIKit
         // the source of this synthetic move, as production bookmark restoration does with scrollTo(y:).
         try XCTUnwrap(synchronizePosition)(openedFrame.lowerBound + travel)
         openedScroll.setContentOffset(CGPoint(x: 0, y: openedFrame.lowerBound + travel - openedScroll.adjustedContentInset.top), animated: false)
-        try await waitUntil(in: window) {
+        try await waitUntil(in: window, observedScroll: openedScroll, bookmark: bookmark) {
             !bookmark.viewport.isRestoring && bookmark.position.entryID == entry
                 && abs((self.visibleEntryDistance(entry, bookmark: bookmark) ?? -1) - travel) <= 1
                 && abs(bookmark.position.distanceFromEntry - travel) <= 1
@@ -457,7 +458,7 @@ import UIKit
         window.makeKeyAndVisible()
         defer { host.unmount(); window.isHidden = true; window.rootViewController = nil; previousWindow?.makeKey() }
         let bookmark = store.readingBookmark(for: target)
-        try await waitUntil(in: window) { bookmark.viewport.hasInitialized && bookmark.viewport.metrics?.isAtTrueBottom == true }
+        try await waitUntil(in: window, bookmark: bookmark) { bookmark.viewport.hasInitialized && bookmark.viewport.metrics?.isAtTrueBottom == true }
         let scroll = try XCTUnwrap(transcript(window))
         XCTAssertTrue(scroll.delegate?.scrollViewShouldScrollToTop?(scroll) ?? false)
         XCTAssertTrue(bookmark.viewport.isScrollingToTop)
@@ -535,7 +536,7 @@ import UIKit
         window.makeKeyAndVisible()
         defer { host.unmount(); window.isHidden = true; window.rootViewController = nil; previousWindow?.makeKey() }
         let bookmark = store.readingBookmark(for: target)
-        try await waitUntil(in: window) { bookmark.viewport.hasInitialized && bookmark.viewport.metrics?.isAtTrueBottom == true }
+        try await waitUntil(in: window, bookmark: bookmark) { bookmark.viewport.hasInitialized && bookmark.viewport.metrics?.isAtTrueBottom == true }
         let scroll = try XCTUnwrap(transcript(window))
         XCTAssertGreaterThan(scroll.contentOffset.y + scroll.adjustedContentInset.top, 500)
 
@@ -646,7 +647,7 @@ import UIKit
         bookmark.position = seed
         host.mount(NavigationStack { CompanionConversationView(store: loading, agent: agent) })
         window.makeKeyAndVisible()
-        try await waitUntil(in: window) { self.isRestored(seed, bookmark: bookmark) }
+        try await waitUntil(in: window, bookmark: bookmark) { self.isRestored(seed, bookmark: bookmark) }
         XCTAssertEqual(try XCTUnwrap(visibleEntryDistance(entry, bookmark: bookmark)), seed.distanceFromEntry, accuracy: 1)
         let saved = bookmark.position
         XCTAssertFalse(saved.followsLatest)

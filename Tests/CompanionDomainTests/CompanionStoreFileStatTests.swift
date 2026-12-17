@@ -111,17 +111,24 @@ import Testing
         store.shutdown()
     }
 
-    @Test(arguments: [false, true])
-    func liveToolProgressDoesNotRetireHeldStatsOrStarveConfirmedFiles(_ missingWhileRunning: Bool) async throws {
+    @Test(arguments: ["live-upsert", "timeline"], [false, true])
+    func liveToolProgressDoesNotRetireHeldStatsOrStarveConfirmedFiles(_ route: String, _ missingWhileRunning: Bool) async throws {
         let (store, service, target) = await fixture()
         var projector = CompanionChatProjector()
         let path = "progress.md"
         func event(_ type: String, _ seq: Int64, _ data: [String: AnnexJSON]) -> AnnexJSON {
             .object(["sessionId": .string(service.sessionID), "seq": .integer(seq), "type": .string(type), "data": .object(data)])
         }
-        projector.apply(event("tool_call", 1, ["toolCallId": .string("working"), "toolName": .string("Write"), "status": .string("in_progress"), "rawOutput": .string("`" + path + "`"), "locations": .array([.object(["path": .string(path)])])]))
+        let start = event("tool_call", 1, ["toolCallId": .string("working"), "toolName": .string("Write"), "status": .string("in_progress"), "rawOutput": .string("`" + path + "`"), "locations": .array([.object(["path": .string(path)])])])
+        projector.apply(start)
         #expect(projector.items.flatMap { CompanionContentReference.references(in: $0) }.contains(.file(path)), "The projected tool must itself reference the file")
-        store.apply(projector.liveUpdate(for: event("tool_call", 1, [:]), target: target, previousSessionID: service.sessionID))
+        if route == "timeline" {
+            store.apply(.timeline(target, items: projector.items, sequence: projector.lastSequence, reset: false, sessionID: projector.sessionID))
+        } else {
+            let liveStart = projector.liveUpdate(for: start, target: target, previousSessionID: service.sessionID)
+            if case .upsert(_, .tool, _, _) = liveStart {} else { Issue.record("Live tool_call must exercise the .upsert path") }
+            store.apply(liveStart)
+        }
         let scope = try #require(store.fileStatScope(for: target))
         service.suspended = true
         var mountedFinished = false
@@ -133,9 +140,13 @@ import Testing
                 let seq = Int64(2 + wave * 3 + update)
                 let progress = event("tool_call_update", seq, ["toolCallId": .string("working"), "status": .string("in_progress"), "title": .string("Progress \(seq)")])
                 projector.apply(progress)
-                let timeline = projector.liveUpdate(for: progress, target: target, previousSessionID: service.sessionID)
-                if case .timeline = timeline {} else { Issue.record("This must exercise the real rich-event timeline path") }
-                store.apply(timeline)
+                if route == "timeline" {
+                    store.apply(.timeline(target, items: projector.items, sequence: projector.lastSequence, reset: false, sessionID: projector.sessionID))
+                } else {
+                    let liveUpdate = projector.liveUpdate(for: progress, target: target, previousSessionID: service.sessionID)
+                    if case .upsert(_, .tool, _, _) = liveUpdate {} else { Issue.record("Live tool_call_update must exercise the .upsert path") }
+                    store.apply(liveUpdate)
+                }
             }
             service.reply?.resume(returning: missingWhileRunning ? [] : [path]); service.reply = nil
             while service.reply == nil && !mountedFinished { await Task.yield() }
@@ -144,12 +155,18 @@ import Testing
         service.suspended = false
         service.reply?.resume(returning: [path]); service.reply = nil
         await mounted.value
-        #expect(service.requests.count == 1, "Progress timelines must not cause one stat per round trip")
+        #expect(service.requests.count == 1, "Progress updates must not cause one stat per round trip")
         if missingWhileRunning {
             #expect(!store.confirmedFilePaths(in: scope).contains(path))
             let completed = event("tool_call_update", 20, ["toolCallId": .string("working"), "status": .string("completed")])
             projector.apply(completed)
-            store.apply(projector.liveUpdate(for: completed, target: target, previousSessionID: service.sessionID))
+            if route == "timeline" {
+                store.apply(.timeline(target, items: projector.items, sequence: projector.lastSequence, reset: false, sessionID: projector.sessionID))
+            } else {
+                let liveCompleted = projector.liveUpdate(for: completed, target: target, previousSessionID: service.sessionID)
+                if case .upsert(_, .tool, _, _) = liveCompleted {} else { Issue.record("Live tool completion must exercise the .upsert path") }
+                store.apply(liveCompleted)
+            }
             await store.requestFileStats([path], in: scope)
             #expect(service.requests.count == 2, "Only completion permits the missing path's one fresh lookup")
         }

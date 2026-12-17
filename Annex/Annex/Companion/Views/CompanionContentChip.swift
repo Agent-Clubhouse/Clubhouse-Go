@@ -60,6 +60,8 @@ struct CompanionContentChip: View {
     /// (e.g. NFC vs NFD) invalidate SwiftUI's field diff and chip task identity (#1229).
     private let rawReference: CompanionRawPath
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.companionEntryViewportVisibility) private var entryViewportVisibility
+    @Environment(\.companionSettledLayoutInvalidator) private var settledLayoutInvalidator
     init(reference: CompanionContentReference, presenter: CompanionContentPresenter) {
         self.reference = reference
         self.presenter = presenter
@@ -71,17 +73,29 @@ struct CompanionContentChip: View {
         var visible: Bool
         var dark: Bool
         var revision: Int
+        var keyRevision: CompanionHTMLThumbnailState.KeyRevision?
         var ready: Bool
     }
     @State private var htmlScope: CompanionFileStatScope?
     @State private var htmlReference: CompanionRawPath?
     @State private var htmlThumbnail: Data?
-    @State private var visible = false
+    @State private var scrollVisible = false
     private var isHTML: Bool { ["html", "htm"].contains((reference.label as NSString).pathExtension.lowercased()) }
     @State private var requested = false
     @State private var loading = false
+    private var isHTMLVisible: Bool {
+        guard isHTML else { return false }
+        return entryViewportVisibility?.isVisible ?? scrollVisible
+    }
+    private var isLoadingDetails: Bool {
+        presenter.hasHoistedDetailsLoader ? presenter.loadingDetailReferences.contains(rawReference) : loading
+    }
     private var displayedHTMLThumbnail: Data? {
-        htmlScope == presenter.statScope && htmlReference == rawReference ? htmlThumbnail : nil
+        guard isHTML, isHTMLVisible else { return nil }
+        if htmlScope == presenter.statScope && htmlReference == rawReference, let htmlThumbnail {
+            return htmlThumbnail
+        }
+        return presenter.cachedHTMLThumbnail(reference, colorScheme == .dark)
     }
     private var detail: CompanionContentChipDetails? { presenter.rawDetails[rawReference] }
     /// The chip's thumbnail is deliberately still; an animated GIF says so in its label (#1031).
@@ -89,10 +103,22 @@ struct CompanionContentChip: View {
         if htmlPreview { return "Preview of \(reference.label)" }
         return reference.label + (detail?.animated == true ? ", Animated GIF" : "")
     }
+    private func triggerLoadDetails() {
+        if presenter.hasHoistedDetailsLoader {
+            presenter.requestLoadDetails(reference)
+        } else {
+            requested = true
+        }
+    }
     #if DEBUG
     private func recordChipProbe() {
         let state = _requested
-        let loadDetails: (@MainActor () -> Void)? = (detail == nil && !isHTML) ? { @MainActor in state.wrappedValue = true } : nil
+        let hoisted = presenter.hasHoistedDetailsLoader
+        let requestHoisted = presenter.requestLoadDetails
+        let ref = reference
+        let loadDetails: (@MainActor () -> Void)? = (detail == nil && !isHTML) ? { @MainActor in
+            if hoisted { requestHoisted(ref) } else { state.wrappedValue = true }
+        } : nil
         CompanionContentChipProbe.record?(reference, { presenter.open(reference) }, loadDetails)
     }
     #endif
@@ -100,11 +126,15 @@ struct CompanionContentChip: View {
         #if DEBUG
         recordChipProbe()
         #endif
+        let htmlVisible = isHTMLVisible
+        let currentThumbnail = displayedHTMLThumbnail
+        let loadingDetails = isLoadingDetails
+        let taskRevision = presenter.htmlTaskRevision(for: reference, dark: colorScheme == .dark)
         return HStack(spacing: 8) {
             Button { presenter.open(reference) } label: {
                 HStack(spacing: 10) {
-                    if let bytes = displayedHTMLThumbnail ?? detail?.thumbnail, let image = UIImage(data: bytes) {
-                        Image(uiImage: image).resizable().scaledToFit().frame(width: displayedHTMLThumbnail == nil ? 48 : 120, height: displayedHTMLThumbnail == nil ? 48 : 160)
+                    if let bytes = currentThumbnail ?? detail?.thumbnail, let image = UIImage(data: bytes) {
+                        Image(uiImage: image).resizable().scaledToFit().frame(width: currentThumbnail == nil ? 48 : 120, height: currentThumbnail == nil ? 48 : 160)
                             .accessibilityIdentifier("companion-content-thumbnail").accessibilityHidden(true)
                     } else {
                         Image(systemName: reference.id.hasPrefix("image:") ? "photo" : "doc.text")
@@ -114,45 +144,88 @@ struct CompanionContentChip: View {
                         Text(reference.label).font(.subheadline).lineLimit(2)
                         Text("\(detail?.type ?? CompanionContentChipDetails.type(for: reference)) • \(detail?.status ?? "Size not loaded")")
                             .font(.caption).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
-                        if displayedHTMLThumbnail != nil { Text(presenter.computerName).font(.caption).foregroundStyle(.secondary) }
+                        if currentThumbnail != nil { Text(presenter.computerName).font(.caption).foregroundStyle(.secondary) }
                     }
                 }.frame(minHeight: 44).frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.bordered)
-            .accessibilityLabel(Self.accessibilityLabel(reference: reference, detail: detail, htmlPreview: displayedHTMLThumbnail != nil))
+            .accessibilityLabel(Self.accessibilityLabel(reference: reference, detail: detail, htmlPreview: currentThumbnail != nil))
             .accessibilityValue("\(detail?.type ?? CompanionContentChipDetails.type(for: reference)), \(detail?.status ?? "Size not loaded")")
             .accessibilityHint("Opens the shared file preview")
             .accessibilityIdentifier("companion-content-link")
             if detail == nil && !isHTML {
-                Button { requested = true } label: {
-                    if loading { ProgressView() } else { Image(systemName: "arrow.down.circle") }
+                Button(action: triggerLoadDetails) {
+                    if loadingDetails { ProgressView() } else { Image(systemName: "arrow.down.circle") }
                 }
-                .frame(minWidth: 44, minHeight: 44).disabled(loading)
+                .frame(minWidth: 44, minHeight: 44).disabled(loadingDetails)
                 .accessibilityLabel("Load details for \(reference.label)")
                 .accessibilityHint("Fetches a bounded preview from your computer for size and thumbnail")
                 .accessibilityIdentifier("companion-content-details")
             } else if !isHTML { Color.clear.frame(width: 44, height: 44).accessibilityHidden(true) }
         }
-        .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
-        .task(id: ThumbnailRequest(reference: rawReference, scope: presenter.statScope, visible: visible,
-                                   dark: colorScheme == .dark, revision: presenter.htmlRevision,
+        .modifier(CompanionChipScrollVisibilityFallback(
+            enabled: isHTML && entryViewportVisibility == nil,
+            visible: $scrollVisible
+        ))
+        .task(id: ThumbnailRequest(reference: rawReference, scope: presenter.statScope, visible: htmlVisible,
+                                   dark: colorScheme == .dark, revision: taskRevision.revision,
+                                   keyRevision: taskRevision.keyRevision,
                                    ready: presenter.htmlReady.contains(CompanionHTMLThumbnailState.rawKey(reference.id + ":" + String(colorScheme == .dark))))) {
-            guard isHTML, visible else { htmlThumbnail = nil; htmlReference = nil; return }
-            htmlThumbnail = nil
-            htmlReference = nil
-            let bytes = await presenter.loadHTMLThumbnail(reference, colorScheme == .dark)
+            guard isHTML, htmlVisible else {
+                if htmlThumbnail != nil { settledLayoutInvalidator?.invalidate() }
+                htmlThumbnail = nil; htmlReference = nil
+                return
+            }
+            let dark = colorScheme == .dark
+            // Seed from cache immediately before awaiting so promoted chips never drop 120x160 -> 48x48 (Refs #1313).
+            if let cached = presenter.cachedHTMLThumbnail(reference, dark) {
+                htmlScope = presenter.statScope
+                htmlReference = rawReference
+                htmlThumbnail = cached
+            } else {
+                if htmlThumbnail != nil { settledLayoutInvalidator?.invalidate() }
+                htmlThumbnail = nil
+                htmlReference = nil
+            }
+            let bytes = await presenter.loadHTMLThumbnail(reference, dark)
             guard !Task.isCancelled else { return }
+            let changed = (htmlThumbnail == nil) != (bytes == nil) || htmlReference != rawReference || htmlScope != presenter.statScope
             htmlScope = presenter.statScope
             htmlReference = rawReference
             htmlThumbnail = bytes
+            if changed { settledLayoutInvalidator?.invalidate() }
         }
-        .onDisappear { visible = false; htmlThumbnail = nil; htmlReference = nil }
-        // Non-HTML detail reads still require the explicit details action.
+        .onChange(of: detail) { _, _ in
+            settledLayoutInvalidator?.invalidate()
+        }
+        .onChange(of: loadingDetails) { _, _ in
+            settledLayoutInvalidator?.invalidate()
+        }
+        .onDisappear { scrollVisible = false; htmlThumbnail = nil; htmlReference = nil }
+        // Fallback for standalone chip mounts without a hoisted relay loader.
         .task(id: requested) {
-            guard requested else { return }
+            guard requested, !presenter.hasHoistedDetailsLoader else { return }
             loading = true
+            settledLayoutInvalidator?.invalidate()
             await presenter.loadDetails(reference)
             loading = false; requested = false
+            settledLayoutInvalidator?.invalidate()
+        }
+    }
+}
+
+/// Attaches `.onScrollVisibilityChange` only when a chip is mounted outside a transcript viewport
+/// visibility controller (standalone tests/previews). Settled and transcript HTML chips instead
+/// observe their per-entry `CompanionEntryVisibilityToken` driven by the outer viewport (Refs #1313).
+private struct CompanionChipScrollVisibilityFallback: ViewModifier {
+    let enabled: Bool
+    @Binding var visible: Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
+        } else {
+            content
         }
     }
 }

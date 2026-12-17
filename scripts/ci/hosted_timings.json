@@ -75,6 +75,7 @@
   "CompanionRoutedFoldPersistenceTests": 0.0,
   "CompanionSceneOwnershipTests": 20.6,
   "CompanionSessionModelTests": 36.7,
+  "CompanionSettledHostTests": 25.0,
   "CompanionSettingsLayoutTests": 9.6,
   "CompanionThemeContrastVisualTests": 3.7,
   "CompanionUnicodeFocusTests": 12.6,

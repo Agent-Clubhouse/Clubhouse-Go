@@ -727,12 +727,13 @@
     "CompanionPartExpansion": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Domain/CompanionMessageRouting.swift",
-      "reason": "Optional Bool and Observation registrar only.",
+      "reason": "Optional Bool and Observation registrar only. Adds only a weak CompanionTranscriptExpansion back-reference to bump layoutVersion on open toggle; no strong owner or teardown work (#1313).",
       "surface": {
         "bases": [],
         "nestedValueProperties": {},
         "properties": {
-          "open": "Bool ?"
+          "open": "Bool ?",
+          "owner": "weak CompanionTranscriptExpansion ?"
         },
         "storageMacros": [
           "@ Observable"
@@ -915,11 +916,12 @@
     "CompanionTranscriptExpansion": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Domain/CompanionMessageRouting.swift",
-      "reason": "Dictionary owns only ARC-safe CompanionPartExpansion values.",
+      "reason": "Dictionary owns only ARC-safe CompanionPartExpansion values. Adds only a UInt64 layoutVersion counter bumped when a part expansion toggles (#1313).",
       "surface": {
         "bases": [],
         "nestedValueProperties": {},
         "properties": {
+          "layoutVersion": "UInt64",
           "parts": "[ String : CompanionPartExpansion ]"
         },
         "storageMacros": []
@@ -1103,7 +1105,7 @@
     "CompanionComposerMemory": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Views/CompanionConversationComposer.swift",
-      "reason": "Only an optional UTF-16 offset value, a COW String draft snapshot for exact remount validation, and numeric slash bookmarks; no String indices, TextSelection, UI objects, callbacks or teardown work. Snapshot is released at remount.",
+      "reason": "Only an optional UTF-16 offset value, a COW String draft snapshot for exact remount validation, numeric slash bookmarks, and a Double lastTypingUptime timestamp; no String indices, TextSelection, UI objects, callbacks or teardown work. Snapshot is released at remount.",
       "surface": {
         "bases": [],
         "nestedValueProperties": {},
@@ -1111,7 +1113,8 @@
           "selection": "CompanionComposerSelection ?",
           "selectionDraft": "String ?",
           "slashDismissedAt": "Int ?",
-          "slashHighlight": "Int"
+          "slashHighlight": "Int",
+          "lastTypingUptime": "Double"
         },
         "storageMacros": []
       }
@@ -1311,7 +1314,7 @@
     "CompanionTranscriptSectionCache": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Views/CompanionConversationView.swift",
-      "reason": "Pure Sendable value snapshot fields (UInt64 section/row revisions, CompanionTimelineEntry array, Bool, optional String/Target/EntryState, Capabilities, String arrays/dictionaries, and Sendable RowSnapshot values); no tasks, callbacks, Observation registrar, or UIKit objects.",
+      "reason": "Pure Sendable value snapshot fields (UInt64 section/row revisions, CompanionTimelineEntry array, Bool, optional String/Target/EntryState, Capabilities, String arrays/dictionaries, and Sendable RowSnapshot values); no tasks, callbacks, Observation registrar, or UIKit objects. Adds a Bool flag and six value Sets of CompanionRawPath/String caching settled row reference/stat/HTML/sender keys; no callbacks, tasks, or UI owners (#1313).",
       "surface": {
         "bases": [],
         "nestedValueProperties": {
@@ -1321,16 +1324,32 @@
             "id": "String",
             "removesTopPadding": "Bool",
             "revision": "UInt64",
-            "showsContentHint": "Bool"
+            "showsContentHint": "Bool",
+            "scopeMetadata": "ScopeMetadata ?"
+          },
+          "CompanionTranscriptSectionCache.ScopeMetadata": {
+            "contentIDs": "[ CompanionRawPath ]",
+            "htmlKeys": "[ String ]",
+            "senderIDs": "[ String ]",
+            "senderNames": "[ String ]",
+            "statUnix": "[ CompanionRawPath ]",
+            "statWindows": "[ CompanionRawPath ]"
           }
         },
         "properties": {
+          "collectsScopeMetadata": "Bool",
           "entries": "[ CompanionTimelineEntry ]",
           "entryCapabilities": "CompanionCapabilities",
           "entryState": "CompanionTranscriptEntryState ?",
           "hintRowID": "String ?",
           "nextRowRevision": "UInt64",
           "queuePositions": "[ String : String ]",
+          "referencedContentIDs": "Set < CompanionRawPath >",
+          "referencedHTMLKeys": "Set < String >",
+          "referencedSenderAgentIDs": "Set < String >",
+          "referencedSenderNames": "Set < String >",
+          "referencedStatPathsUnix": "Set < CompanionRawPath >",
+          "referencedStatPathsWindows": "Set < CompanionRawPath >",
           "removesLeadingTopPadding": "Bool",
           "revision": "UInt64",
           "rowOrder": "[ String ]",
@@ -2014,7 +2033,7 @@
     "CompanionOpenURLRelay": {
       "policy": "main_actor_task",
       "source": "Annex/Annex/Companion/Views/CompanionContentView.swift",
-      "reason": "Stable per-scope OpenURLAction relay owned by CompanionContentPreviews (#1264). Stores plain value scope/state fields (scope, presentationID, selected, fullEvent, details, detailsEpoch, detailsLoading, htmlState, roots, archiveRoots), a lock-protected Bool (retiredLock: OSAllocatedUnfairLock<Bool>) for synchronous nonisolated retirement marking, a weak CompanionStore reference, and three nonisolated(unsafe) optional action values (actionStorage assigned once in init capturing self weakly, plus openExternalURL and rootPreview updated synchronously on MainActor in body and cleared on retire()). No stored closure captures CompanionContentPreviews or SwiftUI State/Binding boxes, and both static contentPresenter and static fullEventPresenter capture relay and store weakly so retained presenters never keep relayBox alive across unmount. Fails closed synchronously when retired or when weak store is nil. Its nonisolated deinit transfers actionStorage, openExternalURL and rootPreview by value into Task @MainActor without capturing self so caller-owned captures always release on MainActor inside a Swift task, never inside an isolated deinit (#1129).",
+      "reason": "Stable per-scope OpenURLAction relay owned by CompanionContentPreviews (#1264). Stores plain value scope/state fields (scope, presentationID, selected, fullEvent, details, detailsEpoch, detailsLoading, htmlState, roots, archiveRoots), a lock-protected Bool (retiredLock: OSAllocatedUnfairLock<Bool>) for synchronous nonisolated retirement marking, a weak CompanionStore reference, and three nonisolated(unsafe) optional action values (actionStorage assigned once in init capturing self weakly, plus openExternalURL and rootPreview updated synchronously on MainActor in body and cleared on retire()). No stored closure captures CompanionContentPreviews or SwiftUI State/Binding boxes, and both static contentPresenter and static fullEventPresenter capture relay and store weakly so retained presenters never keep relayBox alive across unmount. Fails closed synchronously when retired or when weak store is nil. Its nonisolated deinit transfers actionStorage, openExternalURL and rootPreview by value into Task @MainActor without capturing self so caller-owned captures always release on MainActor inside a Swift task, never inside an isolated deinit (#1129). Adds observable Set<CompanionRawPath> loadingDetailReferences and Sendable [CompanionRawPath: Task<Void, Never>] detailTasks cancelled in retire()/clearDetails(); no new UI owners (#1313).",
       "deinit": "nonisolated deinit { Task { @ MainActor [ actionStorage , openExternalURL , rootPreview ] in withExtendedLifetime ( ( actionStorage , openExternalURL , rootPreview ) ) { } } }",
       "surface": {
         "bases": [],
@@ -2031,8 +2050,10 @@
           "archiveRoots": "CompanionContentRoots ?",
           "detailsEpoch": "UUID",
           "detailsLoading": "Bool",
+          "detailTasks": "[ CompanionRawPath : Task < Void , Never > ]",
           "fullEvent": "CompanionEventReference ?",
           "htmlState": "CompanionHTMLThumbnailState",
+          "loadingDetailReferences": "Set < CompanionRawPath >",
           "openExternalURL": "OpenURLAction ?",
           "presentationID": "UUID",
           "rawDetails": "[ CompanionRawPath : CompanionContentChipDetails ]",
@@ -2061,6 +2082,159 @@
         },
         "storageMacros": []
       }
+    },
+    "CompanionTranscriptSplitState": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Views/CompanionSettledTranscriptHost.swift",
+      "reason": "Stores only optional CompanionTarget, optional String activeTurnTailStartID/activeTurnWindowStartID, Bool wasLiveTurn/pendingQuietSettle, and optional CompanionFileStatScope/UInt64 frozen stat revision for idle-anchored mid-turn split and window-start stability; no callbacks, tasks, or UI owners (#1313).",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "activeTurnTailStartID": "String ?",
+          "activeTurnWindowStartID": "String ?",
+          "target": "CompanionTarget ?",
+          "wasLiveTurn": "Bool",
+          "pendingQuietSettle": "Bool",
+          "frozenStatScope": "CompanionFileStatScope ?",
+          "frozenStatRevision": "UInt64 ?"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionEntryVisibilityToken": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Views/CompanionSettledTranscriptHost.swift",
+      "reason": "Observable Bool token for per-entry viewport visibility; no callbacks, tasks, or UI owners (#1313).",
+      "surface": {
+        "bases": [
+          "Equatable"
+        ],
+        "nestedValueProperties": {},
+        "properties": {
+          "isVisible": "Bool"
+        },
+        "storageMacros": [
+          "@ Observable"
+        ]
+      }
+    },
+    "CompanionTranscriptViewportVisibility": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Views/CompanionSettledTranscriptHost.swift",
+      "reason": "Dictionary of ARC-only CompanionEntryVisibilityToken values and Set<String> visibleIDs; no callbacks, tasks, or UI owners (#1313).",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "tokens": "[ String : CompanionEntryVisibilityToken ]",
+          "visibleIDs": "Set < String >"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionSettledLayoutInvalidator": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Views/CompanionSettledTranscriptHost.swift",
+      "reason": "Stores only a weak CompanionSettledHostViewController pointer so settled row media/details trigger remeasurement without retaining UIKit objects or re-evaluating the settled root body (#1313).",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "controller": "weak CompanionSettledHostViewController ?"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionLayoutFrameSignal": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Views/CompanionSettledTranscriptHost.swift",
+      "reason": "Observable UInt64 revision counter notifying the outer transcript when non-following reading frames change; no callbacks, tasks, or UI owners (#1313).",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "revision": "UInt64"
+        },
+        "storageMacros": [
+          "@ Observable"
+        ]
+      }
+    },
+    "CompanionLayoutFrameSink": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Views/CompanionSettledTranscriptHost.swift",
+      "reason": "Stores only value reading-frame dictionaries/Doubles/Bools/UInt64 position-generation counters (plus Bool-only CommitResult) and weak references to ARC-only CompanionReadingViewport, CompanionLayoutFrameSignal, and CompanionTranscriptViewportVisibility; no strong UI owners or callbacks (#1313).",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {
+          "CompanionLayoutFrameSink.CommitResult": {
+            "claimed": "Bool",
+            "isCurrentGeneration": "Bool"
+          }
+        },
+        "properties": {
+          "contentHeight": "Double",
+          "hasSettled": "Bool",
+          "hasTail": "Bool",
+          "hasUnhandledSignalUpdate": "Bool",
+          "lastReportedContentHeight": "Double",
+          "lastReportedFrames": "[ String : ClosedRange < Double > ]",
+          "lastReportedGeneration": "UInt64",
+          "pendingContentHeight": "Double ?",
+          "pendingFrames": "[ String : ClosedRange < Double > ] ?",
+          "pendingGeneration": "UInt64",
+          "pendingNotify": "Bool",
+          "pendingWake": "Bool",
+          "positionGeneration": "UInt64",
+          "settledLocalFrames": "[ String : ClosedRange < Double > ]",
+          "settledOriginY": "Double",
+          "shouldNotifySignal": "Bool",
+          "signal": "weak CompanionLayoutFrameSignal ?",
+          "tailLocalFrames": "[ String : ClosedRange < Double > ]",
+          "tailOriginY": "Double",
+          "topPadding": "Double",
+          "viewport": "weak CompanionReadingViewport ?",
+          "viewportVisibility": "weak CompanionTranscriptViewportVisibility ?"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionSettledHostHeightObserver": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Views/CompanionSettledTranscriptHost.swift",
+      "reason": "Stores only a weak CompanionSettledHostViewController pointer so settled layout notifies height changes without retaining UIKit objects; empty nonisolated deinit (#1313).",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "controller": "weak CompanionSettledHostViewController ?"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionSettledHostBridge.Coordinator": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Views/CompanionSettledTranscriptHost.swift",
+      "reason": "Stores only a UInt64 standaloneOpenURLToken counter; no callbacks, tasks, or UI owners (#1313).",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "standaloneOpenURLToken": "UInt64"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionSettledChildHostingController": {
+      "policy": "main_actor",
+      "source": "Annex/Annex/Companion/Views/CompanionSettledTranscriptHost.swift",
+      "reason": "UIHostingController<CompanionSettledHostedRoot> subclass severing ancestor navigationController/tabBarController/splitViewController links while retaining UIKit parent/child containment; retains synthesized isolated teardown with no ARC-only exemption (#1313)."
+    },
+    "CompanionSettledHostViewController": {
+      "policy": "main_actor",
+      "source": "Annex/Annex/Companion/Views/CompanionSettledTranscriptHost.swift",
+      "reason": "UIViewController owning a child UIHostingController<CompanionSettledHostedRoot>, NotificationCenter accessibility focus observer token, and main-actor callbacks. Dismantling detaches the child VC and removes the observer on MainActor; retains synthesized isolated teardown with no ARC-only exemption (#1313)."
     }
   },
   "captureSites": {

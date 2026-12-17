@@ -281,6 +281,8 @@ struct CompanionTimelineWindow: Equatable, Sendable {
     private(set) var preparedRowCount = 0
     /// Rows left out after the window. Only a window bounded from an older entry has any.
     private(set) var laterCount = 0
+    /// True when `maxRetainedEntries` caused a held window start to be trimmed back to `limit`.
+    private(set) var didExceedRetainedEntryCap = false
 
     /// The entry "Show in chat" goes to. Rows are matched by identity, so only the target row is parsed (#831).
     static func jumpEntryID(for itemID: String, in rows: [CompanionTimelineRow]) -> String? {
@@ -332,24 +334,63 @@ struct CompanionTimelineWindow: Equatable, Sendable {
 
     /// Build newest rows first, stopping before parsing Markdown for hidden history. A whole reply still crosses
     /// the window edge intact. `hiddenCount` here counts omitted rows (only its nonzero state is presented).
-    init(rows: [CompanionTimelineRow], limit: Int, retaining entryID: String? = nil, deferred: CompanionDeferredMarkdown.Presentation? = nil, intent: CompanionStreamRenderIntent? = nil) {
+    /// When `maxRetainedEntries` is set, extending past `limit` (and past any uncapped `fallbackRetaining`
+    /// bookmark row) to reach `retaining` stops and trims back to `limit` / `fallbackRetaining` if the
+    /// expanded entry count would exceed `maxRetainedEntries`, using the exact same `deferred` and `intent`
+    /// view in a single pass with zero extra parsing passes or duplicate intent reservations.
+    init(
+        rows: [CompanionTimelineRow],
+        limit: Int,
+        retaining entryID: String? = nil,
+        maxRetainedEntries: Int? = nil,
+        fallbackRetaining: String? = nil,
+        deferred: CompanionDeferredMarkdown.Presentation? = nil,
+        intent: CompanionStreamRenderIntent? = nil
+    ) {
         self = AnnexTelemetry.shared.measurePerformance(.timelineBuild, messageCount: rows.count) {
             var remaining = rows.count
             var groups: [[CompanionTimelineEntry]] = []
             var count = 0
+            let targetLimit = max(0, limit)
             // Locate identity without preparing Markdown for history that cannot contain the bookmark.
             let retainedRow = entryID.flatMap { entryID in
                 rows.lastIndex { $0.contains(entryID: entryID) }
             }
-            while remaining > 0 && (count < max(0, limit) || retainedRow.map { remaining > $0 } == true) {
+            let fallbackRow = fallbackRetaining.flatMap { entryID in
+                rows.lastIndex { $0.contains(entryID: entryID) }
+            }
+            var exceededCap = false
+            while remaining > 0 {
+                let needsLimit = count < targetLimit
+                let needsFallback = fallbackRow.map { remaining > $0 } == true
+                let needsRetained = retainedRow.map { remaining > $0 } == true
+                guard needsLimit || needsFallback || needsRetained else { break }
+                if !needsLimit && !needsFallback, let cap = maxRetainedEntries, count >= cap {
+                    exceededCap = true
+                    break
+                }
                 remaining -= 1
                 let group = CompanionTimelineEntry.entries(for: [rows[remaining]], deferred: deferred, intent: intent)
                 groups.append(group); count += group.count
+                if !needsLimit && !needsFallback, let cap = maxRetainedEntries, count > cap {
+                    exceededCap = true
+                    break
+                }
+            }
+            if exceededCap {
+                while groups.count > 1, let oldest = groups.last,
+                      count - oldest.count >= targetLimit,
+                      fallbackRow.map({ remaining < $0 }) ?? true {
+                    groups.removeLast()
+                    count -= oldest.count
+                    remaining += 1
+                }
             }
             var window = CompanionTimelineWindow([], limit: 0)
             window.entries = groups.reversed().flatMap { $0 }
             window.hiddenCount = remaining
             window.preparedRowCount = groups.count
+            window.didExceedRetainedEntryCap = exceededCap
             return window
         }
     }

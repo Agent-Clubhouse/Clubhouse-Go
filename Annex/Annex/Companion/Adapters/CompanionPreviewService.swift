@@ -758,6 +758,21 @@ import ClubhouseTransport
         if CompanionContentAcceptanceFixture.enabled, target == Self.target {
             return CompanionContentAcceptanceFixture.history
         }
+        if ProcessInfo.processInfo.arguments.contains("--companion-preview-settled-interactions"), target == Self.target {
+            let failureOutput = (1...12).map { "Settled failure line \($0)" }.joined(separator: "\n") + "\nSettled error: build failed"
+            let sampleImage = CompanionMessageImage(
+                id: "settled-img-1",
+                name: "settled-sample.png",
+                local: CompanionImageBytes(CompanionSampleImage.png(index: 0))
+            )
+            return .init(items: [
+                .message(.init(id: "settled-img-msg", role: .user, text: "Settled image message.", images: [sampleImage])),
+                .message(.init(id: "settled-link-msg", role: .assistant, text: "Open [Conversation.swift](Sources/Companion/Conversation.swift).")),
+                .message(.init(id: "settled-failed-msg", role: .user, text: "Retry settled message.", delivery: .failed("Simulated send failure"), clientCommandID: "settled-retry-1")),
+                .tool(.init(id: "settled-disclosure", name: "Preview command", summary: "swift test", output: failureOutput, state: .failed, exitCode: 2)),
+                .message(.init(id: "settled-live-tail", role: .assistant, text: "Live tail keeps preceding rows inside the settled host.", isStreaming: true))
+            ])
+        }
         #endif
         if showsEmptyConversation { return .init(items: []) }
         if showsKeyboardInteractions {

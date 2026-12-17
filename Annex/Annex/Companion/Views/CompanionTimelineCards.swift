@@ -11,6 +11,16 @@ extension EnvironmentValues {
     }
 }
 
+/// Toggles a settled/transcript disclosure without implicit SwiftUI animation so its label
+/// snaps immediately with the child `UIHostingController` resize instead of lagging its hit frame.
+@MainActor private func toggleExpansionWithoutAnimation(_ expansion: CompanionPartExpansion, currentlyOpen: Bool) {
+    var transaction = Transaction()
+    transaction.disablesAnimations = true
+    withTransaction(transaction) {
+        expansion.open = !currentlyOpen
+    }
+}
+
 struct CompanionMessageView: View, Equatable {
     @Environment(\.companionPerformanceCounter) private var performanceCounter
     /// Closure-free action wiring so SwiftUI structural diffing sees unchanged rows as equal even before
@@ -278,7 +288,7 @@ struct CompanionSentPartView: View {
                 }
                 if collapsible {
                     VStack(alignment: .leading, spacing: 6) {
-                        Button { expansion.open = !open } label: {
+                        Button { toggleExpansionWithoutAnimation(expansion, currentlyOpen: open) } label: {
                             HStack(alignment: .firstTextBaseline, spacing: 6) {
                                 Text(open ? caption : longCaption)
                                 Image(systemName: open ? "chevron.down" : "chevron.right")
@@ -288,6 +298,7 @@ struct CompanionSentPartView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .transaction { $0.disablesAnimations = true }
                         .accessibilityLabel(open ? "\(name): \(part.text)" : "\(longCaption), collapsed")
                         .accessibilityValue(open ? (["Expanded"] + accessibilityMetadata).joined(separator: ", ") : "Collapsed")
                         .accessibilityHint(open ? "Collapse message" : "Expand message")
@@ -512,16 +523,19 @@ struct CompanionToolCard: View, Equatable {
                 header
                 if tool.awaitsApproval { detail }
                 else if let result = tool.output, !result.isEmpty {
-                    Button { expansion.open = !expanded } label: { Label(expanded ? "Hide output" : "Show output", systemImage: expanded ? "chevron.up" : "chevron.down") }
-                        .font(.caption).accessibilityIdentifier("companion-tool-toggle-\(tool.id)")
+                    Button { toggleExpansionWithoutAnimation(expansion, currentlyOpen: expanded) } label: { Label(expanded ? "Hide output" : "Show output", systemImage: expanded ? "chevron.up" : "chevron.down") }
+                        .font(.caption)
+                        .transaction { $0.disablesAnimations = true }
+                        .accessibilityIdentifier("companion-tool-toggle-\(tool.id)")
                     if expanded { detail }
                     else { Text(tool.outputPreview).font(.caption.monospaced()).lineLimit(2).accessibilityIdentifier("companion-tool-preview-\(tool.id)") }
                 }
             }
             else {
-                Button { expansion.open = !expanded } label: {
+                Button { toggleExpansionWithoutAnimation(expansion, currentlyOpen: expanded) } label: {
                     HStack { header; Spacer(); Image(systemName: expanded ? "chevron.up" : "chevron.down") }
                 }.buttonStyle(.plain)
+                .transaction { $0.disablesAnimations = true }
                 .accessibilityValue(expanded ? "Expanded" : "Collapsed")
                 .accessibilityHint(expanded ? "Hide tool details" : "Show tool details")
                 if expanded { detail }
@@ -613,7 +627,7 @@ struct CompanionActivityCard: View, Equatable {
                         }
                     }
                 }
-                Button { state.open = !open } label: {
+                Button { toggleExpansionWithoutAnimation(state, currentlyOpen: open) } label: {
                     HStack(spacing: 8) {
                         if parts.contains(where: \.isRunning) { ProgressView().controlSize(.small) }
                         else { Image(systemName: "ellipsis.bubble") }
@@ -626,6 +640,7 @@ struct CompanionActivityCard: View, Equatable {
                     }.contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .transaction { $0.disablesAnimations = true }
                 .accessibilityValue(open ? "Expanded" : "Collapsed")
                 .accessibilityHint(open ? "Hide activity" : "Show activity messages and tool calls")
                 .accessibilityIdentifier("companion-activity-\(parts.first?.id ?? "")")
@@ -711,7 +726,7 @@ struct CompanionToolGroupCard: View, Equatable {
     var body: some View {
         let _ = performanceCounter?.redraw(.card)
         VStack(alignment: .leading, spacing: 10) {
-            Button { groupExpansion.open = !expanded } label: {
+            Button { toggleExpansionWithoutAnimation(groupExpansion, currentlyOpen: expanded) } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "magnifyingglass").foregroundStyle(Color(palette.secondaryLabel))
                     VStack(alignment: .leading, spacing: 2) {
@@ -727,6 +742,7 @@ struct CompanionToolGroupCard: View, Equatable {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .transaction { $0.disablesAnimations = true }
             .accessibilityHint(expanded ? "Collapses the tool calls" : "Shows each tool call")
             .accessibilityIdentifier("companion-explore-group")
             if expanded {
