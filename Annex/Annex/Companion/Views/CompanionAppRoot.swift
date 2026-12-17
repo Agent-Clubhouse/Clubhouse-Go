@@ -190,6 +190,7 @@ import ClubhouseTransport
     private var rediscovering: Set<String> = []
     private var nextRediscovery: [String: Date] = [:]
     private var syncingNetworkRegistrations = false
+    private var networkRegistrationSyncRequested = false
     private var reapplyingDeferredNetworkSync = false
     private var deferredNetworkReapplyRequested = false
     private let isProtectedDataAvailable: @MainActor () -> Bool
@@ -520,21 +521,24 @@ import ClubhouseTransport
             restoreError = CompanionLiveService.readableError(error)
         }
     }
-    private func syncNetworkRegistrations() async {
+    // The optional reader is call-scoped for deterministic overlap tests; production reads the registry.
+    func syncNetworkRegistrations(readRegistrations: (() async -> [AnnexTransportRegistry.Registration])? = nil) async {
+        networkRegistrationSyncRequested = true
         guard !syncingNetworkRegistrations else { return }
         syncingNetworkRegistrations = true
         defer { syncingNetworkRegistrations = false }
-        // Re-read after every pass: another membership callback or re-pair may
-        // replace a registration while service.register is suspended.
-        while true {
+        // Overlapping triggers request one more pass, including when this pass finds no changes.
+        while networkRegistrationSyncRequested {
+            networkRegistrationSyncRequested = false
             // Captured before the registry is read: a re-pair while this pass suspends makes its reads stale.
             let snapshot = service.pairingSnapshot()
-            let registrations = await registry.all()
+            let registrations = if let readRegistrations { await readRegistrations() } else { await registry.all() }
             let current = Set(registrations.map { $0.host.hostID })
-            let removed = service.registeredHostIDs.subtracting(current)
+            // A pairing may have installed a host after this registry snapshot was read.
+            // A stale absence must not retire that newer transport or its voice binding.
+            let removed = service.registeredHostIDs.subtracting(current).filter { service.isCurrent(snapshot, hostID: $0) }
             // A host being paired is installed by its pairing (or by the re-sync when that pairing ends).
             let changed = registrations.filter { !service.hasRegistration($0) && !service.isPairing(hostID: $0.host.hostID) }
-            guard !removed.isEmpty || !changed.isEmpty else { return }
             for id in removed {
                 voice.hostRemoved(id)
                 service.remove(hostID: id)
@@ -544,6 +548,8 @@ import ClubhouseTransport
                 if store.selection?.hostID == id { store.selection = nil }
             }
             for registration in changed {
+                // Another host's registration can suspend this loop; recheck before metadata or install.
+                guard service.isCurrent(snapshot, hostID: registration.host.hostID) else { continue }
                 restoredHostIDs?.insert(registration.host.hostID)
                 // Rebinding the sender cancels its old event/refresh task. The
                 // replacement must connect outside that cancelled caller task.

@@ -13,9 +13,15 @@ import ClubhouseTransport
     private var voicePairings: [String: AnnexTransportRegistry.Registration] = [:]
     /// Hosts with a pairing in progress (see `beginPairing`): no transport is installed for them until it settles.
     private var pairingHolds: [String: Int] = [:]
-    /// Per host, bumped when a pairing starts and when it ends. A registration read from the registry before a
-    /// pairing (see `pairingSnapshot`) is stale once its host's generation moves and is refused without teardown.
+    /// Per host, bumped when a pairing starts and ends.
     private var pairingGenerations: [String: Int] = [:]
+    /// All registration writers advance this witness, including route continuations, admission,
+    /// installation, retirement and removal. Registry reads cannot overwrite a newer service decision.
+    private var registrationRevisions: [String: Int] = [:]
+
+    private func registrationDidChange(hostID: String) {
+        registrationRevisions[hostID, default: 0] += 1
+    }
     /// The lease of each installed transport. Retiring it refuses every later call through that transport,
     /// including from holders outside `transports` (icon fetcher, archive readers, terminals, suspended work).
     private var transportLeases: [String: CompanionLeasedTransport] = [:]
@@ -235,6 +241,7 @@ import ClubhouseTransport
     /// would read at send time for a different pairing, so no route may keep it. The host stays listed until a
     /// registration is installed.
     func retireInstalledTransport(hostID: String) {
+        registrationDidChange(hostID: hostID)
         transportLeases.removeValue(forKey: hostID)?.retire()
         registrationIntents.removeValue(forKey: hostID)
         invalidateEvents(hostID: hostID)
@@ -261,6 +268,7 @@ import ClubhouseTransport
     /// the registry, the owner of the committed credential. The caller does that outside the cancelled task.
     @discardableResult
     func finishPairing(hostID: String, committed: AnnexTransportRegistry.Registration?) -> Bool {
+        registrationDidChange(hostID: hostID)
         if let count = pairingHolds[hostID] { pairingHolds[hostID] = count > 1 ? count - 1 : nil }
         pairingGenerations[hostID, default: 0] += 1
         if let committed, registeredTransportIDs[hostID] == committed.transportID,
@@ -268,14 +276,17 @@ import ClubhouseTransport
         retireInstalledTransport(hostID: hostID)
         return true
     }
-    /// What callers that register registrations read from the registry capture BEFORE that read: a pairing of a
-    /// host that starts or ends after it makes such a registration stale, however long the caller suspends.
-    struct PairingSnapshot: Sendable, Equatable { fileprivate let generations: [String: Int] }
-    func pairingSnapshot() -> PairingSnapshot { .init(generations: pairingGenerations) }
-    /// True when a registration read after `snapshot` may still be installed: no pairing of its host started or
-    /// ended since, and none is in progress.
+    /// A registry read witness, captured before suspension. Both pairing changes and all registration
+    /// mutations invalidate the affected host, without rejecting decisions about unrelated hosts.
+    struct PairingSnapshot: Sendable {
+        fileprivate let generations: [String: Int]
+        fileprivate let revisions: [String: Int]
+    }
+    func pairingSnapshot() -> PairingSnapshot { .init(generations: pairingGenerations, revisions: registrationRevisions) }
     func isCurrent(_ snapshot: PairingSnapshot, hostID: String) -> Bool {
-        pairingHolds[hostID] == nil && snapshot.generations[hostID, default: 0] == pairingGenerations[hostID, default: 0]
+        pairingHolds[hostID] == nil
+            && snapshot.generations[hostID, default: 0] == pairingGenerations[hostID, default: 0]
+            && snapshot.revisions[hostID, default: 0] == registrationRevisions[hostID, default: 0]
     }
     var registeredHostIDs: Set<String> { Set(transports.keys) }
     func hasRegistration(_ registration: AnnexTransportRegistry.Registration) -> Bool {
@@ -303,8 +314,8 @@ import ClubhouseTransport
     func register(_ registration: AnnexTransportRegistry.Registration, observedBefore snapshot: PairingSnapshot? = nil,
                   duringPairing: Bool = false, beforeIconWork: (@Sendable () async -> Void)? = nil) async {
         let id = registration.host.hostID
-        // A registration read from the registry before a pairing of its host started or ended may be the one that
-        // pairing replaced: refuse it, touching nothing, so it can never displace the pairing's registration.
+        // Refuse a registry read made stale by any newer registration decision before touching
+        // its transport or voice binding, including a route-only replacement or Forget.
         if let snapshot, !isCurrent(snapshot, hostID: id) { return }
         // Synchronously, before any suspension and even for cancelled work: a new pairing incarnation retires
         // voice's binding to the old one and ends that host's call, so nothing for the old session can go out
@@ -315,6 +326,7 @@ import ClubhouseTransport
             } else {
                 // A cancelled late registration outside any pairing never installs, so it must not tear down a
                 // newer installed transport. It still ends a voice binding it would replace (fail closed).
+                registrationDidChange(hostID: id)
                 voicePairings.removeValue(forKey: id)
                 retireVoicePairing(hostID: id)
             }
@@ -325,6 +337,7 @@ import ClubhouseTransport
         // Pairing/restore registration remains authoritative across phase changes. Only cancelled
         // work is abandoned; current suspension decides whether the retained host may connect.
         let intent = UUID()
+        registrationDidChange(hostID: id)
         registrationIntents[id] = intent
         await beforeIconWork?()
         await iconStore.activate(host: id)
@@ -347,6 +360,7 @@ import ClubhouseTransport
         quickSpawnReads = quickSpawnReads.filter { $0.key.hostID != id }
         quickSpawnReadGenerations = quickSpawnReadGenerations.filter { $0.key.hostID != id }
         transportLeases.removeValue(forKey: id)?.retire()
+        registrationDidChange(hostID: id)
         transportLeases[id] = transport
         transports[id] = transport
         registeredTransportIDs[id] = registration.transportID
@@ -1473,6 +1487,7 @@ import ClubhouseTransport
     }
 
     func remove(hostID: String) {
+        registrationDidChange(hostID: hostID)
         registrationIntents.removeValue(forKey: hostID)
         consumedHelperRequests = consumedHelperRequests.filter { !$0.hasPrefix("\(hostID):") }
         roleOperations = roleOperations.filter { $0.key.hostID != hostID }
@@ -1527,8 +1542,14 @@ import ClubhouseTransport
     }
     func shutdown() async {
         // Retire held admissions before suspension can yield, and any started during it.
+        for id in Set(transports.keys).union(registrationIntents.keys).union(voicePairings.keys) {
+            registrationDidChange(hostID: id)
+        }
         registrationIntents.removeAll()
         await suspend()
+        for id in Set(transports.keys).union(registrationIntents.keys).union(voicePairings.keys) {
+            registrationDidChange(hostID: id)
+        }
         registrationIntents.removeAll()
         for lease in transportLeases.values { lease.retire() }
         transportLeases.removeAll()

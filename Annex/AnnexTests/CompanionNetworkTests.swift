@@ -56,6 +56,119 @@ private actor NetworkServiceTransport: AnnexTransporting {
         }
         return false
     }
+    @Test func overlappingRegistrationSyncsCoalesceAndInstallTheLastTrigger() async throws {
+        let runtime = CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false)
+        let initial = try registration(NetworkServiceTransport(offersNetwork: false, network: view()))
+        await runtime.service.register(initial)
+        defer { runtime.service.remove(hostID: initial.host.hostID); runtime.store.stop() }
+        let reads = NetworkRegistrationReadGate([initial])
+        defer { reads.release() }
+        let first = Task { await runtime.syncNetworkRegistrations(readRegistrations: reads.read) }
+        for await _ in reads.entered { break }
+
+        // The in-flight read has captured the unchanged registration. None of these
+        // callers may start another reader, and all must finish while it is held.
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<32 {
+                group.addTask { @MainActor in
+                    await runtime.syncNetworkRegistrations(readRegistrations: reads.read)
+                }
+            }
+            await group.waitForAll()
+        }
+        let last = try registration(NetworkServiceTransport(offersNetwork: false, network: view()))
+        reads.latest = [last]
+        await runtime.syncNetworkRegistrations(readRegistrations: reads.read)
+        #expect(reads.count == 1)
+        #expect(runtime.service.hasRegistration(initial))
+        reads.release()
+        await first.value
+        #expect(reads.count == 2, "One in-flight read plus one follow-up for the entire burst")
+        #expect(runtime.service.hasRegistration(last), "The final trigger must replace the stale first snapshot")
+        #expect(!runtime.service.hasRegistration(initial))
+
+        // A completed burst must leave admission open for a later independent trigger.
+        await runtime.syncNetworkRegistrations(readRegistrations: reads.read)
+        #expect(reads.count == 3)
+    }
+
+    @Test func staleEmptyRegistrationReadCannotRemoveACompletedPairing() async throws {
+        let runtime = CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false)
+        let reads = NetworkRegistrationReadGate([])
+        defer { reads.release(); runtime.store.stop() }
+        let first = Task { await runtime.syncNetworkRegistrations(readRegistrations: reads.read) }
+        for await _ in reads.entered { break }
+
+        let paired = try registration(NetworkServiceTransport(offersNetwork: false, network: view()))
+        defer { runtime.service.remove(hostID: paired.host.hostID) }
+        runtime.service.beginPairing(hostID: paired.host.hostID)
+        await runtime.service.register(paired, duringPairing: true)
+        #expect(!runtime.service.finishPairing(hostID: paired.host.hostID, committed: paired),
+                "A successful installed pairing does not queue another sync")
+        #expect(runtime.service.hasRegistration(paired))
+        reads.latest = [paired]
+        reads.release()
+        await first.value
+        #expect(reads.count == 1, "No follow-up trigger was needed for the completed pairing")
+        #expect(runtime.service.hasRegistration(paired), "A stale empty read must preserve the newer pairing")
+    }
+
+    @Test func staleRegistrationReadCannotReinstallAForgottenHost() async throws {
+        let (runtime, registry, paired) = try await installedRegistrationFixture()
+        defer { runtime.service.remove(hostID: paired.host.hostID); runtime.store.stop() }
+        let reads = NetworkRegistrationReadGate([paired])
+        defer { reads.release() }
+        let first = Task { await runtime.syncNetworkRegistrations(readRegistrations: reads.read) }
+        for await _ in reads.entered { break }
+
+        try await runtime.forget(hostID: paired.host.hostID)
+        #expect(await registry.all().isEmpty)
+        #expect(!runtime.service.registeredHostIDs.contains(paired.host.hostID))
+        reads.latest = []
+        reads.release()
+        await first.value
+        #expect(reads.count == 1, "Forget does not queue a hidden follow-up sync")
+        #expect(!runtime.service.registeredHostIDs.contains(paired.host.hostID),
+                "A stale pre-Forget read must not resurrect the forgotten transport")
+    }
+
+    private func installedRegistrationFixture() async throws -> (CompanionRuntime, AnnexTransportRegistry, AnnexTransportRegistry.Registration) {
+        let desktop = try AnnexClientIdentity.ephemeral()
+        let io = try NetworkRuntimeIO(desktop: desktop,
+                                      view: .init(version: 1, joined: false, members: [], removals: []))
+        let registry = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: MemoryAnnexPairingStore(),
+                                              pairingIO: { _, _ in io })
+        let host = try TrustedAnnexHost(endpoint: AnnexEndpoint(host: "127.0.0.1", port: 7432),
+                                       verifiedHostID: desktop.fingerprint,
+                                       verifiedCertificatePin: AnnexCertificatePin(sha256: desktop.certificateFingerprint))
+        let paired = try await registry.pair(host: host, pin: "123456", alias: "Forget fixture", persistence: .persistent)
+        let runtime = CompanionRuntime(registry: registry, persistsDrafts: false)
+        await runtime.service.register(paired)
+        return (runtime, registry, paired)
+    }
+
+    @Test func staleRegistrationReadCannotRollBackARouteContinuation() async throws {
+        let (runtime, registry, initial) = try await installedRegistrationFixture()
+        defer { runtime.service.remove(hostID: initial.host.hostID); runtime.store.stop() }
+        let reads = NetworkRegistrationReadGate([initial])
+        defer { reads.release() }
+        let first = Task { await runtime.syncNetworkRegistrations(readRegistrations: reads.read) }
+        for await _ in reads.entered { break }
+
+        let route = try await registry.relocate(hostID: initial.host.hostID,
+                                               to: AnnexEndpoint(host: "127.0.0.2", port: 7432))
+        #expect(route.continuesPairing(of: initial), "This is a route continuation, not a new pairing")
+        #expect(route.transportID != initial.transportID)
+        await runtime.service.register(route)
+        #expect(runtime.service.hasRegistration(route))
+        reads.latest = [route]
+        reads.release()
+        await first.value
+        #expect(reads.count == 1, "Route installation does not queue a hidden follow-up sync")
+        #expect(runtime.service.hasRegistration(route), "A stale registry read must preserve the newer route")
+        #expect(!runtime.service.hasRegistration(initial))
+    }
+
     @Test func authenticatedNetworkEventAndEveryReconnectReadReachMembership() async throws {
         let service = CompanionLiveService()
         let transport = NetworkServiceTransport(offersNetwork: true, network: view())
@@ -1401,4 +1514,33 @@ private struct TaggedRuntimeSocket: AnnexWebSocket {
 /// Tracks whether a mounted `CompanionAppRoot` completed its initial SwiftUI appearance (#1225).
 @MainActor private final class MountAppearanceLatch {
     var appeared = false
+}
+
+/// Captures a stale first registry read and suspends it until the test releases it.
+@MainActor private final class NetworkRegistrationReadGate {
+    var latest: [AnnexTransportRegistry.Registration]
+    private(set) var count = 0
+    let entered: AsyncStream<Void>
+    private let signal: AsyncStream<Void>.Continuation
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    init(_ registrations: [AnnexTransportRegistry.Registration]) {
+        latest = registrations
+        (entered, signal) = AsyncStream<Void>.makeStream()
+    }
+
+    func read() async -> [AnnexTransportRegistry.Registration] {
+        let snapshot = latest
+        count += 1
+        if count == 1 {
+            await withCheckedContinuation { continuation in
+                self.continuation = continuation
+                signal.yield(())
+                signal.finish()
+            }
+        }
+        return snapshot
+    }
+
+    func release() { continuation?.resume(); continuation = nil }
 }
