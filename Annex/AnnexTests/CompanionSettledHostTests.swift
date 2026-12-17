@@ -3102,7 +3102,12 @@ import ClubhouseTransport
         XCTAssertTrue(restored)
         XCTAssertEqual(bookmark.viewport.restoration?.outcome, .navigation)
 
-        try await Task.sleep(for: .milliseconds(300))
+        let settled = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return !bookmark.viewport.isScrollingToTop && scroll.contentSize.height > preHeaderHeight + 20
+        }
+        XCTAssertTrue(settled, "Native-top and archive-header layout must settle")
+        try await pump(window, cycles: 8)
         XCTAssertGreaterThan(scroll.contentSize.height, preHeaderHeight + 20,
                              "Archive header must expand content height during the native-top transition")
         XCTAssertTrue(reclaimedOffsets.isEmpty,
@@ -3696,9 +3701,11 @@ import ClubhouseTransport
             if t == target { stopJump = handler }
         }
         let oldBump = CompanionSettledEnvironmentProbe.onFrameSignalBump
+        let oldBeforeCommit = CompanionSettledEnvironmentProbe.onBeforePendingFrameCommit
         defer {
             CompanionReadingRestoreProbe.stopJumpController = oldStopJump
             CompanionSettledEnvironmentProbe.onFrameSignalBump = oldBump
+            CompanionSettledEnvironmentProbe.onBeforePendingFrameCommit = oldBeforeCommit
         }
 
         let (window, previous) = try makeKeyWindow()
@@ -3747,10 +3754,17 @@ import ClubhouseTransport
         let visualBefore = anchorBefore.lowerBound - offsetBefore
 
         var touchedInEmitHook = false
-        CompanionSettledEnvironmentProbe.onFrameSignalBump = { _ in
+        let fireTouchIfNeeded: @MainActor () -> Void = {
             guard !touchedInEmitHook else { return }
             touchedInEmitHook = true
             touchAnchor.touchBegan(at: CGPoint(x: touchAnchor.bounds.midX, y: touchAnchor.bounds.midY))
+        }
+        CompanionSettledEnvironmentProbe.onFrameSignalBump = { _ in
+            fireTouchIfNeeded()
+        }
+        CompanionSettledEnvironmentProbe.onBeforePendingFrameCommit = { pendingFrames in
+            guard pendingFrames["message:earlier-0"] != nil else { return }
+            fireTouchIfNeeded()
         }
 
         // Trigger "Show earlier messages"; the emit hook delivers a touch before `.onChange` runs.
