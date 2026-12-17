@@ -2612,6 +2612,8 @@ import ClubhouseTransport
                     lastPixel = px
                     if predicate(px) { return px }
                 }
+            } else if ContinuousClock.now >= deadline {
+                break
             }
             try await Task.sleep(for: .milliseconds(25))
         }
