@@ -531,6 +531,11 @@ extension EnvironmentValues {
         var claimed = false
         var batchGeneration = lastReportedGeneration
         var hadPendingPayload = false
+        #if DEBUG
+        if let frames = pendingFrames {
+            CompanionSettledEnvironmentProbe.onBeforePendingFrameCommit?(frames)
+        }
+        #endif
         if let frames = pendingFrames {
             viewport.frames = frames
             pendingFrames = nil
@@ -966,6 +971,7 @@ struct CompanionSettledEnvironmentRefs {
     static var onHostLifecycle: (@MainActor (_ event: String, _ hasParentVC: Bool, _ childHasParent: Bool) -> Void)?
     static var onHostUpdate: (@MainActor (_ settledRevision: UInt64) -> Void)?
     static var onFrameSignalBump: (@MainActor (_ revision: UInt64) -> Void)?
+    static var onBeforePendingFrameCommit: (@MainActor (_ pendingFrames: [String: ClosedRange<Double>]) -> Void)?
     static var deferFrameSignalWake: (@MainActor (_ release: @escaping @MainActor () -> Void) -> Bool)?
     static var onFrameSinkBind: (@MainActor (_ sink: CompanionLayoutFrameSink, _ signal: CompanionLayoutFrameSignal) -> Void)?
 }
