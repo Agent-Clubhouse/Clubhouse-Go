@@ -975,7 +975,12 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                         readingViewport.nativeMetrics = $0
                         if readingViewport.metrics == nil, $0.containerHeight > 0, $0.contentHeight > 0,
                            !readingViewport.frames.isEmpty {
-                            syncReadingFrameObservers(stops: stops)
+                            Task { @MainActor in
+                                guard ownsReadingViewport,
+                                      readingViewport.metrics == nil,
+                                      !readingViewport.frames.isEmpty else { return }
+                                syncReadingFrameObservers(stops: stops)
+                            }
                         }
                     })
                     .allowsHitTesting(false).accessibilityHidden(true)
@@ -1070,6 +1075,26 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                            && abs(new.contentSize.height - old.contentSize.height) >= 0.5) {
                     frameSink.advancePositionGeneration()
                     proxy.scrollTo("latest", anchor: .bottom)
+                    let expectedGeneration = frameSink.positionGeneration
+                    Task { @MainActor in
+                        @MainActor func needsFollowUpBottomPin() -> Bool {
+                            ownsReadingViewport
+                                && followLatest
+                                && !readingViewport.isInteracting
+                                && !readingViewport.gesture.hasStarted
+                                && !readingViewport.isRestoring
+                                && !readingViewport.isScrollingToTop
+                                && frameSink.positionGeneration == expectedGeneration
+                                && !(liveViewportMetrics?.isAtTrueBottom ?? true)
+                        }
+                        if needsFollowUpBottomPin() {
+                            proxy.scrollTo("latest", anchor: .bottom)
+                            await Task.yield()
+                            if needsFollowUpBottomPin() {
+                                proxy.scrollTo("latest", anchor: .bottom)
+                            }
+                        }
+                    }
                 }
                 let didCompleteRestore: Bool
                 if readingViewport.isRestoring {

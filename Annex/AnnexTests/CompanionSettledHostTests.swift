@@ -1164,13 +1164,9 @@ import ClubhouseTransport
     /// End-to-end verification that an off-screen settled HTML chip stays unloaded while scrolled to bottom,
     /// then loads its 120x160 thumbnail and resizes the settled host with zero overlap once scrolled into view.
     func testSettledHTMLChipLoadsThumbnailAndResizesHostWhenScrolledIntoViewEndToEnd() async throws {
-        // Warm WebKit outside the measured assertions so cold launch doesn't race the render limit.
-        _ = await CompanionHTMLThumbnail.render(
-            path: "__settled-warmup-\(UUID().uuidString).html",
-            source: "<p>warmup</p>",
-            dark: false,
-            timeout: 15
-        )
+        // Keep the mounted warm-up WKWebView alive until the chip finishes its 4 s thumbnail render (#1323).
+        let releaseWarmUp = try await CompanionHTMLWebKitTestSupport.warmUpAndHold(in: self)
+        defer { releaseWarmUp() }
 
         let mock = SettledHostMockService()
         mock.confirmedPaths = ["top-scroll-preview.html"]
