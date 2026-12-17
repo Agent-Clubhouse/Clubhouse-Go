@@ -1088,13 +1088,13 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                                 && !(liveViewportMetrics?.isAtTrueBottom ?? true)
                         }
                         if needsFollowUpBottomPin() {
-                            if let live = liveViewportMetrics {
+                            if readingScrollPosition.edge != .bottom, let live = liveViewportMetrics {
                                 readingScrollPosition.scrollTo(y: live.maximumOffset)
                             }
                             proxy.scrollTo("latest", anchor: .bottom)
                             await Task.yield()
                             if needsFollowUpBottomPin() {
-                                if let live = liveViewportMetrics {
+                                if readingScrollPosition.edge != .bottom, let live = liveViewportMetrics {
                                     readingScrollPosition.scrollTo(y: live.maximumOffset)
                                 }
                                 proxy.scrollTo("latest", anchor: .bottom)
@@ -1621,7 +1621,9 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                !readingViewport.isInteracting, !readingViewport.isRestoring, !readingViewport.isScrollingToTop,
                !metrics.isAtTrueBottom {
                 frameSink.advancePositionGeneration()
-                readingScrollPosition.scrollTo(y: metrics.maximumOffset)
+                if readingScrollPosition.edge != .bottom {
+                    readingScrollPosition.scrollTo(y: metrics.maximumOffset)
+                }
                 proxy?.scrollTo("latest", anchor: .bottom)
             }
             // If a post-turn tail hold was kept alive while the user dragged up to pause, settle

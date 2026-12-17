@@ -531,10 +531,12 @@ extension EnvironmentValues {
         var claimed = false
         var batchGeneration = lastReportedGeneration
         var hadPendingPayload = false
+        #if DEBUG
         if let frames = pendingFrames {
-            #if DEBUG
             CompanionSettledEnvironmentProbe.onBeforePendingFrameCommit?(frames)
-            #endif
+        }
+        #endif
+        if let frames = pendingFrames {
             viewport.frames = frames
             pendingFrames = nil
             claimed = true
