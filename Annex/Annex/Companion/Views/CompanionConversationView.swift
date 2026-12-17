@@ -1005,7 +1005,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         // re-estimated, and each flip re-rendered the conversation, which never settled (#180). Rows loading, the
         // keyboard and the composer resizing don't stop following.
         .onScrollPhaseChange { old, phase, context in
-            readingScrollPhaseChanged(from: old, to: phase, metrics: Self.metrics(context.geometry))
+            readingScrollPhaseChanged(from: old, to: phase, metrics: Self.metrics(context.geometry), proxy: proxy)
         }
         // The viewport doesn't depend on the content, so limiting the end run can't feed back into this.
         .onScrollGeometryChange(for: CGFloat?.self) { geometry in
@@ -1576,7 +1576,8 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
     private var canRecordReadingPosition: Bool {
         hasInitializedMount && readingViewport.acceptsGeometry(historyRevision: conversation.historyRevision, isLoaded: conversation.isLoaded)
     }
-    private func readingScrollPhaseChanged(from old: ScrollPhase, to phase: ScrollPhase, metrics: CompanionScrollMetrics) {
+    private func readingScrollPhaseChanged(from old: ScrollPhase, to phase: ScrollPhase, metrics: CompanionScrollMetrics,
+                                           proxy: ScrollViewProxy? = nil) {
         guard ownsReadingViewport else { return }
         #if DEBUG
         traceOpening(.phaseChanged, firstEntryID: nil, detail: String(describing: phase))
@@ -1610,6 +1611,12 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                 saveReadingPosition(metrics)
             }
             readingViewport.gesture.end()
+            if old == .animating, !hadGesture, followLatest,
+               !readingViewport.isInteracting, !readingViewport.isRestoring, !readingViewport.isScrollingToTop,
+               !metrics.isAtTrueBottom, let proxy {
+                frameSink.advancePositionGeneration()
+                proxy.scrollTo("latest", anchor: .bottom)
+            }
             // If a post-turn tail hold was kept alive while the user dragged up to pause, settle
             // the tail now that the gesture has finished (leaving `activeTurnWindowStartID` intact).
             if splitState.pendingQuietSettle && !followLatest {

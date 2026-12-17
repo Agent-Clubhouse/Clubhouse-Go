@@ -2596,10 +2596,12 @@ import ClubhouseTransport
     ) async throws -> (r: UInt8, g: UInt8, b: UInt8) {
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
         var lastPixel: (r: UInt8, g: UInt8, b: UInt8) = (0, 0, 0)
-        while ContinuousClock.now < deadline {
+        var attempts = 0
+        while attempts < 5 || ContinuousClock.now < deadline {
             window.layoutIfNeeded()
             let bounds = view.bounds
             if bounds.width > 0 && bounds.height > 0 {
+                attempts += 1
                 let format = UIGraphicsImageRendererFormat()
                 format.scale = 1
                 format.opaque = false
