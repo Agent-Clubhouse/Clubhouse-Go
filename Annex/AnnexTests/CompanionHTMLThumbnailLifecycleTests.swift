@@ -227,7 +227,7 @@ import WebKit
         XCTAssertTrue(recovered, "A visible card must retry a transient render failure without scrolling")
         XCTAssertEqual(model.renders, 2)
         XCTAssertEqual(model.reads, 1, "The retry renders the source already read")
-        XCTAssertEqual(model.state.ready, [model.b.id + ":false"])
+        XCTAssertEqual(model.state.ready, [CompanionHTMLThumbnailState.rawKey(model.b.id + ":false")])
     }
     func testVisibleCardReadFailureCostsOneHostReadPerAppearance() async throws {
         let model = ThumbnailRequestHarness(holdRender: false, activated: true)
@@ -253,7 +253,7 @@ import WebKit
         XCTAssertEqual(result, Data([7]))
         XCTAssertEqual(reads, 1, "A render retry must reuse the source it already read")
         XCTAssertEqual(renders, 2)
-        XCTAssertEqual(box.state.ready, [box.key])
+        XCTAssertEqual(box.state.ready, [CompanionHTMLThumbnailState.rawKey(box.key)])
     }
     func testReadFailureIsReadOnceWithoutRetries() async {
         let box = PipelineStateBox()
