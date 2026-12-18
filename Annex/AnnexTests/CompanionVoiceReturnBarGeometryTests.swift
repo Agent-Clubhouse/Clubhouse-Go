@@ -1,5 +1,6 @@
 import XCTest
 import SwiftUI
+import UIKit
 @testable import ClubhouseGo
 
 /// Mounted geometry for the minimized-call capsule (#1041). The real root, navigation stacks,
@@ -230,6 +231,10 @@ import SwiftUI
     }
 
     private func run(_ chat: Chat, landscape: Bool, _ size: DynamicTypeSize) async throws {
+        if landscape {
+            try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone,
+                              "Compact-height landscape geometry requires iPhone; iPad landscape keeps regular vertical size class and ignores scene orientation requests")
+        }
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         defer { scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) }
         assertClear(try await measure(.init(chat: chat, landscape: landscape, size: size)))
@@ -249,6 +254,8 @@ import SwiftUI
     /// Negative control: c5686b68's placement (capsule always stacked below the footer) in the reported
     /// configuration must overlap the composer, proving these frames catch the #1041 defect.
     func testNegativeControlStackedPlacementOverlapsComposerInLandscapeAccessibilityXL() async throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone,
+                          "Compact-height landscape negative control requires iPhone; iPad landscape keeps regular vertical size class and ignores scene orientation requests")
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         defer { scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) }
         let measurement = try await measure(.init(chat: .pushed, landscape: true, size: .accessibility3, forcesStacked: true))
