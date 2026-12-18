@@ -59,13 +59,16 @@ struct CompanionAttachButton: View {
     }
 
     private func load(_ items: [PhotosPickerItem]) async {
+        guard !store.isDispatcherVoiceLocked(target) else { return }
         await add(Array(items.prefix(remaining))) { try? await $0.loadTransferable(type: Data.self) }
     }
 
     private func add<Source>(_ sources: [Source], load: @MainActor (Source) async -> Data?) async {
+        guard !store.isDispatcherVoiceLocked(target) else { return }
         processing = true
         defer { processing = false }
         let processed = await CompanionImageProcessor.processAll(sources, limits: limits, load: load)
+        guard !store.isDispatcherVoiceLocked(target) else { return }
         store.addAttachments(processed.images, to: target)
         if let problem = processed.problem { store.reportAttachmentProblem(problem, target: target) }
     }

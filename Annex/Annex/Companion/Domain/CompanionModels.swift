@@ -266,6 +266,10 @@ struct CompanionDispatcher: Sendable, Equatable {
     /// The desktop's Settings › Dispatcher notes.
     static let layoutOffNote = "The Dispatcher needs the new layout. Turn off Classic layout in Settings > Display & UI on the computer, then restart Clubhouse."
     static let offNote = "Turning it off stops it. Its folder and notes are kept, so turning it back on carries on where it left off."
+    /// Inline composer disabled reason while a live Dispatcher voice call is active (matches Desktop PR #5934).
+    static let voiceCallInlineLockReason = "Voice call in progress — end the call to send messages here."
+    /// Refusal fallback for HTTP 409 `voice_call_active` when Desktop omits or echoes the code.
+    static let voiceCallActiveRefusal = "Dispatcher Chat is paused while a voice call is active. End the voice call to send messages here."
     /// The desktop reports that the Dispatcher is on.
     var enabled: Bool
     var newLayout = true
@@ -273,6 +277,8 @@ struct CompanionDispatcher: Sendable, Equatable {
     var projectID = Self.defaultProjectID
     /// The desktop takes `dispatcher.setEnabled` from this phone.
     var canToggle = false
+    /// True while a live voice call with the Dispatcher (desktop or paired device) is starting or active.
+    var voiceCallActive = false
     var isVisible: Bool { enabled }
     /// Its desktop record.
     var agent: CompanionAgent?
@@ -679,6 +685,7 @@ struct CompanionMessage: Identifiable, Sendable, Equatable {
         case "mission": "Mission"
         case "shoulder_tap": "Shoulder tap"
         case "annex": "From Annex"
+        case "voice": "Spoken"
         default: nil
         }
         return [origin, isSteered ? "Steered into the running turn" : nil].compactMap { $0 }
@@ -1117,12 +1124,14 @@ enum CompanionServiceError: Error, LocalizedError, Sendable {
     case rejected(String)
     /// The desktop requires a fresh, complete review before this request can be allowed.
     case incompleteRepresentation(String)
+    /// The desktop refused Dispatcher Chat `chat.send` with HTTP 409 `voice_call_active`.
+    case voiceCallActive(String)
     case uncertain(String)
     /// The desktop refused the command with `wrong_machine`: the agent is on another machine.
     case wrongMachine(CompanionWrongMachine)
     var errorDescription: String? {
         switch self {
-        case .unavailable(let text), .rejected(let text), .incompleteRepresentation(let text), .uncertain(let text): text
+        case .unavailable(let text), .rejected(let text), .incompleteRepresentation(let text), .voiceCallActive(let text), .uncertain(let text): text
         case .wrongMachine(let refusal): refusal.message
         }
     }

@@ -482,6 +482,12 @@ import Observation
     }
     /// The target is its desktop's Dispatcher, by the project id the desktop gives it.
     func isDispatcher(_ target: CompanionTarget) -> Bool { hostMetadata(for: target)?.isDispatcher(target) == true }
+    /// True when `target` is the Dispatcher Chat on a host with a live voice call starting or active (#5929).
+    /// Non-Dispatcher targets short-circuit without observing `dispatcherVoiceCallActive`.
+    func isDispatcherVoiceLocked(_ target: CompanionTarget) -> Bool {
+        guard isDispatcher(target) else { return false }
+        return hostState(forHostID: target.hostID).dispatcherVoiceCallActive
+    }
     @ObservationIgnored private var timelineProjections: [CompanionTarget: CompanionTimelineProjection] = [:]
     func timelineProjection(for target: CompanionTarget) -> CompanionTimelineProjection {
         if let projection = timelineProjections[target] { return projection }
@@ -843,7 +849,7 @@ import Observation
         fileStatContexts[target]?.roots ?? .init()
     }
     func canSend(_ target: CompanionTarget) -> Bool {
-        guard canOperate(target), !pendingCommands.contains(target), let agent = agent(for: target) else { return false }
+        guard canOperate(target), !isDispatcherVoiceLocked(target), !pendingCommands.contains(target), let agent = agent(for: target) else { return false }
         return agent.status == .working ? !agent.capabilities.intersection([.steer, .queue]).isEmpty : agent.capabilities.contains(.chat)
     }
 
@@ -854,7 +860,7 @@ import Observation
         return limits
     }
     func addAttachments(_ images: [CompanionImageAttachment], to target: CompanionTarget) {
-        guard let limits = attachmentLimits(for: target), !images.isEmpty else { return }
+        guard !isDispatcherVoiceLocked(target), let limits = attachmentLimits(for: target), !images.isEmpty else { return }
         let current = attachmentDrafts[target] ?? []
         attachmentDrafts[target] = current + images.prefix(max(0, limits.maxCount - current.count))
     }
@@ -1057,14 +1063,17 @@ import Observation
         let dispatcher = isDispatcher(target)
         let sleeping = agent(for: target).map { $0.capabilities.contains(.wake) && ($0.status == .sleeping || $0.status == .stopped) } == true
         let firstMessageChoice = wakeChoice ?? (sleeping ? self.firstMessageChoice(for: target) : nil)
-        if let refusal = await submit(message, to: target, wakeChoice: firstMessageChoice), dispatcher || sleeping || wakeChoice != nil {
-            // A session can end after the button was enabled, including while a send is in flight.
+        let outcome = await submit(message, to: target, wakeChoice: firstMessageChoice, removeOptimisticOnVoiceLock: true)
+        if let refusal = outcome.refusal, outcome.isVoiceCallActive || dispatcher || sleeping || wakeChoice != nil {
+            // A session can end or a voice call can start after the button was enabled, including while a send is in flight.
             // Keep newer typing; a definitive refusal restores the submitted draft for editing.
             if (drafts[target] ?? "").isEmpty { setDraft(draft, for: target) }
             flushDrafts()
-            let current = attachmentDrafts[target] ?? []
-            let restored = Set(attachments.map(\.id))
-            attachmentDrafts[target] = attachments + current.filter { !restored.contains($0.id) }
+            if !attachments.isEmpty {
+                let current = attachmentDrafts[target] ?? []
+                let restored = Set(attachments.map(\.id))
+                attachmentDrafts[target] = attachments + current.filter { !restored.contains($0.id) }
+            }
             notices[.operation(target)] = refusal
         }
     }
@@ -1080,17 +1089,30 @@ import Observation
         message.clientCommandID = UUID().uuidString
         message.delivery = .sending
         upsert(.message(message), target: target)
-        _ = await submit(message, to: target, wakeChoice: wakeChoice)
+        let outcome = await submit(message, to: target, wakeChoice: wakeChoice, removeOptimisticOnVoiceLock: false)
+        if outcome.isVoiceCallActive, let refusal = outcome.refusal {
+            notices[.operation(target)] = refusal
+        }
+    }
+
+    private func removeLocalMessage(id: String, commandID: String, target: CompanionTarget) {
+        guard var items = conversations[target]?.items else { return }
+        items.removeAll { item in
+            guard case .message(let msg) = item else { return false }
+            return msg.id == id && msg.clientCommandID == commandID
+        }
+        conversations[target]?.items = items
     }
 
     /// A definite refusal can restore a draft. Unknown delivery must first be reconciled.
-    private func submit(_ message: CompanionMessage, to target: CompanionTarget, wakeChoice: CompanionWakeChoice? = nil) async -> String? {
-        guard var commandID = message.clientCommandID else { return nil }
-        guard !isShutDown else { return nil }
+    private func submit(_ message: CompanionMessage, to target: CompanionTarget, wakeChoice: CompanionWakeChoice? = nil,
+                        removeOptimisticOnVoiceLock: Bool = false) async -> (refusal: String?, isVoiceCallActive: Bool) {
+        guard var commandID = message.clientCommandID else { return (nil, false) }
+        guard !isShutDown else { return (nil, false) }
         guard let commandOwner = reserveCommand(target) else {
             let detail = "Another command is already in progress. Try again when it finishes."
             updateDelivery(commandID, target: target, delivery: .failed(detail))
-            return detail
+            return (detail, false)
         }
         notices[.operation(target)] = nil
         updateDelivery(commandID, target: target, delivery: .sending)
@@ -1103,13 +1125,13 @@ import Observation
             // Every image goes up first; then one send names them all.
             if !message.images.isEmpty && request.attachmentIDs.isEmpty {
                 request.attachmentIDs = try await upload(message.images, commandID: commandID, target: target, owner: commandOwner)
-                guard ownsCommand(target, owner: commandOwner) else { return nil }
+                guard ownsCommand(target, owner: commandOwner) else { return (nil, false) }
                 updateDelivery(commandID, target: target, delivery: .sending)
             }
             sendRequests[commandID] = request
             do { _ = try await service.send(request) }
             catch CompanionAttachmentError.attachmentUnavailable where !message.images.isEmpty {
-                guard ownsCommand(target, owner: commandOwner) else { return nil }
+                guard ownsCommand(target, owner: commandOwner) else { return (nil, false) }
                 // The ids expired or the desktop restarted. The old command id is fingerprinted with the old ids,
                 // so upload again and send as a new command.
                 for image in message.images { uploadedAttachmentIDs.removeValue(forKey: image.id) }
@@ -1119,31 +1141,40 @@ import Observation
                 commandID = renewed
                 request.clientCommandID = renewed
                 request.attachmentIDs = try await upload(message.images, commandID: renewed, target: target, owner: commandOwner)
-                guard ownsCommand(target, owner: commandOwner) else { return nil }
+                guard ownsCommand(target, owner: commandOwner) else { return (nil, false) }
                 updateDelivery(renewed, target: target, delivery: .sending)
                 sendRequests[renewed] = request
                 _ = try await service.send(request)
             }
-            guard ownsCommand(target, owner: commandOwner) else { return nil }
+            guard ownsCommand(target, owner: commandOwner) else { return (nil, false) }
             updateDelivery(commandID, target: target, delivery: .accepted)
         } catch let error as CompanionAttachmentError {
-            guard ownsCommand(target, owner: commandOwner) else { return nil }
+            guard ownsCommand(target, owner: commandOwner) else { return (nil, false) }
             if error == .imagesNotSupported { imagesRefused[target] = conversation(for: target).sessionID ?? "" }
             updateDelivery(commandID, target: target, delivery: .failed(error.localizedDescription))
-            return error.localizedDescription
+            return (error.localizedDescription, false)
         } catch let error as CompanionServiceError {
-            guard ownsCommand(target, owner: commandOwner) else { return nil }
-            if case .uncertain(let detail) = error { updateDelivery(commandID, target: target, delivery: .uncertain(detail)) }
-            else {
+            guard ownsCommand(target, owner: commandOwner) else { return (nil, false) }
+            if case .uncertain(let detail) = error {
+                updateDelivery(commandID, target: target, delivery: .uncertain(detail))
+            } else if case .voiceCallActive(let detail) = error {
+                sendRequests.removeValue(forKey: commandID)
+                if removeOptimisticOnVoiceLock, message.id.hasPrefix("local-") {
+                    removeLocalMessage(id: message.id, commandID: commandID, target: target)
+                } else {
+                    updateDelivery(commandID, target: target, delivery: .failed(detail))
+                }
+                return (detail, true)
+            } else {
                 if case .wrongMachine = error { fail(error, for: target) }
                 updateDelivery(commandID, target: target, delivery: .failed(error.localizedDescription))
-                return error.localizedDescription
+                return (error.localizedDescription, false)
             }
         } catch {
-            guard ownsCommand(target, owner: commandOwner) else { return nil }
+            guard ownsCommand(target, owner: commandOwner) else { return (nil, false) }
             updateDelivery(commandID, target: target, delivery: .uncertain(error.localizedDescription))
         }
-        return nil
+        return (nil, false)
     }
 
     /// Uploads in order, reusing ids from an earlier try. Waits out a short `Retry-After` up to twice.
@@ -2595,6 +2626,7 @@ import Observation
             let conversation = conversation(for: target)
             if let error = conversation.error { notices[.operation(target)] = "Wake message wasn't sent because conversation history couldn't be loaded: \(error)" }
             else if host(for: target)?.connection.canOperate != true { notices[.operation(target)] = "Wake message wasn't sent. Reconnect to your computer and try again." }
+            else if isDispatcherVoiceLocked(target) { notices[.operation(target)] = CompanionDispatcher.voiceCallActiveRefusal }
             else if conversation.isLoading { notices[.operation(target)] = "Wake message wasn't sent because history is still loading. Try again when it finishes." }
             else if conversation.requiresResync { notices[.operation(target)] = "Wake message wasn't sent because the conversation needs to refresh. Try again after it refreshes." }
             else if !canOperate(target) || pendingCommands.contains(target) { notices[.operation(target)] = "Wake message wasn't sent. Wait for the current action to finish before trying again." }
@@ -2608,7 +2640,8 @@ import Observation
         let outgoing = CompanionMessage(id: "local-\(commandID)", role: .user, text: text,
                                         timestamp: Date(), delivery: .sending, clientCommandID: commandID)
         conversations[target, default: .init()].items.append(.message(outgoing))
-        if let refusal = await submit(outgoing, to: target, wakeChoice: choice ?? firstMessageChoice(for: target)) {
+        let outcome = await submit(outgoing, to: target, wakeChoice: choice ?? firstMessageChoice(for: target), removeOptimisticOnVoiceLock: true)
+        if let refusal = outcome.refusal {
             notices[.operation(target)] = refusal
         }
     }

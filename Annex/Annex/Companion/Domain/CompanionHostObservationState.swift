@@ -118,6 +118,8 @@ private nonisolated struct CompanionSenderDirectoryFingerprint: Equatable, Senda
 
     private(set) var metadata: CompanionHostMetadata?
     private(set) var projectNames: [String: String]
+    /// Separate observable flag so toggling a Dispatcher voice call never invalidates non-Dispatcher chats.
+    private(set) var dispatcherVoiceCallActive: Bool
     /// Stored behind `@ObservationIgnored` and published via `withMutation(keyPath:)` so canonically equal
     /// but UTF-8 byte-different edits (e.g. NFC `"é"` -> NFD `"e\u{301}"`) still notify observers instead
     /// of being suppressed by `@Observable`'s synthesized `Equatable` check.
@@ -132,6 +134,7 @@ private nonisolated struct CompanionSenderDirectoryFingerprint: Equatable, Senda
     init(host: CompanionHost?, allHosts: [CompanionHost], catalog: CompanionProjectCatalog) {
         metadata = host.map(CompanionHostMetadata.init)
         projectNames = Self.makeProjectNames(host, catalog: catalog)
+        dispatcherVoiceCallActive = host?.dispatcher?.voiceCallActive == true
         storedDispatcherSettings = host?.dispatcherSettings
         senderDirectoryFingerprint = host.map { CompanionSenderDirectoryFingerprint(host: $0, hosts: allHosts) }
         senderResolver = CompanionSenderResolver(host: host, hosts: allHosts)
@@ -142,6 +145,8 @@ private nonisolated struct CompanionSenderDirectoryFingerprint: Equatable, Senda
         if metadata != nextMetadata { metadata = nextMetadata }
         let nextProjectNames = Self.makeProjectNames(host, catalog: catalog)
         if projectNames != nextProjectNames { projectNames = nextProjectNames }
+        let nextVoiceCallActive = host?.dispatcher?.voiceCallActive == true
+        if dispatcherVoiceCallActive != nextVoiceCallActive { dispatcherVoiceCallActive = nextVoiceCallActive }
         let nextSettings = host?.dispatcherSettings
         if !Self.exactSettingsEqual(storedDispatcherSettings, nextSettings) {
             withMutation(keyPath: \.dispatcherSettings) {

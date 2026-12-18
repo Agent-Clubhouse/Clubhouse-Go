@@ -99,6 +99,9 @@ import ClubhouseTransport
     private var dispatcherCatalog: [String: AnnexJSON] = [:]
     /// The Dispatcher's enabled state per host, from capabilities and each `dispatcher:changed`.
     private var dispatcherEnabled: [String: Bool] = [:]
+    /// Whether a live Dispatcher voice call is starting or active per host (`dispatcher.voiceCallActive`).
+    /// Cleared on disconnect, `dropDispatcher`, and host teardown so a stale lock can never stick.
+    private var dispatcherVoiceCallActive: [String: Bool] = [:]
     /// Hosts whose snapshot says `ptyHost.platform == "win32"`, for matching content roots.
     private var windowsHosts: Set<String> = []
     /// Lightweight references from the last complete snapshot; REST catalog refreshes reuse these.
@@ -587,6 +590,8 @@ import ClubhouseTransport
         switch error as? AnnexTransportError {
         case .rejected(409, "not_chat", _): return CompanionServiceError.rejected(notChatMessage)
         case .rejected(409, "images_not_supported", _): return CompanionAttachmentError.imagesNotSupported
+        case .rejected(409, "voice_call_active", let message):
+            return CompanionServiceError.voiceCallActive(voiceCallActiveMessage(message))
         case .rejected(413, _, _): return CompanionServiceError.rejected("This image is too large for the computer.")
         case .rejected(415, _, _): return CompanionServiceError.rejected("The computer can't read this image.")
         case .rejected(404, "agent_not_found", _): return CompanionServiceError.rejected("This agent is no longer on your computer.")
@@ -1506,6 +1511,7 @@ import ClubhouseTransport
         Task { await iconStore.remove(host: hostID) }
         dispatcherCatalog.removeValue(forKey: hostID)
         dispatcherEnabled.removeValue(forKey: hostID)
+        dispatcherVoiceCallActive.removeValue(forKey: hostID)
         requestedUpdateVersions.removeValue(forKey: hostID)
         appUpdateCheckRevisions = appUpdateCheckRevisions.filter { $0.key.hostID != hostID }
         snapshotEpochs.removeValue(forKey: hostID)
@@ -1519,6 +1525,7 @@ import ClubhouseTransport
         isSuspended = true
         for (id, transport) in Array(transports) {
             invalidateEvents(hostID: id)
+            clearDispatcherVoiceCallActive(hostID: id)
             hosts[id]?.connection = .offline
             emit(.resyncRequired(hostID: id))
             await transport.disconnect()
@@ -1548,7 +1555,9 @@ import ClubhouseTransport
         projectionOrder.removeAll()
         appUpdateCheckRevisions.removeAll()
         resolvedGrantRequests.removeAll()
+        dispatcherVoiceCallActive.removeAll()
         for id in hosts.keys {
+            hosts[id]?.dispatcher?.voiceCallActive = false
             hosts[id]?.canUpdateApp = false
             hosts[id]?.canCheckAppUpdate = false
             hosts[id]?.appUpdate = nil
@@ -1804,6 +1813,7 @@ import ClubhouseTransport
             return
         }
         invalidateEvents(hostID: hostID)
+        clearDispatcherVoiceCallActive(hostID: hostID)
         hosts[hostID]?.connection = .failed(Self.readableError(error))
         emit(.resyncRequired(hostID: hostID))
         emitHosts()
@@ -1886,6 +1896,9 @@ import ClubhouseTransport
         catch AnnexTransportError.rejected(_, "incomplete_representation", let message) {
             throw CompanionServiceError.incompleteRepresentation(message ?? "Fetch and review this request again before allowing it.")
         }
+        catch AnnexTransportError.rejected(_, "voice_call_active", let message) {
+            throw CompanionServiceError.voiceCallActive(Self.voiceCallActiveMessage(message))
+        }
         catch AnnexTransportError.commandOutcomeUnknown { throw CompanionServiceError.uncertain("The computer may have received this command, but its reply was lost.") }
         catch { throw CompanionServiceError.rejected(Self.readableError(error)) }
     }
@@ -1906,6 +1919,7 @@ import ClubhouseTransport
         case .rejected:
             switch receipt.error?.code {
             case "incomplete_representation": return CompanionServiceError.incompleteRepresentation(rejectionMessage(receipt.error))
+            case "voice_call_active": return CompanionServiceError.voiceCallActive(rejectionMessage(receipt.error))
             case "attachment_unavailable": return CompanionAttachmentError.attachmentUnavailable
             case "images_not_supported": return CompanionAttachmentError.imagesNotSupported
             case "not_chat" where attachmentCount > 0: return CompanionServiceError.rejected(notChatMessage)
@@ -1915,6 +1929,9 @@ import ClubhouseTransport
         }
     }
     /// Refusals branch on the code. The desktop's message is a sentence only for some codes; otherwise it is the code itself.
+    nonisolated static func voiceCallActiveMessage(_ message: String?) -> String {
+        CompanionAgentCommandError.message(code: "voice_call_active", message: message) ?? CompanionDispatcher.voiceCallActiveRefusal
+    }
     nonisolated static func rejectionMessage(_ failure: AnnexCommandReceipt.Failure?) -> String {
         guard let failure else { return "The computer rejected this command." }
         if failure.code == "too_large" { return "The computer rejected this command because it is too large." }
@@ -1948,6 +1965,7 @@ import ClubhouseTransport
             if state != .connected {
                 streamDiagnostics.disconnect(hostID: hostID)
                 clearFullReviews(hostID: hostID)
+                clearDispatcherVoiceCallActive(hostID: hostID)
                 // The subscription's initial disconnected report may drain after
                 // connect has begun. It does not retire a read of this first session.
                 if state != .connecting, hosts[hostID]?.connection != .connecting {
@@ -1993,6 +2011,7 @@ import ClubhouseTransport
         case .resyncRequired(let reason):
             retireRemoteReads(hostID: hostID)
             clearFullReviews(hostID: hostID)
+            clearDispatcherVoiceCallActive(hostID: hostID)
             if reason == .serverRestart { projectionOrder[hostID]?.resetChats() }
             invalidateProjectionReads(hostID: hostID)
             // The next snapshot is whole; events missed since may have reopened a request.
@@ -2178,10 +2197,17 @@ import ClubhouseTransport
                 }
             case "agent:deleted": scheduleRefresh(hostID: hostID, requireCatalogRead: true)
             case "dispatcher:changed":
-                applyDispatcherChange(enabled: payload["enabled"].boolValue == true,
-                                      agentID: payload["agentId"]?.string, agent: payload["agent"], hostID: hostID)
-                scheduleRefresh(hostID: hostID, requireCatalogRead: true)
-                await refreshDispatcherSettings(hostID: hostID, force: true)
+                let structuralChange = applyDispatcherChange(
+                    enabled: payload["enabled"].boolValue == true,
+                    agentID: payload["agentId"]?.string,
+                    agent: payload["agent"],
+                    voiceCallActive: payload["voiceCallActive"]?.boolOrNil,
+                    hostID: hostID
+                )
+                if structuralChange {
+                    scheduleRefresh(hostID: hostID, requireCatalogRead: true)
+                    await refreshDispatcherSettings(hostID: hostID, force: true)
+                }
             case "dispatcher:presence":
                 applyDispatcherPresence(payload, hostID: hostID)
                 emitHosts()
@@ -2367,9 +2393,14 @@ import ClubhouseTransport
                 hosts[hostID]?.terminal = Self.terminalSupport(newCapabilities)
                 if let dispatcher = newCapabilities?.dispatcher, newCapabilities?.supportsDispatcher == true {
                     dispatcherEnabled[hostID] = dispatcher.enabled
+                    dispatcherVoiceCallActive[hostID] = dispatcher.voiceCallActive
                     if !dispatcher.enabled { dropDispatcher(hostID: hostID) }
+                    if hosts[hostID]?.dispatcher != nil {
+                        hosts[hostID]?.dispatcher = dispatcherState(hostID: hostID, icons: iconCatalog[hostID]?.agents, meta: nil)
+                    }
                 } else {
                     dispatcherEnabled[hostID] = nil
+                    clearDispatcherVoiceCallActive(hostID: hostID)
                     dropDispatcher(hostID: hostID)
                 }
                 if let routes = try? rawCaps?["routes"]?.decode(AnnexCapabilities.Routes.self) { onRoutes?(hostID, routes) }
@@ -3334,7 +3365,9 @@ import ClubhouseTransport
         // The receipt says where it ended up; `dispatcher:changed` and a snapshot with its agent follow.
         let result = receipt.result
         applyDispatcherChange(enabled: result?["enabled"]?.boolOrNil ?? enabled,
-                              agentID: result?["agentId"]?.string, hostID: hostID)
+                              agentID: result?["agentId"]?.string,
+                              voiceCallActive: result?["voiceCallActive"]?.boolOrNil,
+                              hostID: hostID)
     }
     private func retireRemoteReads(hostID: String) {
         handoffListGenerations = handoffListGenerations.filter { $0.key.hostID != hostID }
@@ -3748,9 +3781,11 @@ import ClubhouseTransport
         let value = dispatcherCatalog[hostID]
         guard base != nil || value != nil else { return hosts[hostID]?.dispatcher }
         let enabled = dispatcherEnabled[hostID] ?? base?.enabled ?? false
+        let voiceCallActive = enabled && (dispatcherVoiceCallActive[hostID] ?? base?.voiceCallActive ?? false)
         var state = CompanionDispatcher(enabled: enabled, newLayout: base?.newLayout ?? true,
                                         projectID: value?["projectId"]?.string ?? value?["agent"]?["projectId"]?.string ?? base?.projectID ?? CompanionDispatcher.defaultProjectID,
-                                        canToggle: caps?.supportsDispatcherToggle == true)
+                                        canToggle: caps?.supportsDispatcherToggle == true,
+                                        voiceCallActive: voiceCallActive)
         if state.isVisible, let entry = value?["agent"], let id = entry["id"]?.string, !id.isEmpty {
             var agent = catalogAgent(entry, target: .init(hostID: hostID, projectID: state.projectID, agentID: id), isQuick: false,
                                      meta: meta?[id], icon: icons?[id])
@@ -3766,12 +3801,15 @@ import ClubhouseTransport
     private func rememberDispatcher(_ value: AnnexJSON, hostID: String) {
         if value == .null {
             dispatcherEnabled[hostID] = false
+            clearDispatcherVoiceCallActive(hostID: hostID)
             dropDispatcher(hostID: hostID)
             return
         }
         guard case .object = value else { return }
         let enabled = value["enabled"]?.boolOrNil
         let resolved = enabled ?? dispatcherEnabled[hostID] ?? capabilities[hostID]?.dispatcher?.enabled ?? false
+        // Older desktops omit voiceCallActive; default cleanly to false rather than retaining a stale lock.
+        dispatcherVoiceCallActive[hostID] = value["voiceCallActive"]?.boolOrNil ?? false
         if !resolved {
             dispatcherEnabled[hostID] = false
             dropDispatcher(hostID: hostID)
@@ -3795,22 +3833,41 @@ import ClubhouseTransport
         dispatcherCatalog[hostID] = .object(dispatcher)
     }
     /// Change events and receipts retain enabled identity; switching off removes its caches.
-    private func applyDispatcherChange(enabled: Bool, agentID: String?, agent: AnnexJSON? = nil, hostID: String) {
-        guard capabilities[hostID]?.supportsDispatcher == true || !knownCapabilities.contains(hostID) else { return }
-        dispatcherEnabled[hostID] = enabled
+    /// Returns true when Dispatcher availability or identity changed and needs a catalog/settings refresh;
+    /// a `voiceCallActive`-only update returns false so it never drops catalog caches or the open chat.
+    @discardableResult
+    private func applyDispatcherChange(enabled: Bool, agentID: String?, agent: AnnexJSON? = nil,
+                                       voiceCallActive: Bool? = nil, hostID: String) -> Bool {
+        guard capabilities[hostID]?.supportsDispatcher == true || !knownCapabilities.contains(hostID) else { return false }
+        let previousEnabled = dispatcherEnabled[hostID] ?? hosts[hostID]?.dispatcher?.enabled
         let cachedID = dispatcherCatalog[hostID]?["agent"]?["id"]?.string
         let reportedID = agent?["id"]?.string ?? agentID
-        if !enabled || (reportedID != nil && cachedID != nil && reportedID != cachedID) { dropDispatcher(hostID: hostID) }
+        dispatcherEnabled[hostID] = enabled
+        // Older desktops omit voiceCallActive; default cleanly to false rather than retaining a stale lock.
+        dispatcherVoiceCallActive[hostID] = voiceCallActive ?? false
+        let idChanged = reportedID != nil && cachedID != nil && reportedID != cachedID
+        if !enabled || idChanged { dropDispatcher(hostID: hostID) }
         if enabled, let agent, agent["id"]?.string?.isEmpty == false {
             dispatcherCatalog[hostID] = .object(["agent": agent, "projectId": .string(agent["projectId"]?.string
                 ?? hosts[hostID]?.dispatcher?.projectID ?? CompanionDispatcher.defaultProjectID)])
         }
         hosts[hostID]?.dispatcher = dispatcherState(hostID: hostID, icons: iconCatalog[hostID]?.agents, meta: nil)
         emitHosts()
+        let hasAgentObject = enabled && agent?["id"]?.string?.isEmpty == false
+        let missingCachedAgent = enabled && cachedID == nil
+        return previousEnabled != enabled || idChanged || hasAgentObject || missingCachedAgent
+    }
+
+    private func clearDispatcherVoiceCallActive(hostID: String) {
+        dispatcherVoiceCallActive.removeValue(forKey: hostID)
+        if hosts[hostID]?.dispatcher?.voiceCallActive == true {
+            hosts[hostID]?.dispatcher?.voiceCallActive = false
+        }
     }
 
     private func dropDispatcher(hostID: String) {
         dispatcherCatalog[hostID] = .null
+        clearDispatcherVoiceCallActive(hostID: hostID)
         let projectID = hosts[hostID]?.dispatcher?.projectID ?? capabilities[hostID]?.dispatcher?.projectID ?? CompanionDispatcher.defaultProjectID
         for target in Set(projections.keys).union(buffers.keys).union(historyGenerations.keys) where target.hostID == hostID && target.projectID == projectID {
             projections[target] = nil
@@ -3896,6 +3953,7 @@ import ClubhouseTransport
         case .invalidEndpoint: return "Enter a valid computer address and port."
         case .rateLimited: return "The computer is busy. Try again in a moment."
         case .rejected(_, let code, _) where code == "persistent_pairing_requires_desktop": return "Remove this remembered pairing in the computer's Annex settings. You can also forget its local access on this device."
+        case .rejected(_, "voice_call_active", let message): return voiceCallActiveMessage(message)
         case .rejected(_, _, let message?): return message
         case .rejected(_, "pending_overflow", _): return "There are too many pending requests to show on your device. Review them on the computer, then refresh this conversation."
         case .rejected(let status, let code, _): return "Computer request failed (\(status))\(code.map { ": \($0)" } ?? "")."
