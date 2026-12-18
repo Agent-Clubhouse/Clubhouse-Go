@@ -178,7 +178,7 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         return point
     }
 
-    /// One real user tap, scoped to routed Copy/Paste; the shared drag helper's callers are unchanged.
+    /// One real user drag from verified blank padding, scoped to routed Copy/Paste; the shared drag helper's callers are unchanged.
     private func dismissRoutedPasteKeyboard(_ app: XCUIApplication) -> Bool {
         guard app.keyboards.firstMatch.exists else { return true }
         guard let root = try? app.snapshot() else { XCTFail("Capture the current River layout before dismissing Paste"); return false }
@@ -202,12 +202,16 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
                                                 composer: composer[0].frame, keyboard: keyboard[0].frame, occupied: occupied) else {
             XCTFail("Paste needs clear, visible transcript padding outside the current controls and text"); return false
         }
-        XCTContext.runActivity(named: "Routed Paste ONE blank tap \(point); viewport \(transcript[0].frame); keyboard \(keyboard[0].frame); excluded frames \(occupied.count)") { _ in
+        // Drag, don't tap: a tap here lands beside the first Table block, and its whole-block open gesture
+        // took it in 11 of 17 runs, spending the shared return budget on closing an unrequested preview.
+        // A drag is never a tap, and the transcript dismisses the keyboard interactively as it passes through.
+        XCTContext.runActivity(named: "Routed Paste ONE drag from blank \(point); viewport \(transcript[0].frame); keyboard \(keyboard[0].frame); excluded frames \(occupied.count)") { _ in
             app.coordinate(withNormalizedOffset: .zero)
-                .withOffset(CGVector(dx: point.x - root.frame.minX, dy: point.y - root.frame.minY)).tap()
+                .withOffset(CGVector(dx: point.x - root.frame.minX, dy: point.y - root.frame.minY))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)))
         }
         let dismissed = app.keyboards.firstMatch.waitForNonExistence(timeout: 5)
-        XCTAssertTrue(dismissed, "The blank transcript tap ends editing after System Paste")
+        XCTAssertTrue(dismissed, "The blank transcript drag ends editing after System Paste")
         return dismissed
     }
 
@@ -374,7 +378,7 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         waitAndTap(composer, until: paste, timeout: 3, "The composer offers Paste")
         paste.tap()
         // Native plain-text paste loads asynchronously. Leave editing, then require completion before Back.
-        // The focused UITextView AX value can lag. Tap verified blank padding: the expanded draft's
+        // The focused UITextView AX value can lag. Drag from verified blank padding: the expanded draft's
         // viewport center can be covered by Latest, so the shared center-origin drag is unsuitable here.
         guard dismissRoutedPasteKeyboard(app) else { return }
         let pasted = app.textFields["companion-composer"]
