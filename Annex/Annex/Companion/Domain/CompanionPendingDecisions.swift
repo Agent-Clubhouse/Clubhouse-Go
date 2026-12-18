@@ -13,8 +13,14 @@ enum CompanionPendingDecision: Equatable, Identifiable, Sendable {
     }
     var summary: String {
         switch self {
-        case .approval(let value): value.title ?? value.toolName
+        case .approval(let value): value.displayTitle
         case .question(let value): value.prompts.first?.text ?? "The agent has a question"
+        }
+    }
+    var kindLabel: String {
+        switch self {
+        case .approval(let value): value.displayToolName
+        case .question: "Question"
         }
     }
     var isSubmitting: Bool {
@@ -105,17 +111,18 @@ struct CompanionDecisionPresentation: Equatable, Hashable, Sendable {
 
 extension CompanionStore {
     func decisionPresentation(_ decision: CompanionPendingDecision, target: CompanionTarget) -> CompanionDecisionPresentation {
-        .init(target: target, epoch: host(for: target)?.controlEpoch,
-              sessionID: conversationChrome(for: target).sessionID, decision: decision,
+        .init(target: target, epoch: hostMetadata(for: target)?.controlEpoch,
+              sessionID: conversationDecisions(for: target).sessionID, decision: decision,
               attemptID: approvalAttemptID(decision.id, target: target), scopeGeneration: approvalScopeGeneration(for: target),
               connectionGeneration: approvalConnectionGeneration(hostID: target.hostID))
     }
 
     func currentDecision(for presentation: CompanionDecisionPresentation) -> CompanionPendingDecision? {
-        guard host(for: presentation.target)?.controlEpoch == presentation.epoch,
-              conversationChrome(for: presentation.target).sessionID == presentation.sessionID,
+        let decisions = conversationDecisions(for: presentation.target)
+        guard hostMetadata(for: presentation.target)?.controlEpoch == presentation.epoch,
+              decisions.sessionID == presentation.sessionID,
               approvalScopeGeneration(for: presentation.target) == presentation.scopeGeneration else { return nil }
-        return CompanionPendingDecision.pending(in: conversationChrome(for: presentation.target).decisionItems)
+        return CompanionPendingDecision.pending(in: decisions.decisionItems)
             .first { $0 == presentation.decision }
     }
 
@@ -141,9 +148,9 @@ extension CompanionStore {
     }
 
     func approvalAlreadyHandled(_ approval: CompanionApproval, target: CompanionTarget) -> Bool {
-        guard approval.eventReference.map({ $0.sessionID == conversationChrome(for: target).sessionID }) ?? true,
-              let item = conversationChrome(for: target).decisionItems.first(where: { $0.id == "approval:\(approval.id)" }),
-              case .approval(let current) = item,
+        let decisions = conversationDecisions(for: target)
+        guard approval.eventReference.map({ $0.sessionID == decisions.sessionID }) ?? true,
+              let current = decisions.approvalsByID[approval.id],
               [.submitting, .allowed, .denied, .uncertain].contains(current.resolution) else { return false }
         var original = approval
         original.resolution = current.resolution

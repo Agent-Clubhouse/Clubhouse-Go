@@ -41,4 +41,9 @@ nonisolated final class CompanionStreamRenderIntent: @unchecked Sendable {
             return order.compactMap { inputs[$0] }
         }
     }
+
+    /// Ordered visible row IDs tracked in the latest transcript frame, for direct off-main delta submission (Refs #1252).
+    func trackedRowIDs() -> [String] {
+        lock.withLock { order }
+    }
 }

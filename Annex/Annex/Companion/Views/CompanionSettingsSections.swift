@@ -69,13 +69,14 @@ struct CompanionSettingsSections: View {
                     }
                 }.navigationTitle("Name on computers").navigationBarTitleDisplayMode(.inline)
             } label: {
-                CompanionSettingsRowLabel("Name on computers", symbol: "iphone", tone: .secondary,
+                CompanionSettingsRowLabel("Name on computers", symbol: CompanionDeviceKind.current.symbol, tone: .secondary,
                     value: preferences.deviceName.isEmpty ? preferences.systemDeviceName : preferences.deviceName)
             }.accessibilityIdentifier("settings-phone-name")
         }
         CompanionFeedbackSettings(model: feedback, initialCapture: initialCapture, compact: true)
+        CompanionVoiceSettingsSection(store: store)
         Section("Advanced") {
-            NavigationLink { CompanionDiagnosticsView(exporter: exporter) } label: {
+            NavigationLink { CompanionDiagnosticsView(exporter: exporter, store: store) } label: {
                 CompanionSettingsRowLabel("Connection diagnostics", symbol: "waveform.path.ecg", tone: .secondary)
             }.accessibilityIdentifier("settings-connection-diagnostics")
             NavigationLink {
@@ -208,7 +209,9 @@ struct CompanionSettingsRowLabel: View {
                 Text(title).foregroundStyle(Color(titleColor)).fixedSize(horizontal: false, vertical: true)
                 if let value {
                     Spacer(minLength: 8)
-                    Text(value).foregroundStyle(Color(palette.secondaryLabel)).fixedSize(horizontal: false, vertical: true)
+                    Text(value).foregroundStyle(Color(palette.secondaryLabel))
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }.frame(minHeight: 44).accessibilityElement(children: .combine)

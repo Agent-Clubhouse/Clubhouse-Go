@@ -20,6 +20,17 @@ import ClubhouseTransport
         try .init(endpoint: AnnexEndpoint.advertised(host: link.hosts[0], port: link.port), verifiedHostID: link.identity,
                   verifiedCertificatePin: AnnexCertificatePin(sha256: link.certificate))
     }
+    @Test func aNewerPairingLinkAsksForAnUpdateAndNothingElseDoes() throws {
+        let newer = "clubhousego://pair?v=2&somethingNew=1"
+        #expect(CompanionPairingLink(string: newer) == nil)
+        #expect(CompanionPairingLink.needsNewerApp(string: newer))
+        #expect(CompanionPairingLink.needsNewerApp(string: "  CLUBHOUSEGO://pair?v=12\n"))
+        for other in ["clubhousego://pair?v=1", "clubhousego://pair?v=0", "clubhousego://pair?v=two", "clubhousego://pair",
+                      "clubhousego://open?v=2", "https://pair?v=2", "not a link"] {
+            #expect(!CompanionPairingLink.needsNewerApp(string: other), "\(other)")
+        }
+        #expect(!CompanionPairingLink.needsNewerApp(string: "clubhousego://pair?v=1&host=127.0.0.1"))
+    }
     @Test func cameraReviewKeepsItsOwnOriginAndCanContinue() throws {
         let link = try link()
         var invitation = CompanionPairingInvitation(link: link, origin: .camera)

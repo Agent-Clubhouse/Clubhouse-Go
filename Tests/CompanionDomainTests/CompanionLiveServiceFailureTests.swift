@@ -119,7 +119,7 @@ import Testing
         defer { harness.stop() }
         try await harness.loadSession()
         #expect(await serviceErrorText { try await harness.service.cancel(harness.target, clientCommandID: "c") }
-                == "This computer does not support mobile control. Update Clubhouse on computer and reconnect.")
+                == "This computer does not support mobile control. Update Clubhouse on your computer and reconnect.")
         #expect(await harness.transport.executed.isEmpty)
         #expect(harness.host?.canSpawn == false)
     }

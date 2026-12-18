@@ -8,19 +8,118 @@ import Observation
     // Concrete service/persistence ownership is reviewed in docs/isolated-deinit.md.
     nonisolated deinit {}
     var hosts: [CompanionHost] = [] {
-        didSet { reconcileFileStatHosts(previous: oldValue); rebuildProjectCatalog() }
+        didSet {
+            rawHosts = hosts
+            let present = !hosts.isEmpty
+            if hasHosts != present { hasHosts = present }
+            reconcileFileStatHosts(previous: oldValue); rebuildProjectCatalog()
+            synchronizeHostObservationStates()
+        }
+    }
+    /// Non-observable mirror of `hosts` so lazy per-host/per-agent slices seed without subscribing to `hosts`.
+    @ObservationIgnored private var rawHosts: [CompanionHost] = []
+    @ObservationIgnored private var hostStates: [String: CompanionHostState] = [:]
+    @ObservationIgnored private var agentStates: [CompanionTarget: CompanionAgentState] = [:]
+    /// Narrow presence flag so root overlays do not re-evaluate on every agent status or catalog update (#1204).
+    private(set) var hasHosts: Bool = false
+    /// Narrow host ID list, theme summaries, helper labels, badge count, and waiting agents for root/chat chrome.
+    private(set) var hostIDs: [String] = []
+    private(set) var hostThemes: [CompanionHostThemeEntry] = []
+    private(set) var helperRoutingLabelsByHost: [String: CompanionHelperRouting.Labels] = [:]
+    private(set) var needsYouBannerAgents: [CompanionNeedsYouBannerAgent] = []
+    private(set) var needsYouBadgeCount: Int = 0
+    private(set) var dispatcherNeedsYouBadgeCount: Int = 0
+
+    func hostState(forHostID hostID: String) -> CompanionHostState {
+        if let state = hostStates[hostID] { return state }
+        let host = rawHosts.first { $0.id == hostID }
+        let state = CompanionHostState(host: host, allHosts: rawHosts, catalog: cachedProjectCatalog)
+        hostStates[hostID] = state
+        return state
+    }
+
+    func agentState(for target: CompanionTarget) -> CompanionAgentState {
+        if let state = agentStates[target] { return state }
+        let host = rawHosts.first { $0.id == target.hostID }
+        let state = CompanionAgentState(target: target, host: host, now: clock.now())
+        agentStates[target] = state
+        return state
+    }
+
+    func hostMetadata(forHostID hostID: String) -> CompanionHostMetadata? {
+        hostState(forHostID: hostID).metadata
+    }
+
+    func hostMetadata(for target: CompanionTarget) -> CompanionHostMetadata? {
+        hostState(forHostID: target.hostID).metadata
+    }
+
+    func senderResolver(for target: CompanionTarget) -> CompanionSenderResolver {
+        hostState(forHostID: target.hostID).senderResolver
+    }
+
+    private func synchronizeHostObservationStates() {
+        let hostsByID = Dictionary(rawHosts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for (hostID, state) in hostStates {
+            state.update(host: hostsByID[hostID], allHosts: rawHosts, catalog: cachedProjectCatalog)
+        }
+        let now = clock.now()
+        for (target, state) in agentStates {
+            state.update(target: target, host: hostsByID[target.hostID], now: now)
+        }
+        let nextHostIDs = rawHosts.map(\.id)
+        if hostIDs != nextHostIDs { hostIDs = nextHostIDs }
+        let nextThemes = rawHosts.map(CompanionHostThemeEntry.init)
+        if hostThemes != nextThemes { hostThemes = nextThemes }
+        let nextLabels = Dictionary(rawHosts.map { ($0.id, $0.helperRoutingLabels) }, uniquingKeysWith: { first, _ in first })
+        if helperRoutingLabelsByHost != nextLabels { helperRoutingLabelsByHost = nextLabels }
+        var nextBanner: [CompanionNeedsYouBannerAgent] = []
+        for host in rawHosts {
+            for agent in host.allAgents where agent.status.needsYou {
+                nextBanner.append(.init(id: agent.id, name: agent.name, status: agent.status))
+            }
+        }
+        if needsYouBannerAgents != nextBanner { needsYouBannerAgents = nextBanner }
+        refreshTimeDependentHostBadges()
+    }
+
+    /// Recomputes time-dependent Needs-you and Dispatcher badge counts (which filter out expired
+    /// helper and grant requests) and publishes only when a count actually changes.
+    private func refreshTimeDependentHostBadges() {
+        let now = clock.now()
+        var nextBadge = 0
+        var nextDispatcherBadge = 0
+        for host in rawHosts where host.connection.canOperate {
+            for agent in host.allAgents where agent.status.needsYou {
+                nextBadge += 1
+            }
+            let helpers = helperRequests(on: host, now: now)
+            let grants = grantRequests(on: host, now: now)
+            nextBadge += helpers.count + grants.count + host.dispatcherHelperPermissions.count
+            let dispatcherTarget = host.dispatcher?.liveAgent?.id
+            nextDispatcherBadge += (host.dispatcher?.liveAgent?.status.needsYou == true ? 1 : 0)
+                + helpers.filter { $0.agentTarget == dispatcherTarget }.count
+                + grants.filter { $0.agentTarget == dispatcherTarget }.count
+        }
+        if needsYouBadgeCount != nextBadge { needsYouBadgeCount = nextBadge }
+        if dispatcherNeedsYouBadgeCount != nextDispatcherBadge { dispatcherNeedsYouBadgeCount = nextDispatcherBadge }
     }
     /// Initial empty storage is unknown; an actual empty report is authoritative.
     private(set) var hasReceivedHostReport = false
-    @ObservationIgnored private(set) var cachedProjectEntries: [CompanionProjectEntry] = []
+    @ObservationIgnored private(set) var cachedProjectCatalog: CompanionProjectCatalog = .init()
     private(set) var projectCatalogRevision: UInt64 = 0
     private var projectLinksSourceID: String? {
-        didSet { if oldValue != projectLinksSourceID { rebuildProjectCatalog() } }
+        didSet {
+            if oldValue != projectLinksSourceID {
+                rebuildProjectCatalog()
+                synchronizeHostObservationStates()
+            }
+        }
     }
 
     /// Build at snapshot mutation time, outside SwiftUI's deep List/context-menu accumulation.
     private func rebuildProjectCatalog() {
-        cachedProjectEntries = CompanionLinkedProjects.entries(hosts: hosts, links: projectLinks?.projectLinks ?? [])
+        cachedProjectCatalog = .init(hosts: rawHosts, links: projectLinks?.projectLinks ?? [])
         projectCatalogRevision &+= 1
     }
     var projectLinks: AnnexProjectLinks? {
@@ -61,6 +160,9 @@ import Observation
     }
 
     func conversationChrome(for target: CompanionTarget) -> CompanionConversationChrome { conversationState(for: target).chrome }
+    func conversationDecisions(for target: CompanionTarget) -> CompanionConversationDecisionState { conversationState(for: target).decisionState }
+    /// Telemetry-only count that does not register an Observation dependency on tool/message inserts.
+    func untrackedItemCount(for target: CompanionTarget) -> Int { conversations[target]?.items.count ?? 0 }
 
     private func synchronizeConversationState(for target: CompanionTarget) {
         CompanionStreamWork.record?(.conversationSync)
@@ -124,6 +226,20 @@ import Observation
     private var consumedHelperRequests: Set<String> = []
     /// Grant requests being answered, and why an answer didn't go through, by `CompanionGrantRequest.slot`.
     private(set) var grantRequestsInFlight: Set<String> = []
+    /// Dispatcher helper permission answers being sent, by `CompanionDispatcherHelperPermission.slot`.
+    private(set) var dispatcherHelperPermissionsInFlight: Set<String> = []
+    /// Which mounted screen presents each shared alert: the one that claimed it last (#833). SwiftUI cannot present the
+    /// same alert from two screens that are mounted at once.
+    private(set) var noticeAlertOwners: [CompanionNotice.Key: CompanionNoticeOwners] = [:]
+    @ObservationIgnored private var announcedDecisions: [CompanionTarget: Set<String>] = [:]
+
+    /// The first of `ids` not yet announced in this conversation. Remembered across mounts, so returning
+    /// to a tab does not repeat the announcement (#833).
+    func takeDecisionAnnouncement(_ ids: [String], for target: CompanionTarget) -> String? {
+        let added = ids.first { announcedDecisions[target]?.contains($0) != true }
+        announcedDecisions[target, default: []].formUnion(ids)
+        return added
+    }
     /// An answer whose outcome is unknown, by slot. Sending the same answer again reuses its command id, so the desktop
     /// replays its receipt instead of answering twice.
     private var grantAnswerAttempts: [String: (answer: CompanionGrantRequest.Answer, mode: AnnexUpdateMode?, commandID: String)] = [:]
@@ -136,7 +252,7 @@ import Observation
         var epoch: String?
         var requestID: String?
     }
-    private struct AppUpdateAttempt {
+    private struct AppUpdateAttempt: Equatable {
         var commandID: String
         var previousRequestID: String?
         var requestID: String?
@@ -204,13 +320,13 @@ import Observation
     }
     /// Stable metadata projection: streaming text never republishes the preview environment.
     private(set) var fileStatContexts: [CompanionTarget: CompanionFileStatContext] = [:]
-    private var confirmedFileStats: [CompanionFileStatScope: Set<String>] = [:]
+    private var confirmedFileStats: [CompanionFileStatScope: Set<CompanionRawPath>] = [:]
     private var fileStatRevisions: [CompanionFileStatScope: UInt64] = [:]
     private var fileStatTrust: [String: UUID] = [:]
     private var fileStatPairingsInFlight: Set<String> = []
     @ObservationIgnored private var fileStatWork: [CompanionFileStatScope: CompanionFileStatWork] = [:]
     @ObservationIgnored private var fileStatClock: UInt64 = 0
-    @ObservationIgnored private let clock: AnnexClock
+    @ObservationIgnored let clock: AnnexClock
     @ObservationIgnored private var remoteImages: [String: CompanionImageBytes] = [:]
     @ObservationIgnored private var remoteImageOrder: [String] = []
 
@@ -314,16 +430,19 @@ import Observation
         approvalAttempts.removeAll()
         grantAnswerAttempts.removeAll()
         grantRequestsInFlight.removeAll()
-        for index in hosts.indices {
-            hosts[index].canUpdateApp = false
-            hosts[index].canCheckAppUpdate = false
-            hosts[index].appUpdate = nil
-            hosts[index].appUpdateError = nil
-            hosts[index].appUpdateOutcome = nil
-            hosts[index].controlEpoch = nil
-            hosts[index].canAnswerGrantRequests = false
-            hosts[index].grantRequests.removeAll()
+        var retiredHosts = hosts
+        for index in retiredHosts.indices {
+            retiredHosts[index].canUpdateApp = false
+            retiredHosts[index].canCheckAppUpdate = false
+            retiredHosts[index].appUpdate = nil
+            retiredHosts[index].appUpdateError = nil
+            retiredHosts[index].appUpdateOutcome = nil
+            retiredHosts[index].controlEpoch = nil
+            retiredHosts[index].canAnswerGrantRequests = false
+            retiredHosts[index].grantRequests.removeAll()
         }
+        // Publish the fully retired snapshot after the shutdown fences and attempt cleanup above.
+        if !retiredHosts.isEmpty { hosts = retiredHosts }
     }
 
     func agentBuffer(for target: CompanionTarget) async throws -> AnnexAgentBuffer {
@@ -342,31 +461,55 @@ import Observation
 
     /// Whether a terminal entry point shows, and whether it can open now (`terminal` v1).
     func terminalAvailability(_ scope: CompanionTerminalScope) -> CompanionTerminalAvailability {
-        .of(scope, host: hosts.first { $0.id == scope.hostID })
+        let hostState = hostState(forHostID: scope.hostID)
+        let metadata = hostState.metadata
+        let targetAgent = scope.agent.flatMap { agent(for: $0) }
+        let hasProject = hostState.projectNames[scope.projectID] != nil
+        return .of(scope, metadata: metadata, agent: targetAgent, hasProject: hasProject)
     }
     /// A terminal on the desktop, not yet started.
     func makeTerminal(_ scope: CompanionTerminalScope) throws -> CompanionTerminalSession {
         let host = hosts.first { $0.id == scope.hostID }
         return CompanionTerminalSession(scope: scope, title: CompanionTerminalSession.title(for: scope, host: host), channel: try service.terminal(scope))
     }
-    func agent(for target: CompanionTarget) -> CompanionAgent? { host(for: target)?.agent(for: target) }
+    func agent(for target: CompanionTarget) -> CompanionAgent? { agentState(for: target).agent }
     /// Navigation must not call an unknown target unavailable while its desktop is still synchronizing.
     func isAgentLoading(_ target: CompanionTarget) -> Bool {
-        guard let host = host(for: target) else { return false }
+        guard let host = hostMetadata(for: target) else { return false }
         guard agent(for: target) == nil else { return false }
-        if host.isDispatcher(target), host.dispatcher?.enabled == false { return false }
-        return !host.hasLoadedCatalog || !host.connection.canOperate || (host.isDispatcher(target) && host.dispatcher?.isLoading == true)
+        if host.isDispatcher(target), !host.dispatcherEnabled { return false }
+        return !host.hasLoadedCatalog || !host.connection.canOperate || (host.isDispatcher(target) && host.dispatcherIsLoading)
     }
     /// The target is its desktop's Dispatcher, by the project id the desktop gives it.
-    func isDispatcher(_ target: CompanionTarget) -> Bool { host(for: target)?.isDispatcher(target) == true }
+    func isDispatcher(_ target: CompanionTarget) -> Bool { hostMetadata(for: target)?.isDispatcher(target) == true }
+    /// True when `target` is the Dispatcher Chat on a host with a live voice call starting or active (#5929).
+    /// Non-Dispatcher targets short-circuit without observing `dispatcherVoiceCallActive`.
+    func isDispatcherVoiceLocked(_ target: CompanionTarget) -> Bool {
+        guard isDispatcher(target) else { return false }
+        return hostState(forHostID: target.hostID).dispatcherVoiceCallActive
+    }
     @ObservationIgnored private var timelineProjections: [CompanionTarget: CompanionTimelineProjection] = [:]
     func timelineProjection(for target: CompanionTarget) -> CompanionTimelineProjection {
         if let projection = timelineProjections[target] { return projection }
         let projection = CompanionTimelineProjection(); timelineProjections[target] = projection; return projection
     }
     func timelineRows(for target: CompanionTarget) -> [CompanionTimelineRow] {
-        timelineProjection(for: target).rows(for: conversation(for: target))
+        return timelineProjection(for: target).rows(for: conversation(for: target))
     }
+    /// Transcript-scoped rows that observe `structuralRevision` so pure in-place streaming deltas
+    /// feed the off-main markdown worker directly and wake the transcript once on receipt (Refs #1252).
+    func transcriptTimelineRows(for target: CompanionTarget) -> [CompanionTimelineRow] {
+        return timelineProjection(for: target).rows(for: transcriptConversation(for: target))
+    }
+
+    #if canImport(Darwin)
+    /// The view supplies its prepared handle. This body-reachable timing path never
+    /// resolves a target, hashes an identity or admits/allocates a new counter.
+    func transcriptTimelineRows(for target: CompanionTarget, performanceCounter: AnnexPerformanceCounter?) -> [CompanionTimelineRow] {
+        let performanceStart = CompanionPerformance.begin(); defer { CompanionPerformance.endProjection(counter: performanceCounter, since: performanceStart) }
+        return transcriptTimelineRows(for: target)
+    }
+    #endif
 
     @ObservationIgnored private var readingBookmarks: [CompanionTarget: CompanionReadingBookmark] = [:]
     func readingBookmark(for target: CompanionTarget) -> CompanionReadingBookmark {
@@ -383,8 +526,15 @@ import Observation
     }
 
     func conversation(for target: CompanionTarget) -> CompanionConversation { conversationState(for: target).snapshot }
+    func transcriptConversation(for target: CompanionTarget) -> CompanionConversation { conversationState(for: target).transcriptSnapshot }
+    func liveConversationRevision(for target: CompanionTarget) -> UInt64 { conversationState(for: target).liveRevision }
+    #if DEBUG
+    func setStructuralStreamingBypassDisabled(_ disabled: Bool, for target: CompanionTarget) {
+        conversationState(for: target).setStructuralStreamingBypassDisabled(disabled)
+    }
+    #endif
     func canOperate(_ target: CompanionTarget) -> Bool {
-        !isShutDown && !dispatcherRecoveryUnknown.contains(target) && !hasPendingExecutionPolicyUpdate(target) && settingsMutationOwners[target] == nil && !sleepRequests.contains(target) && !hasPendingProviderAction(target) && host(for: target)?.connection.canOperate == true && !conversationChrome(for: target).requiresResync && !conversationChrome(for: target).isLoading
+        !isShutDown && !dispatcherRecoveryUnknown.contains(target) && !hasPendingExecutionPolicyUpdate(target) && settingsMutationOwners[target] == nil && !sleepRequests.contains(target) && !hasPendingProviderAction(target) && hostMetadata(for: target)?.connection.canOperate == true && !conversationDecisions(for: target).requiresResync && !conversationDecisions(for: target).isLoading
     }
     func canWake(_ target: CompanionTarget) -> Bool {
         return canOperate(target) && !pendingCommands.contains(target) && agent(for: target)?.capabilities.contains(.wake) == true
@@ -397,7 +547,7 @@ import Observation
     func mayWake(_ target: CompanionTarget) -> Bool {
         guard !sleepRequests.contains(target), !hasPendingProviderAction(target), !hasPendingExecutionPolicyUpdate(target) else { return false }
         guard let agent = agent(for: target), !agent.isQuick, agent.status == .sleeping || agent.status == .stopped else { return false }
-        return host(for: target)?.connection.canOperate == true && !pendingCommands.contains(target)
+        return hostMetadata(for: target)?.connection.canOperate == true && !pendingCommands.contains(target)
             && (!conversationChrome(for: target).isLoaded || agent.capabilities.contains(.wake))
     }
     func wake(_ target: CompanionTarget, _ choice: CompanionWakeChoice = .wake) async {
@@ -460,7 +610,7 @@ import Observation
     }
     func fileStatScope(for target: CompanionTarget, roots: CompanionContentRoots? = nil, sessionID: String? = nil) -> CompanionFileStatScope? {
         guard !isShutDown, !fileStatPairingsInFlight.contains(target.hostID), let trust = fileStatTrust[target.hostID],
-              let host = host(for: target), host.canStatFiles, host.richContentAvailable == true else { return nil }
+              let host = hostMetadata(for: target), host.canStatFiles, host.richContentAvailable == true else { return nil }
         let context = fileStatContexts[target] ?? .init()
         return .init(target: target, sessionID: sessionID ?? context.sessionID, roots: roots ?? context.roots,
                      epoch: host.controlEpoch, trust: trust, context: context)
@@ -469,9 +619,12 @@ import Observation
         guard let current = fileStatScope(for: scope.target, roots: scope.roots, sessionID: scope.sessionID) else { return false }
         return current == scope
     }
-    func confirmedFilePaths(in scope: CompanionFileStatScope?) -> Set<String> {
+    func confirmedRawFilePaths(in scope: CompanionFileStatScope?) -> Set<CompanionRawPath> {
         guard let scope, validFileStatScope(scope) else { return [] }
         return confirmedFileStats[scope] ?? []
+    }
+    func confirmedFilePaths(in scope: CompanionFileStatScope?) -> Set<String> {
+        Set(confirmedRawFilePaths(in: scope).map(\.string))
     }
     func fileStatRevision(in scope: CompanionFileStatScope?) -> UInt64 {
         guard let scope, validFileStatScope(scope) else { return 0 }
@@ -490,8 +643,8 @@ import Observation
     /// Visible-row leases share one bounded worker. Cached returns have no debounce or writes.
     func requestFileStats(_ paths: [String], in scope: CompanionFileStatScope) async {
         guard !Task.isCancelled, validFileStatScope(scope), !paths.isEmpty else { return }
-        var seen = Set<String>()
-        let paths = Array(paths.filter { seen.insert($0).inserted }.prefix(CompanionFileStatCache.capacity))
+        var seen = Set<CompanionRawPath>()
+        let paths = Array(paths.filter { seen.insert(CompanionRawPath($0)).inserted }.prefix(CompanionFileStatCache.capacity))
         if let work = fileStatWork[scope], paths.allSatisfy({ work.cache.hasAnswer($0) }) { return }
         if fileStatWork[scope] == nil {
             // Bound all sessions/archives together, not just each individual conversation.
@@ -580,17 +733,25 @@ import Observation
         let items = conversation(for: target).items
         if replacement || Self.fileStatToolsChanged(previous, items) { advanceFileStats(for: target) }
     }
+    private static func fileStatToolChanged(previous: CompanionTool?, incoming: CompanionTool) -> Bool {
+        if incoming.state == .completed { return previous?.state != .completed }
+        if incoming.state == .running {
+            if let previous, previous.state == .running, previous.hasRawEqualFileInputs(to: incoming) {
+                return false
+            }
+            let before = previous.map { Self.filePaths(in: [.tool($0)], completed: false) } ?? []
+            let after = Self.filePaths(in: [.tool(incoming)], completed: false)
+            return Set(before.map { Array($0.utf8) }) != Set(after.map { Array($0.utf8) })
+        }
+        return false
+    }
     private static func fileStatToolsChanged(_ previous: [CompanionTimelineItem], _ next: [CompanionTimelineItem]) -> Bool {
         let old = Dictionary(previous.compactMap { item -> (String, CompanionTool)? in
             guard case .tool(let tool) = item else { return nil }; return (tool.id, tool)
         }, uniquingKeysWith: { _, newer in newer })
         for item in next {
             guard case .tool(let tool) = item else { continue }
-            if tool.state == .completed && old[tool.id]?.state != .completed { return true }
-            if tool.state == .running {
-                let before = old[tool.id].map { Self.filePaths(in: [.tool($0)], completed: false) } ?? []
-                if before != Self.filePaths(in: [item], completed: false) { return true }
-            }
+            if fileStatToolChanged(previous: old[tool.id], incoming: tool) { return true }
         }
         return false
     }
@@ -634,7 +795,7 @@ import Observation
             catch { confirmed = [] } // unavailable remains plain text, without retry storms
             guard !Task.isCancelled, validFileStatScope(scope), fileStatWork[scope]?.generation == generation else { return }
             fileStatWork[scope]?.cache.complete(batch, confirmed: confirmed, generation: generation, authority: authority)
-            let next = fileStatWork[scope]?.cache.confirmedPaths ?? []
+            let next = fileStatWork[scope]?.cache.confirmedRawPaths ?? []
             if (confirmedFileStats[scope] ?? []) != next { confirmedFileStats[scope] = next }
         }
     }
@@ -679,27 +840,27 @@ import Observation
             return try await service.content(reference, target: target)
         })
     }
-    func richContentAvailable(for target: CompanionTarget) -> Bool { host(for: target)?.richContentAvailable == true }
+    func richContentAvailable(for target: CompanionTarget) -> Bool { hostMetadata(for: target)?.richContentAvailable == true }
     func richContentUnavailableMessage(for target: CompanionTarget) -> String {
-        let host = host(for: target)
+        let host = hostMetadata(for: target)
         return CompanionContentReference.richContentUnavailableMessage(hostName: host?.name ?? "your computer", enabled: host?.richContentAvailable)
     }
     func contentRoots(for target: CompanionTarget) -> CompanionContentRoots {
         fileStatContexts[target]?.roots ?? .init()
     }
     func canSend(_ target: CompanionTarget) -> Bool {
-        guard canOperate(target), !pendingCommands.contains(target), let agent = agent(for: target) else { return false }
+        guard canOperate(target), !isDispatcherVoiceLocked(target), !pendingCommands.contains(target), let agent = agent(for: target) else { return false }
         return agent.status == .working ? !agent.capabilities.intersection([.steer, .queue]).isEmpty : agent.capabilities.contains(.chat)
     }
 
     /// Limits for the attach button. It shows only when the desktop takes uploads and the agent's live session takes images.
     func attachmentLimits(for target: CompanionTarget) -> CompanionAttachmentLimits? {
-        guard let limits = host(for: target)?.attachments, agent(for: target)?.capabilities.contains(.images) == true,
-              imagesRefused[target] != (conversationChrome(for: target).sessionID ?? "") else { return nil }
+        guard let limits = hostMetadata(for: target)?.attachments, agent(for: target)?.capabilities.contains(.images) == true,
+              imagesRefused[target] != (conversationDecisions(for: target).sessionID ?? "") else { return nil }
         return limits
     }
     func addAttachments(_ images: [CompanionImageAttachment], to target: CompanionTarget) {
-        guard let limits = attachmentLimits(for: target), !images.isEmpty else { return }
+        guard !isDispatcherVoiceLocked(target), let limits = attachmentLimits(for: target), !images.isEmpty else { return }
         let current = attachmentDrafts[target] ?? []
         attachmentDrafts[target] = current + images.prefix(max(0, limits.maxCount - current.count))
     }
@@ -708,18 +869,37 @@ import Observation
     }
     func reportAttachmentProblem(_ text: String, target: CompanionTarget) { notices[.operation(target)] = text }
 
-    /// The bytes behind a message image: the phone's own copy, or the desktop's when its Rich chat content is on.
-    func imageData(_ image: CompanionMessageImage, target: CompanionTarget) async -> Data? {
-        if let local = image.local { return local.data }
+    /// Synchronous cache lookup for already-fetched or local message image bytes so remounted
+    /// settled rows render without a placeholder flash (Refs #1313).
+    /// Synchronously returns the cached image byte container when already held locally or fetched remotely.
+    func cachedImageBytes(_ image: CompanionMessageImage, target: CompanionTarget) -> CompanionImageBytes? {
+        if let local = image.local { return local }
         guard let reference = image.mediaRef, richContentAvailable(for: target), host(for: target)?.connection.canOperate == true else { return nil }
-        if let cached = remoteImages[reference] { return cached.data }
+        return remoteImages[reference]
+    }
+
+    func cachedImageData(_ image: CompanionMessageImage, target: CompanionTarget) -> Data? {
+        cachedImageBytes(image, target: target)?.data
+    }
+
+    /// The byte container behind a message image: the phone's own copy, or the desktop's when its Rich chat content is on.
+    func imageBytes(_ image: CompanionMessageImage, target: CompanionTarget) async -> CompanionImageBytes? {
+        if let local = image.local { return local }
+        guard let reference = image.mediaRef, richContentAvailable(for: target), host(for: target)?.connection.canOperate == true else { return nil }
+        if let cached = remoteImages[reference] { return cached }
         guard let content = try? await service.content(.image(reference), target: target), content.kind == "image",
               let data = content.bytes else { return nil }
-        remoteImages[reference] = .init(data)
+        let box = CompanionImageBytes(data)
+        remoteImages[reference] = box
         remoteImageOrder.removeAll { $0 == reference }
         remoteImageOrder.append(reference)
         while remoteImageOrder.count > 24 { remoteImages.removeValue(forKey: remoteImageOrder.removeFirst()) }
-        return data
+        return box
+    }
+
+    /// The bytes behind a message image: the phone's own copy, or the desktop's when its Rich chat content is on.
+    func imageData(_ image: CompanionMessageImage, target: CompanionTarget) async -> Data? {
+        await imageBytes(image, target: target)?.data
     }
 
     private func messageImage(id: String, target: CompanionTarget) -> CompanionMessageImage? {
@@ -883,14 +1063,17 @@ import Observation
         let dispatcher = isDispatcher(target)
         let sleeping = agent(for: target).map { $0.capabilities.contains(.wake) && ($0.status == .sleeping || $0.status == .stopped) } == true
         let firstMessageChoice = wakeChoice ?? (sleeping ? self.firstMessageChoice(for: target) : nil)
-        if let refusal = await submit(message, to: target, wakeChoice: firstMessageChoice), dispatcher || sleeping || wakeChoice != nil {
-            // A session can end after the button was enabled, including while a send is in flight.
+        let outcome = await submit(message, to: target, wakeChoice: firstMessageChoice, removeOptimisticOnVoiceLock: true)
+        if let refusal = outcome.refusal, outcome.isVoiceCallActive || dispatcher || sleeping || wakeChoice != nil {
+            // A session can end or a voice call can start after the button was enabled, including while a send is in flight.
             // Keep newer typing; a definitive refusal restores the submitted draft for editing.
             if (drafts[target] ?? "").isEmpty { setDraft(draft, for: target) }
             flushDrafts()
-            let current = attachmentDrafts[target] ?? []
-            let restored = Set(attachments.map(\.id))
-            attachmentDrafts[target] = attachments + current.filter { !restored.contains($0.id) }
+            if !attachments.isEmpty {
+                let current = attachmentDrafts[target] ?? []
+                let restored = Set(attachments.map(\.id))
+                attachmentDrafts[target] = attachments + current.filter { !restored.contains($0.id) }
+            }
             notices[.operation(target)] = refusal
         }
     }
@@ -906,17 +1089,30 @@ import Observation
         message.clientCommandID = UUID().uuidString
         message.delivery = .sending
         upsert(.message(message), target: target)
-        _ = await submit(message, to: target, wakeChoice: wakeChoice)
+        let outcome = await submit(message, to: target, wakeChoice: wakeChoice, removeOptimisticOnVoiceLock: false)
+        if outcome.isVoiceCallActive, let refusal = outcome.refusal {
+            notices[.operation(target)] = refusal
+        }
+    }
+
+    private func removeLocalMessage(id: String, commandID: String, target: CompanionTarget) {
+        guard var items = conversations[target]?.items else { return }
+        items.removeAll { item in
+            guard case .message(let msg) = item else { return false }
+            return msg.id == id && msg.clientCommandID == commandID
+        }
+        conversations[target]?.items = items
     }
 
     /// A definite refusal can restore a draft. Unknown delivery must first be reconciled.
-    private func submit(_ message: CompanionMessage, to target: CompanionTarget, wakeChoice: CompanionWakeChoice? = nil) async -> String? {
-        guard var commandID = message.clientCommandID else { return nil }
-        guard !isShutDown else { return nil }
+    private func submit(_ message: CompanionMessage, to target: CompanionTarget, wakeChoice: CompanionWakeChoice? = nil,
+                        removeOptimisticOnVoiceLock: Bool = false) async -> (refusal: String?, isVoiceCallActive: Bool) {
+        guard var commandID = message.clientCommandID else { return (nil, false) }
+        guard !isShutDown else { return (nil, false) }
         guard let commandOwner = reserveCommand(target) else {
             let detail = "Another command is already in progress. Try again when it finishes."
             updateDelivery(commandID, target: target, delivery: .failed(detail))
-            return detail
+            return (detail, false)
         }
         notices[.operation(target)] = nil
         updateDelivery(commandID, target: target, delivery: .sending)
@@ -929,13 +1125,13 @@ import Observation
             // Every image goes up first; then one send names them all.
             if !message.images.isEmpty && request.attachmentIDs.isEmpty {
                 request.attachmentIDs = try await upload(message.images, commandID: commandID, target: target, owner: commandOwner)
-                guard ownsCommand(target, owner: commandOwner) else { return nil }
+                guard ownsCommand(target, owner: commandOwner) else { return (nil, false) }
                 updateDelivery(commandID, target: target, delivery: .sending)
             }
             sendRequests[commandID] = request
             do { _ = try await service.send(request) }
             catch CompanionAttachmentError.attachmentUnavailable where !message.images.isEmpty {
-                guard ownsCommand(target, owner: commandOwner) else { return nil }
+                guard ownsCommand(target, owner: commandOwner) else { return (nil, false) }
                 // The ids expired or the desktop restarted. The old command id is fingerprinted with the old ids,
                 // so upload again and send as a new command.
                 for image in message.images { uploadedAttachmentIDs.removeValue(forKey: image.id) }
@@ -945,31 +1141,40 @@ import Observation
                 commandID = renewed
                 request.clientCommandID = renewed
                 request.attachmentIDs = try await upload(message.images, commandID: renewed, target: target, owner: commandOwner)
-                guard ownsCommand(target, owner: commandOwner) else { return nil }
+                guard ownsCommand(target, owner: commandOwner) else { return (nil, false) }
                 updateDelivery(renewed, target: target, delivery: .sending)
                 sendRequests[renewed] = request
                 _ = try await service.send(request)
             }
-            guard ownsCommand(target, owner: commandOwner) else { return nil }
+            guard ownsCommand(target, owner: commandOwner) else { return (nil, false) }
             updateDelivery(commandID, target: target, delivery: .accepted)
         } catch let error as CompanionAttachmentError {
-            guard ownsCommand(target, owner: commandOwner) else { return nil }
+            guard ownsCommand(target, owner: commandOwner) else { return (nil, false) }
             if error == .imagesNotSupported { imagesRefused[target] = conversation(for: target).sessionID ?? "" }
             updateDelivery(commandID, target: target, delivery: .failed(error.localizedDescription))
-            return error.localizedDescription
+            return (error.localizedDescription, false)
         } catch let error as CompanionServiceError {
-            guard ownsCommand(target, owner: commandOwner) else { return nil }
-            if case .uncertain(let detail) = error { updateDelivery(commandID, target: target, delivery: .uncertain(detail)) }
-            else {
+            guard ownsCommand(target, owner: commandOwner) else { return (nil, false) }
+            if case .uncertain(let detail) = error {
+                updateDelivery(commandID, target: target, delivery: .uncertain(detail))
+            } else if case .voiceCallActive(let detail) = error {
+                if removeOptimisticOnVoiceLock, message.id.hasPrefix("local-") {
+                    sendRequests.removeValue(forKey: commandID)
+                    removeLocalMessage(id: message.id, commandID: commandID, target: target)
+                } else {
+                    updateDelivery(commandID, target: target, delivery: .failed(detail))
+                }
+                return (detail, true)
+            } else {
                 if case .wrongMachine = error { fail(error, for: target) }
                 updateDelivery(commandID, target: target, delivery: .failed(error.localizedDescription))
-                return error.localizedDescription
+                return (error.localizedDescription, false)
             }
         } catch {
-            guard ownsCommand(target, owner: commandOwner) else { return nil }
+            guard ownsCommand(target, owner: commandOwner) else { return (nil, false) }
             updateDelivery(commandID, target: target, delivery: .uncertain(error.localizedDescription))
         }
-        return nil
+        return (nil, false)
     }
 
     /// Uploads in order, reusing ids from an earlier try. Waits out a short `Retry-After` up to twice.
@@ -1014,7 +1219,7 @@ import Observation
     }
 
     func canSleep(_ target: CompanionTarget) -> Bool {
-        return canOperate(target) && !pendingCommands.contains(target) && host(for: target)?.canStopAgents == true
+        return canOperate(target) && !pendingCommands.contains(target) && hostMetadata(for: target)?.canStopAgents == true
             && agent(for: target).map { !$0.isQuick && $0.isSleepingOnDesktop == false } == true
     }
     func sleepAgent(_ target: CompanionTarget) async {
@@ -1207,17 +1412,19 @@ import Observation
 
     func canApprove(_ approval: CompanionApproval, target: CompanionTarget) -> Bool {
         guard canOperate(target), approval.resolution == .pending else { return false }
+        let decisions = conversationDecisions(for: target)
         if let reference = approval.eventReference {
-            guard let item = conversation(for: target).items.first(where: { $0.id == "approval:\(approval.id)" }),
-                  case .approval(let current) = item, current.resolution == .pending,
-                  current.eventReference == reference, conversation(for: target).sessionID == reference.sessionID else { return false }
+            guard let current = decisions.approvalsByID[approval.id],
+                  current.resolution == .pending,
+                  current.eventReference == reference,
+                  decisions.sessionID == reference.sessionID else { return false }
         }
         guard notices[.fullReview(target, approvalID: approval.id)] == nil else { return false }
         guard approval.isIncomplete else { return true }
         // A full review is bound to the request's session and sequence; without them there is nothing to review here (#512).
         guard let reference = approval.eventReference else { return false }
         return fullReviews[target]?[approval.id]?.reference == reference
-            && conversation(for: target).sessionID == reference.sessionID
+            && decisions.sessionID == reference.sessionID
     }
     private func clearFullReviews(_ target: CompanionTarget) {
         fullReviews[target] = nil; fetchedReviews[target] = nil; removeFullReviewNotices { $0 == target }
@@ -1243,12 +1450,13 @@ import Observation
         }
     }
     @discardableResult func acknowledgeFullReview(_ full: AnnexFullEvent, reference: CompanionEventReference, target: CompanionTarget) -> Bool {
+        let decisions = conversationDecisions(for: target)
         guard canOperate(target), full.agentID == target.agentID, full.sessionID == reference.sessionID, full.sequence == reference.sequence,
               let id = full.event["data"]?["requestId"]?.string,
               fetchedReviews[target]?[id]?.digest == full.digest, fetchedReviews[target]?[id]?.reference == reference,
-              let item = conversation(for: target).items.first(where: { $0.id == "approval:\(id)" }),
-              case .approval(let pending) = item, pending.resolution == .pending, pending.eventReference == reference,
-              conversation(for: target).sessionID == reference.sessionID else { return false }
+              let pending = decisions.approvalsByID[id],
+              pending.resolution == .pending, pending.eventReference == reference,
+              decisions.sessionID == reference.sessionID else { return false }
         fullReviews[target, default: [:]][id] = .init(reference: reference, digest: full.digest)
         notices[.fullReview(target, approvalID: id)] = nil
         notices[.fullReviewFetch(target, approvalID: id)] = nil
@@ -1256,7 +1464,7 @@ import Observation
     }
 
     /// Older desktops take one-off decisions only; "Allow always" and the like are chosen there.
-    func canAnswerPersistentApprovals(_ target: CompanionTarget) -> Bool { host(for: target)?.canAnswerPersistentApprovals == true }
+    func canAnswerPersistentApprovals(_ target: CompanionTarget) -> Bool { hostMetadata(for: target)?.canAnswerPersistentApprovals == true }
 
     // MARK: Model, effort and permission level (#155)
 
@@ -1298,7 +1506,7 @@ import Observation
     func canAnswer(_ request: CompanionHelperRequest) -> Bool {
         guard let host = hosts.first(where: { $0.id == request.hostID }) else { return false }
         return host.connection.canOperate && host.canAnswerHelperRequests && !helperRequestsInFlight.contains(request.slot)
-            && !consumedHelperRequests.contains(request.slot) && host.helperRequests.contains { $0.id == request.id }
+            && !consumedHelperRequests.contains(request.requestKey) && host.helperRequests.contains { $0.id == request.id }
     }
 
     func canApprove(_ request: CompanionHelperRequest) -> Bool {
@@ -1321,12 +1529,14 @@ import Observation
         defer { helperRequestsInFlight.remove(request.slot) }
         do {
             try await service.answerHelperRequest(request, approve: approve, force: force, clientCommandID: UUID().uuidString)
-            // The desktop's next snapshot drops it too; don't leave it answerable until then.
+            // The desktop's next snapshot drops it too; mark this request instance consumed and drop it now
+            // so a stale buffered host report cannot make it answerable again (#1237).
+            consumedHelperRequests.insert(request.requestKey)
             if let index = hosts.firstIndex(where: { $0.id == request.hostID }) {
                 hosts[index].helperRequests.removeAll { $0.id == request.id }
             }
         } catch let error as CompanionHelperRequestConsumed {
-            consumedHelperRequests.insert(request.slot)
+            consumedHelperRequests.insert(request.requestKey)
             notices[.helperRequestRefused] = error.message
             if let index = hosts.firstIndex(where: { $0.id == request.hostID }) { hosts[index].helperRequests.removeAll { $0.id == request.id } }
         } catch {
@@ -1339,7 +1549,7 @@ import Observation
         return host.connection.canOperate && host.canAnswerGrantRequests && !grantRequestsInFlight.contains(request.slot)
             && request.controlEpoch == host.controlEpoch
             && (!request.isAppUpdate || (host.canUpdateApp && request.update != nil))
-            && host.grantRequests.contains { $0.id == request.id && $0.controlEpoch == host.controlEpoch } && !request.isExpired(at: Date())
+            && host.grantRequests.contains { $0.id == request.id && $0.controlEpoch == host.controlEpoch } && !request.isExpired(at: clock.now())
     }
 
     /// Answer a Clubhouse grant request, as the desktop's Needs you does. Only an answer the request lists is sent.
@@ -1383,6 +1593,40 @@ import Observation
     }
     private func removeGrantRequest(_ request: CompanionGrantRequest) {
         if let index = hosts.firstIndex(where: { $0.id == request.hostID }) { hosts[index].grantRequests.removeAll { $0.id == request.id } }
+    }
+
+    func canAnswer(_ permission: CompanionDispatcherHelperPermission) -> Bool {
+        guard !isShutDown, let host = hosts.first(where: { $0.id == permission.hostID }) else { return false }
+        return host.connection.canOperate && !dispatcherHelperPermissionsInFlight.contains(permission.slot)
+            && host.dispatcherHelperPermissions.contains { $0.slot == permission.slot }
+    }
+
+    /// Allow or deny a Dispatcher helper's permission request. A cut request is deny-only (#512); one the desktop no
+    /// longer has drops, as a gone grant request does.
+    func answer(_ permission: CompanionDispatcherHelperPermission, allow: Bool) async {
+        guard !isShutDown else { return }
+        let action = CompanionDecisionNotice.Action.helper(permission.slot)
+        let label = allow ? permission.allowLabel : permission.denyLabel
+        if blockDecisionWhileReconnecting(action, hostID: permission.hostID, label: "\(label) for \(permission.label)") { return }
+        guard canAnswer(permission), !allow || permission.canAllow else { return }
+        dismissDecisionNotice(hostID: permission.hostID, action: action)
+        dispatcherHelperPermissionsInFlight.insert(permission.slot)
+        notices[.helperAnswer(slot: permission.slot)] = nil
+        defer { dispatcherHelperPermissionsInFlight.remove(permission.slot) }
+        do {
+            try await service.answerDispatcherHelperPermission(permission, allow: allow)
+            removeDispatcherHelperPermission(permission)
+        } catch CompanionGrantRequestError.gone(let message) {
+            notices[.grantRequestGone] = message
+            removeDispatcherHelperPermission(permission)
+        } catch {
+            notices[.helperAnswer(slot: permission.slot)] = error.localizedDescription
+        }
+    }
+    private func removeDispatcherHelperPermission(_ permission: CompanionDispatcherHelperPermission) {
+        if let index = hosts.firstIndex(where: { $0.id == permission.hostID }) {
+            hosts[index].dispatcherHelperPermissions.removeAll { $0.slot == permission.slot }
+        }
     }
 
     func isAlreadyCheckingAppUpdate(hostID: String) -> Bool {
@@ -1458,6 +1702,17 @@ import Observation
     func decisionNotices(hostID: String) -> [CompanionDecisionNotice] { notices.decisions(hostID: hostID) }
     /// Takes a notice down: the person dismissed it, or the place that showed it closed.
     func dismissNotice(_ key: CompanionNotice.Key) { notices[key] = nil }
+    /// A mounted screen claims, or gives up, presenting the shared alert for `key`.
+    func claimNoticeAlert(_ key: CompanionNotice.Key, _ id: UUID) {
+        var owners = noticeAlertOwners[key] ?? CompanionNoticeOwners()
+        owners.claim(id)
+        noticeAlertOwners[key] = owners
+    }
+    func releaseNoticeAlert(_ key: CompanionNotice.Key, _ id: UUID) {
+        guard var owners = noticeAlertOwners[key] else { return }
+        owners.release(id)
+        noticeAlertOwners[key] = owners.current == nil ? nil : owners
+    }
     func dismissDecisionNotice(_ notice: CompanionDecisionNotice) {
         dismissDecisionNotice(hostID: notice.hostID, action: notice.action, target: notice.target)
     }
@@ -1531,6 +1786,7 @@ import Observation
         }
     }
     private func reconcileAppUpdateAttempts(in incoming: [CompanionHost]) {
+        guard !appUpdateAttempts.isEmpty else { return }
         var unresolved: [AppUpdateAttemptKey: AppUpdateAttempt] = [:]
         for (key, var attempt) in appUpdateAttempts {
             guard let host = incoming.first(where: { $0.id == key.hostID && $0.controlEpoch == key.epoch }) else { continue }
@@ -1552,7 +1808,7 @@ import Observation
             }
             unresolved[key] = attempt
         }
-        appUpdateAttempts = unresolved
+        if unresolved != appUpdateAttempts { appUpdateAttempts = unresolved }
     }
 
     func answer(_ question: CompanionQuestion, answers: [String: CompanionAnswer], target: CompanionTarget) async {
@@ -1708,7 +1964,7 @@ import Observation
 
     /// Settings are offered for durable agents on desktops that support them.
     func canEditSettings(_ target: CompanionTarget) -> Bool {
-        host(for: target)?.canEditSettings == true && agent(for: target).map { !$0.isQuick } == true
+        hostMetadata(for: target)?.canEditSettings == true && agent(for: target).map { !$0.isQuick } == true
 
     }
     /// Cross-entry mutation admission, independent of whether chat has loaded.
@@ -1991,7 +2247,9 @@ import Observation
 
     private func reconcileAccessDefaults(in incoming: [CompanionHost]) {
         let connected = Set(incoming.filter { $0.connection.canOperate }.map(\.id))
-        accessDefaultGenerations = accessDefaultGenerations.filter { connected.contains($0.key) }
+        if accessDefaultGenerations.keys.contains(where: { !connected.contains($0) }) {
+            accessDefaultGenerations = accessDefaultGenerations.filter { connected.contains($0.key) }
+        }
         var unchangedHosts: Set<String> = []
         for host in incoming where host.connection.canOperate {
             let previous = hosts.first { $0.id == host.id }
@@ -2008,8 +2266,12 @@ import Observation
             host.projects.map { CompanionProjectTarget(hostID: host.id, projectID: $0.id) }
         })
         let agents = Set(incoming.flatMap { $0.allAgents.map(\.id) })
-        projectAccessDefaults = projectAccessDefaults.filter { unchangedHosts.contains($0.key.hostID) && projects.contains($0.key) }
-        agentAccessDefaults = agentAccessDefaults.filter { unchangedHosts.contains($0.key.hostID) && agents.contains($0.key) }
+        if projectAccessDefaults.keys.contains(where: { !unchangedHosts.contains($0.hostID) || !projects.contains($0) }) {
+            projectAccessDefaults = projectAccessDefaults.filter { unchangedHosts.contains($0.key.hostID) && projects.contains($0.key) }
+        }
+        if agentAccessDefaults.keys.contains(where: { !unchangedHosts.contains($0.hostID) || !agents.contains($0) }) {
+            agentAccessDefaults = agentAccessDefaults.filter { unchangedHosts.contains($0.key.hostID) && agents.contains($0.key) }
+        }
     }
 
     func reconnect(hostID: String) async {
@@ -2186,12 +2448,12 @@ import Observation
         !dispatcherRecoveryUnknown.contains(where: { $0.hostID == hostID }) && canReadDispatcherSettings(hostID: hostID)
     }
     private func canReadDispatcherSettings(hostID: String) -> Bool {
-        guard let host = hosts.first(where: { $0.id == hostID }) else { return false }
-        return host.canEditDispatcherSettings && host.dispatcher?.enabled == true
+        guard let host = hostMetadata(forHostID: hostID) else { return false }
+        return host.canEditDispatcherSettings && host.dispatcherEnabled
     }
     /// The last settings the desktop sent, kept current by the service.
     func dispatcherSettings(hostID: String) -> CompanionDispatcherSettings? {
-        hosts.first { $0.id == hostID }?.dispatcherSettings
+        hostState(forHostID: hostID).dispatcherSettings
     }
     func loadDispatcherSettings(hostID: String) async throws -> CompanionDispatcherSettings {
         guard canReadDispatcherSettings(hostID: hostID) else { throw CompanionServiceError.unavailable(CompanionDispatcherSettings.updateDesktop) }
@@ -2364,6 +2626,7 @@ import Observation
             let conversation = conversation(for: target)
             if let error = conversation.error { notices[.operation(target)] = "Wake message wasn't sent because conversation history couldn't be loaded: \(error)" }
             else if host(for: target)?.connection.canOperate != true { notices[.operation(target)] = "Wake message wasn't sent. Reconnect to your computer and try again." }
+            else if isDispatcherVoiceLocked(target) { notices[.operation(target)] = CompanionDispatcher.voiceCallActiveRefusal }
             else if conversation.isLoading { notices[.operation(target)] = "Wake message wasn't sent because history is still loading. Try again when it finishes." }
             else if conversation.requiresResync { notices[.operation(target)] = "Wake message wasn't sent because the conversation needs to refresh. Try again after it refreshes." }
             else if !canOperate(target) || pendingCommands.contains(target) { notices[.operation(target)] = "Wake message wasn't sent. Wait for the current action to finish before trying again." }
@@ -2377,7 +2640,8 @@ import Observation
         let outgoing = CompanionMessage(id: "local-\(commandID)", role: .user, text: text,
                                         timestamp: Date(), delivery: .sending, clientCommandID: commandID)
         conversations[target, default: .init()].items.append(.message(outgoing))
-        if let refusal = await submit(outgoing, to: target, wakeChoice: choice ?? firstMessageChoice(for: target)) {
+        let outcome = await submit(outgoing, to: target, wakeChoice: choice ?? firstMessageChoice(for: target), removeOptimisticOnVoiceLock: false)
+        if let refusal = outcome.refusal {
             notices[.operation(target)] = refusal
         }
     }
@@ -2573,27 +2837,31 @@ import Observation
     }
 
     func apply(_ event: CompanionEvent) {
+        #if canImport(Darwin)
+        let detailedStart = CompanionDetailedPerformance.begin(); defer { CompanionDetailedPerformance.applied(event, since: detailedStart) }
+        let performanceStart = CompanionPerformance.begin(); defer { CompanionPerformance.applied(event, since: performanceStart) }
+        #endif
         guard !isShutDown else { return }
         switch event {
-        case .textDelta(let target, let id, _, _): narrowConversationUpdate = (target, .delta(id))
-        case .streamFinished(let target, let id, _): narrowConversationUpdate = (target, .finished(id))
+        case .textDelta(let target, let id, _, _, _): narrowConversationUpdate = (target, .delta(id))
+        case .streamFinished(let target, let id, _, _): narrowConversationUpdate = (target, .finished(id))
         default: break
         }
         defer { narrowConversationUpdate = nil }
         AnnexTelemetry.shared.measurePerformance(.storeApply) {
             let assistant: (CompanionTarget, String)? = switch event {
-            case .upsert(let target, .message(let message), _) where message.role == .assistant: (target, message.id)
-            case .textDelta(let target, let id, _, _), .streamFinished(let target, let id, _): (target, id)
+            case .upsert(let target, .message(let message), _, _) where message.role == .assistant: (target, message.id)
+            case .textDelta(let target, let id, _, _, _), .streamFinished(let target, let id, _, _): (target, id)
             default: nil
             }
             let tool: (CompanionTarget, String)? = switch event {
-            case .upsert(let target, .tool(let tool), _): (target, tool.id)
+            case .upsert(let target, .tool(let tool), _, _): (target, tool.id)
             default: nil
             }
             let previousRevision = (assistant ?? tool).flatMap { conversations[$0.0]?.itemsRevision }
             let statToolChange: CompanionTarget? = {
-                guard case .upsert(let target, .tool(let incoming), _) = event,
-                      Self.fileStatToolsChanged(conversation(for: target).items, [.tool(incoming)]) else { return nil }
+                guard case .upsert(let target, .tool(let incoming), _, _) = event,
+                      Self.fileStatToolChanged(previous: conversations[target]?.tool(withID: incoming.id), incoming: incoming) else { return nil }
                 return target
             }()
             let selectedHostBefore: CompanionHost?? = if case .hosts = event { .some(selection.flatMap(host(for:))) } else { nil }
@@ -2604,7 +2872,7 @@ import Observation
                 reloadSelectionIfStale()
             }
             switch event {
-            case .hosts, .upsert(_, .approval, _), .upsert(_, .question, _):
+            case .hosts, .upsert(_, .approval, _, _), .upsert(_, .question, _, _):
                 reconcileDecisionNotices()
             default: break
             }
@@ -2615,7 +2883,7 @@ import Observation
                 timelineProjections[target]?.updateTool(id, previousRevision: previousRevision, conversation: conversation(for: target))
             }
             switch event {
-            case .timeline(let target, _, _, _, _), .upsert(let target, _, _), .textDelta(let target, _, _, _), .streamFinished(let target, _, _):
+            case .timeline(let target, _, _, _, _, _), .upsert(let target, _, _, _), .textDelta(let target, _, _, _, _), .streamFinished(let target, _, _, _):
                 timelineProjections[target]?.discardIfStale(revision: conversation(for: target).itemsRevision)
             case .hosts(let hosts):
                 let hostIDs = Set(hosts.map(\.id))
@@ -2629,7 +2897,7 @@ import Observation
         switch event {
         case .helperStartWarning(let warning): notices.set(CompanionNotice(warning), for: .helperStartWarning)
         case .hosts(let incoming):
-            hasReceivedHostReport = true
+            if !hasReceivedHostReport { hasReceivedHostReport = true }
             reconcileAccessDefaults(in: incoming)
             for host in incoming {
                 if let previous = hosts.first(where: { $0.id == host.id }) {
@@ -2656,8 +2924,8 @@ import Observation
                 }
                 let previous = hosts.first { $0.id == host.id }
                 if previous?.controlEpoch != host.controlEpoch || !host.canCheckAppUpdate {
-                    appUpdateCheckAttempts[host.id] = nil
-                    appUpdateChecksAlreadyRunning[host.id] = nil
+                    if appUpdateCheckAttempts[host.id] != nil { appUpdateCheckAttempts[host.id] = nil }
+                    if appUpdateChecksAlreadyRunning[host.id] != nil { appUpdateChecksAlreadyRunning[host.id] = nil }
                     notices[.appUpdateCheck(hostID: host.id)] = nil
                 } else if let revision = appUpdateChecksAlreadyRunning[host.id],
                           revision != host.appUpdateRevision || previous?.connection != host.connection {
@@ -2665,8 +2933,12 @@ import Observation
                 }
             }
             let incomingIDs = Set(incoming.map(\.id))
-            appUpdateCheckAttempts = appUpdateCheckAttempts.filter { incomingIDs.contains($0.key) }
-            appUpdateChecksAlreadyRunning = appUpdateChecksAlreadyRunning.filter { incomingIDs.contains($0.key) }
+            if appUpdateCheckAttempts.keys.contains(where: { !incomingIDs.contains($0) }) {
+                appUpdateCheckAttempts = appUpdateCheckAttempts.filter { incomingIDs.contains($0.key) }
+            }
+            if appUpdateChecksAlreadyRunning.keys.contains(where: { !incomingIDs.contains($0) }) {
+                appUpdateChecksAlreadyRunning = appUpdateChecksAlreadyRunning.filter { incomingIDs.contains($0.key) }
+            }
             notices.removeAll { key, _ in if case .appUpdateCheck(let hostID) = key { !incomingIDs.contains(hostID) } else { false } }
             reconcileAppUpdateAttempts(in: incoming)
             for host in incoming where !host.connection.canOperate
@@ -2688,6 +2960,9 @@ import Observation
                 if host.dispatcher == nil, !host.connection.canOperate {
                     host.dispatcher = self.hosts.first { $0.id == host.id }?.dispatcher
                 }
+                if !consumedHelperRequests.isEmpty {
+                    host.helperRequests.removeAll { consumedHelperRequests.contains($0.requestKey) }
+                }
                 return host
             }
             clearRemovedChats(in: hosts)
@@ -2699,7 +2974,9 @@ import Observation
                 projectLinksSourceID = eligibleLinkSources.first?.id
             }
             let currentLinks = Set(projectEntries.compactMap(\.linkID))
-            linkedProjectStateSources = linkedProjectStateSources.filter { currentLinks.contains($0.key) }
+            if linkedProjectStateSources.keys.contains(where: { !currentLinks.contains($0) }) {
+                linkedProjectStateSources = linkedProjectStateSources.filter { currentLinks.contains($0.key) }
+            }
             for target in sleepRequests {
                 guard confirmedSleepCommands[target] == nil else { continue }
                 guard let host = host(for: target), host.connection.canOperate else { continue }
@@ -2716,7 +2993,7 @@ import Observation
             }
             var runs = finishedRuns
             if runs.observe(hosts, now: Date()) { finishedRuns = runs }
-        case .timeline(let target, let incoming, let sequence, let reset, let sessionID):
+        case .timeline(let target, let incoming, let sequence, let reset, let sessionID, _):
             let replacesTimeline = reset || conversation(for: target).sessionID != sessionID
             if replacesTimeline { clearFullReviews(target) }
             if !reset, let previous = conversation(for: target).lastSequence, sequence < previous { return }
@@ -2743,11 +3020,21 @@ import Observation
                 return item
             }
             let previousItems = conversation(for: target).items
-            conversations[target, default: .init()].items = merged + local
+            let finalItems = merged + local
+            // Same-session incremental reconciliations that continue the existing list (such as
+            // `turn_ended` flipping `isStreaming` to false) must not bump `historyRevision`, which
+            // is reserved for reloads, session changes, resets, or structural list replacements.
+            let continuesSameList = !replacesTimeline
+                && !previousItems.isEmpty
+                && finalItems.count >= previousItems.count
+                && zip(previousItems, finalItems).allSatisfy { $0.id == $1.id }
+            conversations[target, default: .init()].items = finalItems
             reconcileFileStatsAfterHistory(previousItems, target: target,
-                replacement: replacesTimeline || Self.replacesFileStatContent(previousItems, with: merged + local))
-            refreshHomeDecisionItems(merged + local, for: target)
-            conversations[target, default: .init()].historyRevision = UUID()
+                replacement: replacesTimeline || Self.replacesFileStatContent(previousItems, with: finalItems))
+            refreshHomeDecisionItems(finalItems, for: target)
+            if !continuesSameList {
+                conversations[target, default: .init()].historyRevision = UUID()
+            }
             conversations[target, default: .init()].lastSequence = sequence
             conversations[target, default: .init()].sessionID = sessionID
             reconcileDecisionNotices(authoritativeTarget: replacesTimeline ? target : nil)
@@ -2762,7 +3049,7 @@ import Observation
             for target in conversations.keys where target.hostID == hostID {
                 conversations[target]?.requiresResync = true
             }
-        case .upsert(let target, let item, let sequence):
+        case .upsert(let target, let item, let sequence, _):
             guard accept(sequence, for: target) else { return }
             let replacedMessage: Bool
             if case .message(let message) = item {
@@ -2770,10 +3057,10 @@ import Observation
             } else { replacedMessage = false }
             upsert(item, target: target)
             if replacedMessage { advanceFileStats(for: target) }
-        case .textDelta(let target, let messageID, let text, let sequence):
+        case .textDelta(let target, let messageID, let text, let sequence, _):
             guard accept(sequence, for: target) else { return }
             conversations[target, default: .init()].appendTextDelta(messageID: messageID, text: text)
-        case .streamFinished(let target, let messageID, let sequence):
+        case .streamFinished(let target, let messageID, let sequence, _):
             guard accept(sequence, for: target) else { return }
             conversations[target]?.finishStream(messageID: messageID)
         }
@@ -2798,7 +3085,7 @@ import Observation
                 switch notice.action {
                 case .grant(let id, let epoch):
                     return !host.connection.canOperate || host.grantRequests.contains {
-                        $0.id == id && $0.controlEpoch == epoch && !$0.isExpired(at: Date())
+                        $0.id == id && $0.controlEpoch == epoch && !$0.isExpired(at: clock.now())
                     }
                 case .helper(let id):
                     return !host.connection.canOperate || host.helperRequests.contains { $0.id == id }
@@ -2874,6 +3161,7 @@ import Observation
         helperRequestsInFlight = helperRequestsInFlight.filter { !isThisHost($0) }
         consumedHelperRequests = consumedHelperRequests.filter { !isThisHost($0) }
         grantRequestsInFlight = grantRequestsInFlight.filter { !isThisHost($0) }
+        dispatcherHelperPermissionsInFlight = dispatcherHelperPermissionsInFlight.filter { !isThisHost($0) }
         grantAnswerAttempts = grantAnswerAttempts.filter { !isThisHost($0.key) }
         appUpdateInFlight.remove(hostID)
         appUpdateChecksInFlight.remove(hostID)
@@ -2881,6 +3169,14 @@ import Observation
         appUpdateChecksAlreadyRunning[hostID] = nil
         dispatcherSwitching.remove(hostID)
         dispatcherResetting.remove(hostID)
+    }
+
+    /// "Forget computer" also drops that computer's saved "Finished, waiting on you" list, with the same explicit-Forget-only
+    /// rule as `discardUnsent`. The list is saved on this device, so it would otherwise come back on pairing again (#823).
+    func discardFinished(hostID: String) {
+        var runs = finishedRuns
+        runs.removeAll(hostID: hostID)
+        if runs != finishedRuns { finishedRuns = runs }
     }
 
     /// Compare listed identities once per host. Status broadcasts never scan every cached conversation,
@@ -2988,6 +3284,12 @@ import Observation
                 narrowConversationUpdate = (target, .reply(message.id, streaming: message.isStreaming))
             }
             conversations[target, default: .init()].upsertAssistant(message)
+            narrowConversationUpdate = nil
+            return
+        }
+        if case .tool(let tool) = incoming {
+            narrowConversationUpdate = (target, .tool(tool))
+            conversations[target, default: .init()].upsertTool(tool)
             narrowConversationUpdate = nil
             return
         }

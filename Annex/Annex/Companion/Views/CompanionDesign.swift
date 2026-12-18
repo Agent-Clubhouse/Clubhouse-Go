@@ -8,8 +8,33 @@ private struct CompanionPaletteKey: EnvironmentKey {
     static let defaultValue = CompanionPalette(theme: .clubhouse, dark: true)
 }
 
+/// Opens another agent's conversation from anywhere, replacing the one on screen.
+/// Bridged instances carry a stable identity so ancestor rebuilds do not diff SwiftUI's environment across rows.
+struct CompanionOpenAgentAction: Equatable {
+    private let handler: @MainActor (CompanionTarget) -> Void
+    private let identity: CompanionActionIdentity
+
+    init(_ handler: @escaping @MainActor (CompanionTarget) -> Void) {
+        self.handler = handler
+        self.identity = .instance(UUID())
+    }
+
+    init(identity: UUID, _ handler: @escaping @MainActor (CompanionTarget) -> Void) {
+        self.handler = handler
+        self.identity = .bridged(identity)
+    }
+
+    @MainActor func callAsFunction(_ target: CompanionTarget) {
+        handler(target)
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.identity == rhs.identity
+    }
+}
+
 private struct CompanionOpenAgentKey: EnvironmentKey {
-    static let defaultValue: @MainActor (CompanionTarget) -> Void = { _ in }
+    static let defaultValue = CompanionOpenAgentAction { _ in }
 }
 
 extension EnvironmentValues {
@@ -18,7 +43,7 @@ extension EnvironmentValues {
         set { self[CompanionPaletteKey.self] = newValue }
     }
     /// Opens another agent's conversation from anywhere, replacing the one on screen.
-    var companionOpenAgent: @MainActor (CompanionTarget) -> Void {
+    var companionOpenAgent: CompanionOpenAgentAction {
         get { self[CompanionOpenAgentKey.self] }
         set { self[CompanionOpenAgentKey.self] = newValue }
     }
@@ -364,18 +389,23 @@ struct CompanionChips<Value: Hashable>: View {
     }
 }
 
-/// Text on system prominent buttons defaults to white, which is unreadable on the lighter tint used in dark mode.
+/// Text on system prominent buttons defaults to white, which is unreadable on the lighter tint used in dark mode,
+/// or on bright status fills like a destructive error tint.
 private struct CompanionProminentLabel: ViewModifier {
+    var fill: CompanionRGB?
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.companionPalette) private var palette
     func body(content: Content) -> some View {
-        content.foregroundStyle(Color(isEnabled ? palette.onTint : palette.secondaryLabel))
+        let active = fill.map(CompanionPalette.glyph(on:)) ?? palette.onTint
+        content.foregroundStyle(Color(isEnabled ? active : palette.secondaryLabel))
     }
 }
 
 extension View {
-    /// Use after `.borderedProminent` or `.glassProminent` on buttons filled with the theme tint.
-    func companionProminentLabel() -> some View { modifier(CompanionProminentLabel()) }
+    /// Use after `.borderedProminent` or `.glassProminent` on buttons filled with the theme tint or a custom `fill`.
+    func companionProminentLabel(on fill: CompanionRGB? = nil) -> some View {
+        modifier(CompanionProminentLabel(fill: fill))
+    }
 }
 
 /// Toolbar controls use the theme's label color; tint is reserved for the primary action.

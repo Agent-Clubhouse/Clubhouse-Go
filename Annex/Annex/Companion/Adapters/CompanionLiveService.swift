@@ -8,6 +8,20 @@ import ClubhouseTransport
     nonisolated deinit {}
     private var transports: [String: any AnnexTransporting] = [:]
     private var registeredTransportIDs: [String: UUID] = [:]
+    /// The registration whose pairing voice requests for each host are bound to. Cleared synchronously when a
+    /// registration that does not continue that pairing starts registering, before its transport is installed.
+    private var voicePairings: [String: AnnexTransportRegistry.Registration] = [:]
+    /// Hosts with a pairing in progress (see `beginPairing`): no transport is installed for them until it settles.
+    private var pairingHolds: [String: Int] = [:]
+    /// Per host, bumped when a pairing starts and when it ends. A registration read from the registry before a
+    /// pairing (see `pairingSnapshot`) is stale once its host's generation moves and is refused without teardown.
+    private var pairingGenerations: [String: Int] = [:]
+    /// The lease of each installed transport. Retiring it refuses every later call through that transport,
+    /// including from holders outside `transports` (icon fetcher, archive readers, terminals, suspended work).
+    private var transportLeases: [String: CompanionLeasedTransport] = [:]
+    /// Rotated whenever voice's binding for a host is retired, so sessions bound before it are refused even if
+    /// the same registration stays installed. Value tokens only.
+    private var voiceEpochs: [String: UUID] = [:]
     /// Latest per-host admission, independent of foreground/background generations.
     private var registrationIntents: [String: UUID] = [:]
     private var hosts: [String: CompanionHost] = [:]
@@ -24,6 +38,29 @@ import ClubhouseTransport
     private var eventGenerations: [String: UUID] = [:]
     private var refreshTasks: [String: Task<Void, Never>] = [:]
     private var refreshAgain: Set<String> = []
+    /// Hosts whose pending or running refresh loop needs a full pass (capabilities, catch-up, catalog if needed).
+    private var fullRefreshRequested: Set<String> = []
+    /// Hosts that require a REST `projects` + `agents` pass even if a WebSocket snapshot was applied earlier (#1210).
+    private var catalogRefreshRequired: Set<String> = []
+    /// The `snapshotRevision` for which `receive("snapshot")` applied a complete catalog (#1210).
+    private var completeSnapshotRevision: [String: UUID] = [:]
+    /// The `snapshotRevision` already covered by a REST fallback after a pending snapshot stalled past
+    /// `pendingSnapshotWaitBound`, so a late-arriving snapshot for that same revision keeps fresher REST rows (#1210).
+    private var restFallbackSnapshotRevision: [String: UUID] = [:]
+    /// Hosts whose in-flight refresh will still run its `agentState` helper-permission step (#1210).
+    private var refreshIncludesHelperRead: Set<String> = []
+    /// Preserves `takeConnectCapabilities()` across a snapshot token bump on the same connection generation (#1210).
+    private var pendingConnectCapabilities: [String: (generation: UUID, value: AnnexJSON)] = [:]
+    /// Projects that received patched non-lifecycle status events since the last catalog pass (#1210).
+    private var dirtyStatusProjects: [String: Set<String>] = [:]
+    /// Maximum time `refresh(hostID:)` waits for an already-queued or in-flight WebSocket snapshot to finish
+    /// `applyCatalog` before falling back to REST `projects` + `agents` (#1210).
+    /// Chosen to be well above normal `<5 ms` icon-reference updates and brief event-queue stalls (so normal
+    /// connects/reconnects issue zero redundant REST catalog reads) while staying well below connect/test
+    /// timeouts so a stalled icon store or `onNetwork` handler cannot deadlock `.connected`.
+    nonisolated static let pendingSnapshotWaitBound: Duration = .milliseconds(500)
+    /// Waiters suspended in `refresh(hostID:)` until an in-flight/queued WebSocket snapshot finishes `applyCatalog` (#1210).
+    private var snapshotWaiters: [String: [UUID: AsyncStream<Void>.Continuation]] = [:]
     /// A status event the cached catalog row already shows (see `patchCatalogStatus`) needs no catalog read for the
     /// status itself. Its other row fields (model, context, title) may still have moved, so patched status keeps a slow
     /// safety refresh: a full pass at most once per `statusRefreshInterval` per host, counted from the last full pass
@@ -62,6 +99,12 @@ import ClubhouseTransport
     private var dispatcherCatalog: [String: AnnexJSON] = [:]
     /// The Dispatcher's enabled state per host, from capabilities and each `dispatcher:changed`.
     private var dispatcherEnabled: [String: Bool] = [:]
+    /// Whether a live Dispatcher voice call is starting or active per host (`dispatcher.voiceCallActive`).
+    /// Cleared on disconnect, `dropDispatcher`, and host teardown so a stale lock can never stick.
+    private var dispatcherVoiceCallActive: [String: Bool] = [:]
+    /// Monotonic per-host sequence bumped whenever `dispatcherVoiceCallActive` is updated or cleared,
+    /// so an in-flight capabilities read or initial `connectCaps` cannot clobber a newer WebSocket event.
+    private var dispatcherVoiceUpdateSequence: [String: UInt64] = [:]
     /// Hosts whose snapshot says `ptyHost.platform == "win32"`, for matching content roots.
     private var windowsHosts: Set<String> = []
     /// Lightweight references from the last complete snapshot; REST catalog refreshes reuse these.
@@ -73,6 +116,8 @@ import ClubhouseTransport
     /// Grant requests this connection saw resolved or answered, by host. A snapshot read before the answer can't bring
     /// one back; only its `grant_request:opened` (a lasting Allow that couldn't be saved) does. Cleared on reconnect.
     private var resolvedGrantRequests: [String: Set<String>] = [:]
+    /// The latest Dispatcher helper read per host. An older read that lands later is dropped.
+    private var helperPermissionReads: [String: UUID] = [:]
 
     init(iconStore: CompanionIconStore = .shared, appearanceCache: CompanionAppearanceCache = .init()) {
         self.iconStore = iconStore
@@ -146,6 +191,98 @@ import ClubhouseTransport
     /// Membership arrives only over the host's authenticated transport.
     var onNetwork: ((String, AnnexNetworkSnapshot) async -> Void)?
     var onNetworkRefusal: ((String) async -> Void)?
+    /// Voice call events (#1024), already decoded by the voice wire adapter. Text only, never logged.
+    var onVoiceEvent: ((String, CompanionVoiceEvent) -> Void)?
+    /// Group calls (#5189): a live `voice.group.snapshot` event's payload, for the group transport to decode. Never logged.
+    var onVoiceGroupSnapshot: ((String, AnnexJSON) -> Void)?
+    /// A registration for a host whose pairing incarnation changed (a re-pair), before its transport is
+    /// installed. Voice ends that host's call here; an unrelated host or a route-only relocation never calls it.
+    var onVoicePairingReplaced: ((String) -> Void)?
+    /// The pairing a new voice session on this host would start on. Nil while unregistered, retired or held.
+    func voiceBinding(hostID: String) -> CompanionVoicePairingBinding? {
+        guard pairingHolds[hostID] == nil, let registration = voicePairings[hostID],
+              registeredTransportIDs[hostID] != nil else { return nil }
+        return .init(hostID: hostID, incarnation: registration.pairingIncarnation, epoch: voiceEpochs[hostID, default: Self.initialVoiceEpoch])
+    }
+    private static let initialVoiceEpoch = UUID()
+    /// One voice broker request over that host's own authenticated transport, only while the pairing the
+    /// session started on is still current. Checked at send time: a request bound to a replaced pairing
+    /// is refused rather than sent with the new pairing's credential.
+    func voice(binding: CompanionVoicePairingBinding, route: AnnexVoiceRoute, body: Data?) async throws -> AnnexHTTPResponse {
+        guard voiceBinding(hostID: binding.hostID) == binding, let transport = transports[binding.hostID] else {
+            throw AnnexTransportError.credentialMissing
+        }
+        return try await transport.voice(route, body: body)
+    }
+    /// One heartbeat for a voice session, on the event socket of the pairing the session started on, only while
+    /// that pairing is still current (same check as `voice(binding:…)`).
+    func voiceHeartbeat(binding: CompanionVoicePairingBinding, sessionID: String, seq: Int, playbackDrained: Bool = false) async throws {
+        guard voiceBinding(hostID: binding.hostID) == binding, let transport = transports[binding.hostID] else {
+            throw AnnexTransportError.credentialMissing
+        }
+        try await transport.sendVoiceHeartbeat(sessionID: sessionID, seq: seq, playbackDrained: playbackDrained)
+    }
+    /// Whether registering this would replace the installed pairing for its host. The same registration (same
+    /// transport identity) or a route-only relocation of the installed pairing is not a replacement.
+    func replacesVoicePairing(_ registration: AnnexTransportRegistry.Registration) -> Bool {
+        guard let current = voicePairings[registration.host.hostID] else { return true }
+        if current.transportID == registration.transportID { return false }
+        return !registration.continuesPairing(of: current)
+    }
+    /// Ends voice's binding for a host: every session bound before this is refused from now on, and the host's
+    /// call ends. New calls bind to whatever registration is installed next.
+    func retireVoicePairing(hostID: String) {
+        voiceEpochs[hostID] = UUID()
+        onVoicePairingReplaced?(hostID)
+    }
+    /// The shared fail-closed boundary. Synchronously removes the host's installed transport and everything bound
+    /// to it: its lease (so no holder can use it again), its event/refresh work, its identity and voice binding,
+    /// and any in-flight registration for it. The registry may already hold a credential that this transport
+    /// would read at send time for a different pairing, so no route may keep it. The host stays listed until a
+    /// registration is installed.
+    func retireInstalledTransport(hostID: String) {
+        transportLeases.removeValue(forKey: hostID)?.retire()
+        registrationIntents.removeValue(forKey: hostID)
+        invalidateEvents(hostID: hostID)
+        transports.removeValue(forKey: hostID)
+        registeredTransportIDs.removeValue(forKey: hostID)
+        voicePairings.removeValue(forKey: hostID)
+        retireVoicePairing(hostID: hostID)
+        if hosts[hostID] != nil, hosts[hostID]?.connection != .connecting {
+            hosts[hostID]?.connection = .connecting
+            emitHosts()
+        }
+    }
+    /// A pairing for this host is starting. The registry may store a new credential at any point before the new
+    /// registration reaches this service, so the installed transport is retired now and nothing is installed for
+    /// the host (other than by the pairing itself) until `finishPairing`.
+    func beginPairing(hostID: String) {
+        pairingHolds[hostID, default: 0] += 1
+        pairingGenerations[hostID, default: 0] += 1
+        retireInstalledTransport(hostID: hostID)
+    }
+    func isPairing(hostID: String) -> Bool { pairingHolds[hostID] != nil }
+    /// Ends a pairing attempt on every exit path (success, failure, cancellation). Returns true when the committed
+    /// registration is not the one installed: the host is left with no transport and must be re-synchronised from
+    /// the registry, the owner of the committed credential. The caller does that outside the cancelled task.
+    @discardableResult
+    func finishPairing(hostID: String, committed: AnnexTransportRegistry.Registration?) -> Bool {
+        if let count = pairingHolds[hostID] { pairingHolds[hostID] = count > 1 ? count - 1 : nil }
+        pairingGenerations[hostID, default: 0] += 1
+        if let committed, registeredTransportIDs[hostID] == committed.transportID,
+           voicePairings[hostID]?.pairingIncarnation == committed.pairingIncarnation { return false }
+        retireInstalledTransport(hostID: hostID)
+        return true
+    }
+    /// What callers that register registrations read from the registry capture BEFORE that read: a pairing of a
+    /// host that starts or ends after it makes such a registration stale, however long the caller suspends.
+    struct PairingSnapshot: Sendable, Equatable { fileprivate let generations: [String: Int] }
+    func pairingSnapshot() -> PairingSnapshot { .init(generations: pairingGenerations) }
+    /// True when a registration read after `snapshot` may still be installed: no pairing of its host started or
+    /// ended since, and none is in progress.
+    func isCurrent(_ snapshot: PairingSnapshot, hostID: String) -> Bool {
+        pairingHolds[hostID] == nil && snapshot.generations[hostID, default: 0] == pairingGenerations[hostID, default: 0]
+    }
     var registeredHostIDs: Set<String> { Set(transports.keys) }
     func hasRegistration(_ registration: AnnexTransportRegistry.Registration) -> Bool {
         registeredTransportIDs[registration.host.hostID] == registration.transportID &&
@@ -169,36 +306,57 @@ import ClubhouseTransport
 
     /// The optional barrier is scoped to this call (never retained) so tests can hold initial
     /// registration before icon work without blocking an actor thread or changing platform coverage.
-    func register(_ registration: AnnexTransportRegistry.Registration,
-                  beforeIconWork: (@Sendable () async -> Void)? = nil) async {
+    func register(_ registration: AnnexTransportRegistry.Registration, observedBefore snapshot: PairingSnapshot? = nil,
+                  duringPairing: Bool = false, beforeIconWork: (@Sendable () async -> Void)? = nil) async {
+        let id = registration.host.hostID
+        // A registration read from the registry before a pairing of its host started or ended may be the one that
+        // pairing replaced: refuse it, touching nothing, so it can never displace the pairing's registration.
+        if let snapshot, !isCurrent(snapshot, hostID: id) { return }
+        // Synchronously, before any suspension and even for cancelled work: a new pairing incarnation retires
+        // voice's binding to the old one and ends that host's call, so nothing for the old session can go out
+        // over the new pairing. The registry has already committed it; only installing it may be abandoned.
+        if replacesVoicePairing(registration) {
+            if !Task.isCancelled || duringPairing || pairingHolds[id] != nil {
+                retireInstalledTransport(hostID: id)
+            } else {
+                // A cancelled late registration outside any pairing never installs, so it must not tear down a
+                // newer installed transport. It still ends a voice binding it would replace (fail closed).
+                voicePairings.removeValue(forKey: id)
+                retireVoicePairing(hostID: id)
+            }
+        }
         guard !Task.isCancelled else { return }
+        // While a pairing for this host is in progress only that pairing installs a registration.
+        guard duringPairing || pairingHolds[id] == nil else { return }
         // Pairing/restore registration remains authoritative across phase changes. Only cancelled
         // work is abandoned; current suspension decides whether the retained host may connect.
-        let id = registration.host.hostID
         let intent = UUID()
         registrationIntents[id] = intent
         await beforeIconWork?()
         await iconStore.activate(host: id)
         guard !Task.isCancelled, registrationIntents[id] == intent else { return }
-        let transport = registration.transport
+        let transport = CompanionLeasedTransport(registration.transport)
         await iconStore.setFetcher(for: id) { key, _ in
             let response = try await transport.icon(kind: key.kind.rawValue, id: key.id, version: key.version, ifNoneMatch: nil)
             return .init(status: response.status, contentType: response.contentType ?? "", data: response.data,
                          version: CompanionIconMetadata.version(etag: response.etag))
         }
-        guard !Task.isCancelled, registrationIntents[id] == intent else { return }
+        guard !Task.isCancelled, registrationIntents[id] == intent else { transport.retire(); return }
         let appearance = appearanceCache.read()[id]
         if hosts[id] == nil, let appearance {
             iconCatalog[id] = appearance.icons
         }
         await iconStore.setReferences(iconCatalog[id]?.references ?? [], for: id)
-        guard !Task.isCancelled, registrationIntents[id] == intent else { return }
+        guard !Task.isCancelled, registrationIntents[id] == intent else { transport.retire(); return }
         invalidateEvents(hostID: id)
         policyReads = policyReads.filter { $0.key.target.hostID != id }
         quickSpawnReads = quickSpawnReads.filter { $0.key.hostID != id }
         quickSpawnReadGenerations = quickSpawnReadGenerations.filter { $0.key.hostID != id }
-        transports[id] = registration.transport
+        transportLeases.removeValue(forKey: id)?.retire()
+        transportLeases[id] = transport
+        transports[id] = transport
         registeredTransportIDs[id] = registration.transportID
+        voicePairings[id] = registration
         let endpoint = registration.host.endpoint
         var host = hosts[id] ?? .init(id: id, name: "", endpoint: "", connection: .connecting, projects: [])
         if hosts[id] == nil, let appearance { host.theme = appearance.theme }
@@ -208,12 +366,12 @@ import ClubhouseTransport
         host.connection = .connecting
         hosts[id] = host
         emitHosts()
-        guard let generation = await subscribe(to: registration.transport, hostID: id), eventGenerations[id] == generation else { return }
+        guard let generation = await subscribe(to: transport, hostID: id), eventGenerations[id] == generation else { return }
         guard !Task.isCancelled, registrationIntents[id] == intent, !isSuspended else {
             if isSuspended { hosts[id]?.connection = .offline; emitHosts() }
             return
         }
-        do { try await registration.transport.connect() }
+        do { try await transport.connect() }
         catch {
             guard !isSuspended, eventGenerations[id] == generation else { return }
             hosts[id]?.connection = .failed(Self.readableError(error)); emitHosts()
@@ -221,6 +379,8 @@ import ClubhouseTransport
     }
 
     func history(for target: CompanionTarget) async throws -> CompanionHistory {
+        let detailedStart = CompanionDetailedPerformance.begin(); CompanionDetailedPerformance.refresh(.history, .started)
+        defer { CompanionDetailedPerformance.refresh(.history, .completed, since: detailedStart) }
         return try await AnnexTelemetry.shared.measure(.history) {
             let transport = try transport(for: target.hostID)
             let generation = UUID()
@@ -433,6 +593,8 @@ import ClubhouseTransport
         switch error as? AnnexTransportError {
         case .rejected(409, "not_chat", _): return CompanionServiceError.rejected(notChatMessage)
         case .rejected(409, "images_not_supported", _): return CompanionAttachmentError.imagesNotSupported
+        case .rejected(409, "voice_call_active", let message):
+            return CompanionServiceError.voiceCallActive(voiceCallActiveMessage(message))
         case .rejected(413, _, _): return CompanionServiceError.rejected("This image is too large for the computer.")
         case .rejected(415, _, _): return CompanionServiceError.rejected("The computer can't read this image.")
         case .rejected(404, "agent_not_found", _): return CompanionServiceError.rejected("This agent is no longer on your computer.")
@@ -452,7 +614,7 @@ import ClubhouseTransport
                 throw CompanionServiceError.rejected("Refresh the conversation before waking this agent.")
             }
             _ = try await execute(.start(agentID: target.agentID, resume: resume), id: clientCommandID, hostID: target.hostID)
-            await refresh(hostID: target.hostID)
+            await refresh(hostID: target.hostID, forceCatalogRead: true)
 
         }
     }
@@ -718,7 +880,7 @@ import ClubhouseTransport
                                    "name": receipt.result?["name"] ?? .string(agentID), "status": receipt.result?["state"] ?? .string("starting"),
                                    "prompt": .string(request.prompt)]), hostID: request.project.hostID)
         }
-        await refresh(hostID: request.project.hostID)
+        await refresh(hostID: request.project.hostID, forceCatalogRead: true)
         return .init(clientCommandID: request.clientCommandID, agentTarget: agentID.map {
             .init(hostID: request.project.hostID, projectID: request.project.projectID, agentID: $0)
         })
@@ -772,7 +934,7 @@ import ClubhouseTransport
                                       contextWindow: request.contextWindow.map { if case .set(let value) = $0 { .set(value) } else { .clear } })
         let receipt = try await execute(.create(create), id: request.clientCommandID, hostID: request.project.hostID)
         guard let agentID = receipt.result?["agentId"]?.string else { throw CompanionServiceError.uncertain("The computer created the agent but didn't say which one. Check its agent list.") }
-        await refresh(hostID: request.project.hostID)
+        await refresh(hostID: request.project.hostID, forceCatalogRead: true)
         let projectID = receipt.result?["projectId"]?.string ?? request.project.projectID
         return .init(target: .init(hostID: request.project.hostID, projectID: projectID, agentID: agentID),
                      isCreating: receipt.result?["state"]?.string == "creating",
@@ -937,20 +1099,22 @@ import ClubhouseTransport
         guard capabilities[request.hostID]?.supportsHelperRequests == true else {
             throw CompanionServiceError.unavailable("Update Clubhouse on your computer to answer helper requests from your device.")
         }
-        guard !consumedHelperRequests.contains(request.slot) else { throw CompanionServiceError.rejected("This helper request has already been answered.") }
+        guard !consumedHelperRequests.contains(request.requestKey) else { throw CompanionServiceError.rejected("This helper request has already been answered.") }
         let kind: AnnexCommand.Kind = approve ? .helperApprove(requestID: request.id, force: force) : .helperDecline(requestID: request.id)
         let receipt = try await execute(kind, id: clientCommandID, hostID: request.hostID, validateReceipt: false)
         if approve, receipt.status == .rejected, ["no_valid_mapping", "auto_off", "no_candidate"].contains(receipt.error?.code ?? "") {
-            consumedHelperRequests.insert(request.slot)
+            consumedHelperRequests.insert(request.requestKey)
             hosts[request.hostID]?.helperRequests.removeAll { $0.id == request.id }
             emitHosts()
             throw CompanionHelperRequestConsumed(message: Self.rejectionMessage(receipt.error))
         }
         if let error = Self.receiptError(receipt) { throw error }
-        if let warning = CompanionHelperStartWarning(json: receipt.result?["warning"]) { emit(.helperStartWarning(warning)) }
-        // The desktop broadcasts a snapshot without it; drop it now so it can't be answered twice.
+        // The desktop broadcasts a snapshot without it; mark this request instance consumed and drop it now
+        // so neither an in-flight stale snapshot nor a buffered host report can re-enable a duplicate answer (#1237).
+        consumedHelperRequests.insert(request.requestKey)
         hosts[request.hostID]?.helperRequests.removeAll { $0.id == request.id }
         emitHosts()
+        if let warning = CompanionHelperStartWarning(json: receipt.result?["warning"]) { emit(.helperStartWarning(warning)) }
     }
     func answerGrantRequest(_ request: CompanionGrantRequest, answer: CompanionGrantRequest.Answer, clientCommandID: String) async throws {
         try await answerGrantRequest(request, answer: answer, updateMode: nil, clientCommandID: clientCommandID)
@@ -988,6 +1152,92 @@ import ClubhouseTransport
             throw CompanionGrantRequestError.refused(CompanionGrantRequestError.message(code: receipt.error?.code ?? "", message: receipt.error?.message))
         default:
             if let error = Self.receiptError(receipt) { throw error }
+        }
+    }
+    func answerDispatcherHelperPermission(_ permission: CompanionDispatcherHelperPermission, allow: Bool) async throws {
+        guard capabilities[permission.hostID]?.supportsDispatcherHelpers == true else {
+            throw CompanionServiceError.unavailable(CompanionDispatcherHelperPermission.updateDesktop)
+        }
+        // Helpers have no full-review route, so a cut request can't be reviewed here before allowing (#512).
+        guard !allow || permission.canAllow else { throw CompanionServiceError.incompleteRepresentation(CompanionDispatcherHelperPermission.denyOnlyReason) }
+        let desktop = try transport(for: permission.hostID)
+        do {
+            try await desktop.respondToHelperPermission(agentID: permission.agentID, requestID: permission.requestID, allow: allow)
+        } catch let error as AnnexTransportError {
+            switch error {
+            case .rejected(status: 404, code: .some("request_not_found"), message: _):
+                // Answered elsewhere, withdrawn, or the helper ended: drop it and read what still waits.
+                dropDispatcherHelperPermission(permission)
+                scheduleDispatcherHelperPermissionRead(hostID: permission.hostID)
+                throw CompanionGrantRequestError.gone(CompanionGrantRequestError.goneMessage)
+            case .rejected(status: 409, code: .some("incomplete_representation"), message: _):
+                throw CompanionServiceError.incompleteRepresentation(CompanionDispatcherHelperPermission.denyOnlyReason)
+            case .forbidden:
+                // `agent_mismatch`: the request isn't this helper's any more. Read the current list.
+                scheduleDispatcherHelperPermissionRead(hostID: permission.hostID)
+                throw CompanionServiceError.rejected("The computer refused this answer. The request may have changed; check Needs you again.")
+            default:
+                throw CompanionServiceError.rejected(Self.readableError(error))
+            }
+        }
+        dropDispatcherHelperPermission(permission)
+        // The helper may already be waiting on its next request.
+        scheduleDispatcherHelperPermissionRead(hostID: permission.hostID)
+    }
+    private func dropDispatcherHelperPermission(_ permission: CompanionDispatcherHelperPermission) {
+        guard hosts[permission.hostID]?.dispatcherHelperPermissions.contains(where: { $0.slot == permission.slot }) == true else { return }
+        hosts[permission.hostID]?.dispatcherHelperPermissions.removeAll { $0.slot == permission.slot }
+        emitHosts()
+    }
+    private func applyDispatcherHelperPermissions(_ state: AnnexJSON, hostID: String, emit: Bool = true) {
+        guard capabilities[hostID]?.supportsDispatcherHelpers == true else {
+            if hosts[hostID]?.dispatcherHelperPermissions.isEmpty == false {
+                hosts[hostID]?.dispatcherHelperPermissions = []
+                if emit { emitHosts() }
+            }
+            return
+        }
+        let permissions = CompanionDispatcherHelperPermission.list(from: state, hostID: hostID)
+        guard hosts[hostID]?.dispatcherHelperPermissions != permissions else { return }
+        hosts[hostID]?.dispatcherHelperPermissions = permissions
+        if emit { emitHosts() }
+    }
+    /// Dispatcher helpers have no chat: their waiting permission requests come only from the bulk `agentState` read,
+    /// and only when the desktop advertises `agentState.dispatcherHelpers`. Without it the rows are ignored entirely.
+    /// A failed read keeps the last list.
+    private func readDispatcherHelperPermissions(hostID: String) async {
+        guard capabilities[hostID]?.supportsDispatcherHelpers == true else {
+            if hosts[hostID]?.dispatcherHelperPermissions.isEmpty == false {
+                hosts[hostID]?.dispatcherHelperPermissions = []
+                emitHosts()
+            }
+            return
+        }
+        guard !isSuspended, let transport = transports[hostID], let generation = eventGenerations[hostID] else { return }
+        let read = UUID()
+        helperPermissionReads[hostID] = read
+        guard let state = try? await transport.read(.agentState) else { return }
+        guard helperPermissionReads[hostID] == read, eventGenerations[hostID] == generation, !isSuspended, hosts[hostID] != nil,
+              capabilities[hostID]?.supportsDispatcherHelpers == true else { return }
+        helperPermissionReads[hostID] = nil
+        applyDispatcherHelperPermissions(state, hostID: hostID)
+    }
+    /// Hosts with a helper read already scheduled: a burst of permission events coalesces into one read, and an event
+    /// during that read asks for exactly one more after it.
+    private var helperPermissionReadsQueued: [String: Bool] = [:]
+    private func scheduleDispatcherHelperPermissionRead(hostID: String) {
+        guard capabilities[hostID]?.supportsDispatcherHelpers == true else { return }
+        if let again = helperPermissionReadsQueued[hostID] {
+            if !again { helperPermissionReadsQueued[hostID] = true }
+            return
+        }
+        helperPermissionReadsQueued[hostID] = false
+        Task { [weak self] in
+            while let self {
+                await self.readDispatcherHelperPermissions(hostID: hostID)
+                guard self.helperPermissionReadsQueued[hostID] == true else { self.helperPermissionReadsQueued[hostID] = nil; return }
+                self.helperPermissionReadsQueued[hostID] = false
+            }
         }
     }
     func requestAppUpdate(hostID: String, clientCommandID: String) async throws {
@@ -1174,6 +1424,8 @@ import ClubhouseTransport
         }
     }
     func reconnect(hostID: String) async {
+        let detailedStart = CompanionDetailedPerformance.begin(); CompanionDetailedPerformance.refresh(.reconnect, .started)
+        defer { CompanionDetailedPerformance.refresh(.reconnect, .completed, since: detailedStart) }
         guard !Task.isCancelled, !isSuspended, let transport = transports[hostID] else { return }
         invalidateEvents(hostID: hostID)
         let generation = UUID()
@@ -1230,6 +1482,7 @@ import ClubhouseTransport
 
     func remove(hostID: String) {
         registrationIntents.removeValue(forKey: hostID)
+        consumedHelperRequests = consumedHelperRequests.filter { !$0.hasPrefix("\(hostID):") }
         roleOperations = roleOperations.filter { $0.key.hostID != hostID }
         workflowOperations = workflowOperations.filter { $0.key.hostID != hostID }
         policyReads = policyReads.filter { $0.key.target.hostID != hostID }
@@ -1237,8 +1490,10 @@ import ClubhouseTransport
         quickSpawnReadGenerations = quickSpawnReadGenerations.filter { $0.key.hostID != hostID }
         streamDiagnostics.remove(hostID: hostID)
         invalidateEvents(hostID: hostID)
+        transportLeases.removeValue(forKey: hostID)?.retire()
         transports.removeValue(forKey: hostID)
         registeredTransportIDs.removeValue(forKey: hostID)
+        voicePairings.removeValue(forKey: hostID)
         hosts.removeValue(forKey: hostID)
         capabilities.removeValue(forKey: hostID)
         knownCapabilities.remove(hostID)
@@ -1259,6 +1514,8 @@ import ClubhouseTransport
         Task { await iconStore.remove(host: hostID) }
         dispatcherCatalog.removeValue(forKey: hostID)
         dispatcherEnabled.removeValue(forKey: hostID)
+        dispatcherVoiceCallActive.removeValue(forKey: hostID)
+        dispatcherVoiceUpdateSequence.removeValue(forKey: hostID)
         requestedUpdateVersions.removeValue(forKey: hostID)
         appUpdateCheckRevisions = appUpdateCheckRevisions.filter { $0.key.hostID != hostID }
         snapshotEpochs.removeValue(forKey: hostID)
@@ -1272,6 +1529,7 @@ import ClubhouseTransport
         isSuspended = true
         for (id, transport) in Array(transports) {
             invalidateEvents(hostID: id)
+            clearDispatcherVoiceCallActive(hostID: id)
             hosts[id]?.connection = .offline
             emit(.resyncRequired(hostID: id))
             await transport.disconnect()
@@ -1283,8 +1541,11 @@ import ClubhouseTransport
         registrationIntents.removeAll()
         await suspend()
         registrationIntents.removeAll()
+        for lease in transportLeases.values { lease.retire() }
+        transportLeases.removeAll()
         transports.removeAll()
         registeredTransportIDs.removeAll()
+        voicePairings.removeAll()
         capabilities.removeAll()
         savedCommands.removeAll()
         policyReads.removeAll(); policyCommandOwners.removeAll()
@@ -1298,7 +1559,10 @@ import ClubhouseTransport
         projectionOrder.removeAll()
         appUpdateCheckRevisions.removeAll()
         resolvedGrantRequests.removeAll()
+        dispatcherVoiceCallActive.removeAll()
+        dispatcherVoiceUpdateSequence.removeAll()
         for id in hosts.keys {
+            hosts[id]?.dispatcher?.voiceCallActive = false
             hosts[id]?.canUpdateApp = false
             hosts[id]?.canCheckAppUpdate = false
             hosts[id]?.appUpdate = nil
@@ -1307,6 +1571,7 @@ import ClubhouseTransport
             hosts[id]?.controlEpoch = nil
             hosts[id]?.canAnswerGrantRequests = false
             hosts[id]?.grantRequests.removeAll()
+            hosts[id]?.dispatcherHelperPermissions.removeAll()
         }
         emitHosts()
     }
@@ -1357,6 +1622,7 @@ import ClubhouseTransport
         hosts[hostID]?.groupProjectsError = nil
         clearFullReviews(hostID: hostID)
         invalidateProjectionReads(hostID: hostID)
+        clearDispatcherVoiceCallActive(hostID: hostID)
         streamDiagnostics.disconnect(hostID: hostID)
         eventGenerations.removeValue(forKey: hostID)
         eventTasks.removeValue(forKey: hostID)?.cancel()
@@ -1366,6 +1632,10 @@ import ClubhouseTransport
         snapshotWork.removeValue(forKey: hostID)
         pendingCatalogRebuilds.remove(hostID)
         statusPatches.removeValue(forKey: hostID)
+        completeSnapshotRevision.removeValue(forKey: hostID)
+        restFallbackSnapshotRevision.removeValue(forKey: hostID)
+        pendingConnectCapabilities.removeValue(forKey: hostID)
+        signalSnapshotSettled(hostID: hostID)
         cancelRefresh(hostID: hostID)
         cancelHelperLabels(hostID: hostID)
     }
@@ -1373,24 +1643,47 @@ import ClubhouseTransport
     private func cancelRefresh(hostID: String) {
         refreshTasks.removeValue(forKey: hostID)?.cancel()
         refreshAgain.remove(hostID)
+        fullRefreshRequested.remove(hostID)
+        catalogRefreshRequired.remove(hostID)
+        refreshIncludesHelperRead.remove(hostID)
+        dirtyStatusProjects.removeValue(forKey: hostID)
+        signalSnapshotSettled(hostID: hostID)
         trailingStatusRefresh.removeValue(forKey: hostID)?.cancel()
         lastCatalogPass.removeValue(forKey: hostID)
     }
 
     /// The safety refresh after a patched status event (see `statusRefreshInterval`): due one interval after the
-    /// host's last full pass began, or at once when that was longer ago. Any full pass that begins first covers it.
+    /// host's last catalog pass began, or at once when that was longer ago. Refreshes only the projects whose agents
+    /// changed status when the catalog is already loaded (#1210); any full pass that begins first covers it.
     /// Structural events keep `scheduleRefresh`.
-    private func scheduleStatusRefresh(hostID: String) {
+    private func scheduleStatusRefresh(hostID: String, projectIDs: Set<String>) {
+        if projectIDs.isEmpty {
+            fullRefreshRequested.insert(hostID)
+            catalogRefreshRequired.insert(hostID)
+        } else {
+            dirtyStatusProjects[hostID, default: []].formUnion(projectIDs)
+        }
         guard trailingStatusRefresh[hostID] == nil else { return }
         let now = statusRefreshClock.now() // same clock as lastCatalogPass
         guard let last = lastCatalogPass[hostID], now < last + statusRefreshInterval else {
-            scheduleRefresh(hostID: hostID)
+            triggerStatusRefresh(hostID: hostID)
             return
         }
+        let detailedDelay = (last + statusRefreshInterval - now).components
+        CompanionDetailedPerformance.refresh(.safety, .scheduled, delayMilliseconds: CompanionDetailedPerformance.finiteMilliseconds(Double(detailedDelay.seconds) + Double(detailedDelay.attoseconds) / 1e18))
         trailingStatusRefresh[hostID] = statusRefreshClock.timer.after(last + statusRefreshInterval - now) { [weak self] in
             self?.trailingStatusRefresh.removeValue(forKey: hostID)
-            self?.scheduleRefresh(hostID: hostID)
+            self?.triggerStatusRefresh(hostID: hostID)
         }
+    }
+
+    private func triggerStatusRefresh(hostID: String) {
+        CompanionDetailedPerformance.refresh(.safety, .started)
+        let canTarget = !fullRefreshRequested.contains(hostID)
+            && !(dirtyStatusProjects[hostID]?.isEmpty ?? true)
+            && lastCatalog[hostID]?["projects"] != nil
+            && hosts[hostID]?.connection == .connected
+        scheduleRefresh(hostID: hostID, full: !canTarget, requireCatalogRead: !canTarget)
     }
 
     private func subscribe(to transport: any AnnexTransporting, hostID: String) async -> UUID? {
@@ -1401,8 +1694,16 @@ import ClubhouseTransport
         guard eventGenerations[hostID] == generation else { return nil }
         eventTasks[hostID] = Task { [weak self] in
             do {
+                var sawFirstEvent = false
                 for try await event in stream {
                     guard !Task.isCancelled, self?.eventGenerations[hostID] == generation else { return }
+                    // `AnnexTransport.events()` replays its pre-connect `.disconnected` state before
+                    // `register`/`reconnect` calls `connect()`. Ignore only that leading replay so startup and
+                    // reconnect do not transiently broadcast `.offline` and a spurious `.resyncRequired` (#1179).
+                    if !sawFirstEvent {
+                        sawFirstEvent = true
+                        if case .connection(.disconnected) = event { continue }
+                    }
                     self?.enqueue(event, hostID: hostID, generation: generation)
                 }
                 await self?.eventDrainTasks[hostID]?.value
@@ -1447,6 +1748,15 @@ import ClubhouseTransport
             if envelope.type == "snapshot" {
                 let token = projectionOrder[hostID]?.token
                 guard projectionOrder[hostID, default: .init()].admitSnapshot(envelope) else { return }
+                if envelope.payload != nil {
+                    // A freshly admitted WebSocket snapshot with a payload supersedes an earlier REST catalog request;
+                    // if it turns out to be incomplete, receive("snapshot") schedules a full REST fallback (#1210).
+                    catalogRefreshRequired.remove(hostID)
+                } else {
+                    // A payload-less snapshot cannot populate the catalog; force a REST fallback (#1210).
+                    completeSnapshotRevision.removeValue(forKey: hostID)
+                    scheduleRefresh(hostID: hostID, requireCatalogRead: true)
+                }
                 if token != projectionOrder[hostID]?.token {
                     clearFullReviews(hostID: hostID)
                     retireProjectionReads(hostID: hostID)
@@ -1509,6 +1819,7 @@ import ClubhouseTransport
             return
         }
         invalidateEvents(hostID: hostID)
+        clearDispatcherVoiceCallActive(hostID: hostID)
         hosts[hostID]?.connection = .failed(Self.readableError(error))
         emit(.resyncRequired(hostID: hostID))
         emitHosts()
@@ -1525,6 +1836,7 @@ import ClubhouseTransport
         cancelRefresh(hostID: hostID)
         clearFullReviews(hostID: hostID)
         invalidateProjectionReads(hostID: hostID)
+        clearDispatcherVoiceCallActive(hostID: hostID)
         streamDiagnostics.disconnect(hostID: hostID)
         beginSynchronizing(hostID: hostID)
         needsCatchUp.insert(hostID)
@@ -1542,17 +1854,27 @@ import ClubhouseTransport
 
     // Catalog reads must not stall consumption of the bounded transport stream.
     // Coalesce bursts into one active read plus at most one follow-up refresh.
-    private func scheduleRefresh(hostID: String) {
+    private func scheduleRefresh(hostID: String, full: Bool = true, requireCatalogRead: Bool = false) {
+        CompanionDetailedPerformance.refresh(full ? .fullCatalog : .dirtyProject, .scheduled)
+        if full { fullRefreshRequested.insert(hostID) }
+        if requireCatalogRead { catalogRefreshRequired.insert(hostID) }
         guard let generation = eventGenerations[hostID], !isSuspended else { return }
         guard refreshTasks[hostID] == nil else { refreshAgain.insert(hostID); return }
         refreshTasks[hostID] = Task { [weak self] in
             repeat {
                 self?.refreshAgain.remove(hostID)
                 guard !Task.isCancelled, self?.eventGenerations[hostID] == generation else { return }
-                // This pass reads every row after the patches applied so far, so it stands in for their safety refresh.
-                if let self { self.lastCatalogPass[hostID] = self.statusRefreshClock.now() }
-                self?.trailingStatusRefresh.removeValue(forKey: hostID)?.cancel()
-                await self?.refresh(hostID: hostID)
+                let runFull = self?.fullRefreshRequested.remove(hostID) != nil
+                if runFull {
+                    await self?.refresh(hostID: hostID)
+                } else {
+                    if let self { self.lastCatalogPass[hostID] = self.statusRefreshClock.now() }
+                    self?.trailingStatusRefresh.removeValue(forKey: hostID)?.cancel()
+                    let projectIDs = Array(self?.dirtyStatusProjects.removeValue(forKey: hostID) ?? []).sorted()
+                    if !projectIDs.isEmpty {
+                        await self?.refreshDirtyProjects(hostID: hostID, projectIDs: projectIDs)
+                    }
+                }
                 guard !Task.isCancelled, self?.eventGenerations[hostID] == generation else { return }
             } while self?.refreshAgain.contains(hostID) == true
             self?.refreshTasks.removeValue(forKey: hostID)
@@ -1560,7 +1882,7 @@ import ClubhouseTransport
     }
 
     private func execute(_ kind: AnnexCommand.Kind, id: String, hostID: String, validateReceipt: Bool = true, expectedEpoch: String? = nil) async throws -> AnnexCommandReceipt {
-        guard let caps = capabilities[hostID] else { throw CompanionServiceError.unavailable("This computer does not support mobile control. Update Clubhouse on computer and reconnect.") }
+        guard let caps = capabilities[hostID] else { throw CompanionServiceError.unavailable("This computer does not support mobile control. Update Clubhouse on your computer and reconnect.") }
         let key = CompanionCommandKey(hostID: hostID, commandID: id)
         guard !expiredCommandIDs.contains(key) else {
             throw CompanionServiceError.uncertain("The computer restarted. Refresh the conversation to check the previous command.")
@@ -1580,6 +1902,9 @@ import ClubhouseTransport
         catch let error as CompanionAttachmentError { throw error }
         catch AnnexTransportError.rejected(_, "incomplete_representation", let message) {
             throw CompanionServiceError.incompleteRepresentation(message ?? "Fetch and review this request again before allowing it.")
+        }
+        catch AnnexTransportError.rejected(_, "voice_call_active", let message) {
+            throw CompanionServiceError.voiceCallActive(Self.voiceCallActiveMessage(message))
         }
         catch AnnexTransportError.commandOutcomeUnknown { throw CompanionServiceError.uncertain("The computer may have received this command, but its reply was lost.") }
         catch { throw CompanionServiceError.rejected(Self.readableError(error)) }
@@ -1601,6 +1926,7 @@ import ClubhouseTransport
         case .rejected:
             switch receipt.error?.code {
             case "incomplete_representation": return CompanionServiceError.incompleteRepresentation(rejectionMessage(receipt.error))
+            case "voice_call_active": return CompanionServiceError.voiceCallActive(rejectionMessage(receipt.error))
             case "attachment_unavailable": return CompanionAttachmentError.attachmentUnavailable
             case "images_not_supported": return CompanionAttachmentError.imagesNotSupported
             case "not_chat" where attachmentCount > 0: return CompanionServiceError.rejected(notChatMessage)
@@ -1610,6 +1936,9 @@ import ClubhouseTransport
         }
     }
     /// Refusals branch on the code. The desktop's message is a sentence only for some codes; otherwise it is the code itself.
+    nonisolated static func voiceCallActiveMessage(_ message: String?) -> String {
+        CompanionAgentCommandError.message(code: "voice_call_active", message: message) ?? CompanionDispatcher.voiceCallActiveRefusal
+    }
     nonisolated static func rejectionMessage(_ failure: AnnexCommandReceipt.Failure?) -> String {
         guard let failure else { return "The computer rejected this command." }
         if failure.code == "too_large" { return "The computer rejected this command because it is too large." }
@@ -1638,9 +1967,12 @@ import ClubhouseTransport
     private func receive(_ event: AnnexTransportEvent, hostID: String) async {
         switch event {
         case .connection(let state):
+            CompanionDetailedPerformance.connection(state)
+            if state == .connecting { CompanionVoiceWire.connectionChanged(hostID: hostID) }
             if state != .connected {
                 streamDiagnostics.disconnect(hostID: hostID)
                 clearFullReviews(hostID: hostID)
+                clearDispatcherVoiceCallActive(hostID: hostID)
                 // The subscription's initial disconnected report may drain after
                 // connect has begun. It does not retire a read of this first session.
                 if state != .connecting, hosts[hostID]?.connection != .connecting {
@@ -1686,26 +2018,44 @@ import ClubhouseTransport
         case .resyncRequired(let reason):
             retireRemoteReads(hostID: hostID)
             clearFullReviews(hostID: hostID)
+            clearDispatcherVoiceCallActive(hostID: hostID)
             if reason == .serverRestart { projectionOrder[hostID]?.resetChats() }
             invalidateProjectionReads(hostID: hostID)
             // The next snapshot is whole; events missed since may have reopened a request.
             beginSynchronizing(hostID: hostID)
             emit(.resyncRequired(hostID: hostID)); emitHosts()
             needsCatchUp.insert(hostID)
-            scheduleRefresh(hostID: hostID)
+            scheduleRefresh(hostID: hostID, requireCatalogRead: !hasPendingSnapshot(hostID: hostID))
             // Store keeps active conversations blocked until its history is refreshed.
         case .message(let envelope):
-            guard projectionOrder[hostID]?.matches(envelope) != false else { return }
-            guard let payload = envelope.payload else { return }
+            let detailedUpdate = CompanionDetailedPerformance.beginUpdate(envelope,
+                target: envelope.payload?["agentId"]?.string.flatMap { self.target(agentID: $0, hostID: hostID) })
+            defer { CompanionDetailedPerformance.endUpdate(detailedUpdate) }
+            guard projectionOrder[hostID]?.matches(envelope) != false else {
+                if envelope.type == "snapshot" { signalSnapshotSettled(hostID: hostID) }
+                return
+            }
+            guard let payload = envelope.payload else {
+                if envelope.type == "snapshot" {
+                    completeSnapshotRevision.removeValue(forKey: hostID)
+                    scheduleRefresh(hostID: hostID, requireCatalogRead: true)
+                    signalSnapshotSettled(hostID: hostID)
+                }
+                return
+            }
             switch envelope.type {
             case "network:changed":
                 if let snapshot = try? payload.decode(AnnexNetworkSnapshot.self) {
                     await onNetwork?(hostID, snapshot)
                 }
             case "snapshot":
+                let performanceSnapshotStart = CompanionPerformance.begin(), performanceSnapshotFence = AnnexDiagnosticsCaptureFence.capture()
                 let work = UUID()
                 snapshotWork[hostID] = work
-                defer { if snapshotWork[hostID] == work { snapshotWork.removeValue(forKey: hostID) } }
+                defer {
+                    if snapshotWork[hostID] == work { snapshotWork.removeValue(forKey: hostID) }
+                    signalSnapshotSettled(hostID: hostID)
+                }
                 applyGroupProjects(payload["groupProjects"], hostID: hostID)
                 applyProjectLinks(payload, hostID: hostID)
                 applyDispatcherPresence(payload["dispatcherPresence"], hostID: hostID)
@@ -1717,14 +2067,42 @@ import ClubhouseTransport
                 if payload["ptyHost"]?["platform"]?.string == "win32" { windowsHosts.insert(hostID) } else { windowsHosts.remove(hostID) }
                 let generation = eventGenerations[hostID]
                 let token = projectionOrder[hostID]?.token
+                let performanceFirstSegment = CompanionPerformance.synchronousActivity(.snapshotApply, since: performanceSnapshotStart)
                 let icons = await (iconCatalog[hostID] ?? .init()).applyingSnapshot(envelope, host: hostID, store: iconStore)
                 guard eventGenerations[hostID] == generation, projectionOrder[hostID]?.token == token, hosts[hostID] != nil else { return }
+                let performanceSnapshotResume = CompanionPerformance.begin()
                 iconCatalog[hostID] = icons
                 hosts[hostID]?.snapshotTruncationNotice = CompanionIconCatalog.omissionNotice(envelope)
-                statusPatches.removeValue(forKey: hostID)
-                applyCatalog(payload, hostID: hostID)
+                let currentRevision = projectionOrder[hostID]?.snapshotRevision
+                let alreadyCoveredByRest = currentRevision != nil
+                    && restFallbackSnapshotRevision[hostID] == currentRevision
+                    && hosts[hostID]?.hasLoadedCatalog == true
+                if alreadyCoveredByRest {
+                    // A REST fallback already applied a fresher catalog for this `snapshotRevision` after
+                    // the pending-snapshot bound expired; keep those project/agent rows intact while
+                    // refreshing icons and snapshot-only metadata (#1210).
+                    if let existingCatalog = lastCatalog[hostID] {
+                        applyCatalog(existingCatalog, hostID: hostID)
+                    }
+                    catalogRefreshRequired.remove(hostID)
+                } else {
+                    statusPatches.removeValue(forKey: hostID)
+                    let completeCatalog = applyCatalog(payload, hostID: hostID)
+                    if completeCatalog {
+                        if let currentRevision {
+                            completeSnapshotRevision[hostID] = currentRevision
+                        }
+                        catalogRefreshRequired.remove(hostID)
+                        dirtyStatusProjects.removeValue(forKey: hostID)
+                        lastCatalogPass[hostID] = statusRefreshClock.now()
+                        trailingStatusRefresh.removeValue(forKey: hostID)?.cancel()
+                    } else {
+                        completeSnapshotRevision.removeValue(forKey: hostID)
+                        scheduleRefresh(hostID: hostID, requireCatalogRead: true)
+                    }
+                }
                 // Only the WebSocket snapshot lists helper requests; a REST refresh keeps the last list.
-                if let requests = payload["helperRequests"] { hosts[hostID]?.helperRequests = Self.helperRequests(from: requests, hostID: hostID).filter { !consumedHelperRequests.contains($0.slot) } }
+                if let requests = payload["helperRequests"] { hosts[hostID]?.helperRequests = Self.helperRequests(from: requests, hostID: hostID).filter { !consumedHelperRequests.contains($0.requestKey) } }
                 hosts[hostID]?.helperRoutingRevision = payload["helperRoutingRevision"]?.string
                 // Sent only after the desktop's one-time migration; without it the phone keeps its own pins.
                 hosts[hostID]?.projectState = CompanionProjectState.map(from: payload["projectState"])
@@ -1738,6 +2116,18 @@ import ClubhouseTransport
                     appearanceCache.remember(hostID: hostID, theme: theme, icons: icons)
                 }
                 emitHosts()
+                // Mark this snapshot's catalog work settled before awaiting any optional dispatcher settings HTTP read,
+                // so a waiting `refresh(hostID:)` can advance immediately once `applyCatalog` + `helperRequests` are live (#1210).
+                if snapshotWork[hostID] == work { snapshotWork.removeValue(forKey: hostID) }
+                signalSnapshotSettled(hostID: hostID)
+                // If an active refresh pass will still read agentState (for catch-up and/or helper permissions),
+                // let that single pass update helper permissions instead of issuing a duplicate read (#1210).
+                if !refreshIncludesHelperRead.contains(hostID) {
+                    scheduleDispatcherHelperPermissionRead(hostID: hostID)
+                }
+                let detailedApplyDuration = performanceFirstSegment + CompanionPerformance.synchronousActivity(.snapshotApply, since: performanceSnapshotResume)
+                if AnnexDiagnosticsCaptureFence.isCurrent(performanceSnapshotFence) { AnnexPerformanceIngress.shared.snapshotApplied(nanoseconds: detailedApplyDuration) }
+                CompanionDetailedPerformance.snapshotApplied(detailedUpdate, nanoseconds: detailedApplyDuration)
                 if dispatcherChanged { await refreshDispatcherSettings(hostID: hostID) }
             case "project-links:changed":
                 applyProjectLinks(payload, hostID: hostID)
@@ -1773,11 +2163,11 @@ import ClubhouseTransport
                     buffers[target]?.append(event)
                     bufferHostSequences[target, default: []].append(envelope.seq)
                 } else {
-                    project(event, target: target, hostSequence: envelope.seq, alreadyAdmitted: true)
+                    project(event, target: target, hostSequence: envelope.seq, alreadyAdmitted: true, performanceReceipt: envelope.performanceReceipt)
                 }
             case "agent:spawned":
                 rememberQuick(payload, hostID: hostID)
-                scheduleRefresh(hostID: hostID)
+                scheduleRefresh(hostID: hostID, requireCatalogRead: true)
             case "agent:status", "agent:completed":
                 // Read before anything below patches it: the status the row showed until this event.
                 let previousStatus = Self.statusAgentID(payload).flatMap { cachedStatus(agentID: $0, hostID: hostID) }
@@ -1805,19 +2195,40 @@ import ClubhouseTransport
                 // completion can change more than the status (a quick agent's exit), and an agent with no cached row
                 // has nothing to patch: both refresh at once. So does a lifecycle change (waking, sleeping, failing,
                 // starting), which moves row fields a status patch can't fill: execution mode, session.
-                let patched = envelope.type == "agent:status" && patchCatalogStatus(payload, hostID: hostID)
+                let patchedProjects = envelope.type == "agent:status" ? patchCatalogStatus(payload, hostID: hostID) : nil
                 let lifecycle = Self.crossesLifecycle(from: previousStatus, to: payload["status"]?.string)
-                if patched && !lifecycle { scheduleStatusRefresh(hostID: hostID) } else { scheduleRefresh(hostID: hostID) }
-            case "agent:deleted": scheduleRefresh(hostID: hostID)
+                if let patchedProjects, !lifecycle {
+                    scheduleStatusRefresh(hostID: hostID, projectIDs: patchedProjects)
+                } else {
+                    scheduleRefresh(hostID: hostID, requireCatalogRead: true)
+                }
+            case "agent:deleted": scheduleRefresh(hostID: hostID, requireCatalogRead: true)
             case "dispatcher:changed":
-                applyDispatcherChange(enabled: payload["enabled"].boolValue == true,
-                                      agentID: payload["agentId"]?.string, agent: payload["agent"], hostID: hostID)
-                scheduleRefresh(hostID: hostID)
-                await refreshDispatcherSettings(hostID: hostID, force: true)
+                let structuralChange = applyDispatcherChange(
+                    enabled: payload["enabled"].boolValue == true,
+                    agentID: payload["agentId"]?.string,
+                    agent: payload["agent"],
+                    voiceCallActive: payload["voiceCallActive"]?.boolOrNil,
+                    hostID: hostID
+                )
+                if structuralChange {
+                    scheduleRefresh(hostID: hostID, requireCatalogRead: true)
+                    await refreshDispatcherSettings(hostID: hostID, force: true)
+                }
             case "dispatcher:presence":
                 applyDispatcherPresence(payload, hostID: hostID)
                 emitHosts()
-            default: break
+            case "permission:request", "permission:response":
+                // A Dispatcher helper's requests are known only from `agentState`; read it again.
+                scheduleDispatcherHelperPermissionRead(hostID: hostID)
+            default:
+                // Replayed voice events describe a call that may be long over; only live ones count.
+                if envelope.replayed == true { break }
+                if CompanionVoiceGroupWire.isSnapshotEvent(envelope.type) {
+                    onVoiceGroupSnapshot?(hostID, payload)
+                } else if let event = CompanionVoiceWire.event(type: envelope.type, payload: payload) {
+                    onVoiceEvent?(hostID, event)
+                }
             }
         }
     }
@@ -1829,21 +2240,74 @@ import ClubhouseTransport
         } == true
     }
 
-    private func refresh(hostID: String) async {
+    private func signalSnapshotSettled(hostID: String) {
+        guard let waiters = snapshotWaiters.removeValue(forKey: hostID) else { return }
+        for continuation in waiters.values { continuation.finish() }
+    }
+
+    /// Waits for queued/in-flight WebSocket snapshot work to settle before deciding whether a REST catalog
+    /// read is needed, bounded by `timeout` so a stalled icon store or `onNetwork` callback falls back to
+    /// REST instead of blocking `.connected` indefinitely (#1210).
+    private func waitForPendingSnapshot(hostID: String, generation: UUID, timeout: Duration) async {
+        guard hasPendingSnapshot(hostID: hostID), eventGenerations[hostID] == generation, !isSuspended else { return }
+        let id = UUID()
+        let stream = AsyncStream<Void> { continuation in
+            snapshotWaiters[hostID, default: [:]][id] = continuation
+            continuation.onTermination = { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.snapshotWaiters[hostID]?.removeValue(forKey: id)
+                }
+            }
+        }
+        if !hasPendingSnapshot(hostID: hostID) {
+            snapshotWaiters[hostID]?.removeValue(forKey: id)?.finish()
+            return
+        }
+        let timer = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: timeout)
+            self?.snapshotWaiters[hostID]?.removeValue(forKey: id)?.finish()
+        }
+        defer { timer.cancel() }
+        for await _ in stream {}
+    }
+
+    private func refresh(hostID: String, forceCatalogRead: Bool = false) async {
+        let detailedStart = CompanionDetailedPerformance.begin(); CompanionDetailedPerformance.refresh(.fullCatalog, .started)
+        defer { CompanionDetailedPerformance.refresh(.fullCatalog, .completed, since: detailedStart) }
         guard let transport = transports[hostID], let generation = eventGenerations[hostID], !isSuspended else { return }
+        if forceCatalogRead { catalogRefreshRequired.insert(hostID) }
+        refreshIncludesHelperRead.insert(hostID)
+        defer { refreshIncludesHelperRead.remove(hostID) }
         let readToken = historyReadTokens[hostID]
         let hostToken = projectionOrder[hostID]?.token
         var refreshToken = hostToken
+        let voiceSeqBeforeRead = dispatcherVoiceUpdateSequence[hostID] ?? 0
+        let priorEpoch = capabilities[hostID]?.epoch
         do {
             // A connection's first pass reuses the document the connect itself just read (#1097).
-            let connectCaps = await transport.takeConnectCapabilities()
+            let connectCaps: AnnexJSON?
+            if let saved = pendingConnectCapabilities.removeValue(forKey: hostID), saved.generation == generation {
+                connectCaps = saved.value
+            } else {
+                connectCaps = await transport.takeConnectCapabilities()
+            }
             let rawCaps: AnnexJSON? = if let connectCaps { connectCaps } else { try? await transport.read(.capabilities) }
             guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
-            guard projectionOrder[hostID]?.token == hostToken else { refreshAgain.insert(hostID); return }
+            guard projectionOrder[hostID]?.token == hostToken else {
+                if let connectCaps { pendingConnectCapabilities[hostID] = (generation, connectCaps) }
+                fullRefreshRequested.insert(hostID)
+                refreshAgain.insert(hostID)
+                return
+            }
             let headerClient = await transport.desktopClientInfo()
             let desktopClient = (try? rawCaps?["client"]?.decode(AnnexPeerClientInfo.self)) ?? headerClient
             guard eventGenerations[hostID] == generation else { return }
-            guard projectionOrder[hostID]?.token == hostToken else { refreshAgain.insert(hostID); return }
+            guard projectionOrder[hostID]?.token == hostToken else {
+                if let connectCaps { pendingConnectCapabilities[hostID] = (generation, connectCaps) }
+                fullRefreshRequested.insert(hostID)
+                refreshAgain.insert(hostID)
+                return
+            }
             hosts[hostID]?.desktopClient = desktopClient
             emitHosts()
             let newCapabilities = rawCaps == nil ? capabilities[hostID]
@@ -1907,6 +2371,7 @@ import ClubhouseTransport
                 hosts[hostID]?.providerStartV2 = newCapabilities?.supportsProviderStartV2 == true ? newCapabilities?.providerStartV2 : nil
                 hosts[hostID]?.canAnswerHelperRequests = newCapabilities?.supportsHelperRequests == true
                 hosts[hostID]?.canAnswerGrantRequests = newCapabilities?.supportsGrantRequests == true
+                if newCapabilities?.supportsDispatcherHelpers != true { hosts[hostID]?.dispatcherHelperPermissions = [] }
                 hosts[hostID]?.canSyncProjectState = newCapabilities?.supportsProjectState == true
                 hosts[hostID]?.canSyncLinkedProjectState = newCapabilities?.supportsLinkedProjectState == true
                 hosts[hostID]?.canLinkProjects = newCapabilities?.supportsProjectLinks == true
@@ -1937,9 +2402,23 @@ import ClubhouseTransport
                 hosts[hostID]?.terminal = Self.terminalSupport(newCapabilities)
                 if let dispatcher = newCapabilities?.dispatcher, newCapabilities?.supportsDispatcher == true {
                     dispatcherEnabled[hostID] = dispatcher.enabled
-                    if !dispatcher.enabled { dropDispatcher(hostID: hostID) }
+                    if !dispatcher.enabled {
+                        dropDispatcher(hostID: hostID)
+                    } else if connectCaps != nil {
+                        if dispatcherVoiceCallActive[hostID] == nil,
+                           (dispatcherVoiceUpdateSequence[hostID] ?? 0) == voiceSeqBeforeRead {
+                            dispatcherVoiceCallActive[hostID] = dispatcher.voiceCallActive
+                        }
+                    } else if (dispatcherVoiceUpdateSequence[hostID] ?? 0) == voiceSeqBeforeRead
+                                || priorEpoch != newCapabilities?.epoch {
+                        dispatcherVoiceCallActive[hostID] = dispatcher.voiceCallActive
+                    }
+                    if hosts[hostID]?.dispatcher != nil {
+                        hosts[hostID]?.dispatcher = dispatcherState(hostID: hostID, icons: iconCatalog[hostID]?.agents, meta: nil)
+                    }
                 } else {
                     dispatcherEnabled[hostID] = nil
+                    clearDispatcherVoiceCallActive(hostID: hostID)
                     dropDispatcher(hostID: hostID)
                 }
                 if let routes = try? rawCaps?["routes"]?.decode(AnnexCapabilities.Routes.self) { onRoutes?(hostID, routes) }
@@ -1956,48 +2435,184 @@ import ClubhouseTransport
             if newCapabilities?.supportsNetwork == true {
                 let raw = try? await transport.read(.network)
                 guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
-                guard projectionOrder[hostID]?.token == networkToken else { refreshAgain.insert(hostID); return }
+                guard projectionOrder[hostID]?.token == networkToken else { fullRefreshRequested.insert(hostID); refreshAgain.insert(hostID); return }
                 if let snapshot = try? raw?.decode(AnnexNetworkSnapshot.self) {
                     await onNetwork?(hostID, snapshot)
                     guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
-                    guard projectionOrder[hostID]?.token == networkToken else { refreshAgain.insert(hostID); return }
+                    guard projectionOrder[hostID]?.token == networkToken else { fullRefreshRequested.insert(hostID); refreshAgain.insert(hostID); return }
                 }
             }
             refreshToken = projectionOrder[hostID]?.token
-            let snapshotRevision = projectionOrder[hostID]?.snapshotRevision
-            let patchMark = statusPatchSequence
-            let rawProjects = try await transport.read(.projects)
-            let projects = rawProjects["projects"] ?? rawProjects
-            let agents = try await Self.readAgents(Optional(projects).arrayValue, transport: transport)
-            guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
-            guard projectionOrder[hostID]?.token == refreshToken else { refreshAgain.insert(hostID); return }
-            if projectionOrder[hostID]?.snapshotRevision == snapshotRevision, !hasPendingSnapshot(hostID: hostID) {
-                // Status events that arrived during the read are newer than it; older ones it already reflects.
-                let newer = (statusPatches[hostID] ?? [:]).filter { $0.value.sequence > patchMark }
-                statusPatches[hostID] = newer
-                var catalog: AnnexJSON = .object(["projects": projects, "agents": .object(agents), "quickAgents": quickCatalog[hostID] ?? .object([:])])
-                for (agentID, patch) in newer.sorted(by: { $0.value.sequence < $1.value.sequence }) {
-                    catalog = Self.patching(catalog, agentID: agentID, fields: patch.fields) ?? catalog
+            // Never mark the host `.connected` before a queued/in-flight WebSocket snapshot finishes
+            // `applyCatalog`, so cold-launch preference pruning and notice reconciliation never see an
+            // empty catalog (#1210). Also wait on forced reads so pre-command snapshots drain first,
+            // bounded by `pendingSnapshotWaitBound` so a stalled icon actor falls back to REST cleanly.
+            let snapshotWaitDeadline = ContinuousClock.now + Self.pendingSnapshotWaitBound
+            while hasPendingSnapshot(hostID: hostID) {
+                let remaining = snapshotWaitDeadline - ContinuousClock.now
+                guard remaining > .zero else { break }
+                await waitForPendingSnapshot(hostID: hostID, generation: generation, timeout: remaining)
+                guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
+                guard projectionOrder[hostID]?.token == refreshToken else {
+                    fullRefreshRequested.insert(hostID)
+                    refreshAgain.insert(hostID)
+                    return
                 }
-                applyCatalog(catalog, hostID: hostID)
             }
+            let snapshotRevision = projectionOrder[hostID]?.snapshotRevision
+            // Only skip REST `projects` + `agents` once a complete WebSocket snapshot (or prior REST fallback)
+            // has already covered this exact `snapshotRevision` and no caller/event requires a REST pass (#1210).
+            let snapshotCoversCatalog = !forceCatalogRead
+                && !catalogRefreshRequired.contains(hostID)
+                && hosts[hostID]?.hasLoadedCatalog == true
+                && snapshotRevision != nil
+                && (completeSnapshotRevision[hostID] == snapshotRevision
+                    || restFallbackSnapshotRevision[hostID] == snapshotRevision)
+            if !snapshotCoversCatalog {
+                // Only clear dirty status projects and trailing safety refresh when a full REST pass actually runs.
+                lastCatalogPass[hostID] = statusRefreshClock.now()
+                trailingStatusRefresh.removeValue(forKey: hostID)?.cancel()
+                dirtyStatusProjects.removeValue(forKey: hostID)
+                let patchMark = statusPatchSequence
+                AnnexPerformanceIngress.shared.restRefresh()
+                let rawProjects = try await transport.read(.projects)
+                let projects = rawProjects["projects"] ?? rawProjects
+                let agents = try await Self.readAgents(Optional(projects).arrayValue, transport: transport)
+                guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
+                guard projectionOrder[hostID]?.token == refreshToken else { fullRefreshRequested.insert(hostID); refreshAgain.insert(hostID); return }
+                let timedOutPendingSnapshot = hasPendingSnapshot(hostID: hostID) && ContinuousClock.now >= snapshotWaitDeadline
+                if projectionOrder[hostID]?.snapshotRevision == snapshotRevision,
+                   (forceCatalogRead || !hasPendingSnapshot(hostID: hostID) || hosts[hostID]?.hasLoadedCatalog != true || timedOutPendingSnapshot) {
+                    catalogRefreshRequired.remove(hostID)
+                    // Status events that arrived during the read are newer than it; older ones it already reflects.
+                    let newer = (statusPatches[hostID] ?? [:]).filter { $0.value.sequence > patchMark }
+                    statusPatches[hostID] = newer
+                    var catalog: AnnexJSON = .object(["projects": projects, "agents": .object(agents), "quickAgents": quickCatalog[hostID] ?? .object([:])])
+                    for (agentID, patch) in newer.sorted(by: { $0.value.sequence < $1.value.sequence }) {
+                        catalog = Self.patching(catalog, agentID: agentID, fields: patch.fields) ?? catalog
+                    }
+                    applyCatalog(catalog, hostID: hostID)
+                    // Record that a fresher REST catalog already covered this stalled `snapshotRevision` so a
+                    // late-arriving snapshot for the same revision does not regress rows or double-apply (#1210).
+                    if let snapshotRevision, hasPendingSnapshot(hostID: hostID) {
+                        restFallbackSnapshotRevision[hostID] = snapshotRevision
+                    }
+                }
+            }
+            let helperReadToken: UUID? = (needsCatchUp.contains(hostID) && newCapabilities?.supportsDispatcherHelpers == true) ? UUID() : nil
+            if let helperReadToken { helperPermissionReads[hostID] = helperReadToken }
+            var refreshedAgentState: AnnexJSON?
+            var catchUpAttemptedAgentState = false
             if needsCatchUp.contains(hostID) {
                 // A failed catch-up keeps the catalog's statuses and runs again on the next refresh.
-                let caughtUp = (try? await catchUp(hostID: hostID, transport: transport)) != nil
-                guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
-                guard projectionOrder[hostID]?.token == refreshToken else { refreshAgain.insert(hostID); return }
-                if caughtUp { needsCatchUp.remove(hostID) }
+                catchUpAttemptedAgentState = projections.keys.contains { $0.hostID == hostID } && capabilities[hostID]?.supportsAgentState == true
+                do {
+                    let state = try await catchUp(hostID: hostID, transport: transport)
+                    guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
+                    guard projectionOrder[hostID]?.token == refreshToken else { fullRefreshRequested.insert(hostID); refreshAgain.insert(hostID); return }
+                    needsCatchUp.remove(hostID)
+                    refreshedAgentState = state
+                } catch {
+                    guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
+                    guard projectionOrder[hostID]?.token == refreshToken else { fullRefreshRequested.insert(hostID); refreshAgain.insert(hostID); return }
+                    if let helperReadToken, helperPermissionReads[hostID] == helperReadToken {
+                        helperPermissionReads[hostID] = nil
+                    }
+                }
             }
-            guard projectionOrder[hostID]?.token == refreshToken else { refreshAgain.insert(hostID); return }
+            // Any snapshot arriving after this point should schedule its own helper-permission read.
+            refreshIncludesHelperRead.remove(hostID)
+            if newCapabilities?.supportsDispatcherHelpers == true {
+                if let state = refreshedAgentState {
+                    // Apply catchUp's agentState response only if no newer live permission:request read superseded it (#1210).
+                    if let helperReadToken, helperPermissionReads[hostID] == helperReadToken {
+                        helperPermissionReads[hostID] = nil
+                        applyDispatcherHelperPermissions(state, hostID: hostID, emit: false)
+                    }
+                } else if !catchUpAttemptedAgentState {
+                    if helperReadToken == nil || helperPermissionReads[hostID] == helperReadToken {
+                        await readDispatcherHelperPermissions(hostID: hostID)
+                        guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
+                    }
+                }
+            }
+            guard projectionOrder[hostID]?.token == refreshToken else { fullRefreshRequested.insert(hostID); refreshAgain.insert(hostID); return }
             hosts[hostID]?.connection = .connected
             refreshHelperRoutingLabels(hostID: hostID)
         } catch {
             guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
-            guard projectionOrder[hostID]?.token == refreshToken else { refreshAgain.insert(hostID); return }
+            guard projectionOrder[hostID]?.token == refreshToken else { fullRefreshRequested.insert(hostID); refreshAgain.insert(hostID); return }
             hosts[hostID]?.connection = .failed(Self.readableError(error))
             hosts[hostID]?.catalogRefreshFailed = true
         }
         emitHosts()
+    }
+
+    /// Targeted safety refresh for projects whose agents received patched non-lifecycle status events (#1210).
+    /// Avoids re-reading capabilities, network, projects, unaffected projects' agents, and agentState.
+    private func refreshDirtyProjects(hostID: String, projectIDs: [String]) async {
+        let detailedStart = CompanionDetailedPerformance.begin(); CompanionDetailedPerformance.refresh(.dirtyProject, .started)
+        defer { CompanionDetailedPerformance.refresh(.dirtyProject, .completed, since: detailedStart) }
+        guard let transport = transports[hostID], let generation = eventGenerations[hostID], !isSuspended else { return }
+        let refreshToken = projectionOrder[hostID]?.token
+        let snapshotRevision = projectionOrder[hostID]?.snapshotRevision
+        let patchMark = statusPatchSequence
+        do {
+            let targetProjects = projectIDs.map { AnnexJSON.object(["id": .string($0)]) }
+            let updatedAgents = try await Self.readAgents(targetProjects, transport: transport)
+            guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
+            guard projectionOrder[hostID]?.token == refreshToken else {
+                fullRefreshRequested.insert(hostID)
+                refreshAgain.insert(hostID)
+                return
+            }
+            guard projectionOrder[hostID]?.snapshotRevision == snapshotRevision,
+                  !hasPendingSnapshot(hostID: hostID),
+                  case .object(var catalogObject)? = lastCatalog[hostID] else { return }
+            var agentsMap: [String: AnnexJSON] = if case .object(let existing)? = catalogObject["agents"] { existing } else { [:] }
+            var refreshedAgentIDs: Set<String> = []
+            for (projectID, rows) in updatedAgents {
+                for oldRow in agentsMap[projectID].arrayValue {
+                    if let id = oldRow["id"]?.string { refreshedAgentIDs.insert(id) }
+                }
+                for newRow in Optional(rows).arrayValue {
+                    if let id = newRow["id"]?.string { refreshedAgentIDs.insert(id) }
+                }
+                agentsMap[projectID] = rows
+            }
+            catalogObject["agents"] = .object(agentsMap)
+            // Prune stale snapshot `agentsMeta` entries for refreshed projects so old meta cannot override fresh rows (#1210).
+            if case .object(var meta)? = catalogObject["agentsMeta"], !refreshedAgentIDs.isEmpty {
+                for id in refreshedAgentIDs { meta.removeValue(forKey: id) }
+                catalogObject["agentsMeta"] = .object(meta)
+            }
+            if let quick = quickCatalog[hostID] { catalogObject["quickAgents"] = quick }
+            var catalog = AnnexJSON.object(catalogObject)
+            let newer = (statusPatches[hostID] ?? [:]).filter { $0.value.sequence > patchMark }
+            statusPatches[hostID] = newer
+            for (agentID, patch) in newer.sorted(by: { $0.value.sequence < $1.value.sequence }) {
+                catalog = Self.patching(catalog, agentID: agentID, fields: patch.fields) ?? catalog
+            }
+            applyCatalog(catalog, hostID: hostID)
+            emitHosts()
+        } catch is CancellationError {
+        } catch AnnexTransportError.rejected(status: 404, code: _, message: _) {
+            // A project removed on the desktop since the last full pass falls back to a full catalog refresh.
+            guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
+            fullRefreshRequested.insert(hostID)
+            catalogRefreshRequired.insert(hostID)
+            refreshAgain.insert(hostID)
+        } catch {
+            guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
+            guard projectionOrder[hostID]?.token == refreshToken else {
+                fullRefreshRequested.insert(hostID)
+                refreshAgain.insert(hostID)
+                return
+            }
+            hosts[hostID]?.connection = .failed(Self.readableError(error))
+            hosts[hostID]?.catalogRefreshFailed = true
+            emitHosts()
+        }
     }
 
     /// Enough concurrent per-project reads to hide round trips without crowding the desktop or the phone's connection pool.
@@ -2113,27 +2728,28 @@ import ClubhouseTransport
     /// After a reconnect, re-reads what each agent with a cached chat projection is doing now and reconciles,
     /// so one that slept, finished a turn or had its request answered while the phone was away stops showing
     /// the old state. Open conversations also reload their history, as before.
-    private func catchUp(hostID: String, transport: any AnnexTransporting) async throws {
+    private func catchUp(hostID: String, transport: any AnnexTransporting) async throws -> AnnexJSON? {
         let cached = projections.keys.filter { $0.hostID == hostID }
         let token = projectionOrder[hostID]?.token
         let revision = projectionOrder[hostID]?.snapshotRevision
-        guard !cached.isEmpty else { return }
+        guard !cached.isEmpty else { return nil }
         // A chat event that arrives during the read is newer than it; that projection keeps what the event said.
         let seen = Dictionary(uniqueKeysWithValues: cached.map { ($0, projections[$0].map { "\($0.sessionID ?? "")#\($0.lastSequence)" }) })
         var states: [String: LiveState] = [:]
         guard capabilities[hostID]?.supportsAgentState == true else {
             throw CompanionServiceError.unavailable("Update Clubhouse on your computer to refresh agent state.")
         }
-        for value in try await transport.read(.agentState)["agents"].arrayValue {
+        let rawState = try await transport.read(.agentState)
+        for value in rawState["agents"].arrayValue {
             guard let id = value["agentId"]?.string else { continue }
             states[id] = .init(status: value["status"]?.string, sessionState: value["sessionState"]?.string,
                                pendingPermission: value["pendingPermission"].boolValue == true, pendingQuestion: value["pendingQuestion"].boolValue == true)
         }
         guard projectionOrder[hostID]?.token == token, projectionOrder[hostID]?.snapshotRevision == revision else {
+            fullRefreshRequested.insert(hostID)
             refreshAgain.insert(hostID)
             throw CancellationError()
         }
-        var changed = false
         for target in cached {
             guard let state = states[target.agentID], var projection = projections[target],
                   seen[target] == "\(projection.sessionID ?? "")#\(projection.lastSequence)" else { continue }
@@ -2142,12 +2758,13 @@ import ClubhouseTransport
             guard projection.status != before.status || projection.capabilities != before.capabilities else { continue }
             projections[target] = projection
             updateAgent(target, projection: projection)
-            changed = true
         }
-        if changed { emitHosts() }
+        return rawState
     }
 
     private func refreshWakePermission(for target: CompanionTarget) async {
+        let detailedStart = CompanionDetailedPerformance.begin(); CompanionDetailedPerformance.refresh(.wakePermission, .started)
+        defer { CompanionDetailedPerformance.refresh(.wakePermission, .completed, since: detailedStart) }
         guard !isSuspended, let generation = eventGenerations[target.hostID], let transport = transports[target.hostID],
               let agent = hosts[target.hostID]?.agent(for: target), !agent.isQuick,
               let previous = projections[target], !previous.isAwake else { return }
@@ -2256,8 +2873,10 @@ import ClubhouseTransport
         }
     }
 
-    private func applyCatalog(_ payload: AnnexJSON, hostID: String) {
-        guard var host = hosts[hostID] else { return }
+    @discardableResult private func applyCatalog(_ payload: AnnexJSON, hostID: String) -> Bool {
+        let detailedStart = CompanionDetailedPerformance.begin(); defer { CompanionDetailedPerformance.work(.catalogRebuild, since: detailedStart) }
+        let performanceStart = CompanionPerformance.begin(); defer { AnnexPerformanceIngress.shared.catalogRebuilt(nanoseconds: CompanionPerformance.synchronousActivity(.snapshotApply, since: performanceStart)) }
+        guard var host = hosts[hostID] else { return false }
         var cached: [String: AnnexJSON] = [:]
         for key in ["projects", "agents", "quickAgents", "agentsMeta"] { if let value = payload[key] { cached[key] = value } }
         lastCatalog[hostID] = .object(cached)
@@ -2305,6 +2924,7 @@ import ClubhouseTransport
             }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         }
         hosts[hostID] = host
+        return complete
     }
     /// One catalog entry as an agent, with what its chat projection knows on top.
     private func catalogAgent(_ value: AnnexJSON, target: CompanionTarget, isQuick: Bool, meta: AnnexJSON?, icon: CompanionIconReference?) -> CompanionAgent {
@@ -2392,7 +3012,10 @@ import ClubhouseTransport
     private func target(agentID: String, hostID: String) -> CompanionTarget? {
         hosts[hostID]?.allAgents.first { $0.id.agentID == agentID }?.id
     }
-    private func project(_ event: AnnexJSON, target: CompanionTarget, hostSequence: Int64? = nil, alreadyAdmitted: Bool = false) {
+    private func project(_ event: AnnexJSON, target: CompanionTarget, hostSequence: Int64? = nil, alreadyAdmitted: Bool = false, performanceReceipt: AnnexPerformanceReceipt? = nil) {
+        let detailedStart = CompanionDetailedPerformance.begin(); defer { CompanionDetailedPerformance.measuredProjection(since: detailedStart, target: target, receipt: performanceReceipt?.ordinal) }
+        let performanceStart = CompanionPerformance.begin(); defer { CompanionPerformance.end(.wireProjection, target: target, since: performanceStart) }
+        CompanionPerformance.incoming(target: target, kind: .init(wireKind: event["type"]?.string))
         if !alreadyAdmitted {
             guard projectionOrder[target.hostID, default: .init()].admitChat(event, target: target, projectedSession: projections[target]?.sessionID, hostSequence: hostSequence) else { return }
         }
@@ -2412,7 +3035,8 @@ import ClubhouseTransport
             scheduleStartModelRefresh(for: target, projection: projection)
         }
         let changed = updateAgent(target, projection: projection)
-        emit(projection.liveUpdate(for: event, target: target, previousSessionID: oldSession))
+        CompanionDetailedPerformance.expectApplication(performanceReceipt?.ordinal)
+        emit(projection.liveUpdate(for: event, target: target, previousSessionID: oldSession).recordingPerformance(performanceReceipt))
         if changed { emitHosts() }
     }
     /// The agent a status event names; some desktop status events say `agentId`.
@@ -2444,9 +3068,9 @@ import ClubhouseTransport
     }
 
     /// Patches a status event's fields onto the agent's cached catalog row (or the Dispatcher's record) and re-applies
-    /// the cached catalog. False when there is no cached row to patch; the caller refreshes instead.
-    private func patchCatalogStatus(_ payload: AnnexJSON, hostID: String) -> Bool {
-        guard let agentID = Self.statusAgentID(payload) else { return false }
+    /// the cached catalog. Returns the matched project IDs (empty set for Dispatcher-only), or nil when no cached row matched.
+    private func patchCatalogStatus(_ payload: AnnexJSON, hostID: String) -> Set<String>? {
+        guard let agentID = Self.statusAgentID(payload) else { return nil }
         var fields: [String: AnnexJSON] = [:]
         for key in Self.statusFields { if let value = payload[key] { fields[key] = value } }
         // An event without a detailed status has none, as a catalog row without one does; don't keep the old one.
@@ -2455,18 +3079,18 @@ import ClubhouseTransport
         statusPatches[hostID, default: [:]][agentID] = (statusPatchSequence, fields)
         if let quick = quickCatalog[hostID] { quickCatalog[hostID] = Self.patching(projectLists: quick, agentID: agentID, fields: fields)?.value ?? quick }
         let isDispatcher = dispatcherCatalog[hostID]?["agent"]?["id"]?.string == agentID
-        guard var catalog = lastCatalog[hostID] else { return false }
+        guard var catalog = lastCatalog[hostID] else { return nil }
         // A snapshot's per-agent meta would otherwise put back the detailed status this event cleared.
         if case .object(var object) = catalog, case .object(var meta)? = object["agentsMeta"], case .object(var entry)? = meta[agentID] {
             if let detail = fields["detailedStatus"], detail != .null { entry["detailedStatus"] = detail } else { entry.removeValue(forKey: "detailedStatus") }
             meta[agentID] = .object(entry); object["agentsMeta"] = .object(meta); catalog = .object(object)
             lastCatalog[hostID] = catalog
         }
-        let rows = Self.patching(catalog, agentID: agentID, fields: fields)
-        if let rows { lastCatalog[hostID] = rows }
-        guard rows != nil || isDispatcher else { return false }
+        let patched = Self.patchingDetailed(catalog, agentID: agentID, fields: fields)
+        if let patched { lastCatalog[hostID] = patched.value }
+        guard patched != nil || isDispatcher else { return nil }
         scheduleCatalogRebuild(hostID: hostID)
-        return true
+        return patched?.projectIDs ?? []
     }
 
     /// One re-apply for a burst of patches that arrive together.
@@ -2482,28 +3106,37 @@ import ClubhouseTransport
 
     /// A catalog with one agent's fields replaced in its `agents` and `quickAgents` project lists; nil when no row matches.
     nonisolated static func patching(_ catalog: AnnexJSON, agentID: String, fields: [String: AnnexJSON]) -> AnnexJSON? {
+        patchingDetailed(catalog, agentID: agentID, fields: fields)?.value
+    }
+    nonisolated static func patchingDetailed(_ catalog: AnnexJSON, agentID: String, fields: [String: AnnexJSON]) -> (value: AnnexJSON, projectIDs: Set<String>)? {
         guard case .object(var object) = catalog else { return nil }
+        var matchedProjects: Set<String> = []
         var found = false
         for key in ["agents", "quickAgents"] {
             guard let lists = object[key], let result = patching(projectLists: lists, agentID: agentID, fields: fields) else { continue }
             object[key] = result.value
+            matchedProjects.formUnion(result.projectIDs)
             found = true
         }
-        return found ? .object(object) : nil
+        return found ? (.object(object), matchedProjects) : nil
     }
-    nonisolated static func patching(projectLists: AnnexJSON, agentID: String, fields: [String: AnnexJSON]) -> (value: AnnexJSON, found: Bool)? {
+    nonisolated static func patching(projectLists: AnnexJSON, agentID: String, fields: [String: AnnexJSON]) -> (value: AnnexJSON, projectIDs: Set<String>)? {
         guard case .object(var projects) = projectLists else { return nil }
-        var found = false
+        var matchedProjects: Set<String> = []
         for (projectID, list) in projects {
             guard case .array(var rows) = list else { continue }
+            var projectMatched = false
             for index in rows.indices {
                 guard case .object(var row) = rows[index], row["id"]?.string == agentID else { continue }
                 for (key, value) in fields { row[key] = value == .null ? nil : value }
-                rows[index] = .object(row); found = true
+                rows[index] = .object(row); projectMatched = true
             }
-            projects[projectID] = .array(rows)
+            if projectMatched {
+                projects[projectID] = .array(rows)
+                matchedProjects.insert(projectID)
+            }
         }
-        return found ? (.object(projects), true) : nil
+        return matchedProjects.isEmpty ? nil : (.object(projects), matchedProjects)
     }
 
     @discardableResult private func updateAgent(_ target: CompanionTarget, projection: CompanionChatProjector) -> Bool {
@@ -2540,7 +3173,7 @@ import ClubhouseTransport
     }
 
     func refreshSleepState(_ target: CompanionTarget) async throws {
-        await refresh(hostID: target.hostID)
+        await refresh(hostID: target.hostID, forceCatalogRead: true)
         guard hosts[target.hostID]?.connection.canOperate == true else {
             throw CompanionServiceError.unavailable("Reconnect to the computer to confirm whether the agent is asleep.")
         }
@@ -2750,7 +3383,9 @@ import ClubhouseTransport
         // The receipt says where it ended up; `dispatcher:changed` and a snapshot with its agent follow.
         let result = receipt.result
         applyDispatcherChange(enabled: result?["enabled"]?.boolOrNil ?? enabled,
-                              agentID: result?["agentId"]?.string, hostID: hostID)
+                              agentID: result?["agentId"]?.string,
+                              voiceCallActive: result?["voiceCallActive"]?.boolOrNil,
+                              hostID: hostID)
     }
     private func retireRemoteReads(hostID: String) {
         handoffListGenerations = handoffListGenerations.filter { $0.key.hostID != hostID }
@@ -3164,9 +3799,11 @@ import ClubhouseTransport
         let value = dispatcherCatalog[hostID]
         guard base != nil || value != nil else { return hosts[hostID]?.dispatcher }
         let enabled = dispatcherEnabled[hostID] ?? base?.enabled ?? false
+        let voiceCallActive = enabled && (dispatcherVoiceCallActive[hostID] ?? false)
         var state = CompanionDispatcher(enabled: enabled, newLayout: base?.newLayout ?? true,
                                         projectID: value?["projectId"]?.string ?? value?["agent"]?["projectId"]?.string ?? base?.projectID ?? CompanionDispatcher.defaultProjectID,
-                                        canToggle: caps?.supportsDispatcherToggle == true)
+                                        canToggle: caps?.supportsDispatcherToggle == true,
+                                        voiceCallActive: voiceCallActive)
         if state.isVisible, let entry = value?["agent"], let id = entry["id"]?.string, !id.isEmpty {
             var agent = catalogAgent(entry, target: .init(hostID: hostID, projectID: state.projectID, agentID: id), isQuick: false,
                                      meta: meta?[id], icon: icons?[id])
@@ -3182,12 +3819,16 @@ import ClubhouseTransport
     private func rememberDispatcher(_ value: AnnexJSON, hostID: String) {
         if value == .null {
             dispatcherEnabled[hostID] = false
+            clearDispatcherVoiceCallActive(hostID: hostID)
             dropDispatcher(hostID: hostID)
             return
         }
         guard case .object = value else { return }
         let enabled = value["enabled"]?.boolOrNil
         let resolved = enabled ?? dispatcherEnabled[hostID] ?? capabilities[hostID]?.dispatcher?.enabled ?? false
+        // Older desktops omit voiceCallActive; default cleanly to false rather than retaining a stale lock.
+        dispatcherVoiceCallActive[hostID] = value["voiceCallActive"]?.boolOrNil ?? false
+        dispatcherVoiceUpdateSequence[hostID, default: 0] &+= 1
         if !resolved {
             dispatcherEnabled[hostID] = false
             dropDispatcher(hostID: hostID)
@@ -3211,22 +3852,43 @@ import ClubhouseTransport
         dispatcherCatalog[hostID] = .object(dispatcher)
     }
     /// Change events and receipts retain enabled identity; switching off removes its caches.
-    private func applyDispatcherChange(enabled: Bool, agentID: String?, agent: AnnexJSON? = nil, hostID: String) {
-        guard capabilities[hostID]?.supportsDispatcher == true || !knownCapabilities.contains(hostID) else { return }
-        dispatcherEnabled[hostID] = enabled
+    /// Returns true when Dispatcher availability or identity changed and needs a catalog/settings refresh;
+    /// a `voiceCallActive`-only update returns false so it never drops catalog caches or the open chat.
+    @discardableResult
+    private func applyDispatcherChange(enabled: Bool, agentID: String?, agent: AnnexJSON? = nil,
+                                       voiceCallActive: Bool? = nil, hostID: String) -> Bool {
+        guard capabilities[hostID]?.supportsDispatcher == true || !knownCapabilities.contains(hostID) else { return false }
+        let previousEnabled = dispatcherEnabled[hostID] ?? hosts[hostID]?.dispatcher?.enabled
         let cachedID = dispatcherCatalog[hostID]?["agent"]?["id"]?.string
         let reportedID = agent?["id"]?.string ?? agentID
-        if !enabled || (reportedID != nil && cachedID != nil && reportedID != cachedID) { dropDispatcher(hostID: hostID) }
+        dispatcherEnabled[hostID] = enabled
+        let idChanged = reportedID != nil && cachedID != nil && reportedID != cachedID
+        if !enabled || idChanged { dropDispatcher(hostID: hostID) }
+        // Older desktops omit voiceCallActive; default cleanly to false rather than retaining a stale lock.
+        dispatcherVoiceCallActive[hostID] = enabled ? (voiceCallActive ?? false) : false
+        dispatcherVoiceUpdateSequence[hostID, default: 0] &+= 1
         if enabled, let agent, agent["id"]?.string?.isEmpty == false {
             dispatcherCatalog[hostID] = .object(["agent": agent, "projectId": .string(agent["projectId"]?.string
                 ?? hosts[hostID]?.dispatcher?.projectID ?? CompanionDispatcher.defaultProjectID)])
         }
         hosts[hostID]?.dispatcher = dispatcherState(hostID: hostID, icons: iconCatalog[hostID]?.agents, meta: nil)
         emitHosts()
+        let hasAgentObject = enabled && agent?["id"]?.string?.isEmpty == false
+        let missingCachedAgent = enabled && cachedID == nil
+        return previousEnabled != enabled || idChanged || hasAgentObject || missingCachedAgent
+    }
+
+    private func clearDispatcherVoiceCallActive(hostID: String) {
+        dispatcherVoiceCallActive.removeValue(forKey: hostID)
+        dispatcherVoiceUpdateSequence[hostID, default: 0] &+= 1
+        if hosts[hostID]?.dispatcher?.voiceCallActive == true {
+            hosts[hostID]?.dispatcher?.voiceCallActive = false
+        }
     }
 
     private func dropDispatcher(hostID: String) {
         dispatcherCatalog[hostID] = .null
+        clearDispatcherVoiceCallActive(hostID: hostID)
         let projectID = hosts[hostID]?.dispatcher?.projectID ?? capabilities[hostID]?.dispatcher?.projectID ?? CompanionDispatcher.defaultProjectID
         for target in Set(projections.keys).union(buffers.keys).union(historyGenerations.keys) where target.hostID == hostID && target.projectID == projectID {
             projections[target] = nil
@@ -3312,11 +3974,62 @@ import ClubhouseTransport
         case .invalidEndpoint: return "Enter a valid computer address and port."
         case .rateLimited: return "The computer is busy. Try again in a moment."
         case .rejected(_, let code, _) where code == "persistent_pairing_requires_desktop": return "Remove this remembered pairing in the computer's Annex settings. You can also forget its local access on this device."
+        case .rejected(_, "voice_call_active", let message): return voiceCallActiveMessage(message)
         case .rejected(_, _, let message?): return message
         case .rejected(_, "pending_overflow", _): return "There are too many pending requests to show on your device. Review them on the computer, then refresh this conversation."
         case .rejected(let status, let code, _): return "Computer request failed (\(status))\(code.map { ": \($0)" } ?? "")."
+        case .persistenceFailed: return "Could not read or save computer access on this device. Try again."
         default: return "The computer connection could not complete. Reconnect and try again."
         }
+    }
+}
+
+/// An installed transport, usable only while its registration is current. The service retires the lease
+/// synchronously when that registration is replaced, a pairing for the host starts or the host is removed; every
+/// later call through it, from any holder, is refused before the underlying transport reads a credential.
+/// Disconnecting and observing events carry no credential and stay forwarded.
+nonisolated final class CompanionLeasedTransport: AnnexTransporting, @unchecked Sendable {
+    private let base: any AnnexTransporting
+    private let lock = NSLock()
+    private var live = true
+    init(_ base: any AnnexTransporting) { self.base = base }
+    var isLive: Bool { lock.withLock { live } }
+    func retire() { lock.withLock { live = false } }
+    private func current() throws -> any AnnexTransporting {
+        guard isLive else { throw AnnexTransportError.credentialMissing }
+        return base
+    }
+    func events() async -> AsyncThrowingStream<AnnexTransportEvent, Error> { await base.events() }
+    func connect() async throws { try await current().connect() }
+    func disconnect() async { await base.disconnect() }
+    func read(_ route: AnnexReadRoute) async throws -> AnnexJSON { try await current().read(route) }
+    func read(_ route: AnnexReadRoute, maximumBytes: Int) async throws -> AnnexJSON { try await current().read(route, maximumBytes: maximumBytes) }
+    func fullEvent(agentID: String, sessionID: String, sequence: Int64) async throws -> AnnexFullEvent {
+        try await current().fullEvent(agentID: agentID, sessionID: sessionID, sequence: sequence)
+    }
+    func agentBuffer(agentID: String) async throws -> AnnexAgentBuffer { try await current().agentBuffer(agentID: agentID) }
+    func icon(kind: String, id: String, version: String, ifNoneMatch: String?) async throws -> AnnexHTTPResponse {
+        try await current().icon(kind: kind, id: id, version: version, ifNoneMatch: ifNoneMatch)
+    }
+    func execute(_ command: AnnexCommand) async throws -> AnnexCommandReceipt { try await current().execute(command) }
+    func recoverCommandReceipt(_ command: AnnexCommand) async throws -> AnnexCommandReceipt { try await current().recoverCommandReceipt(command) }
+    func respondToHelperPermission(agentID: String, requestID: String, allow: Bool) async throws {
+        try await current().respondToHelperPermission(agentID: agentID, requestID: requestID, allow: allow)
+    }
+    func submitGroupRole(_ change: AnnexGroupRoleChange, epoch: String) async throws { try await current().submitGroupRole(change, epoch: epoch) }
+    func revokeSessionPairing() async throws { try await current().revokeSessionPairing() }
+    func upload(agentID: String, data: Data, mimeType: String) async throws -> AnnexAttachmentUpload {
+        try await current().upload(agentID: agentID, data: data, mimeType: mimeType)
+    }
+    func terminalEvents() async -> AsyncStream<AnnexTerminalEvent> { await base.terminalEvents() }
+    func sendTerminal(_ frame: AnnexTerminalFrame) async throws { try await current().sendTerminal(frame) }
+    func desktopClientInfo() async -> AnnexPeerClientInfo? { await base.desktopClientInfo() }
+    /// A retired lease hands out nothing: a stale pairing's pre-socket capabilities never reach the new one.
+    func takeConnectCapabilities() async -> AnnexJSON? { isLive ? await base.takeConnectCapabilities() : nil }
+    func supportsShellReattach() async -> Bool? { await base.supportsShellReattach() }
+    func voice(_ route: AnnexVoiceRoute, body: Data?) async throws -> AnnexHTTPResponse { try await current().voice(route, body: body) }
+    func sendVoiceHeartbeat(sessionID: String, seq: Int, playbackDrained: Bool) async throws {
+        try await current().sendVoiceHeartbeat(sessionID: sessionID, seq: seq, playbackDrained: playbackDrained)
     }
 }
 

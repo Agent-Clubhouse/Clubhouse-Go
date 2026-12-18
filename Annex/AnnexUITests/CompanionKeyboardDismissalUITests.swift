@@ -121,6 +121,37 @@ import UIKit
     func testShortDispatcherCanDismissAndReturnHome() { dispatcher([]) }
     func testLongDispatcherCanDismissAndReturnHome() { dispatcher(["--companion-preview-long-reply"]) }
 
+    func testRotationWithKeyboardUpKeepsDraftAndComposerReachable() {
+        let app = launchApp(["--companion-preview", "--companion-preview-dispatcher",
+                             "--companion-preview-start-dispatch", "--companion-preview-long-reply"])
+        let composer = element(app, "companion-composer")
+        XCTAssertTrue(composer.waitForExistence(timeout: 15))
+        focus(composer, in: app)
+        composer.typeText("Keep my rotating draft")
+        defer { XCUIDevice.shared.orientation = .portrait }
+        for orientation in [UIDeviceOrientation.landscapeLeft, .portrait] {
+            XCUIDevice.shared.orientation = orientation
+            let landscape = orientation.isLandscape
+            XCTAssertTrue(waitFor(app, NSPredicate { _, _ in
+                (app.frame.width > app.frame.height) == landscape
+            }, timeout: 10), "The window completes its rotation")
+            XCTAssertTrue(waitFor(composer, NSPredicate(format: "hittable == true"), timeout: 10))
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+            XCTAssertEqual(composer.value as? String, "Keep my rotating draft")
+            XCTAssertTrue(composer.debugDescription.contains("Keyboard Focused"))
+            XCTAssertLessThanOrEqual(composer.frame.maxY, app.keyboards.firstMatch.frame.minY + 1,
+                                     "The editor remains above the keyboard after rotation")
+        }
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        XCTAssertEqual(composer.value as? String, "Keep my rotating draft", "Background/return keeps the draft")
+        if !app.keyboards.firstMatch.waitForExistence(timeout: 3) { focus(composer, in: app) }
+        XCTAssertLessThanOrEqual(composer.frame.maxY, app.keyboards.firstMatch.frame.minY + 1)
+        transcriptPoint(app).tap()
+        assertDismissed(app, draft: "Keep my rotating draft")
+    }
+
     func testStreamingInAnOrdinaryChatKeepsEditingUntilTheUserDismisses() throws {
         let app = launchApp(["--companion-preview", "--companion-preview-reading", "--companion-preview-stream", "--companion-preview-long-reply", "--companion-preview-follow-trace"])
         let river = element(app, "agent-preview-studio-river")

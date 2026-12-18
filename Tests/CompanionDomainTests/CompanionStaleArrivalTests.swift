@@ -216,12 +216,8 @@ import Testing
         ]), seq: 55, epoch: "epoch")))
         try await h.waitUntil { h.store.conversation(for: h.target).sessionID == "s2" }
 
-        // Pause refresh's projects read so the post-restart socket snapshot itself is what introduces new-project.
-        await h.transport.setProjects(.array([
-            .object(["id": .string("project"), "name": .string("Project")]),
-            .object(["id": .string("new-project"), "name": .string("New project")])
-        ]))
-        await h.transport.pauseNextRead("projects")
+        // The post-restart complete socket snapshot introduces new-project directly without a redundant REST projects read (#1210).
+        let projectsBefore = await h.transport.readRoutes.filter { $0.name == "projects" }.count
         await h.transport.emit(.resyncRequired(.serverRestart))
         await h.transport.emit(snapshot(sequence: 1, includeNewProject: true))
         await h.transport.emit(.message(.init(type: "chat:event", payload: .object([
@@ -232,10 +228,9 @@ import Testing
             "agentId": .string("agent"),
             "event": Harness.chatEvent("s1", sequence: 2, type: "agent_message_chunk", data: ["messageId": .string("post"), "text": .string("After restart")])
         ]), seq: 3, epoch: "epoch")))
-        try await h.waitUntil { await h.transport.isReadPaused("projects") }
-        await h.transport.resumeRead("projects")
         // Verify post-restart snapshot, low-seq presence event, and reused chat session all pass.
         try await emitBarrier("post-restart", sequence: 4, in: h)
+        #expect(await h.transport.readRoutes.filter { $0.name == "projects" }.count == projectsBefore)
         #expect(h.host?.projects.map(\.id).sorted() == ["new-project", "project"])
         #expect(h.store.conversation(for: h.target).sessionID == "s1")
         let messages = h.store.conversation(for: h.target).items.compactMap { if case .message(let m) = $0 { m } else { nil } }
@@ -245,17 +240,19 @@ import Testing
     @Test func projectsReadAfterEarlierSnapshotStillApplies() async throws {
         let h = try await Harness.start()
         defer { h.stop() }
-        await h.transport.pauseNextRead("capabilities")
-        let refresh = Task { try await h.refreshCatalog() }
-        try await h.waitUntil { await h.transport.isReadPaused("capabilities") }
-        // A snapshot arrives BEFORE /projects even starts.
+        // A snapshot applies first; a subsequent structural refresh starts `/projects` after that snapshot
+        // and must still apply (its snapshot-revision fence matches the snapshot that preceded it).
         await h.transport.emit(snapshot(sequence: 50, includeNewProject: false))
+        try await h.waitUntil { h.host?.projects.map(\.id) == ["project"] }
+        await h.transport.pauseNextRead("capabilities")
+        await h.transport.emit(.message(.init(type: "agent:deleted", payload: .object(["id": .string("gone")]))))
+        try await h.waitUntil { await h.transport.isReadPaused("capabilities") }
         await h.transport.setProjects(.array([
             .object(["id": .string("project"), "name": .string("Project")]),
             .object(["id": .string("after-snapshot"), "name": .string("After snapshot")])
         ]))
         await h.transport.resumeRead("capabilities")
-        try await refresh.value
+        try await h.waitUntil { h.host?.projects.map(\.id).sorted() == ["after-snapshot", "project"] }
         #expect(h.host?.projects.map(\.id).sorted() == ["after-snapshot", "project"])
     }
 

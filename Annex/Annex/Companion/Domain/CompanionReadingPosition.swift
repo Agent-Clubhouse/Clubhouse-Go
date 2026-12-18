@@ -155,6 +155,23 @@ struct CompanionReadingPosition: Equatable, Sendable {
         #endif
     }
 
+    private var scrollHold: UUID?
+
+    /// Waits for a scroll that has no `restoration` of its own, for no longer than a restoration may take. A dropped
+    /// or equal `scrollTo(y:)` produces no geometry change, which left the flag set until a touch (#833).
+    func holdForScroll(timeout: Duration = .seconds(CompanionReadingRestoration.maximumDuration)) {
+        guard !isRestoring else { return }
+        isRestoring = true
+        let hold = UUID()
+        scrollHold = hold
+        Task { [weak self] in
+            try? await Task.sleep(for: timeout)
+            guard let self, scrollHold == hold, restoration == nil || restoration?.outcome != nil else { return }
+            isRestoring = false
+            restoreOffset = nil
+        }
+    }
+
     /// Geometry belongs to one mounted transcript; the entry-relative bookmark survives unmounting.
     func clearGeometry() {
         finishRestoration(.unmounted)
@@ -181,10 +198,15 @@ struct CompanionReadingRestoration {
     enum Outcome: String { case arrived, touch, scrollPhase, navigation, generation, unmounted, taskCancelled, exhausted }
     enum Step: Equatable { case wait, scroll(Double), finish(Outcome) }
     static let maximumAttempts = 20
+    /// Post-layout delivery window once SwiftUI reports matching scroll metrics and content frames.
     static let maximumDuration: TimeInterval = 2
+    /// Pre-layout wait ceiling so slow remount layout on a loaded device can complete without
+    /// allowing a late-arriving layout to jump the reader long after the screen appeared (#1208).
+    static let maximumLayoutWait: TimeInterval = 8
     let id = UUID()
     let revision: UUID
     let startedAt: TimeInterval
+    private(set) var deliveryStartedAt: TimeInterval?
     private(set) var offset: Double?
     private var entryLowerBound: Double?
     private(set) var attempts = 0
@@ -201,8 +223,15 @@ struct CompanionReadingRestoration {
         if let outcome { return .finish(outcome) }
         guard self.revision == revision else { return .finish(.generation) }
         guard !followsLatest else { return .finish(.navigation) }
-        guard now - startedAt < Self.maximumDuration else { return .finish(.exhausted) }
-        guard let metrics, abs(metrics.contentHeight - (frameContentHeight ?? -1)) < 1 else { return .wait }
+        let layoutReady = metrics.map { abs($0.contentHeight - (frameContentHeight ?? -1)) < 1 } ?? false
+        if let deliveryStartedAt {
+            guard now - deliveryStartedAt < Self.maximumDuration else { return .finish(.exhausted) }
+        } else {
+            guard now - startedAt < Self.maximumLayoutWait else { return .finish(.exhausted) }
+            guard layoutReady else { return .wait }
+            deliveryStartedAt = now
+        }
+        guard layoutReady, let metrics else { return .wait }
         if offset == nil {
             offset = proposedOffset
             if offset != nil { self.entryLowerBound = entryLowerBound }

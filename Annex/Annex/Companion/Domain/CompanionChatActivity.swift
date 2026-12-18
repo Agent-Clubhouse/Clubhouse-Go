@@ -33,7 +33,7 @@ nonisolated enum CompanionChatActivity {
             return parts.isEmpty ? "Working" : parts.joined(separator: " · ")
         case .approval:
             let approval = snapshot.approvals.first { $0.resolution == .pending }
-            return approval.map { $0.title ?? $0.toolName } ?? "Waiting for approval"
+            return approval.map { friendlyTools ? $0.displayTitle : ($0.title ?? $0.toolName) } ?? "Waiting for approval"
         case .waiting:
             return "Has a question"
         default:
@@ -102,6 +102,18 @@ nonisolated enum CompanionChatActivity {
         let pending = pendingApprovals(in: items)
         guard pending.count > 1, let index = pending.firstIndex(where: { $0.id == approval.id }) else { return nil }
         return "\(index + 1) of \(pending.count)"
+    }
+
+    /// Precomputed `"i of n"` badges for all pending approvals when several are waiting, else empty (#1229).
+    static func approvalQueuePositions(in items: [CompanionTimelineItem]) -> [String: String] {
+        let pending = pendingApprovals(in: items)
+        guard pending.count > 1 else { return [:] }
+        var positions: [String: String] = [:]
+        positions.reserveCapacity(pending.count)
+        for (index, approval) in pending.enumerated() {
+            positions[approval.id] = "\(index + 1) of \(pending.count)"
+        }
+        return positions
     }
 
     /// m:ss, as the desktop's `formatElapsed`.

@@ -77,25 +77,95 @@ struct CompanionDemoView: View {
     var body: some View {
         CompanionRootView(store: store, preferences: preferences, onPair: onPair, onSettings: {})
             .overlay(alignment: .bottom) {
-                GlassEffectContainer(spacing: 4) {
-                    // Floats above the tab bar so it never collides with a screen's own toolbar.
-                    HStack(spacing: 10) {
-                        Label("Sample computer", systemImage: "sparkles").font(.subheadline.weight(.semibold))
-                            .padding(.leading, 6)
-                        Spacer(minLength: 8)
-                        Button("Pair your computer") {
-                            CompanionUIActions.record(.connectDesktop, on: .demo)
-                            onPair()
-                        }.buttonStyle(.borderedProminent).companionProminentLabel().buttonBorderShape(.capsule)
-                        Button("Close demo", systemImage: "xmark") {
-                            CompanionUIActions.record(.close, on: .demo)
-                            onClose()
-                        }.labelStyle(.iconOnly).buttonStyle(.bordered).buttonBorderShape(.circle)
+                // Floats above the tab bar so it never collides with a screen's own toolbar.
+                CompanionDemoBanner(onPair: onPair, onClose: onClose)
+                    .padding(.bottom, 92)
+            }
+    }
+}
+
+/// Floating bar for sample-computer mode. Keeps a single row where it fits and stacks cleanly at narrow or accessibility sizes.
+struct CompanionDemoBanner: View {
+    var onPair: () -> Void
+    var onClose: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        GlassEffectContainer(spacing: 4) {
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    stackedLayout
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        inlineLayout
+                        stackedLayout
                     }
-                    .padding(8)
-                    .companionFloatingSurface()
-                    .padding(.horizontal, 16).padding(.bottom, 92)
                 }
             }
+            .companionFloatingSurface()
+            .padding(.horizontal, 16)
+        }
+    }
+
+    private var inlineLayout: some View {
+        HStack(spacing: 10) {
+            Label("Sample computer", systemImage: "sparkles")
+                .font(.subheadline.weight(.semibold))
+                .fixedSize(horizontal: true, vertical: true)
+                .padding(.leading, 6)
+            Spacer(minLength: 8)
+            pairButton(wraps: false, fullWidth: false)
+            closeButton
+        }
+        .padding(8)
+    }
+
+    private var stackedLayout: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
+                Image(systemName: "sparkles")
+                    .font(.subheadline.weight(.semibold))
+                    .accessibilityHidden(true)
+                    .padding(.leading, 4)
+                Spacer(minLength: 8)
+                closeButton
+            }
+            Text("Sample computer")
+                .font(.subheadline.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 4)
+            pairButton(wraps: true, fullWidth: true)
+        }
+        .padding(12)
+    }
+
+    private func pairButton(wraps: Bool, fullWidth: Bool) -> some View {
+        Button {
+            CompanionUIActions.record(.connectDesktop, on: .demo)
+            onPair()
+        } label: {
+            Text("Pair your computer")
+                .fixedSize(horizontal: !wraps, vertical: true)
+                .frame(maxWidth: fullWidth ? .infinity : nil)
+        }
+        .buttonStyle(.borderedProminent).companionProminentLabel().buttonBorderShape(.capsule)
+        .accessibilityIdentifier("demo-banner-pair")
+    }
+
+    private var closeButton: some View {
+        Button {
+            CompanionUIActions.record(.close, on: .demo)
+            onClose()
+        } label: {
+            Label("Close demo", systemImage: "xmark")
+                .labelStyle(.iconOnly)
+                .frame(minWidth: 28, minHeight: 28)
+        }
+        .buttonStyle(.bordered).buttonBorderShape(.circle)
+        .frame(minWidth: 44, minHeight: 44)
+        .contentShape(Circle())
+        .accessibilityIdentifier("demo-banner-close")
+        .companionLayoutProbe("demo-banner-close")
     }
 }

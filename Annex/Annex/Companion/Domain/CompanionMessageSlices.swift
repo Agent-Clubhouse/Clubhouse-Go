@@ -200,6 +200,48 @@ enum CompanionTimelineEntry: Identifiable, Equatable, Sendable {
         case .slice(_, let slice): slice.isLast
         }
     }
+    /// True when this entry belongs to an actively streaming message or an awaiting deferred slice (#1229).
+    var isStreamingEntry: Bool {
+        switch self {
+        case .row(.item(.message(let message))): message.isStreaming
+        case .slice(let message, let slice): message.isStreaming || slice.awaitingUpdate
+        default: false
+        }
+    }
+    /// Structural identity projection for the single transcript `ForEach` (#1229).
+    /// Strips volatile streaming text, timestamps, and deferred Markdown blocks from actively
+    /// streaming assistant slices while preserving row identity, metadata, images, and slice layout
+    /// flags so streaming chunks never re-evaluate settled rows or remount any row across a section
+    /// boundary.
+    var structuralNormalized: Self {
+        guard isStreamingEntry, case .slice(let message, let slice) = self else { return self }
+        var normalizedMessage = message
+        normalizedMessage.text = ""
+        normalizedMessage.timestamp = nil
+        normalizedMessage.isStreaming = true
+        let normalizedSlice = CompanionMessageSlice(
+            id: slice.id,
+            index: slice.index,
+            isLast: slice.isLast,
+            continuesBlock: slice.continuesBlock,
+            blocks: [],
+            awaitingUpdate: true
+        )
+        return .slice(normalizedMessage, normalizedSlice)
+    }
+    /// The approval identifier when this entry renders a single approval card, else nil (#1229).
+    var approvalID: String? {
+        if case .row(.item(.approval(let approval))) = self { return approval.id }
+        return nil
+    }
+    /// Preserves raw UTF-8 file-target distinctions across cached section/row equality gates (#1229).
+    func hasRawEqualFileInputs(to other: Self) -> Bool {
+        switch (self, other) {
+        case (.row(let a), .row(let b)): a.hasRawEqualFileInputs(to: b)
+        case (.slice(let a, _), .slice(let b, _)): a.hasRawEqualFileInputs(to: b)
+        default: false
+        }
+    }
 
     /// Agent replies and activity become one entry per slice; everything else stays one entry per row.
     static func entries(for rows: [CompanionTimelineRow], budget: Int = CompanionMessageSlices.defaultBudget, deferred: CompanionDeferredMarkdown.Presentation? = nil, intent: CompanionStreamRenderIntent? = nil) -> [CompanionTimelineEntry] {
@@ -239,6 +281,8 @@ struct CompanionTimelineWindow: Equatable, Sendable {
     private(set) var preparedRowCount = 0
     /// Rows left out after the window. Only a window bounded from an older entry has any.
     private(set) var laterCount = 0
+    /// True when `maxRetainedEntries` caused a held window start to be trimmed back to `limit`.
+    private(set) var didExceedRetainedEntryCap = false
 
     /// The entry "Show in chat" goes to. Rows are matched by identity, so only the target row is parsed (#831).
     static func jumpEntryID(for itemID: String, in rows: [CompanionTimelineRow]) -> String? {
@@ -290,24 +334,63 @@ struct CompanionTimelineWindow: Equatable, Sendable {
 
     /// Build newest rows first, stopping before parsing Markdown for hidden history. A whole reply still crosses
     /// the window edge intact. `hiddenCount` here counts omitted rows (only its nonzero state is presented).
-    init(rows: [CompanionTimelineRow], limit: Int, retaining entryID: String? = nil, deferred: CompanionDeferredMarkdown.Presentation? = nil, intent: CompanionStreamRenderIntent? = nil) {
+    /// When `maxRetainedEntries` is set, extending past `limit` (and past any uncapped `fallbackRetaining`
+    /// bookmark row) to reach `retaining` stops and trims back to `limit` / `fallbackRetaining` if the
+    /// expanded entry count would exceed `maxRetainedEntries`, using the exact same `deferred` and `intent`
+    /// view in a single pass with zero extra parsing passes or duplicate intent reservations.
+    init(
+        rows: [CompanionTimelineRow],
+        limit: Int,
+        retaining entryID: String? = nil,
+        maxRetainedEntries: Int? = nil,
+        fallbackRetaining: String? = nil,
+        deferred: CompanionDeferredMarkdown.Presentation? = nil,
+        intent: CompanionStreamRenderIntent? = nil
+    ) {
         self = AnnexTelemetry.shared.measurePerformance(.timelineBuild, messageCount: rows.count) {
             var remaining = rows.count
             var groups: [[CompanionTimelineEntry]] = []
             var count = 0
+            let targetLimit = max(0, limit)
             // Locate identity without preparing Markdown for history that cannot contain the bookmark.
             let retainedRow = entryID.flatMap { entryID in
                 rows.lastIndex { $0.contains(entryID: entryID) }
             }
-            while remaining > 0 && (count < max(0, limit) || retainedRow.map { remaining > $0 } == true) {
+            let fallbackRow = fallbackRetaining.flatMap { entryID in
+                rows.lastIndex { $0.contains(entryID: entryID) }
+            }
+            var exceededCap = false
+            while remaining > 0 {
+                let needsLimit = count < targetLimit
+                let needsFallback = fallbackRow.map { remaining > $0 } == true
+                let needsRetained = retainedRow.map { remaining > $0 } == true
+                guard needsLimit || needsFallback || needsRetained else { break }
+                if !needsLimit && !needsFallback, let cap = maxRetainedEntries, count >= cap {
+                    exceededCap = true
+                    break
+                }
                 remaining -= 1
                 let group = CompanionTimelineEntry.entries(for: [rows[remaining]], deferred: deferred, intent: intent)
                 groups.append(group); count += group.count
+                if !needsLimit && !needsFallback, let cap = maxRetainedEntries, count > cap {
+                    exceededCap = true
+                    break
+                }
+            }
+            if exceededCap {
+                while groups.count > 1, let oldest = groups.last,
+                      count - oldest.count >= targetLimit,
+                      fallbackRow.map({ remaining < $0 }) ?? true {
+                    groups.removeLast()
+                    count -= oldest.count
+                    remaining += 1
+                }
             }
             var window = CompanionTimelineWindow([], limit: 0)
             window.entries = groups.reversed().flatMap { $0 }
             window.hiddenCount = remaining
             window.preparedRowCount = groups.count
+            window.didExceedRetainedEntryCap = exceededCap
             return window
         }
     }

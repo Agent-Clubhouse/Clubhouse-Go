@@ -68,7 +68,9 @@ import Testing
             #expect(approvals == [])
         } else {
             #expect(quickCount == 0)
-            #expect(approvals == ["hstart_1"])
+            // The stale snapshot is delivered (wiping quickCount), but an already-approved
+            // helper request stays consumed so the stale payload cannot re-enable it (#1237).
+            #expect(approvals == [])
         }
         print("After recovery: stale lastSeq=\(staleCheckpoint), cursor=\(cursor.lastSequence!), q5 count=\(quickCount!), pending helper approvals=\(approvals!)")
 

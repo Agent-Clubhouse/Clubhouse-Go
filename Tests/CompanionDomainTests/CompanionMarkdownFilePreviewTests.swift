@@ -124,18 +124,41 @@ import Testing
         }
     }
 
-    @Test func duplicateHeadingAnchorsHaveLinearCandidateCost() {
-        var checks: [Int] = []
-        for count in [8_000, 16_000] {
-            let start = ContinuousClock.now
-            let preview = CompanionMarkdownFilePreview(source: String(repeating: "# Repeat\n\n", count: count))
-            #expect(preview.anchors.count == count)
-            #expect(preview.anchors["repeat-\(count - 1)"] == count - 1)
-            #expect(preview.anchorCandidateChecks <= 2 * count, "Every duplicate must resume its suffix cursor, not rescan earlier anchors")
-            checks.append(preview.anchorCandidateChecks)
-            print("MARKDOWN_SCALING headings=\(count) candidateChecks=\(preview.anchorCandidateChecks) elapsed=\(start.duration(to: .now))")
+    @Test func markdownLineTargetHandlesCaseInsensitiveAndRepeatedScans() {
+        let cases: [(CompanionContentReference, CompanionContentReference, Int)] = [
+            (.file("DOCS/README.MD:12"), .file("DOCS/README.MD"), 12),
+            (.link("guide/Intro.MARKDOWN:7:3"), .link("guide/Intro.MARKDOWN"), 7),
+            (.file("notes/Page.MDX#L99-L120"), .file("notes/Page.MDX"), 99),
+            (.link("a/b/c.md#l4"), .link("a/b/c.md"), 4),
+        ]
+        for _ in 0..<2_000 {
+            for (input, expectedRef, expectedLine) in cases {
+                let target = input.markdownLineTarget
+                #expect(target?.reference == expectedRef)
+                #expect(target?.line == expectedLine)
+            }
+            #expect(CompanionContentReference.file("plain/source.swift:42").markdownLineTarget == nil)
         }
-        #expect(checks[1] <= checks[0] * 2 + 1)
+    }
+
+    @Test func duplicateHeadingAnchorsHaveLinearCandidateCost() async {
+        // Large 8k/16k heading parses are synchronous CPU work; keep them off the cooperative pool (#1234).
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DispatchQueue(label: "CompanionMarkdownFilePreviewTests.scaling", qos: .utility).async {
+                var checks: [Int] = []
+                for count in [8_000, 16_000] {
+                    let start = ContinuousClock.now
+                    let preview = CompanionMarkdownFilePreview(source: String(repeating: "# Repeat\n\n", count: count))
+                    #expect(preview.anchors.count == count)
+                    #expect(preview.anchors["repeat-\(count - 1)"] == count - 1)
+                    #expect(preview.anchorCandidateChecks <= 2 * count, "Every duplicate must resume its suffix cursor, not rescan earlier anchors")
+                    checks.append(preview.anchorCandidateChecks)
+                    print("MARKDOWN_SCALING headings=\(count) candidateChecks=\(preview.anchorCandidateChecks) elapsed=\(start.duration(to: .now))")
+                }
+                #expect(checks[1] <= checks[0] * 2 + 1)
+                continuation.resume()
+            }
+        }
     }
 
     @Test func generatedAnchorsStayUniqueAgainstLiteralSuffixedHeadings() {

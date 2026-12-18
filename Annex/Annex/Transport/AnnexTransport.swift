@@ -265,6 +265,17 @@ public actor AnnexTransport: AnnexTransporting {
         return try await readResponse(route, maximumBytes: maximumBytes)
     }
     private func readResponse(_ route: AnnexReadRoute, maximumBytes: Int?) async throws -> AnnexJSON {
+        let scope = AnnexDetailedPerformanceAdmission.beginNetwork(route.localPerformanceEndpoint)
+        do {
+            let value = try await readResponseMeasured(route, maximumBytes: maximumBytes)
+            AnnexDetailedPerformanceAdmission.finishNetwork(scope, phase: .completed)
+            return value
+        } catch {
+            AnnexDetailedPerformanceAdmission.finishNetwork(scope, phase: error is CancellationError ? .cancelled : .failed)
+            throw error
+        }
+    }
+    private func readResponseMeasured(_ route: AnnexReadRoute, maximumBytes: Int?) async throws -> AnnexJSON {
         return try await telemetry.measure(route.diagnosticOperation) {
             let requestedGeneration = generation
             let path: [String]; var query: [URLQueryItem] = []; var encodedQuery: String?
@@ -658,6 +669,63 @@ public actor AnnexTransport: AnnexTransporting {
         }
     }
 
+    /// Voice broker requests over the same pinned, authenticated request path as commands. Never retried here:
+    /// a lost reply may already have started a session, and the voice controller owns retry and resume.
+    /// The SDP body is not recorded: the HTTP span keeps only status and byte counts.
+    /// Voice heartbeats go on the connected event socket, like terminal frames. Nothing is queued or retried: a
+    /// beat that can't go now is dropped and the next one follows (the host counts any higher `seq`). Old hosts
+    /// ignore unknown messages.
+    public func sendVoiceHeartbeat(sessionID: String, seq: Int, playbackDrained: Bool = false) async throws {
+        guard let frame = AnnexVoiceHeartbeat.frame(sessionID: sessionID, seq: seq, playbackDrained: playbackDrained) else {
+            throw AnnexTransportError.commandNotSent
+        }
+        guard state == .connected, let socket else { throw AnnexTransportError.disconnected }
+        try await socket.send(frame)
+    }
+
+    public func voice(_ route: AnnexVoiceRoute, body: Data?) async throws -> AnnexHTTPResponse {
+        guard let path = route.path else { throw AnnexTransportError.invalidEndpoint }
+        guard (body?.count ?? 0) <= AnnexVoiceRoute.maximumBodyBytes else { throw AnnexTransportError.commandTooLarge }
+        let requestedGeneration = generation
+        var request = try await authorizedRequest(path: path, query: route.query)
+        guard generation == requestedGeneration else { throw AnnexTransportError.disconnected }
+        try Task.checkCancellation()
+        request.httpMethod = route.method
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = body
+        }
+        request.timeoutInterval = 20
+        return try await io.perform(request, maximumBytes: route.maximumResponseBytes)
+    }
+
+    /// `POST /api/v1/agents/:agentId/permission-response` with `{requestId, decision}`. Refusals keep their codes:
+    /// 404 `request_not_found`, 409 `incomplete_representation`; 403 reads as `forbidden`.
+    public func respondToHelperPermission(agentID: String, requestID: String, allow: Bool) async throws {
+        try await telemetry.measure(.permission) {
+            guard let capabilities, capabilities.controlAvailable == true, capabilities.supportsDispatcherHelpers else {
+                throw AnnexTransportError.unsupportedCapability("dispatcherHelpers")
+            }
+            guard !agentID.isEmpty, !requestID.isEmpty, requestID.utf16.count <= 256 else { throw AnnexTransportError.invalidEndpoint }
+            let requestedGeneration = generation
+            let epoch = capabilities.epoch
+            let body: AnnexJSON = .object(["requestId": .string(requestID), "decision": .string(allow ? "allow" : "deny")])
+            let data = try JSONEncoder().encode(body)
+            var request = try await authorizedRequest(path: ["api", "v1", "agents", agentID, "permission-response"])
+            guard generation == requestedGeneration, self.capabilities?.epoch == epoch else { throw AnnexTransportError.disconnected }
+            try Task.checkCancellation()
+            request.httpMethod = "POST"; request.httpBody = data
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            let response: AnnexHTTPResponse
+            do { response = try await io.perform(request) }
+            catch let failure as URLError where [.cannotFindHost, .cannotConnectToHost, .notConnectedToInternet].contains(failure.code) {
+                // Same proven pre-connection failures as mobile commands; other errors remain ambiguous.
+                throw AnnexTransportError.commandNotSent
+            }
+            guard (200...299).contains(response.status) else { throw AnnexHTTPValidation.error(response) }
+        }
+    }
+
     /// Explicit self-revocation only; no caller-selected path or target identity.
     /// Unknown outcomes retain local credentials so the UI can explain recovery.
     public func revokeSessionPairing() async throws {
@@ -903,8 +971,14 @@ public actor AnnexTransport: AnnexTransporting {
             diagnostic.fail(.tooLarge); diagnostic.end()
             throw AnnexTransportError.responseTooLarge
         }
+        let performanceDecodeStart = DispatchTime.now().uptimeNanoseconds
         guard var envelope = try? JSONDecoder().decode(AnnexEnvelope.self, from: data) else {
             throw AnnexTransportError.malformedResponse
+        }
+        let performanceDecodeEnd = DispatchTime.now().uptimeNanoseconds
+        envelope.performanceReceipt = AnnexDetailedPerformanceAdmission.receipt(bytes: data.count, receivedNanoseconds: performanceDecodeStart, decodedNanoseconds: performanceDecodeEnd)
+        if envelope.type == "snapshot" {
+            AnnexPerformanceIngress.shared.snapshotDecoded(bytes: data.count, nanoseconds: performanceDecodeEnd - performanceDecodeStart)
         }
         if envelope.type == "telemetry:hello:ack" {
             acceptTelemetryAck(envelope.payload)

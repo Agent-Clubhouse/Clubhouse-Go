@@ -84,9 +84,10 @@ import Foundation
         #expect(value.attempts == 20)
         var deadline = CompanionReadingRestoration(revision: UUID(), startedAt: 0)
         #expect(step(&deadline) == .scroll(1_200))
-        #expect(step(&deadline, now: 1.99, proposed: 1_400, lower: 1_200) == .scroll(1_400))
-        #expect(step(&deadline, now: 2, proposed: 1_600, lower: 1_400) == .finish(.exhausted))
+        #expect(step(&deadline, now: CompanionReadingRestoration.maximumDuration - 0.01, proposed: 1_400, lower: 1_200) == .scroll(1_400))
+        #expect(step(&deadline, now: CompanionReadingRestoration.maximumDuration, proposed: 1_600, lower: 1_400) == .finish(.exhausted))
         #expect(deadline.startedAt == 0)
+        #expect(deadline.deliveryStartedAt == 0)
     }
 
     @Test(arguments: [CompanionReadingRestoration.Outcome.touch, .scrollPhase, .navigation, .unmounted])
@@ -123,9 +124,58 @@ import Foundation
         #expect(viewport.preserveBookmarkUntilUserAction)
         #expect(!viewport.isRestoring)
         #expect(viewport.restoreOffset == nil)
-        var noLayout = CompanionReadingRestoration(revision: UUID(), startedAt: 0)
-        #expect(noLayout.next(now: 2, revision: noLayout.revision, followsLatest: false,
-            metrics: nil, frameContentHeight: nil, proposedOffset: nil) == .finish(.exhausted))
+        let noLayoutRevision = UUID()
+        var noLayout = CompanionReadingRestoration(revision: noLayoutRevision, startedAt: 0)
+        #expect(noLayout.next(now: CompanionReadingRestoration.maximumLayoutWait - 0.01, revision: noLayoutRevision,
+            followsLatest: false, metrics: nil, frameContentHeight: nil, proposedOffset: nil) == .wait)
+        #expect(noLayout.next(now: CompanionReadingRestoration.maximumLayoutWait, revision: noLayoutRevision,
+            followsLatest: false, metrics: nil, frameContentHeight: nil, proposedOffset: nil) == .finish(.exhausted))
         #expect(noLayout.attempts == 0)
+        #expect(noLayout.deliveryStartedAt == nil)
+    }
+
+    /// #1208 (a): slow remount layout finishing at 2.9 s (> 2 s delivery window, < pre-layout wait ceiling)
+    /// still starts attempt 1 once layout is ready and restores to the bookmark.
+    @Test func delayedLayoutStillStartsDeliveryWindowAndRestores() {
+        let revision = UUID()
+        var value = CompanionReadingRestoration(revision: revision, startedAt: 0)
+        #expect(value.next(now: 0.2, revision: revision, followsLatest: false,
+            metrics: nil, frameContentHeight: nil, proposedOffset: nil) == .wait)
+        #expect(value.next(now: 2.5, revision: revision, followsLatest: false,
+            metrics: CompanionScrollMetrics(offset: 0, contentHeight: 6_000, containerHeight: 700),
+            frameContentHeight: 5_400, proposedOffset: 1_200) == .wait)
+        #expect(value.deliveryStartedAt == nil)
+        #expect(value.attempts == 0)
+        #expect(step(&value, now: 2.9, offset: 0, proposed: 1_200, lower: 1_000) == .scroll(1_200))
+        #expect(value.deliveryStartedAt == 2.9)
+        #expect(value.attempts == 1)
+        #expect(step(&value, now: 3.0, offset: 1_200, proposed: 1_200, lower: 1_000) == .finish(.arrived))
+    }
+
+    /// #1208 (c): a user touch during the pre-layout wait ends restoration with `.touch` and never jumps later.
+    @Test func touchBeforeLayoutIsReadyCancelsWithNoLaterJump() {
+        let viewport = CompanionReadingViewport()
+        let revision = UUID()
+        viewport.restoration = CompanionReadingRestoration(revision: revision, startedAt: 0)
+        viewport.isRestoring = true
+        #expect(viewport.restoration?.next(now: 0.2, revision: revision, followsLatest: false,
+            metrics: nil, frameContentHeight: nil, proposedOffset: nil) == .wait)
+        viewport.finishRestoration(.touch, now: 0.5)
+        #expect(!viewport.isRestoring)
+        #expect(viewport.restoration?.outcome == .touch)
+        #expect(step(&viewport.restoration!, now: 2.9, offset: 2_400, proposed: 1_200, lower: 1_000) == .finish(.touch))
+        #expect(viewport.restoration?.attempts == 0)
+    }
+
+    /// #1208 (d): once delayed layout becomes ready, the post-layout delivery budget still exhausts after `maximumDuration`.
+    @Test func deliveryBudgetStillExhaustsAfterDelayedLayoutBecomesReady() {
+        var value = CompanionReadingRestoration(revision: UUID(), startedAt: 0)
+        let layoutReadyAt = 2.9
+        #expect(step(&value, now: layoutReadyAt, offset: 0, proposed: 1_200, lower: 1_000) == .scroll(1_200))
+        #expect(value.deliveryStartedAt == layoutReadyAt)
+        #expect(step(&value, now: layoutReadyAt + CompanionReadingRestoration.maximumDuration - 0.01,
+            offset: 0, proposed: 1_200, lower: 1_000) == .scroll(1_200))
+        #expect(step(&value, now: layoutReadyAt + CompanionReadingRestoration.maximumDuration,
+            offset: 0, proposed: 1_200, lower: 1_000) == .finish(.exhausted))
     }
 }

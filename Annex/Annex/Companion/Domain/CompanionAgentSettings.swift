@@ -591,6 +591,7 @@ enum CompanionAgentCommandError {
         case "queue_removal_not_supported": return "This agent's queue can't be changed from your device."
         case "images_not_supported": return CompanionAttachmentError.imagesNotSupported.errorDescription
         case "attachment_unavailable": return CompanionAttachmentError.attachmentUnavailable.errorDescription
+        case "voice_call_active": return detail ?? CompanionDispatcher.voiceCallActiveRefusal
         // Helper requests: the desktop's sentence when it sends one.
         case "helper_start_blocked": return detail ?? "Wake the orchestrator, then approve again."
         case "helper_start_refused": return detail ?? "The computer couldn't start this helper."

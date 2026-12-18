@@ -114,16 +114,42 @@ import UIKit
         window.layoutIfNeeded()
     }
 
-    private func transcript(in view: UIView) -> UIScrollView? {
-        if view.isHidden || view.alpha == 0 { return nil }
-        if let scroll = view as? UIScrollView, scroll.bounds.width > 300,
-           scroll.contentSize.height > scroll.bounds.height * 2 { return scroll }
-        return view.subviews.lazy.compactMap { transcript(in: $0) }.first
+    private func transcript(in view: UIView, requireVisible: Bool = true) -> UIScrollView? {
+        if requireVisible && (view.isHidden || view.alpha == 0) { return nil }
+        if let scroll = view as? UIScrollView, !(scroll is UITextView), scroll.bounds.width > 300,
+           scroll.contentSize.height > scroll.bounds.height { return scroll }
+        return view.subviews.lazy.compactMap { transcript(in: $0, requireVisible: requireVisible) }.first
     }
 
-    private func touchObserver(in view: UIView) -> CompanionReadingTouchObserver.Anchor? {
+    private func touchObserver(in view: UIView, requireVisible: Bool = true) -> CompanionReadingTouchObserver.Anchor? {
+        if requireVisible && (view.isHidden || view.alpha == 0) { return nil }
         if let anchor = view as? CompanionReadingTouchObserver.Anchor { return anchor }
-        return view.subviews.lazy.compactMap { touchObserver(in: $0) }.first
+        return view.subviews.lazy.compactMap { touchObserver(in: $0, requireVisible: requireVisible) }.first
+    }
+
+    private func probeTranscript(for anchor: CompanionReadingTouchObserver.Anchor?, in window: UIWindow) -> UIScrollView? {
+        window.layoutIfNeeded()
+        return transcript(in: window)
+            ?? anchor?.superview.flatMap { transcript(in: $0, requireVisible: false) }
+            ?? transcript(in: window, requireVisible: false)
+    }
+
+    /// #1208: if the restore probe fires before a switched tab's container finishes toggling visibility,
+    /// `probeTranscript` still resolves the remounted transcript scroll view instead of returning nil.
+    @Test func transcriptLookupFindsScrollViewInsideTransitioningHiddenContainer() throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 800, height: 1000)
+        let container = UIView(frame: window.bounds)
+        container.isHidden = true
+        let scroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 800, height: 900))
+        scroll.contentSize = CGSize(width: 800, height: 1_400)
+        let anchor = CompanionReadingTouchObserver.Anchor()
+        container.addSubview(anchor)
+        container.addSubview(scroll)
+        window.addSubview(container)
+        #expect(transcript(in: window, requireVisible: true) == nil)
+        #expect(probeTranscript(for: anchor, in: window) === scroll)
     }
 
     @Test(arguments: Hidden.allCases) func hiddenStreamsDoNoTimelineWork(hidden: Hidden) async throws {
@@ -230,14 +256,16 @@ import UIKit
                     #expect(bookmark.viewport.isRestoring)
                     #expect(abs(bookmark.position.offset - readingOffset) <= 2, "Non-user phases cannot save the bottom before arrival")
                     if touchDuringRestore {
+                        // Commit the newly selected tab's layout pass before locating the remounted observer and scroll view (#1208).
+                        window.layoutIfNeeded()
                         // Invoke the installed passive recognizer's public touch-down path,
                         // then model the drag's offset. No private UIKit touch construction.
-                        let anchor = self.touchObserver(in: window)
+                        let anchor = self.touchObserver(in: window) ?? self.touchObserver(in: window, requireVisible: false)
                         #expect(anchor != nil)
                         anchor?.touchBegan(at: CGPoint(x: -10, y: -10))
                         #expect(bookmark.viewport.restoration?.outcome == nil, "A touch outside the transcript must not cancel")
                         anchor?.touchBegan(at: CGPoint(x: 10, y: 10))
-                        let scroll = self.transcript(in: window)
+                        let scroll = self.probeTranscript(for: anchor, in: window)
                         #expect(scroll != nil)
                         scroll?.setContentOffset(CGPoint(x: 0, y: 2_400 - (scroll?.adjustedContentInset.top ?? 0)), animated: false)
                     }
@@ -262,9 +290,10 @@ import UIKit
             return Double(duration.seconds) * 1_000 + Double(duration.attoseconds) / 1e15
         }
         // Wait for completion, never for the expected offset: a completed restore to the
-        // wrong place must still fail the original two-point assertion below. The old
-        // two 100ms sleeps could sample the mounted scroll view before its restore task ran.
-        while elapsedMs() < 3_000 {
+        // wrong place must still fail the original two-point assertion below. Bound the wait
+        // above the product's pre-layout + delivery budgets so a slow runner is not cut off mid-restore (#1208).
+        let waitCeilingSeconds = CompanionReadingRestoration.maximumLayoutWait + CompanionReadingRestoration.maximumDuration + 1
+        while elapsedMs() < waitCeilingSeconds * 1_000 {
             window.layoutIfNeeded()
             if restorationReady(), firstReadyMs == nil { firstReadyMs = elapsedMs() }
             if elapsedMs() >= 200 {
@@ -276,7 +305,7 @@ import UIKit
         let ready = restorationReady()
         print("HIDDEN_RESTORE_TIMING case=\(hidden.rawValue) firstObservedReadyMs=\(firstReadyMs ?? -1) observedCompletionMs=\(elapsedMs()) ready=\(ready)")
         diagnostic(ready ? "completed" : "timeout")
-        #expect(ready, "Restoration must complete within three seconds; see HIDDEN_RESTORE_DIAGNOSTIC and HIDDEN_RESTORE_TIMING")
+        #expect(ready, "Restoration must complete within \(Int(waitCeilingSeconds)) seconds; see HIDDEN_RESTORE_DIAGNOSTIC and HIDDEN_RESTORE_TIMING")
         if timeoutRestore {
             #expect(bookmark.viewport.restoration?.outcome == .exhausted)
             #expect(!bookmark.viewport.isRestoring)
@@ -288,7 +317,7 @@ import UIKit
             CompanionReadingRestoreProbe.deliver = nil
             navigation.tab = 0
             let retryStarted = clock.now
-            while !restorationReady(), retryStarted.duration(to: clock.now) < .seconds(3) {
+            while !restorationReady(), retryStarted.duration(to: clock.now) < .seconds(waitCeilingSeconds) {
                 window.layoutIfNeeded()
                 try await Task.sleep(for: .milliseconds(20))
             }

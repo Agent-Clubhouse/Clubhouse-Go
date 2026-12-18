@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// One bounded card in the existing requests slot, never a stack of pending transcript cards.
-struct CompanionConversationPendingDecisions: View {
+struct CompanionConversationPendingDecisions: View, Equatable {
     @Bindable var store: CompanionStore
     let target: CompanionTarget
     let maximumHeight: CGFloat
@@ -19,8 +19,27 @@ struct CompanionConversationPendingDecisions: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.companionPalette) private var palette
 
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        guard lhs.store === rhs.store, lhs.target == rhs.target, lhs.compactHeight == rhs.compactHeight else { return false }
+        let lhsCompact = lhs.compactHeight || lhs.maximumHeight < 120
+        let rhsCompact = rhs.compactHeight || rhs.maximumHeight < 120
+        guard lhsCompact == rhsCompact else { return false }
+        if !lhsCompact {
+            #if DEBUG
+            if Self.exposesFitMetrics { return lhs.maximumHeight == rhs.maximumHeight }
+            #endif
+            return true
+        }
+        return lhs.maximumHeight == rhs.maximumHeight
+    }
+
     var body: some View {
-        let queue = CompanionPendingDecision.pending(in: store.conversationChrome(for: target).decisionItems)
+        #if DEBUG
+        let _ = CompanionConversationBuildProbe.recordChrome?(.pendingDecisions, target)
+        let _ = CompanionConversationBuildProbe.tracePendingDecisions ? Self._printChanges() : ()
+        let _ = CompanionConversationBuildProbe.tracePendingDecisions ? print("PENDING_DECISIONS_TRACE where=pendingDecisions agent=\(target.agentID) maxH=\(maximumHeight) compact=\(compactHeight) naturalH=\(naturalRowsHeight) captionH=\(captionLineHeight) reviewOnly=\(reviewOnly)") : ()
+        #endif
+        let queue = CompanionPendingDecision.pending(in: store.conversationDecisions(for: target).decisionItems)
         // Keep the sheet host mounted when the final pending request leaves the queue.
         return VStack(spacing: 0) {
             if let decision = CompanionPendingDecision.selected(in: queue, id: selectedID),
@@ -62,6 +81,7 @@ struct CompanionConversationPendingDecisions: View {
                 .padding(.horizontal, 16).padding(.vertical, usesTightAccessibilityRows ? 0 : 4)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("companion-pinned-decision")
+                .companionLayoutProbe("companion-pinned-decision")
                 .accessibilityValue(usesReviewOnlyRow ? "Review-only request controls"
                     : isCompactPresentation ? "Compact request controls" : "Expanded request controls")
             }
@@ -70,12 +90,13 @@ struct CompanionConversationPendingDecisions: View {
         .onChange(of: usesTightAccessibilityRows) { updateReviewOnly() }
         .sheet(isPresented: Binding(get: { review != nil }, set: { if !$0 { review = nil } })) {
             CompanionComposerApprovalReviewSheet(store: store, target: target, selection: $review)
+                .environment(\.companionRootContentPreview, nil)
         }
-        .onChange(of: store.host(for: target)?.controlEpoch) { _, _ in resetPresentation() }
-        .onChange(of: store.conversationChrome(for: target).sessionID) { _, _ in resetPresentation() }
-        .onChange(of: pendingIDs, initial: true) { old, new in
-            if let added = old == new ? new.first : new.first(where: { !old.contains($0) }),
-               let decision = CompanionPendingDecision.pending(in: store.conversationChrome(for: target).decisionItems).first(where: { $0.id == added }) {
+        .onChange(of: store.hostMetadata(for: target)?.controlEpoch) { _, _ in resetPresentation() }
+        .onChange(of: store.conversationDecisions(for: target).sessionID) { _, _ in resetPresentation() }
+        .onChange(of: pendingIDs, initial: true) { _, new in
+            if let added = store.takeDecisionAnnouncement(new, for: target),
+               let decision = CompanionPendingDecision.pending(in: store.conversationDecisions(for: target).decisionItems).first(where: { $0.id == added }) {
                 AccessibilityNotification.Announcement("\(isApproval(decision) ? "Approval" : "Question") needed: \(decision.summary). Review above the message box.").post()
             }
         }
@@ -150,18 +171,12 @@ struct CompanionConversationPendingDecisions: View {
     }
 
     private func decisionTool(_ decision: CompanionPendingDecision) -> String {
-        if case .approval(let approval) = decision { return approval.toolName }
-        return "Question"
+        decision.kindLabel
     }
 
     private func identity(_ decision: CompanionPendingDecision, presentation: CompanionDecisionPresentation, index: Int, queue: [CompanionPendingDecision]) -> some View {
         let count = queue.count
-        let kind: String
-        switch decision {
-        case .approval(let approval): kind = approval.toolName
-        case .question: kind = "Question"
-        }
-        let subtitle = "\(index + 1) of \(count) waiting · \(kind)"
+        let subtitle = "\(index + 1) of \(count) waiting · \(decision.kindLabel)"
         return CompanionPendingDecisionTitle(key: .init(storeIdentity: ObjectIdentifier(store), presentation: presentation,
             queue: queue, index: index, title: decision.summary, subtitle: subtitle,
             reviewLabel: "Review \(isApproval(decision) ? "approval" : "question"): \(decision.summary), \(index + 1) of \(count)",
@@ -235,7 +250,7 @@ struct CompanionConversationPendingDecisions: View {
     static func currentSelection(_ presentation: CompanionDecisionPresentation, in store: CompanionStore,
                                  selectedID: String?) -> CompanionPendingDecision? {
         guard let current = store.currentDecision(for: presentation),
-              CompanionPendingDecision.selected(in: CompanionPendingDecision.pending(in: store.conversationChrome(for: presentation.target).decisionItems),
+              CompanionPendingDecision.selected(in: CompanionPendingDecision.pending(in: store.conversationDecisions(for: presentation.target).decisionItems),
                                                 id: selectedID) == current else { return nil }
         return current
     }
@@ -257,7 +272,7 @@ struct CompanionConversationPendingDecisions: View {
         review = .init(target: target, approvalID: requestID, presentation: presentation)
     }
     private func select(_ direction: Int, queue: [CompanionPendingDecision], index: Int) {
-        let currentQueue = CompanionPendingDecision.pending(in: store.conversationChrome(for: target).decisionItems)
+        let currentQueue = CompanionPendingDecision.pending(in: store.conversationDecisions(for: target).decisionItems)
         guard currentQueue == queue,
               CompanionPendingDecision.selected(in: currentQueue, id: selectedID)?.id == queue[index].id else { return }
         selectedID = currentQueue[max(0, min(currentQueue.count - 1, index + direction))].id
@@ -271,7 +286,7 @@ struct CompanionConversationPendingDecisions: View {
     }
 
     private var pendingIDs: [String] {
-        CompanionPendingDecision.pending(in: store.conversationChrome(for: target).decisionItems).map(\.id)
+        CompanionPendingDecision.pending(in: store.conversationDecisions(for: target).decisionItems).map(\.id)
     }
     private var isCompactPresentation: Bool {
         hasCompactRoom || dynamicTypeSize.isAccessibilitySize

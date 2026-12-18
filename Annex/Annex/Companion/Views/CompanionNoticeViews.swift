@@ -83,9 +83,12 @@ extension CompanionNoticeLabel {
 
 extension View {
     /// The one way a show-once notice is drawn: an alert with its title, its words and OK. OK, or any other dismissal,
-    /// takes it down.
-    func companionNoticeAlert(_ title: String, _ key: CompanionNotice.Key, store: CompanionStore, when shows: Bool = true) -> some View {
-        modifier(CompanionNoticeAlert(title: title, key: key, store: store, shows: shows))
+    /// takes it down. A `shared` alert is attached by several screens that can be mounted at once; SwiftUI cannot
+    /// present one alert from two of them, so only the screen that became active last presents it, and `shows`
+    /// says whether this screen is one that may (#833).
+    func companionNoticeAlert(_ title: String, _ key: CompanionNotice.Key, store: CompanionStore, when shows: Bool = true,
+                              shared: Bool = false) -> some View {
+        modifier(CompanionNoticeAlert(title: title, key: key, store: store, shows: shows, shared: shared))
     }
 }
 
@@ -94,13 +97,27 @@ private struct CompanionNoticeAlert: ViewModifier {
     let key: CompanionNotice.Key
     let store: CompanionStore
     let shows: Bool
+    let shared: Bool
+    @State private var id = UUID()
+    @State private var isOnScreen = false
 
     func body(content: Content) -> some View {
         // Read here, in body, so a notice appearing or going re-evaluates the alert wherever it is attached.
         let text = store.notices[key]
-        content.alert(title, isPresented: Binding(get: { shows && text != nil }, set: { if !$0 { store.dismissNotice(key) } })) {
-            Button("OK", role: .cancel) { }
-        } message: { Text(text ?? "") }
+        let owner = store.noticeAlertOwners[key]?.current
+        content
+            .onAppear { isOnScreen = true; claim() }
+            .onDisappear { isOnScreen = false; claim() }
+            .onChange(of: shows) { claim() }
+            .alert(title, isPresented: Binding(get: { shows && text != nil && (!shared || owner == id) },
+                                               set: { if !$0 { store.dismissNotice(key) } })) {
+                Button("OK", role: .cancel) { }
+            } message: { Text(text ?? "") }
+    }
+
+    private func claim() {
+        guard shared else { return }
+        if shows && isOnScreen { store.claimNoticeAlert(key, id) } else { store.releaseNoticeAlert(key, id) }
     }
 }
 

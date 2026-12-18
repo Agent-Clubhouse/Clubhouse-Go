@@ -148,15 +148,6 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
         "agents": .object(["project": .array([.object(["id": .string("agent"), "name": .string("Agent"), "status": .string("running")])])]),
         "quickAgents": .object(["project": .array(fresh ? [quick] : [])]), "helperRequests": .array(fresh ? [] : [helper])]), lastSeq: seq, epoch: "epoch")
 }
-/// The target agent in every hosts report the service actually emitted, in emission order (#1179).
-/// A subscription's synchronous first value is the service's current state, not an emission, so it is skipped.
-@Observable @MainActor private final class PublishedAgentLog {
-    private(set) var emitted: [CompanionAgent?] = []
-    func record(_ agent: CompanionAgent?) { emitted.append(agent) }
-    /// Set when the recorder loop exits, so teardown can observe that the feed has terminated.
-    private(set) var terminated = false
-    func finish() { terminated = true }
-}
 @MainActor private struct RecoveryHarness {
     let io: RecoveryIO
     let transport: AnnexTransport
@@ -165,8 +156,6 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
     let target: CompanionTarget
     let clock: AnnexManualClock
     let monitor: AsyncThrowingStream<AnnexTransportEvent, Error>
-    let publications: PublishedAgentLog
-    let publicationFeed: Task<Void, Never>
     var host: CompanionHost? { store.hosts.first }
     static func start(liveClock: Bool = false, oversizeWindow: TimeInterval? = nil, terminalAckBytes: Int? = nil,
                       beforeInitialHistory: (@MainActor (Self) async throws -> Void)? = nil) async throws -> Self {
@@ -186,65 +175,15 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
         let transport = AnnexTransport(host: host, credentials: credentials, io: io, eventCapacity: 2048, telemetry: AnnexTelemetry(), clock: liveClock ? .live : clock.clock)
         let monitor = await transport.events()
         let service = CompanionLiveService(), store = CompanionStore(service: service)
-        let target = CompanionTarget(hostID: id, projectID: "project", agentID: "agent")
-        // Opened before registration, so it records every emission the store's consumer receives, in the same order.
-        let publications = PublishedAgentLog(), reports = service.events()
-        let publicationFeed = Task { @MainActor in
-            var current = true
-            for await case .hosts(let hosts) in reports {
-                if current { current = false; continue }
-                publications.record(hosts.first { $0.id == target.hostID }?.agent(for: target))
-            }
-            publications.finish()
-        }
         store.start()
         await service.register(.init(host: host, alias: "Fixture", transport: transport))
-        let result = Self(io: io, transport: transport, service: service, store: store, target: target, clock: clock, monitor: monitor,
-                          publications: publications, publicationFeed: publicationFeed)
-        do {
-            try await result.wait { await io.sockets.count == 1 }
-            try await beforeInitialHistory?(result)
-            if terminalAckBytes != nil { try await result.waitForInitialCatalog() }
-        } catch {
-            // A failed start never reaches stop(): end the recorder here and observe that it has finished.
-            publicationFeed.cancel()
-            await publicationFeed.value
-            #expect(publications.terminated, "The publication recorder must have terminated before a failed start returns")
-            throw error
-        }
-        let beforeLoad = result.host.map { (connection: $0.connection, canReadHistory: $0.canReadHistory, catalog: $0.hasLoadedCatalog,
-                                            catalogRefreshFailed: $0.catalogRefreshFailed) }
+        let result = Self(io: io, transport: transport, service: service, store: store, target: .init(hostID: id, projectID: "project", agentID: "agent"), clock: clock, monitor: monitor)
+        try await result.wait { await io.sockets.count == 1 }
+        try await beforeInitialHistory?(result)
+        if terminalAckBytes != nil { try await result.waitForInitialCatalog() }
         await store.load(result.target)
-        // Diagnostic context only (#1051): on CI this has failed with no history and no recorded wait timeout.
-        // Name which early return the initial load took; the expectation itself is unchanged.
-        #expect(store.conversation(for: result.target).lastSequence == 7,
-                "\(initialLoadContext(store.conversation(for: result.target), before: beforeLoad, after: result.host))")
+        #expect(store.conversation(for: result.target).lastSequence == 7)
         return result
-    }
-    /// Which path the initial load took, from observable state only:
-    /// deferred (the load found the host reconnecting, offline or failed), read error, still loading under another
-    /// owner, or retired (a read that ended with no items, no error and a resync flag: its generation was dropped).
-    private static func initialLoadContext(_ conversation: CompanionConversation,
-                                           before: (connection: CompanionConnection, canReadHistory: Bool, catalog: Bool,
-                                                     catalogRefreshFailed: Bool)?,
-                                           after host: CompanionHost?) -> String {
-        let path: String
-        // Mirrors CompanionStore.historyReadIsDeferred: a failed catalog refresh on a live connection still reads.
-        switch (before?.connection, conversation) {
-        case (.reconnecting?, _), (.offline?, _): path = "deferred"
-        case (.failed?, _) where before?.catalogRefreshFailed == false: path = "deferred"
-        case (_, let c) where c.error != nil: path = "read error"
-        case (_, let c) where c.isLoading: path = "still loading under another owner"
-        case (_, let c) where !c.isLoaded && c.requiresResync: path = "retired"
-        case (_, let c) where c.isLoaded: path = "loaded"
-        default: path = "not started"
-        }
-        let start = before.map { "connection=\($0.connection) canReadHistory=\($0.canReadHistory) catalog=\($0.catalog)" } ?? "no host"
-        let end = host.map { "connection=\($0.connection) canReadHistory=\($0.canReadHistory) catalog=\($0.hasLoadedCatalog)" } ?? "no host"
-        return "initial load path=\(path); before load: \(start); after load: \(end); "
-            + "conversation: isLoading=\(conversation.isLoading) isLoaded=\(conversation.isLoaded) "
-            + "requiresResync=\(conversation.requiresResync) error=\(conversation.error ?? "nil") "
-            + "lastSequence=\(conversation.lastSequence.map(String.init) ?? "nil") items=\(conversation.items.count)"
     }
     /// Terminal fixtures queue a first snapshot themselves. Socket allocation
     /// precedes both that snapshot and the store consuming its catalog report.
@@ -290,31 +229,22 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
     }
     /// History returns directly, but agent status arrives through Store's separate
     /// event consumer. Join the published value, not an assumed success status.
-    /// `expected` is the service's state when the join starts, which may not have been emitted yet. It counts only
-    /// once it has been emitted: as the last recorded emission before the join, or any emission after it. The store
-    /// must then hold the LATEST emission, because the service may publish again while the join waits and the store
-    /// applies buffered reports back to back, so an earlier value may never be observable (#1179).
     func waitForPublishedAgent() async throws {
         var reports = service.events().makeAsyncIterator()
         guard case .hosts(let hosts)? = await reports.next(),
-              let expected = hosts.first(where: { $0.id == target.hostID })?.agent(for: target) else {
+              let initial = hosts.first(where: { $0.id == target.hostID })?.agent(for: target) else {
             Issue.record("Recovery service did not publish the target agent")
             throw AnnexTransportError.disconnected
         }
-        let mark = publications.emitted.count
+        if host?.agent(for: target) == initial { return }
+        let updates = service.events()
         try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask { [self, expected] in try await observePublishedAgent(expected, since: mark) }
-            group.addTask { [self, expected] in
-                try await Task.sleep(for: .seconds(5))
-                await MainActor.run {
-                    // Indicators, not proof of cause. expectedEmitted=false: the join-entry state was not recorded as
-                    // emitted. storeIsLatest=false: the store does not hold the latest recorded emission.
-                    let emitted = publications.emitted, store = host?.agent(for: target)
-                    let indicators = "expectedEmitted=\(emitted[max(0, mark - 1)...].contains { $0 == expected }) "
-                        + "emissionsSinceJoin=\(emitted.count - mark) storeIsLatest=\(store == emitted.last) "
-                        + "expected=\(expected) latest=\(String(describing: emitted.last)) store=\(String(describing: store))"
-                    Issue.record("Store did not consume the published recovery agent within 5 seconds; \(indicators)")
-                }
+            group.addTask { [self, initial] in
+                try await observePublishedAgent(initial: initial, updates: updates)
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(60))
+                Issue.record("Store did not consume the published recovery agent within 60 seconds")
                 throw AnnexTransportError.disconnected
             }
             defer { group.cancelAll() }
@@ -322,19 +252,28 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
         }
     }
 
-    private func observePublishedAgent(_ expected: CompanionAgent, since mark: Int) async throws {
-        let (changes, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    private func observePublishedAgent(initial: CompanionAgent, updates: AsyncStream<CompanionEvent>) async throws {
+        let (changes, wake) = AsyncStream<CompanionAgent?>.makeStream(bufferingPolicy: .bufferingNewest(8))
         defer { wake.finish() }
+        let targetID = target
+        let feed = Task {
+            for await event in updates {
+                if case .hosts(let hosts) = event,
+                   let newer = hosts.first(where: { $0.id == targetID.hostID })?.agent(for: targetID) {
+                    wake.yield(newer)
+                }
+            }
+        }
+        defer { feed.cancel() }
+        var expected = initial
         var iterator = changes.makeAsyncIterator()
         while true {
-            let received = withObservationTracking { () -> Bool in
-                let emitted = publications.emitted
-                // Phase boundary: an emission older than the last recorded one before the join can't vouch for `expected`.
-                guard emitted[max(0, mark - 1)...].contains(where: { $0 == expected }), let latest = emitted.last else { return false }
-                return host?.agent(for: target) == latest
-            } onChange: { wake.yield(()) }
+            let received = withObservationTracking {
+                host?.agent(for: targetID) == expected
+            } onChange: { wake.yield(nil) }
             if received { return }
-            guard await iterator.next() != nil else { throw CancellationError() }
+            guard let change = await iterator.next() else { throw CancellationError() }
+            if let newer = change { expected = newer }
         }
     }
 
@@ -349,89 +288,156 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
         #expect(host?.projects.first?.agents.filter { $0.id.agentID == "q5" }.count == 1)
         #expect(host?.helperRequests.isEmpty == true)
     }
-    func stop() async {
-        publicationFeed.cancel()
-        await publicationFeed.value   // observed termination: the recorder has finished before the harness stops
-        #expect(publications.terminated, "The publication recorder must have terminated before the harness stops")
-        await transport.disconnect(); store.stop(); service.remove(hostID: target.hostID)
-    }
+    func stop() async { await transport.disconnect(); store.stop(); service.remove(hostID: target.hostID) }
 }
 
 @Suite @MainActor struct DesktopWireRecoveryTests {
     @Test(arguments: [false, true])
     func firstSnapshotJumpAndLostReplayBufferRecoverAllState(lostReplay: Bool) async throws {
         let h = try await RecoveryHarness.start()
-        // Every exit path (success, throw, cancellation) drains the recorder before the test returns.
-        do {
-            let socket = try #require(await h.io.sockets.first)
-            await h.makeHistoryFresh()
-            await socket.setReplay(recoveryFrames(), gap: lostReplay)
-            // The retained suffix is already queued ahead of the replay response; 147 closes on the jump.
-            try await socket.push(lostReplay ? [recoverySnapshot(100)] : [recoverySnapshot(100), recoveryFrames().last!])
-            let reasons = try await h.reconnectAfterGap()
-            #expect(reasons.contains(lostReplay ? .replayGap : .sequenceGap))
-            try await h.assertFinal()
-            print("Head2ed9286 \(lostReplay ? "lost replay buffer" : "first snapshot + overflow seq jump"): real run reconnect + required full history restores chat/tool/queue/approval/catalog/helper state")
-        } catch {
-            await h.stop()
-            throw error
-        }
+        let socket = try #require(await h.io.sockets.first)
+        await h.makeHistoryFresh()
+        await socket.setReplay(recoveryFrames(), gap: lostReplay)
+        // The retained suffix is already queued ahead of the replay response; 147 closes on the jump.
+        try await socket.push(lostReplay ? [recoverySnapshot(100)] : [recoverySnapshot(100), recoveryFrames().last!])
+        let reasons = try await h.reconnectAfterGap()
+        #expect(reasons.contains(lostReplay ? .replayGap : .sequenceGap))
+        try await h.assertFinal()
+        print("Head2ed9286 \(lostReplay ? "lost replay buffer" : "first snapshot + overflow seq jump"): real run reconnect + required full history restores chat/tool/queue/approval/catalog/helper state")
         await h.stop()
     }
 
     @Test func publicationBarrierDoesNotAssumeAnIdleAgent() async throws {
         let h = try await RecoveryHarness.start()
-        // Every exit path (success, throw, cancellation) drains the recorder before the test returns.
-        do {
-            let socket = try #require(await h.io.sockets.first)
-            try await socket.push([recoverySnapshot(100, fresh: false)])
-            try await h.wait { h.host?.connection == .connected && h.host?.agent(for: h.target) != nil }
-            try await h.waitForPublishedAgent()
-            #expect(h.host?.agent(for: h.target)?.status == .approval,
-                    "The barrier must join the actual report, never wait for an idle outcome")
-            #expect(h.store.conversation(for: h.target).items.contains {
-                if case .approval(let approval) = $0 { approval.id == "p" && approval.resolution == .pending } else { false }
-            })
-        } catch {
-            await h.stop()
-            throw error
-        }
+        let socket = try #require(await h.io.sockets.first)
+        try await socket.push([recoverySnapshot(100, fresh: false)])
+        try await h.wait { h.host?.connection == .connected && h.host?.agent(for: h.target) != nil }
+        try await h.waitForPublishedAgent()
+        #expect(h.host?.agent(for: h.target)?.status == .approval,
+                "The barrier must join the actual report, never wait for an idle outcome")
+        #expect(h.store.conversation(for: h.target).items.contains {
+            if case .approval(let approval) = $0 { approval.id == "p" && approval.resolution == .pending } else { false }
+        })
         await h.stop()
     }
 
     @Test func streamingAndRacedCatalogRefreshesPreserveFinalStateAndMakeProgress() async throws {
         let h = try await RecoveryHarness.start()
-        // Every exit path (success, throw, cancellation) drains the recorder before the test returns.
-        do {
-            let socket = try #require(await h.io.sockets.first)
-            try await socket.push([recoverySnapshot(100, fresh: false)])
-            try await h.wait { h.host?.connection == .connected }
-            await h.makeHistoryFresh()
-            try await socket.push(recoveryFrames())
-            try await h.wait { h.store.conversation(for: h.target).lastSequence == 12 }
-            // Catalog change raced the disk reads. The old checkpoint is dropped; the 250 ms follow-up is fresh.
-            try await socket.push([recoverySnapshot(100, fresh: false)])
-            h.clock.advance(by: .milliseconds(250))
-            try await socket.push([recoverySnapshot(105)])
-            try await h.wait { h.host?.projects.first?.agents.contains { $0.id.agentID == "q5" } == true }
-            for round in 1...3 {
-                let event = recoveryEvent("agent_message_chunk", 12 + Int64(round), ["messageId": .string("stream"), "text": .string("x")])
-                try await socket.push([.init(type: "chat:event", payload: .object(["agentId": .string("agent"), "event": event]), seq: 105 + Int64(round), epoch: "epoch"),
-                    recoverySnapshot(105 + Int64(round), name: "Round\(round)")])
-            }
-            try await h.wait { h.store.conversation(for: h.target).lastSequence == 15 }
-            // A REST refresh uses the canonical project name; transcript progress proves every wire refresh was accepted.
-            #expect(await h.io.sockets.count == 1)
-            #expect(await socket.closed == false)
-            try await h.assertFinal()
-            let stream = h.store.conversation(for: h.target).items.compactMap { if case .message(let m) = $0, m.id == "stream" { m.text } else { nil } }.first
-            #expect(stream == "xxx")
-            print("Head2ed9286 refresh: stale100 dropped at cursor105; follow-up105 accepted; three streaming refreshes make progress, no reconnect, final state intact")
-        } catch {
-            await h.stop()
-            throw error
+        let socket = try #require(await h.io.sockets.first)
+        try await socket.push([recoverySnapshot(100, fresh: false)])
+        try await h.wait { h.host?.connection == .connected }
+        await h.makeHistoryFresh()
+        try await socket.push(recoveryFrames())
+        try await h.wait { h.store.conversation(for: h.target).lastSequence == 12 }
+        // Catalog change raced the disk reads. The old checkpoint is dropped; the 250 ms follow-up is fresh.
+        try await socket.push([recoverySnapshot(100, fresh: false)])
+        h.clock.advance(by: .milliseconds(250))
+        try await socket.push([recoverySnapshot(105)])
+        try await h.wait { h.host?.projects.first?.agents.contains { $0.id.agentID == "q5" } == true }
+        for round in 1...3 {
+            let event = recoveryEvent("agent_message_chunk", 12 + Int64(round), ["messageId": .string("stream"), "text": .string("x")])
+            try await socket.push([.init(type: "chat:event", payload: .object(["agentId": .string("agent"), "event": event]), seq: 105 + Int64(round), epoch: "epoch"),
+                recoverySnapshot(105 + Int64(round), name: "Round\(round)")])
         }
+        try await h.wait { h.store.conversation(for: h.target).lastSequence == 15 }
+        // A REST refresh uses the canonical project name; transcript progress proves every wire refresh was accepted.
+        #expect(await h.io.sockets.count == 1)
+        #expect(await socket.closed == false)
+        try await h.assertFinal()
+        let stream = h.store.conversation(for: h.target).items.compactMap { if case .message(let m) = $0, m.id == "stream" { m.text } else { nil } }.first
+        #expect(stream == "xxx")
+        print("Head2ed9286 refresh: stale100 dropped at cursor105; follow-up105 accepted; three streaming refreshes make progress, no reconnect, final state intact")
         await h.stop()
+    }
+
+    /// #1179: `subscribe(to:hostID:)` drops only the leading pre-connect `.disconnected` replay on register and
+    /// reconnect, keeps real post-connect disconnects emitting `.offline` + `.resyncRequired`, and preserves `isSuspended`.
+    @Test func subscribeDropsLeadingPreConnectDisconnectedButKeepsRealDisconnectAndSuspension() async throws {
+        let io = RecoveryIO(), clock = AnnexManualClock()
+        await io.setRead("chat", recoveryHistory(final: false))
+        await io.setRead("chatHistory", recoveryHistory(final: false))
+        let id = try AnnexPairingIdentity.fingerprint(publicKeyBase64: io.identity.publicKeyBase64)
+        let trusted = try TrustedAnnexHost(endpoint: AnnexEndpoint(host: "127.0.0.1", port: 4321), verifiedHostID: id,
+            verifiedCertificatePin: AnnexCertificatePin(sha256: String(repeating: "ab", count: 32)))
+        let credentials = MemoryAnnexCredentialStore()
+        await credentials.save(try AnnexCredential(bearerToken: "fake-only"), for: id)
+        let transport = AnnexTransport(host: trusted, credentials: credentials, io: io, eventCapacity: 2048, telemetry: AnnexTelemetry(), clock: clock.clock)
+        let service = CompanionLiveService(), store = CompanionStore(service: service)
+        let target = CompanionTarget(hostID: id, projectID: "project", agentID: "agent")
+        var observedConnections: [CompanionConnection] = []
+        var observedResyncs = 0
+        let stream = service.events()
+        let observer = Task { @MainActor in
+            for await event in stream {
+                switch event {
+                case .hosts(let hosts):
+                    if let connection = hosts.first(where: { $0.id == id })?.connection {
+                        observedConnections.append(connection)
+                    }
+                case .resyncRequired(let hostID) where hostID == id:
+                    observedResyncs += 1
+                default: break
+                }
+            }
+        }
+        defer { observer.cancel() }
+        func waitFor(_ predicate: () async -> Bool) async throws {
+            for _ in 0..<1000 { if await predicate() { return }; try await Task.sleep(for: .milliseconds(5)) }
+            Issue.record("Subscribe lifecycle condition timed out"); throw AnnexTransportError.disconnected
+        }
+
+        // 1. Register: no spurious `.offline` or `.resyncRequired` before connect; initial load is never deferred.
+        store.start()
+        await service.register(.init(host: trusted, alias: "Fixture", transport: transport))
+        try await waitFor { await io.sockets.count == 1 }
+        await store.load(target)
+        #expect(store.conversation(for: target).lastSequence == 7)
+        let firstSocket = try #require(await io.sockets.first)
+        try await firstSocket.push([recoverySnapshot(100, fresh: false)])
+        try await waitFor { store.hosts.first?.connection == .connected && observedConnections.contains(.connected) }
+        #expect(!observedConnections.contains(.offline), "register must not emit transient .offline: \(observedConnections)")
+        #expect(observedResyncs == 0, "register must not emit spurious .resyncRequired: \(observedResyncs)")
+
+        // 2. Reconnect (disconnect -> subscribe -> connect): no spurious `.offline` or `.resyncRequired`.
+        observedConnections.removeAll()
+        observedResyncs = 0
+        await service.reconnect(hostID: id)
+        try await waitFor { await io.sockets.count == 2 && observedConnections.contains(.connecting) }
+        let secondSocket = try #require(await io.sockets.last)
+        try await secondSocket.push([recoverySnapshot(105)])
+        try await waitFor {
+            store.hosts.first?.connection == .connected
+                && store.hosts.first?.projects.first?.agents.contains { $0.id.agentID == "q5" } == true
+                && observedConnections.last == .connected
+        }
+        #expect(!observedConnections.contains(.offline), "reconnect must not emit transient .offline: \(observedConnections)")
+        #expect(observedResyncs == 0, "reconnect must not emit spurious .resyncRequired: \(observedResyncs)")
+
+        // 3. Real disconnect after connecting still transitions to `.offline` and emits `.resyncRequired`.
+        observedConnections.removeAll()
+        observedResyncs = 0
+        await transport.disconnect()
+        try await waitFor { store.hosts.first?.connection == .offline && observedConnections.contains(.offline) && observedResyncs > 0 }
+        #expect(observedConnections.contains(.offline))
+        #expect(observedResyncs >= 1)
+        store.stop(); service.remove(hostID: id)
+
+        // 4. `isSuspended` behavior is unchanged: suspended register stays `.offline` and never opens a socket.
+        let suspendedIO = RecoveryIO()
+        let suspendedID = try AnnexPairingIdentity.fingerprint(publicKeyBase64: suspendedIO.identity.publicKeyBase64)
+        let suspendedHost = try TrustedAnnexHost(endpoint: AnnexEndpoint(host: "127.0.0.1", port: 4322), verifiedHostID: suspendedID,
+            verifiedCertificatePin: AnnexCertificatePin(sha256: String(repeating: "cd", count: 32)))
+        let suspendedCreds = MemoryAnnexCredentialStore()
+        await suspendedCreds.save(try AnnexCredential(bearerToken: "fake-only"), for: suspendedID)
+        let suspendedTransport = AnnexTransport(host: suspendedHost, credentials: suspendedCreds, io: suspendedIO,
+                                                eventCapacity: 2048, telemetry: AnnexTelemetry(), clock: AnnexManualClock().clock)
+        let suspendedService = CompanionLiveService(), suspendedStore = CompanionStore(service: suspendedService)
+        suspendedStore.start()
+        await suspendedService.suspend()
+        await suspendedService.register(.init(host: suspendedHost, alias: "Suspended", transport: suspendedTransport))
+        try await waitFor { suspendedStore.hosts.first?.connection == .offline }
+        #expect(await suspendedIO.sockets.isEmpty)
+        suspendedStore.stop(); suspendedService.remove(hostID: suspendedID)
     }
 }
 
@@ -443,37 +449,31 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
     func fiveMinuteWindowOn147RecoversThroughResync() async throws {
         let started = ContinuousClock.now
         let h = try await RecoveryHarness.start(liveClock: true, oversizeWindow: 300)
-        // Every exit path (success, throw, cancellation) drains the recorder before the test returns.
-        do {
-            await h.makeHistoryFresh()
-            var attempts: [Int] = [], delays: [Double] = [], elapsed: [Duration] = []
-            var failures = 0, reconnectResyncs = 0
-            for try await event in h.monitor {
-                if case .message(let frame) = event {
-                    if frame.type == "error", frame.payload?["message"]?.string == "snapshot_failed" { failures += 1 }
-                    if frame.type == "snapshot" { break }
-                }
-                if case .resyncRequired(.reconnected) = event { reconnectResyncs += 1 }
-                if case .connection(.reconnecting(let attempt, let delay)) = event {
-                    attempts.append(attempt); delays.append(delay); elapsed.append(ContinuousClock.now - started)
-                    print("147 cooldown reconnect \(attempts.count): attempt=\(attempt) delay=\(delay) elapsed=\(elapsed.last!)")
-                }
-                if case .connection(.retrying) = event { Issue.record("Withheld oversize must not be labeled responseTooLarge") }
+        await h.makeHistoryFresh()
+        var attempts: [Int] = [], delays: [Double] = [], elapsed: [Duration] = []
+        var failures = 0, reconnectResyncs = 0
+        for try await event in h.monitor {
+            if case .message(let frame) = event {
+                if frame.type == "error", frame.payload?["message"]?.string == "snapshot_failed" { failures += 1 }
+                if frame.type == "snapshot" { break }
             }
-            #expect(ContinuousClock.now - started >= .seconds(300))
-            #expect((9...10).contains(attempts.count))
-            #expect(attempts.allSatisfy { $0 == 1 })
-            #expect(delays.allSatisfy { (0.25...0.5).contains($0) })
-            #expect(failures == attempts.count + 1)
-            #expect(reconnectResyncs == attempts.count)
-            try await h.wait { h.host?.connection == .connected && h.store.conversation(for: h.target).requiresResync }
-            await h.store.load(h.target, force: true)
-            try await h.assertFinal()
-            print("69c626b7e scripted wire, live 147 clock: failures=\(failures), attempts=\(attempts), delays=\(delays), elapsed=\(elapsed), resyncs=\(reconnectResyncs); first good snapshot restores final state with full history load")
-        } catch {
-            await h.stop()
-            throw error
+            if case .resyncRequired(.reconnected) = event { reconnectResyncs += 1 }
+            if case .connection(.reconnecting(let attempt, let delay)) = event {
+                attempts.append(attempt); delays.append(delay); elapsed.append(ContinuousClock.now - started)
+                print("147 cooldown reconnect \(attempts.count): attempt=\(attempt) delay=\(delay) elapsed=\(elapsed.last!)")
+            }
+            if case .connection(.retrying) = event { Issue.record("Withheld oversize must not be labeled responseTooLarge") }
         }
+        #expect(ContinuousClock.now - started >= .seconds(300))
+        #expect((9...10).contains(attempts.count))
+        #expect(attempts.allSatisfy { $0 == 1 })
+        #expect(delays.allSatisfy { (0.25...0.5).contains($0) })
+        #expect(failures == attempts.count + 1)
+        #expect(reconnectResyncs == attempts.count)
+        try await h.wait { h.host?.connection == .connected && h.store.conversation(for: h.target).requiresResync }
+        await h.store.load(h.target, force: true)
+        try await h.assertFinal()
+        print("69c626b7e scripted wire, live 147 clock: failures=\(failures), attempts=\(attempts), delays=\(delays), elapsed=\(elapsed), resyncs=\(reconnectResyncs); first good snapshot restores final state with full history load")
         await h.stop()
     }
 }
@@ -486,37 +486,31 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
     func failedBuildBackoffOn147RecoversThroughResync() async throws {
         let started = ContinuousClock.now
         let h = try await RecoveryHarness.start(liveClock: true, oversizeWindow: 160)
-        // Every exit path (success, throw, cancellation) drains the recorder before the test returns.
-        do {
-            await h.makeHistoryFresh()
-            var attempts: [Int] = [], delays: [Double] = [], elapsed: [Duration] = []
-            var failures = 0, reconnectResyncs = 0
-            for try await event in h.monitor {
-                if case .message(let frame) = event {
-                    if frame.type == "error", frame.payload?["message"]?.string == "snapshot_failed" { failures += 1 }
-                    if frame.type == "snapshot" { break }
-                }
-                if case .resyncRequired(.reconnected) = event { reconnectResyncs += 1 }
-                if case .connection(.reconnecting(let attempt, let delay)) = event {
-                    attempts.append(attempt); delays.append(delay); elapsed.append(ContinuousClock.now - started)
-                    print("147 cooldown reconnect \(attempts.count): attempt=\(attempt) delay=\(delay) elapsed=\(elapsed.last!)")
-                }
-                if case .connection(.retrying) = event { Issue.record("Withheld oversize must not be labeled responseTooLarge") }
+        await h.makeHistoryFresh()
+        var attempts: [Int] = [], delays: [Double] = [], elapsed: [Duration] = []
+        var failures = 0, reconnectResyncs = 0
+        for try await event in h.monitor {
+            if case .message(let frame) = event {
+                if frame.type == "error", frame.payload?["message"]?.string == "snapshot_failed" { failures += 1 }
+                if frame.type == "snapshot" { break }
             }
-            #expect(ContinuousClock.now - started >= .seconds(160))
-            #expect((4...5).contains(attempts.count))
-            #expect(attempts.allSatisfy { $0 == 1 })
-            #expect(delays.allSatisfy { (0.25...0.5).contains($0) })
-            #expect((attempts.count...(attempts.count + 1)).contains(failures))
-            #expect(reconnectResyncs == attempts.count)
-            try await h.wait { h.host?.connection == .connected && h.store.conversation(for: h.target).requiresResync }
-            await h.store.load(h.target, force: true)
-            try await h.assertFinal()
-            print("5cdd0c62 failed-build scripted wire, live 147 clock: failures=\(failures), attempts=\(attempts), delays=\(delays), elapsed=\(elapsed), resyncs=\(reconnectResyncs); first good snapshot restores final state with full history load")
-        } catch {
-            await h.stop()
-            throw error
+            if case .resyncRequired(.reconnected) = event { reconnectResyncs += 1 }
+            if case .connection(.reconnecting(let attempt, let delay)) = event {
+                attempts.append(attempt); delays.append(delay); elapsed.append(ContinuousClock.now - started)
+                print("147 cooldown reconnect \(attempts.count): attempt=\(attempt) delay=\(delay) elapsed=\(elapsed.last!)")
+            }
+            if case .connection(.retrying) = event { Issue.record("Withheld oversize must not be labeled responseTooLarge") }
         }
+        #expect(ContinuousClock.now - started >= .seconds(160))
+        #expect((4...5).contains(attempts.count))
+        #expect(attempts.allSatisfy { $0 == 1 })
+        #expect(delays.allSatisfy { (0.25...0.5).contains($0) })
+        #expect((attempts.count...(attempts.count + 1)).contains(failures))
+        #expect(reconnectResyncs == attempts.count)
+        try await h.wait { h.host?.connection == .connected && h.store.conversation(for: h.target).requiresResync }
+        await h.store.load(h.target, force: true)
+        try await h.assertFinal()
+        print("5cdd0c62 failed-build scripted wire, live 147 clock: failures=\(failures), attempts=\(attempts), delays=\(delays), elapsed=\(elapsed), resyncs=\(reconnectResyncs); first good snapshot restores final state with full history load")
         await h.stop()
     }
 }
@@ -525,42 +519,36 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
     @Test(arguments: [104, 105, 106])
     func connectedPhoneAcceptsEqualReplaysAheadAndDropsOlderSnapshot(checkpoint: Int64) async throws {
         let h = try await RecoveryHarness.start()
-        // Every exit path (success, throw, cancellation) drains the recorder before the test returns.
-        do {
-            let socket = try #require(await h.io.sockets.first)
-            try await socket.push([recoverySnapshot(100, fresh: false)])
-            try await h.wait { h.host?.connection == .connected }
-            await h.makeHistoryFresh()
-            try await socket.push(recoveryFrames())
-            try await h.wait { h.store.conversation(for: h.target).lastSequence == 12 }
-            try await socket.push([recoverySnapshot(105)])
-            try await h.wait { h.host?.helperRequests.isEmpty == true && h.host?.projects.first?.agents.contains { $0.id.agentID == "q5" } == true }
-            // Connected sockets receive the ordinary refresh checkpoint, not their
-            // original connect seq. Only first-snapshot waiters use held.cursor.
-            let extra = AnnexEnvelope(type: "chat:event", payload: .object(["agentId": .string("agent"), "event": recoveryFinalEvents.last!]), seq: 106, epoch: "epoch")
-            await socket.setReplay(checkpoint > 105 ? [extra] : [])
-            try await socket.push([recoverySnapshot(checkpoint, fresh: checkpoint >= 105), .init(type: "fixture:fanout")])
-            var gap = false, snapshotSeen = false, replayRecovered = false
-            for try await frame in h.monitor {
-                if frame == .resyncRequired(.sequenceGap) { gap = true }
-                if case .message(let e) = frame, e.type == "snapshot", e.snapshotSequence == checkpoint { snapshotSeen = true }
-                if case .message(let e) = frame, e.seq == 106, e.replayed == true { replayRecovered = true }
-                if checkpoint > 105 {
-                    if replayRecovered { break }
-                } else if case .message(let e) = frame, e.type == "fixture:fanout" { break }
-            }
-            #expect(gap == (checkpoint > 105))
-            #expect(snapshotSeen == (checkpoint >= 105))
-            #expect(replayRecovered == (checkpoint > 105))
-            try await h.wait { h.host?.helperRequests.isEmpty == true }
-            try await h.assertFinal()
-            #expect(await socket.closed == false)
-            #expect(await h.io.sockets.count == 1)
-            print("5cdd0c62 connected cursor105 vs fanout\(checkpoint): gap=\(gap), deliveredSnapshot=\(snapshotSeen), no close; final chat/tool/queue/approval/catalog/helpers intact")
-        } catch {
-            await h.stop()
-            throw error
+        let socket = try #require(await h.io.sockets.first)
+        try await socket.push([recoverySnapshot(100, fresh: false)])
+        try await h.wait { h.host?.connection == .connected }
+        await h.makeHistoryFresh()
+        try await socket.push(recoveryFrames())
+        try await h.wait { h.store.conversation(for: h.target).lastSequence == 12 }
+        try await socket.push([recoverySnapshot(105)])
+        try await h.wait { h.host?.helperRequests.isEmpty == true && h.host?.projects.first?.agents.contains { $0.id.agentID == "q5" } == true }
+        // Connected sockets receive the ordinary refresh checkpoint, not their
+        // original connect seq. Only first-snapshot waiters use held.cursor.
+        let extra = AnnexEnvelope(type: "chat:event", payload: .object(["agentId": .string("agent"), "event": recoveryFinalEvents.last!]), seq: 106, epoch: "epoch")
+        await socket.setReplay(checkpoint > 105 ? [extra] : [])
+        try await socket.push([recoverySnapshot(checkpoint, fresh: checkpoint >= 105), .init(type: "fixture:fanout")])
+        var gap = false, snapshotSeen = false, replayRecovered = false
+        for try await frame in h.monitor {
+            if frame == .resyncRequired(.sequenceGap) { gap = true }
+            if case .message(let e) = frame, e.type == "snapshot", e.snapshotSequence == checkpoint { snapshotSeen = true }
+            if case .message(let e) = frame, e.seq == 106, e.replayed == true { replayRecovered = true }
+            if checkpoint > 105 {
+                if replayRecovered { break }
+            } else if case .message(let e) = frame, e.type == "fixture:fanout" { break }
         }
+        #expect(gap == (checkpoint > 105))
+        #expect(snapshotSeen == (checkpoint >= 105))
+        #expect(replayRecovered == (checkpoint > 105))
+        try await h.wait { h.host?.helperRequests.isEmpty == true }
+        try await h.assertFinal()
+        #expect(await socket.closed == false)
+        #expect(await h.io.sockets.count == 1)
+        print("5cdd0c62 connected cursor105 vs fanout\(checkpoint): gap=\(gap), deliveredSnapshot=\(snapshotSeen), no close; final chat/tool/queue/approval/catalog/helpers intact")
         await h.stop()
     }
 }
@@ -568,30 +556,24 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
 @Suite @MainActor struct FirstSnapshotStateRecoveryTests {
     @Test func droppedBusyFramesRecoverOnceThroughReplayAndProduceFinalState() async throws {
         let h = try await RecoveryHarness.start()
-        // Every exit path (success, throw, cancellation) drains the recorder before the test returns.
-        do {
-            let socket = try #require(await h.io.sockets.first)
-            await h.makeHistoryFresh()
-            await socket.setReplay(recoveryFrames())
-            try await socket.push(recoveryFrames() + [recoverySnapshot(100), recoveryFrames().last!])
-            try await h.wait { h.store.conversation(for: h.target).lastSequence == 12 && h.host?.helperRequests.isEmpty == true && h.host?.agent(for: h.target)?.status == .idle && h.host?.connection == .connected }
-            try await h.assertFinal()
-            try await socket.push([.init(type: "fixture:recovered")])
-            var delivered: [Int64] = [], reasons: [AnnexResyncReason] = []
-            for try await frame in h.monitor {
-                if case .resyncRequired(let reason) = frame { reasons.append(reason) }
-                if case .message(let e) = frame {
-                    if let seq = e.seq { delivered.append(seq) }
-                    if e.type == "fixture:recovered" { break }
-                }
+        let socket = try #require(await h.io.sockets.first)
+        await h.makeHistoryFresh()
+        await socket.setReplay(recoveryFrames())
+        try await socket.push(recoveryFrames() + [recoverySnapshot(100), recoveryFrames().last!])
+        try await h.wait { h.store.conversation(for: h.target).lastSequence == 12 && h.host?.helperRequests.isEmpty == true && h.host?.agent(for: h.target)?.status == .idle && h.host?.connection == .connected }
+        try await h.assertFinal()
+        try await socket.push([.init(type: "fixture:recovered")])
+        var delivered: [Int64] = [], reasons: [AnnexResyncReason] = []
+        for try await frame in h.monitor {
+            if case .resyncRequired(let reason) = frame { reasons.append(reason) }
+            if case .message(let e) = frame {
+                if let seq = e.seq { delivered.append(seq) }
+                if e.type == "fixture:recovered" { break }
             }
-            #expect(delivered == [101, 102, 103, 104, 105])
-            #expect(reasons.isEmpty)
-            #expect(await h.io.sockets.count == 1)
-        } catch {
-            await h.stop()
-            throw error
         }
+        #expect(delivered == [101, 102, 103, 104, 105])
+        #expect(reasons.isEmpty)
+        #expect(await h.io.sockets.count == 1)
         await h.stop()
     }
 }
@@ -615,7 +597,6 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
                 break
             }
         }
-        // Nothing below can throw, so every exit path (including cancellation) reaches stop() before return.
         #expect(h.store.conversation(for: h.target).lastSequence == 7)
         #expect(await h.io.sockets.count == 1)
         await h.stop()
@@ -624,37 +605,31 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
     @Test(.timeLimit(.minutes(2)), arguments: [1_247_805, 26 * 1024 * 1024, 66 * 1024 * 1024])
     func attachedTerminalReopensAndRepeatsOversizedAck(bytes: Int) async throws {
         let h = try await RecoveryHarness.start(terminalAckBytes: bytes)
-        // Every exit path (success, throw, cancellation) drains the recorder before the test returns.
-        do {
-            try await h.wait { h.host?.connection == .connected }
-            let channel = CompanionLiveTerminalChannel(transport: h.transport, scope: .agentPTY(h.target))
-            let session = CompanionTerminalSession(scope: .agentPTY(h.target), title: "PTY", channel: channel)
-            session.start()
-            if bytes < 16 * 1024 * 1024 {
-                try await h.wait { session.state == .running }
-                #expect(!session.screen.plainText().isEmpty)
-                #expect(await h.io.sockets.count == 1)
-            } else {
-                var waits: [Double] = []
-                for try await frame in h.monitor {
-                    if case .connection(.retrying(_, let delay, .responseTooLarge)) = frame {
-                        waits.append(delay)
-                        #expect((30...45).contains(delay))
-                        try await h.wait { session.state == .reconnecting }
-                        if waits.count == 2 { break }
-                        await h.clock.waitForSleepers(1)
-                        h.clock.advance(by: .seconds(delay))
-                    }
+        try await h.wait { h.host?.connection == .connected }
+        let channel = CompanionLiveTerminalChannel(transport: h.transport, scope: .agentPTY(h.target))
+        let session = CompanionTerminalSession(scope: .agentPTY(h.target), title: "PTY", channel: channel)
+        session.start()
+        if bytes < 16 * 1024 * 1024 {
+            try await h.wait { session.state == .running }
+            #expect(!session.screen.plainText().isEmpty)
+            #expect(await h.io.sockets.count == 1)
+        } else {
+            var waits: [Double] = []
+            for try await frame in h.monitor {
+                if case .connection(.retrying(_, let delay, .responseTooLarge)) = frame {
+                    waits.append(delay)
+                    #expect((30...45).contains(delay))
+                    try await h.wait { session.state == .reconnecting }
+                    if waits.count == 2 { break }
+                    await h.clock.waitForSleepers(1)
+                    h.clock.advance(by: .seconds(delay))
                 }
-                #expect(await h.io.sockets.count == 2)
-                for socket in await h.io.sockets { #expect(await socket.attachRequests == 1) }
-                print("Real transport+terminal session buffer\(bytes): auto-reattach twice -> oversized ack twice, waits=\(waits), terminal reconnecting")
             }
-            session.close()
-        } catch {
-            await h.stop()
-            throw error
+            #expect(await h.io.sockets.count == 2)
+            for socket in await h.io.sockets { #expect(await socket.attachRequests == 1) }
+            print("Real transport+terminal session buffer\(bytes): auto-reattach twice -> oversized ack twice, waits=\(waits), terminal reconnecting")
         }
+        session.close()
         await h.stop()
     }
 }

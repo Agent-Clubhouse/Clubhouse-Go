@@ -1,6 +1,30 @@
 import Foundation
 import Observation
 
+/// Decision-scoped projection for approval/question controls and `canApprove`.
+/// Streaming text chunks, new messages, and tool updates leave this value unchanged.
+nonisolated struct CompanionConversationDecisionState: Equatable, Sendable {
+    var sessionID: String?
+    var isLoading: Bool
+    var requiresResync: Bool
+    var error: String?
+    var decisionItems: [CompanionTimelineItem]
+    var approvalsByID: [String: CompanionApproval]
+
+    init(sessionID: String?, isLoading: Bool, requiresResync: Bool, error: String? = nil, decisionItems: [CompanionTimelineItem]) {
+        self.sessionID = sessionID
+        self.isLoading = isLoading
+        self.requiresResync = requiresResync
+        self.error = error
+        self.decisionItems = decisionItems
+        var byID: [String: CompanionApproval] = [:]
+        for case .approval(let approval) in decisionItems where byID[approval.id] == nil {
+            byID[approval.id] = approval
+        }
+        approvalsByID = byID
+    }
+}
+
 /// Values the surrounding controls actually display. Assistant text and stream sequence numbers
 /// do not change these values; a tool/decision, lifecycle or session change still does.
 nonisolated struct CompanionConversationChrome: Equatable, Sendable {
@@ -52,6 +76,12 @@ nonisolated struct CompanionConversationChrome: Equatable, Sendable {
 
 private extension CompanionConversationState.NarrowUpdate {
     var canAppend: Bool { if case .reply = self { true } else { false } }
+    var isMessageOnly: Bool {
+        switch self {
+        case .delta, .finished, .reply: true
+        case .tool: false
+        }
+    }
 }
 
 /// The store's conversations by agent. It remembers which one a write touched, so the work that follows a write
@@ -87,24 +117,88 @@ nonisolated struct CompanionConversations: Sendable {
     nonisolated deinit {}
     @ObservationIgnored private var value: CompanionConversation?
     private var revision: UInt64 = 0
+    /// Bumps on structural transcript changes (appends, finish/start streaming, tools, approvals, loads),
+    /// staying quiet across in-place streaming text deltas so the transcript waits for the single
+    /// off-main markdown receipt pass instead of projecting twice per chunk (Refs #1252).
+    private var structuralRevision: UInt64 = 0
     private(set) var chrome: CompanionConversationChrome
+    /// Observed apart from `chrome` and `revision` so approval/question controls stay idle during streaming and tool runs.
+    private(set) var decisionState: CompanionConversationDecisionState
     /// The newest message time here, observed apart from the history: ordering a list by activity is not redone for
     /// every streamed chunk, which keeps its message's time (#838).
     private(set) var latestMessageAt: Date?
-    /// A change to one message's text or streaming state, which leaves tools and decisions as they were.
-    enum NarrowUpdate { case delta(String), finished(String), reply(String, streaming: Bool) }
+    /// File paths extracted from completed tool outputs, keyed by tool ID.
+    /// Backed by `@ObservationIgnored` storage and published via `withMutation` so canonically equal
+    /// but UTF-8 byte-different path updates (e.g. NFC -> NFD) still notify observers instead of
+    /// being dropped by `@Observable`'s synthesized `Equatable` setter (Refs #1229, #1239).
+    @ObservationIgnored private var storedCompletedToolFilePaths: [String: [String]] = [:]
+    var completedToolFilePaths: [String: [String]] {
+        access(keyPath: \.completedToolFilePaths)
+        return storedCompletedToolFilePaths
+    }
+    @ObservationIgnored private var completedToolOutputs: [String: String] = [:]
+    @ObservationIgnored private var completedToolFileImages: [String: [String]] = [:]
+    @ObservationIgnored private var hasDuplicateToolIDs: Bool = false
+    /// A change to one message's text/streaming state or a single tool upsert.
+    enum NarrowUpdate { case delta(String), finished(String), reply(String, streaming: Bool), tool(CompanionTool) }
 
     init(_ value: CompanionConversation?) {
         self.value = value
-        chrome = .init(value ?? .init())
+        let initialChrome = CompanionConversationChrome(value ?? .init())
+        chrome = initialChrome
+        decisionState = .init(sessionID: initialChrome.sessionID, isLoading: initialChrome.isLoading,
+                              requiresResync: initialChrome.requiresResync, error: initialChrome.error,
+                              decisionItems: initialChrome.decisionItems)
         latestMessageAt = value.flatMap { Self.latestMessageTime(in: $0.items) }
+        reconcileCompletedToolFilePaths(in: value?.items ?? [])
     }
 
     private static func latestMessageTime(in items: [CompanionTimelineItem]) -> Date? {
         items.compactMap { if case .message(let message) = $0 { message.timestamp } else { nil } }.max()
     }
 
+    /// File references extracted from a single completed tool's output and any `.file` entries in `tool.images`.
+    nonisolated static func completedFilePaths(for tool: CompanionTool) -> [String] {
+        guard tool.state == .completed else { return [] }
+        let hasFileImage = tool.images.contains { if case .file = $0 { true } else { false } }
+        guard !(tool.output ?? "").isEmpty || hasFileImage else { return [] }
+        CompanionStreamWork.record?(.completedToolPathScan)
+        return CompanionContentReference.references(in: .tool(tool)).compactMap { reference in
+            guard case .file(let path) = reference else { return nil }
+            return path
+        }
+    }
+
+    private nonisolated static func fileImagePaths(in tool: CompanionTool) -> [String] {
+        guard !tool.images.isEmpty else { return [] }
+        return tool.images.compactMap { reference in
+            guard case .file(let path) = reference else { return nil }
+            return path
+        }
+    }
+
+    #if DEBUG
+    /// Negative-control test seam (#1252), scoped to individual `CompanionConversationState`
+    /// instances so parallel suites never observe another test's 2-pass override.
+    private static var structuralStreamingBypassDisabledStates: Set<ObjectIdentifier> = []
+    func setStructuralStreamingBypassDisabled(_ disabled: Bool) {
+        let id = ObjectIdentifier(self)
+        if disabled { Self.structuralStreamingBypassDisabledStates.insert(id) }
+        else { Self.structuralStreamingBypassDisabledStates.remove(id) }
+    }
+    #endif
+
     var snapshot: CompanionConversation { _ = revision; return value ?? .init() }
+    var liveRevision: UInt64 { revision }
+    var transcriptSnapshot: CompanionConversation {
+        #if DEBUG
+        if Self.structuralStreamingBypassDisabledStates.contains(ObjectIdentifier(self)) { _ = revision }
+        else { _ = structuralRevision }
+        #else
+        _ = structuralRevision
+        #endif
+        return value ?? .init()
+    }
 
     func replace(with next: CompanionConversation?, update: NarrowUpdate?) {
         if value == nil, next == nil { return }
@@ -115,10 +209,11 @@ nonisolated struct CompanionConversations: Sendable {
            value.requiresResync == next.requiresResync, value.sessionID == next.sessionID { return }
         var nextChrome: CompanionConversationChrome
         var nextLatest = latestMessageAt
-        if let value, let next, value.itemsRevision == next.itemsRevision {
+        let itemsUnchanged = value != nil && next != nil && value?.itemsRevision == next?.itemsRevision
+        if itemsUnchanged, let next {
             // Sequence, load and error writes leave the history alone.
             nextChrome = .init(next, preservingItems: chrome)
-        } else if let value, let next, let update, !chrome.hasDuplicateMessageIDs,
+        } else if let value, let next, let update, update.isMessageOnly, !chrome.hasDuplicateMessageIDs,
                   next.items.count == value.items.count || (next.items.count == value.items.count + 1 && update.canAppend) {
             // A first delta that inserts a new row falls through, so the full projection reads it.
             let appended = next.items.count != value.items.count
@@ -138,9 +233,155 @@ nonisolated struct CompanionConversations: Sendable {
             nextChrome = .init(next ?? .init())
             nextLatest = next.flatMap { Self.latestMessageTime(in: $0.items) }
         }
+        if !itemsUnchanged {
+            if let update, update.isMessageOnly {
+                // Message text/streaming mutations never add, remove or modify tool items.
+            } else if case .tool(let tool)? = update, let value, let next, !hasDuplicateToolIDs,
+                      next.items.count == value.items.count || next.items.count == value.items.count + 1 {
+                updateCompletedToolFilePaths(for: tool)
+            } else {
+                reconcileCompletedToolFilePaths(in: next?.items ?? [])
+            }
+        }
+        let sameMetadata = value != nil && next != nil
+            && value?.historyRevision == next?.historyRevision
+            && value?.isLoading == next?.isLoading
+            && value?.isLoaded == next?.isLoaded
+            && value?.error == next?.error
+            && value?.hasEarlierMessages == next?.hasEarlierMessages
+            && value?.requiresResync == next?.requiresResync
+            && value?.sessionID == next?.sessionID
+        let isInPlaceStreamingUpdate: Bool
+        if sameMetadata, let value, let next, !chrome.hasDuplicateMessageIDs, next.items.count == value.items.count,
+           nextChrome == chrome, nextLatest == latestMessageAt {
+            if itemsUnchanged {
+                isInPlaceStreamingUpdate = true
+            } else {
+                let candidateID: String? = switch update {
+                case .delta(let id)? where chrome.assistantStreams[id] == true: id
+                case .reply(let id, true)? where chrome.assistantStreams[id] == true: id
+                default: nil
+                }
+                if let candidateID,
+                   let previous = value.lastMessageEntry(withID: candidateID),
+                   let updated = next.lastMessageEntry(withID: candidateID),
+                   previous.index == updated.index,
+                   previous.message.isSameLineageTextOnlyAppend(to: updated.message) {
+                    isInPlaceStreamingUpdate = true
+                } else {
+                    isInPlaceStreamingUpdate = false
+                }
+            }
+        } else {
+            isInPlaceStreamingUpdate = false
+        }
         value = next
         if chrome != nextChrome { chrome = nextChrome }
+        if nextChrome.sessionID != decisionState.sessionID
+            || nextChrome.isLoading != decisionState.isLoading
+            || nextChrome.requiresResync != decisionState.requiresResync
+            || nextChrome.error != decisionState.error
+            || nextChrome.decisionItems != decisionState.decisionItems {
+            decisionState = .init(sessionID: nextChrome.sessionID, isLoading: nextChrome.isLoading,
+                                  requiresResync: nextChrome.requiresResync, error: nextChrome.error,
+                                  decisionItems: nextChrome.decisionItems)
+        }
         if latestMessageAt != nextLatest { latestMessageAt = nextLatest }
         revision &+= 1
+        if !isInPlaceStreamingUpdate { structuralRevision &+= 1 }
+    }
+
+    nonisolated static func sameUTF8Paths(_ lhs: [String]?, _ rhs: [String]?) -> Bool {
+        guard let lhs, let rhs else { return lhs == nil && rhs == nil }
+        guard lhs.count == rhs.count else { return false }
+        return zip(lhs, rhs).allSatisfy { CompanionRawPath.sameUTF8($0, $1) }
+    }
+
+    nonisolated static func sameUTF8PathMap(_ lhs: [String: [String]], _ rhs: [String: [String]]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        return lhs.allSatisfy { key, value in sameUTF8Paths(value, rhs[key]) }
+    }
+
+    private func updateCompletedToolFilePaths(for tool: CompanionTool) {
+        guard tool.state == .completed else {
+            completedToolOutputs.removeValue(forKey: tool.id)
+            completedToolFileImages.removeValue(forKey: tool.id)
+            if storedCompletedToolFilePaths[tool.id] != nil {
+                withMutation(keyPath: \.completedToolFilePaths) {
+                    _ = storedCompletedToolFilePaths.removeValue(forKey: tool.id)
+                }
+            }
+            return
+        }
+        let output = tool.output ?? ""
+        let fileImages = Self.fileImagePaths(in: tool)
+        if let existingOutput = completedToolOutputs[tool.id],
+           CompanionRawPath.sameUTF8(existingOutput, output),
+           Self.sameUTF8Paths(completedToolFileImages[tool.id] ?? [], fileImages) {
+            return
+        }
+        completedToolOutputs[tool.id] = output
+        if fileImages.isEmpty { completedToolFileImages.removeValue(forKey: tool.id) }
+        else { completedToolFileImages[tool.id] = fileImages }
+        let paths = Self.completedFilePaths(for: tool)
+        if paths.isEmpty {
+            if storedCompletedToolFilePaths[tool.id] != nil {
+                withMutation(keyPath: \.completedToolFilePaths) {
+                    _ = storedCompletedToolFilePaths.removeValue(forKey: tool.id)
+                }
+            }
+        } else if !Self.sameUTF8Paths(storedCompletedToolFilePaths[tool.id], paths) {
+            withMutation(keyPath: \.completedToolFilePaths) {
+                storedCompletedToolFilePaths[tool.id] = paths
+            }
+        }
+    }
+
+    private func reconcileCompletedToolFilePaths(in items: [CompanionTimelineItem]) {
+        let canReuseCache = !hasDuplicateToolIDs
+        var nextOutputs: [String: String] = [:]
+        var nextFileImages: [String: [String]] = [:]
+        var nextPaths: [String: [String]] = [:]
+        var seenToolIDs: Set<String> = []
+        var seenCompletedToolIDs: Set<String> = []
+        var duplicates = false
+        for item in items {
+            guard case .tool(let tool) = item else { continue }
+            if !seenToolIDs.insert(tool.id).inserted { duplicates = true }
+            guard tool.state == .completed else {
+                // A later non-completed entry for a duplicate tool ID leaves any earlier completed entry alone,
+                // matching `CompanionHTMLThumbnailState.completedPaths(in:)` semantics.
+                continue
+            }
+            let firstCompletedForID = seenCompletedToolIDs.insert(tool.id).inserted
+            let output = tool.output ?? ""
+            let fileImages = Self.fileImagePaths(in: tool)
+            if canReuseCache, firstCompletedForID,
+               let existingOutput = completedToolOutputs[tool.id],
+               CompanionRawPath.sameUTF8(existingOutput, output),
+               Self.sameUTF8Paths(completedToolFileImages[tool.id] ?? [], fileImages) {
+                nextOutputs[tool.id] = existingOutput
+                if !fileImages.isEmpty { nextFileImages[tool.id] = fileImages }
+                if let existingPaths = storedCompletedToolFilePaths[tool.id] {
+                    nextPaths[tool.id] = existingPaths
+                }
+            } else {
+                nextOutputs[tool.id] = output
+                if fileImages.isEmpty { nextFileImages.removeValue(forKey: tool.id) }
+                else { nextFileImages[tool.id] = fileImages }
+                let paths = Self.completedFilePaths(for: tool)
+                if !paths.isEmpty { nextPaths[tool.id] = paths }
+            }
+        }
+        hasDuplicateToolIDs = duplicates
+        // Never retain per-ID input caches when duplicate tool IDs were present: a later reload
+        // removing one occurrence must not reuse another occurrence's cached paths.
+        completedToolOutputs = duplicates ? [:] : nextOutputs
+        completedToolFileImages = duplicates ? [:] : nextFileImages
+        if !Self.sameUTF8PathMap(storedCompletedToolFilePaths, nextPaths) {
+            withMutation(keyPath: \.completedToolFilePaths) {
+                storedCompletedToolFilePaths = nextPaths
+            }
+        }
     }
 }

@@ -11,17 +11,42 @@ extension EnvironmentValues {
     }
 }
 
+/// Toggles a settled/transcript disclosure without implicit SwiftUI animation so its label
+/// snaps immediately with the child `UIHostingController` resize instead of lagging its hit frame.
+@MainActor private func toggleExpansionWithoutAnimation(_ expansion: CompanionPartExpansion, currentlyOpen: Bool) {
+    var transaction = Transaction()
+    transaction.disablesAnimations = true
+    withTransaction(transaction) {
+        expansion.open = !currentlyOpen
+    }
+}
+
 struct CompanionMessageView: View, Equatable {
+    @Environment(\.companionPerformanceCounter) private var performanceCounter
+    /// Closure-free action wiring so SwiftUI structural diffing sees unchanged rows as equal even before
+    /// `AttributeGraph` constructs `EquatableView` descriptors (#1149, #1229).
+    enum Actions: Equatable {
+        case readOnly
+        case live(store: CompanionStore, target: CompanionTarget, hasRemoveQueuedAction: Bool)
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            switch (lhs, rhs) {
+            case (.readOnly, .readOnly): return true
+            case (.live(let ls, let lt, let lr), .live(let rs, let rt, let rr)):
+                return ls === rs && lt == rt && lr == rr
+            default: return false
+            }
+        }
+    }
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.message == rhs.message && lhs.slice == rhs.slice && lhs.canRetry == rhs.canRetry
-            && lhs.canRemoveQueued == rhs.canRemoveQueued && (lhs.removeQueued == nil) == (rhs.removeQueued == nil)
+        lhs.message == rhs.message && lhs.message.hasRawEqualFileInputs(to: rhs.message)
+            && lhs.slice == rhs.slice && lhs.canRetry == rhs.canRetry
+            && lhs.canRemoveQueued == rhs.canRemoveQueued && lhs.actions == rhs.actions
             && lhs.expansion === rhs.expansion
     }
     let message: CompanionMessage
-    var canRetry: Bool
-    var retry: () -> Void
+    var canRetry: Bool = false
     var canRemoveQueued = false
-    var removeQueued: (() -> Void)?
+    var actions: Actions = .readOnly
     /// In the conversation, a long reply is shown a slice per row (#188); the archive shows it whole.
     var slice: CompanionMessageSlice?
     var expansion: CompanionTranscriptExpansion
@@ -29,6 +54,7 @@ struct CompanionMessageView: View, Equatable {
 
     /// Like the desktop: agent replies have no author label; your messages sit on the right with their source.
     var body: some View {
+        let _ = performanceCounter?.redraw(.card)
         #if DEBUG
         let _ = CompanionConversationBuildProbe.recordMessage?(message.id)
         #endif
@@ -117,9 +143,11 @@ struct CompanionMessageView: View, Equatable {
             VStack(alignment: .trailing, spacing: 8) {
                 Label(queueLabel(state), systemImage: state == .removed ? "minus.circle" : "clock.arrow.circlepath")
                     .font(.caption).foregroundStyle(.secondary)
-                if state == .queued, let removeQueued {
-                    Button("Remove from queue", systemImage: "minus.circle", action: removeQueued)
-                        .font(.subheadline).disabled(!canRemoveQueued)
+                if state == .queued, case .live(let store, let target, true) = actions {
+                    Button("Remove from queue", systemImage: "minus.circle") {
+                        Task { await store.removeQueuedMessage(message.id, target: target) }
+                    }
+                    .font(.subheadline).disabled(!canRemoveQueued)
                 }
             }
         }
@@ -132,7 +160,12 @@ struct CompanionMessageView: View, Equatable {
                 switch message.delivery {
                 case .failed(let detail):
                     Text(detail).font(.caption).foregroundStyle(.secondary)
-                    Button("Try sending again", action: retry).font(.subheadline.weight(.semibold)).disabled(!canRetry)
+                    Button("Try sending again") {
+                        if case .live(let store, let target, _) = actions {
+                            Task { await store.retry(messageID: message.id, target: target) }
+                        }
+                    }
+                    .font(.subheadline.weight(.semibold)).disabled(!canRetry)
                 case .uncertain(let detail):
                     Text("\(detail) Refresh the conversation before sending this again to avoid running it twice.")
                         .font(.caption).foregroundStyle(.secondary)
@@ -174,7 +207,16 @@ private struct CompanionSentPartsView: View {
     let parts: [CompanionRoutedMessagePart]
     let message: CompanionMessage
     let expansion: CompanionTranscriptExpansion
+    /// Raw UTF-8 bytes per routed part so canonically equal link targets (NFC vs NFD) update (#1229).
+    private let rawPartTexts: [CompanionRawPath]
     @Environment(\.companionSenderResolver) private var senderResolver
+
+    init(parts: [CompanionRoutedMessagePart], message: CompanionMessage, expansion: CompanionTranscriptExpansion) {
+        self.parts = parts
+        self.message = message
+        self.expansion = expansion
+        self.rawPartTexts = parts.map { CompanionRawPath($0.text) }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -187,6 +229,12 @@ private struct CompanionSentPartsView: View {
     }
 }
 
+#if DEBUG
+@MainActor enum CompanionRoutedLinkProbe {
+    static var record: (@MainActor (_ key: String, _ urls: [String]) -> Void)?
+}
+#endif
+
 /// The caption is a native button for long parts. Its body is constructed only while open.
 struct CompanionSentPartView: View {
     let part: CompanionRoutedMessagePart
@@ -194,7 +242,19 @@ struct CompanionSentPartView: View {
     let index: Int
     let identity: CompanionSenderIdentity?
     let expansion: CompanionPartExpansion
+    /// Raw UTF-8 bytes of `part.text` so canonically equal link targets (NFC vs NFD) update (#1229).
+    private let rawPartText: CompanionRawPath
     @Environment(\.companionPalette) private var palette
+
+    init(part: CompanionRoutedMessagePart, message: CompanionMessage, index: Int,
+         identity: CompanionSenderIdentity?, expansion: CompanionPartExpansion) {
+        self.part = part
+        self.message = message
+        self.index = index
+        self.identity = identity
+        self.expansion = expansion
+        self.rawPartText = CompanionRawPath(part.text)
+    }
 
     private var name: String { identity?.name ?? part.sender?.name ?? (part.fromClubhouse ? "Clubhouse" : message.source == "group_project" ? "Group project" : "Another agent") }
     private var identifier: String { "companion-routed-\(message.id)-\(index)" }
@@ -228,7 +288,7 @@ struct CompanionSentPartView: View {
                 }
                 if collapsible {
                     VStack(alignment: .leading, spacing: 6) {
-                        Button { expansion.open = !open } label: {
+                        Button { toggleExpansionWithoutAnimation(expansion, currentlyOpen: open) } label: {
                             HStack(alignment: .firstTextBaseline, spacing: 6) {
                                 Text(open ? caption : longCaption)
                                 Image(systemName: open ? "chevron.down" : "chevron.right")
@@ -238,6 +298,7 @@ struct CompanionSentPartView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .transaction { $0.disablesAnimations = true }
                         .accessibilityLabel(open ? "\(name): \(part.text)" : "\(longCaption), collapsed")
                         .accessibilityValue(open ? (["Expanded"] + accessibilityMetadata).joined(separator: ", ") : "Collapsed")
                         .accessibilityHint(open ? "Collapse message" : "Expand message")
@@ -270,8 +331,14 @@ struct CompanionSentPartView: View {
     }
     private var bubble: some View {
         Group {
-            if part.sender != nil { CompanionRichText(text: part.text) }
-            else { Text(CompanionMarkdown.literal(part.text)).textSelection(.enabled) }
+            if part.sender != nil { CompanionRichText(text: part.text, messageID: "routed:\(message.id):\(index)") }
+            else {
+                let literal = CompanionMarkdown.literal(part.text)
+                #if DEBUG
+                let _ = CompanionRoutedLinkProbe.record?("literal:\(message.id):\(index)", literal.runs.compactMap { $0.link?.absoluteString })
+                #endif
+                Text(literal).textSelection(.enabled)
+            }
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
         .background(Color(palette.tintSoft), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -297,8 +364,26 @@ struct CompanionRichText: View {
     let text: String
     var isStreaming = false
     var messageID: String?
+    /// Raw UTF-8 bytes of `text` so canonically equal link targets (NFC vs NFD) update (#1229).
+    private let rawText: CompanionRawPath
+    init(text: String, isStreaming: Bool = false, messageID: String? = nil) {
+        self.text = text
+        self.isStreaming = isStreaming
+        self.messageID = messageID
+        self.rawText = CompanionRawPath(text)
+    }
     var body: some View {
-        CompanionMarkdownBlocks(blocks: CompanionMarkdown.document(text, streaming: isStreaming, messageID: messageID).blocks, depth: 0)
+        let blocks = CompanionMarkdown.document(text, streaming: isStreaming, messageID: messageID).blocks
+        #if DEBUG
+        if let messageID, CompanionRoutedLinkProbe.record != nil {
+            let urls = blocks.flatMap { block -> [String] in
+                if case .paragraph(let attr) = block { return attr.runs.compactMap { $0.link?.absoluteString } }
+                return []
+            }
+            CompanionRoutedLinkProbe.record?(messageID, urls)
+        }
+        #endif
+        return CompanionMarkdownBlocks(blocks: blocks, depth: 0)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -422,27 +507,35 @@ struct CompanionCodeBlock: View {
     }
 }
 
-struct CompanionToolCard: View {
+struct CompanionToolCard: View, Equatable {
+    @Environment(\.companionPerformanceCounter) private var performanceCounter
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.tool == rhs.tool && lhs.tool.hasRawEqualFileInputs(to: rhs.tool) && lhs.expansion === rhs.expansion
+    }
     let tool: CompanionTool
     var expansion: CompanionPartExpansion = CompanionPartExpansion()
     @Environment(\.companionPalette) private var palette
     private var expanded: Bool { expansion.open ?? tool.outputOpenByDefault }
     var body: some View {
+        let _ = performanceCounter?.redraw(.card)
         VStack(alignment: .leading, spacing: 10) {
             if tool.requiresAttention {
                 header
                 if tool.awaitsApproval { detail }
                 else if let result = tool.output, !result.isEmpty {
-                    Button { expansion.open = !expanded } label: { Label(expanded ? "Hide output" : "Show output", systemImage: expanded ? "chevron.up" : "chevron.down") }
-                        .font(.caption).accessibilityIdentifier("companion-tool-toggle-\(tool.id)")
+                    Button { toggleExpansionWithoutAnimation(expansion, currentlyOpen: expanded) } label: { Label(expanded ? "Hide output" : "Show output", systemImage: expanded ? "chevron.up" : "chevron.down") }
+                        .font(.caption)
+                        .transaction { $0.disablesAnimations = true }
+                        .accessibilityIdentifier("companion-tool-toggle-\(tool.id)")
                     if expanded { detail }
                     else { Text(tool.outputPreview).font(.caption.monospaced()).lineLimit(2).accessibilityIdentifier("companion-tool-preview-\(tool.id)") }
                 }
             }
             else {
-                Button { expansion.open = !expanded } label: {
+                Button { toggleExpansionWithoutAnimation(expansion, currentlyOpen: expanded) } label: {
                     HStack { header; Spacer(); Image(systemName: expanded ? "chevron.up" : "chevron.down") }
                 }.buttonStyle(.plain)
+                .transaction { $0.disablesAnimations = true }
                 .accessibilityValue(expanded ? "Expanded" : "Collapsed")
                 .accessibilityHint(expanded ? "Hide tool details" : "Show tool details")
                 if expanded { detail }
@@ -501,13 +594,19 @@ struct CompanionToolTitle: View {
 
 /// No child view, content link scan or Markdown parse exists until this row opens.
 struct CompanionActivityCard: View, Equatable {
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.parts == rhs.parts && lhs.expansion === rhs.expansion }
+    @Environment(\.companionPerformanceCounter) private var performanceCounter
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.parts == rhs.parts
+            && zip(lhs.parts, rhs.parts).allSatisfy { $0.hasRawEqualFileInputs(to: $1) }
+            && lhs.expansion === rhs.expansion
+    }
     let parts: [CompanionActivityPart]
     let expansion: CompanionTranscriptExpansion
     @Environment(\.companionSenderResolver) private var resolver
     @Environment(\.companionPalette) private var palette
     private var state: CompanionPartExpansion { expansion.state(key: "activity:\(parts.first?.id ?? "")") }
     var body: some View {
+        let _ = performanceCounter?.redraw(.card)
         let open = state.open == true
         let avatars = open ? [] : CompanionActivityPart.avatars(parts, resolver: resolver)
         VStack(alignment: .leading, spacing: 12) {
@@ -528,7 +627,7 @@ struct CompanionActivityCard: View, Equatable {
                         }
                     }
                 }
-                Button { state.open = !open } label: {
+                Button { toggleExpansionWithoutAnimation(state, currentlyOpen: open) } label: {
                     HStack(spacing: 8) {
                         if parts.contains(where: \.isRunning) { ProgressView().controlSize(.small) }
                         else { Image(systemName: "ellipsis.bubble") }
@@ -541,6 +640,7 @@ struct CompanionActivityCard: View, Equatable {
                     }.contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .transaction { $0.disablesAnimations = true }
                 .accessibilityValue(open ? "Expanded" : "Collapsed")
                 .accessibilityHint(open ? "Hide activity" : "Show activity messages and tool calls")
                 .accessibilityIdentifier("companion-activity-\(parts.first?.id ?? "")")
@@ -550,7 +650,7 @@ struct CompanionActivityCard: View, Equatable {
                     switch part {
                     case .empty: EmptyView()
                     case .tool(let tool):
-                        CompanionToolCard(tool: tool, expansion: expansion.state(key: "tool:\(tool.id)"))
+                        CompanionToolCard(tool: tool, expansion: expansion.state(key: "tool:\(tool.id)")).equatable()
                         CompanionContentLinks(references: CompanionContentReference.references(in: .tool(tool)))
                     case .routed(let message, let index):
                         CompanionRoutedFragmentView(message: message, index: index, expansion: expansion)
@@ -578,7 +678,19 @@ struct CompanionRoutedFragmentView: View {
     let message: CompanionMessage
     let index: Int
     let expansion: CompanionTranscriptExpansion
+    /// Raw UTF-8 bytes of the rendered part so canonically equal link targets (NFC vs NFD) update (#1229).
+    private let rawPartText: CompanionRawPath
     @Environment(\.companionSenderResolver) private var resolver
+    init(message: CompanionMessage, index: Int, expansion: CompanionTranscriptExpansion) {
+        self.message = message
+        self.index = index
+        self.expansion = expansion
+        if case .others(let parts) = message.display, parts.indices.contains(index) {
+            self.rawPartText = CompanionRawPath(parts[index].text)
+        } else {
+            self.rawPartText = CompanionRawPath(message.text)
+        }
+    }
     var body: some View {
         if case .others(let parts) = message.display, parts.indices.contains(index) {
             CompanionSentPartView(part: parts[index], message: message, index: index,
@@ -594,16 +706,27 @@ struct CompanionRoutedFragmentView: View {
 
 /// A run of read-only tool calls folded into one "Explored 3 files, 2 searches" row, expanded on tap.
 /// Each call's content links stay reachable inside; previews open from the conversation, not from this row.
-struct CompanionToolGroupCard: View {
+struct CompanionToolGroupCard: View, Equatable {
+    @Environment(\.companionPerformanceCounter) private var performanceCounter
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.tools == rhs.tools
+            && zip(lhs.tools, rhs.tools).allSatisfy { $0.hasRawEqualFileInputs(to: $1) }
+            && lhs.store === rhs.store && lhs.target == rhs.target
+    }
     let tools: [CompanionTool]
     @Bindable var store: CompanionStore
     let target: CompanionTarget
-    @State private var expanded = false
     @Environment(\.companionPalette) private var palette
 
+    private var groupExpansion: CompanionPartExpansion {
+        store.transcriptExpansion(for: target).state(key: "tools:\(tools.first?.id ?? "")")
+    }
+    private var expanded: Bool { groupExpansion.open == true }
+
     var body: some View {
+        let _ = performanceCounter?.redraw(.card)
         VStack(alignment: .leading, spacing: 10) {
-            Button { expanded.toggle() } label: {
+            Button { toggleExpansionWithoutAnimation(groupExpansion, currentlyOpen: expanded) } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "magnifyingglass").foregroundStyle(Color(palette.secondaryLabel))
                     VStack(alignment: .leading, spacing: 2) {
@@ -619,11 +742,12 @@ struct CompanionToolGroupCard: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .transaction { $0.disablesAnimations = true }
             .accessibilityHint(expanded ? "Collapses the tool calls" : "Shows each tool call")
             .accessibilityIdentifier("companion-explore-group")
             if expanded {
                 ForEach(tools) { tool in
-                    CompanionToolCard(tool: tool)
+                    CompanionToolCard(tool: tool, expansion: store.transcriptExpansion(for: target).state(key: "tool:\(tool.id)")).equatable()
                     CompanionContentLinks(references: CompanionContentReference.references(in: .tool(tool)))
                 }
             }
@@ -645,7 +769,14 @@ struct CompanionToolGroupCard: View {
     }
 }
 
-struct CompanionApprovalCard: View {
+struct CompanionApprovalCard: View, Equatable {
+    @Environment(\.companionPerformanceCounter) private var performanceCounter
+    /// Stable value identity for the `respond` closure so settled approval cards short-circuit
+    /// SwiftUI re-evaluation when inputs have not changed (Refs #1241).
+    struct ActionSource: Hashable {
+        var storeIdentity: ObjectIdentifier
+        var target: CompanionTarget
+    }
     let approval: CompanionApproval
     /// "1 of 3" when several approvals are waiting.
     var queuePosition: String?
@@ -654,14 +785,40 @@ struct CompanionApprovalCard: View {
     var actionsArePinned = false
     /// The desktop takes lasting options ("Allow always") from the phone (`permissions.persistentApprovals`).
     var persistentApprovals = false
+    /// External expansion state so open details persist across reloads and navigation (#1229).
+    var expansion: CompanionPartExpansion? = nil
+    var actionSource: ActionSource? = nil
     let respond: (CompanionApprovalOption) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        guard let left = lhs.actionSource, let right = rhs.actionSource else { return false }
+        return left == right
+            && lhs.approval == rhs.approval
+            && lhs.queuePosition == rhs.queuePosition
+            && lhs.canRespond == rhs.canRespond
+            && lhs.actionsArePinned == rhs.actionsArePinned
+            && lhs.persistentApprovals == rhs.persistentApprovals
+            && lhs.expansion === rhs.expansion
+    }
     @Environment(\.companionFullEventPresenter) private var fullEventPresenter
     private var canAllow: Bool { fullEventPresenter?.canApprove(approval) ?? !approval.isIncomplete }
-    @State private var showDetails = false
+    @State private var fallbackExpansion = CompanionPartExpansion()
     @Environment(\.companionPalette) private var palette
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
+    private var detailsExpansion: CompanionPartExpansion { expansion ?? fallbackExpansion }
+
     var body: some View {
+        let _ = performanceCounter?.redraw(.card)
+        // Read expansion state directly in body so Observation tracks mutations on `.equatable()` cards (#1229).
+        let isDetailsExpanded = detailsExpansion.open ?? false
+        let showDetails = Binding<Bool>(
+            get: { isDetailsExpanded },
+            set: { detailsExpansion.open = $0 }
+        )
+        #if DEBUG
+        let _ = CompanionConversationBuildProbe.recordApprovalCard?(approval.id)
+        #endif
         let live = approval.resolution == .pending
         return VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {
@@ -682,9 +839,9 @@ struct CompanionApprovalCard: View {
                 }
             }
             if !live { Text(requestTitle).font(.subheadline.weight(.semibold)) }
-            if approval.summary != requestTitle { Text(approval.summary).font(.body).textSelection(.enabled) }
+            if let summary = approval.displaySummary { Text(summary).font(.body).textSelection(.enabled) }
             if let detail = approval.detail, !detail.isEmpty {
-                DisclosureGroup("Review details", isExpanded: $showDetails) {
+                DisclosureGroup("Review details", isExpanded: showDetails) {
                     ScrollView(.horizontal) {
                         Text(detail).font(.callout.monospaced()).textSelection(.enabled).padding(.vertical, 8)
                     }
@@ -713,8 +870,8 @@ struct CompanionApprovalCard: View {
             .stroke(live ? Color(palette.warning).opacity(0.7) : Color(palette.separator), lineWidth: 1.5))
         .accessibilityElement(children: .contain)
     }
-    /// The request's own title, else the tool asking.
-    private var requestTitle: String { approval.title ?? approval.toolName }
+    /// The request's own title, else a readable label for the tool asking (#1196).
+    private var requestTitle: String { approval.displayTitle }
     private var title: String {
         switch approval.resolution {
         case .pending: requestTitle
@@ -776,7 +933,7 @@ struct CompanionApprovalActions: View {
             }
         }
         if approval.options.isEmpty {
-            Text("Review this request on computer.").font(.caption).foregroundStyle(.secondary)
+            Text("Review this request on your computer.").font(.caption).foregroundStyle(.secondary)
         }
     }
     /// Options that change the agent's permissions for good ("Allow always"). The desktop lists them with the rest, numbered.
@@ -832,9 +989,11 @@ struct CompanionApprovalActions: View {
 /// summary is pending or couldn't be written. Display only. The desktop offers View transcript only on the computer
 /// that ran the call, so this card has none (#1033).
 struct CompanionVoiceCallCardView: View {
+    @Environment(\.companionPerformanceCounter) private var performanceCounter
     let card: CompanionVoiceCallCard
     @Environment(\.companionPalette) private var palette
     var body: some View {
+        let _ = performanceCounter?.redraw(.card)
         #if DEBUG
         let _ = CompanionConversationBuildProbe.recordVoiceCall?(card)
         #endif

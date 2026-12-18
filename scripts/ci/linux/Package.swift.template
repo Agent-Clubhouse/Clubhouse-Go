@@ -8,6 +8,7 @@ let package = Package(name: "ClubhousePortableLogic", platforms: [.macOS(.v14)],
 ], targets: [
     .target(name: "ClubhouseTransport", dependencies: []),
     .target(name: "CompanionDomain", dependencies: ["ClubhouseTransport", .product(name: "Markdown", package: "swift-markdown")]),
-    .testTarget(name: "CompanionDomainTests", dependencies: ["CompanionDomain", "ClubhouseTransport"]),
-    .testTarget(name: "ClubhouseTransportTests", dependencies: ["ClubhouseTransport"], resources: [.copy("Fixtures")])
+    .target(name: "AnnexTestSupport", dependencies: ["ClubhouseTransport"], path: "Tests/ClubhouseTransportTests/Support"),
+    .testTarget(name: "CompanionDomainTests", dependencies: ["CompanionDomain", "ClubhouseTransport", "AnnexTestSupport"]),
+    .testTarget(name: "ClubhouseTransportTests", dependencies: ["ClubhouseTransport", "AnnexTestSupport"], exclude: ["Support"], resources: [.copy("Fixtures")])
 ])

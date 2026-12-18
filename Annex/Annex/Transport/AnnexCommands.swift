@@ -523,9 +523,25 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
     public var supportsProviderStartV2: Bool {
         providerStartV2?.isSupported == true && commands.contains("agent.start")
     }
+    /// `agentState` with its optional `dispatcherHelpers` block. A block the phone can't read reads as absent.
+    public struct AgentState: Decodable, Sendable, Equatable {
+        public let version: Int
+        public let path: String?
+        /// The read also lists running Dispatcher helpers and their waiting permission requests.
+        public let dispatcherHelpers: Feature?
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            version = try c.decode(Int.self, forKey: .version)
+            path = (try? c.decodeIfPresent(String.self, forKey: .path)) ?? nil
+            dispatcherHelpers = (try? c.decodeIfPresent(Feature.self, forKey: .dispatcherHelpers)) ?? nil
+        }
+        private enum CodingKeys: String, CodingKey { case version, path, dispatcherHelpers }
+    }
     /// Every agent's live state in one read (`agentState` v1).
-    public let agentState: Feature?
+    public let agentState: AgentState?
     public var supportsAgentState: Bool { (agentState?.version ?? 0) >= 1 }
+    /// Helper rows are used only when advertised (`agentState.dispatcherHelpers` v1); otherwise they're ignored entirely.
+    public var supportsDispatcherHelpers: Bool { supportsAgentState && (agentState?.dispatcherHelpers?.version ?? 0) >= 1 }
     /// Project pins, inactive marks and the idle rule, owned by the desktop (`projectState` v1).
     public let projectState: Feature?
     /// Linked copies share Pin and Inactive; commands fan out on the desktop.
@@ -692,10 +708,14 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
             }
         }
         public let presence: Presence?
-        public init(version: Int = 1, enabled: Bool, newLayout: Bool = true, projectID: String = Self.defaultProjectID, settings: Feature? = nil) {
+        /// True while a live voice call with the Dispatcher (desktop or paired device) is starting or active (#5929).
+        /// Optional on older desktops; absent or malformed values default to `false`.
+        public let voiceCallActive: Bool
+        public init(version: Int = 1, enabled: Bool, newLayout: Bool = true, projectID: String = Self.defaultProjectID, settings: Feature? = nil, voiceCallActive: Bool = false) {
             self.version = version; self.enabled = enabled; self.newLayout = newLayout; self.projectID = projectID
             self.settings = settings
             self.presence = nil
+            self.voiceCallActive = voiceCallActive
         }
         /// A malformed block reads as off rather than failing the whole capability document.
         public init(from decoder: Decoder) throws {
@@ -706,8 +726,9 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
             projectID = (try? c.decode(String.self, forKey: .projectId)).flatMap { $0.isEmpty ? nil : $0 } ?? Self.defaultProjectID
             settings = (try? c.decodeIfPresent(Feature.self, forKey: .settings)) ?? nil
             presence = (try? c.decodeIfPresent(Presence.self, forKey: .presence)) ?? nil
+            voiceCallActive = (try? c.decode(Bool.self, forKey: .voiceCallActive)) ?? false
         }
-        private enum CodingKeys: String, CodingKey { case version, enabled, newLayout, projectId, settings, presence }
+        private enum CodingKeys: String, CodingKey { case version, enabled, newLayout, projectId, settings, presence, voiceCallActive }
     }
     public let dispatcher: Dispatcher?
     public var supportsDispatcher: Bool { (dispatcher?.version ?? 0) >= 1 }

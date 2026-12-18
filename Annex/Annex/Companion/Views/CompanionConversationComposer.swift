@@ -15,6 +15,9 @@ extension EnvironmentValues {
     var selectionDraft: String?
     var slashHighlight = 0
     var slashDismissedAt: Int?
+    /// Monotonic uptime of the latest literal draft edit so quiet post-turn settled-host trims wait
+    /// until the user pauses typing (non-observable; never invalidates the transcript, Refs #1313).
+    var lastTypingUptime: Double = 0
 }
 
 /// Input observation and layout stop at this subtree. The transcript never reads the draft or slash word.
@@ -63,13 +66,15 @@ struct CompanionConversationComposer: View {
     @Environment(\.companionPermissionMenuKeyboardVisible) private var permissionMenuKeyboardVisible
     @Environment(\.companionDispatcherFocus) private var externalDispatcherFocus
     @Environment(\.companionPalette) private var palette
+    @Environment(\.companionVoiceStart) private var voiceStart
     /// A generous estimate of the composer's line height, so one line can be centred in the send row at every text size.
     @ScaledMetric(relativeTo: .body) private var composerLineHeight: CGFloat = 24
 
     private var target: CompanionTarget { agent.id }
-    private var conversation: CompanionConversationChrome { store.conversationChrome(for: target) }
-    private var connection: CompanionConnection { store.host(for: target)?.connection ?? .offline }
+    private var conversation: CompanionConversationDecisionState { store.conversationDecisions(for: target) }
+    private var connection: CompanionConnection { store.hostMetadata(for: target)?.connection ?? .offline }
     private var isAsleep: Bool { agent.capabilities.contains(.wake) && (agent.status == .sleeping || agent.status == .stopped) }
+    private var isVoiceLocked: Bool { store.isDispatcherVoiceLocked(target) }
     private var attachmentLimits: CompanionAttachmentLimits? { store.attachmentLimits(for: target) }
     /// Text, images, or both.
     private var hasMessage: Bool {
@@ -82,8 +87,12 @@ struct CompanionConversationComposer: View {
     /// Text edits, including undo/redo, always preserve their literal text. Return completion is an input action.
     private var composerText: Binding<String> {
         Binding(get: { draft.wrappedValue }, set: { text in
+            guard !isVoiceLocked else { return }
             // SwiftUI can invoke the setter twice with the same value for one native edit.
-            if text != draft.wrappedValue { CompanionChatPerformance.edit(target: target, messageCount: conversation.itemCount) }
+            if text != draft.wrappedValue {
+                memory.lastTypingUptime = ProcessInfo.processInfo.systemUptime
+                CompanionChatPerformance.edit(target: target, messageCount: store.untrackedItemCount(for: target))
+            }
             #if DEBUG
             if CompanionImagePaste.tracesPreviewTyping {
                 print("COMPOSER_BINDING length=\(text.utf16.count) focused=\(composerFocused)")
@@ -112,6 +121,17 @@ struct CompanionConversationComposer: View {
         #endif
         let caretToken = caretSlashToken
         let matches = slashMatches(for: composerFocused ? caretToken : nil)
+        #if DEBUG
+        let _ = VoiceLockProbe.onRender?(.init(
+            target: target,
+            isVoiceLocked: isVoiceLocked,
+            sendEnabled: sendEnabled,
+            attachDisabled: !store.canSend(target),
+            slashCommandsVisible: matches.map(\.name),
+            placeholder: composerPlaceholder,
+            caption: composerCaptionText
+        ))
+        #endif
         let layout = composerLayout(showsSlashMenu: !matches.isEmpty)
         layout {
             if isAsleep {
@@ -153,8 +173,11 @@ struct CompanionConversationComposer: View {
                         // The draft keeps the full text row as it grows; actions stay in their own row below.
                         .frame(minHeight: composerRowHeight - actionInsetFromEditor)
                         .focused($composerFocused)
+                        .disabled(isVoiceLocked)
                         .accessibilityLabel(agent.status == .working ? (agent.capabilities.contains(.steer) ? "Steering message" : "Queued message") : "Message")
-                        .accessibilityHint("Runs on your computer. With a hardware keyboard, Return sends, Shift Return inserts a new line, and Command Return also sends.")
+                        .accessibilityHint(isVoiceLocked
+                            ? CompanionDispatcher.voiceCallInlineLockReason
+                            : "Runs on your computer. With a hardware keyboard, Return sends, Shift Return inserts a new line, and Command Return also sends.")
                         .accessibilityIdentifier("companion-composer")
                         // Pasted or dropped images join the attachments; text pastes as usual. Added after the
                         // accessibility modifiers so the hook doesn't appear as a second composer element.
@@ -171,6 +194,25 @@ struct CompanionConversationComposer: View {
                     }
                     chatControls.frame(height: actionRowHeight)
                     Spacer(minLength: 0)
+                    if let voiceStart, store.isDispatcher(target),
+                       voiceStart.availability.showsCallButton(hostID: target.hostID, enabledLocally: true) {
+                        // Voice calls (#1024): only on the Dispatcher, only with the setting on, and only
+                        // while its computer says it can take the call (#1061).
+                        if let subtitle = voiceStart.availability.callSubtitle(hostID: target.hostID) {
+                            VStack {
+                                CompanionVoiceMicButton(target: target, name: agent.displayName, action: voiceStart)
+                                    .frame(height: actionRowHeight)
+                                Text(verbatim: subtitle).font(.caption).foregroundStyle(.secondary)
+                            }
+                            .disabled(true)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityLabel(Text(verbatim: "Talk to \(agent.displayName). \(subtitle)"))
+                            .accessibilityIdentifier("voice-mic")
+                        } else {
+                            CompanionVoiceMicButton(target: target, name: agent.displayName, action: voiceStart)
+                                .frame(height: actionRowHeight)
+                        }
+                    }
                     HStack(alignment: .bottom, spacing: dynamicTypeSize.isAccessibilitySize ? 0 : 6) {
                         if agent.status == .working {
                             // Interrupt remains a separate confirmed action beside Send, never a replacement for it.
@@ -198,7 +240,9 @@ struct CompanionConversationComposer: View {
                         .disabled(!sendEnabled)
                         .keyboardShortcut(.return, modifiers: .command)
                         .accessibilityLabel(agent.status == .working ? (agent.capabilities.contains(.steer) ? "Send steering message" : "Queue message") : "Send message")
-                        .accessibilityHint(conversation.isLoading ? "Refreshing the conversation. You can send in a moment." : sendOutcomeHint)
+                        .accessibilityHint(isVoiceLocked
+                            ? CompanionDispatcher.voiceCallInlineLockReason
+                            : (conversation.isLoading ? "Refreshing the conversation. You can send in a moment." : sendOutcomeHint))
                         .accessibilityIdentifier("companion-send")
                         .frame(height: actionRowHeight)
                     }
@@ -228,6 +272,7 @@ struct CompanionConversationComposer: View {
             #endif
             // Images dragged in on iPad join the attachments like pasted ones.
             .onDrop(of: CompanionPastedImages.acceptedTypes, isTargeted: nil) { providers in
+                guard !isVoiceLocked else { return false }
                 Task { _ = await pasteImages(providers) }
                 return true
             }
@@ -239,6 +284,11 @@ struct CompanionConversationComposer: View {
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("companion-composer-region")
+        .companionLayoutProbe("companion-composer-region")
+        // Opening a Dispatcher chat, and its connection coming or going, asks whether it can take a call (#1061).
+        .modifier(CompanionVoiceProbeModifier(availability: voiceStart?.availability,
+                                              hostID: store.isDispatcher(target) ? target.hostID : nil,
+                                              watched: connection == .connected))
         .confirmationDialog(pendingLevel.map { "Switch to \($0.label)?" } ?? "", isPresented: Binding(get: { pendingLevel != nil }, set: { if !$0 { pendingLevel = nil } }),
                             titleVisibility: .visible, presenting: pendingLevel) { level in
             Button("Switch to \(level.label)") { Task { await store.setLevel(level, target: target) } }
@@ -283,7 +333,11 @@ struct CompanionConversationComposer: View {
             CompanionComposerFocusProbe.record?(.focusChanged, target, focused)
         }
         #endif
+        .onChange(of: isVoiceLocked) { _, locked in
+            if locked && composerFocused { dismissKeyboard() }
+        }
         .onChange(of: focusRequests) { _, _ in
+            guard !isVoiceLocked else { return }
             #if DEBUG
             CompanionComposerFocusProbe.record?(.focusRequested, target, composerFocused)
             #endif
@@ -296,9 +350,11 @@ struct CompanionConversationComposer: View {
         }
         .onChange(of: externalDispatcherFocus.request, initial: true) { _, request in
             guard let request, request.target == target else { return }
-            // Match the existing focus path: preserve the draft and any valid editing selection.
-            if composerSelection == nil { composerSelection = TextSelection(insertionPoint: draft.wrappedValue.endIndex) }
-            composerFocused = true
+            if !isVoiceLocked {
+                // Match the existing focus path: preserve the draft and any valid editing selection.
+                if composerSelection == nil { composerSelection = TextSelection(insertionPoint: draft.wrappedValue.endIndex) }
+                composerFocused = true
+            }
             externalDispatcherFocus.handled(request.id)
         }
         .onChange(of: dismissals) { _, _ in
@@ -372,11 +428,39 @@ struct CompanionConversationComposer: View {
     }
 
     /// Keep configuration collapsed while reading as well as editing, independent of the running turn.
+    /// Tests can observe the composer's behavior retry action and displayed behavior without mutating production state (#1224).
+    #if DEBUG
+    @MainActor enum BehaviorProbe {
+        static var onRetryAction: (@MainActor (@escaping @MainActor () -> Void) -> Void)?
+        static var onDisplayedBehavior: (@MainActor (String?) -> Void)?
+    }
+
+    @MainActor enum VoiceLockProbe {
+        struct Snapshot: Equatable {
+            var target: CompanionTarget
+            var isVoiceLocked: Bool
+            var sendEnabled: Bool
+            var attachDisabled: Bool
+            var slashCommandsVisible: [String]
+            var placeholder: String
+            var caption: String?
+        }
+        static var onRender: (@MainActor (Snapshot) -> Void)?
+    }
+    #endif
+
     @ViewBuilder private var chatControls: some View {
         if store.isDispatcher(target) ? showsDispatcherBehaviorControl : (agent.chatControls != nil || isAsleep) {
             let hasCurrentSettings = loadedModelSettingsKey == modelSettingsKey
             let receipt = modelSettingsIdentity == modelSettingsIdentityKey ? contextReceipt : nil
             let settings = receipt ?? (hasCurrentSettings ? modelSettings : nil)
+            let retryBehaviorAction: @MainActor () -> Void = { behaviorRetry += 1 }
+            #if DEBUG
+            let _ = {
+                BehaviorProbe.onRetryAction?(retryBehaviorAction)
+                BehaviorProbe.onDisplayedBehavior?(displayedBehavior?.value)
+            }()
+            #endif
             CompanionChatControlsBar(agentName: agent.name, controls: composerChatControls(settings: settings),
                 enabled: store.canChangeChatControls(target) && !isAsleep && !savingContext,
                 setLevel: { level in Task { await store.setLevel(level, target: target) } },
@@ -385,7 +469,7 @@ struct CompanionConversationComposer: View {
                 dispatcherBehavior: displayedBehavior, canSetBehavior: canSetBehavior,
                 behaviorLoading: behaviorLoading, behaviorError: behaviorScope == dispatcherBehaviorScope ? behaviorError : nil,
                 setBehavior: { value in Task { await saveBehavior(value) } },
-                retryBehavior: { behaviorRetry += 1 },
+                retryBehavior: retryBehaviorAction,
                 compact: true, availableHeight: permissionMenuAvailableHeight,
                 keyboardVisible: permissionMenuKeyboardVisible, requestLevel: { pendingLevel = $0 },
                 modelDifference: agent.modelDifference(from: settings),
@@ -393,9 +477,9 @@ struct CompanionConversationComposer: View {
                 retrySavedModel: { modelSettingsRetry += 1 },
                 contextWindow: settings?.contextWindow,
                 sleeping: settings?.sleeping ?? isAsleep,
-                canSetContext: !savingContext && connection.canOperate && store.host(for: target)?.canSetContextWindow == true
+                canSetContext: !savingContext && connection.canOperate && store.hostMetadata(for: target)?.canSetContextWindow == true
                     && settings?.contextWindow?.canEdit(sleeping: settings?.sleeping ?? false) == true,
-                canResetContext: !savingContext && connection.canOperate && store.host(for: target)?.canSetContextWindow == true
+                canResetContext: !savingContext && connection.canOperate && store.hostMetadata(for: target)?.canSetContextWindow == true
                     && settings?.contextWindow?.canReset(sleeping: settings?.sleeping ?? false) == true,
                 contextLoading: canReadModelSettings && !hasCurrentSettings && receipt == nil,
                 contextError: contextSaveError ?? (hasCurrentSettings ? savedModelError : nil),
@@ -403,6 +487,12 @@ struct CompanionConversationComposer: View {
                 .equatable()
                 .task(id: isPrewarming ? nil : modelSettingsKey) { if !isPrewarming { await loadModelSettings() } }
                 .task(id: isPrewarming ? nil : behaviorReadKey) { if !isPrewarming { await loadBehavior() } }
+                .onChange(of: store.dispatcherSettings(hostID: target.hostID)?.behavior) { _, updated in
+                    if let updated, behaviorScope == dispatcherBehaviorScope, !behaviorSaving {
+                        behavior = updated
+                        behaviorError = nil
+                    }
+                }
                 #if DEBUG
                 .background {
                     if CompanionComposerInputFixture.enabled {
@@ -423,19 +513,21 @@ struct CompanionConversationComposer: View {
     }
 
     private var dispatcherBehaviorScope: [String]? {
-        guard store.isDispatcher(target), let host = store.host(for: target),
-              host.dispatcher?.agent?.id == target else { return nil }
+        guard store.isDispatcher(target), let host = store.hostMetadata(for: target),
+              host.dispatcherAgentID == target else { return nil }
         return [target.hostID, target.projectID, target.agentID, host.controlEpoch ?? "", host.connection.label,
                 String(store.canEditDispatcherSettings(hostID: target.hostID))]
     }
 
-    private struct BehaviorReadKey: Equatable {
+    /// Key for `.task(id:)` driving `loadBehavior()` (#1224). Deliberately omits the cached
+    /// `store.dispatcherSettings?.behavior` output so populating the cache does not immediately
+    /// trigger a second identical read; external cache updates sync via `.onChange` instead.
+    struct BehaviorReadKey: Equatable {
         var scope: [String]?
-        var cached: CompanionDispatcherSettings.Behavior?
         var retry: Int
     }
     private var behaviorReadKey: BehaviorReadKey {
-        .init(scope: dispatcherBehaviorScope, cached: store.dispatcherSettings(hostID: target.hostID)?.behavior, retry: behaviorRetry)
+        .init(scope: dispatcherBehaviorScope, retry: behaviorRetry)
     }
     private var displayedBehavior: CompanionDispatcherSettings.Behavior? {
         guard dispatcherBehaviorScope != nil else { return nil }
@@ -514,7 +606,7 @@ struct CompanionConversationComposer: View {
         return [target.hostID, target.projectID, target.agentID, conversation.sessionID ?? "", current.chatControls?.model ?? "",
                 current.chatControls?.startModel ?? "", current.orchestrator ?? "", connection.label, String(canReadModelSettings),
                 String(current.status == .sleeping || current.status == .stopped), String(describing: current.isSleepingOnDesktop),
-                store.host(for: target)?.controlEpoch ?? ""]
+                store.hostMetadata(for: target)?.controlEpoch ?? ""]
     }
 
     private var modelSettingsKey: [String] {
@@ -607,12 +699,16 @@ struct CompanionConversationComposer: View {
             selectionRestoration: selectionRestoration.flatMap {
                 $0.draft.utf8.elementsEqual(draft.wrappedValue.utf8) ? $0 : nil
             }, returnActions: .init(
-            canSubmit: { returnSlashCommand != nil || sendEnabled },
+            canSubmit: { !isVoiceLocked && (returnSlashCommand != nil || sendEnabled) },
             submit: {
+                guard !isVoiceLocked else { return }
                 if !completeReturnSlashCommand() { sendMessage() }
             },
-            completeSlashCommand: completeReturnSlashCommand
-        ))
+            completeSlashCommand: {
+                guard !isVoiceLocked else { return false }
+                return completeReturnSlashCommand()
+            }
+        ), isDisabled: isVoiceLocked)
     }
 
     private func completeReturnSlashCommand() -> Bool {
@@ -651,9 +747,11 @@ struct CompanionConversationComposer: View {
 
     /// Adds the images among pasted or dropped items, or explains why it can't, and returns which items it used.
     private func pasteImages(_ providers: [NSItemProvider]) async -> [Bool] {
+        guard !isVoiceLocked else { return Array(repeating: false, count: providers.count) }
         let limits = attachmentLimits
         let remaining = (limits?.maxCount ?? 0) - (store.attachmentDrafts[target]?.count ?? 0)
         let batch = await CompanionPastedImages.attachments(from: providers, limits: limits, remaining: remaining)
+        guard !store.isDispatcherVoiceLocked(target) else { return Array(repeating: false, count: providers.count) }
         store.addAttachments(batch.images, to: target)
         if let problem = batch.problem { store.reportAttachmentProblem(problem, target: target) }
         return batch.tookItem
@@ -682,7 +780,7 @@ struct CompanionConversationComposer: View {
     private var slashMatches: [CompanionSlashCommand] { slashMatches(for: slashToken) }
 
     private func slashMatches(for token: CompanionSlashToken?) -> [CompanionSlashCommand] {
-        guard let token, token.start != slashDismissedAt, let commands = agent.slashCommands else { return [] }
+        guard !isVoiceLocked, let token, token.start != slashDismissedAt, let commands = agent.slashCommands else { return [] }
         return CompanionSlashMenu.matches(commands, text: draft.wrappedValue, token: token)
     }
 
@@ -695,7 +793,7 @@ struct CompanionConversationComposer: View {
 
     /// Replaces the word with `/name ` and leaves the caret after it.
     private func pickSlashCommand(_ command: CompanionSlashCommand) {
-        guard let token = caretSlashToken else { return }
+        guard !isVoiceLocked, let token = caretSlashToken else { return }
         let picked = CompanionSlashMenu.pick(command, text: draft.wrappedValue, token: token)
         restoredSelectionDraft = nil
         draft.wrappedValue = picked.text
@@ -713,6 +811,7 @@ struct CompanionConversationComposer: View {
     /// A hardware keyboard drives the menu like the desktop's: arrows move, Tab picks, Esc closes.
     /// Return completion is shared with the native input hook, not inferred from text changes.
     private func slashKey(_ press: KeyPress) -> KeyPress.Result {
+        guard !isVoiceLocked else { return .ignored }
         let matches = slashMatches
         guard !matches.isEmpty else { return .ignored }
         let highlighted = min(slashHighlight, matches.count - 1)
@@ -747,16 +846,18 @@ struct CompanionConversationComposer: View {
                 }
             }
             .font(.caption).foregroundStyle(Color(palette.secondaryLabel))
-            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+            .lineLimit(isVoiceLocked || dynamicTypeSize.isAccessibilitySize ? nil : 1)
             .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("companion-composer-caption")
         }
     }
 
     /// Only for a transcript already on screen: a first load has its own indicator in the transcript.
-    private var isShowingRefresh: Bool { showRefreshing && conversation.isLoading && conversation.itemCount > 0 }
+    private var isShowingRefresh: Bool { showRefreshing && conversation.isLoading && store.untrackedItemCount(for: target) > 0 }
 
     private var composerCaptionText: String? {
         if !connection.canOperate { return "Draft saved while you reconnect" }
+        if isVoiceLocked { return CompanionDispatcher.voiceCallInlineLockReason }
         // Loading disables Send; say why rather than implying chat is unsupported.
         if isShowingRefresh {
             return "Refreshing… you can send in a moment"
@@ -782,6 +883,7 @@ struct CompanionConversationComposer: View {
 
     /// The desktop's "Message {name}…". Mid-turn, the desktop's send actions name what happens: Steer or Queue.
     private var composerPlaceholder: String {
+        if isVoiceLocked { return CompanionDispatcher.voiceCallInlineLockReason }
         let steers = agent.capabilities.contains(.steer)
         if dynamicTypeSize.isAccessibilitySize {
             return agent.status == .working ? (steers ? "Steer…" : "Queue…") : "Message…"
@@ -871,21 +973,20 @@ struct CompanionComposerApprovalReviewSheet: View {
 
     var currentApproval: CompanionApproval? {
         guard let selection, selection.target == target else { return nil }
+        let decisions = store.conversationDecisions(for: target)
         if let presentation = selection.presentation,
-           store.host(for: target)?.controlEpoch != presentation.epoch
-            || store.conversationChrome(for: target).sessionID != presentation.sessionID { return nil }
-        return store.conversationChrome(for: target).decisionItems.lazy.compactMap { item -> CompanionApproval? in
-            if case .approval(let approval) = item, approval.id == selection.approvalID { return approval }
-            return nil
-        }.first
+           store.hostMetadata(for: target)?.controlEpoch != presentation.epoch
+            || decisions.sessionID != presentation.sessionID { return nil }
+        return decisions.approvalsByID[selection.approvalID]
     }
 
     var currentDecision: CompanionPendingDecision? {
         guard let selection, selection.target == target else { return nil }
+        let decisions = store.conversationDecisions(for: target)
         if let presentation = selection.presentation {
-            guard store.host(for: target)?.controlEpoch == presentation.epoch,
-                  store.conversationChrome(for: target).sessionID == presentation.sessionID else { return nil }
-            return store.conversationChrome(for: target).decisionItems.compactMap { item -> CompanionPendingDecision? in
+            guard store.hostMetadata(for: target)?.controlEpoch == presentation.epoch,
+                  decisions.sessionID == presentation.sessionID else { return nil }
+            return decisions.decisionItems.compactMap { item -> CompanionPendingDecision? in
                 switch item {
                 case .approval(let approval): .approval(approval)
                 case .question(let question): .question(question)
@@ -898,7 +999,7 @@ struct CompanionComposerApprovalReviewSheet: View {
 
     var queuePosition: String? {
         guard let approval = currentApproval else { return nil }
-        return CompanionChatActivity.queuePosition(of: approval, in: store.conversationChrome(for: target).decisionItems)
+        return CompanionChatActivity.queuePosition(of: approval, in: store.conversationDecisions(for: target).decisionItems)
     }
 
     var canRespond: Bool {

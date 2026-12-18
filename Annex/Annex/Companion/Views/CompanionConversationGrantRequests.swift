@@ -1,4 +1,5 @@
 import SwiftUI
+import ClubhouseTransport
 
 extension EnvironmentValues {
     @Entry var companionComposerFitsGrantFooter = false
@@ -7,10 +8,15 @@ extension EnvironmentValues {
 
 /// Footer measurements stay out of the conversation's observation boundary, just like draft edits.
 struct CompanionConversationGrantFooter<Composer: View>: View {
+    @Environment(\.companionPerformanceCounter) private var performanceCounter
     @Bindable var store: CompanionStore
     let target: CompanionTarget
     let maximumHeight: CGFloat
     var showInChat: (String) -> Void = { _ in }
+    /// Height the content must fit for a minimized-call capsule to stack below it; nil without one.
+    /// Only a change of fit is reported, so typing never rebuilds the conversation (#1041).
+    var stackLimit: CGFloat? = nil
+    var onExceedsStackLimit: (Bool) -> Void = { _ in }
     @ViewBuilder var composer: Composer
     @State private var idealComposerHeight: CGFloat = 0
     @State private var footerHeight: CGFloat = 0
@@ -30,6 +36,13 @@ struct CompanionConversationGrantFooter<Composer: View>: View {
     }
 
     var body: some View {
+        let _ = performanceCounter?.redraw(.footer)
+        #if DEBUG
+        let _ = CompanionConversationBuildProbe.recordChrome?(.grantFooter, target)
+        let _ = CompanionConversationBuildProbe.recordFooterAvailableHeight?(target, Double(maximumHeight))
+        let _ = CompanionConversationBuildProbe.tracePendingDecisions ? Self._printChanges() : ()
+        let _ = CompanionConversationBuildProbe.tracePendingDecisions ? print("PENDING_DECISIONS_TRACE where=grantFooter agent=\(target.agentID) maxH=\(maximumHeight) idealComposerH=\(idealComposerHeight) footerH=\(footerHeight) showsActivity=\(showsWorkingActivity)") : ()
+        #endif
         // Keep the composer mounted across fit/keyboard changes. When the keyboard leaves less
         // room than this footer, Review stays first and the rest remains reachable by scrolling.
         ScrollView(.vertical) {
@@ -37,13 +50,16 @@ struct CompanionConversationGrantFooter<Composer: View>: View {
                 // Concrete slots survive the final request disappearing during footer removal.
                 VStack(spacing: 0) {
                     CompanionConversationGrantRequests(store: store, target: target,
-                        maximumHeight: max(0, maximumHeight - idealComposerHeight) / 2)
+                        maximumHeight: max(0, maximumHeight - idealComposerHeight) / 2).equatable()
                     CompanionConversationPendingDecisions(store: store, target: target,
-                        maximumHeight: max(0, maximumHeight - idealComposerHeight)
-                            / (store.grantRequests(for: target).isEmpty ? 1 : 2),
+                        // An empty tray has no fit decision. Keep its sheet host mounted, but do not
+                        // invalidate its body as the keyboard moves the unused budget across a threshold.
+                        maximumHeight: hasPendingDecisions ? max(0, maximumHeight - idealComposerHeight)
+                            / (store.grantRequests(for: target).isEmpty ? 1 : 2) : 0,
                         // The tray shares this room with the composer. An expanded text-action row must
                         // not consume the transcript/editor space just because the whole viewport is tall.
-                        compactHeight: max(0, maximumHeight - idealComposerHeight) < 360, showInChat: showInChat)
+                        compactHeight: hasPendingDecisions && max(0, maximumHeight - idealComposerHeight) < 360,
+                        showInChat: showInChat).equatable()
                 }
                 VStack(spacing: 0) { composer }
                 .environment(\.companionComposerFitsGrantFooter, true)
@@ -57,6 +73,7 @@ struct CompanionConversationGrantFooter<Composer: View>: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footerHeight = $0 }
         }
         .scrollDisabled(footerHeight <= maximumHeight)
+        .onChange(of: stackLimit.map { footerHeight > $0 + 0.5 } ?? false, initial: true) { _, exceeds in onExceedsStackLimit(exceeds) }
         .scrollDismissesKeyboard(.never)
         .scrollBounceBehavior(.basedOnSize)
         // A fixed-content container, not a reading surface. Its frame reaches under the keyboard and tab bar,
@@ -97,7 +114,7 @@ struct CompanionConversationGrantFooter<Composer: View>: View {
 
     private var hasGrantRequests: Bool { !store.grantRequests(for: target).isEmpty }
     private var hasPendingDecisions: Bool {
-        !CompanionPendingDecision.pending(in: store.conversationChrome(for: target).decisionItems).isEmpty
+        !CompanionPendingDecision.pending(in: store.conversationDecisions(for: target).decisionItems).isEmpty
     }
 
     /// Measure only minimum Review controls, never the currently chosen full request rows.
@@ -172,12 +189,16 @@ struct CompanionConversationGrantFooter<Composer: View>: View {
 }
 
 /// Clubhouse grants stay above the composer; requests that cannot fit open in a full, scrollable review.
-struct CompanionConversationGrantRequests: View {
+struct CompanionConversationGrantRequests: View, Equatable {
     @Bindable var store: CompanionStore
     let target: CompanionTarget
     let maximumHeight: CGFloat
     @State private var cardsHeight: CGFloat?
     @State private var showsReview = false
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.store === rhs.store && lhs.target == rhs.target && lhs.maximumHeight == rhs.maximumHeight
+    }
 
     var body: some View {
         let requests = store.grantRequests(for: target)

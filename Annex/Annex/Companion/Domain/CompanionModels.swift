@@ -187,6 +187,9 @@ struct CompanionHost: Identifiable, Sendable, Equatable {
     /// Clubhouse permission requests waiting on the user, oldest first, from the desktop's snapshot. A Manage devices
     /// call that names this device is never listed: only the desktop or another device can answer it.
     var grantRequests: [CompanionGrantRequest] = []
+    /// Dispatcher helpers' waiting permission requests, from `agentState` when the desktop advertises
+    /// `agentState.dispatcherHelpers`; empty otherwise. Kept out of `projects`, so helpers never list as agents.
+    var dispatcherHelperPermissions: [CompanionDispatcherHelperPermission] = []
     var controlEpoch: String?
     var canUpdateApp = false
     var canCheckAppUpdate = false
@@ -263,6 +266,10 @@ struct CompanionDispatcher: Sendable, Equatable {
     /// The desktop's Settings › Dispatcher notes.
     static let layoutOffNote = "The Dispatcher needs the new layout. Turn off Classic layout in Settings > Display & UI on the computer, then restart Clubhouse."
     static let offNote = "Turning it off stops it. Its folder and notes are kept, so turning it back on carries on where it left off."
+    /// Inline composer disabled reason while a live Dispatcher voice call is active (matches Desktop PR #5934).
+    static let voiceCallInlineLockReason = "Voice call in progress — end the call to send messages here."
+    /// Refusal fallback for HTTP 409 `voice_call_active` when Desktop omits or echoes the code.
+    static let voiceCallActiveRefusal = "Dispatcher Chat is paused while a voice call is active. End the voice call to send messages here."
     /// The desktop reports that the Dispatcher is on.
     var enabled: Bool
     var newLayout = true
@@ -270,6 +277,8 @@ struct CompanionDispatcher: Sendable, Equatable {
     var projectID = Self.defaultProjectID
     /// The desktop takes `dispatcher.setEnabled` from this phone.
     var canToggle = false
+    /// True while a live voice call with the Dispatcher (desktop or paired device) is starting or active.
+    var voiceCallActive = false
     var isVisible: Bool { enabled }
     /// Its desktop record.
     var agent: CompanionAgent?
@@ -331,6 +340,8 @@ struct CompanionHelperRequest: Identifiable, Sendable, Equatable {
     }
     /// Stays the same when a dispose is reissued with new checks, so its error and progress stay with it.
     var slot: String { kind == .dispose ? "dispose:\(hostID):\(helperID ?? id)" : "start:\(hostID):\(id)" }
+    /// Identifies this specific request instance on its host (distinct across reissued disposes) (#1237).
+    var requestKey: String { "\(hostID):\(id)" }
     /// Approving needs a confirmation first: a dispose deletes the helper's folder and branch.
     var approveLabel: String {
         guard kind == .dispose else { return "Approve" }
@@ -623,14 +634,38 @@ struct CompanionMessage: Identifiable, Sendable, Equatable {
         streamRevision.append(delta)
     }
 
+    /// Compares every semantic field except `text` and `display` in O(1) without scanning `text`.
+    /// Shared by `==` and `isSameLineageTextOnlyAppend(to:)` so any rendered/semantic property
+    /// participates in both checks and any new property is caught by the schema guard (Refs #1252).
+    func hasEqualNonTextFields(to other: Self) -> Bool {
+        id == other.id && role == other.role && subagentID == other.subagentID
+            && timestamp == other.timestamp && isStreaming == other.isStreaming
+            && delivery == other.delivery && clientCommandID == other.clientCommandID
+            && queueState == other.queueState && source == other.source && isSteered == other.isSteered
+            && routed == other.routed && images == other.images
+    }
+
     // The witness is cache provenance, not message content. Preserve semantic equality for
     // independently decoded copies; render requests compare the witness explicitly.
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.id == rhs.id && lhs.role == rhs.role && lhs.subagentID == rhs.subagentID
-            && lhs.text == rhs.text && lhs.timestamp == rhs.timestamp && lhs.isStreaming == rhs.isStreaming
-            && lhs.delivery == rhs.delivery && lhs.clientCommandID == rhs.clientCommandID
-            && lhs.queueState == rhs.queueState && lhs.source == rhs.source && lhs.isSteered == rhs.isSteered
-            && lhs.routed == rhs.routed && lhs.display == rhs.display && lhs.images == rhs.images
+        lhs.hasEqualNonTextFields(to: rhs) && lhs.text == rhs.text && lhs.display == rhs.display
+    }
+
+    /// Returns true only when `next` is a same-lineage (`streamRevision.isExtended(by:)`),
+    /// strictly longer text-only append of `self` with every non-text field unchanged, in O(1)
+    /// without re-scanning `text`. Replacements with a new `streamRevision.generation` or any
+    /// changed non-text field count as structural by default (Refs #1252).
+    func isSameLineageTextOnlyAppend(to next: Self) -> Bool {
+        guard isStreaming, next.isStreaming, role != .user, next.role != .user else {
+            return false
+        }
+        guard case .you = display, case .you = next.display else { return false }
+        guard streamRevision.isExtended(by: next.streamRevision),
+              next.streamRevision.revision > streamRevision.revision,
+              next.streamRevision.byteCount > streamRevision.byteCount else {
+            return false
+        }
+        return hasEqualNonTextFields(to: next)
     }
     var timestamp: Date?
     var isStreaming = false
@@ -650,6 +685,7 @@ struct CompanionMessage: Identifiable, Sendable, Equatable {
         case "mission": "Mission"
         case "shoulder_tap": "Shoulder tap"
         case "annex": "From Annex"
+        case "voice": "Spoken"
         default: nil
         }
         return [origin, isSteered ? "Steered into the running turn" : nil].compactMap { $0 }
@@ -666,6 +702,18 @@ struct CompanionMessage: Identifiable, Sendable, Equatable {
         updateDisplay()
     }
     var images: [CompanionMessageImage] = []
+
+    /// Exact raw UTF-8 comparison of message text and routed parts so canonically equivalent
+    /// but byte-distinct file targets (e.g. NFC vs NFD paths) never compare equal across
+    /// cached/equatable rows (#1229).
+    func hasRawEqualFileInputs(to other: Self) -> Bool {
+        guard CompanionRawPath.sameUTF8(text, other.text),
+              routed.count == other.routed.count else { return false }
+        for (lhs, rhs) in zip(routed, other.routed) {
+            guard CompanionRawPath.sameUTF8(lhs.text, rhs.text) else { return false }
+        }
+        return true
+    }
 }
 
 /// One desktop `RoutedMessagePart`. Each part keeps its own sender, caption and bubble.
@@ -747,6 +795,16 @@ struct CompanionTool: Identifiable, Sendable, Equatable {
         guard let kind, kind.isReadOnly else { return false }
         return state != .failed && !awaitsApproval && !hasChanges && images.isEmpty
     }
+    /// Exact raw UTF-8 comparison of fields that can supply raw file targets (`output` and `images`),
+    /// avoiding Swift canonical Unicode equivalence conflating distinct file paths (Refs #1241).
+    func hasRawEqualFileInputs(to other: Self) -> Bool {
+        guard CompanionRawPath.sameUTF8(output ?? "", other.output ?? ""),
+              images.count == other.images.count else { return false }
+        for (lhs, rhs) in zip(images, other.images) {
+            guard CompanionRawPath.sameUTF8(lhs.id, rhs.id) else { return false }
+        }
+        return true
+    }
 }
 
 struct CompanionApproval: Identifiable, Sendable, Equatable {
@@ -767,6 +825,20 @@ struct CompanionApproval: Identifiable, Sendable, Equatable {
     /// session or sequence can't have, so a cut request never reads as complete (#512).
     var sourceTruncated = false
     var isIncomplete: Bool { sourceTruncated || eventReference?.truncation != nil || summary.hasPrefix("Incomplete input:") }
+    /// Readable label for the tool asking, e.g. `"Clubhouse · message parent"` for MCP identifiers (#1196).
+    nonisolated var displayToolName: String {
+        let label = CompanionChatActivity.toolLabel(toolName)
+        return label.isEmpty ? toolName : label
+    }
+    /// The request's own title, else a readable label for its tool identifier (#1196).
+    nonisolated var displayTitle: String {
+        if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { return title }
+        return displayToolName
+    }
+    /// The summary line to show below `displayTitle`, or `nil` when it only duplicates the title or raw tool identifier (#1196).
+    nonisolated var displaySummary: String? {
+        summary != displayTitle && summary != toolName ? summary : nil
+    }
 }
 
 struct CompanionApprovalOption: Identifiable, Sendable, Equatable {
@@ -877,6 +949,7 @@ struct CompanionConversation: Equatable, Sendable {
     // Both ends preserve the existing first-match delta / last-match assistant-upsert semantics.
     // This is derived value storage; immutable public snapshots retain their own array and index.
     private var messageIndices: [String: (first: Int, last: Int)] = [:]
+    private var toolIndices: [String: (first: Int, last: Int)] = [:]
     private var editingIndexedMessage = false
 
     init(itemsRevision: UUID = UUID(), historyRevision: UUID = UUID(), items: [CompanionTimelineItem] = [],
@@ -891,12 +964,36 @@ struct CompanionConversation: Equatable, Sendable {
 
     private mutating func rebuildMessageIndices() {
         messageIndices = [:]
+        toolIndices = [:]
         for (index, item) in items.enumerated() {
-            if case .message(let message) = item {
+            switch item {
+            case .message(let message):
                 CompanionStreamWork.record?(.messageIDComparison)
                 let first = messageIndices[message.id]?.first ?? index
                 messageIndices[message.id] = (first, index)
+            case .tool(let tool):
+                let first = toolIndices[tool.id]?.first ?? index
+                toolIndices[tool.id] = (first, index)
+            default:
+                break
             }
+        }
+    }
+
+    /// The latest tool with this id, without scanning unrelated history (Refs #1241).
+    func tool(withID id: String) -> CompanionTool? {
+        guard let index = toolIndices[id]?.last, case .tool(let tool) = items[index] else { return nil }
+        return tool
+    }
+
+    mutating func upsertTool(_ tool: CompanionTool) {
+        editingIndexedMessage = true
+        defer { editingIndexedMessage = false }
+        if let index = toolIndices[tool.id]?.first { items[index] = .tool(tool) }
+        else {
+            let index = items.count
+            items.append(.tool(tool))
+            toolIndices[tool.id] = (index, index)
         }
     }
 
@@ -911,6 +1008,16 @@ struct CompanionConversation: Equatable, Sendable {
     func lastRole(ofMessage id: String) -> CompanionMessage.Role? {
         guard let index = messageIndices[id]?.last, case .message(let message) = items[index] else { return nil }
         return message.role
+    }
+    /// The latest message with this id and its index, without reading unrelated history (Refs #1252).
+    func lastMessageEntry(withID id: String) -> (index: Int, message: CompanionMessage)? {
+        guard let index = messageIndices[id]?.last, case .message(let message) = items[index] else { return nil }
+        return (index, message)
+    }
+
+    /// The latest message with this id, without reading unrelated history (Refs #1252).
+    func lastMessage(withID id: String) -> CompanionMessage? {
+        lastMessageEntry(withID: id)?.message
     }
 
     mutating func appendTextDelta(messageID: String, text: String) {
@@ -971,10 +1078,10 @@ struct CompanionHistory: Sendable {
 enum CompanionEvent: Sendable {
     case hosts([CompanionHost])
     case helperStartWarning(CompanionHelperStartWarning)
-    case timeline(CompanionTarget, items: [CompanionTimelineItem], sequence: Int, reset: Bool, sessionID: String? = nil)
-    case upsert(CompanionTarget, CompanionTimelineItem, sequence: Int?)
-    case textDelta(CompanionTarget, messageID: String, text: String, sequence: Int?)
-    case streamFinished(CompanionTarget, messageID: String, sequence: Int?)
+    case timeline(CompanionTarget, items: [CompanionTimelineItem], sequence: Int, reset: Bool, sessionID: String? = nil, diagnostics: AnnexPerformanceReceipt? = nil)
+    case upsert(CompanionTarget, CompanionTimelineItem, sequence: Int?, diagnostics: AnnexPerformanceReceipt? = nil)
+    case textDelta(CompanionTarget, messageID: String, text: String, sequence: Int?, diagnostics: AnnexPerformanceReceipt? = nil)
+    case streamFinished(CompanionTarget, messageID: String, sequence: Int?, diagnostics: AnnexPerformanceReceipt? = nil)
     case resyncRequired(hostID: String)
 }
 
@@ -1017,12 +1124,14 @@ enum CompanionServiceError: Error, LocalizedError, Sendable {
     case rejected(String)
     /// The desktop requires a fresh, complete review before this request can be allowed.
     case incompleteRepresentation(String)
+    /// The desktop refused Dispatcher Chat `chat.send` with HTTP 409 `voice_call_active`.
+    case voiceCallActive(String)
     case uncertain(String)
     /// The desktop refused the command with `wrong_machine`: the agent is on another machine.
     case wrongMachine(CompanionWrongMachine)
     var errorDescription: String? {
         switch self {
-        case .unavailable(let text), .rejected(let text), .incompleteRepresentation(let text), .uncertain(let text): text
+        case .unavailable(let text), .rejected(let text), .incompleteRepresentation(let text), .voiceCallActive(let text), .uncertain(let text): text
         case .wrongMachine(let refusal): refusal.message
         }
     }
@@ -1131,6 +1240,8 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
     /// `grant.answer`: answers a Clubhouse grant request. A retry with the same `clientCommandID` replays the desktop's receipt.
     func answerGrantRequest(_ request: CompanionGrantRequest, answer: CompanionGrantRequest.Answer, clientCommandID: String) async throws
     func answerGrantRequest(_ request: CompanionGrantRequest, answer: CompanionGrantRequest.Answer, updateMode: AnnexUpdateMode?, clientCommandID: String) async throws
+    /// Allow or deny a Dispatcher helper's permission request. A gone request throws `CompanionGrantRequestError.gone`.
+    func answerDispatcherHelperPermission(_ permission: CompanionDispatcherHelperPermission, allow: Bool) async throws
     func requestAppUpdate(hostID: String, clientCommandID: String) async throws
     func checkAppUpdate(hostID: String, clientCommandID: String) async throws
     func cancelAppUpdate(hostID: String, requestID: String, clientCommandID: String) async throws
@@ -1184,6 +1295,9 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
         try await respond(to: approvalID, optionID: optionID, target: target, clientCommandID: clientCommandID)
     }
 
+    func answerDispatcherHelperPermission(_ permission: CompanionDispatcherHelperPermission, allow: Bool) async throws {
+        throw CompanionServiceError.unavailable(CompanionDispatcherHelperPermission.updateDesktop)
+    }
     func sleepAndWait(_ target: CompanionTarget, clientCommandID: String) async throws { throw CompanionServiceError.unavailable("Update the computer to confirm Sleep.") }
     func providerV2WitnessIsCurrent(_ witness: CompanionProviderV2Preview, starting: Bool) -> Bool { false }
     func providerPreviewV2(_ target: CompanionTarget, provider: String) async throws -> CompanionProviderV2Preview { throw CompanionServiceError.unavailable("This computer does not offer verified provider Apply v2.") }

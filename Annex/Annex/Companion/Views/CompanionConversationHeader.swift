@@ -113,15 +113,23 @@ struct CompanionToolbarIdentityCenter: UIViewRepresentable {
     }
 
     final class Anchor: UIView {
+        #if DEBUG
+        /// Invoked right after `correct` delivers an in-bounds sample so hosted tests can observe
+        /// header settlement without mutating or wrapping `correct` (#1299).
+        static var onSample: ((Anchor, UINavigationBar, CGRect, CGFloat, Bool) -> Void)?
+        #endif
         var correct: ((CGRect, CGFloat, Bool) -> Void)?
         var observe: ((CGRect, CGFloat) -> Void)?
         private var sampleQueued = false
-        /// UIKit can still be sliding the items after the transition coordinator has gone.
-        private var movingUntil = ContinuousClock.now
+        /// Tracks post-mount/post-transition quiet time and frame stability (#1126, #1157).
+        private var gate = CompanionHeaderSampleGate()
         private var followUpQueued = false
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
+            if window != nil {
+                gate.resetForMount(at: ProcessInfo.processInfo.systemUptime)
+            }
             requestSample()
         }
 
@@ -146,13 +154,20 @@ struct CompanionToolbarIdentityCenter: UIViewRepresentable {
                         if bar.bounds.width > 0, !transitioning {
                             observe?(frame, bar.bounds.width)
                         }
-                        if transitioning { movingUntil = .now.advanced(by: .milliseconds(500)) }
-                        let settled = ContinuousClock.now >= movingUntil
-                        // Moving an item doesn't lay this view out again, so ask for the settled frame.
-                        if !settled { requestFollowUp() }
-                        guard bar.bounds.width > 0, frame.minX >= -0.5,
-                              frame.maxX <= bar.bounds.width + 0.5 else { return }
-                        correct?(frame, bar.bounds.width, settled)
+                        let decision = gate.evaluate(
+                            minX: Double(frame.minX),
+                            maxX: Double(frame.maxX),
+                            barWidth: Double(bar.bounds.width),
+                            transitioning: transitioning,
+                            now: ProcessInfo.processInfo.systemUptime
+                        )
+                        // Moving an item doesn't lay this view out again, so keep polling until the frame stabilizes in bounds.
+                        if decision.needsFollowUp { requestFollowUp() }
+                        guard decision.emit else { return }
+                        correct?(frame, bar.bounds.width, decision.settled)
+                        #if DEBUG
+                        Self.onSample?(self, bar, frame, bar.bounds.width, decision.settled)
+                        #endif
                         return
                     }
                     ancestor = view.superview
@@ -163,7 +178,7 @@ struct CompanionToolbarIdentityCenter: UIViewRepresentable {
         private func requestFollowUp() {
             guard !followUpQueued else { return }
             followUpQueued = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + CompanionHeaderSampleGate.followUpIntervalSeconds) { [weak self] in
                 self?.followUpQueued = false
                 self?.requestSample()
             }
@@ -339,7 +354,7 @@ struct CompanionConversationUsageSheet: View {
                         }
                     }
                     .padding(.vertical, 8)
-                    if store.host(for: target)?.connection.canOperate != true {
+                    if store.hostMetadata(for: target)?.connection.canOperate != true {
                         Text("Computer unavailable. Reported values may be out of date.")
                             .font(.subheadline).foregroundStyle(.secondary)
                             .accessibilityIdentifier("companion-context-offline-note")

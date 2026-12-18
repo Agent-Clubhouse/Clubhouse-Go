@@ -89,6 +89,8 @@ struct CompanionAttentionItem: Identifiable, Sendable, Equatable {
         case helperRequest(CompanionHelperRequest)
         /// A Clubhouse permission request: an Ask-first call or the agent's `request_grant` ask. Answered with `grant.answer`.
         case grantRequest(CompanionGrantRequest)
+        /// A Dispatcher helper's permission request. The helper has no chat; `agent` stands in only to name it.
+        case dispatcherHelperPermission(CompanionDispatcherHelperPermission)
     }
     var agent: CompanionAgent
     var hostName: String
@@ -99,15 +101,20 @@ struct CompanionAttentionItem: Identifiable, Sendable, Equatable {
     var id: String {
         if case .helperRequest(let request) = kind { return "helper:\(request.slot)" }
         if case .grantRequest(let request) = kind { return "grant:\(request.slot)" }
+        if case .dispatcherHelperPermission(let permission) = kind { return "helper-permission:\(permission.slot)" }
         return "agent:\(agent.id.hostID):\(agent.id.projectID):\(agent.id.agentID)"
     }
     var helperRequest: CompanionHelperRequest? { if case .helperRequest(let request) = kind { request } else { nil } }
     var grantRequest: CompanionGrantRequest? { if case .grantRequest(let request) = kind { request } else { nil } }
+    var dispatcherHelperPermission: CompanionDispatcherHelperPermission? {
+        if case .dispatcherHelperPermission(let permission) = kind { permission } else { nil }
+    }
 
     /// When the agent began waiting, from the desktop's `detailedStatus.timestamp`, or when the helper request came.
     var since: Date? {
         if let helperRequest { return helperRequest.requestedAt }
         if let grantRequest { return grantRequest.requestedAt }
+        if let dispatcherHelperPermission { return dispatcherHelperPermission.approval.requestedAt }
         return agent.detail?.since
     }
 
@@ -115,6 +122,7 @@ struct CompanionAttentionItem: Identifiable, Sendable, Equatable {
     var detail: String {
         switch kind {
         case .approval(let approval): Self.permissionLine(toolName: approval.toolName)
+        case .dispatcherHelperPermission(let permission): Self.permissionLine(toolName: permission.approval.toolName)
         case .question: Self.questionLine
         case .failure: failureLine
         case .helperRequest(let request): request.summary
@@ -131,10 +139,8 @@ struct CompanionAttentionItem: Identifiable, Sendable, Equatable {
     /// What is being asked, under the line above: the request's title or description, or the question.
     var prompt: String? {
         switch kind {
-        case .approval(let approval):
-            if let title = approval.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { return title }
-            let summary = approval.summary.trimmingCharacters(in: .whitespacesAndNewlines)
-            return summary.isEmpty || summary == "Review the requested action" ? nil : summary
+        case .approval(let approval): return Self.approvalPrompt(approval)
+        case .dispatcherHelperPermission(let permission): return Self.approvalPrompt(permission.approval)
         case .question(let question): return question.prompts.first?.text
         case .helperRequest(let request): return request.task
         // The card shows the request's detail, arguments and reason itself.
@@ -142,10 +148,16 @@ struct CompanionAttentionItem: Identifiable, Sendable, Equatable {
         }
     }
 
+    private static func approvalPrompt(_ approval: CompanionApproval) -> String? {
+        if let title = approval.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { return title }
+        let summary = approval.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        return summary.isEmpty || summary == "Review the requested action" ? nil : summary
+    }
+
     /// Cards lead with the requested action or question, rather than repeating the permission state.
     var cardHeadline: String {
         switch kind {
-        case .approval: prompt ?? "Review permission request"
+        case .approval, .dispatcherHelperPermission: prompt ?? "Review permission request"
         case .question: prompt ?? "Answer in chat"
         case .unreviewed where agent.status == .approval: "Review permission request"
         case .unreviewed where agent.status == .waiting: "Answer in chat"
@@ -154,7 +166,7 @@ struct CompanionAttentionItem: Identifiable, Sendable, Equatable {
     }
     var cardSupportingText: String? {
         switch kind {
-        case .approval, .question: nil
+        case .approval, .question, .dispatcherHelperPermission: nil
         default: prompt
         }
     }
@@ -162,6 +174,7 @@ struct CompanionAttentionItem: Identifiable, Sendable, Equatable {
         let name: String?
         switch kind {
         case .approval(let approval): name = approval.toolName
+        case .dispatcherHelperPermission(let permission): name = permission.approval.toolName
         case .unreviewed where agent.status == .approval: name = agent.detail?.toolName
         default: name = nil
         }
@@ -197,7 +210,7 @@ struct CompanionAttentionItem: Identifiable, Sendable, Equatable {
     }
 }
 
-struct CompanionAttentionProject: Identifiable {
+struct CompanionAttentionProject: Identifiable, Equatable, Sendable {
     var id: CompanionProjectTarget
     var name: String
     var items: [CompanionAttentionItem]
@@ -228,6 +241,23 @@ enum CompanionTimelineRow: Identifiable, Sendable, Equatable {
         return false
     }
 
+    /// Preserves raw UTF-8 file-target distinctions for tools, tool groups, activities, and messages (#1229).
+    func hasRawEqualFileInputs(to other: Self) -> Bool {
+        switch (self, other) {
+        case (.item(.tool(let a)), .item(.tool(let b))): a.hasRawEqualFileInputs(to: b)
+        case (.item(.message(let a)), .item(.message(let b))): a.hasRawEqualFileInputs(to: b)
+        case (.tools(let a), .tools(let b)):
+            a.count == b.count && zip(a, b).allSatisfy { $0.hasRawEqualFileInputs(to: $1) }
+        case (.activity(let a), .activity(let b)):
+            a.count == b.count && zip(a, b).allSatisfy { $0.hasRawEqualFileInputs(to: $1) }
+        case (.routed(let a, let ia), .routed(let b, let ib)):
+            ia == ib && a.hasRawEqualFileInputs(to: b)
+        case (.item, .item), (.desktopQuestions, .desktopQuestions):
+            true
+        default: false
+        }
+    }
+
 }
 
 /// Ordered fragments retain message/part identity even when one delivery crosses a visible notice boundary.
@@ -247,6 +277,16 @@ enum CompanionActivityPart: Identifiable, Sendable, Equatable {
         switch self {
         case .tool(let tool): tool.subagentID
         case .routed(let message, _), .empty(let message): message.subagentID
+        }
+    }
+
+    /// Preserves raw UTF-8 file-target distinctions across activity parts (#1229).
+    func hasRawEqualFileInputs(to other: Self) -> Bool {
+        switch (self, other) {
+        case (.tool(let a), .tool(let b)): a.hasRawEqualFileInputs(to: b)
+        case (.routed(let a, let ia), .routed(let b, let ib)): ia == ib && a.hasRawEqualFileInputs(to: b)
+        case (.empty(let a), .empty(let b)): a.hasRawEqualFileInputs(to: b)
+        default: false
         }
     }
     var sender: String {
@@ -386,12 +426,12 @@ enum CompanionTimelineFolding {
 extension CompanionStore {
     /// Keep the queue's first occurrence order, so the project with the first item stays first.
     func attentionProjects(_ items: [CompanionAttentionItem]) -> [CompanionAttentionProject] {
-        let entries = projectEntries
+        let catalog = projectCatalog
         var groups: [CompanionAttentionProject] = []
         var positions: [CompanionProjectTarget: Int] = [:]
         for item in items {
             let target = CompanionProjectTarget(hostID: item.agent.id.hostID, projectID: item.agent.id.projectID)
-            let entry = entries.first { $0.members.contains { $0.id == target } }
+            let entry = catalog.entry(containing: target)
             let id = entry?.id ?? target
             if let index = positions[id] { groups[index].items.append(item) }
             else {
@@ -407,7 +447,7 @@ extension CompanionStore {
 
     /// The approval to pin above the composer: the oldest pending one the agent can answer from here.
     func pinnedApproval(for target: CompanionTarget) -> CompanionApproval? {
-        Self.pinnedApproval(in: conversation(for: target).items)
+        Self.pinnedApproval(in: conversationDecisions(for: target).decisionItems)
     }
 
     private static func pinnedApproval(in items: [CompanionTimelineItem]) -> CompanionApproval? {
@@ -420,19 +460,27 @@ extension CompanionStore {
 
     /// Needs you, as the desktop lists it: questions, permission requests, failed tools and errored agents on
     /// connected desktops, and helper and Clubhouse grant requests from desktops that send them, oldest first. An
-    /// offline desktop's agents are left to its reconnect card.
+    /// offline desktop's agents are left to its reconnect card. Observes decision changes rather than chat chunks.
     func attentionItems(now: Date = Date()) -> [CompanionAttentionItem] {
-        attentionItems(now: now, decisions: nil)
-    }
-
-    /// Same attention semantics, observing only decision changes instead of all chat chunks.
-    func homeAttentionItems(now: Date = Date()) -> [CompanionAttentionItem] {
         attentionItems(now: now, decisions: homeDecisionItems)
     }
 
-    private func attentionItems(now: Date, decisions: [CompanionTarget: [CompanionTimelineItem]]?) -> [CompanionAttentionItem] {
+    /// Same attention semantics, observing only decision changes instead of all chat chunks. Home lists agents, so
+    /// Dispatcher helpers' requests, which belong to no listed agent, stay in Needs you.
+    func homeAttentionItems(now: Date = Date()) -> [CompanionAttentionItem] {
+        attentionItems(now: now, decisions: homeDecisionItems, includesDispatcherHelpers: false)
+    }
+
+    private func attentionItems(now: Date, decisions: [CompanionTarget: [CompanionTimelineItem]]?,
+                                includesDispatcherHelpers: Bool = true) -> [CompanionAttentionItem] {
         var items: [CompanionAttentionItem] = []
         for host in hosts where host.connection.canOperate {
+            if includesDispatcherHelpers {
+                for permission in host.dispatcherHelperPermissions {
+                    items.append(.init(agent: permission.agent, hostName: host.name, projectName: CompanionDispatcher.name,
+                                       kind: .dispatcherHelperPermission(permission)))
+                }
+            }
             for request in helperRequests(on: host, now: now) {
                 guard let agent = host.agent(for: request.agentTarget), let place = projectName(for: agent.id) else { continue }
                 items.append(.init(agent: agent, hostName: host.name, projectName: place, kind: .helperRequest(request)))
@@ -466,11 +514,14 @@ extension CompanionStore {
         }.map(\.element)
     }
 
-    /// The Needs you badge: agents waiting on you on a connected desktop, and helper and grant requests.
-    var needsYouCount: Int {
+    /// The Needs you badge: agents waiting on you on a connected desktop, helper and grant requests, and Dispatcher
+    /// helpers' permission requests.
+    var needsYouCount: Int { needsYouCount(now: clock.now()) }
+
+    func needsYouCount(now: Date) -> Int {
         let operable = hosts.filter(\.connection.canOperate)
         return operable.flatMap(\.allAgents).filter { $0.status.needsYou }.count
-            + operable.reduce(0) { $0 + helperRequests(on: $1).count + grantRequests(on: $1).count }
+            + operable.reduce(0) { $0 + helperRequests(on: $1, now: now).count + grantRequests(on: $1, now: now).count + $1.dispatcherHelperPermissions.count }
     }
 
     /// A desktop's waiting grant requests, when it can take answers: unexpired ones whose agent is listed.
@@ -483,9 +534,11 @@ extension CompanionStore {
     }
 
     /// Chat shows the same waiting rows as Needs you, scoped to this agent's full desktop/project identity.
-    func grantRequests(for target: CompanionTarget, now: Date = Date()) -> [CompanionGrantRequest] {
-        guard let host = host(for: target), host.connection.canOperate else { return [] }
-        return grantRequests(on: host, now: now).filter { $0.agentTarget == target }
+    func grantRequests(for target: CompanionTarget, now: Date? = nil) -> [CompanionGrantRequest] {
+        let state = agentState(for: target)
+        _ = state.grantRequests
+        let currentNow = now ?? clock.now()
+        return state.allGrantRequests.filter { !$0.isExpired(at: currentNow) }
     }
 
     /// A desktop's waiting helper requests, when it can take answers: unexpired ones whose agent is listed.

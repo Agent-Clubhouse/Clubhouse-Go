@@ -143,7 +143,7 @@ nonisolated enum CompanionMediaSyntheticFixtures {
 
     // MARK: Steady H.264
 
-    static let videoWidth = 160, videoHeight = 96, videoBits = 7
+    static let videoWidth = 160, videoHeight = 96, videoBits = 8
     static let videoFPS: Int32 = 30
     /// The control's sinusoid advances this many degrees per frame: a steady source, the opposite of
     /// a phase-jumping artifact.
@@ -151,12 +151,12 @@ nonisolated enum CompanionMediaSyntheticFixtures {
 
     /// A steady H.264 MP4. The top half carries the frame index as `videoBits` black/white blocks;
     /// the bottom half is a horizontal luminance sinusoid whose phase advances `videoPhaseStepDegrees` per frame.
-    static func steadyH264(frames: Int = 120, bitRate: Int = 2_000_000, to file: URL) async throws {
+    static func steadyH264(frames: Int = 120, bitRate: Int = 2_000_000, fps: Int32 = videoFPS, to file: URL) async throws {
         try? FileManager.default.removeItem(at: file)
         let writer = try AVAssetWriter(outputURL: file, fileType: .mp4)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: videoWidth, AVVideoHeightKey: videoHeight,
-            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: bitRate, AVVideoMaxKeyFrameIntervalKey: 30]
+            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: bitRate, AVVideoMaxKeyFrameIntervalKey: Int(fps)]
         ])
         input.expectsMediaDataInRealTime = false
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
@@ -178,7 +178,7 @@ nonisolated enum CompanionMediaSyntheticFixtures {
             CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
             guard let buffer else { throw CocoaError(.fileWriteUnknown) }
             draw(frame: frame, into: buffer)
-            guard adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(frame), timescale: videoFPS)) else {
+            guard adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(frame), timescale: fps)) else {
                 throw writer.error ?? CocoaError(.fileWriteUnknown)
             }
         }

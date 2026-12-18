@@ -44,7 +44,7 @@
     "CompanionStore": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Domain/CompanionStore.swift",
-      "reason": "Reviewed concrete production owners: LiveService/PreviewService, LocalDrafts/LocalFinished, value state and Sendable task/clock handles. Those implementations are UI-free; new Store constructor sites require review. Helper receipt notice and consumed IDs add only String/Set values. Approval warning owns only String/Date value fields. Sleep request/refresh sets contain only CompanionTarget string-value identifiers; no callbacks, UI owners or deinit side effects. Guided Sleep command IDs are String values. Provider flows preserve their own MainActor teardown for injected service/callback owners. Runtime invokes Store.shutdown inside its real MainActor task before any await, clearing providerV2Flows so a SwiftUI-retained Store can later die outside a task without owning isolated-deinit flows. Store's empty deinit does no cleanup itself. Full-event review records add only String/UUID values and immutable Sendable event/reference structs backed by AnnexJSON; failure maps contain Strings. These own no UI objects, callbacks or teardown effects. Wrong-machine refusals (#339) add only a CompanionTarget-keyed map of Sendable value structs (Strings and an optional CompanionTarget); no callbacks, UI ownership or teardown work. Grant requests (#337) add only slot-keyed String sets/maps, an optional String notice, and (answer enum, String command id) tuples; no callbacks, UI ownership or teardown work. Dispatcher settings (#338) add only an optional CompanionDispatcherResetPrompt (Sendable value struct of Strings and an enum), a Set<String> of host ids and a String-keyed map of String notices; no callbacks, UI ownership or teardown work. Linked shared state (#460) adds only String-keyed dictionaries of CompanionProjectState (Bool/Date Sendable values) and CompanionProjectTarget (String identifiers); no callbacks, UI owners or teardown effects. Catalog cache (#524) owns only a CoW array of Sendable CompanionProjectEntry/Member/Host/Project/Agent value snapshots plus a UInt64 generation; no callbacks, UI objects, isolated teardown or new reference owners. Host-report readiness adds one Bool distinguishing unknown initial storage from an actual empty report; no reference owner or teardown. Home decision projection adds only existing Sendable approval/question timeline values, with no callbacks, tasks, UI handles or new owner. V2 adds a store-retained CompanionProviderV2Flow with the same injected-service/callback MainActor teardown discipline as the V1 flow; shutdown clears providerV2Flows before any await. Unresolved actions survive sheet/catalog/reconnect events without introducing teardown work. Dispatcher visible-chat recovery adds only two CompanionTarget sets, an optional CompanionDispatcherChatPrompt and UUID-keyed claim maps containing prompt/target value structs. Their transitive fields are UUID, String, optional String and reset/action enums; no callback, task, UI object, service or teardown owner is introduced. Claims are explicitly consumed before dispatch; shutdown admission and epoch/session guards prevent late recovery commands. Empty ARC-only deinit and constructor captures remain unchanged. Cross-entry settings reservations add only a CompanionTarget-to-UUID dictionary and a local SettingsMutationReservation value containing CompanionTarget and UUID. These are string/UUID value owners, with no callback, task, service, UI object or teardown effect. Catalogue cleanup invalidates the value token; only its current owner may release pending membership. Empty ARC-only deinit, constructor captures and existing lifecycle cleanup remain unchanged. Reconnect history ownership (#631) replaces the UUID generation value with HistoryLoadOwner, an Equatable value struct containing only UUID and Bool. It adds no callback, task, service, UI object or teardown work; constructor captures and the empty ARC-only deinit remain unchanged. Managed creation Context (#757) adds only justCreatedContext: an optional nonisolated Sendable CompanionCreatedContext value. Its transitive fields are savedDesired and launchRequested (optional String), savedLabel and activation (String), and runtimeEffectiveTokens (optional Int). It owns no UI object, callback, task, service, persistence owner or teardown work. Constructor captures and the empty ARC-only deinit remain unchanged; deinit does not read MainActor state. The DEBUG component gallery adds a capture-free constructor of CompanionGalleryService, which owns only the reviewed ARC-only CompanionPreviewService and synthetic value data; no UI, registry or callback owner is introduced. First-message session intent (#758) adds wakeMessageChoices, keyed by String-only CompanionTarget with raw-value CompanionWakeChoice enum values. It owns no callbacks, tasks, UI objects, services or teardown work. The existing empty nonisolated deinit reads no actor state and is unchanged. Independent execution policy (#760) adds pendingPolicyUpdates, keyed by the existing String-only CompanionTarget and containing PendingPolicyUpdate with only commandID and epoch Strings. It owns no callbacks, tasks, services, UI references or teardown work. Explicit MainActor shutdown clears the pending map; the empty nonisolated deinit and constructor captures are unchanged. Confirmed-stat reuse adds only value scopes/contexts (target/session/roots/epoch/UUID), String/Bool metadata sets/maps, UInt64 usage counters and Sendable Task<Void, Never> handles in CompanionFileStatWork. Worker closures capture Store weakly before admission and only its reviewed UI-free service while reading; no view, presenter, callback, UIKit object or new concrete constructor owner is retained. Explicit shutdown and authority invalidation cancel workers; empty deinit performs no teardown. Trust UUIDs are keyed by host, and an in-flight-pairing Set<String> suspends stat admission during registration; both add only value storage. No unrelated host invalidation or UI owner is introduced. Sleep recovery (#820) adds retiredSleepConfirmations, a Set of String-only CompanionTarget values. It owns no UI objects, callbacks, tasks, services or teardown resources. MainActor shutdown and removed-target cleanup clear the set; the empty nonisolated deinit and constructor captures remain unchanged. Remote human workflows (#741) add pendingRemoteWorkflows (String-only target/scope value keys to PendingRemoteWorkflow commandID/epoch Strings) and remoteWorkflowOwners (the same value keys to UUID). No closures, tasks, transports, UI owners or teardown resources are retained. Explicit MainActor removal/shutdown retire these dictionaries. Async method closures borrow the existing reviewed service only for a call; the empty nonisolated deinit remains unchanged. Draft-save debounce (#832) adds a Sendable Task<Void, Never> handle, UInt64 generation and Bool dirty flag. Its task captures only weak Store and the existing Sendable AnnexClock value; it does not retain the Store across sleep. Explicit MainActor durability checkpoints cancel the timer and persist the current value dictionary. Empty deinit performs no persistence or cancellation, and existing constructor captures are unchanged. Review fix: the edit-target hint owns only optional CompanionTarget string identifiers. Every edit immediately journals its changed target; only full-snapshot compaction is debounced. No new owner, callback or teardown work. The restoration admission fence is one Bool: loading the initial snapshot cannot journal entries or schedule compaction. It adds no owner, callback or teardown effect. Cleanup #810 removes the retired provider v1 flow dictionary; only providerV2Flows remains and is explicitly cleared during MainActor shutdown before any await. Per-target conversation identities own value-only snapshots/projections and Observation bookkeeping; their ARC-only teardown is reviewed separately. The ignored dictionary and temporary text-update tag add no UI, task or callback owner. Request-scoped approval attempt witnesses add only a CompanionTarget/String-keyed UUID value map, cleared on chat removal and shutdown; no callbacks, UI owners or teardown effects. Approval scope retirement adds only a CompanionTarget-to-UInt64 tombstone map. Its per-target checked generations survive request/chat cleanup and Store shutdown so captured intent cannot regain authority after removal/reappearance. The value map introduces no callback, task, UI owner or teardown work. Approval response reservations add only a CompanionTarget-to-UUID value map. The attempt owner and immutable submitting presentation fence all post-await mutation; removal/shutdown retire owners and native completion releases only matching membership. No callback, task, UI reference or deinit cleanup is added. Shared target barriers now derive from pendingCommandOwners, a CompanionTarget-to-UUID value map replacing the stored Set. Every command/claim/settings wrapper admits and releases a matching lease; removal/shutdown explicitly retire leases on MainActor. Computed pendingCommands adds no storage. No callback, task, UI reference or deinit effect is added. Approval connection retirement adds only a host-ID String-to-UInt64 lifetime map, advanced with checked addition when a host loses operable connection; never cleared, including at shutdown. No callback, task, UI reference or deinit effect is added. Streaming scope (#1098) wraps the conversation dictionary in CompanionConversations, a value struct of that dictionary plus an optional CompanionTarget and a Bool, and renames the temporary tag to narrowConversationUpdate, which adds one Bool to its String payload. No reference owner, callback or teardown work.",
+      "reason": "Reviewed concrete production owners: LiveService/PreviewService, LocalDrafts/LocalFinished, value state and Sendable task/clock handles. Those implementations are UI-free; new Store constructor sites require review. Helper receipt notice and consumed IDs add only String/Set values. Approval warning owns only String/Date value fields. Sleep request/refresh sets contain only CompanionTarget string-value identifiers; no callbacks, UI owners or deinit side effects. Guided Sleep command IDs are String values. Provider flows preserve their own MainActor teardown for injected service/callback owners. Runtime invokes Store.shutdown inside its real MainActor task before any await, clearing providerV2Flows so a SwiftUI-retained Store can later die outside a task without owning isolated-deinit flows. Store's empty deinit does no cleanup itself. Full-event review records add only String/UUID values and immutable Sendable event/reference structs backed by AnnexJSON; failure maps contain Strings. These own no UI objects, callbacks or teardown effects. Wrong-machine refusals (#339) add only a CompanionTarget-keyed map of Sendable value structs (Strings and an optional CompanionTarget); no callbacks, UI ownership or teardown work. Grant requests (#337) add only slot-keyed String sets/maps, an optional String notice, and (answer enum, String command id) tuples; no callbacks, UI ownership or teardown work. Dispatcher settings (#338) add only an optional CompanionDispatcherResetPrompt (Sendable value struct of Strings and an enum), a Set<String> of host ids and a String-keyed map of String notices; no callbacks, UI ownership or teardown work. Linked shared state (#460) adds only String-keyed dictionaries of CompanionProjectState (Bool/Date Sendable values) and CompanionProjectTarget (String identifiers); no callbacks, UI owners or teardown effects. Catalog cache (#524) owns only a CoW array of Sendable CompanionProjectEntry/Member/Host/Project/Agent value snapshots plus a UInt64 generation; no callbacks, UI objects, isolated teardown or new reference owners. Host-report readiness adds one Bool distinguishing unknown initial storage from an actual empty report; no reference owner or teardown. Home decision projection adds only existing Sendable approval/question timeline values, with no callbacks, tasks, UI handles or new owner. V2 adds a store-retained CompanionProviderV2Flow with the same injected-service/callback MainActor teardown discipline as the V1 flow; shutdown clears providerV2Flows before any await. Unresolved actions survive sheet/catalog/reconnect events without introducing teardown work. Dispatcher visible-chat recovery adds only two CompanionTarget sets, an optional CompanionDispatcherChatPrompt and UUID-keyed claim maps containing prompt/target value structs. Their transitive fields are UUID, String, optional String and reset/action enums; no callback, task, UI object, service or teardown owner is introduced. Claims are explicitly consumed before dispatch; shutdown admission and epoch/session guards prevent late recovery commands. Empty ARC-only deinit and constructor captures remain unchanged. Cross-entry settings reservations add only a CompanionTarget-to-UUID dictionary and a local SettingsMutationReservation value containing CompanionTarget and UUID. These are string/UUID value owners, with no callback, task, service, UI object or teardown effect. Catalogue cleanup invalidates the value token; only its current owner may release pending membership. Empty ARC-only deinit, constructor captures and existing lifecycle cleanup remain unchanged. Reconnect history ownership (#631) replaces the UUID generation value with HistoryLoadOwner, an Equatable value struct containing only UUID and Bool. It adds no callback, task, service, UI object or teardown work; constructor captures and the empty ARC-only deinit remain unchanged. Managed creation Context (#757) adds only justCreatedContext: an optional nonisolated Sendable CompanionCreatedContext value. Its transitive fields are savedDesired and launchRequested (optional String), savedLabel and activation (String), and runtimeEffectiveTokens (optional Int). It owns no UI object, callback, task, service, persistence owner or teardown work. Constructor captures and the empty ARC-only deinit remain unchanged; deinit does not read MainActor state. The DEBUG component gallery adds a capture-free constructor of CompanionGalleryService, which owns only the reviewed ARC-only CompanionPreviewService and synthetic value data; no UI, registry or callback owner is introduced. First-message session intent (#758) adds wakeMessageChoices, keyed by String-only CompanionTarget with raw-value CompanionWakeChoice enum values. It owns no callbacks, tasks, UI objects, services or teardown work. The existing empty nonisolated deinit reads no actor state and is unchanged. Independent execution policy (#760) adds pendingPolicyUpdates, keyed by the existing String-only CompanionTarget and containing PendingPolicyUpdate with only commandID and epoch Strings. It owns no callbacks, tasks, services, UI references or teardown work. Explicit MainActor shutdown clears the pending map; the empty nonisolated deinit and constructor captures are unchanged. Confirmed-stat reuse adds only value scopes/contexts (target/session/roots/epoch/UUID), String/Bool metadata sets/maps, UInt64 usage counters and Sendable Task<Void, Never> handles in CompanionFileStatWork. Worker closures capture Store weakly before admission and only its reviewed UI-free service while reading; no view, presenter, callback, UIKit object or new concrete constructor owner is retained. Explicit shutdown and authority invalidation cancel workers; empty deinit performs no teardown. Trust UUIDs are keyed by host, and an in-flight-pairing Set<String> suspends stat admission during registration; both add only value storage. No unrelated host invalidation or UI owner is introduced. Sleep recovery (#820) adds retiredSleepConfirmations, a Set of String-only CompanionTarget values. It owns no UI objects, callbacks, tasks, services or teardown resources. MainActor shutdown and removed-target cleanup clear the set; the empty nonisolated deinit and constructor captures remain unchanged. Remote human workflows (#741) add pendingRemoteWorkflows (String-only target/scope value keys to PendingRemoteWorkflow commandID/epoch Strings) and remoteWorkflowOwners (the same value keys to UUID). No closures, tasks, transports, UI owners or teardown resources are retained. Explicit MainActor removal/shutdown retire these dictionaries. Async method closures borrow the existing reviewed service only for a call; the empty nonisolated deinit remains unchanged. Draft-save debounce (#832) adds a Sendable Task<Void, Never> handle, UInt64 generation and Bool dirty flag. Its task captures only weak Store and the existing Sendable AnnexClock value; it does not retain the Store across sleep. Explicit MainActor durability checkpoints cancel the timer and persist the current value dictionary. Empty deinit performs no persistence or cancellation, and existing constructor captures are unchanged. Review fix: the edit-target hint owns only optional CompanionTarget string identifiers. Every edit immediately journals its changed target; only full-snapshot compaction is debounced. No new owner, callback or teardown work. The restoration admission fence is one Bool: loading the initial snapshot cannot journal entries or schedule compaction. It adds no owner, callback or teardown effect. Cleanup #810 removes the retired provider v1 flow dictionary; only providerV2Flows remains and is explicitly cleared during MainActor shutdown before any await. Per-target conversation identities own value-only snapshots/projections and Observation bookkeeping; their ARC-only teardown is reviewed separately. The ignored dictionary and temporary text-update tag add no UI, task or callback owner. Request-scoped approval attempt witnesses add only a CompanionTarget/String-keyed UUID value map, cleared on chat removal and shutdown; no callbacks, UI owners or teardown effects. Approval scope retirement adds only a CompanionTarget-to-UInt64 tombstone map. Its per-target checked generations survive request/chat cleanup and Store shutdown so captured intent cannot regain authority after removal/reappearance. The value map introduces no callback, task, UI owner or teardown work. Approval response reservations add only a CompanionTarget-to-UUID value map. The attempt owner and immutable submitting presentation fence all post-await mutation; removal/shutdown retire owners and native completion releases only matching membership. No callback, task, UI reference or deinit cleanup is added. Shared target barriers now derive from pendingCommandOwners, a CompanionTarget-to-UUID value map replacing the stored Set. Every command/claim/settings wrapper admits and releases a matching lease; removal/shutdown explicitly retire leases on MainActor. Computed pendingCommands adds no storage. No callback, task, UI reference or deinit effect is added. Approval connection retirement adds only a host-ID String-to-UInt64 lifetime map, advanced with checked addition when a host loses operable connection; never cleared, including at shutdown. No callback, task, UI reference or deinit effect is added. Streaming scope (#1098) wraps the conversation dictionary in CompanionConversations, a value struct of that dictionary plus an optional CompanionTarget and a Bool, and renames the temporary tag to narrowConversationUpdate, which adds one Bool to its String payload. No reference owner, callback or teardown work. Root presence flag (#1204) adds only a value Bool (hasHosts) with no ownership or teardown. Narrow host/agent observation slices add only a non-observable CompanionHost array mirror (rawHosts), two ARC-only value-state dictionaries (hostStates, agentStates), and value-only root/banner projections (hostIDs, hostThemes, helperRoutingLabelsByHost, needsYouBannerAgents, needsYouBadgeCount, dispatcherNeedsYouBadgeCount) with no callbacks, tasks, UI owners or teardown work.",
       "surface": {
         "bases": [],
         "nestedValueProperties": {
@@ -84,13 +84,14 @@
         "properties": {
           "accessDefaultGenerations": "[ String : UUID ]",
           "agentAccessDefaults": "[ CompanionTarget : CompanionPermissionLevel ]",
+          "announcedDecisions": "[ CompanionTarget : Set < String > ]",
           "appUpdateAttempts": "[ AppUpdateAttemptKey : AppUpdateAttempt ]",
           "appUpdateCheckAttempts": "[ String : ( epoch : String ? , commandID : String ) ]",
           "appUpdateChecksAlreadyRunning": "[ String : UUID ]",
           "appUpdateChecksInFlight": "Set < String >",
           "appUpdateInFlight": "Set < String >",
           "attachmentDrafts": "[ CompanionTarget : [ CompanionImageAttachment ] ]",
-          "cachedProjectEntries": "[ CompanionProjectEntry ]",
+          "cachedProjectCatalog": "CompanionProjectCatalog",
           "claimedDispatcherChatActions": "[ UUID : CompanionDispatcherChatPrompt ]",
           "claimedDispatcherNewChats": "[ UUID : ( CompanionDispatcherResetPrompt , CompanionTarget ) ]",
           "clock": "AnnexClock",
@@ -100,6 +101,7 @@
           "conversations": "CompanionConversations",
           "createInProgress": "Bool",
           "dispatcherChatPrompt": "CompanionDispatcherChatPrompt ?",
+          "dispatcherHelperPermissionsInFlight": "Set < String >",
           "dispatcherRecoveryPreparing": "Set < CompanionTarget >",
           "dispatcherRecoveryUnknown": "Set < CompanionTarget >",
           "dispatcherResetPrompt": "CompanionDispatcherResetPrompt ?",
@@ -125,6 +127,7 @@
           "linkedProjectStateSources": "[ String : CompanionProjectTarget ]",
           "listeningTask": "Task < Void , Never > ?",
           "narrowConversationUpdate": "( target : CompanionTarget , update : CompanionConversationState . NarrowUpdate ) ?",
+          "noticeAlertOwners": "[ CompanionNotice . Key : CompanionNoticeOwners ]",
           "storedNotices": "CompanionNotices",
           "pendingFinishedRemovals": "Set < CompanionTarget >",
           "pendingLinkedProjectStates": "[ String : CompanionProjectState ]",
@@ -154,7 +157,7 @@
           "justCreatedContext": "CompanionCreatedContext ?",
           "wakeMessageChoices": "[ CompanionTarget : CompanionWakeChoice ]",
           "pendingPolicyUpdates": "[ CompanionTarget : PendingPolicyUpdate ]",
-          "confirmedFileStats": "[ CompanionFileStatScope : Set < String > ]",
+          "confirmedFileStats": "[ CompanionFileStatScope : Set < CompanionRawPath > ]",
           "fileStatClock": "UInt64",
           "fileStatContexts": "[ CompanionTarget : CompanionFileStatContext ]",
           "fileStatPairingsInFlight": "Set < String >",
@@ -172,7 +175,17 @@
           "approvalScopeGenerations": "[ CompanionTarget : UInt64 ]",
           "approvalConnectionGenerations": "[ String : UInt64 ]",
           "approvalResponseOwners": "[ CompanionTarget : UUID ]",
-          "pendingCommandOwners": "[ CompanionTarget : UUID ]"
+          "pendingCommandOwners": "[ CompanionTarget : UUID ]",
+          "hasHosts": "Bool",
+          "rawHosts": "[ CompanionHost ]",
+          "hostStates": "[ String : CompanionHostState ]",
+          "agentStates": "[ CompanionTarget : CompanionAgentState ]",
+          "hostIDs": "[ String ]",
+          "hostThemes": "[ CompanionHostThemeEntry ]",
+          "helperRoutingLabelsByHost": "[ String : CompanionHelperRouting . Labels ]",
+          "needsYouBannerAgents": "[ CompanionNeedsYouBannerAgent ]",
+          "needsYouBadgeCount": "Int",
+          "dispatcherNeedsYouBadgeCount": "Int"
         },
         "storageMacros": [
           "@ Observable"
@@ -182,21 +195,28 @@
     "CompanionRuntime": {
       "policy": "main_actor_task",
       "source": "Annex/Annex/Companion/Views/CompanionAppRoot.swift",
-      "reason": "Root release reproduces the isolated-deinit runtime abort (#349). The MainActor task retains FeedbackModel, CompanionTelemetry, CompanionFeedbackPresenter and the WHOLE Store subtree. Its first statement quiesces Presenter observers, offers and pending status work; before any await, Store.shutdown stops listening and clears isolated-deinit providerFlows, and telemetry stops. This protects both a Store retained beyond Runtime teardown and a Presenter retained while transport disconnect waits. Store's other reference holders (TimelineProjection, ReadingBookmark/Viewport, TranscriptExpansion/PartExpansion and ImageBytes) are reviewed ARC-only; remaining state is values and Sendable handles. The task then waits for pending lifecycle transitions and shuts down LiveService to cancel/disconnect transport retry loops and relinquish its registrations even if SwiftUI retains Store. All retained owners are released inside a real Swift task. Remaining Runtime fields are reviewed preferences, Sendable actors and values. The external restore-failure acknowledgment is a value-only Bool with no ownership or teardown. Fields and exact deinit body are gated. DEBUG launch diagnostics add only an optional Sendable value struct of Int32 statuses and a bounded outcome String; no credentials, callbacks, UI owners or teardown. Its throwaway Keychain capability item is deleted synchronously after a successful add. The telemetry pump is the reviewed ARC-only CompanionTelemetryPump, sharing the same exporter actor; its session tasks hold the pump weakly between loop iterations and strongly within one, hold the exporter strongly, and own no UI. Runtime's deinit does not stop it. Pairing invitation state is a Sendable value containing immutable invitation fields and a lock-protected Sendable confirmation handle; its teardown has no UI or actor-bound work.",
-      "deinit": "nonisolated deinit { Task { @ MainActor [ feedback , appTelemetry , feedbackPresenter , store , service , lifecycle ] in feedbackPresenter . stop ( ) store . shutdown ( ) appTelemetry ? . stop ( ) await lifecycle . settle ( ) await service . shutdown ( ) withExtendedLifetime ( ( feedback , appTelemetry , feedbackPresenter , store , lifecycle ) ) { } } }",
+      "reason": "Root release reproduces the isolated-deinit runtime abort (#349). The MainActor task retains FeedbackModel, CompanionTelemetry, CompanionFeedbackPresenter and the WHOLE Store subtree. After voice shutdown its synchronous cleanup quiesces Presenter observers, offers and pending status work; before any await, Store.shutdown stops listening and clears isolated-deinit providerFlows, and telemetry stops. This protects both a Store retained beyond Runtime teardown and a Presenter retained while transport disconnect waits. Store's other reference holders (TimelineProjection, ReadingBookmark/Viewport, TranscriptExpansion/PartExpansion and ImageBytes) are reviewed ARC-only; remaining state is values and Sendable handles. The task then waits for pending lifecycle transitions and shuts down LiveService to cancel/disconnect transport retry loops and relinquish its registrations even if SwiftUI retains Store. All retained owners are released inside a real Swift task. Remaining Runtime fields are reviewed preferences, Sendable actors and values. The external restore-failure acknowledgment is a value-only Bool with no ownership or teardown. Fields and exact deinit body are gated. DEBUG launch diagnostics add only an optional Sendable value struct of Int32 statuses and a bounded outcome String; no credentials, callbacks, UI owners or teardown. Its throwaway Keychain capability item is deleted synchronously after a successful add. The telemetry pump is the reviewed ARC-only CompanionTelemetryPump, sharing the same exporter actor; its session tasks hold the pump weakly between loop iterations and strongly within one, hold the exporter strongly, and own no UI. Runtime's deinit does not stop it. Pairing invitation state is a Sendable value containing immutable invitation fields and a lock-protected Sendable confirmation handle; its teardown has no UI or actor-bound work. Voice is retained in the deferred MainActor cleanup task. Its first statements remove the termination token and call voice.shutdown before presenter/store/telemetry cleanup and before any await. shutdown fences awaits, closes peer/mic, deactivates audio/removes observers, stops path monitoring and finalizes once. Empty nonisolated adapter deinits avoid the old runtime bug; they are not media cleanup. terminationCleanup is an optional nonisolated(unsafe) MainActor Sendable closure written once by wireVoice, called only from MainActor start after its once-only guard is set. This is a post-init write, serialized on MainActor; the strong start method invocation keeps Runtime alive throughout the synchronous write. No subsequent writes occur. Final release copies the closure by value into Task @MainActor without capturing self; only that task invokes it. The closure owns only the NotificationCenter and its two observer tokens (termination and protected-data availability); both handlers hold Runtime weakly, and the protected-data handler only schedules the re-apply task. That MainActor task captures Runtime weakly and holds it strongly only within one re-apply pass (while let), so between passes Runtime can be released; a pass awaits registry work and network-registration sync only, owns no UI and performs no teardown, so a release during a pass delays deinit until that pass ends. The registry's deferred-sync retry handler is a Sendable closure that captures Runtime weakly and only schedules that same task. The handler holds Runtime weakly. A var is needed because wiring occurs after construction during start. The injected NotificationCenter is Foundation's Sendable UI-free observer registry and permits observed installation/removal tests. Field and deinit fingerprints cover the entire slot and capture, with no exemption. Remaining target and minimized/background fields are values. Locked network-sync deferral (#1053) adds two Bool re-apply flags and an injected @MainActor () -> Bool protected-data probe; production's default reads only UIApplication.shared, tests pass a closure over a local Bool. Its sync failures use the network error slot below. None owns UI objects, callbacks into Runtime or teardown work. The call-button probe cache (#1061) is CompanionVoiceAvailability, a UI-free class with an empty nonisolated deinit: value dictionaries, request task handles whose tasks hold it weakly, and closures that hold LiveService weakly. Runtime's deinit does not stop it and releasing it off the main actor has no effect. Group calls (#5189) add groupCall, a CompanionGroupCallController (explicit empty nonisolated deinit; values, cancellable tasks, the added leg's peer and weakly-captured voice/transport hooks). The deferred MainActor task retains it and calls groupCall.shutdown() before voice.shutdown(): it cancels any Add sheet, closes the added leg's peer exactly once, cancels its stale and drain timers and clears its voice and transport hooks, before the voice call's own shutdown releases the primary leg and audio. Pairing and network error slots (#839) add only an optional String and a Bool, and the alert latch is a private two-case enum value; no owner, callback or teardown step changes. Narrowly observed root settings (#1204) add rootSettings (CompanionRootSettings, main_actor_task): the deferred MainActor cleanup task retains it and calls rootSettings.stop() right after terminationCleanup to remove its NotificationCenter observer before any await.",
+      "deinit": "nonisolated deinit { Task { @ MainActor [ feedback , appTelemetry , feedbackPresenter , store , service , lifecycle , voice , groupCall , rootSettings , terminationCleanup ] in terminationCleanup ? ( ) rootSettings . stop ( ) groupCall . shutdown ( ) voice . shutdown ( ) feedbackPresenter . stop ( ) store . shutdown ( ) appTelemetry ? . stop ( ) await lifecycle . settle ( ) await service . shutdown ( ) withExtendedLifetime ( ( feedback , appTelemetry , feedbackPresenter , store , lifecycle , voice , groupCall , rootSettings ) ) { } } }",
       "surface": {
         "bases": [],
         "nestedValueProperties": {},
         "properties": {
           "appTelemetry": "CompanionTelemetry ?",
+          "backgroundDeferredForVoice": "Bool",
+          "deferredNetworkReapplyRequested": "Bool",
           "externalRestoreFailureAcknowledged": "Bool",
           "feedback": "FeedbackModel ?",
           "feedbackPresenter": "CompanionFeedbackPresenter",
+          "groupCall": "CompanionGroupCallController",
+          "isInBackground": "Bool",
+          "isProtectedDataAvailable": "@ MainActor ( ) -> Bool",
           "isRestoring": "Bool",
           "launchKeychainDiagnostic": "CompanionLaunchKeychainDiagnostic ?",
           "lifecycle": "CompanionLifecycle",
           "nextRediscovery": "[ String : Date ]",
+          "pairingInvitation": "CompanionPairingInvitation ?",
           "preferences": "CompanionPreferences",
+          "reapplyingDeferredNetworkSync": "Bool",
           "rediscovering": "Set < String >",
           "registry": "AnnexTransportRegistry",
           "restoredHostIDs": "Set < String > ?",
@@ -208,7 +228,16 @@
           "syncingNetworkRegistrations": "Bool",
           "telemetryExporter": "AnnexOTLPExporter",
           "telemetryPump": "CompanionTelemetryPump",
-          "pairingInvitation": "CompanionPairingInvitation ?"
+          "terminationCleanup": "( @ MainActor @ Sendable ( ) -> Void ) ?",
+          "terminationNotifications": "NotificationCenter",
+          "voice": "CompanionVoiceController",
+          "voiceAvailability": "CompanionVoiceAvailability",
+          "voiceMinimized": "Bool",
+          "voiceTarget": "CompanionTarget ?",
+          "networkError": "String ?",
+          "pairingLinkNeedsUpdate": "Bool",
+          "errorAlert": "ErrorAlert ?",
+          "rootSettings": "CompanionRootSettings"
         },
         "storageMacros": [
           "@ Observable"
@@ -357,21 +386,24 @@
     "CompanionLiveService": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Adapters/CompanionLiveService.swift",
-      "reason": "Transport/value/task state; all five production callbacks in AppRoot capture Runtime WEAKLY, not raw UI. New assignments require capture review. Helper label cache and consumed IDs add only String dictionaries/sets. Icon store is an actor with immutable CGImage wrappers; registered icon fetch closure captures only Sendable AnnexTransporting. MCP-off cache adds only a Sendable value struct containing Bool, optional String and Set<String>; no callback or UI ownership. Network snapshot/refusal callbacks capture Runtime weakly; arguments are Sendable membership values and String identifiers. They own no UIKit objects and add no teardown work. Registration transport identities add only a String-to-UUID dictionary, with no callbacks, UI ownership or teardown work. Full-event review records add only String/UUID values and immutable Sendable event/reference structs backed by AnnexJSON; failure maps contain Strings. These own no UI objects, callbacks or teardown effects. Saved commands are keyed by CompanionCommandKey (#339), a Hashable value of two Strings; values remain Sendable AnnexCommand structs. Grant requests (#337) add only a host-keyed map of String id sets; no callbacks, UI ownership or teardown work. Lifecycle UUID is Sendable value state; cancellation/generation checks add no owned resources or callbacks. Per-host registration intent tokens add only a String-to-UUID value dictionary, cleared during remove/shutdown; no callback, UI owner, or deinit work. Suspension preserves these tokens so first registrations remain valid across lifecycle changes. V2 mutation tombstones are Set<CompanionCommandKey>/Set<CompanionTarget> string identifiers. Held CompanionProviderV2Applied is a closed Sendable value graph of target/epoch/command Strings and AnnexProviderApplyReceiptV2 structs (nullable Strings, Bools, closed enums, arrays and nested value structs). No callbacks, tasks, transport/process/UI owners or cleanup effects are added. Provider capability revisions add only a String-to-UUID value dictionary; same-epoch withdrawal/restoration cannot revive an old read witness, and no new reference or teardown owner is introduced. Dispatcher refresh gate (#646) adds only `historyReadTokens: [String: UUID]`, a Sendable per-host sync token, and `helperLabelTasks: [String: (revision: String?, token: UUID, task: Task<Void, Never>)]`, Sendable revision/token values with a label-read task handle. That task captures LiveService weakly, like the refresh and drain tasks; invalidateEvents, capability withdrawal and revision changes cancel it explicitly, and remove(hostID:) clears both via invalidation. Neither field owns callbacks, UI objects or teardown work; deinit still does no cancellation or actor work, and the ARC-only policy is unchanged. Independent execution policy (#760) adds policyReads (PolicyReadKey holds String-only CompanionTarget and handle String; PolicyRead holds a nonisolated Sendable CompanionExecutionPolicy value, Date, Bool and UUID) and policyCommandOwners (String-only CompanionCommandKey to UUID). CompanionExecutionPolicy owns only String/optional String metadata and optional raw-value sandbox/approval enums wrapped with an editability enum. No transport, callback, task, UI object or actor-bound teardown owner is added. Registration/removal/shutdown explicitly retire the value caches on MainActor; the empty nonisolated deinit is unchanged. Event overflow recovery (#857) adds overflowRecoveryTasks, host String keys to Sendable Task handles. Each task captures the already-owned drain/refresh task handles, host String, generation UUID and LiveService weakly; it adds no raw UI or callback capture. MainActor event invalidation cancels and removes it on replacement, removal and suspension. The empty nonisolated deinit and constructor captures are unchanged. Quick-start v2 (#759) adds quickSpawnReads, keyed by String-only CompanionProjectTarget. QuickSpawnRead owns a CompanionCreateOptions Sendable value graph (String/Bool/Int and optional raw-value enum fields, arrays of model/context/template/tool/color option values), an epoch String and transport UUID. It retains no UI object, callback, task, transport reference or service owner and adds no teardown work. Registration/removal/shutdown clear the value cache explicitly; constructor captures and empty ARC-only deinit are unchanged. Per-project quickSpawnReadGenerations adds only String-only CompanionProjectTarget keys and UUID values. It invalidates superseded reads and is retired with the value cache on registration/removal/shutdown, with no callbacks, UI ownership or deinit work. The injected appearanceCache is a value wrapping optional UserDefaults, the same thread-safe Foundation owner already reviewed for Preferences. Its DTOs retain only theme numeric/String/enum values, icon-reference metadata and Date; no image, view, callback or teardown resource is added. Runtime copies the cache value from Preferences during construction; it does not retain Runtime or a Preferences callback. Existing lifecycle and Store captures still own only this reviewed UI-free service. Remote group-role reads and operations (#741) add only dictionaries keyed by String-only CompanionGroupTarget/CompanionCommandKey. RoleReadProof contains a UUID/String witness and a Set<String> of holders; RoleOperation contains the target, immutable Sendable role-change DTO, epoch String, transport UUID, optional UUID outcome-read generation, and optional Sendable outcome of raw-value enums, Strings and Bool. No transport, callback, task, UI reference or teardown work is introduced. Explicit MainActor invalidation retires read generations; remove/shutdown clear operation records. The empty nonisolated deinit remains unchanged. Handoff choice caches (#741) contain only Sendable DTOs, target String identifiers and UUID/String witnesses; list/choice read generations add only UUID values. WorkflowOperation contains an immutable Sendable AnnexCommand, a scope enum of String/CompanionTarget values, transport UUID and Bool. The four added dictionaries own no callbacks, tasks, UI objects or teardown resources. Explicit MainActor invalidation removes read witnesses; remove/shutdown clear workflow records. Original command IDs remain reserved in the existing saved-command value ledger. Nonisolated deinit remains empty. #811 adds only dispatcherEnabled, a String-to-Bool map tracking explicit on/off authority. It retains no UI owner, task or callback and adds no teardown work. The per-host projectionOrder adds UUID tokens, optional epoch Strings, Int64 watermarks and String/Target-keyed value-only session tombstones; no new callback, task, transport or UI owner is retained. snapshotWork is only a String-to-UUID in-flight catalog token map, and bufferHostSequences is only a Target-to-optional-Int64 sequence array map paired with buffers, with no new reference or cleanup owner. Status-event patching (#1014) adds statusRefreshInterval (Duration), lastCatalogPass (String-to-ContinuousClock.Instant; renamed from lastStatusRefresh in #1094), lastCatalog (String-to-AnnexJSON), statusPatches (String-keyed maps of UInt64 sequence and String-to-AnnexJSON fields), statusPatchSequence (UInt64) and pendingCatalogRebuilds (Set<String>): value types only, with no callback, UI owner or teardown work. trailingStatusRefresh holds String-keyed Task handles whose closures capture LiveService weakly, like refreshTasks; cancelRefresh cancels and removes them on invalidation, removal and suspension. The catalog-rebuild task also captures LiveService weakly. The empty nonisolated deinit is unchanged. The safety-refresh clock (#1094) is a Sendable value of a continuous now closure and an AnnexClock; live ones capture nothing, tests inject a manual clock, and it owns no UI or teardown work.",
+      "reason": "Transport/value/task state; all five production callbacks in AppRoot capture Runtime WEAKLY, not raw UI. New assignments require capture review. Helper label cache and consumed IDs add only String dictionaries/sets. Icon store is an actor with immutable CGImage wrappers; registered icon fetch closure captures only Sendable AnnexTransporting. MCP-off cache adds only a Sendable value struct containing Bool, optional String and Set<String>; no callback or UI ownership. Network snapshot/refusal callbacks capture Runtime weakly; arguments are Sendable membership values and String identifiers. They own no UIKit objects and add no teardown work. Registration transport identities add only a String-to-UUID dictionary, with no callbacks, UI ownership or teardown work. Full-event review records add only String/UUID values and immutable Sendable event/reference structs backed by AnnexJSON; failure maps contain Strings. These own no UI objects, callbacks or teardown effects. Saved commands are keyed by CompanionCommandKey (#339), a Hashable value of two Strings; values remain Sendable AnnexCommand structs. Grant requests (#337) add only a host-keyed map of String id sets; no callbacks, UI ownership or teardown work. Lifecycle UUID is Sendable value state; cancellation/generation checks add no owned resources or callbacks. Per-host registration intent tokens add only a String-to-UUID value dictionary, cleared during remove/shutdown; no callback, UI owner, or deinit work. Suspension preserves these tokens so first registrations remain valid across lifecycle changes. V2 mutation tombstones are Set<CompanionCommandKey>/Set<CompanionTarget> string identifiers. Held CompanionProviderV2Applied is a closed Sendable value graph of target/epoch/command Strings and AnnexProviderApplyReceiptV2 structs (nullable Strings, Bools, closed enums, arrays and nested value structs). No callbacks, tasks, transport/process/UI owners or cleanup effects are added. Provider capability revisions add only a String-to-UUID value dictionary; same-epoch withdrawal/restoration cannot revive an old read witness, and no new reference or teardown owner is introduced. Dispatcher refresh gate (#646) adds only `historyReadTokens: [String: UUID]`, a Sendable per-host sync token, and `helperLabelTasks: [String: (revision: String?, token: UUID, task: Task<Void, Never>)]`, Sendable revision/token values with a label-read task handle. That task captures LiveService weakly, like the refresh and drain tasks; invalidateEvents, capability withdrawal and revision changes cancel it explicitly, and remove(hostID:) clears both via invalidation. Neither field owns callbacks, UI objects or teardown work; deinit still does no cancellation or actor work, and the ARC-only policy is unchanged. Independent execution policy (#760) adds policyReads (PolicyReadKey holds String-only CompanionTarget and handle String; PolicyRead holds a nonisolated Sendable CompanionExecutionPolicy value, Date, Bool and UUID) and policyCommandOwners (String-only CompanionCommandKey to UUID). CompanionExecutionPolicy owns only String/optional String metadata and optional raw-value sandbox/approval enums wrapped with an editability enum. No transport, callback, task, UI object or actor-bound teardown owner is added. Registration/removal/shutdown explicitly retire the value caches on MainActor; the empty nonisolated deinit is unchanged. Event overflow recovery (#857) adds overflowRecoveryTasks, host String keys to Sendable Task handles. Each task captures the already-owned drain/refresh task handles, host String, generation UUID and LiveService weakly; it adds no raw UI or callback capture. MainActor event invalidation cancels and removes it on replacement, removal and suspension. The empty nonisolated deinit and constructor captures are unchanged. Quick-start v2 (#759) adds quickSpawnReads, keyed by String-only CompanionProjectTarget. QuickSpawnRead owns a CompanionCreateOptions Sendable value graph (String/Bool/Int and optional raw-value enum fields, arrays of model/context/template/tool/color option values), an epoch String and transport UUID. It retains no UI object, callback, task, transport reference or service owner and adds no teardown work. Registration/removal/shutdown clear the value cache explicitly; constructor captures and empty ARC-only deinit are unchanged. Per-project quickSpawnReadGenerations adds only String-only CompanionProjectTarget keys and UUID values. It invalidates superseded reads and is retired with the value cache on registration/removal/shutdown, with no callbacks, UI ownership or deinit work. The injected appearanceCache is a value wrapping optional UserDefaults, the same thread-safe Foundation owner already reviewed for Preferences. Its DTOs retain only theme numeric/String/enum values, icon-reference metadata and Date; no image, view, callback or teardown resource is added. Runtime copies the cache value from Preferences during construction; it does not retain Runtime or a Preferences callback. Existing lifecycle and Store captures still own only this reviewed UI-free service. Remote group-role reads and operations (#741) add only dictionaries keyed by String-only CompanionGroupTarget/CompanionCommandKey. RoleReadProof contains a UUID/String witness and a Set<String> of holders; RoleOperation contains the target, immutable Sendable role-change DTO, epoch String, transport UUID, optional UUID outcome-read generation, and optional Sendable outcome of raw-value enums, Strings and Bool. No transport, callback, task, UI reference or teardown work is introduced. Explicit MainActor invalidation retires read generations; remove/shutdown clear operation records. The empty nonisolated deinit remains unchanged. Handoff choice caches (#741) contain only Sendable DTOs, target String identifiers and UUID/String witnesses; list/choice read generations add only UUID values. WorkflowOperation contains an immutable Sendable AnnexCommand, a scope enum of String/CompanionTarget values, transport UUID and Bool. The four added dictionaries own no callbacks, tasks, UI objects or teardown resources. Explicit MainActor invalidation removes read witnesses; remove/shutdown clear workflow records. Original command IDs remain reserved in the existing saved-command value ledger. Nonisolated deinit remains empty. #811 adds only dispatcherEnabled, a String-to-Bool map tracking explicit on/off authority. It retains no UI owner, task or callback and adds no teardown work. The per-host projectionOrder adds UUID tokens, optional epoch Strings, Int64 watermarks and String/Target-keyed value-only session tombstones; no new callback, task, transport or UI owner is retained. snapshotWork is only a String-to-UUID in-flight catalog token map, and bufferHostSequences is only a Target-to-optional-Int64 sequence array map paired with buffers, with no new reference or cleanup owner. Status-event patching (#1014) adds statusRefreshInterval (Duration), lastCatalogPass (String-to-ContinuousClock.Instant; renamed from lastStatusRefresh in #1094), lastCatalog (String-to-AnnexJSON), statusPatches (String-keyed maps of UInt64 sequence and String-to-AnnexJSON fields), statusPatchSequence (UInt64) and pendingCatalogRebuilds (Set<String>): value types only, with no callback, UI owner or teardown work. trailingStatusRefresh holds String-keyed Task handles whose closures capture LiveService weakly, like refreshTasks; cancelRefresh cancels and removes them on invalidation, removal and suspension. The catalog-rebuild task also captures LiveService weakly. The empty nonisolated deinit is unchanged. The safety-refresh clock (#1094) is a Sendable value of a continuous now closure and an AnnexClock; live ones capture nothing, tests inject a manual clock, and it owns no UI or teardown work. Voice prototype (#1024) adds onVoiceEvent, an optional MainActor callback set by Runtime with a weak Runtime capture; it owns no UI object, task or teardown work. Voice re-pair fence adds a String:Int hold count and String:Registration values (Sendable structs holding the same AnnexTransporting actors as `transports`, value host/trust data and a non-UI AnnexClientIdentity reference); onVoicePairingReplaced is assigned only in AppRoot wireVoice with Runtime captured WEAKLY. No UI ownership or deinit cleanup. voiceEpochs adds only a String-to-UUID value map, rotated when a binding is retired. The shared re-pair boundary renames the hold map to pairingHolds (String:Int) and adds transportLeases: String keys to CompanionLeasedTransport, a nonisolated Sendable wrapper holding the same AnnexTransporting actor and an NSLock-guarded Bool. Retiring a lease is synchronous and owns no UI, callback or teardown work. pairingGenerations is a String-to-Int value map bumped when a pairing starts and ends; snapshots of it are Sendable values with no callbacks or ownership. Group calls (#5189) add onVoiceGroupSnapshot, an optional callback set once in AppRoot's makeGroupCall; it captures only the CompanionLiveGroupCallTransport WEAKLY (a UI-free class with an empty nonisolated deinit holding closures and value maps) and forwards the payload to it on MainActor. It owns no UI, Runtime or teardown work. Reconnect and status-refresh coalescing (#1210) adds only value-only maps/sets (fullRefreshRequested, catalogRefreshRequired, refreshIncludesHelperRead as Set<String>, completeSnapshotRevision and restFallbackSnapshotRevision as [String: UUID], dirtyStatusProjects as [String: Set<String>], pendingConnectCapabilities as [String: (generation: UUID, value: AnnexJSON)], and snapshotWaiters as [String: [UUID: AsyncStream<Void>.Continuation]] matching subscribers); none retain UI objects, tasks, callbacks or teardown work. Mid-call Dispatcher voice lock adds only dispatcherVoiceCallActive: [String: Bool] and dispatcherVoiceUpdateSequence: [String: UInt64], value-only host-keyed maps cleared on host removal and shutdown (with voiceCallActive also cleared on disconnect, overflow, and dropDispatcher) with no callbacks, tasks, UI owners, or deinit work.",
       "surface": {
         "bases": [
           "CompanionService"
         ],
         "nestedValueProperties": {
+          "CompanionLiveService.HandoffChoicesKey": {
+            "responseID": "String ?",
+            "target": "CompanionTarget"
+          },
           "CompanionLiveService.LiveState": {
             "pendingPermission": "Bool",
             "pendingQuestion": "Bool",
             "sessionState": "String ?",
             "status": "String ?"
           },
-          "CompanionLiveService.PolicyReadKey": {
-            "handle": "String",
-            "target": "CompanionTarget"
+          "CompanionLiveService.PairingSnapshot": {
+            "generations": "[ String : Int ]"
           },
           "CompanionLiveService.PolicyRead": {
             "policy": "CompanionExecutionPolicy",
@@ -379,49 +411,59 @@
             "sleeping": "Bool",
             "transportID": "UUID"
           },
-          "CompanionLiveService.RoleReadProof": {
-            "witness": "CompanionRemoteReadWitness",
-            "holderIDs": "Set < String >"
+          "CompanionLiveService.PolicyReadKey": {
+            "handle": "String",
+            "target": "CompanionTarget"
+          },
+          "CompanionLiveService.QuickSpawnRead": {
+            "epoch": "String",
+            "options": "CompanionCreateOptions",
+            "transportID": "UUID"
           },
           "CompanionLiveService.RoleOperation": {
-            "target": "CompanionGroupTarget",
             "change": "AnnexGroupRoleChange",
+            "checkGeneration": "UUID ?",
             "epoch": "String",
-            "transportID": "UUID",
             "outcome": "CompanionGroupRoleOutcome ?",
-            "checkGeneration": "UUID ?"
+            "target": "CompanionGroupTarget",
+            "transportID": "UUID"
           },
-          "CompanionLiveService.HandoffChoicesKey": {
-            "target": "CompanionTarget",
-            "responseID": "String ?"
+          "CompanionLiveService.RoleReadProof": {
+            "holderIDs": "Set < String >",
+            "witness": "CompanionRemoteReadWitness"
           },
           "CompanionLiveService.WorkflowOperation": {
             "command": "AnnexCommand",
             "scope": "WorkflowScope",
             "transportID": "UUID",
             "unresolved": "Bool"
-          },
-          "CompanionLiveService.QuickSpawnRead": {
-            "epoch": "String",
-            "options": "CompanionCreateOptions",
-            "transportID": "UUID"
           }
         },
         "properties": {
+          "appearanceCache": "CompanionAppearanceCache",
           "appUpdateCheckRevisions": "[ CompanionCommandKey : UUID ]",
-          "buffers": "[ CompanionTarget : [ AnnexJSON ] ]",
           "bufferHostSequences": "[ CompanionTarget : [ Int64 ? ] ]",
+          "buffers": "[ CompanionTarget : [ AnnexJSON ] ]",
           "capabilities": "[ String : AnnexCapabilities ]",
+          "catalogRefreshRequired": "Set < String >",
+          "completeSnapshotRevision": "[ String : UUID ]",
           "consumedHelperRequests": "Set < String >",
+          "dirtyStatusProjects": "[ String : Set < String > ]",
           "dispatcherCatalog": "[ String : AnnexJSON ]",
+          "dispatcherEnabled": "[ String : Bool ]",
           "eventDrainTasks": "[ String : Task < Void , Never > ]",
-          "overflowRecoveryTasks": "[ String : Task < Void , Never > ]",
           "eventGenerations": "[ String : UUID ]",
           "eventTasks": "[ String : Task < Void , Never > ]",
           "expiredCommandIDs": "Set < CompanionCommandKey >",
+          "fullRefreshRequested": "Set < String >",
           "fullReviews": "[ CompanionTarget : [ String : ( reference : CompanionEventReference , digest : String , epoch : String ) ] ]",
+          "handoffChoiceGenerations": "[ HandoffChoicesKey : UUID ]",
+          "handoffChoices": "[ HandoffChoicesKey : CompanionHandoffChoicesRead ]",
+          "handoffListGenerations": "[ CompanionTarget : UUID ]",
           "helperLabelsCache": "[ String : ( revision : String , labels : CompanionHelperRouting . Labels ) ]",
           "helperLabelTasks": "[ String : ( revision : String ? , token : UUID , task : Task < Void , Never > ) ]",
+          "helperPermissionReads": "[ String : UUID ]",
+          "helperPermissionReadsQueued": "[ String : Bool ]",
           "historyGenerations": "[ CompanionTarget : UUID ]",
           "historyReadTokens": "[ String : UUID ]",
           "hosts": "[ String : CompanionHost ]",
@@ -429,58 +471,68 @@
           "iconStore": "CompanionIconStore",
           "isSuspended": "Bool",
           "knownCapabilities": "Set < String >",
+          "lastCatalog": "[ String : AnnexJSON ]",
+          "lastCatalogPass": "[ String : ContinuousClock . Instant ]",
           "lifecycleGeneration": "UUID",
           "needsCatchUp": "Set < String >",
           "onNetwork": "( ( String , AnnexNetworkSnapshot ) async -> Void ) ?",
           "onNetworkRefusal": "( ( String ) async -> Void ) ?",
           "onRoutes": "( ( String , AnnexCapabilities . Routes ) -> Void ) ?",
           "onUnreachable": "( ( String ) -> Void ) ?",
+          "onVoiceEvent": "( ( String , CompanionVoiceEvent ) -> Void ) ?",
+          "onVoiceGroupSnapshot": "( ( String , AnnexJSON ) -> Void ) ?",
+          "onVoicePairingReplaced": "( ( String ) -> Void ) ?",
+          "overflowRecoveryTasks": "[ String : Task < Void , Never > ]",
+          "pendingCatalogRebuilds": "Set < String >",
+          "pendingConnectCapabilities": "[ String : ( generation : UUID , value : AnnexJSON ) ]",
+          "pairingGenerations": "[ String : Int ]",
+          "pairingHolds": "[ String : Int ]",
           "pendingEvents": "[ String : [ AnnexTransportEvent ] ]",
-          "prepareResume": "( ( ) async -> Set < String > ) ?",
-          "projections": "[ CompanionTarget : CompanionChatProjector ]",
-          "quickCatalog": "[ String : AnnexJSON ]",
-          "readOnly": "Set < CompanionTarget >",
-          "refreshAgain": "Set < String >",
-          "refreshTasks": "[ String : Task < Void , Never > ]",
-          "registeredTransportIDs": "[ String : UUID ]",
-          "requestedUpdateVersions": "[ String : String ]",
-          "resolvedGrantRequests": "[ String : Set < String > ]",
-          "reviewGenerations": "[ String : UUID ]",
-          "savedCommands": "[ CompanionCommandKey : AnnexCommand ]",
-          "snapshotEpochs": "[ String : String ]",
-          "streamDiagnostics": "CompanionStreamDiagnostics",
-          "subscribers": "[ UUID : AsyncStream < CompanionEvent > . Continuation ]",
-          "transports": "[ String : any AnnexTransporting ]",
-          "updateEpochChanged": "Set < String >",
-          "windowsHosts": "Set < String >",
-          "registrationIntents": "[ String : UUID ]",
-          "providerV2Attempted": "Set < CompanionCommandKey >",
-          "providerV2Unresolved": "Set < CompanionTarget >",
-          "providerV2Applied": "[ CompanionTarget : CompanionProviderV2Applied ]",
-          "providerV2CapabilityRevisions": "[ String : UUID ]",
           "policyCommandOwners": "[ CompanionCommandKey : UUID ]",
           "policyReads": "[ PolicyReadKey : PolicyRead ]",
-          "quickSpawnReads": "[ CompanionProjectTarget : QuickSpawnRead ]",
-          "quickSpawnReadGenerations": "[ CompanionProjectTarget : UUID ]",
-          "appearanceCache": "CompanionAppearanceCache",
-          "roleReadProofs": "[ CompanionGroupTarget : RoleReadProof ]",
-          "roleReadGenerations": "[ CompanionGroupTarget : UUID ]",
-          "roleOperations": "[ CompanionCommandKey : RoleOperation ]",
-          "handoffListGenerations": "[ CompanionTarget : UUID ]",
-          "handoffChoices": "[ HandoffChoicesKey : CompanionHandoffChoicesRead ]",
-          "handoffChoiceGenerations": "[ HandoffChoicesKey : UUID ]",
-          "workflowOperations": "[ CompanionCommandKey : WorkflowOperation ]",
-          "dispatcherEnabled": "[ String : Bool ]",
+          "prepareResume": "( ( ) async -> Set < String > ) ?",
           "projectionOrder": "[ String : CompanionHostProjectionOrder ]",
+          "projections": "[ CompanionTarget : CompanionChatProjector ]",
+          "providerV2Applied": "[ CompanionTarget : CompanionProviderV2Applied ]",
+          "providerV2Attempted": "Set < CompanionCommandKey >",
+          "providerV2CapabilityRevisions": "[ String : UUID ]",
+          "providerV2Unresolved": "Set < CompanionTarget >",
+          "quickCatalog": "[ String : AnnexJSON ]",
+          "quickSpawnReadGenerations": "[ CompanionProjectTarget : UUID ]",
+          "quickSpawnReads": "[ CompanionProjectTarget : QuickSpawnRead ]",
+          "readOnly": "Set < CompanionTarget >",
+          "refreshAgain": "Set < String >",
+          "refreshIncludesHelperRead": "Set < String >",
+          "refreshTasks": "[ String : Task < Void , Never > ]",
+          "registeredTransportIDs": "[ String : UUID ]",
+          "registrationIntents": "[ String : UUID ]",
+          "requestedUpdateVersions": "[ String : String ]",
+          "resolvedGrantRequests": "[ String : Set < String > ]",
+          "restFallbackSnapshotRevision": "[ String : UUID ]",
+          "reviewGenerations": "[ String : UUID ]",
+          "roleOperations": "[ CompanionCommandKey : RoleOperation ]",
+          "roleReadGenerations": "[ CompanionGroupTarget : UUID ]",
+          "roleReadProofs": "[ CompanionGroupTarget : RoleReadProof ]",
+          "savedCommands": "[ CompanionCommandKey : AnnexCommand ]",
+          "snapshotEpochs": "[ String : String ]",
+          "snapshotWaiters": "[ String : [ UUID : AsyncStream < Void > . Continuation ] ]",
           "snapshotWork": "[ String : UUID ]",
-          "lastCatalog": "[ String : AnnexJSON ]",
-          "lastCatalogPass": "[ String : ContinuousClock . Instant ]",
-          "pendingCatalogRebuilds": "Set < String >",
           "statusPatches": "[ String : [ String : ( sequence : UInt64 , fields : [ String : AnnexJSON ] ) ] ]",
           "statusPatchSequence": "UInt64",
           "statusRefreshClock": "CompanionRefreshClock",
           "statusRefreshInterval": "Duration",
-          "trailingStatusRefresh": "[ String : Task < Void , Never > ]"
+          "streamDiagnostics": "CompanionStreamDiagnostics",
+          "subscribers": "[ UUID : AsyncStream < CompanionEvent > . Continuation ]",
+          "trailingStatusRefresh": "[ String : Task < Void , Never > ]",
+          "transportLeases": "[ String : CompanionLeasedTransport ]",
+          "transports": "[ String : any AnnexTransporting ]",
+          "updateEpochChanged": "Set < String >",
+          "voiceEpochs": "[ String : UUID ]",
+          "voicePairings": "[ String : AnnexTransportRegistry . Registration ]",
+          "windowsHosts": "Set < String >",
+          "workflowOperations": "[ CompanionCommandKey : WorkflowOperation ]",
+          "dispatcherVoiceCallActive": "[ String : Bool ]",
+          "dispatcherVoiceUpdateSequence": "[ String : UInt64 ]"
         },
         "storageMacros": []
       }
@@ -610,6 +662,37 @@
         "storageMacros": []
       }
     },
+    "CompanionContentReferenceCache": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Domain/CompanionContent.swift",
+      "reason": "Bounded LRU per-item cache for CompanionContentReference.references(in:) (#1223): NSLock plus String-keyed value Entry map (String text, [CompanionContentReference] images/references, Bool streaming, Int cost, UInt64 lastAccess), UInt64 LRU accessClock and Int limits/counters. No view, callback, task, service or transport is retained. Every access is locked; empty nonisolated deinit performs no cleanup or actor work.",
+      "surface": {
+        "bases": [
+          "@ unchecked Sendable"
+        ],
+        "nestedValueProperties": {
+          "CompanionContentReferenceCache.Entry": {
+            "cost": "Int",
+            "images": "[ CompanionContentReference ]",
+            "lastAccess": "UInt64",
+            "references": "[ CompanionContentReference ]",
+            "streaming": "Bool",
+            "text": "String"
+          }
+        },
+        "properties": {
+          "accessClock": "UInt64",
+          "entries": "[ String : Entry ]",
+          "hits": "Int",
+          "lock": "NSLock",
+          "maxBytes": "Int",
+          "maxEntries": "Int",
+          "misses": "Int",
+          "retainedBytes": "Int"
+        },
+        "storageMacros": []
+      }
+    },
     "CompanionStreamingRenderCache": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Domain/CompanionStreamingRenderCache.swift",
@@ -646,12 +729,13 @@
     "CompanionPartExpansion": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Domain/CompanionMessageRouting.swift",
-      "reason": "Optional Bool and Observation registrar only.",
+      "reason": "Optional Bool and Observation registrar only. Adds only a weak CompanionTranscriptExpansion back-reference to bump layoutVersion on open toggle; no strong owner or teardown work (#1313).",
       "surface": {
         "bases": [],
         "nestedValueProperties": {},
         "properties": {
-          "open": "Bool ?"
+          "open": "Bool ?",
+          "owner": "weak CompanionTranscriptExpansion ?"
         },
         "storageMacros": [
           "@ Observable"
@@ -834,11 +918,12 @@
     "CompanionTranscriptExpansion": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Domain/CompanionMessageRouting.swift",
-      "reason": "Dictionary owns only ARC-safe CompanionPartExpansion values.",
+      "reason": "Dictionary owns only ARC-safe CompanionPartExpansion values. Adds only a UInt64 layoutVersion counter bumped when a part expansion toggles (#1313).",
       "surface": {
         "bases": [],
         "nestedValueProperties": {},
         "properties": {
+          "layoutVersion": "UInt64",
           "parts": "[ String : CompanionPartExpansion ]"
         },
         "storageMacros": []
@@ -903,7 +988,8 @@
           "preserveBookmarkUntilUserAction": "Bool",
           "previousMetrics": "CompanionScrollMetrics ?",
           "restoration": "CompanionReadingRestoration ?",
-          "restoreOffset": "Double ?"
+          "restoreOffset": "Double ?",
+          "scrollHold": "UUID ?"
         },
         "storageMacros": []
       }
@@ -1021,7 +1107,7 @@
     "CompanionComposerMemory": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Views/CompanionConversationComposer.swift",
-      "reason": "Only an optional UTF-16 offset value, a COW String draft snapshot for exact remount validation, and numeric slash bookmarks; no String indices, TextSelection, UI objects, callbacks or teardown work. Snapshot is released at remount.",
+      "reason": "Only an optional UTF-16 offset value, a COW String draft snapshot for exact remount validation, numeric slash bookmarks, and a Double lastTypingUptime timestamp; no String indices, TextSelection, UI objects, callbacks or teardown work. Snapshot is released at remount.",
       "surface": {
         "bases": [],
         "nestedValueProperties": {},
@@ -1029,7 +1115,8 @@
           "selection": "CompanionComposerSelection ?",
           "selectionDraft": "String ?",
           "slashDismissedAt": "Int ?",
-          "slashHighlight": "Int"
+          "slashHighlight": "Int",
+          "lastTypingUptime": "Double"
         },
         "storageMacros": []
       }
@@ -1211,15 +1298,118 @@
         "storageMacros": []
       }
     },
+    "CompanionTranscriptLiveSnapshots": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Views/CompanionConversationView.swift",
+      "reason": "Sendable CompanionDeferredMarkdown.ScopedPresentation value and Observation registrar only; no tasks, callbacks, or UIKit objects.",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "scoped": "CompanionDeferredMarkdown . ScopedPresentation"
+        },
+        "storageMacros": [
+          "@ Observable"
+        ]
+      }
+    },
+    "CompanionTranscriptSectionCache": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Views/CompanionConversationView.swift",
+      "reason": "Pure Sendable value snapshot fields (UInt64 section/row revisions, CompanionTimelineEntry array, Bool, optional String/Target/EntryState, Capabilities, String arrays/dictionaries, and Sendable RowSnapshot values); no tasks, callbacks, Observation registrar, or UIKit objects. Adds a Bool flag and six value Sets of CompanionRawPath/String caching settled row reference/stat/HTML/sender keys; no callbacks, tasks, or UI owners (#1313).",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {
+          "CompanionTranscriptSectionCache.RowSnapshot": {
+            "approvalQueuePosition": "String ?",
+            "entry": "CompanionTimelineEntry",
+            "id": "String",
+            "removesTopPadding": "Bool",
+            "revision": "UInt64",
+            "showsContentHint": "Bool",
+            "scopeMetadata": "ScopeMetadata ?"
+          },
+          "CompanionTranscriptSectionCache.ScopeMetadata": {
+            "contentIDs": "[ CompanionRawPath ]",
+            "htmlKeys": "[ String ]",
+            "senderIDs": "[ String ]",
+            "senderNames": "[ String ]",
+            "statUnix": "[ CompanionRawPath ]",
+            "statWindows": "[ CompanionRawPath ]"
+          }
+        },
+        "properties": {
+          "collectsScopeMetadata": "Bool",
+          "entries": "[ CompanionTimelineEntry ]",
+          "entryCapabilities": "CompanionCapabilities",
+          "entryState": "CompanionTranscriptEntryState ?",
+          "hintRowID": "String ?",
+          "nextRowRevision": "UInt64",
+          "queuePositions": "[ String : String ]",
+          "referencedContentIDs": "Set < CompanionRawPath >",
+          "referencedHTMLKeys": "Set < String >",
+          "referencedSenderAgentIDs": "Set < String >",
+          "referencedSenderNames": "Set < String >",
+          "referencedStatPathsUnix": "Set < CompanionRawPath >",
+          "referencedStatPathsWindows": "Set < CompanionRawPath >",
+          "removesLeadingTopPadding": "Bool",
+          "revision": "UInt64",
+          "rowOrder": "[ String ]",
+          "rowSnapshots": "[ String : RowSnapshot ]",
+          "target": "CompanionTarget ?"
+        },
+        "storageMacros": []
+      }
+    },
     "CompanionProviderV2Flow": {
       "policy": "main_actor",
       "source": "Annex/Annex/Companion/Domain/CompanionProviderV2Flow.swift",
-      "reason": "Injected CompanionService and two callbacks retain synthesized MainActor destruction, as V1. Production callbacks capture Store weakly and target values; no UI owner is captured. Store.shutdown explicitly releases providerV2Flows inside Runtime’s real MainActor task before any await. Other fields are target, runtime Strings, Bool, optional typed Sendable preview/receipt/transition structs; no deinit work or resend queue."
+      "reason": "Injected CompanionService and two callbacks retain synthesized MainActor destruction, as V1. Production callbacks capture Store weakly and target values; no UI owner is captured. Store.shutdown explicitly releases providerV2Flows inside Runtime\u2019s real MainActor task before any await. Other fields are target, runtime Strings, Bool, optional typed Sendable preview/receipt/transition structs; no deinit work or resend queue."
     },
     "CompanionHeaderReflowRecorder": {
-      "policy": "main_actor",
+      "policy": "main_actor_task",
       "source": "Annex/Annex/Companion/Views/CompanionHeaderReflowRecorder.swift",
-      "reason": "DEBUG-only fixture owner of a CADisplayLink, weak-view wrappers, value phase measurements and Observation storage. Phase completion and fixture disappearance invalidate the link on MainActor. Preserve main-thread destruction of the link and Observation graph."
+      "reason": "DEBUG-only fixture owner of a CADisplayLink, ARC-only weak-view wrappers, value phase measurements and Observation storage. Phase completion and fixture disappearance invalidate the link on MainActor. The deinit fallback must not be isolated: iOS 26.0 aborts releasing an isolated-deinit class inside a task-local scope with no current task (#1144). A nonisolated deinit moves only the optional CADisplayLink into a real MainActor Task, which invalidates and releases it there. The task captures no self. Exact fields and deinit body are gated.",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {
+          "CompanionHeaderReflowRecorder.Phase": {
+            "firstViolations": "[ String ]",
+            "missing": "Int",
+            "ranges": "[ String : Range ]",
+            "samples": "Int",
+            "streamedChunks": "Int",
+            "violations": "Int"
+          },
+          "CompanionHeaderReflowRecorder.Range": {
+            "maxWidth": "CGFloat",
+            "maxX": "CGFloat",
+            "minWidth": "CGFloat",
+            "minX": "CGFloat"
+          },
+          "CompanionHeaderReflowRecorder.Report": {
+            "disturbances": "Int",
+            "finished": "Bool",
+            "phases": "[ Phase ]",
+            "ranges": "[ String : Range ]"
+          }
+        },
+        "properties": {
+          "beganAt": "CFTimeInterval",
+          "chunks": "[ Set < Int > ]",
+          "completedPhases": "Int",
+          "displayLink": "CADisplayLink ?",
+          "isRecording": "Bool",
+          "phases": "[ Phase ]",
+          "seenFull": "Bool",
+          "streamedChunk": "Int",
+          "views": "[ Part : WeakView ]"
+        },
+        "storageMacros": [
+          "@ Observable"
+        ]
+      },
+      "deinit": "<conditional> nonisolated deinit { Task { @ MainActor [ displayLink ] in displayLink ? . invalidate ( ) } }"
     },
     "CompanionHeaderReflowRecorder.WeakView": {
       "policy": "arc_only",
@@ -1357,14 +1547,20 @@
     "CompanionConversationState": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Domain/CompanionConversationState.swift",
-      "reason": "Only optional CompanionConversation COW/Sendable value snapshots, UInt64 revision and a value-only chrome projection (metadata, approval/question values, tool-name String and message-ID/Bool dictionary). No UIKit, tasks, closures, mutable native resources or teardown work. Observation bookkeeping follows the existing value-state owner policy. Store constructs and retains the target identity without callback captures; clearing a target publishes an empty snapshot and releases its timeline values. The separately observed newest message time (#838) adds one optional Date.",
+      "reason": "Only optional CompanionConversation COW/Sendable value snapshots, UInt64 revision/structuralRevision counters and a value-only chrome projection (metadata, approval/question values, tool-name String and message-ID/Bool dictionary). No UIKit, tasks, closures, mutable native resources or teardown work. Observation bookkeeping follows the existing value-state owner policy. Store constructs and retains the target identity without callback captures; clearing a target publishes an empty snapshot and releases its timeline values. The separately observed newest message time (#838) adds one optional Date. The separately observed decisionState adds a Sendable value projection (sessionID, loading/resync/error flags, decision items and an approval ID map) with no callbacks, tasks or UI owners. Incremental completed-tool path tracking (#1239) adds only value-type String/array dictionaries and a Bool.",
       "surface": {
         "bases": [],
         "nestedValueProperties": {},
         "properties": {
           "chrome": "CompanionConversationChrome",
+          "completedToolFileImages": "[ String : [ String ] ]",
+          "storedCompletedToolFilePaths": "[ String : [ String ] ]",
+          "completedToolOutputs": "[ String : String ]",
+          "decisionState": "CompanionConversationDecisionState",
+          "hasDuplicateToolIDs": "Bool",
           "latestMessageAt": "Date ?",
           "revision": "UInt64",
+          "structuralRevision": "UInt64",
           "value": "CompanionConversation ?"
         },
         "storageMacros": [
@@ -1392,16 +1588,16 @@
           "lock": "NSLock",
           "origin": "Date",
           "sleepers": "[ UUID : Sleeper ]",
-          "waiters": "[ ( count : Int , continuation : CheckedContinuation < Void , Never > ) ]"
+          "waiters": "[ ( isReady : ( ) -> Bool , continuation : CheckedContinuation < Void , Never > ) ]"
         },
         "storageMacros": []
       }
     },
     "CompanionDispatcherPresentationOwner": {
       "policy": "main_actor_task",
-      "reason": "Retained native child-host owner for #805. Strong UI-affine storage is the anchor UIView, UIHostingController<AnyView>, erased SwiftUI content, UIViewPropertyAnimator and UIPanGestureRecognizer. The recognizer target has only a weak owner pointer. A MainActor close callback captures root state bindings, never a reference back to this owner. Nonisolated deinit transfers all strong UI fields, the target, close callback and appearance flag into a real MainActor Task; retirement removes the recognizer, awaits and dismisses child-owned sheets, cancels animation, balances appearance, removes containment and clears hosting content. Explicit dismantle captures the same resources before clearing storage; its task captures no self. Admission and animator callbacks capture self weakly; transitionSource is a weak UIView. Other fields are scalar values and an optional String interaction identity. Animation generations fence stale completions. Ordinary close hides the retained child and disables its hit/AX scope. Sign-out, known host removal, store replacement and scene/root teardown dismantle it. Exact surface and deinit body are gated. The injected AnnexClock is a Sendable value: production uses capture-free live clock closures, and tests use the UI-free manual clock. Missing-parent admission sleeps on that clock with a weak owner and cancels on suspension/retirement. During ordinary close the scheduled sheet-dismissal task retains the existing controller on MainActor, never self, before revalidating owner identity and reconciling. Container admission is capped at 120 clock sleeps; at the cap it clears scheduled for later updates. Explicit retirement and deinit capture and cancel the scheduled handle inside their MainActor cleanup task; no UI-affinity teardown is performed in nonisolated deinit. Idle warm-up stores an optional erased cached-only view, two optional string keys, a Bool and a Task handle. The task captures only a weak owner and the Sendable clock, retains no owner across its 700ms sleep and is cancelled on open, inactivity, identity changes or retirement. MainActor deinit/stop cleanup also retains the warm-up view and cancels its handle. The hidden controller remains noninteractive and AX-hidden. No history preload is performed. Clock provenance is a Bool only: the default constructor chooses AnnexClock.live, while an explicit clock argument marks injection. Opt-in diagnostics compare only numeric clock readings.",
+      "reason": "Retained native child-host owner for #805. Strong UI-affine storage is the anchor UIView, UIHostingController<AnyView>, erased SwiftUI content, UIViewPropertyAnimator and UIPanGestureRecognizer. The recognizer target has only a weak owner pointer. A MainActor close callback captures root state bindings, never a reference back to this owner. Nonisolated deinit transfers all strong UI fields, the target, close callback and appearance flag into a real MainActor Task; retirement removes the recognizer, awaits and dismisses child-owned sheets, cancels animation, balances appearance, removes containment and clears hosting content. Explicit dismantle captures the same resources before clearing storage; its task captures no self. Admission and animator callbacks capture self weakly; transitionSource is a weak UIView. Other fields are scalar values and an optional String interaction identity. Animation generations fence stale completions. Ordinary close hides the retained child and disables its hit/AX scope. Sign-out, known host removal, store replacement and scene/root teardown dismantle it. Exact surface and deinit body are gated. The injected AnnexClock is a Sendable value: production uses capture-free live clock closures, and tests use the UI-free manual clock. Missing-parent admission sleeps on that clock with a weak owner and cancels on suspension/retirement. During ordinary close the scheduled sheet-dismissal task retains the existing controller on MainActor, never self, before revalidating owner identity and reconciling. Container admission is capped at 120 clock sleeps; at the cap it clears scheduled for later updates. Explicit retirement and deinit capture and cancel the scheduled handle inside their MainActor cleanup task; no UI-affinity teardown is performed in nonisolated deinit. Idle warm-up stores an optional erased cached-only view, two optional string keys, a Bool and a Task handle. The task captures only a weak owner and the Sendable clock, retains no owner across its 700ms sleep and is cancelled on open, inactivity, identity changes or retirement. MainActor deinit/stop cleanup also retains the warm-up view and cancels its handle. The hidden controller remains noninteractive and AX-hidden. No history preload is performed. Clock provenance is a Bool only: the default constructor chooses AnnexClock.live, while an explicit clock argument marks injection. Opt-in diagnostics compare only numeric clock readings. Keyed hosted-root updates add two optional String keys (contentKey, hostedContentKey) and two optional MainActor closures (makeContent, commitContent); both closures are cleared in stop() and transferred to the existing MainActor retirement task in stop() and nonisolated deinit. An optional MainActor onStop closure clears hosted bridge references on stop() and deinit, and is cleared and extended in the MainActor teardown task.",
       "source": "Annex/Annex/Companion/Views/CompanionDispatcherPresentation.swift",
-      "deinit": "nonisolated deinit { Task { @ MainActor [ anchor , hosting , content , animator , appearanceInFlight , pan , gestureTarget , closeRequested , scheduled , warmup , warmupContent ] in scheduled ? . cancel ( ) ; warmup ? . cancel ( ) await CompanionDispatcherPresentationOwner . retire ( hosting , animator : animator , finishAppearance : appearanceInFlight , anchor : anchor , pan : pan , target : gestureTarget ) withExtendedLifetime ( ( anchor , hosting , content , animator , pan , gestureTarget , closeRequested , scheduled , warmup , warmupContent ) ) { } } }",
+      "deinit": "nonisolated deinit { Task { @ MainActor [ anchor , hosting , content , makeContent , commitContent , onStop , animator , appearanceInFlight , pan , gestureTarget , closeRequested , scheduled , warmup , warmupContent ] in scheduled ? . cancel ( ) ; warmup ? . cancel ( ) onStop ? ( ) await CompanionDispatcherPresentationOwner . retire ( hosting , animator : animator , finishAppearance : appearanceInFlight , anchor : anchor , pan : pan , target : gestureTarget ) withExtendedLifetime ( ( anchor , hosting , content , makeContent , commitContent , onStop , animator , pan , gestureTarget , closeRequested , scheduled , warmup , warmupContent ) ) { } } }",
       "surface": {
         "bases": [
           "NSObject"
@@ -1415,14 +1611,19 @@
           "canDismiss": "Bool",
           "clock": "AnnexClock",
           "closeRequested": "@ MainActor ( ) -> Bool",
+          "commitContent": "( @ MainActor ( ) -> Void ) ?",
           "content": "AnyView",
+          "contentKey": "String ?",
           "dismissalProgress": "CGFloat",
           "disposed": "Bool",
           "gestureTarget": "CompanionDispatcherPanTarget ?",
           "hasOpened": "Bool",
+          "hostedContentKey": "String ?",
           "hosting": "UIHostingController < AnyView > ?",
           "interactionID": "String ?",
           "lastProgress": "CGFloat",
+          "makeContent": "( @ MainActor ( ) -> AnyView ) ?",
+          "onStop": "( @ MainActor ( ) -> Void ) ?",
           "pan": "UIPanGestureRecognizer ?",
           "presented": "Bool",
           "reduceMotion": "Bool",
@@ -1568,13 +1769,482 @@
         },
         "storageMacros": []
       }
+    },
+    "CompanionVoiceIndicatorModel": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Domain/CompanionVoiceIndicatorModel.swift",
+      "reason": "Explicit nonisolated deinit avoids the older runtime bug. Model owns only Sendable value inputs, clocks, engine, particle field, adapter, generation and activity flags, String key and UI-free LRU of immutable CGImage sprites. Its palette closures synchronously capture only colour/contrast/sample values. It owns no task or observer; delayed completion tasks are external and carry a generation/key witness. Unmount retires that witness and explicitly releases all sprites on MainActor. Model moved from Views to Domain to exercise production geometry/admission/publication in SwiftPM. No UIKit graph or off-main teardown effect is introduced.",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {
+          "CompanionVoiceIndicatorModel.PaletteRead": {
+            "generation": "Int",
+            "identity": "String",
+            "key": "String ?"
+          }
+        },
+        "properties": {
+          "adapter": "CompanionVoiceIndicatorAdapter",
+          "clock": "CompanionVoiceIndicatorClock",
+          "current": "CompanionVoiceIndicatorSprites ?",
+          "engine": "CompanionVoiceIndicatorEngine",
+          "field": "CompanionVoiceParticleField",
+          "input": "CompanionVoiceIndicatorInput",
+          "mounted": "Bool",
+          "paletteGeneration": "Int",
+          "paletteKey": "String ?",
+          "running": "Bool",
+          "sprites": "CompanionVoiceLRU < String , CompanionVoiceIndicatorSprites >"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionRootSettings": {
+      "policy": "main_actor_task",
+      "source": "Annex/Annex/Companion/Views/CompanionAppRoot.swift",
+      "reason": "Narrowly observed root preference reader (#1204). Stores five Bool values, thread-safe UserDefaults, and an optional nonisolated(unsafe) MainActor Sendable observerCleanup closure assigned once synchronously during MainActor init and cleared on MainActor stop before release. The closure owns only the NotificationCenter and one didChangeNotification observer token whose callback captures self weakly. Final release copies observerCleanup by value into Task @MainActor without capturing self so observer removal always runs on MainActor inside a Swift task, never inside an isolated deinit.",
+      "deinit": "nonisolated deinit { Task { @ MainActor [ observerCleanup ] in observerCleanup ? ( ) } }",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "defaults": "UserDefaults",
+          "observerCleanup": "( @ MainActor @ Sendable ( ) -> Void ) ?",
+          "shakeAttachesScreenshot": "Bool",
+          "shakeFeedbackEnabled": "Bool",
+          "voiceEnabled": "Bool",
+          "voiceGroupEnabled": "Bool",
+          "welcomeDone": "Bool"
+        },
+        "storageMacros": [
+          "@ Observable"
+        ]
+      }
+    },
+    "CompanionHostState": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Domain/CompanionHostObservationState.swift",
+      "reason": "Per-host @Observable slice storing only Sendable value snapshots (optional CompanionHostMetadata, String projectNames dictionary, optional CompanionDispatcherSettings, CompanionSenderResolver, and an ignored CompanionSenderDirectoryFingerprint value key). No closures, tasks, Store references or UI owners; empty nonisolated deinit releases value storage safely off-main. Also stores dispatcherVoiceCallActive: Bool (Sendable plain value snapshot, no callbacks/UI owners/teardown work).",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "storedDispatcherSettings": "CompanionDispatcherSettings ?",
+          "metadata": "CompanionHostMetadata ?",
+          "projectNames": "[ String : String ]",
+          "senderDirectoryFingerprint": "CompanionSenderDirectoryFingerprint ?",
+          "senderResolver": "CompanionSenderResolver",
+          "dispatcherVoiceCallActive": "Bool"
+        },
+        "storageMacros": [
+          "@ Observable"
+        ]
+      }
+    },
+    "CompanionAgentState": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Domain/CompanionHostObservationState.swift",
+      "reason": "Per-agent @Observable slice storing only Sendable value snapshots (optional CompanionAgent and CompanionGrantRequest array). No closures, tasks, Store references or UI owners; empty nonisolated deinit releases value storage safely off-main.",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "agent": "CompanionAgent ?",
+          "allGrantRequests": "[ CompanionGrantRequest ]",
+          "grantRequests": "[ CompanionGrantRequest ]"
+        },
+        "storageMacros": [
+          "@ Observable"
+        ]
+      }
+    },
+    "CompanionDispatcherHostedState": {
+      "policy": "main_actor_task",
+      "source": "Annex/Annex/Companion/Views/CompanionDispatcherHostedState.swift",
+      "reason": "Graph-independent @Observable bridge between CompanionRootView and CompanionDispatcherPresentation. Value fields hold only Sendable/SwiftUI value snapshots (scene/layout/theme/navigation/desktops/labels). The three non-value fields (storedVoiceReturn, actions, debugProbes) can retain voice controllers, root state bindings or debug probe closures; nonisolated deinit transfers all three into a real MainActor Task and extends their lifetime there so teardown stays on MainActor without invoking isolated deinit.",
+      "deinit": "nonisolated deinit { Task { @ MainActor [ storedVoiceReturn , actions , debugProbes ] in withExtendedLifetime ( ( storedVoiceReturn , actions , debugProbes ) ) { } } }",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "actions": "CompanionDispatcherHostedActions",
+          "activeRootScope": "CompanionActionRootScope ?",
+          "activeRootToken": "UUID",
+          "activeVoiceScope": "CompanionVoiceReturnScope ?",
+          "activeVoiceToken": "UUID ?",
+          "composerFocus": "CompanionDispatcherComposerFocus ?",
+          "debugProbeIdentity": "UInt64",
+          "debugProbes": "CompanionDispatcherHostedDebugProbes",
+          "dispatcherDesktops": "[ CompanionDispatcherDesktop ]",
+          "dispatcherHostID": "String ?",
+          "dispatcherPath": "[ CompanionRoute ]",
+          "dispatcherTheme": "CompanionDesktopTheme",
+          "dispatcherTitle": "String",
+          "dynamicTypeSize": "DynamicTypeSize",
+          "helperLabels": "[ String : CompanionHelperRouting . Labels ]",
+          "isDispatcherTab": "Bool",
+          "isPresented": "Bool",
+          "isPreview": "Bool",
+          "layoutDirection": "LayoutDirection",
+          "rootContentPreviewToken": "UUID ?",
+          "scenePhase": "ScenePhase",
+          "settingsDetailsToken": "UUID ?",
+          "settingsToken": "UUID ?",
+          "sharedTheme": "CompanionDesktopTheme",
+          "storedVoiceReturn": "CompanionVoiceReturnAffordance ?",
+          "terminalToken": "UUID ?",
+          "unreadHostIDs": "Set < String >",
+          "usesLocalContentPreview": "Bool",
+          "voiceReturnKey": "CompanionDispatcherHostedSnapshot . VoiceReturnKey ?",
+          "wakeToken": "UUID ?"
+        },
+        "storageMacros": [
+          "@ Observable"
+        ]
+      }
+    },
+    "CompanionNeedsYouCardBox": {
+      "policy": "main_actor_task",
+      "source": "Annex/Annex/Companion/Views/CompanionNeedsYouRenderSnapshot.swift",
+      "deinit": "nonisolated deinit { Task { @ MainActor [ store , decisions ] in withExtendedLifetime ( ( store , decisions ) ) { } } }",
+      "reason": "Pointer-identical input box for CompanionAttentionCard so SwiftUI's bitwise identity check skips body while pushed without relying on EquatableView. Nonisolated deinit transfers Store and DecisionQueue handles into a real MainActor Task (#551).",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "decisions": "CompanionDecisionQueue",
+          "dynamicTypeSize": "DynamicTypeSize",
+          "frozen": "CompanionNeedsYouCardFrozenDisplay",
+          "isFrozen": "Bool",
+          "item": "CompanionAttentionItem",
+          "multipleHosts": "Bool",
+          "palette": "CompanionPalette",
+          "store": "CompanionStore"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionNeedsYouRenderBox": {
+      "policy": "main_actor_task",
+      "source": "Annex/Annex/Companion/Views/CompanionNeedsYouRenderSnapshot.swift",
+      "deinit": "nonisolated deinit { Task { @ MainActor [ actions , voiceReturn , store , decisions , cardBoxes ] in withExtendedLifetime ( ( actions , voiceReturn , store , decisions , cardBoxes ) ) { } } }",
+      "reason": "Pointer-identical render input box held by CompanionNeedsYouRenderSession while pushed so CompanionNeedsYouContent and CompanionNeedsYouFrozenInputs receive the exact same reference across ancestor updates. Nonisolated deinit transfers captured action wrappers, voice handles, Store/Queue handles, and card boxes into a real MainActor Task (#551).",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "actions": "CompanionNeedsYouFrozenActions ?",
+          "cardBoxes": "[ String : CompanionNeedsYouCardBox ]",
+          "decisions": "CompanionDecisionQueue",
+          "dynamicTypeSize": "DynamicTypeSize",
+          "isFrozen": "Bool",
+          "store": "CompanionStore",
+          "values": "CompanionNeedsYouRenderSnapshot",
+          "voiceReturn": "CompanionVoiceReturnAffordance ?"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionNeedsYouRenderSession": {
+      "policy": "main_actor_task",
+      "source": "Annex/Annex/Companion/Views/CompanionNeedsYouRenderSnapshot.swift",
+      "deinit": "nonisolated deinit { Task { @ MainActor [ frozenBox , liveBox ] in withExtendedLifetime ( ( frozenBox , liveBox ) ) { } } }",
+      "reason": "StateObject session holding the pointer-identical frozen and cached live Needs you render boxes. Nonisolated deinit transfers both boxes into a real MainActor Task so captured root action wrappers, voice handles, and Store/Queue references release on MainActor without isolated-deinit teardown aborts (#551). prepare clears frozenBox synchronously on pop/tab exit.",
+      "surface": {
+        "bases": [
+          "ObservableObject"
+        ],
+        "nestedValueProperties": {},
+        "properties": {
+          "frozenBox": "CompanionNeedsYouRenderBox ?",
+          "liveBox": "CompanionNeedsYouRenderBox ?"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionRootActionBridge": {
+      "policy": "main_actor_task",
+      "source": "Annex/Annex/Companion/Views/CompanionRootActionBridge.swift",
+      "reason": "Stable-identity reference holder for CompanionRootView's closure-bearing environment actions. Holds a CompanionRootActionHandlers struct (binding/Store/Preferences closures, never self or this bridge) plus value UUID scope tokens and non-retaining weak scope witnesses. Environment action wrappers capture self weakly and check their never-reused scope UUID. Nonisolated deinit transfers handlers into a real MainActor Task with withExtendedLifetime so bindings and closures retire on MainActor.",
+      "deinit": "nonisolated deinit { Task { @ MainActor [ handlers ] in withExtendedLifetime ( handlers ) { } } }",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "activeRootContentPreviewToken": "UUID ?",
+          "activeRootScope": "CompanionActionRootScope ?",
+          "activeRootToken": "UUID",
+          "activeSettingsDetailsToken": "UUID ?",
+          "activeVoiceScope": "CompanionVoiceReturnScope ?",
+          "activeVoiceToken": "UUID ?",
+          "handlers": "CompanionRootActionHandlers"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionRootActionBridgeDismantleAnchor.Coordinator": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Views/CompanionRootActionBridge.swift",
+      "reason": "UIViewRepresentable coordinator holding only a weak reference to CompanionRootActionBridge so dismantleUIView calls bridge.clear() on MainActor when CompanionRootView unmounts. No strong references, closures, tasks, UI owners, or deinit cleanup.",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "bridge": "weak CompanionRootActionBridge ?"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionKeyboardVisibility": {
+      "policy": "main_actor_task",
+      "source": "Annex/Annex/Companion/Views/CompanionKeyboardVisibility.swift",
+      "reason": "Process keyboard source owns a Bool, CurrentValueSubject<Bool,Never>, erased publisher and NotificationCenter AnyCancellable tokens. Native callbacks capture self weakly. Publishers may retain subscriber callbacks into SwiftUI State, so nonisolated deinit transfers both publishers and all tokens into a real MainActor Task, cancels observers there and extends all captured storage through that task. No weak capture is treated as proof that subscriber graphs are UI-free.",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "changes": "AnyPublisher < Bool , Never >",
+          "isVisible": "Bool",
+          "subscriptions": "Set < AnyCancellable >",
+          "values": "CurrentValueSubject < Bool , Never >"
+        },
+        "storageMacros": []
+      },
+      "deinit": "nonisolated deinit { Task { @ MainActor [ values , changes , subscriptions ] in for subscription in subscriptions { subscription . cancel ( ) } withExtendedLifetime ( ( values , changes , subscriptions ) ) { } } }"
+    },
+    "CompanionTranscriptLayoutState": {
+      "policy": "main_actor_task",
+      "source": "Annex/Annex/Companion/Views/CompanionTranscriptLayoutState.swift",
+      "reason": "Viewport source owns only a Bool/optional CGFloat snapshot and its CurrentValueSubject/erased publisher. Subscriber callbacks can retain SwiftUI State. Nonisolated deinit transfers both publisher references into a real MainActor Task and extends their lifetime there, avoiding the iOS 26.0 isolated-deinit/task-local runtime fault without allowing final subscriber release off MainActor.",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {
+          "CompanionTranscriptLayoutState.Value": {
+            "atLatest": "Bool",
+            "limit": "CGFloat ?"
+          }
+        },
+        "properties": {
+          "changes": "AnyPublisher < Value , Never >",
+          "value": "Value",
+          "values": "CurrentValueSubject < Value , Never >"
+        },
+        "storageMacros": []
+      },
+      "deinit": "nonisolated deinit { Task { @ MainActor [ values , changes ] in withExtendedLifetime ( ( values , changes ) ) { } } }"
+    },
+    "CompanionOpenURLRelay": {
+      "policy": "main_actor_task",
+      "source": "Annex/Annex/Companion/Views/CompanionContentView.swift",
+      "reason": "Stable per-scope OpenURLAction relay owned by CompanionContentPreviews (#1264). Stores plain value scope/state fields (scope, presentationID, selected, fullEvent, details, detailsEpoch, detailsLoading, htmlState, roots, archiveRoots), a lock-protected Bool (retiredLock: OSAllocatedUnfairLock<Bool>) for synchronous nonisolated retirement marking, a weak CompanionStore reference, and three nonisolated(unsafe) optional action values (actionStorage assigned once in init capturing self weakly, plus openExternalURL and rootPreview updated synchronously on MainActor in body and cleared on retire()). No stored closure captures CompanionContentPreviews or SwiftUI State/Binding boxes, and both static contentPresenter and static fullEventPresenter capture relay and store weakly so retained presenters never keep relayBox alive across unmount. Fails closed synchronously when retired or when weak store is nil. Its nonisolated deinit transfers actionStorage, openExternalURL and rootPreview by value into Task @MainActor without capturing self so caller-owned captures always release on MainActor inside a Swift task, never inside an isolated deinit (#1129). Adds observable Set<CompanionRawPath> loadingDetailReferences and Sendable [CompanionRawPath: Task<Void, Never>] detailTasks cancelled in retire()/clearDetails(); no new UI owners (#1313).",
+      "deinit": "nonisolated deinit { Task { @ MainActor [ actionStorage , openExternalURL , rootPreview ] in withExtendedLifetime ( ( actionStorage , openExternalURL , rootPreview ) ) { } } }",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {
+          "CompanionOpenURLRelay.Scope": {
+            "archiveSessionID": "String ?",
+            "isArchive": "Bool",
+            "storeIdentity": "ObjectIdentifier",
+            "target": "CompanionTarget"
+          }
+        },
+        "properties": {
+          "actionStorage": "OpenURLAction ?",
+          "archiveRoots": "CompanionContentRoots ?",
+          "detailsEpoch": "UUID",
+          "detailsLoading": "Bool",
+          "detailTasks": "[ CompanionRawPath : Task < Void , Never > ]",
+          "fullEvent": "CompanionEventReference ?",
+          "htmlState": "CompanionHTMLThumbnailState",
+          "loadingDetailReferences": "Set < CompanionRawPath >",
+          "openExternalURL": "OpenURLAction ?",
+          "presentationID": "UUID",
+          "rawDetails": "[ CompanionRawPath : CompanionContentChipDetails ]",
+          "retiredLock": "OSAllocatedUnfairLock < Bool >",
+          "rootPreview": "CompanionRootContentPreviewAction ?",
+          "roots": "CompanionContentRoots",
+          "scope": "Scope",
+          "selected": "CompanionContentReference ?",
+          "store": "weak CompanionStore ?"
+        },
+        "storageMacros": [
+          "@ Observable"
+        ]
+      }
+    },
+    "CompanionOpenURLRelayBox": {
+      "policy": "main_actor_task",
+      "source": "Annex/Annex/Companion/Views/CompanionContentView.swift",
+      "reason": "Non-observable @State box owning the active per-scope CompanionOpenURLRelay for CompanionContentPreviews (#1264). Stores only one nonisolated(unsafe) optional CompanionOpenURLRelay reference, retiring the previous relay synchronously on scope change. Its nonisolated deinit synchronously calls nonisolated markRetired() (setting retiredLock so retained actions fail closed immediately with no one-turn window), then transfers current by value into Task @MainActor without capturing self to call retire() and release the relay on MainActor inside a real Swift task, never inside an isolated deinit (#1129).",
+      "deinit": "nonisolated deinit { current ? . markRetired ( ) Task { @ MainActor [ current ] in current ? . retire ( ) } }",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "current": "CompanionOpenURLRelay ?"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionTranscriptSplitState": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Views/CompanionSettledTranscriptHost.swift",
+      "reason": "Stores only optional CompanionTarget, optional String activeTurnTailStartID/activeTurnWindowStartID, Bool wasLiveTurn/pendingQuietSettle, and optional CompanionFileStatScope/UInt64 frozen stat revision for idle-anchored mid-turn split and window-start stability; no callbacks, tasks, or UI owners (#1313).",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "activeTurnTailStartID": "String ?",
+          "activeTurnWindowStartID": "String ?",
+          "target": "CompanionTarget ?",
+          "wasLiveTurn": "Bool",
+          "pendingQuietSettle": "Bool",
+          "frozenStatScope": "CompanionFileStatScope ?",
+          "frozenStatRevision": "UInt64 ?"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionEntryVisibilityToken": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Views/CompanionSettledTranscriptHost.swift",
+      "reason": "Observable Bool token for per-entry viewport visibility; no callbacks, tasks, or UI owners (#1313).",
+      "surface": {
+        "bases": [
+          "Equatable"
+        ],
+        "nestedValueProperties": {},
+        "properties": {
+          "isVisible": "Bool"
+        },
+        "storageMacros": [
+          "@ Observable"
+        ]
+      }
+    },
+    "CompanionTranscriptViewportVisibility": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Views/CompanionSettledTranscriptHost.swift",
+      "reason": "Dictionary of ARC-only CompanionEntryVisibilityToken values and Set<String> visibleIDs; no callbacks, tasks, or UI owners (#1313).",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "tokens": "[ String : CompanionEntryVisibilityToken ]",
+          "visibleIDs": "Set < String >"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionSettledLayoutInvalidator": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Views/CompanionSettledTranscriptHost.swift",
+      "reason": "Stores only a weak CompanionSettledHostViewController pointer so settled row media/details trigger remeasurement without retaining UIKit objects or re-evaluating the settled root body (#1313).",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "controller": "weak CompanionSettledHostViewController ?"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionLayoutFrameSignal": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Views/CompanionSettledTranscriptHost.swift",
+      "reason": "Observable UInt64 revision counter notifying the outer transcript when non-following reading frames change; no callbacks, tasks, or UI owners (#1313).",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "revision": "UInt64"
+        },
+        "storageMacros": [
+          "@ Observable"
+        ]
+      }
+    },
+    "CompanionLayoutFrameSink": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Views/CompanionSettledTranscriptHost.swift",
+      "reason": "Stores only value reading-frame dictionaries/Doubles/Bools/UInt64 position-generation counters (plus Bool-only CommitResult) and weak references to ARC-only CompanionReadingViewport, CompanionLayoutFrameSignal, and CompanionTranscriptViewportVisibility; no strong UI owners or callbacks (#1313).",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {
+          "CompanionLayoutFrameSink.CommitResult": {
+            "claimed": "Bool",
+            "isCurrentGeneration": "Bool"
+          }
+        },
+        "properties": {
+          "contentHeight": "Double",
+          "hasSettled": "Bool",
+          "hasTail": "Bool",
+          "hasUnhandledSignalUpdate": "Bool",
+          "lastReportedContentHeight": "Double",
+          "lastReportedFrames": "[ String : ClosedRange < Double > ]",
+          "lastReportedGeneration": "UInt64",
+          "pendingContentHeight": "Double ?",
+          "pendingFrames": "[ String : ClosedRange < Double > ] ?",
+          "pendingGeneration": "UInt64",
+          "pendingNotify": "Bool",
+          "pendingWake": "Bool",
+          "positionGeneration": "UInt64",
+          "settledLocalFrames": "[ String : ClosedRange < Double > ]",
+          "settledOriginY": "Double",
+          "shouldNotifySignal": "Bool",
+          "signal": "weak CompanionLayoutFrameSignal ?",
+          "tailLocalFrames": "[ String : ClosedRange < Double > ]",
+          "tailOriginY": "Double",
+          "topPadding": "Double",
+          "viewport": "weak CompanionReadingViewport ?",
+          "viewportVisibility": "weak CompanionTranscriptViewportVisibility ?"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionSettledHostHeightObserver": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Views/CompanionSettledTranscriptHost.swift",
+      "reason": "Stores only a weak CompanionSettledHostViewController pointer so settled layout notifies height changes without retaining UIKit objects; empty nonisolated deinit (#1313).",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "controller": "weak CompanionSettledHostViewController ?"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionSettledHostBridge.Coordinator": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Views/CompanionSettledTranscriptHost.swift",
+      "reason": "Stores only a UInt64 standaloneOpenURLToken counter; no callbacks, tasks, or UI owners (#1313).",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "standaloneOpenURLToken": "UInt64"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionSettledChildHostingController": {
+      "policy": "main_actor",
+      "source": "Annex/Annex/Companion/Views/CompanionSettledTranscriptHost.swift",
+      "reason": "UIHostingController<CompanionSettledHostedRoot> subclass severing ancestor navigationController/tabBarController/splitViewController links while retaining UIKit parent/child containment; retains synthesized isolated teardown with no ARC-only exemption (#1313)."
+    },
+    "CompanionSettledHostViewController": {
+      "policy": "main_actor",
+      "source": "Annex/Annex/Companion/Views/CompanionSettledTranscriptHost.swift",
+      "reason": "UIViewController owning a child UIHostingController<CompanionSettledHostedRoot>, NotificationCenter accessibility focus observer token, and main-actor callbacks. Dismantling detaches the child VC and removes the observer on MainActor; retains synthesized isolated teardown with no ARC-only exemption (#1313)."
     }
   },
   "captureSites": {
     "Annex/Annex/Companion/Views/CompanionAppRoot.swift": {
       "constructor:CompanionLifecycle": [
         {
-          "expression": "CompanionLifecycle ( backgroundTasks : CompanionUIKitBackgroundTasks ( ) ) { active in if active { await service . resume ( ) } else { await service . suspend ( ) } }",
+          "expression": "CompanionLifecycle ( backgroundTasks : CompanionUIKitBackgroundTasks ( ) ) { active in if active { await service . resume ( ) if ! Task . isCancelled { availability . foregrounded ( enabledLocally : CompanionVoiceSetting . isEnabled ) } } else { await service . suspend ( ) } }",
           "producers": {
             "service": "CompanionLiveService ( appearanceCache : self . preferences . appearanceCache )"
           }
@@ -1664,6 +2334,14 @@
         }
       ],
       "constructor:CompanionStateLifetime": [
+        {
+          "expression": "CompanionStateLifetime { CompanionDispatcherHostedState ( ) }",
+          "producers": {}
+        },
+        {
+          "expression": "CompanionStateLifetime { CompanionRootActionBridge ( ) }",
+          "producers": {}
+        },
         {
           "expression": "CompanionStateLifetime { [ store ] in CompanionDecisionQueue { decision in await store . respond ( decision . presentation , option : decision . option ) } }",
           "producers": {

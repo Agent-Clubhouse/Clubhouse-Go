@@ -17,6 +17,18 @@ enum CompanionContentReference: Hashable, Sendable, Identifiable {
     }
     private static let filePattern = try? NSRegularExpression(pattern: #"`([^`\n]{1,1024})`|\]\(([^)\n]{1,1024})\)|([^\s\"'`<>()\[\]{}|,;]+)"#)
     private static let locationPattern = try? NSRegularExpression(pattern: #"^(.+?)(?::[0-9]{1,7}(?:(?::|-)[0-9]{1,7})?|#L[0-9]{1,7}(?:-L?[0-9]{1,7})?)$"#)
+    /// Precompiled constant patterns for lexical file-path screening (#1223); avoids per-token `.regularExpression` compilation.
+    private static let versionPattern = try? NSRegularExpression(pattern: #"^[vV]?\d+(\.\d+)+([-+][0-9A-Za-z.-]+)?$"#)
+    private static let fileNamePattern = try? NSRegularExpression(pattern: #"^[A-Za-z_][\w.-]*[^\/.]\.[A-Za-z][A-Za-z0-9]{1,9}$"#)
+    private static let extensionPattern = try? NSRegularExpression(pattern: #"[^\\/]\.[A-Za-z][A-Za-z0-9]{0,9}$"#)
+    private static let leadingDigitsPattern = try? NSRegularExpression(pattern: #"^\d+[\\/]\d+"#)
+    private static let referenceCache = CompanionContentReferenceCache()
+
+    private static func matches(_ regex: NSRegularExpression?, in value: String) -> Bool {
+        guard let regex else { return false }
+        let ns = value as NSString
+        return regex.firstMatch(in: value, range: NSRange(location: 0, length: ns.length)) != nil
+    }
     /// Bounded path candidates in prose, code spans and Markdown links. The desktop must confirm
     /// metadata before a candidate becomes a chip; preview bytes still require an explicit tap.
     static func files(in text: String) -> [Self] {
@@ -58,9 +70,7 @@ enum CompanionContentReference: Hashable, Sendable, Identifiable {
         guard let first = ext.first, first.isASCII, first.isLetter, ext.count >= 2, ext.count <= 10,
               ext.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }) else { return false }
         // Semantic-version shaped (`v1.2.3`, `1.2.3-rc.1+build.5`) even when a later part has letters.
-        let version = #"^[vV]?\d+(\.\d+)+([-+][0-9A-Za-z.-]+)?$"#
-        return name.range(of: version, options: .regularExpression) == nil
-            && name.range(of: #"^[A-Za-z_][\w.-]*[^\/.]\.[A-Za-z][A-Za-z0-9]{1,9}$"#, options: .regularExpression) != nil
+        return !matches(versionPattern, in: name) && matches(fileNamePattern, in: name)
     }
     static func pathWithoutLocation(_ value: String) -> String {
         guard value.contains(":") || value.contains("#L"), let regex = locationPattern,
@@ -72,14 +82,13 @@ enum CompanionContentReference: Hashable, Sendable, Identifiable {
     private static func looksLikePath(_ path: String, explicit: Bool) -> Bool {
         if explicit { return path.contains("/") || path.contains("\\") || isHomeRelative(path) || looksLikeFileName(path) }
         let parts = path.split(whereSeparator: { $0 == "/" || $0 == "\\" })
-        let extensionPattern = #"[^\\/]\.[A-Za-z][A-Za-z0-9]{0,9}$"#
         if isAbsolute(path) || isHomeRelative(path) || path.hasPrefix("./") || path.hasPrefix("../") {
-            return parts.count >= 2 || path.range(of: extensionPattern, options: .regularExpression) != nil
+            return parts.count >= 2 || matches(extensionPattern, in: path)
         }
         if parts.count >= 2 {
             return path.contains(where: { $0.isASCII && $0.isLetter })
-                && path.range(of: #"^\d+[\\/]\d+"#, options: .regularExpression) == nil
-                && (parts.count >= 3 || path.range(of: extensionPattern, options: .regularExpression) != nil)
+                && !matches(leadingDigitsPattern, in: path)
+                && (parts.count >= 3 || matches(extensionPattern, in: path))
         }
         return looksLikeFileName(path)
     }
@@ -123,11 +132,19 @@ enum CompanionContentReference: Hashable, Sendable, Identifiable {
         return true
     }
     /// What a timeline item could open on the desktop, once each, in a stable order.
-    static func references(in item: CompanionTimelineItem) -> [Self] {
+    /// Cached per item ID + exact raw UTF-8 text so settled transcript rows are not re-scanned on every streaming delta (#1223).
+    static func references(in item: CompanionTimelineItem, cache: CompanionContentReferenceCache = referenceCache) -> [Self] {
         switch item {
-        case .message(let message) where message.role == .assistant: unique(files(in: message.text))
-        case .tool(let tool): unique(tool.images + files(in: tool.output ?? ""))
-        default: []
+        case .message(let message) where message.role == .assistant:
+            return cache.references(key: "msg:\(message.id)", text: message.text, images: [], streaming: message.isStreaming) {
+                unique(files(in: message.text))
+            }
+        case .tool(let tool):
+            let output = tool.output ?? ""
+            return cache.references(key: "tool:\(tool.id)", text: output, images: tool.images, streaming: false) {
+                unique(tool.images + files(in: output))
+            }
+        default: return []
         }
     }
     static func references(in row: CompanionTimelineRow) -> [Self] {
@@ -193,7 +210,17 @@ enum CompanionContentReference: Hashable, Sendable, Identifiable {
     private static func hasURLScheme(_ path: String) -> Bool {
         // Drive paths are desktop paths, not URI schemes.
         if isAbsolute(path) { return false }
-        return path.range(of: #"^[A-Za-z][A-Za-z0-9+.-]*:"#, options: .regularExpression) != nil
+        // Equivalent to `^[A-Za-z][A-Za-z0-9+.-]*:` without per-token regex compilation (#1223).
+        var iterator = path.utf8.makeIterator()
+        guard let first = iterator.next(),
+              (first >= 65 && first <= 90) || (first >= 97 && first <= 122) else { return false }
+        while let byte = iterator.next() {
+            if byte == 58 { return true }
+            let allowed = (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
+                || (byte >= 48 && byte <= 57) || byte == 43 || byte == 45 || byte == 46
+            if !allowed { return false }
+        }
+        return false
     }
 
     /// The `/content` route answers a missing file, an unreadable one and a folder alike.
@@ -214,6 +241,116 @@ enum CompanionContentReference: Hashable, Sendable, Identifiable {
     }
     private static func unique(_ references: [Self]) -> [Self] {
         Array(Set(references)).sorted { $0.id < $1.id }
+    }
+}
+
+/// Bounded LRU per-item cache of `CompanionContentReference.references(in:)` results (#1223).
+/// Stores only Sendable value entries behind an `NSLock` so settled transcript rows are scanned once
+/// rather than on every streaming update; exact UTF-8 byte equality guards against same-ID text reuse
+/// and canonical-equivalence collisions.
+nonisolated final class CompanionContentReferenceCache: @unchecked Sendable {
+    nonisolated deinit {}
+    private struct Entry {
+        var text: String
+        var images: [CompanionContentReference]
+        var references: [CompanionContentReference]
+        var streaming: Bool
+        var cost: Int
+        var lastAccess: UInt64
+    }
+    private let lock: NSLock = NSLock()
+    private var entries: [String: Entry] = [:]
+    private var accessClock: UInt64 = 0
+    private var retainedBytes: Int = 0
+    private var hits: Int = 0
+    private var misses: Int = 0
+    private let maxBytes: Int
+    private let maxEntries: Int
+
+    init(maxBytes: Int = 4 * 1_024 * 1_024, maxEntries: Int = 512) {
+        self.maxBytes = max(0, maxBytes)
+        self.maxEntries = max(0, maxEntries)
+    }
+
+    var stats: (entries: Int, bytes: Int, hits: Int, misses: Int) {
+        lock.withLock { (entries.count, retainedBytes, hits, misses) }
+    }
+
+    func clear() {
+        lock.withLock {
+            entries.removeAll()
+            accessClock = 0
+            retainedBytes = 0
+            hits = 0
+            misses = 0
+        }
+    }
+
+    private static func referenceBytes(_ reference: CompanionContentReference) -> Int {
+        switch reference {
+        case .image(let value), .file(let value), .link(let value), .localImage(let value):
+            value.utf8.count
+        }
+    }
+
+    private static func sameReferences(_ lhs: [CompanionContentReference], _ rhs: [CompanionContentReference]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        for (a, b) in zip(lhs, rhs) {
+            switch (a, b) {
+            case (.image(let x), .image(let y)),
+                 (.file(let x), .file(let y)),
+                 (.link(let x), .link(let y)),
+                 (.localImage(let x), .localImage(let y)):
+                guard x.utf8.elementsEqual(y.utf8) else { return false }
+            default:
+                return false
+            }
+        }
+        return true
+    }
+
+    func references(key: String, text: String, images: [CompanionContentReference], streaming: Bool,
+                    compute: () -> [CompanionContentReference]) -> [CompanionContentReference] {
+        if let cached = lock.withLock({ () -> [CompanionContentReference]? in
+            guard var existing = entries[key],
+                  existing.text.utf8.count == text.utf8.count,
+                  existing.text.utf8.elementsEqual(text.utf8),
+                  Self.sameReferences(existing.images, images) else { return nil }
+            accessClock &+= 1
+            existing.lastAccess = accessClock
+            existing.streaming = streaming
+            entries[key] = existing
+            hits += 1
+            return existing.references
+        }) {
+            return cached
+        }
+        let computed = compute()
+        let cost = key.utf8.count + text.utf8.count
+            + images.reduce(0) { $0 + Self.referenceBytes($1) }
+            + computed.reduce(0) { $0 + Self.referenceBytes($1) }
+        lock.withLock {
+            misses += 1
+            if let old = entries.removeValue(forKey: key) {
+                retainedBytes -= old.cost
+            }
+            guard maxEntries > 0, cost <= maxBytes else { return }
+            while !entries.isEmpty && (entries.count >= maxEntries || retainedBytes + cost > maxBytes) {
+                let nonStreamingVictim = entries.lazy
+                    .filter { !$0.value.streaming }
+                    .min { $0.value.lastAccess < $1.value.lastAccess }?.key
+                let victim = nonStreamingVictim ?? entries.min { $0.value.lastAccess < $1.value.lastAccess }?.key
+                guard let oldest = victim else { break }
+                retainedBytes -= entries.removeValue(forKey: oldest)?.cost ?? 0
+            }
+            if entries.count < maxEntries && retainedBytes + cost <= maxBytes {
+                accessClock &+= 1
+                entries[key] = Entry(text: text, images: images, references: computed,
+                                     streaming: streaming, cost: cost, lastAccess: accessClock)
+                retainedBytes += cost
+            }
+        }
+        return computed
     }
 }
 

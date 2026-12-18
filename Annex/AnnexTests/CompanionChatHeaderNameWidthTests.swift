@@ -61,7 +61,7 @@ private struct HeaderNameRoot: View {
                     .environment(\.scenePhase, .active))
             window.makeKeyAndVisible()
             defer { window.isHidden = true; window.rootViewController = nil }
-            try await Task.sleep(for: .milliseconds(500))
+            try await waitForRootBar(window, width: width)
             route.path = [1]
 
             let header = try await settledHeader(window)
@@ -79,6 +79,24 @@ private struct HeaderNameRoot: View {
                 XCTAssertTrue(frame.minX >= -0.5 && frame.maxX <= width + 0.5, "\(width): inside the bar, \(frame)")
             }
         }
+    }
+
+    /// Waits for the root `NavigationStack` bar ("Agents") to mount at the requested width before pushing (#1235).
+    private func waitForRootBar(_ window: UIWindow, width: CGFloat) async throws {
+        func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while ContinuousClock.now < deadline {
+            window.layoutIfNeeded()
+            if let bar = all(window).compactMap({ $0 as? UINavigationBar }).first,
+               bar.topItem?.title == "Agents",
+               abs(bar.bounds.width - width) <= 1,
+               (bar.delegate as? UINavigationController)?.transitionCoordinator == nil {
+                return
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTFail("Root navigation bar for width \(width) never mounted")
+        throw URLError(.timedOut)
     }
 
     /// The header once the push has finished and nothing has moved for 1.5 s, past the header's own settling delay.

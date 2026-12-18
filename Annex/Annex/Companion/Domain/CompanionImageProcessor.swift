@@ -62,20 +62,24 @@ enum CompanionImageProcessor {
         throw Failure.tooLarge
     }
 
-    /// Processes several images off the main thread. `problem` describes any that couldn't be added, counting
-    /// `alreadyFailed` items whose bytes never loaded.
-    static func processAll(_ sources: [Data], limits: CompanionAttachmentLimits, alreadyFailed: Int = 0) async -> (images: [CompanionImageAttachment], problem: String?) {
-        // Decoding and re-encoding full-size photos stays off the main thread.
-        let results = await Task.detached(priority: .userInitiated) {
-            sources.map { data in Result<CompanionImageAttachment, Error>(catching: { try process(data, limits: limits) }) }
-        }.value
-        let failures = results.compactMap { result -> Error? in if case .failure(let error) = result { error } else { nil } }
+    /// Loads and processes one source at a time, so only one original is in memory (#833). A nil load is unreadable.
+    @MainActor static func processAll<Source>(_ sources: [Source], limits: CompanionAttachmentLimits,
+                                              load: @MainActor (Source) async -> Data?) async -> (images: [CompanionImageAttachment], problem: String?) {
+        var images: [CompanionImageAttachment] = []
+        var failures: [Error] = []
+        var unreadable = 0
+        for source in sources {
+            guard let data = await load(source) else { unreadable += 1; continue }
+            // Decoding and re-encoding full-size photos stays off the main thread.
+            do { images.append(try await Task.detached(priority: .userInitiated) { try process(data, limits: limits) }.value) }
+            catch { failures.append(error) }
+        }
         var problem: String?
-        if let failure = failures.first ?? (alreadyFailed > 0 ? Failure.unreadable : nil) {
-            let count = failures.count + alreadyFailed
+        if let failure = failures.first ?? (unreadable > 0 ? Failure.unreadable : nil) {
+            let count = failures.count + unreadable
             problem = count == 1 ? failure.localizedDescription : "\(count) images couldn't be added. \(failure.localizedDescription)"
         }
-        return (results.compactMap { try? $0.get() }, problem)
+        return (images, problem)
     }
 
     private static func encode(_ image: CGImage, mimeType: String, quality: Double) throws -> Data {

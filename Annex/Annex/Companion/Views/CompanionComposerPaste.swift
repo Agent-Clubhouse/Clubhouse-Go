@@ -12,6 +12,8 @@ struct CompanionComposerPasteHook: UIViewRepresentable {
     var dismissKeyboard: (@MainActor () -> Void)? = nil
     var selectionRestoration: SelectionRestoration? = nil
     var returnActions: ReturnActions? = nil
+    /// When true (e.g. mid-call Dispatcher Chat lock), refuses image/text paste, drop, and hardware Return.
+    var isDisabled = false
 
     struct SelectionRestoration {
         let draft: String
@@ -25,7 +27,7 @@ struct CompanionComposerPasteHook: UIViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(handle: handle, dismissKeyboard: dismissKeyboard, returnActions: returnActions)
+        Coordinator(handle: handle, dismissKeyboard: dismissKeyboard, returnActions: returnActions, isDisabled: isDisabled)
     }
 
     func makeUIView(context: Context) -> HookView {
@@ -38,6 +40,7 @@ struct CompanionComposerPasteHook: UIViewRepresentable {
         context.coordinator.handle = handle
         context.coordinator.dismissKeyboard = dismissKeyboard
         context.coordinator.returnActions = returnActions
+        context.coordinator.isDisabled = isDisabled
         view.selectionRestoration = selectionRestoration
         view.attach()
     }
@@ -48,25 +51,32 @@ struct CompanionComposerPasteHook: UIViewRepresentable {
         var handle: @MainActor ([NSItemProvider]) async -> [Bool]
         var dismissKeyboard: (@MainActor () -> Void)?
         var returnActions: ReturnActions?
+        var isDisabled = false
         var returnKey = CompanionComposerReturnKey()
         var handlingHardwareReturn = false
         var pasting = false
         private var pending: [UITextPasteItem] = []
 
         init(handle: @escaping @MainActor ([NSItemProvider]) async -> [Bool], dismissKeyboard: (@MainActor () -> Void)?,
-             returnActions: ReturnActions? = nil) {
+             returnActions: ReturnActions? = nil, isDisabled: Bool = false) {
             self.handle = handle
             self.dismissKeyboard = dismissKeyboard
             self.returnActions = returnActions
+            self.isDisabled = isDisabled
         }
 
         /// UIKit asks about every item of one drop in a row, so they are handled together on the next turn.
         func textPasteConfigurationSupporting(_ supporting: any UITextPasteConfigurationSupporting, transform item: UITextPasteItem) {
+            guard !isDisabled else { item.setNoResult(); return }
             pending.append(item)
             guard pending.count == 1 else { return }
             Task { @MainActor in
                 let items = pending
                 pending = []
+                guard !isDisabled else {
+                    for item in items { item.setNoResult() }
+                    return
+                }
                 let used = await handle(items.map(\.itemProvider))
                 for (index, item) in items.enumerated() {
                     if index < used.count && used[index] { item.setNoResult() } else { await Self.insertPlainText(item) }
@@ -124,6 +134,11 @@ struct CompanionComposerPasteHook: UIViewRepresentable {
                 if textView.selectedRange != initialSelection { restoredSelection = true }
                 if textView.markedTextRange != nil { restoredSelection = true }
                 CompanionImagePaste.register(textView, coordinator)
+                // SwiftUI `.disabled(true)` on a vertical TextField does not always set `UITextView.isEditable = false`
+                // on iOS 26; sync editability directly so keyboard/paste/VoiceOver edits are blocked while locked.
+                let shouldBeEditable = !coordinator.isDisabled
+                if textView.isEditable != shouldBeEditable { textView.isEditable = shouldBeEditable }
+                if coordinator.isDisabled, textView.isFirstResponder { textView.resignFirstResponder() }
                 if let window { Self.matchKeyboard(textView, to: window.traitCollection.userInterfaceStyle) }
                 // iOS 26's vertical TextField ignores non-empty TextSelection writes, even after focus.
                 // Restore once, only after the native field contains the byte-identical saved draft.
@@ -275,10 +290,17 @@ struct CompanionComposerPasteHook: UIViewRepresentable {
         guard let method = class_getInstanceMethod(type, selector) else { return }
         let original = unsafeBitCast(method_getImplementation(method), to: Function.self)
         let block: @convention(block) (AnyObject, Selector, Any?) -> Bool = { object, action, sender in
-            if let textView = object as? UITextView, MainActor.assumeIsolated({ coordinator(for: textView) != nil }) {
+            if let textView = object as? UITextView, let coordinator = MainActor.assumeIsolated({ coordinator(for: textView) }) {
                 if formatting.contains(action) { return false }
-                // Only detection such as `hasImages` works on another app's pasteboard before the person pastes.
-                if action == #selector(UIResponder.paste(_:)), MainActor.assumeIsolated({ textView.isEditable && UIPasteboard.general.hasImages }) { return true }
+                if action == #selector(UIResponder.paste(_:)) {
+                    let decision: Bool? = MainActor.assumeIsolated {
+                        if coordinator.isDisabled { return false }
+                        // Only detection such as `hasImages` works on another app's pasteboard before the person pastes.
+                        if textView.isEditable && UIPasteboard.general.hasImages { return true }
+                        return nil
+                    }
+                    if let decision { return decision }
+                }
             }
             return original(object, selector, action, sender)
         }
@@ -292,7 +314,9 @@ struct CompanionComposerPasteHook: UIViewRepresentable {
         let original = unsafeBitCast(method_getImplementation(method), to: Function.self)
         let block: @convention(block) (AnyObject, Any?) -> Void = { object, sender in
             let handled = MainActor.assumeIsolated { () -> Bool in
-                guard let textView = object as? UITextView, let coordinator = coordinator(for: textView), UIPasteboard.general.hasImages else { return false }
+                guard let textView = object as? UITextView, let coordinator = coordinator(for: textView) else { return false }
+                if coordinator.isDisabled || !textView.isEditable { return true }
+                guard UIPasteboard.general.hasImages else { return false }
                 // Reading the pasteboard here is the person's own paste, so iOS doesn't ask for permission.
                 let providers = UIPasteboard.general.itemProviders
                 let images = providers.filter { CompanionPastedImages.imageType(in: $0.registeredTypeIdentifiers) != nil }
@@ -356,7 +380,7 @@ struct CompanionComposerPasteHook: UIViewRepresentable {
                         guard isReturn(press), let key = press.key else { return true }
                         let physicalKey: CompanionComposerReturnKey.Key = key.keyCode == .keypadEnter ? .keypadEnter : .returnOrEnter
                         if selector != selectors[0] { return coordinator.returnKey.ended(key: physicalKey) }
-                        guard textView.isFirstResponder, textView.isEditable, textView.isUserInteractionEnabled else { return true }
+                        guard !coordinator.isDisabled, textView.isFirstResponder, textView.isEditable, textView.isUserInteractionEnabled else { return true }
                         let modifiers = key.modifierFlags.subtracting([.alphaShift, .numericPad])
                         switch coordinator.returnKey.began(key: physicalKey, shift: modifiers.contains(.shift),
                             otherModifiers: !modifiers.subtracting(.shift).isEmpty,

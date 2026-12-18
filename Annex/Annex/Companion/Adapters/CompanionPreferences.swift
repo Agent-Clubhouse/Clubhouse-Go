@@ -34,7 +34,13 @@ import UIKit
     /// The system's name for this phone (overridable in tests). Without the user-assigned-device-name entitlement iOS reports only "iPhone".
     let systemDeviceName: String
 
-    var lastTab: CompanionTab { didSet { defaults.set(lastTab.rawValue, forKey: Key.lastTab) } }
+    var lastTab: CompanionTab {
+        didSet {
+            if oldValue != lastTab || defaults.string(forKey: Key.lastTab) != lastTab.rawValue {
+                defaults.set(lastTab.rawValue, forKey: Key.lastTab)
+            }
+        }
+    }
     /// Last three distinct agents opened on this device, newest first. No transcript is retained here.
     private(set) var recentAgents: [CompanionTarget] {
         didSet { defaults.set(try? JSONEncoder().encode(recentAgents), forKey: Key.recentAgents) }
@@ -60,6 +66,7 @@ import UIKit
         set {
             // Sanitize before mutating storage; an observed didSet must not call its own setter.
             let next = newValue?.map { clearedAppearanceHostIDs.contains($0.id) ? $0.clearingAppearance : $0 }
+            guard next != savedDispatcherDesktops else { return }
             savedDispatcherDesktops = next
             defaults.set(try? JSONEncoder().encode(next), forKey: Key.dispatcherDesktops)
         }
@@ -67,9 +74,9 @@ import UIKit
     var projectSort: CompanionProjectSort { didSet { defaults.set(projectSort.rawValue, forKey: Key.projectSort) } }
     var projectOrder: [String] { didSet { defaults.set(projectOrder, forKey: Key.projectOrder) } }
     /// The desktop you last opened an agent on. Screens that span desktops take its theme.
-    var lastHostID: String? { didSet { defaults.set(lastHostID, forKey: Key.lastHost) } }
+    var lastHostID: String? { didSet { if oldValue != lastHostID { defaults.set(lastHostID, forKey: Key.lastHost) } } }
     /// Dispatch restores independently of the most recent Home/search agent.
-    var lastDispatcherHostID: String? { didSet { defaults.set(lastDispatcherHostID, forKey: Key.lastDispatcherHost) } }
+    var lastDispatcherHostID: String? { didSet { if oldValue != lastDispatcherHostID { defaults.set(lastDispatcherHostID, forKey: Key.lastDispatcherHost) } } }
     /// What desktops call this phone, as typed. Starts as the system name and is saved once edited.
     var deviceName: String { didSet { defaults.set(deviceName, forKey: Key.deviceName) } }
     /// Projects pinned to the top of Home, by `CompanionProjectEntry.orderKey`.
@@ -214,10 +221,23 @@ import UIKit
         return hosts.first { $0.id == hostID }?.theme ?? hostID.flatMap { cachedAppearances[$0]?.theme } ?? .clubhouse
     }
 
+    func theme(forHost hostID: String?, metadata: CompanionHostMetadata?) -> CompanionDesktopTheme {
+        if let hostID, let cached = cachedAppearances[hostID], metadata?.connection != .connected { return cached.theme }
+        return metadata?.theme ?? hostID.flatMap { cachedAppearances[$0]?.theme } ?? .clubhouse
+    }
+
     /// The theme for screens that cover every desktop.
     func sharedTheme(hosts: [CompanionHost]) -> CompanionDesktopTheme {
         let preferred = lastTab == .dispatcher ? (lastDispatcherHostID ?? lastHostID) : lastHostID
         let host = preferred.flatMap { id in hosts.contains(where: { $0.id == id }) || cachedAppearances[id] != nil ? id : nil } ?? hosts.first?.id
         return theme(forHost: host, hosts: hosts)
+    }
+
+    func sharedTheme(hostThemes: [CompanionHostThemeEntry]) -> CompanionDesktopTheme {
+        let preferred = lastTab == .dispatcher ? (lastDispatcherHostID ?? lastHostID) : lastHostID
+        let hostID = preferred.flatMap { id in hostThemes.contains(where: { $0.id == id }) || cachedAppearances[id] != nil ? id : nil } ?? hostThemes.first?.id
+        if let hostID, let cached = cachedAppearances[hostID],
+           !hostThemes.contains(where: { $0.id == hostID && $0.isConnected }) { return cached.theme }
+        return hostThemes.first { $0.id == hostID }?.theme ?? hostID.flatMap { cachedAppearances[$0]?.theme } ?? .clubhouse
     }
 }

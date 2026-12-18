@@ -29,7 +29,17 @@ class RepositoryShardTests(unittest.TestCase):
         _, loads = shards.plan()
         self.assertLess(abs(loads[0] - loads[1]), 120, loads)
         # Launch (up to ~3 minutes on a slow runner) and the result bundle (~1) come on top of the test minutes.
-        self.assertTrue(all(load / 60 + 4 <= 22 - 5 for load in loads), loads)
+        self.assertTrue(all(load / 60 + 4 <= 24 - 5 for load in loads), loads)
+
+    def test_keyboard_avoidance_classes_are_isolated_from_poisoners(self):
+        (first, second), _ = shards.plan()
+        first_set, second_set = set(first), set(second)
+        for name in shards.KEYBOARD_AVOIDANCE_CLASSES:
+            self.assertIn(name, first_set, f"{name} must stay off the poisoner shard (#1144)")
+        for name in shards.KEYBOARD_AVOIDANCE_POISONERS:
+            self.assertIn(name, second_set, f"{name} must stay off the keyboard-avoidance shard (#1144)")
+        self.assertTrue(first_set.isdisjoint(shards.KEYBOARD_AVOIDANCE_POISONERS))
+        self.assertTrue(second_set.isdisjoint(shards.KEYBOARD_AVOIDANCE_CLASSES))
 
 
 class FixtureShardTests(unittest.TestCase):

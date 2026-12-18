@@ -57,10 +57,57 @@ struct CompanionReadingPositionTests {
                              frameContentHeight: nil, proposedOffset: nil) == .finish(.navigation))
         #expect(changed.next(now: CompanionReadingRestoration.maximumDuration, revision: revision,
                              followsLatest: false, metrics: nil, frameContentHeight: nil,
+                             proposedOffset: nil) == .wait,
+                "Pre-layout waiting uses maximumLayoutWait before the post-layout delivery budget starts")
+        #expect(changed.next(now: CompanionReadingRestoration.maximumLayoutWait, revision: revision,
+                             followsLatest: false, metrics: nil, frameContentHeight: nil,
                              proposedOffset: nil) == .finish(.exhausted))
         changed.outcome = .touch
         #expect(changed.next(now: 0, revision: revision, followsLatest: false, metrics: atEnd,
                              frameContentHeight: 1_000, proposedOffset: 400) == .finish(.touch))
+    }
+
+    /// #1208: pre-layout waiting is bounded by `maximumLayoutWait`; the 2 s `maximumDuration`
+    /// delivery window starts when layout is first ready, and pre-layout touch cancels without jumping.
+    @Test func delayedLayoutUsesPreLayoutCeilingAndStartsDeliveryWindowOnReadiness() {
+        let revision = UUID()
+        let metrics = CompanionScrollMetrics(offset: 0, contentHeight: 6_000, containerHeight: 700)
+        // (a) Layout ready at 2.9 s -> attempt 1 fires and restores.
+        var delayed = CompanionReadingRestoration(revision: revision, startedAt: 0)
+        #expect(delayed.next(now: 2.5, revision: revision, followsLatest: false,
+                             metrics: metrics, frameContentHeight: 5_000, proposedOffset: 1_200) == .wait)
+        #expect(delayed.deliveryStartedAt == nil && delayed.attempts == 0)
+        #expect(delayed.next(now: 2.9, revision: revision, followsLatest: false,
+                             metrics: metrics, frameContentHeight: 6_000, proposedOffset: 1_200) == .scroll(1_200))
+        #expect(delayed.deliveryStartedAt == 2.9 && delayed.attempts == 1)
+        let arrived = CompanionScrollMetrics(offset: 1_200, contentHeight: 6_000, containerHeight: 700)
+        #expect(delayed.next(now: 3.0, revision: revision, followsLatest: false,
+                             metrics: arrived, frameContentHeight: 6_000, proposedOffset: 1_200) == .finish(.arrived))
+        // (b) Layout never ready -> exhausts at maximumLayoutWait.
+        var neverReady = CompanionReadingRestoration(revision: revision, startedAt: 0)
+        #expect(neverReady.next(now: CompanionReadingRestoration.maximumLayoutWait - 0.01, revision: revision,
+                                followsLatest: false, metrics: nil, frameContentHeight: nil, proposedOffset: nil) == .wait)
+        #expect(neverReady.next(now: CompanionReadingRestoration.maximumLayoutWait, revision: revision,
+                                followsLatest: false, metrics: nil, frameContentHeight: nil, proposedOffset: nil) == .finish(.exhausted))
+        #expect(neverReady.attempts == 0)
+        // (c) Touch before layout is ready -> .touch with no later jump.
+        var touched = CompanionReadingRestoration(revision: revision, startedAt: 0)
+        #expect(touched.next(now: 0.2, revision: revision, followsLatest: false,
+                             metrics: nil, frameContentHeight: nil, proposedOffset: nil) == .wait)
+        touched.outcome = .touch
+        #expect(touched.next(now: 2.9, revision: revision, followsLatest: false,
+                             metrics: metrics, frameContentHeight: 6_000, proposedOffset: 1_200) == .finish(.touch))
+        #expect(touched.attempts == 0)
+        // (d) Layout ready at 2.9 s, then 2 s delivery budget exhausts at 2.9 + maximumDuration.
+        var stalledDelivery = CompanionReadingRestoration(revision: revision, startedAt: 0)
+        #expect(stalledDelivery.next(now: 2.9, revision: revision, followsLatest: false,
+                                     metrics: metrics, frameContentHeight: 6_000, proposedOffset: 1_200) == .scroll(1_200))
+        #expect(stalledDelivery.next(now: 2.9 + CompanionReadingRestoration.maximumDuration - 0.01, revision: revision,
+                                     followsLatest: false, metrics: metrics, frameContentHeight: 6_000,
+                                     proposedOffset: 1_200) == .scroll(1_200))
+        #expect(stalledDelivery.next(now: 2.9 + CompanionReadingRestoration.maximumDuration, revision: revision,
+                                     followsLatest: false, metrics: metrics, frameContentHeight: 6_000,
+                                     proposedOffset: 1_200) == .finish(.exhausted))
     }
 
     @Test @MainActor func bookmarkOwnsOneViewportWhileGeometryResetsOnUnmount() {

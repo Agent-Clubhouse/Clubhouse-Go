@@ -81,7 +81,8 @@ enum CompanionMessageRouting {
     }
     static func parseRoutedText(_ text: String) -> [CompanionRoutedMessagePart] { splitCoalesced(text).map(parseSection) }
     static func display(source: String?, text: String, routed: [CompanionRoutedMessagePart] = []) -> CompanionMessageDisplay {
-        if source == nil || source == "user" || source == "annex" { return .you(text) }
+        // What the person typed or spoke aloud is theirs. Display only: it grants nothing.
+        if source == nil || source == "user" || source == "annex" || source == "voice" { return .you(text) }
         if !routed.isEmpty { return .others(routed.map(shown)) }
         if source == "system" { return .others([.init(fromClubhouse: true, text: text)]) }
         if source == "group_project" { return .others([.init(text: text)]) }
@@ -171,6 +172,26 @@ struct CompanionSenderResolver: Sendable, Equatable {
               let machine = address.machine, let machineName = machineNames[machine] else { return sender.name }
         return Self.name(sender.name, on: machineName)
     }
+    /// Projects this resolver to only the sender IDs and names actually referenced by settled rows so
+    /// unrelated bystander or helper updates in `store.hosts` do not rebuild the settled hosting controller.
+    func scoped(agentIDs: Set<String>, names: Set<String>) -> CompanionSenderResolver {
+        guard !agentIDs.isEmpty || !names.isEmpty else { return CompanionSenderResolver(agents: []) }
+        var result = CompanionSenderResolver(agents: [])
+        result.hostID = hostID
+        for rawID in agentIDs where !rawID.isEmpty {
+            let address = AnnexAgentAddress(parsing: rawID)
+            if let hostID, address.isElsewhere(than: hostID) {
+                if let entry = remote[address.formatted] { result.remote[address.formatted] = entry }
+                if let machine = address.machine, let name = machineNames[machine] { result.machineNames[machine] = name }
+            } else if let entry = byID[address.agentID] {
+                result.byID[address.agentID] = entry
+            }
+        }
+        for name in names {
+            if let entry = uniqueNames[name] { result.uniqueNames[name] = entry }
+        }
+        return result
+    }
     private static func name(_ name: String, on machine: String) -> String {
         machine.isEmpty || name.hasSuffix(" on \(machine)") ? name : "\(name) on \(machine)"
     }
@@ -181,19 +202,31 @@ struct CompanionSenderResolver: Sendable, Equatable {
     // ARC-only teardown; reviewed in docs/isolated-deinit.md.
     nonisolated deinit {}
     private var parts: [String: CompanionPartExpansion] = [:]
+    private(set) var layoutVersion: UInt64 = 0
     func part(messageID: String, index: Int) -> CompanionPartExpansion {
         state(key: "\(messageID):sent:\(index)")
     }
     func state(key: String) -> CompanionPartExpansion {
         if let part = parts[key] { return part }
-        let part = CompanionPartExpansion(); parts[key] = part; return part
+        let part = CompanionPartExpansion(owner: self); parts[key] = part; return part
+    }
+    func recordLayoutChange() {
+        layoutVersion &+= 1
     }
 }
 
 @MainActor @Observable final class CompanionPartExpansion {
     // ARC-only teardown; reviewed in docs/isolated-deinit.md.
     nonisolated deinit {}
-    var open: Bool?
+    @ObservationIgnored private weak var owner: CompanionTranscriptExpansion? = nil
+    var open: Bool? = nil {
+        didSet {
+            if open != oldValue { owner?.recordLayoutChange() }
+        }
+    }
+    init(owner: CompanionTranscriptExpansion? = nil) {
+        self.owner = owner
+    }
     /// Replies start readable; a deliberate collapse survives scrolling and refreshed snapshots.
     func isOpen(for text: String) -> Bool { open ?? true }
 }
