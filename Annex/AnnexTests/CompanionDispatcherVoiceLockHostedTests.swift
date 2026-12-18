@@ -114,12 +114,14 @@ import ClubhouseTransport
             if snapshot.target == target { latestSnapshot = snapshot }
         }
 
+        let priorPasteboardItems = UIPasteboard.general.items
         let (window, previous) = try makeKeyWindow()
         window.rootViewController = UIHostingController(rootView: NavigationStack {
             CompanionConversationView(store: store, agent: agent)
         }.environment(\.scenePhase, .active))
         window.makeKeyAndVisible()
         defer {
+            UIPasteboard.general.items = priorPasteboardItems
             CompanionConversationComposer.VoiceLockProbe.onRender = oldProbe
             window.isHidden = true
             window.rootViewController = nil
@@ -395,6 +397,109 @@ import ClubhouseTransport
                        "Non-Dispatcher composer must ignore Dispatcher voiceCallActive toggles")
         XCTAssertEqual(counts["\(workerTarget.agentID):settled-section", default: 0], 0,
                        "Non-Dispatcher settled transcript must ignore Dispatcher voiceCallActive toggles")
+    }
+
+    // MARK: - 5. Failed Row Retry State Updates Cleanly in Settled & Tail Sections
+
+    func testFailedMessageRowInSettledAndTailUpdatesCanRetryWhenVoiceCallActiveToggles() async throws {
+        let service = CompanionPreviewService(showsDispatcher: true)
+        let store = CompanionStore(service: service)
+        let dispatcherTarget = CompanionPreviewService.dispatcherTarget
+        store.apply(.hosts(makeHosts(voiceCallActive: false)))
+        await store.load(dispatcherTarget)
+        let dispatcher = try XCTUnwrap(store.agent(for: dispatcherTarget))
+
+        var settled: [CompanionTimelineItem] = (0..<8).map { index in
+            if index == 2 {
+                return .message(.init(
+                    id: "voice-failed-settled",
+                    role: .user,
+                    text: "Settled failed message",
+                    delivery: .failed("Offline"),
+                    clientCommandID: "cmd-settled-failed"
+                ))
+            }
+            return .message(.init(
+                id: "voice-ok-settled-\(index)",
+                role: index.isMultiple(of: 2) ? .user : .assistant,
+                text: "Settled item \(index)"
+            ))
+        }
+        let tailFailed = CompanionTimelineItem.message(.init(
+            id: "voice-failed-tail",
+            role: .user,
+            text: "Tail failed message",
+            delivery: .failed("Offline"),
+            clientCommandID: "cmd-tail-failed"
+        ))
+        settled.append(tailFailed)
+        store.apply(.timeline(dispatcherTarget, items: settled, sequence: 10_000, reset: true, sessionID: "voice-failed-iso"))
+
+        var messageCounts: [String: Int] = [:]
+        var settledSectionCount = 0
+        let oldMessage = CompanionConversationBuildProbe.recordMessage
+        let oldSettled = CompanionConversationBuildProbe.recordSettledSection
+        CompanionConversationBuildProbe.recordMessage = { messageCounts[$0, default: 0] += 1 }
+        CompanionConversationBuildProbe.recordSettledSection = { target, _ in
+            if target == dispatcherTarget { settledSectionCount += 1 }
+        }
+
+        let (window, previous) = try makeKeyWindow()
+        window.rootViewController = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: dispatcher)
+        }.environment(\.scenePhase, .active))
+        window.makeKeyAndVisible()
+        defer {
+            CompanionConversationBuildProbe.recordMessage = oldMessage
+            CompanionConversationBuildProbe.recordSettledSection = oldSettled
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+            store.stop()
+        }
+
+        try await HostedHeaderSettlement.wait(in: window, target: dispatcherTarget, title: dispatcher.displayName) {
+            settledSectionCount + messageCounts.values.reduce(0, +)
+        }
+        try await pump(window, cycles: 25)
+        XCTAssertGreaterThan(settledSectionCount, 0)
+        XCTAssertGreaterThan(messageCounts["voice-failed-settled", default: 0], 0)
+        XCTAssertGreaterThan(messageCounts["voice-failed-tail", default: 0], 0)
+
+        // Toggle voiceCallActive false -> true: canRetry flips true -> false.
+        // Only the failed rows (settled + tail) should update; non-failed settled rows must stay at 0 redraws.
+        messageCounts = [:]
+        settledSectionCount = 0
+        store.apply(.hosts(makeHosts(voiceCallActive: true)))
+        try await pump(window, cycles: 20)
+
+        XCTAssertFalse(store.canSend(dispatcherTarget))
+        XCTAssertGreaterThan(settledSectionCount, 0, "Settled section with a failed message must update when canRetry changes")
+        XCTAssertGreaterThan(messageCounts["voice-failed-settled", default: 0], 0,
+                             "Failed settled row must update its canRetry state when voiceCallActive engages")
+        XCTAssertGreaterThan(messageCounts["voice-failed-tail", default: 0], 0,
+                             "Failed tail row must update its canRetry state when voiceCallActive engages")
+        for index in 0..<8 where index != 2 {
+            XCTAssertEqual(messageCounts["voice-ok-settled-\(index)", default: 0], 0,
+                           "Non-failed settled row \(index) must not redraw when only canRetry changes")
+        }
+
+        // Toggle voiceCallActive true -> false: canRetry flips false -> true cleanly.
+        messageCounts = [:]
+        settledSectionCount = 0
+        store.apply(.hosts(makeHosts(voiceCallActive: false)))
+        try await pump(window, cycles: 20)
+
+        XCTAssertTrue(store.canSend(dispatcherTarget))
+        XCTAssertGreaterThan(settledSectionCount, 0, "Settled section with a failed message must update when canRetry re-enables")
+        XCTAssertGreaterThan(messageCounts["voice-failed-settled", default: 0], 0,
+                             "Failed settled row must update its canRetry state when voiceCallActive clears")
+        XCTAssertGreaterThan(messageCounts["voice-failed-tail", default: 0], 0,
+                             "Failed tail row must update its canRetry state when voiceCallActive clears")
+        for index in 0..<8 where index != 2 {
+            XCTAssertEqual(messageCounts["voice-ok-settled-\(index)", default: 0], 0,
+                           "Non-failed settled row \(index) must not redraw when only canRetry re-enables")
+        }
     }
 }
 

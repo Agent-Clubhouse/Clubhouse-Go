@@ -102,6 +102,9 @@ import ClubhouseTransport
     /// Whether a live Dispatcher voice call is starting or active per host (`dispatcher.voiceCallActive`).
     /// Cleared on disconnect, `dropDispatcher`, and host teardown so a stale lock can never stick.
     private var dispatcherVoiceCallActive: [String: Bool] = [:]
+    /// Monotonic per-host sequence bumped whenever `dispatcherVoiceCallActive` is updated or cleared,
+    /// so an in-flight capabilities read or initial `connectCaps` cannot clobber a newer WebSocket event.
+    private var dispatcherVoiceUpdateSequence: [String: UInt64] = [:]
     /// Hosts whose snapshot says `ptyHost.platform == "win32"`, for matching content roots.
     private var windowsHosts: Set<String> = []
     /// Lightweight references from the last complete snapshot; REST catalog refreshes reuse these.
@@ -1512,6 +1515,7 @@ import ClubhouseTransport
         dispatcherCatalog.removeValue(forKey: hostID)
         dispatcherEnabled.removeValue(forKey: hostID)
         dispatcherVoiceCallActive.removeValue(forKey: hostID)
+        dispatcherVoiceUpdateSequence.removeValue(forKey: hostID)
         requestedUpdateVersions.removeValue(forKey: hostID)
         appUpdateCheckRevisions = appUpdateCheckRevisions.filter { $0.key.hostID != hostID }
         snapshotEpochs.removeValue(forKey: hostID)
@@ -1556,6 +1560,7 @@ import ClubhouseTransport
         appUpdateCheckRevisions.removeAll()
         resolvedGrantRequests.removeAll()
         dispatcherVoiceCallActive.removeAll()
+        dispatcherVoiceUpdateSequence.removeAll()
         for id in hosts.keys {
             hosts[id]?.dispatcher?.voiceCallActive = false
             hosts[id]?.canUpdateApp = false
@@ -1617,6 +1622,7 @@ import ClubhouseTransport
         hosts[hostID]?.groupProjectsError = nil
         clearFullReviews(hostID: hostID)
         invalidateProjectionReads(hostID: hostID)
+        clearDispatcherVoiceCallActive(hostID: hostID)
         streamDiagnostics.disconnect(hostID: hostID)
         eventGenerations.removeValue(forKey: hostID)
         eventTasks.removeValue(forKey: hostID)?.cancel()
@@ -1830,6 +1836,7 @@ import ClubhouseTransport
         cancelRefresh(hostID: hostID)
         clearFullReviews(hostID: hostID)
         invalidateProjectionReads(hostID: hostID)
+        clearDispatcherVoiceCallActive(hostID: hostID)
         streamDiagnostics.disconnect(hostID: hostID)
         beginSynchronizing(hostID: hostID)
         needsCatchUp.insert(hostID)
@@ -2274,6 +2281,8 @@ import ClubhouseTransport
         let readToken = historyReadTokens[hostID]
         let hostToken = projectionOrder[hostID]?.token
         var refreshToken = hostToken
+        let voiceSeqBeforeRead = dispatcherVoiceUpdateSequence[hostID] ?? 0
+        let priorEpoch = capabilities[hostID]?.epoch
         do {
             // A connection's first pass reuses the document the connect itself just read (#1097).
             let connectCaps: AnnexJSON?
@@ -2393,8 +2402,17 @@ import ClubhouseTransport
                 hosts[hostID]?.terminal = Self.terminalSupport(newCapabilities)
                 if let dispatcher = newCapabilities?.dispatcher, newCapabilities?.supportsDispatcher == true {
                     dispatcherEnabled[hostID] = dispatcher.enabled
-                    dispatcherVoiceCallActive[hostID] = dispatcher.voiceCallActive
-                    if !dispatcher.enabled { dropDispatcher(hostID: hostID) }
+                    if !dispatcher.enabled {
+                        dropDispatcher(hostID: hostID)
+                    } else if connectCaps != nil {
+                        if dispatcherVoiceCallActive[hostID] == nil,
+                           (dispatcherVoiceUpdateSequence[hostID] ?? 0) == voiceSeqBeforeRead {
+                            dispatcherVoiceCallActive[hostID] = dispatcher.voiceCallActive
+                        }
+                    } else if (dispatcherVoiceUpdateSequence[hostID] ?? 0) == voiceSeqBeforeRead
+                                || priorEpoch != newCapabilities?.epoch {
+                        dispatcherVoiceCallActive[hostID] = dispatcher.voiceCallActive
+                    }
                     if hosts[hostID]?.dispatcher != nil {
                         hosts[hostID]?.dispatcher = dispatcherState(hostID: hostID, icons: iconCatalog[hostID]?.agents, meta: nil)
                     }
@@ -3781,7 +3799,7 @@ import ClubhouseTransport
         let value = dispatcherCatalog[hostID]
         guard base != nil || value != nil else { return hosts[hostID]?.dispatcher }
         let enabled = dispatcherEnabled[hostID] ?? base?.enabled ?? false
-        let voiceCallActive = enabled && (dispatcherVoiceCallActive[hostID] ?? base?.voiceCallActive ?? false)
+        let voiceCallActive = enabled && (dispatcherVoiceCallActive[hostID] ?? false)
         var state = CompanionDispatcher(enabled: enabled, newLayout: base?.newLayout ?? true,
                                         projectID: value?["projectId"]?.string ?? value?["agent"]?["projectId"]?.string ?? base?.projectID ?? CompanionDispatcher.defaultProjectID,
                                         canToggle: caps?.supportsDispatcherToggle == true,
@@ -3810,6 +3828,7 @@ import ClubhouseTransport
         let resolved = enabled ?? dispatcherEnabled[hostID] ?? capabilities[hostID]?.dispatcher?.enabled ?? false
         // Older desktops omit voiceCallActive; default cleanly to false rather than retaining a stale lock.
         dispatcherVoiceCallActive[hostID] = value["voiceCallActive"]?.boolOrNil ?? false
+        dispatcherVoiceUpdateSequence[hostID, default: 0] &+= 1
         if !resolved {
             dispatcherEnabled[hostID] = false
             dropDispatcher(hostID: hostID)
@@ -3843,10 +3862,11 @@ import ClubhouseTransport
         let cachedID = dispatcherCatalog[hostID]?["agent"]?["id"]?.string
         let reportedID = agent?["id"]?.string ?? agentID
         dispatcherEnabled[hostID] = enabled
-        // Older desktops omit voiceCallActive; default cleanly to false rather than retaining a stale lock.
-        dispatcherVoiceCallActive[hostID] = voiceCallActive ?? false
         let idChanged = reportedID != nil && cachedID != nil && reportedID != cachedID
         if !enabled || idChanged { dropDispatcher(hostID: hostID) }
+        // Older desktops omit voiceCallActive; default cleanly to false rather than retaining a stale lock.
+        dispatcherVoiceCallActive[hostID] = enabled ? (voiceCallActive ?? false) : false
+        dispatcherVoiceUpdateSequence[hostID, default: 0] &+= 1
         if enabled, let agent, agent["id"]?.string?.isEmpty == false {
             dispatcherCatalog[hostID] = .object(["agent": agent, "projectId": .string(agent["projectId"]?.string
                 ?? hosts[hostID]?.dispatcher?.projectID ?? CompanionDispatcher.defaultProjectID)])
@@ -3860,6 +3880,7 @@ import ClubhouseTransport
 
     private func clearDispatcherVoiceCallActive(hostID: String) {
         dispatcherVoiceCallActive.removeValue(forKey: hostID)
+        dispatcherVoiceUpdateSequence[hostID, default: 0] &+= 1
         if hosts[hostID]?.dispatcher?.voiceCallActive == true {
             hosts[hostID]?.dispatcher?.voiceCallActive = false
         }

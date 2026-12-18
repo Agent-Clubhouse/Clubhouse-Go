@@ -1158,8 +1158,8 @@ import Observation
             if case .uncertain(let detail) = error {
                 updateDelivery(commandID, target: target, delivery: .uncertain(detail))
             } else if case .voiceCallActive(let detail) = error {
-                sendRequests.removeValue(forKey: commandID)
                 if removeOptimisticOnVoiceLock, message.id.hasPrefix("local-") {
+                    sendRequests.removeValue(forKey: commandID)
                     removeLocalMessage(id: message.id, commandID: commandID, target: target)
                 } else {
                     updateDelivery(commandID, target: target, delivery: .failed(detail))
@@ -2640,7 +2640,7 @@ import Observation
         let outgoing = CompanionMessage(id: "local-\(commandID)", role: .user, text: text,
                                         timestamp: Date(), delivery: .sending, clientCommandID: commandID)
         conversations[target, default: .init()].items.append(.message(outgoing))
-        let outcome = await submit(outgoing, to: target, wakeChoice: choice ?? firstMessageChoice(for: target), removeOptimisticOnVoiceLock: true)
+        let outcome = await submit(outgoing, to: target, wakeChoice: choice ?? firstMessageChoice(for: target), removeOptimisticOnVoiceLock: false)
         if let refusal = outcome.refusal {
             notices[.operation(target)] = refusal
         }

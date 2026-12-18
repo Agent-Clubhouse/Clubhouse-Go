@@ -430,6 +430,218 @@ private func samplePNGAttachment(id: String = "img-1") -> CompanionImageAttachme
         #expect(state.dispatcherVoiceCallActive == true)
         #expect(state.metadata == metadataBefore, "Toggling voiceCallActive must not mutate shared host metadata observed by non-Dispatcher chats")
     }
+
+    @Test func staleCapabilitiesVoiceCallActiveNeverResurrectsAfterResyncOverflowOrDropDispatcher() async throws {
+        let harness = try await startVoiceLockHarness(enabled: true, voiceCallActive: true)
+        defer { harness.stop() }
+        await harness.transport.emit(harness.snapshotEvent(["dispatcher": voiceLockDispatcherSnapshot(voiceCallActive: true)]))
+        try await harness.waitUntil { harness.host?.dispatcher?.agent != nil && harness.host?.dispatcher?.voiceCallActive == true }
+
+        // 1. .resyncRequired clears voiceCallActive even while capabilities still hold stale voiceCallActive == true,
+        //    and a catalog rebuild without a dispatcher payload must not resurrect true from capabilities.
+        await harness.transport.pauseNextRead("capabilities")
+        await harness.transport.emit(.resyncRequired(.reconnected))
+        try await harness.waitUntil { await harness.transport.isReadPaused("capabilities") }
+        #expect(harness.host?.dispatcher?.voiceCallActive == false)
+        // Snapshot without a "dispatcher" key forces dispatcherState() rebuild from cached catalog + stale capabilities.
+        await harness.transport.emit(harness.snapshotEvent([:]))
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(harness.host?.dispatcher?.voiceCallActive == false, "Stale capabilities.dispatcher.voiceCallActive must not resurrect after .resyncRequired")
+        await harness.transport.setFeature("dispatcher", voiceLockDispatcherFeature(enabled: true, voiceCallActive: false))
+        await harness.transport.resumeRead("capabilities")
+        try await harness.waitUntil { harness.host?.connection == .connected }
+
+        // 2. recoverOverflow clears voiceCallActive symmetrically with .resyncRequired before reconnect finishes.
+        await harness.transport.setFeature("dispatcher", voiceLockDispatcherFeature(enabled: true, voiceCallActive: true))
+        await harness.transport.emit(.message(.init(type: "dispatcher:changed", payload: .object([
+            "enabled": .bool(true),
+            "flagOn": .bool(true),
+            "agentId": .string(voiceLockDispatcherID),
+            "voiceCallActive": .bool(true),
+        ]), seq: 40)))
+        try await harness.waitUntil { harness.host?.dispatcher?.voiceCallActive == true }
+
+        await harness.transport.pauseNextRead("capabilities")
+        await harness.transport.finishEvents(throwing: AnnexTransportError.queueOverflow)
+        try await harness.waitUntil { harness.host?.dispatcher?.voiceCallActive == false }
+        #expect(!harness.store.isDispatcherVoiceLocked(voiceLockDispatcherTarget), "recoverOverflow must clear voiceCallActive immediately")
+        await harness.transport.setFeature("dispatcher", voiceLockDispatcherFeature(enabled: true, voiceCallActive: false))
+        await harness.transport.resumeRead("capabilities")
+        try await harness.waitUntil { harness.host?.connection == .connected }
+
+        // 3. dropDispatcher (enabled: false) clears voiceCallActive and never resurrects from stale capabilities.
+        await harness.transport.setFeature("dispatcher", voiceLockDispatcherFeature(enabled: true, voiceCallActive: true))
+        try await harness.refreshCatalog()
+        try await harness.waitUntil { harness.host?.dispatcher?.voiceCallActive == true }
+        await harness.transport.pauseNextRead("capabilities")
+        await harness.transport.emit(.message(.init(type: "dispatcher:changed", payload: .object([
+            "enabled": .bool(false),
+            "flagOn": .bool(true),
+            "agentId": .null,
+            "voiceCallActive": .bool(false),
+        ]), seq: 50)))
+        try await harness.waitUntil { harness.host?.dispatcher?.enabled == false && harness.host?.dispatcher?.voiceCallActive == false }
+        await harness.transport.setFeature("dispatcher", voiceLockDispatcherFeature(enabled: false, voiceCallActive: false))
+        await harness.transport.resumeRead("capabilities")
+        try await harness.waitUntil { harness.host?.connection == .connected }
+        #expect(harness.host?.dispatcher?.voiceCallActive == false)
+    }
+
+    @Test func dispatcherChangedWithEnabledTrueAndIDChangedHonorsEventVoiceCallActive() async throws {
+        let harness = try await startVoiceLockHarness(enabled: true, voiceCallActive: false)
+        defer { harness.stop() }
+        await harness.transport.emit(harness.snapshotEvent(["dispatcher": voiceLockDispatcherSnapshot(voiceCallActive: false)]))
+        try await harness.waitUntil { harness.host?.dispatcher?.agent?.id.agentID == voiceLockDispatcherID }
+
+        // Pause refresh triggered by idChanged so we assert the immediate applyDispatcherChange state.
+        await harness.transport.pauseNextRead("capabilities")
+        await harness.transport.emit(.message(.init(type: "dispatcher:changed", payload: .object([
+            "enabled": .bool(true),
+            "flagOn": .bool(true),
+            "agentId": .string("durable_dispatcher_v2"),
+            "voiceCallActive": .bool(true),
+        ]), seq: 60)))
+        try await harness.waitUntil { harness.host?.dispatcher?.voiceCallActive == true }
+        #expect(harness.host?.dispatcher?.enabled == true)
+        await harness.transport.resumeRead("capabilities")
+        try await harness.waitUntil { harness.host?.connection == .connected }
+
+        // Populate catalog with v2 and verify idChanged -> v3 with voiceCallActive: false honors false.
+        let v2Snapshot: AnnexJSON = .object([
+            "enabled": .bool(true),
+            "flagOn": .bool(true),
+            "projectId": .string(voiceLockDispatcherProject),
+            "voiceCallActive": .bool(true),
+            "agent": .object([
+                "id": .string("durable_dispatcher_v2"),
+                "name": .string("Dispatcher"),
+                "kind": .string("durable"),
+                "status": .string("running"),
+                "projectId": .string(voiceLockDispatcherProject),
+                "isDispatcher": .bool(true),
+            ]),
+        ])
+        await harness.transport.emit(harness.snapshotEvent(["dispatcher": v2Snapshot]))
+        try await harness.waitUntil { harness.host?.dispatcher?.agent?.id.agentID == "durable_dispatcher_v2" && harness.host?.dispatcher?.voiceCallActive == true }
+
+        await harness.transport.pauseNextRead("capabilities")
+        await harness.transport.emit(.message(.init(type: "dispatcher:changed", payload: .object([
+            "enabled": .bool(true),
+            "flagOn": .bool(true),
+            "agentId": .string("durable_dispatcher_v3"),
+            "voiceCallActive": .bool(false),
+        ]), seq: 61)))
+        try await harness.waitUntil { harness.host?.dispatcher?.voiceCallActive == false }
+        await harness.transport.resumeRead("capabilities")
+        try await harness.waitUntil { harness.host?.connection == .connected }
+    }
+
+    @Test func inFlightCapabilitiesReadDoesNotClobberNewerWebSocketVoiceCallActive() async throws {
+        let harness = try await startVoiceLockHarness(enabled: true, voiceCallActive: false)
+        defer { harness.stop() }
+        await harness.transport.emit(harness.snapshotEvent(["dispatcher": voiceLockDispatcherSnapshot(voiceCallActive: false)]))
+        try await harness.waitUntil { harness.host?.dispatcher?.agent != nil }
+
+        // Stale capabilities response (voiceCallActive: true) starts in flight; newer WS event sets false.
+        await harness.transport.setFeature("dispatcher", voiceLockDispatcherFeature(enabled: true, voiceCallActive: true))
+        await harness.transport.pauseNextRead("capabilities")
+        await harness.transport.emit(.resyncRequired(.reconnected))
+        try await harness.waitUntil { await harness.transport.isReadPaused("capabilities") }
+
+        await harness.transport.emit(.message(.init(type: "dispatcher:changed", payload: .object([
+            "enabled": .bool(true),
+            "flagOn": .bool(true),
+            "agentId": .string(voiceLockDispatcherID),
+            "voiceCallActive": .bool(false),
+        ]), seq: 70)))
+        try await Task.sleep(for: .milliseconds(30))
+
+        await harness.transport.resumeRead("capabilities")
+        try await harness.waitUntil { harness.host?.connection == .connected }
+        #expect(harness.host?.dispatcher?.voiceCallActive == false, "In-flight capabilities read must not clobber newer WS voiceCallActive == false")
+
+        // Reverse direction: stale capabilities (false) must not clobber newer WS snapshot (true).
+        await harness.transport.setFeature("dispatcher", voiceLockDispatcherFeature(enabled: true, voiceCallActive: false))
+        await harness.transport.pauseNextRead("capabilities")
+        await harness.transport.emit(.resyncRequired(.reconnected))
+        try await harness.waitUntil { await harness.transport.isReadPaused("capabilities") }
+
+        await harness.transport.emit(harness.snapshotEvent(["dispatcher": voiceLockDispatcherSnapshot(voiceCallActive: true)]))
+        try await harness.waitUntil { harness.host?.dispatcher?.voiceCallActive == true }
+
+        await harness.transport.resumeRead("capabilities")
+        try await harness.waitUntil { harness.host?.connection == .connected }
+        #expect(harness.host?.dispatcher?.voiceCallActive == true, "In-flight capabilities read must not clobber newer WS snapshot voiceCallActive == true")
+    }
+
+    @Test func connectCapabilitiesDoesNotClobberNewerSnapshotVoiceCallActive() async throws {
+        let snapPayload = voiceLockDispatcherSnapshot(voiceCallActive: false)
+        let harness = try await LiveServiceHarness.start(configure: { transport in
+            await transport.setFeature("dispatcher", voiceLockDispatcherFeature(enabled: true, voiceCallActive: true))
+            await transport.addCommands(["dispatcher.setEnabled", "chat.send"])
+            await transport.setProvideConnectCapabilities(true)
+            await transport.setSnapshotOnConnect {
+                AnnexEnvelope(type: "snapshot", payload: .object([
+                    "projects": .array([.object(["id": .string("project"), "name": .string("Project")])]),
+                    "agents": .object(["project": .array([.object(["id": .string("agent"), "name": .string("Agent"), "status": .string("idle")])])]),
+                    "dispatcher": snapPayload,
+                ]), seq: 1)
+            }
+        })
+        defer { harness.stop() }
+        try await harness.waitUntil { harness.host?.connection == .connected && harness.host?.dispatcher?.agent != nil }
+        #expect(harness.host?.dispatcher?.voiceCallActive == false, "Initial connectCaps must not clobber a WS snapshot voiceCallActive on the same connection")
+    }
+
+    @Test func wakeAndRetryPreserveFailedRowAndWakeChoiceOn409VoiceCallActive() async throws {
+        let service = ScriptedVoiceLockService()
+        let store = CompanionStore(service: service)
+        var dispatcherAgent = CompanionAgent(id: voiceLockDispatcherTarget, name: "Dispatcher", subtitle: "", status: .sleeping)
+        dispatcherAgent.isDispatcher = true
+        dispatcherAgent.capabilities = [.chat, .approve, .answer]
+        let host = CompanionHost(
+            id: voiceLockHostID,
+            name: "Studio",
+            endpoint: "",
+            connection: .connected,
+            projects: [],
+            dispatcher: .init(enabled: true, canToggle: true, voiceCallActive: false, agent: dispatcherAgent)
+        )
+        store.apply(.hosts([host]))
+        store.apply(.timeline(voiceLockDispatcherTarget, items: [], sequence: 1, reset: true, sessionID: "s1"))
+
+        // 1. wake(_:message:choice:) hitting 409 voice_call_active keeps the .failed message row retryable.
+        service.onSend = { throw CompanionServiceError.voiceCallActive(CompanionDispatcher.voiceCallActiveRefusal) }
+        await store.wake(voiceLockDispatcherTarget, message: "Wake with fresh session", choice: .newSession)
+        #expect(store.notices[.operation(voiceLockDispatcherTarget)] == CompanionDispatcher.voiceCallActiveRefusal)
+        let failedWakeMessage = store.conversation(for: voiceLockDispatcherTarget).items.compactMap { item -> CompanionMessage? in
+            if case .message(let m) = item { return m }
+            return nil
+        }.first
+        let wakeID = try #require(failedWakeMessage?.id, "wake() hitting 409 voice_call_active must preserve a retryable .failed message")
+        if case .failed(let detail) = failedWakeMessage?.delivery {
+            #expect(detail == CompanionDispatcher.voiceCallActiveRefusal)
+        } else {
+            Issue.record("Expected .failed delivery on wake message after 409 voice_call_active")
+        }
+        #expect(service.sent.last?.wakeChoice == .newSession)
+
+        // 2. retry() hitting 409 voice_call_active again preserves wakeChoice for a subsequent retry.
+        await store.retry(messageID: wakeID, target: voiceLockDispatcherTarget)
+        #expect(service.sent.count == 2)
+        #expect(service.sent.last?.wakeChoice == .newSession)
+
+        // 3. Subsequent retry once unlocked succeeds and still carries wakeChoice == .newSession.
+        service.onSend = nil
+        await store.retry(messageID: wakeID, target: voiceLockDispatcherTarget)
+        #expect(service.sent.count == 3)
+        #expect(service.sent.last?.wakeChoice == .newSession, "retry() must preserve wakeChoice across 409 voice_call_active refusals")
+        let retried = store.conversation(for: voiceLockDispatcherTarget).items.compactMap { item -> CompanionMessage? in
+            if case .message(let m) = item, m.id == wakeID { return m }
+            return nil
+        }.first
+        #expect(retried?.delivery == .accepted)
+    }
 }
 
 // MARK: - Backward-Compatible source == "voice" & End-of-Call Rendering
@@ -526,12 +738,14 @@ private func samplePNGAttachment(id: String = "img-1") -> CompanionImageAttachme
 
 @MainActor private final class ScriptedVoiceLockService: CompanionService {
     nonisolated deinit {}
+    var sent: [CompanionSendRequest] = []
     var onSend: (@MainActor () async throws -> Void)?
 
     func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
     func history(for target: CompanionTarget) async throws -> CompanionHistory { .init(items: [], lastSequence: 0) }
     func reconnect(hostID: String) async {}
     func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt {
+        sent.append(request)
         if let onSend { try await onSend() }
         return .init(clientCommandID: request.clientCommandID)
     }

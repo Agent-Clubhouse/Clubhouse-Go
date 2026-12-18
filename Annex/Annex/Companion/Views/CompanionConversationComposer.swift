@@ -751,6 +751,7 @@ struct CompanionConversationComposer: View {
         let limits = attachmentLimits
         let remaining = (limits?.maxCount ?? 0) - (store.attachmentDrafts[target]?.count ?? 0)
         let batch = await CompanionPastedImages.attachments(from: providers, limits: limits, remaining: remaining)
+        guard !store.isDispatcherVoiceLocked(target) else { return Array(repeating: false, count: providers.count) }
         store.addAttachments(batch.images, to: target)
         if let problem = batch.problem { store.reportAttachmentProblem(problem, target: target) }
         return batch.tookItem
