@@ -74,6 +74,7 @@ struct CompanionConversationComposer: View {
     private var conversation: CompanionConversationDecisionState { store.conversationDecisions(for: target) }
     private var connection: CompanionConnection { store.hostMetadata(for: target)?.connection ?? .offline }
     private var isAsleep: Bool { agent.capabilities.contains(.wake) && (agent.status == .sleeping || agent.status == .stopped) }
+    private var isVoiceLocked: Bool { store.isDispatcherVoiceLocked(target) }
     private var attachmentLimits: CompanionAttachmentLimits? { store.attachmentLimits(for: target) }
     /// Text, images, or both.
     private var hasMessage: Bool {
@@ -86,6 +87,7 @@ struct CompanionConversationComposer: View {
     /// Text edits, including undo/redo, always preserve their literal text. Return completion is an input action.
     private var composerText: Binding<String> {
         Binding(get: { draft.wrappedValue }, set: { text in
+            guard !isVoiceLocked else { return }
             // SwiftUI can invoke the setter twice with the same value for one native edit.
             if text != draft.wrappedValue {
                 memory.lastTypingUptime = ProcessInfo.processInfo.systemUptime
@@ -119,6 +121,17 @@ struct CompanionConversationComposer: View {
         #endif
         let caretToken = caretSlashToken
         let matches = slashMatches(for: composerFocused ? caretToken : nil)
+        #if DEBUG
+        let _ = VoiceLockProbe.onRender?(.init(
+            target: target,
+            isVoiceLocked: isVoiceLocked,
+            sendEnabled: sendEnabled,
+            attachDisabled: !store.canSend(target),
+            slashCommandsVisible: matches.map(\.name),
+            placeholder: composerPlaceholder,
+            caption: composerCaptionText
+        ))
+        #endif
         let layout = composerLayout(showsSlashMenu: !matches.isEmpty)
         layout {
             if isAsleep {
@@ -160,8 +173,11 @@ struct CompanionConversationComposer: View {
                         // The draft keeps the full text row as it grows; actions stay in their own row below.
                         .frame(minHeight: composerRowHeight - actionInsetFromEditor)
                         .focused($composerFocused)
+                        .disabled(isVoiceLocked)
                         .accessibilityLabel(agent.status == .working ? (agent.capabilities.contains(.steer) ? "Steering message" : "Queued message") : "Message")
-                        .accessibilityHint("Runs on your computer. With a hardware keyboard, Return sends, Shift Return inserts a new line, and Command Return also sends.")
+                        .accessibilityHint(isVoiceLocked
+                            ? CompanionDispatcher.voiceCallInlineLockReason
+                            : "Runs on your computer. With a hardware keyboard, Return sends, Shift Return inserts a new line, and Command Return also sends.")
                         .accessibilityIdentifier("companion-composer")
                         // Pasted or dropped images join the attachments; text pastes as usual. Added after the
                         // accessibility modifiers so the hook doesn't appear as a second composer element.
@@ -224,7 +240,9 @@ struct CompanionConversationComposer: View {
                         .disabled(!sendEnabled)
                         .keyboardShortcut(.return, modifiers: .command)
                         .accessibilityLabel(agent.status == .working ? (agent.capabilities.contains(.steer) ? "Send steering message" : "Queue message") : "Send message")
-                        .accessibilityHint(conversation.isLoading ? "Refreshing the conversation. You can send in a moment." : sendOutcomeHint)
+                        .accessibilityHint(isVoiceLocked
+                            ? CompanionDispatcher.voiceCallInlineLockReason
+                            : (conversation.isLoading ? "Refreshing the conversation. You can send in a moment." : sendOutcomeHint))
                         .accessibilityIdentifier("companion-send")
                         .frame(height: actionRowHeight)
                     }
@@ -254,6 +272,7 @@ struct CompanionConversationComposer: View {
             #endif
             // Images dragged in on iPad join the attachments like pasted ones.
             .onDrop(of: CompanionPastedImages.acceptedTypes, isTargeted: nil) { providers in
+                guard !isVoiceLocked else { return false }
                 Task { _ = await pasteImages(providers) }
                 return true
             }
@@ -314,7 +333,11 @@ struct CompanionConversationComposer: View {
             CompanionComposerFocusProbe.record?(.focusChanged, target, focused)
         }
         #endif
+        .onChange(of: isVoiceLocked) { _, locked in
+            if locked && composerFocused { dismissKeyboard() }
+        }
         .onChange(of: focusRequests) { _, _ in
+            guard !isVoiceLocked else { return }
             #if DEBUG
             CompanionComposerFocusProbe.record?(.focusRequested, target, composerFocused)
             #endif
@@ -327,9 +350,11 @@ struct CompanionConversationComposer: View {
         }
         .onChange(of: externalDispatcherFocus.request, initial: true) { _, request in
             guard let request, request.target == target else { return }
-            // Match the existing focus path: preserve the draft and any valid editing selection.
-            if composerSelection == nil { composerSelection = TextSelection(insertionPoint: draft.wrappedValue.endIndex) }
-            composerFocused = true
+            if !isVoiceLocked {
+                // Match the existing focus path: preserve the draft and any valid editing selection.
+                if composerSelection == nil { composerSelection = TextSelection(insertionPoint: draft.wrappedValue.endIndex) }
+                composerFocused = true
+            }
             externalDispatcherFocus.handled(request.id)
         }
         .onChange(of: dismissals) { _, _ in
@@ -408,6 +433,19 @@ struct CompanionConversationComposer: View {
     @MainActor enum BehaviorProbe {
         static var onRetryAction: (@MainActor (@escaping @MainActor () -> Void) -> Void)?
         static var onDisplayedBehavior: (@MainActor (String?) -> Void)?
+    }
+
+    @MainActor enum VoiceLockProbe {
+        struct Snapshot: Equatable {
+            var target: CompanionTarget
+            var isVoiceLocked: Bool
+            var sendEnabled: Bool
+            var attachDisabled: Bool
+            var slashCommandsVisible: [String]
+            var placeholder: String
+            var caption: String?
+        }
+        static var onRender: (@MainActor (Snapshot) -> Void)?
     }
     #endif
 
@@ -661,12 +699,16 @@ struct CompanionConversationComposer: View {
             selectionRestoration: selectionRestoration.flatMap {
                 $0.draft.utf8.elementsEqual(draft.wrappedValue.utf8) ? $0 : nil
             }, returnActions: .init(
-            canSubmit: { returnSlashCommand != nil || sendEnabled },
+            canSubmit: { !isVoiceLocked && (returnSlashCommand != nil || sendEnabled) },
             submit: {
+                guard !isVoiceLocked else { return }
                 if !completeReturnSlashCommand() { sendMessage() }
             },
-            completeSlashCommand: completeReturnSlashCommand
-        ))
+            completeSlashCommand: {
+                guard !isVoiceLocked else { return false }
+                return completeReturnSlashCommand()
+            }
+        ), isDisabled: isVoiceLocked)
     }
 
     private func completeReturnSlashCommand() -> Bool {
@@ -705,9 +747,11 @@ struct CompanionConversationComposer: View {
 
     /// Adds the images among pasted or dropped items, or explains why it can't, and returns which items it used.
     private func pasteImages(_ providers: [NSItemProvider]) async -> [Bool] {
+        guard !isVoiceLocked else { return Array(repeating: false, count: providers.count) }
         let limits = attachmentLimits
         let remaining = (limits?.maxCount ?? 0) - (store.attachmentDrafts[target]?.count ?? 0)
         let batch = await CompanionPastedImages.attachments(from: providers, limits: limits, remaining: remaining)
+        guard !store.isDispatcherVoiceLocked(target) else { return Array(repeating: false, count: providers.count) }
         store.addAttachments(batch.images, to: target)
         if let problem = batch.problem { store.reportAttachmentProblem(problem, target: target) }
         return batch.tookItem
@@ -736,7 +780,7 @@ struct CompanionConversationComposer: View {
     private var slashMatches: [CompanionSlashCommand] { slashMatches(for: slashToken) }
 
     private func slashMatches(for token: CompanionSlashToken?) -> [CompanionSlashCommand] {
-        guard let token, token.start != slashDismissedAt, let commands = agent.slashCommands else { return [] }
+        guard !isVoiceLocked, let token, token.start != slashDismissedAt, let commands = agent.slashCommands else { return [] }
         return CompanionSlashMenu.matches(commands, text: draft.wrappedValue, token: token)
     }
 
@@ -749,7 +793,7 @@ struct CompanionConversationComposer: View {
 
     /// Replaces the word with `/name ` and leaves the caret after it.
     private func pickSlashCommand(_ command: CompanionSlashCommand) {
-        guard let token = caretSlashToken else { return }
+        guard !isVoiceLocked, let token = caretSlashToken else { return }
         let picked = CompanionSlashMenu.pick(command, text: draft.wrappedValue, token: token)
         restoredSelectionDraft = nil
         draft.wrappedValue = picked.text
@@ -767,6 +811,7 @@ struct CompanionConversationComposer: View {
     /// A hardware keyboard drives the menu like the desktop's: arrows move, Tab picks, Esc closes.
     /// Return completion is shared with the native input hook, not inferred from text changes.
     private func slashKey(_ press: KeyPress) -> KeyPress.Result {
+        guard !isVoiceLocked else { return .ignored }
         let matches = slashMatches
         guard !matches.isEmpty else { return .ignored }
         let highlighted = min(slashHighlight, matches.count - 1)
@@ -801,8 +846,9 @@ struct CompanionConversationComposer: View {
                 }
             }
             .font(.caption).foregroundStyle(Color(palette.secondaryLabel))
-            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+            .lineLimit(isVoiceLocked || dynamicTypeSize.isAccessibilitySize ? nil : 1)
             .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("companion-composer-caption")
         }
     }
 
@@ -811,6 +857,7 @@ struct CompanionConversationComposer: View {
 
     private var composerCaptionText: String? {
         if !connection.canOperate { return "Draft saved while you reconnect" }
+        if isVoiceLocked { return CompanionDispatcher.voiceCallInlineLockReason }
         // Loading disables Send; say why rather than implying chat is unsupported.
         if isShowingRefresh {
             return "Refreshing… you can send in a moment"
@@ -836,6 +883,7 @@ struct CompanionConversationComposer: View {
 
     /// The desktop's "Message {name}…". Mid-turn, the desktop's send actions name what happens: Steer or Queue.
     private var composerPlaceholder: String {
+        if isVoiceLocked { return CompanionDispatcher.voiceCallInlineLockReason }
         let steers = agent.capabilities.contains(.steer)
         if dynamicTypeSize.isAccessibilitySize {
             return agent.status == .working ? (steers ? "Steer…" : "Queue…") : "Message…"

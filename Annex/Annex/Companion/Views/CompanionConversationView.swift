@@ -606,6 +606,16 @@ struct CompanionTranscriptEntryState: Equatable, Sendable {
     var richContentAvailable: Bool
     var richContentUnavailableMessage: String
     var recoveryIsVisible: Bool
+
+    func equalsIgnoringCanRetry(_ other: Self) -> Bool {
+        canRemoveQueued == other.canRemoveQueued
+            && canRespond == other.canRespond
+            && persistentApprovals == other.persistentApprovals
+            && hostName == other.hostName
+            && richContentAvailable == other.richContentAvailable
+            && richContentUnavailableMessage == other.richContentUnavailableMessage
+            && recoveryIsVisible == other.recoveryIsVisible
+    }
 }
 
 /// StateObject's autoclosure computes the seed once per mounted target, not per discarded View initializer.
@@ -2092,16 +2102,23 @@ private struct CompanionTranscriptLatest: View {
                 hintRowID: String?, queuePositions: [String: String],
                 target: CompanionTarget, entryCapabilities: CompanionCapabilities,
                 entryState: CompanionTranscriptEntryState) -> UInt64 {
+        let canRetryOnlyChanged = self.target == target
+            && self.entryCapabilities == entryCapabilities
+            && self.entryState != entryState
+            && self.entryState?.equalsIgnoringCanRetry(entryState) == true
         let sharedChanged = self.target != target
             || self.entryCapabilities != entryCapabilities
-            || self.entryState != entryState
+            || (self.entryState != entryState && !canRetryOnlyChanged)
         let entriesMatch = self.entries == entries
             && zip(self.entries, entries).allSatisfy { $0.hasRawEqualFileInputs(to: $1) }
+        let anyFailedEntry = canRetryOnlyChanged && entries.contains(where: Self.hasFailedMessage)
         if !sharedChanged
+            && !anyFailedEntry
             && entriesMatch
             && self.removesLeadingTopPadding == removesLeadingTopPadding
             && self.hintRowID == hintRowID
             && self.queuePositions == queuePositions {
+            self.entryState = entryState
             return revision
         }
 
@@ -2119,7 +2136,9 @@ private struct CompanionTranscriptLatest: View {
             let entryUnchanged = previous.map {
                 $0.entry == entry && $0.entry.hasRawEqualFileInputs(to: entry)
             } ?? false
+            let rowRetryChanged = canRetryOnlyChanged && Self.hasFailedMessage(entry)
             if !sharedChanged,
+               !rowRetryChanged,
                let previous,
                entryUnchanged,
                previous.removesTopPadding == removesTop,
@@ -2164,6 +2183,22 @@ private struct CompanionTranscriptLatest: View {
         }
         revision &+= 1
         return revision
+    }
+
+    private static func hasFailedMessage(_ entry: CompanionTimelineEntry) -> Bool {
+        switch entry {
+        case .slice(let message, _):
+            if case .failed = message.delivery { return true }
+            return false
+        case .row(let row):
+            switch row {
+            case .item(.message(let message)), .routed(let message, _):
+                if case .failed = message.delivery { return true }
+                return false
+            default:
+                return false
+            }
+        }
     }
 
     private static func extractScopeMetadata(for entry: CompanionTimelineEntry) -> ScopeMetadata {

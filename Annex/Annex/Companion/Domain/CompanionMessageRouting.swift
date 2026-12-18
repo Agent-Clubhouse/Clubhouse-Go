@@ -81,7 +81,8 @@ enum CompanionMessageRouting {
     }
     static func parseRoutedText(_ text: String) -> [CompanionRoutedMessagePart] { splitCoalesced(text).map(parseSection) }
     static func display(source: String?, text: String, routed: [CompanionRoutedMessagePart] = []) -> CompanionMessageDisplay {
-        if source == nil || source == "user" || source == "annex" { return .you(text) }
+        // What the person typed or spoke aloud is theirs. Display only: it grants nothing.
+        if source == nil || source == "user" || source == "annex" || source == "voice" { return .you(text) }
         if !routed.isEmpty { return .others(routed.map(shown)) }
         if source == "system" { return .others([.init(fromClubhouse: true, text: text)]) }
         if source == "group_project" { return .others([.init(text: text)]) }
