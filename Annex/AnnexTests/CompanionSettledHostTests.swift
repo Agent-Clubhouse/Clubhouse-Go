@@ -554,6 +554,81 @@ import ClubhouseTransport
         XCTAssertGreaterThan(afterFrameAfter.lowerBound, afterFrameBefore.lowerBound + 80)
     }
 
+    /// Expanding settled activity must resize the outer scroll range, not just the child row frames.
+    /// Otherwise a following live tool can move below the reachable bottom while its updates stream.
+    func testSettledDisclosureResizesOuterScrollRangeWhileTailStreams() async throws {
+        let store = CompanionStore(service: SettledHostMockService())
+        let target = CompanionPreviewService.target
+        store.apply(.hosts(CompanionPreviewService.hosts(now: .now)))
+        await store.load(target)
+        let agent = try XCTUnwrap(store.agent(for: target))
+        let output = (0..<30).map { "Output line \($0): settled disclosure height regression" }.joined(separator: "\n")
+        store.apply(.timeline(target, items: [
+            .message(.init(id: "resize-prompt", role: .user, text: "Inspect the output")),
+            .tool(.init(id: "resize-tool", name: "Bash", summary: "Settled command", output: output, state: .completed)),
+            .message(.init(id: "resize-after", role: .assistant, text: "Finished inspecting")),
+            .message(.init(id: "resize-live", role: .assistant, text: "Streaming reply", isStreaming: true)),
+            .tool(.init(id: "resize-live-tool", name: "Bash", summary: "Live command", output: "Step 0", state: .running))
+        ], sequence: 4_100, reset: true, sessionID: "disclosure-outer-range"))
+        let bookmark = store.readingBookmark(for: target)
+        bookmark.position.followsLatest = false
+        bookmark.position.offset = 0
+
+        let (window, previous) = try makeKeyWindow()
+        let host = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }.environment(\.scenePhase, .active))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        let oldHostUpdate = CompanionSettledEnvironmentProbe.onHostUpdate
+        var hostUpdates = 0
+        CompanionSettledEnvironmentProbe.onHostUpdate = { _ in hostUpdates += 1 }
+        defer {
+            CompanionSettledEnvironmentProbe.onHostUpdate = oldHostUpdate
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+        }
+        try await pump(window, cycles: 30)
+        let settled = try XCTUnwrap(findSettledHostController(in: host))
+        let scroll = try XCTUnwrap(findScrollView(in: host.view))
+        let rowID = try XCTUnwrap(bookmark.viewport.frames.keys.first { $0.contains("resize-tool") })
+        let collapsedFrame = try XCTUnwrap(bookmark.viewport.frames[rowID])
+        let collapsedContentHeight = scroll.contentSize.height
+        let collapsedHostHeight = settled.view.bounds.height
+        hostUpdates = 0
+
+        let expansion = store.transcriptExpansion(for: target)
+        expansion.state(key: rowID).open = true
+        expansion.state(key: "tool:resize-tool").open = true
+        for step in 1...5 {
+            store.apply(.upsert(target, .tool(.init(id: "resize-live-tool", name: "Bash", summary: "Live command",
+                output: "Step \(step)", state: .running)), sequence: 4_100 + step))
+            try await pump(window, cycles: 5)
+        }
+        let expandedFrame = try XCTUnwrap(bookmark.viewport.frames[rowID])
+        let growth = (expandedFrame.upperBound - expandedFrame.lowerBound)
+            - (collapsedFrame.upperBound - collapsedFrame.lowerBound)
+        XCTAssertGreaterThan(growth, 200, "Fixture must substantially expand a settled row")
+        XCTAssertEqual(settled.view.bounds.height - collapsedHostHeight, growth, accuracy: 1,
+                       "The representable must allocate the expanded child's full height")
+        XCTAssertGreaterThanOrEqual(scroll.contentSize.height - collapsedContentHeight, growth - 1,
+                                    "The native scroll range must include the expanded settled content")
+        let child = try XCTUnwrap(settled.hostingController?.view)
+        XCTAssertEqual(child.bounds.height, settled.view.bounds.height, accuracy: 1,
+                       "Child and outer host must agree on the allocated height")
+        let tailFrame = try XCTUnwrap(bookmark.viewport.frames.keys.first { $0.contains("resize-live-tool") }
+            .flatMap { bookmark.viewport.frames[$0] })
+        XCTAssertLessThanOrEqual(tailFrame.upperBound, Double(scroll.contentSize.height) + 1,
+                                 "The live activity must stay within reachable scroll content")
+        XCTAssertEqual(hostUpdates, 0, "Disclosure sizing and streaming must preserve settled root isolation")
+
+        expansion.state(key: rowID).open = false
+        try await pump(window, cycles: 25)
+        XCTAssertEqual(settled.view.bounds.height, collapsedHostHeight, accuracy: 1,
+                       "Collapsing must also release the outer host's extra height")
+        XCTAssertEqual(scroll.contentSize.height, collapsedContentHeight, accuracy: 1,
+                       "Collapsing must restore the native scroll range")
+    }
+
     // MARK: - 5. VoiceOver Focus Scrolling & Settled Frame-Sink Jumps (In-Window + Off-Window)
 
     func testVoiceOverFocusInSettledScrollsEnclosingScrollViewAndPausesFollowing() async throws {
@@ -1191,6 +1266,7 @@ import ClubhouseTransport
                 text: "Filler transcript paragraph \(index)\nSecond line of filler \(index)\nThird line of filler \(index)."
             )))
         }
+        items.append(.message(.init(id: "html-live", role: .assistant, text: "Streaming tail", isStreaming: true)))
         store.apply(.timeline(target, items: items, sequence: 16_000, reset: true, sessionID: "html-scroll-in"))
 
         var stopJump: (@MainActor (String?, Bool) -> Void)?
@@ -1244,6 +1320,51 @@ import ClubhouseTransport
                                     "Row below scrolled-in HTML chip must shift down with zero overlap")
         XCTAssertGreaterThan(mock.htmlContentFetchCount, 0,
                              "Scrolling the settled HTML chip into view must fetch its HTML content")
+
+        let scroll = try XCTUnwrap(findScrollView(in: host.view))
+        let loadedContentHeight = scroll.contentSize.height
+        let loadedFetchCount = mock.htmlContentFetchCount
+        let settled = try XCTUnwrap(findSettledHostController(in: host))
+        let visibility = try XCTUnwrap(settled.hostingController?.rootView.refs.viewportVisibility)
+        var hostUpdates = 0
+        let oldHostUpdate = CompanionSettledEnvironmentProbe.onHostUpdate
+        CompanionSettledEnvironmentProbe.onHostUpdate = { _ in hostUpdates += 1 }
+        defer { CompanionSettledEnvironmentProbe.onHostUpdate = oldHostUpdate }
+
+        // Leave the loaded chip behind while a distinct tail keeps streaming. Previously the
+        // visibility transition discarded its thumbnail and shrank settled history, then grew it
+        // again on re-entry; four chips could exactly cancel a downward reading drag (Refs #1313).
+        try XCTUnwrap(stopJump)("message:filler-37", true)
+        let leftViewport = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return !visibility.isVisible("message:top-html") && !bookmark.viewport.isRestoring
+        }
+        XCTAssertTrue(leftViewport, "Fixture must actually leave the HTML row offscreen")
+        for step in 1...5 {
+            store.apply(.textDelta(target, messageID: "html-live", text: " update", sequence: 16_000 + step))
+            try await pump(window, cycles: 5)
+        }
+        let offscreenLoadedFrame = try XCTUnwrap(bookmark.viewport.frames["message:top-html"])
+        XCTAssertEqual(offscreenLoadedFrame.upperBound - offscreenLoadedFrame.lowerBound,
+                       loadedFrame.upperBound - loadedFrame.lowerBound, accuracy: 1,
+                       "Leaving the viewport must preserve an already-loaded thumbnail's layout")
+        XCTAssertGreaterThanOrEqual(scroll.contentSize.height, loadedContentHeight - 1,
+                                    "Offscreen thumbnail release must not shrink the scroll range")
+        XCTAssertEqual(mock.htmlContentFetchCount, loadedFetchCount, "Offscreen chips must not fetch again")
+
+        try XCTUnwrap(stopJump)("message:top-html", false)
+        let returned = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return visibility.isVisible("message:top-html") && !bookmark.viewport.isRestoring
+        }
+        XCTAssertTrue(returned)
+        try await pump(window, cycles: 10)
+        let returnedFrame = try XCTUnwrap(bookmark.viewport.frames["message:top-html"])
+        XCTAssertEqual(returnedFrame.upperBound - returnedFrame.lowerBound,
+                       loadedFrame.upperBound - loadedFrame.lowerBound, accuracy: 1,
+                       "Re-entering must not grow an already-loaded HTML chip")
+        XCTAssertEqual(mock.htmlContentFetchCount, loadedFetchCount)
+        XCTAssertEqual(hostUpdates, 0, "HTML visibility and tail streaming must preserve settled root isolation")
     }
 
     /// Verifies a settled user message transitioning to `.failed` remains visible inside the settled host

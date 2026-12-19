@@ -67,17 +67,19 @@ struct CompanionContentChip: View {
         self.presenter = presenter
         self.rawReference = CompanionRawPath(reference.id)
     }
-    private struct ThumbnailRequest: Hashable {
+    private struct ThumbnailIdentity: Hashable {
         var reference: CompanionRawPath
         var scope: CompanionFileStatScope?
-        var visible: Bool
         var dark: Bool
         var revision: Int
         var keyRevision: CompanionHTMLThumbnailState.KeyRevision?
+    }
+    private struct ThumbnailRequest: Hashable {
+        var identity: ThumbnailIdentity
+        var visible: Bool
         var ready: Bool
     }
-    @State private var htmlScope: CompanionFileStatScope?
-    @State private var htmlReference: CompanionRawPath?
+    @State private var htmlIdentity: ThumbnailIdentity?
     @State private var htmlThumbnail: Data?
     @State private var scrollVisible = false
     private var isHTML: Bool { ["html", "htm"].contains((reference.label as NSString).pathExtension.lowercased()) }
@@ -90,11 +92,20 @@ struct CompanionContentChip: View {
     private var isLoadingDetails: Bool {
         presenter.hasHoistedDetailsLoader ? presenter.loadingDetailReferences.contains(rawReference) : loading
     }
+    private var thumbnailIdentity: ThumbnailIdentity {
+        let revision = presenter.htmlTaskRevision(for: reference, dark: colorScheme == .dark)
+        return ThumbnailIdentity(reference: rawReference, scope: presenter.statScope, dark: colorScheme == .dark,
+                                 revision: revision.revision, keyRevision: revision.keyRevision)
+    }
     private var displayedHTMLThumbnail: Data? {
-        guard isHTML, isHTMLVisible else { return nil }
-        if htmlScope == presenter.statScope && htmlReference == rawReference, let htmlThumbnail {
+        guard isHTML else { return nil }
+        // Keep the geometry of a thumbnail this chip already loaded while visible. Dropping it on
+        // viewport exit shrinks history and grows it again on re-entry, cancelling reading gestures.
+        if htmlIdentity == thumbnailIdentity, let htmlThumbnail {
             return htmlThumbnail
         }
+        // A never-visible chip must stay unloaded even if another chip rendered the same file.
+        guard isHTMLVisible else { return nil }
         return presenter.cachedHTMLThumbnail(reference, colorScheme == .dark)
     }
     private var detail: CompanionContentChipDetails? { presenter.rawDetails[rawReference] }
@@ -129,7 +140,7 @@ struct CompanionContentChip: View {
         let htmlVisible = isHTMLVisible
         let currentThumbnail = displayedHTMLThumbnail
         let loadingDetails = isLoadingDetails
-        let taskRevision = presenter.htmlTaskRevision(for: reference, dark: colorScheme == .dark)
+        let identity = thumbnailIdentity
         return HStack(spacing: 8) {
             Button { presenter.open(reference) } label: {
                 HStack(spacing: 10) {
@@ -167,31 +178,30 @@ struct CompanionContentChip: View {
             enabled: isHTML && entryViewportVisibility == nil,
             visible: $scrollVisible
         ))
-        .task(id: ThumbnailRequest(reference: rawReference, scope: presenter.statScope, visible: htmlVisible,
-                                   dark: colorScheme == .dark, revision: taskRevision.revision,
-                                   keyRevision: taskRevision.keyRevision,
+        .task(id: ThumbnailRequest(identity: identity, visible: htmlVisible,
                                    ready: presenter.htmlReady.contains(CompanionHTMLThumbnailState.rawKey(reference.id + ":" + String(colorScheme == .dark))))) {
-            guard isHTML, htmlVisible else {
+            if htmlIdentity != identity {
                 if htmlThumbnail != nil { settledLayoutInvalidator?.invalidate() }
-                htmlThumbnail = nil; htmlReference = nil
-                return
+                htmlThumbnail = nil; htmlIdentity = nil
             }
+            // Visibility gates new work, not the lifetime of this chip's matching loaded snapshot.
+            guard isHTML, htmlVisible else { return }
+            // This mounted chip still owns valid bytes even if the shared bounded cache evicted them.
+            if htmlIdentity == identity, htmlThumbnail != nil { return }
             let dark = colorScheme == .dark
             // Seed from cache immediately before awaiting so promoted chips never drop 120x160 -> 48x48 (Refs #1313).
             if let cached = presenter.cachedHTMLThumbnail(reference, dark) {
-                htmlScope = presenter.statScope
-                htmlReference = rawReference
+                htmlIdentity = identity
                 htmlThumbnail = cached
             } else {
                 if htmlThumbnail != nil { settledLayoutInvalidator?.invalidate() }
                 htmlThumbnail = nil
-                htmlReference = nil
+                htmlIdentity = nil
             }
             let bytes = await presenter.loadHTMLThumbnail(reference, dark)
             guard !Task.isCancelled else { return }
-            let changed = (htmlThumbnail == nil) != (bytes == nil) || htmlReference != rawReference || htmlScope != presenter.statScope
-            htmlScope = presenter.statScope
-            htmlReference = rawReference
+            let changed = (htmlThumbnail == nil) != (bytes == nil) || htmlIdentity != identity
+            htmlIdentity = identity
             htmlThumbnail = bytes
             if changed { settledLayoutInvalidator?.invalidate() }
         }
@@ -201,7 +211,7 @@ struct CompanionContentChip: View {
         .onChange(of: loadingDetails) { _, _ in
             settledLayoutInvalidator?.invalidate()
         }
-        .onDisappear { scrollVisible = false; htmlThumbnail = nil; htmlReference = nil }
+        .onDisappear { scrollVisible = false; htmlThumbnail = nil; htmlIdentity = nil }
         // Fallback for standalone chip mounts without a hoisted relay loader.
         .task(id: requested) {
             guard requested, !presenter.hasHoistedDetailsLoader else { return }

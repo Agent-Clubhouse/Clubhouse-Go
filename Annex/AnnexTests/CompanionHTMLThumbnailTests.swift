@@ -79,6 +79,70 @@ import ClubhouseTransport
         XCTAssertEqual(bytes, second)
         XCTAssertEqual(CompanionHTMLThumbnail.cache[CompanionHTMLThumbnail.key(path: "cache.html", source: source, dark: false)], bytes)
     }
+    func testLoadedChipRetainsOffscreenSnapshotOnlyForMatchingContentAndAppearance() async throws {
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 12, height: 16)).image { context in
+            UIColor.red.setFill(); context.fill(CGRect(x: 0, y: 0, width: 12, height: 16))
+        }
+        let bytes = try XCTUnwrap(image.pngData())
+        let visibility = CompanionEntryVisibilityToken(isVisible: false)
+        var reads = 0
+        var cacheLookups = 0
+        var reference = CompanionContentReference.file("retained.html")
+        var dark = false
+        var presenter = CompanionContentPresenter(richContentAvailable: true, open: { _ in },
+            cachedHTMLThumbnail: { _, _ in cacheLookups += 1; return bytes },
+            loadHTMLThumbnail: { _, _ in reads += 1; return bytes })
+        func content() -> some View {
+            CompanionContentChip(reference: reference, presenter: presenter)
+                .environment(\.companionEntryViewportVisibility, visibility)
+                .environment(\.colorScheme, dark ? .dark : .light)
+        }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let host = UIHostingController(rootView: content())
+        window.rootViewController = host; window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+        func height() -> CGFloat {
+            window.layoutIfNeeded()
+            return host.sizeThatFits(in: CGSize(width: 350, height: CGFloat.greatestFiniteMagnitude)).height
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertLessThan(height(), 150, "A never-visible chip must not display another chip's cached snapshot")
+        XCTAssertEqual(reads, 0)
+        XCTAssertEqual(cacheLookups, 0)
+
+        for change in 0..<7 {
+            visibility.isVisible = true
+            let loaded = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(3)) { height() >= 160 && reads > change }
+            XCTAssertTrue(loaded)
+            let loadedHeight = height()
+            visibility.isVisible = false
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(height(), loadedHeight, accuracy: 1, "Viewport exit must preserve loaded geometry")
+            let offscreenReads = reads
+            let offscreenLookups = cacheLookups
+            switch change {
+            case 0: dark.toggle()
+            case 1: reference = .file("replacement.html")
+            case 2:
+                presenter.statScope = .init(target: CompanionPreviewService.target, sessionID: "replacement",
+                    roots: .init(), epoch: nil, trust: UUID(), context: .init(sessionID: "replacement"))
+            case 3: presenter.htmlRevision += 1
+            case 4: presenter.usesScopedHTMLKeyRevisions = true
+            case 5:
+                let key = CompanionHTMLThumbnailState.rawKey(reference.id + ":" + String(dark))
+                presenter.htmlKeyRevisions[key, default: 0] += 1
+            default: presenter.htmlResetRevision += 1
+            }
+            host.rootView = content()
+            let invalidated = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(3)) { height() < 150 }
+            XCTAssertTrue(invalidated, "Content/appearance change \(change) must retire the old offscreen snapshot")
+            XCTAssertEqual(reads, offscreenReads, "Invalidating an offscreen chip must not start a read")
+            XCTAssertEqual(cacheLookups, offscreenLookups, "Offscreen chips must not fall back to shared cache")
+        }
+    }
     func testSourceCapAndTimeoutFallBack() async {
         let oversized = String(repeating: "x", count: CompanionHTMLThumbnail.maximumSourceBytes + 1)
         let over = await CompanionHTMLThumbnail.render(path: "large.html", source: oversized, dark: false)
