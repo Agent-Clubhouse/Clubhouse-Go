@@ -112,12 +112,12 @@ struct CompanionContentChip: View {
     }
     #if DEBUG
     private func recordChipProbe() {
-        let state = _requested
+        let requestedBinding = $requested
         let hoisted = presenter.hasHoistedDetailsLoader
         let requestHoisted = presenter.requestLoadDetails
         let ref = reference
         let loadDetails: (@MainActor () -> Void)? = (detail == nil && !isHTML) ? { @MainActor in
-            if hoisted { requestHoisted(ref) } else { state.wrappedValue = true }
+            if hoisted { requestHoisted(ref) } else { requestedBinding.wrappedValue = true }
         } : nil
         CompanionContentChipProbe.record?(reference, { presenter.open(reference) }, loadDetails)
     }
