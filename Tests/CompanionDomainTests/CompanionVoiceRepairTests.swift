@@ -752,7 +752,7 @@ enum StaleSnapshot: String, CaseIterable, Sendable {
     var holdNextDelete = false
     var heldDelete: CheckedContinuation<Void, Never>?
     private var nextSession = 0
-    lazy var broker = CompanionLiveVoiceBroker(binding: { [weak self] in self?.bindings[$0] }, clock: clock.clock) { [weak self] pairing, route, _ in
+    lazy var broker = CompanionLiveVoiceBroker(binding: { [weak self] in self?.bindings[$0] }, clock: clock.clock, heartbeat: nil) { [weak self] pairing, route, _ in
         guard let self else { throw CompanionVoiceFailure.notPaired }
         routes.append(route); sentBindings.append(pairing)
         if case .hangUp = route {
