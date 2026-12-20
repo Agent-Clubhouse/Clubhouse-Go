@@ -99,12 +99,13 @@ nonisolated enum CompanionVoiceFailure: Error, Equatable, Sendable {
         }
     }
 
-    /// Whether the finished screen offers Retry. A refusal that would refuse the same way again (busy, pairing,
+    /// Whether the finished screen offers Retry. Busy may be an orphan awaiting expiry on an older desktop.
+    /// A refusal that would refuse the same way again (pairing,
     /// authorisation, shape, settings on the computer) doesn't; a rate limit does only once Retry-After has passed.
     /// Retry is always a tap and a brand-new attempt, never automatic.
     static func offersRetry(_ failure: CompanionVoiceFailure?, canStart: Bool) -> Bool {
         switch failure {
-        case .network?, .unknown?, .startFailed?, .sessionGone?, .resumeRefused?, .renegotiateUnsupported?, .audioUnavailable?: true
+        case .busy?, .network?, .unknown?, .startFailed?, .sessionGone?, .resumeRefused?, .renegotiateUnsupported?, .audioUnavailable?: true
         case .hostRefusal(let code, _)?: code != "provider_unsupported_for_paired_calls"
         case .rateLimited?: canStart
         default: false

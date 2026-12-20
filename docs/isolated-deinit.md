@@ -1,5 +1,12 @@
 # Actor deinitialization on older iOS runtimes (#218)
 
+Voice recovery (#1024) adds `CompanionLiveVoiceBroker.pendingHangUps`, a bounded array of
+`(SessionKey, CompanionVoicePairingBinding)` values. Their transitive fields are only String and UUID
+values; there are no callbacks, tasks, UI objects or teardown effects. The broker's existing empty
+`nonisolated deinit {}` and constructor captures are unchanged. This class has no registered ownership
+surface in `isolated-deinit-policy.json`, so no existing policy entry requires updating; the compiled
+deinit check still applies without any policy waiver.
+
 The app's minimum deployment target remains iOS 26.0. Debug and Release use default MainActor isolation. With local Xcode 26.0.1 / Swift 6.2, compiler SIL proves that this setting synthesizes isolated deinits even for an explicitly `@MainActor` class whose source contains no deinit. Without the setting, the same explicit class has an ordinary deinit. Changing the setting app-wide would change other inferred actor isolation; this patch preserves it.
 
 A standalone UIKit startup app, without XCTest or Swift Testing, reproduces SIGABRT on iOS 26.0 (23A343): main thread, no current Swift task, a private synchronous Int TaskLocal scope, and release of an implicit-deinit actor class. Its crash reports show malloc pointer-not-allocated → TaskLocal::StopLookupScope → swift_task_deinitOnExecutorImpl. State churn and Go telemetry are not prerequisites. Outside the scope, after the scope, in a Swift task, with an unisolated class, or with explicit empty/nonisolated deinit, the controls complete. `simctl launch` can return zero after this abort; probes require a completion marker instead.

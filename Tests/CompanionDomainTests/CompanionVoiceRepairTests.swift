@@ -736,3 +736,168 @@ enum StaleSnapshot: String, CaseIterable, Sendable {
         h.controller.end()
     }
 }
+
+/// Broker-only scripts isolate cleanup ordering from media and real credentials/sockets.
+@MainActor private final class PendingHangUpHarness {
+    static let host = "pending-host"
+    var bindings = [host: CompanionVoicePairingBinding(hostID: host, incarnation: UUID(), epoch: UUID())]
+    var routes: [AnnexVoiceRoute] = []
+    var sentBindings: [CompanionVoicePairingBinding] = []
+    var deleteResult: Result<AnnexHTTPResponse, Error> = .success(.init(status: 204, data: Data()))
+    var onDelete: (() -> Void)?
+    var holdNextDelete = false
+    var heldDelete: CheckedContinuation<Void, Never>?
+    private var nextSession = 0
+    lazy var broker = CompanionLiveVoiceBroker(binding: { [weak self] in self?.bindings[$0] }) { [weak self] pairing, route, _ in
+        guard let self else { throw CompanionVoiceFailure.notPaired }
+        routes.append(route); sentBindings.append(pairing)
+        if case .hangUp = route {
+            let result = deleteResult
+            if holdNextDelete {
+                holdNextDelete = false
+                await withCheckedContinuation { heldDelete = $0 }
+            }
+            onDelete?()
+            return try result.get()
+        }
+        nextSession += 1
+        return .init(status: 200, data: Data("{\"sessionId\":\"s\(nextSession)\",\"answerSdp\":\"v=0 answer\"}".utf8))
+    }
+    @discardableResult func start(resumeOf: String? = nil, host: String = host) async throws -> CompanionVoiceSession {
+        try await broker.start(hostID: host, .init(offerSDP: "v=0 offer", clientSessionID: UUID().uuidString,
+                                                disclosureVersion: 2, resumeOf: resumeOf))
+    }
+    func hangUp(_ id: String = "s1") async { await broker.hangUp(hostID: Self.host, sessionID: id) }
+}
+
+extension CompanionVoiceRepairTests {
+    /// Every sub-500 reply acknowledges cleanup, including already-gone and auth refusals.
+    @Test(arguments: [200, 204, 404, 410, 401, 403])
+    func acknowledgedHangUpIsNotFlushedAgain(status: Int) async throws {
+        let h = PendingHangUpHarness()
+        try await h.start()
+        h.deleteResult = .success(.init(status: status, data: Data()))
+        await h.hangUp()
+        try await h.start()
+        #expect(h.routes == [.start, .hangUp(sessionID: "s1"), .start])
+    }
+
+    @Test(arguments: [204, 404, 410])
+    func offlineHangUpFlushesBeforeFreshStartAndAcknowledgementClearsIt(status: Int) async throws {
+        let h = PendingHangUpHarness()
+        try await h.start()
+        h.deleteResult = .failure(AnnexTransportError.disconnected)
+        await h.hangUp()
+        h.deleteResult = .success(.init(status: status, data: Data()))
+        try await h.start()
+        try await h.start()
+        #expect(h.routes == [.start, .hangUp(sessionID: "s1"), .hangUp(sessionID: "s1"), .start, .start])
+        #expect(Set(h.sentBindings).count == 1)
+    }
+
+    @Test(arguments: [CompanionVoiceFailure.network, .notPaired, .requestRejected, .updateDesktop, .busy])
+    func onlyTransientThrownHangUpFailuresAreRetained(failure: CompanionVoiceFailure) async throws {
+        let h = PendingHangUpHarness()
+        try await h.start()
+        h.deleteResult = .failure(failure)
+        await h.hangUp()
+        h.deleteResult = .success(.init(status: 204, data: Data()))
+        try await h.start()
+        let deletes = h.routes.filter { $0 == .hangUp(sessionID: "s1") }
+        #expect(deletes.count == (failure == .network ? 2 : 1))
+    }
+
+    @Test(arguments: [false, true])
+    func serverHangUpFailuresRemainPendingAcrossFreshStarts(thrown: Bool) async throws {
+        let h = PendingHangUpHarness()
+        try await h.start()
+        h.deleteResult = thrown ? .failure(AnnexTransportError.rejected(status: 503, code: nil))
+            : .success(.init(status: 503, data: Data()))
+        await h.hangUp()
+        try await h.start()
+        h.deleteResult = .success(.init(status: 204, data: Data()))
+        try await h.start()
+        try await h.start()
+        #expect(h.routes == [.start, .hangUp(sessionID: "s1"), .hangUp(sessionID: "s1"), .start,
+                             .hangUp(sessionID: "s1"), .start, .start])
+    }
+
+    @Test func reconnectFlushesWhileOriginalSocketDeleteIsStillStalled() async throws {
+        let h = PendingHangUpHarness()
+        try await h.start()
+        h.deleteResult = .failure(AnnexTransportError.disconnected)
+        h.holdNextDelete = true
+        let oldSocket = Task { await h.hangUp() }
+        #expect(await until { h.heldDelete != nil })
+        h.deleteResult = .success(.init(status: 204, data: Data()))
+        try await h.start()
+        #expect(h.routes == [.start, .hangUp(sessionID: "s1"), .hangUp(sessionID: "s1"), .start])
+        h.heldDelete?.resume(); h.heldDelete = nil
+        await oldSocket.value
+        try await h.start()
+        #expect(h.routes.last == .start && h.routes.count == 5, "Late failure must not resurrect an acknowledged DELETE")
+    }
+
+    @Test(arguments: [false, true])
+    func pendingHangUpNeverCrossesAReplacementOrRemovedPairing(removed: Bool) async throws {
+        let h = PendingHangUpHarness()
+        try await h.start()
+        h.deleteResult = .failure(AnnexTransportError.disconnected)
+        await h.hangUp()
+        let old = h.bindings[PendingHangUpHarness.host]
+        h.bindings[PendingHangUpHarness.host] = removed ? nil : .init(hostID: PendingHangUpHarness.host, incarnation: UUID(), epoch: UUID())
+        if removed {
+            await #expect(throws: CompanionVoiceFailure.notPaired) { try await h.start() }
+            h.bindings[PendingHangUpHarness.host] = old
+        }
+        try await h.start()
+        #expect(h.routes == [.start, .hangUp(sessionID: "s1"), .start], "No old DELETE even if a removed binding is later restored")
+    }
+
+    @Test(arguments: [false, true])
+    func pairingChangeWhileFlushingPreventsPost(removed: Bool) async throws {
+        let h = PendingHangUpHarness()
+        try await h.start()
+        h.deleteResult = .failure(AnnexTransportError.disconnected)
+        await h.hangUp()
+        h.onDelete = { [weak h] in
+            h?.bindings[PendingHangUpHarness.host] = removed ? nil : .init(hostID: PendingHangUpHarness.host, incarnation: UUID(), epoch: UUID())
+        }
+        await #expect(throws: CompanionVoiceFailure.notPaired) { try await h.start() }
+        #expect(h.routes == [.start, .hangUp(sessionID: "s1"), .hangUp(sessionID: "s1")])
+        h.onDelete = nil
+    }
+
+    @Test func resumeAndOtherHostsDoNotFlushPendingHangUps() async throws {
+        let h = PendingHangUpHarness()
+        try await h.start()
+        try await h.start()
+        h.deleteResult = .failure(AnnexTransportError.disconnected)
+        await h.hangUp()
+        h.bindings["other-host"] = .init(hostID: "other-host", incarnation: UUID(), epoch: UUID())
+        try await h.start(host: "other-host")
+        try await h.start(resumeOf: "s2")
+        #expect(h.routes == [.start, .start, .hangUp(sessionID: "s1"), .start, .start])
+        h.deleteResult = .success(.init(status: 204, data: Data()))
+        try await h.start()
+        #expect(Array(h.routes.suffix(2)) == [.hangUp(sessionID: "s1"), .start])
+    }
+
+    @Test func pendingHangUpsAreBoundedAndOldestEntriesAreEvicted() async throws {
+        let h = PendingHangUpHarness()
+        // Create before hanging up so no fresh-start flush intervenes.
+        for _ in 0..<(CompanionLiveVoiceBroker.maximumSessions + 2) { try await h.start() }
+        h.deleteResult = .failure(AnnexTransportError.disconnected)
+        for n in 3...(CompanionLiveVoiceBroker.maximumSessions + 2) { await h.hangUp("s\(n)") }
+        // Add two more retained sessions to force pending cleanup eviction as well.
+        for _ in 0..<2 {
+            let session = try await h.start()
+            await h.hangUp(session.sessionID)
+        }
+        h.routes.removeAll()
+        h.deleteResult = .success(.init(status: 204, data: Data()))
+        try await h.start()
+        let expected = (5...(CompanionLiveVoiceBroker.maximumSessions + 4)).map { AnnexVoiceRoute.hangUp(sessionID: "s\($0)") }
+        #expect(h.routes == expected + [.start])
+    }
+}

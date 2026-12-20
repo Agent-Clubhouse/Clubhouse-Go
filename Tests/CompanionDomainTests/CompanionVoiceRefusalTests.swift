@@ -109,9 +109,9 @@ struct DesktopRefusal: CustomTestStringConvertible, Sendable {
                 != "Voice couldn't start.")
     }
 
-    /// Busy, pairing/authorisation and shape refusals: one POST, a readable reason, media released, no automatic
+    /// Pairing/authorisation and shape refusals: one POST, a readable reason, media released, no automatic
     /// fresh start and no Retry button.
-    @Test(arguments: [CompanionVoiceFailure.busy, .notPaired, .notAllowed, .voiceOff, .keyMissing, .dispatcherOff, .requestRejected, .updateDesktop])
+    @Test(arguments: [CompanionVoiceFailure.notPaired, .notAllowed, .voiceOff, .keyMissing, .dispatcherOff, .requestRejected, .updateDesktop])
     func terminalRefusalsNeverRetry(failure: CompanionVoiceFailure) async {
         let h = RefusalHarness()
         h.broker.startResults = [.fail(failure)]
@@ -168,19 +168,25 @@ struct DesktopRefusal: CustomTestStringConvertible, Sendable {
         #expect(!recovering.contains { $0.stopsAutomaticRecovery })
     }
 
-    /// failed / replayed: the reason shows and the person may tap Retry, which is a NEW attempt (never automatic).
-    @Test func startFailedOffersOnlyAManualRetry() async {
+    /// Busy can be an orphan awaiting expiry on an older desktop. Like failed/replayed it allows only a tap.
+    @Test(arguments: [CompanionVoiceFailure.startFailed, .busy])
+    func startRefusalOffersOnlyAManualRetry(failure: CompanionVoiceFailure) async {
         let h = RefusalHarness()
-        h.broker.startResults = [.fail(.startFailed)]
+        h.broker.startResults = [.fail(failure)]
         await h.start()
         await h.settle()
-        #expect(h.controller.phase == .failed(.startFailed))
+        h.clock.advance(by: .seconds(120))
+        await h.settle()
+        #expect(failure.stopsAutomaticRecovery)
+        #expect(h.controller.phase == .failed(failure))
         #expect(h.broker.starts.count == 1)
-        #expect(CompanionVoiceFailure.offersRetry(.startFailed, canStart: true))
+        #expect(!h.audio.active && h.peers.all.allSatisfy(\.closed))
+        #expect(CompanionVoiceFailure.offersRetry(failure, canStart: true))
         await h.controller.retry()
         #expect(h.controller.phase == .live)
         #expect(h.broker.starts.count == 2)
         #expect(h.broker.starts[0].clientSessionID != h.broker.starts[1].clientSessionID)
+        #expect(h.broker.starts[1].resumeOf == nil)
     }
 
     /// rate_limited keeps the computer's Retry-After: no start before it passes.

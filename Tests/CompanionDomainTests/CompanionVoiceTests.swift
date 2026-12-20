@@ -80,7 +80,7 @@ import Testing
         #expect(request.disclosureVersion == 2)
         let body = try JSONDecoder().decode(AnnexJSON.self, from: CompanionVoiceWire.startBody(request))
         #expect(body == .object(["offerSdp": .string(request.offerSDP), "clientSessionId": .string("client-1"),
-                                 "disclosureVersion": .integer(2), "capabilities": .array([.string("provider_reason")])]), "start fields include the provider reason opt-in")
+                                 "disclosureVersion": .integer(2), "capabilities": .array([.string("provider_reason"), .string("replace_own")])]), "fresh starts opt into replacing this pairing's orphan")
     }
 
     @Test func anAcceptanceStoredForVersionOneShowsTheNoticeAgain() async {
@@ -987,6 +987,14 @@ import Testing
                                  "disclosureVersion": .integer(1), "resumeOf": .string("s0"), "capabilities": .array([.string("provider_reason")])]))
         let fresh = try JSONDecoder().decode(AnnexJSON.self, from: CompanionVoiceWire.startBody(.init(offerSDP: "o", clientSessionID: "c", disclosureVersion: 1, resumeOf: nil)))
         #expect(fresh["resumeOf"] == nil)
+        #expect(fresh["capabilities"] == .array([.string("provider_reason"), .string("replace_own")]))
+        // Ancient desktops reject capabilities: the negotiated bad_request retry must omit both opt-ins.
+        for resumeOf in [nil, "s0"] as [String?] {
+            let legacy = try JSONDecoder().decode(AnnexJSON.self, from: CompanionVoiceWire.startBody(
+                .init(offerSDP: "o", clientSessionID: "c", disclosureVersion: 1, resumeOf: resumeOf), providerReason: false))
+            #expect(legacy["capabilities"] == nil)
+            #expect(legacy["resumeOf"] == resumeOf.map(AnnexJSON.string))
+        }
         // The proposed voiceId is not agreed: a chosen voice never reaches the wire.
         let voiced = try JSONDecoder().decode(AnnexJSON.self, from: CompanionVoiceWire.startBody(.init(offerSDP: "o", clientSessionID: "c", disclosureVersion: 1, resumeOf: nil, voiceID: "marin")))
         #expect(voiced == fresh)

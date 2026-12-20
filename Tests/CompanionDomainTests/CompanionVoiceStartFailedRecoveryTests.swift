@@ -9,17 +9,30 @@ import Testing
     var postBodies: [AnnexJSON] = []
     var puts = 0
     var deletes = 0
+    var loseNextResumeReply = false
+    var hasOrphanedResume = false
     /// Responses for POST /session after the first (which always answers), in order.
     var laterPosts: [AnnexHTTPResponse] = []
     var put: AnnexHTTPResponse = .init(status: 501, data: Data(#"{"code":"renegotiate_unsupported","message":"This voice service cannot switch networks mid-call. Start the call again."}"#.utf8))
 
     static func session(_ n: Int) -> String { "vb_" + String(format: "%032x", n) }
 
-    func send(_ route: AnnexVoiceRoute, _ body: Data?) -> AnnexHTTPResponse {
+    func send(_ route: AnnexVoiceRoute, _ body: Data?) throws -> AnnexHTTPResponse {
         switch route {
         case .start:
             let json = (try? JSONDecoder().decode(AnnexJSON.self, from: body ?? Data())) ?? .null
             postBodies.append(json)
+            if loseNextResumeReply, json["resumeOf"] != nil {
+                loseNextResumeReply = false
+                hasOrphanedResume = true // Desktop created S2, but its 200 was lost with the old socket.
+                throw AnnexTransportError.disconnected
+            }
+            if hasOrphanedResume, json["resumeOf"] == nil {
+                guard json["capabilities"] == .array([.string("provider_reason"), .string("replace_own")]) else {
+                    return .init(status: 409, data: Data(#"{"code":"busy"}"#.utf8))
+                }
+                hasOrphanedResume = false
+            }
             if postBodies.count > 1, !laterPosts.isEmpty { return laterPosts.removeFirst() }
             let id = Self.session(postBodies.count)
             return .init(status: 200, data: Data(#"{"sessionId":"\#(id)","answerSdp":"v=0 answer","expiresAt":"2026-12-08T10:00:00.000Z"}"#.utf8))
@@ -43,7 +56,7 @@ import Testing
     init() {
         let binding = CompanionVoicePairingBinding(hostID: "host-a", incarnation: UUID(), epoch: UUID())
         let desktop = desktop, box = box
-        let broker = CompanionLiveVoiceBroker(binding: { $0 == "host-a" ? binding : nil }) { _, route, body in desktop.send(route, body) }
+        let broker = CompanionLiveVoiceBroker(binding: { $0 == "host-a" ? binding : nil }) { _, route, body in try desktop.send(route, body) }
         controller = CompanionVoiceController(broker: broker, makePeer: { let p = CompanionMockVoicePeer(); box.peers.append(p); return p },
             audio: audio, pathMonitor: path,
             disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion), clock: clock.clock)
@@ -84,6 +97,28 @@ enum StartRefusalBody: String, CaseIterable, Sendable {
 }
 
 @Suite @MainActor struct CompanionVoiceStartFailedRecoveryTests {
+    /// S1 drops, unsupported reoffer, lost S2 resume reply: the one fresh fallback replaces the orphan.
+    @Test func lostResumeReplyRecoversWithFreshReplaceOwnStart() async throws {
+        let h = RecoveryHarness()
+        await h.controller.start(hostID: "host-a", hostName: "Studio Mac", targetName: "Navi")
+        #expect(h.controller.phase == .live)
+        let first = try #require(h.controller.sessionID)
+        h.desktop.loseNextResumeReply = true
+        h.box.peers.last?.drop()
+        await h.settle()
+        #expect(h.controller.phase == .live)
+        #expect(h.desktop.puts == 1 && h.postCount == 3)
+        #expect(h.desktop.postBodies[1]["resumeOf"] == .string(first))
+        #expect(h.desktop.postBodies[1]["capabilities"] == .array([.string("provider_reason")]))
+        #expect(h.desktop.postBodies[2]["resumeOf"] == nil)
+        #expect(h.desktop.postBodies[2]["capabilities"] == .array([.string("provider_reason"), .string("replace_own")]))
+        #expect(Set(h.desktop.postBodies.compactMap { $0["clientSessionId"]?.string }).count == 3)
+        #expect(!h.desktop.hasOrphanedResume && h.controller.sessionID == ScriptedDesktop.session(3))
+        #expect(h.box.finalized.isEmpty && h.audio.active && h.path.running)
+        #expect(h.box.peers.dropLast().allSatisfy(\.closed) && h.box.peers.last?.microphoneEnabled == true)
+        h.controller.end()
+    }
+
     /// Live call → refused PUT → resume POST refused with failed/replayed → the readable reason, and nothing more:
     /// zero fresh POSTs, no capture reopened, one finalization; only the Retry tap makes a new start with a new id.
     @Test(arguments: StartRefusalBody.allCases)
