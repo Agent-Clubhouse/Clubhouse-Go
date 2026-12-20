@@ -289,7 +289,7 @@ nonisolated struct CompanionVoicePairingBinding: Hashable, Sendable {
     private let binding: @MainActor (String) -> CompanionVoicePairingBinding?
     private let send: @MainActor (CompanionVoicePairingBinding, AnnexVoiceRoute, Data?) async throws -> AnnexHTTPResponse
     private let sendHeartbeat: (@MainActor (CompanionVoicePairingBinding, String, Int, Bool) async throws -> Void)?
-    private struct SessionKey: Hashable { let hostID: String; let sessionID: String }
+    private nonisolated struct SessionKey: Hashable, Sendable { let hostID: String; let sessionID: String }
     /// The pairing each known session started on, newest last. Only that pairing may PUT, resume or DELETE it.
     private var sessions: [(key: SessionKey, binding: CompanionVoicePairingBinding)] = []
     /// Unacknowledged DELETEs, oldest first. Value-only and bounded, just like known sessions.
@@ -321,7 +321,7 @@ nonisolated struct CompanionVoicePairingBinding: Hashable, Sendable {
 
     func start(hostID: String, _ request: CompanionVoiceStartRequest) async throws -> CompanionVoiceSession {
         invalidatePendingStarts(hostID: hostID)
-        let generation = startGeneration[hostID]
+        let generation = startGeneration[hostID, default: 0]
         // Captured before sending: the session belongs to the pairing it was requested on, even if that
         // pairing is replaced while the answer is in flight. A resume must stay on its session's pairing.
         let current = binding(hostID)
@@ -334,11 +334,8 @@ nonisolated struct CompanionVoicePairingBinding: Hashable, Sendable {
                 // Structured cancellation joins both children: URLSession's cancellable DELETE cannot outlive
                 // the flush or remove an unacknowledged entry after the budget has expired.
                 await withTaskGroup(of: Void.self) { group in
-                    group.addTask { @MainActor [self] in
-                        for item in pending {
-                            guard !Task.isCancelled, startGeneration[hostID] == generation else { return }
-                            if await sendHangUp(item.key, pairing: current) { return }
-                        }
+                    group.addTask {
+                        await self.flushHangUps(pending, hostID: hostID, pairing: current, generation: generation)
                     }
                     group.addTask { [clock] in try? await clock.sleep(Self.pendingHangUpFlushBudget) }
                     await group.next()
@@ -358,6 +355,14 @@ nonisolated struct CompanionVoicePairingBinding: Hashable, Sendable {
         sessions.append((SessionKey(hostID: hostID, sessionID: session.sessionID), current))
         if sessions.count > Self.maximumSessions { sessions.removeFirst(sessions.count - Self.maximumSessions) }
         return session
+    }
+
+    private func flushHangUps(_ pending: [(key: SessionKey, binding: CompanionVoicePairingBinding)],
+                              hostID: String, pairing: CompanionVoicePairingBinding, generation: UInt64) async {
+        for item in pending {
+            guard !Task.isCancelled, startGeneration[hostID] == generation else { return }
+            if await sendHangUp(item.key, pairing: pairing) { return }
+        }
     }
 
     func reoffer(hostID: String, sessionID: String, offerSDP: String) async throws -> String {
