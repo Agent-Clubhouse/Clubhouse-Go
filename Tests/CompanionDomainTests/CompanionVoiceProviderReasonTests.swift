@@ -40,7 +40,7 @@ import Testing
                 return reply(status, #"{"code":"bad_request"}"#)
             }
             #expect(bodies.count == (status == 400 ? 2 : 1))
-            #expect(bodies[0]["capabilities"] == .array([.string("provider_reason")]))
+            #expect(bodies[0]["capabilities"] == .array([.string("provider_reason"), .string("replace_own")]))
             if bodies.count == 2 { #expect(bodies[1]["capabilities"] == nil) }
         }
         var calls = 0

@@ -44,7 +44,11 @@ nonisolated enum CompanionVoiceWire {
             "clientSessionId": .string(request.clientSessionID),
             "disclosureVersion": .integer(Int64(request.disclosureVersion))
         ]
-        if providerReason { body["capabilities"] = .array([.string("provider_reason")]) }
+        if providerReason {
+            body["capabilities"] = .array(request.resumeOf == nil
+                ? [.string("provider_reason"), .string("replace_own")]
+                : [.string("provider_reason")])
+        }
         if let resumeOf = request.resumeOf { body["resumeOf"] = .string(resumeOf) }
         // TODO(contract): `voiceId` is proposed, not agreed. request.voiceID is deliberately not sent.
         return (try? JSONEncoder().encode(AnnexJSON.object(body))) ?? Data()
@@ -285,18 +289,24 @@ nonisolated struct CompanionVoicePairingBinding: Hashable, Sendable {
     private let binding: @MainActor (String) -> CompanionVoicePairingBinding?
     private let send: @MainActor (CompanionVoicePairingBinding, AnnexVoiceRoute, Data?) async throws -> AnnexHTTPResponse
     private let sendHeartbeat: (@MainActor (CompanionVoicePairingBinding, String, Int, Bool) async throws -> Void)?
-    private struct SessionKey: Hashable { let hostID: String; let sessionID: String }
+    private nonisolated struct SessionKey: Hashable, Sendable { let hostID: String; let sessionID: String }
     /// The pairing each known session started on, newest last. Only that pairing may PUT, resume or DELETE it.
     private var sessions: [(key: SessionKey, binding: CompanionVoicePairingBinding)] = []
+    /// Unacknowledged DELETEs, oldest first. Value-only and bounded, just like known sessions.
+    private var pendingHangUps: [(key: SessionKey, binding: CompanionVoicePairingBinding)] = []
+    private var startGeneration: [String: UInt64] = [:]
+    private let clock: AnnexClock
     static let maximumSessions = 32
+    static let pendingHangUpFlushBudget: Duration = .seconds(2)
 
     /// `binding(hostID)` is the pairing a new session would start on now. `send(binding, route, body)` goes
     /// through that pairing's own `AnnexTransport` and refuses at send time if the pairing was replaced.
     /// `heartbeat(binding, sessionID, seq, playbackDrained)` sends one `voice.heartbeat` on that pairing's event socket.
     init(binding: @escaping @MainActor (String) -> CompanionVoicePairingBinding?,
+         clock: AnnexClock = .live,
          heartbeat: (@MainActor (CompanionVoicePairingBinding, String, Int, Bool) async throws -> Void)? = nil,
          send: @escaping @MainActor (CompanionVoicePairingBinding, AnnexVoiceRoute, Data?) async throws -> AnnexHTTPResponse) {
-        self.binding = binding; self.send = send; self.sendHeartbeat = heartbeat
+        self.binding = binding; self.clock = clock; self.send = send; self.sendHeartbeat = heartbeat
     }
 
     private func bound(_ hostID: String, _ sessionID: String) -> CompanionVoicePairingBinding? {
@@ -307,11 +317,34 @@ nonisolated struct CompanionVoicePairingBinding: Hashable, Sendable {
     /// that pairing (the send checks it is still current).
     func pairing(hostID: String, sessionID: String) -> CompanionVoicePairingBinding? { bound(hostID, sessionID) }
 
+    func invalidatePendingStarts(hostID: String) { startGeneration[hostID, default: 0] &+= 1 }
+
     func start(hostID: String, _ request: CompanionVoiceStartRequest) async throws -> CompanionVoiceSession {
+        invalidatePendingStarts(hostID: hostID)
+        let generation = startGeneration[hostID, default: 0]
         // Captured before sending: the session belongs to the pairing it was requested on, even if that
         // pairing is replaced while the answer is in flight. A resume must stay on its session's pairing.
-        guard let current = binding(hostID) else { throw CompanionVoiceFailure.notPaired }
+        let current = binding(hostID)
+        pendingHangUps.removeAll { $0.key.hostID == hostID && $0.binding != current }
+        guard let current else { throw CompanionVoiceFailure.notPaired }
         if let previous = request.resumeOf, bound(hostID, previous) != current { throw CompanionVoiceFailure.notPaired }
+        if request.resumeOf == nil {
+            let pending = pendingHangUps.filter { $0.key.hostID == hostID && $0.binding == current }
+            if !pending.isEmpty {
+                // Structured cancellation joins both children: URLSession's cancellable DELETE cannot outlive
+                // the flush or remove an unacknowledged entry after the budget has expired.
+                await withTaskGroup(of: Void.self) { group in
+                    group.addTask {
+                        await self.flushHangUps(pending, hostID: hostID, pairing: current, generation: generation)
+                    }
+                    group.addTask { [clock] in try? await clock.sleep(Self.pendingHangUpFlushBudget) }
+                    await group.next()
+                    group.cancelAll()
+                }
+            }
+            guard startGeneration[hostID] == generation, !Task.isCancelled else { throw CompanionVoiceFailure.network }
+            guard binding(hostID) == current else { throw CompanionVoiceFailure.notPaired }
+        }
         let response: AnnexHTTPResponse
         do { response = try await CompanionVoiceWire.negotiated(binding: current, request: request) { route, body in
             try await send(current, route, body)
@@ -322,6 +355,14 @@ nonisolated struct CompanionVoicePairingBinding: Hashable, Sendable {
         sessions.append((SessionKey(hostID: hostID, sessionID: session.sessionID), current))
         if sessions.count > Self.maximumSessions { sessions.removeFirst(sessions.count - Self.maximumSessions) }
         return session
+    }
+
+    private func flushHangUps(_ pending: [(key: SessionKey, binding: CompanionVoicePairingBinding)],
+                              hostID: String, pairing: CompanionVoicePairingBinding, generation: UInt64) async {
+        for item in pending {
+            guard !Task.isCancelled, startGeneration[hostID] == generation else { return }
+            if await sendHangUp(item.key, pairing: pairing) { return }
+        }
     }
 
     func reoffer(hostID: String, sessionID: String, offerSDP: String) async throws -> String {
@@ -338,12 +379,40 @@ nonisolated struct CompanionVoicePairingBinding: Hashable, Sendable {
         try? await sendHeartbeat(pairing, sessionID, seq, playbackDrained)
     }
 
-    /// Best effort, and only over the pairing the session started on. After a re-pair that pairing's
-    /// credential is gone, so the DELETE is skipped and the computer's session lease ends it.
+    /// Best effort, and only over the pairing the session started on. A fresh start flushes transient
+    /// failures on that same pairing; after a re-pair the computer's session lease ends the old call.
     func hangUp(hostID: String, sessionID: String) async {
         guard let pairing = bound(hostID, sessionID) else { return }
         forget(hostID, sessionID)
-        _ = try? await send(pairing, .hangUp(sessionID: sessionID), nil)
+        let key = SessionKey(hostID: hostID, sessionID: sessionID)
+        // Record before awaiting: a reconnect may start while this socket's DELETE is still stalled.
+        pendingHangUps.append((key, pairing))
+        if pendingHangUps.count > Self.maximumSessions { pendingHangUps.removeFirst(pendingHangUps.count - Self.maximumSessions) }
+        await sendHangUp(key, pairing: pairing)
+    }
+
+    /// Returns true for a transient/unacknowledged attempt so pre-start cleanup fails fast.
+    @discardableResult private func sendHangUp(_ key: SessionKey, pairing: CompanionVoicePairingBinding) async -> Bool {
+        guard !Task.isCancelled else { return true }
+        var retry = false
+        if binding(key.hostID) == pairing {
+            do {
+                let response = try await send(pairing, .hangUp(sessionID: key.sessionID), nil)
+                retry = response.status >= 500 || Task.isCancelled
+            } catch {
+                switch CompanionVoiceWire.failure(from: error) {
+                case .notPaired, .requestRejected, .updateDesktop: break
+                case .network: retry = true
+                default:
+                    if case AnnexTransportError.rejected(let status, _, _) = error { retry = status >= 500 }
+                }
+            }
+        }
+        if !retry || binding(key.hostID) != pairing {
+            pendingHangUps.removeAll { $0.key == key && $0.binding == pairing }
+            return false
+        }
+        return true
     }
 
     private func forget(_ hostID: String, _ sessionID: String) {
