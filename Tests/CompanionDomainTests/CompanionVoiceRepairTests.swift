@@ -740,7 +740,7 @@ enum StaleSnapshot: String, CaseIterable, Sendable {
 /// Broker-only scripts isolate cleanup ordering from media and real credentials/sockets.
 @MainActor private final class PendingHangUpHarness {
     static let host = "pending-host"
-    var bindings = [host: CompanionVoicePairingBinding(hostID: host, incarnation: UUID(), epoch: UUID())]
+    var bindings = [PendingHangUpHarness.host: CompanionVoicePairingBinding(hostID: PendingHangUpHarness.host, incarnation: UUID(), epoch: UUID())]
     var routes: [AnnexVoiceRoute] = []
     var sentBindings: [CompanionVoicePairingBinding] = []
     var deleteResult: Result<AnnexHTTPResponse, Error> = .success(.init(status: 204, data: Data()))
@@ -763,7 +763,7 @@ enum StaleSnapshot: String, CaseIterable, Sendable {
         nextSession += 1
         return .init(status: 200, data: Data("{\"sessionId\":\"s\(nextSession)\",\"answerSdp\":\"v=0 answer\"}".utf8))
     }
-    @discardableResult func start(resumeOf: String? = nil, host: String = host) async throws -> CompanionVoiceSession {
+    @discardableResult func start(resumeOf: String? = nil, host: String = PendingHangUpHarness.host) async throws -> CompanionVoiceSession {
         try await broker.start(hostID: host, .init(offerSDP: "v=0 offer", clientSessionID: UUID().uuidString,
                                                 disclosureVersion: 2, resumeOf: resumeOf))
     }
