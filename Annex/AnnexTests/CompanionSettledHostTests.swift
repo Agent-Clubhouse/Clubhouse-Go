@@ -230,6 +230,93 @@ import ClubhouseTransport
                        "Streaming chunks and composer typing must cause 0 settled host updates")
     }
 
+    func testAccessibilityTraversalKeepsSettledActivityBeforeStreamingTailWithoutHostUpdates() async throws {
+        // Hosted XCTest does not load the platform AX adapters automatically. Load the
+        // simulator's adapters before mounting this direct root (the UI test covers ScrollView).
+        let simulatorRoot = ProcessInfo.processInfo.environment["SIMULATOR_ROOT"] ?? ""
+        for name in ["UIKit", "SwiftUI"] {
+            let bundle = try XCTUnwrap(Bundle(path: simulatorRoot + "/System/Library/AccessibilityBundles/\(name).axbundle"))
+            XCTAssertTrue(bundle.load())
+        }
+        let store = CompanionStore(service: SettledHostMockService())
+        let target = CompanionPreviewService.target
+        store.apply(.hosts(CompanionPreviewService.hosts(now: .now)))
+        await store.load(target)
+        store.apply(.timeline(target, items: [
+            .message(.init(id: "question", role: .user, text: "Check the build")),
+            .tool(.init(id: "settled-order", name: "Read", summary: "Read history", output: nil, state: .completed)),
+            .message(.init(id: "answer", role: .assistant, text: "Earlier answer")),
+            .message(.init(id: "stream-order", role: .assistant, text: "Checking", isStreaming: true)),
+            .tool(.init(id: "live-order", name: "Bash", summary: "Build running", output: nil, state: .running))
+        ], sequence: 3_000, reset: true, sessionID: "accessibility-order"))
+
+        let (window, previous) = try makeKeyWindow()
+        let host = UIHostingController(rootView: AccessibilityTranscriptRootHarness(store: store, target: target))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        var hostUpdates = 0
+        let oldProbe = CompanionSettledEnvironmentProbe.onHostUpdate
+        defer {
+            CompanionSettledEnvironmentProbe.onHostUpdate = oldProbe
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+            store.stop()
+        }
+        try await pump(window, cycles: 30)
+        XCTAssertNotNil(findSettledHostController(in: host))
+
+        // UIKit snapshots enumerate matches breadth first; VoiceOver traverses each
+        // container before its next sibling. Verify both orders and that tail rows are not shallower.
+        func activities(breadthFirst: Bool) -> [(String, Int)] {
+            var pending: [(NSObject, Int)] = [(host.view, 0)]
+            var visited: Set<ObjectIdentifier> = []
+            var result: [(String, Int)] = []
+            while !pending.isEmpty {
+                let (element, depth) = pending.removeFirst()
+                guard visited.insert(ObjectIdentifier(element)).inserted else { continue }
+                let selector = NSSelectorFromString("accessibilityIdentifier")
+                if element.responds(to: selector),
+                   let id = element.perform(selector)?.takeUnretainedValue() as? String,
+                   id.hasPrefix("companion-activity-") {
+                    result.append((id, depth))
+                }
+                var children = element.accessibilityElements as? [NSObject] ?? []
+                if children.isEmpty {
+                    let count = element.accessibilityElementCount()
+                    if count > 0 && count != NSNotFound {
+                        children = (0..<count).compactMap { element.accessibilityElement(at: $0) as? NSObject }
+                    } else if let view = element as? UIView {
+                        children = view.subviews
+                    }
+                }
+                let next = children.map { ($0, depth + 1) }
+                if breadthFirst { pending.append(contentsOf: next) }
+                else { pending.insert(contentsOf: next, at: 0) }
+            }
+            return result
+        }
+        func assertOrder(file: StaticString = #filePath, line: UInt = #line) {
+            for breadthFirst in [true, false] {
+                let found = activities(breadthFirst: breadthFirst)
+                XCTAssertEqual(found.map(\.0), ["companion-activity-tool:settled-order", "companion-activity-tool:live-order"],
+                               "AX traversal must match chronology (breadthFirst=\(breadthFirst))", file: file, line: line)
+                if found.count == 2 {
+                    XCTAssertLessThanOrEqual(found[0].1, found[1].1, "Tail rows must not precede settled rows by AX depth", file: file, line: line)
+                }
+            }
+        }
+        assertOrder()
+        CompanionSettledEnvironmentProbe.onHostUpdate = { _ in hostUpdates += 1 }
+        for sequence in 3_001...3_006 {
+            store.apply(.textDelta(target, messageID: "stream-order", text: " chunk", sequence: sequence))
+            store.setDraft("Draft \(sequence)", for: target)
+            try await pump(window, cycles: 2)
+        }
+        assertOrder()
+        XCTAssertEqual(hostUpdates, 0, "AX grouping must preserve settled-host isolation during streaming and typing")
+    }
+
     // MARK: - 3. Complete Equatable Environment Bridge (Fails if Any Listed Key Stops Reaching Settled Rows)
 
     func testAllBridgedEnvironmentKeysReachSettledRowsAndUpdateLive() async throws {
@@ -552,6 +639,81 @@ import ClubhouseTransport
         XCTAssertGreaterThanOrEqual(afterFrameAfter.lowerBound, toolFrameAfter.upperBound - 1,
                                     "Row below expanded settled tool must shift down with zero overlap")
         XCTAssertGreaterThan(afterFrameAfter.lowerBound, afterFrameBefore.lowerBound + 80)
+    }
+
+    /// Expanding settled activity must resize the outer scroll range, not just the child row frames.
+    /// Otherwise a following live tool can move below the reachable bottom while its updates stream.
+    func testSettledDisclosureResizesOuterScrollRangeWhileTailStreams() async throws {
+        let store = CompanionStore(service: SettledHostMockService())
+        let target = CompanionPreviewService.target
+        store.apply(.hosts(CompanionPreviewService.hosts(now: .now)))
+        await store.load(target)
+        let agent = try XCTUnwrap(store.agent(for: target))
+        let output = (0..<30).map { "Output line \($0): settled disclosure height regression" }.joined(separator: "\n")
+        store.apply(.timeline(target, items: [
+            .message(.init(id: "resize-prompt", role: .user, text: "Inspect the output")),
+            .tool(.init(id: "resize-tool", name: "Bash", summary: "Settled command", output: output, state: .completed)),
+            .message(.init(id: "resize-after", role: .assistant, text: "Finished inspecting")),
+            .message(.init(id: "resize-live", role: .assistant, text: "Streaming reply", isStreaming: true)),
+            .tool(.init(id: "resize-live-tool", name: "Bash", summary: "Live command", output: "Step 0", state: .running))
+        ], sequence: 4_100, reset: true, sessionID: "disclosure-outer-range"))
+        let bookmark = store.readingBookmark(for: target)
+        bookmark.position.followsLatest = false
+        bookmark.position.offset = 0
+
+        let (window, previous) = try makeKeyWindow()
+        let host = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }.environment(\.scenePhase, .active))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        let oldHostUpdate = CompanionSettledEnvironmentProbe.onHostUpdate
+        var hostUpdates = 0
+        CompanionSettledEnvironmentProbe.onHostUpdate = { _ in hostUpdates += 1 }
+        defer {
+            CompanionSettledEnvironmentProbe.onHostUpdate = oldHostUpdate
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+        }
+        try await pump(window, cycles: 30)
+        let settled = try XCTUnwrap(findSettledHostController(in: host))
+        let scroll = try XCTUnwrap(findScrollView(in: host.view))
+        let rowID = try XCTUnwrap(bookmark.viewport.frames.keys.first { $0.contains("resize-tool") })
+        let collapsedFrame = try XCTUnwrap(bookmark.viewport.frames[rowID])
+        let collapsedContentHeight = scroll.contentSize.height
+        let collapsedHostHeight = settled.view.bounds.height
+        hostUpdates = 0
+
+        let expansion = store.transcriptExpansion(for: target)
+        expansion.state(key: rowID).open = true
+        expansion.state(key: "tool:resize-tool").open = true
+        for step in 1...5 {
+            store.apply(.upsert(target, .tool(.init(id: "resize-live-tool", name: "Bash", summary: "Live command",
+                output: "Step \(step)", state: .running)), sequence: 4_100 + step))
+            try await pump(window, cycles: 5)
+        }
+        let expandedFrame = try XCTUnwrap(bookmark.viewport.frames[rowID])
+        let growth = (expandedFrame.upperBound - expandedFrame.lowerBound)
+            - (collapsedFrame.upperBound - collapsedFrame.lowerBound)
+        XCTAssertGreaterThan(growth, 200, "Fixture must substantially expand a settled row")
+        XCTAssertEqual(settled.view.bounds.height - collapsedHostHeight, growth, accuracy: 1,
+                       "The representable must allocate the expanded child's full height")
+        XCTAssertGreaterThanOrEqual(scroll.contentSize.height - collapsedContentHeight, growth - 1,
+                                    "The native scroll range must include the expanded settled content")
+        let child = try XCTUnwrap(settled.hostingController?.view)
+        XCTAssertEqual(child.bounds.height, settled.view.bounds.height, accuracy: 1,
+                       "Child and outer host must agree on the allocated height")
+        let tailFrame = try XCTUnwrap(bookmark.viewport.frames.keys.first { $0.contains("resize-live-tool") }
+            .flatMap { bookmark.viewport.frames[$0] })
+        XCTAssertLessThanOrEqual(tailFrame.upperBound, Double(scroll.contentSize.height) + 1,
+                                 "The live activity must stay within reachable scroll content")
+        XCTAssertEqual(hostUpdates, 0, "Disclosure sizing and streaming must preserve settled root isolation")
+
+        expansion.state(key: rowID).open = false
+        try await pump(window, cycles: 25)
+        XCTAssertEqual(settled.view.bounds.height, collapsedHostHeight, accuracy: 1,
+                       "Collapsing must also release the outer host's extra height")
+        XCTAssertEqual(scroll.contentSize.height, collapsedContentHeight, accuracy: 1,
+                       "Collapsing must restore the native scroll range")
     }
 
     // MARK: - 5. VoiceOver Focus Scrolling & Settled Frame-Sink Jumps (In-Window + Off-Window)
@@ -1191,6 +1353,7 @@ import ClubhouseTransport
                 text: "Filler transcript paragraph \(index)\nSecond line of filler \(index)\nThird line of filler \(index)."
             )))
         }
+        items.append(.message(.init(id: "html-live", role: .assistant, text: "Streaming tail", isStreaming: true)))
         store.apply(.timeline(target, items: items, sequence: 16_000, reset: true, sessionID: "html-scroll-in"))
 
         var stopJump: (@MainActor (String?, Bool) -> Void)?
@@ -1244,6 +1407,51 @@ import ClubhouseTransport
                                     "Row below scrolled-in HTML chip must shift down with zero overlap")
         XCTAssertGreaterThan(mock.htmlContentFetchCount, 0,
                              "Scrolling the settled HTML chip into view must fetch its HTML content")
+
+        let scroll = try XCTUnwrap(findScrollView(in: host.view))
+        let loadedContentHeight = scroll.contentSize.height
+        let loadedFetchCount = mock.htmlContentFetchCount
+        let settled = try XCTUnwrap(findSettledHostController(in: host))
+        let visibility = try XCTUnwrap(settled.hostingController?.rootView.refs.viewportVisibility)
+        var hostUpdates = 0
+        let oldHostUpdate = CompanionSettledEnvironmentProbe.onHostUpdate
+        CompanionSettledEnvironmentProbe.onHostUpdate = { _ in hostUpdates += 1 }
+        defer { CompanionSettledEnvironmentProbe.onHostUpdate = oldHostUpdate }
+
+        // Leave the loaded chip behind while a distinct tail keeps streaming. Previously the
+        // visibility transition discarded its thumbnail and shrank settled history, then grew it
+        // again on re-entry; four chips could exactly cancel a downward reading drag (Refs #1313).
+        try XCTUnwrap(stopJump)("message:filler-37", true)
+        let leftViewport = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return !visibility.isVisible("message:top-html") && !bookmark.viewport.isRestoring
+        }
+        XCTAssertTrue(leftViewport, "Fixture must actually leave the HTML row offscreen")
+        for step in 1...5 {
+            store.apply(.textDelta(target, messageID: "html-live", text: " update", sequence: 16_000 + step))
+            try await pump(window, cycles: 5)
+        }
+        let offscreenLoadedFrame = try XCTUnwrap(bookmark.viewport.frames["message:top-html"])
+        XCTAssertEqual(offscreenLoadedFrame.upperBound - offscreenLoadedFrame.lowerBound,
+                       loadedFrame.upperBound - loadedFrame.lowerBound, accuracy: 1,
+                       "Leaving the viewport must preserve an already-loaded thumbnail's layout")
+        XCTAssertGreaterThanOrEqual(scroll.contentSize.height, loadedContentHeight - 1,
+                                    "Offscreen thumbnail release must not shrink the scroll range")
+        XCTAssertEqual(mock.htmlContentFetchCount, loadedFetchCount, "Offscreen chips must not fetch again")
+
+        try XCTUnwrap(stopJump)("message:top-html", false)
+        let returned = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return visibility.isVisible("message:top-html") && !bookmark.viewport.isRestoring
+        }
+        XCTAssertTrue(returned)
+        try await pump(window, cycles: 10)
+        let returnedFrame = try XCTUnwrap(bookmark.viewport.frames["message:top-html"])
+        XCTAssertEqual(returnedFrame.upperBound - returnedFrame.lowerBound,
+                       loadedFrame.upperBound - loadedFrame.lowerBound, accuracy: 1,
+                       "Re-entering must not grow an already-loaded HTML chip")
+        XCTAssertEqual(mock.htmlContentFetchCount, loadedFetchCount)
+        XCTAssertEqual(hostUpdates, 0, "HTML visibility and tail streaming must preserve settled root isolation")
     }
 
     /// Verifies a settled user message transitioning to `.failed` remains visible inside the settled host
@@ -7615,6 +7823,66 @@ private struct SettledEnvironmentTestWrapper: View {
             handler(tag, url)
             return .handled
         })
+    }
+}
+
+/// A direct hosting root exposes SwiftUI's AX nodes to hosted XCTest without the
+/// automation-only UIScrollView adapter. Uses the production split, rows, layout and tail AX modifier.
+private struct AccessibilityTranscriptRootHarness: View {
+    let store: CompanionStore
+    let target: CompanionTarget
+    @State private var settledCache = CompanionTranscriptSectionCache(collectsScopeMetadata: true)
+    @State private var tailCache = CompanionTranscriptSectionCache(collectsScopeMetadata: false)
+    @State private var frameSink = CompanionLayoutFrameSink()
+    @State private var invalidator = CompanionSettledLayoutInvalidator()
+    @State private var visibility = CompanionTranscriptViewportVisibility()
+    @State private var liveSnapshots = CompanionTranscriptLiveSnapshots()
+    @State private var relay: CompanionOpenURLRelay
+
+    init(store: CompanionStore, target: CompanionTarget) {
+        self.store = store
+        self.target = target
+        _relay = State(initialValue: CompanionOpenURLRelay(scope: .init(
+            storeIdentity: ObjectIdentifier(store), target: target, archiveSessionID: nil, isArchive: false)))
+    }
+
+    var body: some View {
+        let _ = store.drafts[target]
+        let rows = CompanionTimelineFolding.rows(for: store.conversation(for: target).items)
+        let entries = CompanionTimelineWindow(rows: rows, limit: 50).entries
+        let split = CompanionTranscriptSplit.split(entries)
+        let state = CompanionTranscriptEntryState(
+            canRetry: false, canRemoveQueued: false, canRespond: false, persistentApprovals: false,
+            hostName: nil, richContentAvailable: false, richContentUnavailableMessage: "", recoveryIsVisible: false)
+        let settledRevision = settledCache.update(entries: split.settled, removesLeadingTopPadding: true,
+            hintRowID: nil, queuePositions: [:], target: target, entryCapabilities: [], entryState: state)
+        let tailRevision = tailCache.update(entries: split.tail, removesLeadingTopPadding: false,
+            hintRowID: nil, queuePositions: [:], target: target, entryCapabilities: [], entryState: state)
+        CompanionTranscriptRootLayout(topPadding: 0, sink: frameSink, settledHeightVersion: 0) {
+            Text("History").accessibilityElement(children: .contain).accessibilitySortPriority(3)
+                .layoutValue(key: CompanionTranscriptPartKey.self, value: .header)
+            CompanionSettledHostBridge(
+                revision: settledRevision, cache: settledCache, store: store,
+                expansion: store.transcriptExpansion(for: target), frameSink: frameSink,
+                invalidator: invalidator, viewportVisibility: visibility,
+                onChildHeightChanged: {}, onAccessibilityFocusInSettled: { _ in })
+                .accessibilityElement(children: .contain).accessibilitySortPriority(2)
+                .layoutValue(key: CompanionTranscriptPartKey.self, value: .settled)
+            CompanionTranscriptTailSection(
+                revision: tailRevision, cache: tailCache, store: store,
+                expansion: store.transcriptExpansion(for: target), liveSnapshots: liveSnapshots,
+                frameSink: frameSink, viewportVisibility: visibility)
+                .equatable()
+                .modifier(CompanionTranscriptTailAccessibilityOrder())
+                .accessibilitySortPriority(1)
+                .layoutValue(key: CompanionTranscriptPartKey.self, value: .tail)
+            Color.clear.frame(height: 0).accessibilityElement(children: .contain)
+                .accessibilitySortPriority(0)
+                .layoutValue(key: CompanionTranscriptPartKey.self, value: .endSpacer)
+        }
+        .accessibilityElement(children: .contain)
+        .environment(\.companionOpenURLRelay, relay)
+        .environment(\.scenePhase, .active)
     }
 }
 
