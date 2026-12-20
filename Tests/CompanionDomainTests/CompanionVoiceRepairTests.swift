@@ -745,14 +745,24 @@ enum StaleSnapshot: String, CaseIterable, Sendable {
     var sentBindings: [CompanionVoicePairingBinding] = []
     var deleteResult: Result<AnnexHTTPResponse, Error> = .success(.init(status: 204, data: Data()))
     var onDelete: (() -> Void)?
+    let clock = AnnexManualClock()
+    var stallDeletes = false
+    var activeDeletes = 0
+    var cancelledDeletes = 0
     var holdNextDelete = false
     var heldDelete: CheckedContinuation<Void, Never>?
     private var nextSession = 0
-    lazy var broker = CompanionLiveVoiceBroker(binding: { [weak self] in self?.bindings[$0] }) { [weak self] pairing, route, _ in
+    lazy var broker = CompanionLiveVoiceBroker(binding: { [weak self] in self?.bindings[$0] }, clock: clock.clock) { [weak self] pairing, route, _ in
         guard let self else { throw CompanionVoiceFailure.notPaired }
         routes.append(route); sentBindings.append(pairing)
         if case .hangUp = route {
             let result = deleteResult
+            if stallDeletes {
+                activeDeletes += 1
+                defer { activeDeletes -= 1 }
+                do { try await clock.clock.sleep(.seconds(60)) }
+                catch { cancelledDeletes += 1; throw error }
+            }
             if holdNextDelete {
                 holdNextDelete = false
                 await withCheckedContinuation { heldDelete = $0 }
@@ -771,6 +781,78 @@ enum StaleSnapshot: String, CaseIterable, Sendable {
 }
 
 extension CompanionVoiceRepairTests {
+    @Test(arguments: [false, true])
+    func endDuringCleanupPreventsPhantomOrSupersedingPost(startB: Bool) async throws {
+        let h = PendingHangUpHarness()
+        try await h.start(); try await h.start()
+        h.deleteResult = .failure(AnnexTransportError.disconnected)
+        await h.hangUp("s1"); await h.hangUp("s2")
+        h.deleteResult = .success(.init(status: 204, data: Data()))
+        h.holdNextDelete = true
+        let audio = CompanionMockVoiceAudio()
+        let controller = CompanionVoiceController(broker: h.broker, makePeer: { CompanionMockVoicePeer() },
+            audio: audio, pathMonitor: CompanionMockVoicePath(),
+            disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion), clock: h.clock.clock)
+        let startA = Task { await controller.start(hostID: PendingHangUpHarness.host, hostName: "Computer", targetName: "Dispatcher") }
+        #expect(await until { h.heldDelete != nil })
+        #expect(controller.phase == .connecting)
+        controller.end()
+        #expect(controller.phase == .idle)
+        if startB {
+            await controller.start(hostID: PendingHangUpHarness.host, hostName: "Computer", targetName: "Dispatcher")
+            #expect(controller.phase == .live && controller.sessionID == "s3")
+        }
+        let routesBeforeRelease = h.routes
+        h.heldDelete?.resume(); h.heldDelete = nil
+        await startA.value
+        #expect(h.routes == routesBeforeRelease, "Ended A sends neither another DELETE nor a stale replace_own POST")
+        #expect(h.routes.filter { $0 == .start }.count == (startB ? 3 : 2))
+        #expect(controller.phase == (startB ? .live : .idle))
+        #expect(audio.active == startB)
+        if startB { #expect(controller.sessionID == "s3") }
+        controller.end()
+    }
+
+    @Test(arguments: [false, true])
+    func preStartCleanupStopsOnFirstTransientFailure(serverError: Bool) async throws {
+        let h = PendingHangUpHarness()
+        for _ in 0..<3 { try await h.start() }
+        h.deleteResult = .failure(AnnexTransportError.disconnected)
+        for n in 1...3 { await h.hangUp("s\(n)") }
+        h.routes.removeAll()
+        if serverError { h.deleteResult = .success(.init(status: 503, data: Data())) }
+        try await h.start()
+        #expect(h.routes == [.hangUp(sessionID: "s1"), .start], "Remaining cleanup must not multiply offline latency")
+        h.routes.removeAll()
+        h.deleteResult = .success(.init(status: 204, data: Data()))
+        try await h.start()
+        #expect(h.routes == [.hangUp(sessionID: "s1"), .hangUp(sessionID: "s2"), .hangUp(sessionID: "s3"), .start])
+    }
+
+    @Test func cleanupBudgetCancelsAndJoinsStalledDeleteThenPostsRetainingPendingItems() async throws {
+        let h = PendingHangUpHarness()
+        for _ in 0..<3 { try await h.start() }
+        h.deleteResult = .failure(AnnexTransportError.disconnected)
+        for n in 1...3 { await h.hangUp("s\(n)") }
+        h.routes.removeAll()
+        h.stallDeletes = true
+        let starting = Task { try await h.start() }
+        await h.clock.waitForSleeper(due: CompanionLiveVoiceBroker.pendingHangUpFlushBudget)
+        await h.clock.waitForSleeper(due: .seconds(60))
+        #expect(h.routes == [.hangUp(sessionID: "s1")] && h.activeDeletes == 1)
+        h.clock.advance(by: CompanionLiveVoiceBroker.pendingHangUpFlushBudget)
+        _ = try await starting.value
+        #expect(h.routes == [.hangUp(sessionID: "s1"), .start])
+        #expect(h.activeDeletes == 0 && h.cancelledDeletes == 1, "No cleanup task survives the budget")
+        #expect(await until { h.clock.sleeperCount == 0 })
+        h.stallDeletes = false
+        h.deleteResult = .success(.init(status: 204, data: Data()))
+        h.routes.removeAll()
+        try await h.start()
+        #expect(h.routes == [.hangUp(sessionID: "s1"), .hangUp(sessionID: "s2"), .hangUp(sessionID: "s3"), .start],
+                "Cancellation must retain the unacknowledged item and every unattempted item")
+    }
+
     /// Every sub-500 reply acknowledges cleanup, including already-gone and auth refusals.
     @Test(arguments: [200, 204, 404, 410, 401, 403])
     func acknowledgedHangUpIsNotFlushedAgain(status: Int) async throws {

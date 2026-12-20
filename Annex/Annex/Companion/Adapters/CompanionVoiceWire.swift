@@ -294,15 +294,19 @@ nonisolated struct CompanionVoicePairingBinding: Hashable, Sendable {
     private var sessions: [(key: SessionKey, binding: CompanionVoicePairingBinding)] = []
     /// Unacknowledged DELETEs, oldest first. Value-only and bounded, just like known sessions.
     private var pendingHangUps: [(key: SessionKey, binding: CompanionVoicePairingBinding)] = []
+    private var startGeneration: [String: UInt64] = [:]
+    private let clock: AnnexClock
     static let maximumSessions = 32
+    static let pendingHangUpFlushBudget: Duration = .seconds(2)
 
     /// `binding(hostID)` is the pairing a new session would start on now. `send(binding, route, body)` goes
     /// through that pairing's own `AnnexTransport` and refuses at send time if the pairing was replaced.
     /// `heartbeat(binding, sessionID, seq, playbackDrained)` sends one `voice.heartbeat` on that pairing's event socket.
     init(binding: @escaping @MainActor (String) -> CompanionVoicePairingBinding?,
+         clock: AnnexClock = .live,
          heartbeat: (@MainActor (CompanionVoicePairingBinding, String, Int, Bool) async throws -> Void)? = nil,
          send: @escaping @MainActor (CompanionVoicePairingBinding, AnnexVoiceRoute, Data?) async throws -> AnnexHTTPResponse) {
-        self.binding = binding; self.send = send; self.sendHeartbeat = heartbeat
+        self.binding = binding; self.clock = clock; self.send = send; self.sendHeartbeat = heartbeat
     }
 
     private func bound(_ hostID: String, _ sessionID: String) -> CompanionVoicePairingBinding? {
@@ -313,7 +317,11 @@ nonisolated struct CompanionVoicePairingBinding: Hashable, Sendable {
     /// that pairing (the send checks it is still current).
     func pairing(hostID: String, sessionID: String) -> CompanionVoicePairingBinding? { bound(hostID, sessionID) }
 
+    func invalidatePendingStarts(hostID: String) { startGeneration[hostID, default: 0] &+= 1 }
+
     func start(hostID: String, _ request: CompanionVoiceStartRequest) async throws -> CompanionVoiceSession {
+        invalidatePendingStarts(hostID: hostID)
+        let generation = startGeneration[hostID]
         // Captured before sending: the session belongs to the pairing it was requested on, even if that
         // pairing is replaced while the answer is in flight. A resume must stay on its session's pairing.
         let current = binding(hostID)
@@ -321,9 +329,23 @@ nonisolated struct CompanionVoicePairingBinding: Hashable, Sendable {
         guard let current else { throw CompanionVoiceFailure.notPaired }
         if let previous = request.resumeOf, bound(hostID, previous) != current { throw CompanionVoiceFailure.notPaired }
         if request.resumeOf == nil {
-            for pending in pendingHangUps where pending.key.hostID == hostID && pending.binding == current {
-                await sendHangUp(pending.key, pairing: current)
+            let pending = pendingHangUps.filter { $0.key.hostID == hostID && $0.binding == current }
+            if !pending.isEmpty {
+                // Structured cancellation joins both children: URLSession's cancellable DELETE cannot outlive
+                // the flush or remove an unacknowledged entry after the budget has expired.
+                await withTaskGroup(of: Void.self) { group in
+                    group.addTask { @MainActor [self] in
+                        for item in pending {
+                            guard !Task.isCancelled, startGeneration[hostID] == generation else { return }
+                            if await sendHangUp(item.key, pairing: current) { return }
+                        }
+                    }
+                    group.addTask { [clock] in try? await clock.sleep(Self.pendingHangUpFlushBudget) }
+                    await group.next()
+                    group.cancelAll()
+                }
             }
+            guard startGeneration[hostID] == generation, !Task.isCancelled else { throw CompanionVoiceFailure.network }
             guard binding(hostID) == current else { throw CompanionVoiceFailure.notPaired }
         }
         let response: AnnexHTTPResponse
@@ -364,12 +386,14 @@ nonisolated struct CompanionVoicePairingBinding: Hashable, Sendable {
         await sendHangUp(key, pairing: pairing)
     }
 
-    private func sendHangUp(_ key: SessionKey, pairing: CompanionVoicePairingBinding) async {
+    /// Returns true for a transient/unacknowledged attempt so pre-start cleanup fails fast.
+    @discardableResult private func sendHangUp(_ key: SessionKey, pairing: CompanionVoicePairingBinding) async -> Bool {
+        guard !Task.isCancelled else { return true }
         var retry = false
         if binding(key.hostID) == pairing {
             do {
                 let response = try await send(pairing, .hangUp(sessionID: key.sessionID), nil)
-                retry = response.status >= 500
+                retry = response.status >= 500 || Task.isCancelled
             } catch {
                 switch CompanionVoiceWire.failure(from: error) {
                 case .notPaired, .requestRejected, .updateDesktop: break
@@ -381,7 +405,9 @@ nonisolated struct CompanionVoicePairingBinding: Hashable, Sendable {
         }
         if !retry || binding(key.hostID) != pairing {
             pendingHangUps.removeAll { $0.key == key && $0.binding == pairing }
+            return false
         }
+        return true
     }
 
     private func forget(_ hostID: String, _ sessionID: String) {

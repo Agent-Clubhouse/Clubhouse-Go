@@ -1,8 +1,11 @@
 # Actor deinitialization on older iOS runtimes (#218)
 
 Voice recovery (#1024) adds `CompanionLiveVoiceBroker.pendingHangUps`, a bounded array of
-`(SessionKey, CompanionVoicePairingBinding)` values. Their transitive fields are only String and UUID
-values; there are no callbacks, tasks, UI objects or teardown effects. The broker's existing empty
+`(SessionKey, CompanionVoicePairingBinding)` values, a host-keyed `startGeneration` dictionary of UInt64
+values, and an `AnnexClock` value. The cleanup entries contain only String/UUID fields and the generation
+map contains only String/UInt64 fields. The clock's Sendable closures use the system clock in production
+and the lock-protected manual clock in tests. There are no stored tasks, UI objects or teardown effects;
+the timeout's structured child tasks are cancelled and joined within `start`. The broker's existing empty
 `nonisolated deinit {}` and constructor captures are unchanged. This class has no registered ownership
 surface in `isolated-deinit-policy.json`, so no existing policy entry requires updating; the compiled
 deinit check still applies without any policy waiver.

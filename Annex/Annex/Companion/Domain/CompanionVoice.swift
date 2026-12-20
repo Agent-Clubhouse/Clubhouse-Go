@@ -264,6 +264,8 @@ nonisolated enum CompanionVoicePeerState: Equatable, Sendable { case connecting,
 /// The computer's broker. Implementations map transport and wire errors to `CompanionVoiceFailure`.
 protocol CompanionVoiceBroker: AnyObject {
     @MainActor func start(hostID: String, _ request: CompanionVoiceStartRequest) async throws -> CompanionVoiceSession
+    /// End invalidates any start still suspended in pre-start cleanup.
+    @MainActor func invalidatePendingStarts(hostID: String)
     @MainActor func reoffer(hostID: String, sessionID: String, offerSDP: String) async throws -> String
     @MainActor func hangUp(hostID: String, sessionID: String) async
     /// One `voice.heartbeat` (seq ≥ 1) for a session this phone holds. Best effort; the host never answers.
@@ -271,6 +273,8 @@ protocol CompanionVoiceBroker: AnyObject {
 }
 
 extension CompanionVoiceBroker {
+    @MainActor func invalidatePendingStarts(hostID: String) {}
+
     @MainActor func heartbeat(hostID: String, sessionID: String, seq: Int) async {
         await heartbeat(hostID: hostID, sessionID: sessionID, seq: seq, playbackDrained: false)
     }
@@ -1277,6 +1281,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
 
     private func finish(_ final: CompanionVoicePhase) {
         attempt += 1
+        if let hostID { broker.invalidatePendingStarts(hostID: hostID) }
         releaseMedia()
         sessionID = nil
         // The computer keeps the summary and transcript; the phone keeps none of it after the call.
