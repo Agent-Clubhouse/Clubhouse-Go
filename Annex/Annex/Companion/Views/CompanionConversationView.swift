@@ -889,6 +889,8 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                             .accessibilityIdentifier("companion-show-earlier")
                     }
                 }
+                .accessibilityElement(children: .contain)
+                .accessibilitySortPriority(3)
                 .layoutValue(key: CompanionTranscriptPartKey.self, value: .header)
                 if !split.settled.isEmpty {
                     CompanionSettledHostBridge(
@@ -939,6 +941,8 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                             }
                         }
                     )
+                    .accessibilityElement(children: .contain)
+                    .accessibilitySortPriority(2)
                     .layoutValue(key: CompanionTranscriptPartKey.self, value: .settled)
                 }
                 if !split.tail.isEmpty {
@@ -952,6 +956,8 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                         viewportVisibility: viewportVisibility
                     )
                     .equatable()
+                    .modifier(CompanionTranscriptTailAccessibilityOrder())
+                    .accessibilitySortPriority(1)
                     .layoutValue(key: CompanionTranscriptPartKey.self, value: .tail)
                 }
                 CompanionTranscriptLayoutReader(layout: transcriptLayout) { value in
@@ -962,8 +968,12 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                 }
                 .id("latest")
                 .companionLayoutProbe("companion-transcript-end")
+                .accessibilityElement(children: .contain)
+                .accessibilitySortPriority(0)
                 .layoutValue(key: CompanionTranscriptPartKey.self, value: .endSpacer)
             }
+            // Group chronological sections across the child UIKit hosting boundary.
+            .accessibilityElement(children: .contain)
             .scrollTargetLayout()
             .padding(.horizontal, horizontalPadding)
             .padding(.top, 24)

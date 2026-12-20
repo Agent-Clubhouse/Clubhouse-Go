@@ -727,6 +727,33 @@ nonisolated struct CompanionEntryFrameIDsKey: LayoutValueKey {
     static let defaultValue: [String] = []
 }
 
+/// On iOS 26.5, XCUITest enumerates matching elements by AX depth. The child hosting boundary adds three
+/// containers around settled rows; give direct SwiftUI tail rows the same depth so indexed
+/// queries retain chronological order. Containers also keep VoiceOver within each section.
+struct CompanionTranscriptTailAccessibilityOrder: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .accessibilityElement(children: .contain)
+            .modifier(CompanionTranscriptAccessibilityContainer())
+            .modifier(CompanionTranscriptAccessibilityContainer())
+            .modifier(CompanionTranscriptAccessibilityContainer())
+    }
+}
+
+/// Adds an AX container without changing layout. The empty container forces SwiftUI to
+/// create a parent even when content already consists of a single container with children.
+/// It has no label, traits, size, or focusable content.
+private struct CompanionTranscriptAccessibilityContainer: ViewModifier {
+    func body(content: Content) -> some View {
+        VStack(spacing: 0) {
+            content
+            Color.clear.frame(width: 0, height: 0)
+                .accessibilityElement(children: .contain)
+        }
+        .accessibilityElement(children: .contain)
+    }
+}
+
 /// Top-level vertical stack inside the transcript `ScrollView` that records the exact `minY` of the
 /// settled host and live tail plus total content height into `CompanionLayoutFrameSink`.
 struct CompanionTranscriptRootLayout: Layout {
