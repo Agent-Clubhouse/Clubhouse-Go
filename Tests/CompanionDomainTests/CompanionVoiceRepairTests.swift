@@ -752,8 +752,18 @@ enum StaleSnapshot: String, CaseIterable, Sendable {
     var holdNextDelete = false
     var heldDelete: CheckedContinuation<Void, Never>?
     private var nextSession = 0
-    lazy var broker = CompanionLiveVoiceBroker(binding: { [weak self] in self?.bindings[$0] }, clock: clock.clock, heartbeat: nil) { [weak self] pairing, route, _ in
-        guard let self else { throw CompanionVoiceFailure.notPaired }
+    private var storedBroker: CompanionLiveVoiceBroker?
+    var broker: CompanionLiveVoiceBroker {
+        if let storedBroker { return storedBroker }
+        let broker = CompanionLiveVoiceBroker(binding: { [weak self] in self?.bindings[$0] }, clock: clock.clock) { [weak self] pairing, route, _ in
+            guard let self else { throw CompanionVoiceFailure.notPaired }
+            return try await self.send(pairing, route)
+        }
+        storedBroker = broker
+        return broker
+    }
+
+    private func send(_ pairing: CompanionVoicePairingBinding, _ route: AnnexVoiceRoute) async throws -> AnnexHTTPResponse {
         routes.append(route); sentBindings.append(pairing)
         if case .hangUp = route {
             let result = deleteResult
