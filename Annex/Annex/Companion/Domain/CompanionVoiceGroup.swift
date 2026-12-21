@@ -183,6 +183,8 @@ nonisolated enum CompanionGroupCall {
     static let maximumParticipants = 2
     /// `GROUP_CALL_DEFAULT_CAP_S`.
     static let defaultCapSeconds = 20 * 60
+    /// Desktop represents an uncapped V2 call with this value or higher.
+    static let noCapSentinelSeconds = 86_400
     /// `GROUP_CALL_TRANSCRIPT_MAX`.
     static let transcriptMaximum = 200
     /// Most joined/left notices a snapshot carries.
@@ -197,9 +199,15 @@ nonisolated enum CompanionGroupCall {
     static let catchUpMaximumCharacters = 2_000
 
     /// The call's time bound. On an upgrade it is what is left of the 1:1 call's own bound, not a fresh cap.
-    static func capText(_ seconds: Int) -> String {
+    static func capText(_ seconds: Int) -> String? {
+        guard seconds < noCapSentinelSeconds else { return nil }
         let seconds = max(0, seconds)
         return seconds % 60 == 0 ? "\(seconds / 60) min" : "\(seconds / 60) min \(seconds % 60) s"
+    }
+
+    static func remainingText(_ seconds: Int) -> String {
+        guard seconds < noCapSentinelSeconds else { return "Connected" }
+        return "\(Int((Double(seconds) / 60).rounded(.up))) min left"
     }
 }
 

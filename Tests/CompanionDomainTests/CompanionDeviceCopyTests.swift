@@ -18,5 +18,6 @@ import Testing
         #expect(item.kind.sectionTitle == item.sectionTitle)
         #expect(item.kind.displayName == item.displayName)
         #expect(item.kind.symbol == item.symbol)
+        #expect(CompanionVoiceRoute.receiver.label(for: item.kind) == item.displayName)
     }
 }

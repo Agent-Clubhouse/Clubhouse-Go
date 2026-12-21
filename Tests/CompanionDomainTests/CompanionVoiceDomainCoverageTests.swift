@@ -56,12 +56,12 @@ struct CompanionVoiceDomainCoverageTests {
     // MARK: - CompanionVoice: Value Types & Disclosure Storage
 
     @Test func voiceRouteLabelsAttentionIDAndDefaultsDisclosure() {
-        #expect(CompanionVoiceRoute.receiver.label == "iPhone")
-        #expect(CompanionVoiceRoute.speaker.label == "Speaker")
-        #expect(CompanionVoiceRoute.headphones.label == "Headphones")
-        #expect(CompanionVoiceRoute.bluetooth.label == "Bluetooth")
-        #expect(CompanionVoiceRoute.car.label == "Car")
-        #expect(CompanionVoiceRoute.other.label == "Audio")
+        #expect(CompanionVoiceRoute.receiver.label(for: .phone) == "iPhone")
+        #expect(CompanionVoiceRoute.speaker.label(for: .phone) == "Speaker")
+        #expect(CompanionVoiceRoute.headphones.label(for: .phone) == "Headphones")
+        #expect(CompanionVoiceRoute.bluetooth.label(for: .phone) == "Bluetooth")
+        #expect(CompanionVoiceRoute.car.label(for: .phone) == "Car")
+        #expect(CompanionVoiceRoute.other.label(for: .phone) == "Audio")
 
         let attention = CompanionVoiceAttention(hostID: "host-1", agentID: "agent-7")
         #expect(attention.id == "host-1/agent-7")

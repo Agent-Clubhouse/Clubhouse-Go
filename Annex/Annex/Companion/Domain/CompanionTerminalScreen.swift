@@ -83,8 +83,15 @@ struct CompanionTerminalScreen: Sendable {
         case stringEscape(String, isOSC: Bool)
     }
 
+    /// The desktop's PTY geometry limits also bound the local cell grid.
+    static func boundedSize(cols: Int, rows: Int) -> (cols: Int, rows: Int) {
+        let cols = min(max(cols, 1), 1_000)
+        let rows = min(max(rows, 1), 500, 250_000 / cols)
+        return (cols, rows)
+    }
+
     init(cols: Int = 80, rows: Int = 24) {
-        self.cols = max(1, cols); self.rows = max(1, rows)
+        (self.cols, self.rows) = Self.boundedSize(cols: cols, rows: rows)
         grid = Self.blankGrid(cols: self.cols, rows: self.rows)
         scrollBottom = self.rows - 1
     }
@@ -102,7 +109,7 @@ struct CompanionTerminalScreen: Sendable {
 
     /// Rows that no longer fit go to scrollback, so the cursor's line stays on screen. Lines are not reflowed.
     mutating func resize(cols newCols: Int, rows newRows: Int) {
-        let newCols = max(1, newCols), newRows = max(1, newRows)
+        let (newCols, newRows) = Self.boundedSize(cols: newCols, rows: newRows)
         guard newCols != cols || newRows != rows else { return }
         func fit(_ row: [Cell]) -> [Cell] {
             row.count >= newCols ? Array(row.prefix(newCols)) : row + Array(repeating: Cell(), count: newCols - row.count)

@@ -160,11 +160,12 @@ struct CompanionDemoBanner: View {
         } label: {
             Label("Close demo", systemImage: "xmark")
                 .labelStyle(.iconOnly)
-                .frame(minWidth: 28, minHeight: 28)
+                .frame(width: 34, height: 34)
+                .background(.quaternary, in: Circle())
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(.rect)
         }
-        .buttonStyle(.bordered).buttonBorderShape(.circle)
-        .frame(minWidth: 44, minHeight: 44)
-        .contentShape(Circle())
+        .buttonStyle(.plain)
         .accessibilityIdentifier("demo-banner-close")
         .companionLayoutProbe("demo-banner-close")
     }

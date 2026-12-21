@@ -238,9 +238,9 @@ nonisolated struct CompanionVoiceSession: Equatable, Sendable {
 
 nonisolated enum CompanionVoiceRoute: String, Equatable, Sendable {
     case receiver, speaker, headphones, bluetooth, car, other
-    var label: String {
+    func label(for device: CompanionDeviceKind) -> String {
         switch self {
-        case .receiver: "iPhone"
+        case .receiver: device.displayName
         case .speaker: "Speaker"
         case .headphones: "Headphones"
         case .bluetooth: "Bluetooth"

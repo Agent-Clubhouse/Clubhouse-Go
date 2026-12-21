@@ -467,7 +467,9 @@ enum CompanionTerminalChannelEvent: Equatable, Sendable {
 
     /// The phone's size in cells. A shell follows it; an agent's PTY keeps the desktop's size.
     func resize(cols: Int, rows: Int) {
-        guard scope.resizesPTY, cols > 0, rows > 0, cols != screen.cols || rows != screen.rows else { return }
+        guard scope.resizesPTY else { return }
+        let (cols, rows) = CompanionTerminalScreen.boundedSize(cols: cols, rows: rows)
+        guard cols != screen.cols || rows != screen.rows else { return }
         screen.resize(cols: cols, rows: rows)
         changed()
         guard state.isLive else { return }

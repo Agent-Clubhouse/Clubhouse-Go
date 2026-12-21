@@ -2438,9 +2438,6 @@ struct CompanionHelperRequestActions: View {
     var body: some View {
         let busy = store.helperRequestsInFlight.contains(request.slot)
         let enabled = store.canAnswer(request)
-        let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-            : AnyLayout(HStackLayout(spacing: 8))
         VStack(alignment: .leading, spacing: 8) {
             if let requested = request.requestedRouting {
                 Text(requested.summary).font(.caption).foregroundStyle(Color(palette.secondaryLabel))
@@ -2454,25 +2451,14 @@ struct CompanionHelperRequestActions: View {
                 Text(note).font(.caption).foregroundStyle(Color(palette.secondaryLabel)).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("helper-request-note")
             }
-            layout {
-                Button { Task { await store.answer(request, approve: false) } } label: {
-                    Text("Decline").fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .accessibilityIdentifier("helper-request-decline")
-                if request.canApprove {
-                    Button {
-                        if request.kind == .dispose { confirmingDispose = true }
-                        else { Task { await store.answer(request, approve: true) } }
-                    } label: {
-                        Text(busy ? "Sending…" : request.approveLabel)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity)
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(spacing: 8) { decisions(busy: busy, wraps: true) }
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) { decisions(busy: busy, wraps: false) }
+                        VStack(spacing: 8) { decisions(busy: busy, wraps: true) }
                     }
-                    .buttonStyle(.borderedProminent)
-                    .companionProminentLabel(on: request.kind == .dispose ? palette.error : nil)
-                    .tint(request.kind == .dispose ? Color(palette.error) : nil)
-                    .accessibilityIdentifier("helper-request-approve")
                 }
             }
             .buttonBorderShape(.capsule).controlSize(.large)
@@ -2484,6 +2470,28 @@ struct CompanionHelperRequestActions: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(Self.confirmation(for: request))
+        }
+    }
+
+    @ViewBuilder private func decisions(busy: Bool, wraps: Bool) -> some View {
+        Button { Task { await store.answer(request, approve: false) } } label: {
+            Text("Decline").fixedSize(horizontal: !wraps, vertical: true).frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+        .accessibilityIdentifier("helper-request-decline")
+        if request.canApprove {
+            Button {
+                if request.kind == .dispose { confirmingDispose = true }
+                else { Task { await store.answer(request, approve: true) } }
+            } label: {
+                Text(busy ? "Sending…" : request.approveLabel)
+                    .fixedSize(horizontal: !wraps, vertical: true)
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .companionProminentLabel(on: request.kind == .dispose ? palette.error : nil)
+            .tint(request.kind == .dispose ? Color(palette.error) : nil)
+            .accessibilityIdentifier("helper-request-approve")
         }
     }
 

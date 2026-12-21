@@ -931,7 +931,7 @@ enum CompanionVoiceControlStyle {
     static let resumeIcon = systemName("play.fill")
     static func routeIcon(_ route: CompanionVoiceRoute) -> String {
         switch route {
-        case .receiver: systemName("iphone")
+        case .receiver: CompanionDeviceKind.current.symbol
         case .speaker: systemName("speaker.wave.2.fill")
         case .headphones, .bluetooth: systemName("headphones")
         case .car: systemName("car.fill")
@@ -1003,10 +1003,11 @@ struct CompanionVoiceRouteControl: View {
 
     private var isSpeaker: Bool { route == .speaker }
     private var isExternal: Bool { route == .bluetooth || route == .car || route == .headphones }
+    private var device: CompanionDeviceKind { .current }
     private var active: Bool { route != .receiver }
 
     private var faceTitle: String {
-        route == .receiver ? "Speaker" : route.label
+        route == .receiver ? "Speaker" : route.label(for: device)
     }
 
     private var faceIcon: String {
@@ -1016,13 +1017,13 @@ struct CompanionVoiceRouteControl: View {
     private var speakerAccessibilityValue: String {
         switch route {
         case .speaker: "On, Speaker"
-        case .receiver: "Off, iPhone"
-        default: route.label
+        case .receiver: "Off, \(route.label(for: device))"
+        default: route.label(for: device)
         }
     }
 
     private var speakerAccessibilityHint: String {
-        isSpeaker ? "Returns audio to iPhone or connected audio device." : "Switches call audio to Speaker."
+        isSpeaker ? "Returns audio to \(device.displayName) or a connected audio device." : "Switches call audio to Speaker."
     }
 
     var body: some View {

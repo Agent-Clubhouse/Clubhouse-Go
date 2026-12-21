@@ -1279,3 +1279,11 @@ import Testing
     func requestResume() {}
     func callEnded(_ outcome: CompanionVoicePhase) { ends.append(outcome) }
 }
+
+@Test(arguments: [0, 1, 1_200, 86_399, 86_400, 86_401, Int.max])
+func groupCallTimeCopyHonorsTheNoCapSentinel(seconds: Int) {
+    let consent = [0: "0 min", 1: "0 min 1 s", 1_200: "20 min", 86_399: "1439 min 59 s"]
+    let active = [0: "0 min left", 1: "1 min left", 1_200: "20 min left", 86_399: "1440 min left"]
+    #expect(CompanionGroupCall.capText(seconds) == consent[seconds])
+    #expect(CompanionGroupCall.remainingText(seconds) == (active[seconds] ?? "Connected"))
+}

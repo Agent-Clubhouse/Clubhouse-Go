@@ -472,6 +472,33 @@ private actor FakeTerminalTransport: AnnexTransporting {
     #expect(await transport.sent.last == .input(id: "s1", data: "ls\r"))
 }
 
+@MainActor @Test(arguments: [
+    (Int.min, 0, 1, 1),
+    (Int.max, 12, 1_000, 12),
+    (80, Int.max, 80, 500),
+    (Int.max, Int.max, 1_000, 250),
+    (999, 500, 999, 250),
+    (500, 500, 500, 500)
+])
+func terminalResizeBoundsTheScreenAndWire(cols: Int, rows: Int, expectedCols: Int, expectedRows: Int) async {
+    let transport = FakeTerminalTransport()
+    let scope = CompanionTerminalScope.project(.init(hostID: "h", projectID: "p"))
+    let channel = CompanionLiveTerminalChannel(transport: transport, scope: scope, sessionID: "s1")
+    let events = channel.events()
+    await channel.open(cols: 80, rows: 24)
+    await transport.push("pty:spawn-shell:ack", .object(["sessionId": .string("s1")]))
+    _ = await collect(events, count: 1)
+
+    var screen = CompanionTerminalScreen()
+    screen.resize(cols: cols, rows: rows)
+    #expect(screen.cols == expectedCols)
+    #expect(screen.rows == expectedRows)
+
+    await channel.resize(cols: cols, rows: rows)
+    #expect(await transport.sent.last == .resize(id: "s1", cols: expectedCols, rows: expectedRows))
+    await channel.close()
+}
+
 @MainActor @Test func liveChannelReportsADroppedConnection() async {
     let transport = FakeTerminalTransport()
     let channel = CompanionLiveTerminalChannel(transport: transport, scope: .project(.init(hostID: "h", projectID: "p")), sessionID: "s1")
@@ -803,6 +830,8 @@ private func isResize(_ frame: AnnexTerminalFrame) -> Bool { if case .resize = f
     (#"{"op":"pty:reattach-shell","sessionId":"s1","code":"authorization_revoked"}"#, .failed("This device's access to the computer was revoked. Pair it again to open terminals.")),
     (#"{"op":"pty:reattach-shell","sessionId":"s1","code":"too_many_shells"}"#, .failed("Too many terminals are open from this device. Close one and try again.")),
     (#"{"op":"pty:reattach-shell","sessionId":"s1","code":"internal_error"}"#, .failed("The computer couldn't open this terminal. Try again.")),
+    (#"{"op":"pty:reattach-shell","sessionId":"s1","code":"host_restarting"}"#, .failed("Clubhouse is restarting on your computer. Try again in a moment.")),
+    (#"{"op":"pty:reattach-shell","sessionId":"s1","code":"invalid_size"}"#, .failed("The computer couldn't use this terminal size. Try again.")),
     (#"{"op":"pty:reattach-shell","sessionId":"s1","code":"synthetic_unknown"}"#, .failed("The computer couldn't reattach this shell: synthetic_unknown")),
     (#"{"op":"pty:reattach-shell","sessionId":"s1","message":"synthetic_unknown"}"#, .failed("The computer couldn't reattach this shell: synthetic_unknown")),
 ])

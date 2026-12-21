@@ -76,6 +76,7 @@ import ClubhouseTransport
         let frame: AnnexTerminalFrame
         switch scope {
         case .project, .agentShell:
+            let (cols, rows) = CompanionTerminalScreen.boundedSize(cols: cols, rows: rows)
             size = (cols, rows)
             guard let shell = await shellFrame(cols: cols, rows: rows) else {
                 capabilityUnknown()
@@ -146,6 +147,7 @@ import ClubhouseTransport
 
     func resize(cols: Int, rows: Int) async {
         guard scope.resizesPTY else { return }
+        let (cols, rows) = CompanionTerminalScreen.boundedSize(cols: cols, rows: rows)
         size = (cols, rows)
         guard isOpen else { return }
         try? await transport.sendTerminal(.resize(id: id, cols: cols, rows: rows))
@@ -250,8 +252,7 @@ import ClubhouseTransport
     }
 
     /// A refused reattach never becomes a spawn: the person decides. Only an unreachable shell (`terminal_unavailable`) or
-    /// a busy desktop (`busy`: refused before anything was claimed, the shell still detached) may be tried again
-    /// under the same id; every other answer says the shell is gone or the id unusable, so "New shell" takes a new id.
+    /// a temporarily busy or restarting desktop may be tried again under the same id; every other answer says the shell is gone or the id unusable, so "New shell" takes a new id.
     private func reattachFailed(_ code: String, _ payload: AnnexJSON) {
         awaitingSnapshot = false; pendingOutput = []
         isOpen = false
@@ -267,12 +268,12 @@ import ClubhouseTransport
         if code == "session_exited" {
             resumable = false; spawnUnacked = false; needsNewIdentity = true
             yield(.exited(code: Self.int(payload["exitCode"])))
-        } else if code == "terminal_unavailable" || code == "busy" {
+        } else if ["terminal_unavailable", "busy", "host_restarting"].contains(code) {
             yield(.failed(Self.message(for: code)))
         } else {
             resumable = false; spawnUnacked = false; needsNewIdentity = true
             let known: Set<String> = ["session_expired", "session_not_found", "invalid_session_id", "session_in_use", "authorization_revoked",
-                                      "too_many_shells", "internal_error", ""]
+                                      "too_many_shells", "invalid_size", "internal_error", ""]
             yield(.failed(known.contains(code) ? Self.message(for: code) : "The computer couldn't reattach this shell: \(code)"))
         }
     }
@@ -297,6 +298,8 @@ import ClubhouseTransport
         case "session_expired": "The computer ended this shell after it was away too long."
         case "terminal_unavailable": "The computer couldn't reach this shell right now. Try again."
         case "busy": "The computer is busy. Try again in a moment."
+        case "host_restarting": "Clubhouse is restarting on your computer. Try again in a moment."
+        case "invalid_size": "The computer couldn't use this terminal size. Try again."
         case "authorization_revoked": "This device's access to the computer was revoked. Pair it again to open terminals."
         case "session_in_use", "session_not_found", "invalid_session_id": "The computer lost track of this terminal. Open it again."
         case "internal_error", "": "The computer couldn't open this terminal. Try again."
