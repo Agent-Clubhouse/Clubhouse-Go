@@ -130,6 +130,7 @@ nonisolated public enum AnnexReadRoute: Sendable {
     /// One durable agent's settings, each with when it can change.
     case agentSettings(agentID: String)
     case helperRouting(projectID: String? = nil, agentID: String? = nil)
+    case usageSummary(days: Int, refreshQuota: Bool)
     /// Settings > Dispatcher (`dispatcher.settings` v1). 404 `dispatcher_off` while it is off.
     case dispatcherSettings
     case handoffs(agentID: String, cursor: String? = nil, epoch: String)
@@ -257,6 +258,15 @@ nonisolated public protocol AnnexTransporting: Sendable {
 }
 
 nonisolated public extension AnnexTransporting {
+    /// Nil means the paired Desktop has no Usage Summary route.
+    func readUsageSummary(days: Int, refreshQuota: Bool) async throws -> AnnexJSON? {
+        guard days == 1 || days == 7 else { throw AnnexTransportError.invalidEndpoint }
+        do {
+            return try await read(.usageSummary(days: days, refreshQuota: refreshQuota))
+        } catch AnnexTransportError.rejected(404, _, _) {
+            return nil
+        }
+    }
     func read(_ route: AnnexReadRoute, maximumBytes: Int) async throws -> AnnexJSON { throw AnnexTransportError.unsupportedCapability("bounded-content-read") }
     func submitGroupRole(_ change: AnnexGroupRoleChange, epoch: String) async throws {
         throw AnnexTransportError.unsupportedCapability("groupRoles")

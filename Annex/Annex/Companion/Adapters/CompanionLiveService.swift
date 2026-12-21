@@ -952,6 +952,16 @@ import ClubhouseTransport
         rememberHelperRouting(page, hostID: hostID)
         return page
     }
+    func usageSummary(hostID: String, days: Int, refreshQuota: Bool) async throws -> CompanionUsageSummary? {
+        let generation = eventGenerations[hostID]
+        let raw = try await transport(for: hostID).readUsageSummary(days: days, refreshQuota: refreshQuota)
+        try Task.checkCancellation()
+        guard eventGenerations[hostID] == generation else { throw CancellationError() }
+        guard let raw else { return nil }
+        let summary = try CompanionUsageSummary(json: raw)
+        guard summary.days == days else { throw AnnexTransportError.malformedResponse }
+        return summary
+    }
     private func rememberHelperRouting(_ page: CompanionHelperRouting, hostID: String) {
         guard hosts[hostID] != nil else { return }
         helperLabelsCache[hostID] = (page.revision, page.labels)

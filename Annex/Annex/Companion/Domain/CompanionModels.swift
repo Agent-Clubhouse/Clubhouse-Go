@@ -1229,6 +1229,8 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
     func createOptions(for project: CompanionProjectTarget) async throws -> CompanionCreateOptions
     func create(_ request: CompanionCreateRequest) async throws -> CompanionCreateReceipt
     func helperRouting(hostID: String, projectID: String?, agentID: String?) async throws -> CompanionHelperRouting
+    /// Nil when this Desktop does not implement usage summaries.
+    func usageSummary(hostID: String, days: Int, refreshQuota: Bool) async throws -> CompanionUsageSummary?
     func settings(for target: CompanionTarget) async throws -> CompanionAgentSettings
     func updateSettings(_ change: CompanionSettingsChange, target: CompanionTarget, clientCommandID: String) async throws -> CompanionAgentSettings
     func checkExecutionPolicyUpdate(target: CompanionTarget, clientCommandID: String) async throws -> CompanionAgentSettings
@@ -1312,6 +1314,10 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
 
     func helperRouting(hostID: String, projectID: String?, agentID: String?) async throws -> CompanionHelperRouting {
         throw CompanionServiceError.unavailable("This computer does not offer plan limits or helper routing.")
+    }
+    func usageSummary(hostID: String, days: Int, refreshQuota: Bool) async throws -> CompanionUsageSummary? {
+        guard days == 1 || days == 7 else { throw AnnexTransportError.invalidEndpoint }
+        return nil
     }
     func setDispatcher(enabled: Bool, hostID: String, clientCommandID: String) async throws {
         throw CompanionServiceError.unavailable("Update Clubhouse on your computer to turn the Dispatcher on from your device.")

@@ -24,6 +24,7 @@ nonisolated struct CompanionHelperQuota: Sendable, Equatable {
         var usedPercent: Double?
         var resetsAt: Date?
         var limitReached: Bool?
+        var models: [String]?
     }
     struct ModelWindow: Sendable, Equatable {
         var name: String
@@ -52,6 +53,19 @@ nonisolated struct CompanionHelperQuota: Sendable, Equatable {
         guard let asOf, let serverTime else { return nil }
         let parts = elapsed.components
         return max(0, serverTime.timeIntervalSince(asOf) + Double(parts.seconds) + Double(parts.attoseconds) / 1e18)
+    }
+}
+
+/// Read-only copy of the computer's policy for the shared subscription.
+nonisolated struct CompanionAutoBudgetPolicy: Sendable, Equatable {
+    var enabled: Bool
+    var reserves: [String: Int]
+
+    func ceiling(for providerID: String) -> Int? {
+        guard enabled else { return nil }
+        // Older v1 policies omit Antigravity and use the Desktop's shipped 10% reserve.
+        let retained = reserves[providerID] ?? (providerID == "antigravity-cli" ? 10 : nil)
+        return retained.map { 100 - $0 }
     }
 }
 

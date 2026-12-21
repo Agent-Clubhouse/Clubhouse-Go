@@ -36,7 +36,7 @@ nonisolated struct CompanionQuotaProjection: Sendable, Equatable {
         let rate = "At the last \(lookback == .twoHours ? "2 hours" : "24 hours")’ rate"
         switch outcome {
         case .left(let percent):
-            return "\(rate), ~\(percent)% left at reset"
+            return "\(rate), projected ~\(100 - percent)% used at reset"
         case .runsOut(let early) where early < 5 * CompanionQuotaBar.minuteSeconds:
             return "\(rate), \(limitName) reached about when it resets"
         case .runsOut(let early):

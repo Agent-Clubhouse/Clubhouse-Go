@@ -4,7 +4,7 @@ import ClubhouseTransport
 #endif
 
 /// Current QuotaView dates are ISO strings. Probe timestamps and invalid numeric values are not readings.
-private nonisolated func quotaDate(_ value: AnnexJSON?) -> Date? {
+nonisolated func quotaDate(_ value: AnnexJSON?) -> Date? {
     guard let text = value?.string else { return nil }
     return (try? Date(text, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
         ?? (try? Date(text, strategy: .iso8601))
@@ -35,7 +35,26 @@ extension CompanionHelperQuota.Window {
         guard let json, case .object = json else { return nil }
         let percent: Double? = switch json["usedPercent"] { case .integer(let value)?: Double(value); case .number(let value)?: value; default: nil }
         self.init(usedPercent: percent.flatMap { $0.isFinite && $0 >= 0 && $0 <= 100 ? $0 : nil }, resetsAt: quotaDate(json["resetsAt"]),
-                  limitReached: json["limitReached"]?.boolOrNil)
+                  limitReached: json["limitReached"]?.boolOrNil,
+                  models: json["models"].flatMap { raw in
+                      guard case .array(let values) = raw else { return nil }
+                      return values.compactMap(\.string)
+                  })
+    }
+}
+extension CompanionAutoBudgetPolicy {
+    nonisolated init?(json: AnnexJSON?) {
+        guard case .object(let fields)? = json, Set(fields.keys) == ["version", "enabled", "reserves"],
+              json?["version"] == .integer(1), let enabled = json?["enabled"]?.boolOrNil,
+              case .object(let raw)? = json?["reserves"] else { return nil }
+        guard raw["claude-code"] != nil, raw["codex-cli"] != nil,
+              Set(raw.keys).isSubset(of: ["claude-code", "codex-cli", "antigravity-cli"]) else { return nil }
+        let reserves = raw.compactMapValues { value -> Int? in
+            guard let integer = value.integer, (0...100).contains(integer) else { return nil }
+            return Int(integer)
+        }
+        guard reserves.count == raw.count else { return nil }
+        self.init(enabled: enabled, reserves: reserves)
     }
 }
 extension CompanionHelperQuota.Bucket {

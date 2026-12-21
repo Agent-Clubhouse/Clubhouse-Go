@@ -16,41 +16,47 @@ nonisolated struct CompanionQuotaBar: Identifiable, Sendable, Equatable {
     var window: CompanionHelperQuota.Window
     /// The computer's projections for this window (its `quota-pace.ts` window key), in the order it sent them.
     var projections: [CompanionQuotaProjection] = []
+    var models: [String]? { window.models }
 
     var id: String { key }
 
-    /// One line per current projection, as the computer words them. None when remaining is unknown, and
+    /// One line per current projection, as the computer words them. None when usage is unknown, and
     /// none whose newest reading is too old on the computer's clock (`now` must be serverNow).
     func projectionTexts(now: Date) -> [String] {
-        guard remainingFill(now: now) != nil else { return [] }
+        guard usedFill(now: now) != nil else { return [] }
         return projections.filter { $0.isCurrent(now: now) }.map { $0.text(limitName: limitName) }
     }
 
     func hasReset(now: Date) -> Bool { window.hasReset(now: now) }
-    func remainingFill(now: Date) -> Int? { window.remainingFill(now: now) }
-    func remainingText(now: Date) -> String { window.remainingText(now: now) }
+    func usedFill(now: Date) -> Int? { window.usedFill(now: now) }
+    func usedText(now: Date) -> String { window.usedText(now: now) }
     func resetText(now: Date, locale: Locale = .current, timeZone: TimeZone = .current) -> String? {
         window.resetText(now: now, locale: locale, timeZone: timeZone)
     }
 
     /// Share of the window already elapsed (0...100). Nil when window length or reset is unknown, or now is outside the window.
-    func pacePercent(now: Date) -> Double? {
+    func paceElapsedPercent(now: Date) -> Double? {
         guard let windowDuration, windowDuration > 0, windowDuration.isFinite,
               let resetsAt = window.resetsAt, resetsAt.timeIntervalSinceReferenceDate.isFinite else { return nil }
         let start = resetsAt.addingTimeInterval(-windowDuration)
         let elapsed = now.timeIntervalSince(start)
         guard elapsed.isFinite, elapsed >= 0, now < resetsAt else { return nil }
-        return (elapsed / windowDuration) * 100
+        return min(100, (elapsed / windowDuration) * 100)
     }
 
-    /// Share of budget remaining at an even pace (0...100).
-    func paceRemainingPercent(now: Date) -> Double? {
-        pacePercent(now: now).map { 100 - $0 }
-    }
-
-    /// VoiceOver description of the even-pace marker, matching desktop `UsageSettingsView`.
+    /// VoiceOver description of the even-pace marker.
     func paceNote(now: Date) -> String? {
-        paceRemainingPercent(now: now).map { "Even pace would be \(Int($0.rounded()))% remaining by now" }
+        paceElapsedPercent(now: now).map { "Even pace would be \(Int($0.rounded()))% used by now" }
+    }
+
+    enum Severity: Sendable, Equatable {
+        case normal, warning, reached
+
+        init(used: Int, reserveCeiling: Int?) {
+            if used >= 100 { self = .reached }
+            else if used >= min(80, reserveCeiling ?? 100) { self = .warning }
+            else { self = .normal }
+        }
     }
 
     struct WindowKind: Sendable, Equatable {
@@ -79,57 +85,113 @@ nonisolated struct CompanionQuotaBar: Identifiable, Sendable, Equatable {
         }
     }
 
-    /// Partition bars into ungrouped windows and model groups, surfacing the most-limiting group first.
-    static func groupPlanBars(_ bars: [Self], now: Date) -> CompanionGroupedQuotaBars {
+    /// Preserve provider order within a tier and show groups with a current reached flag last.
+    static func groupPlanBars(_ bars: [Self], now: Date, providerID: String = "") -> CompanionGroupedQuotaBars {
         var ungrouped: [Self] = []
         var groups: [CompanionQuotaBarGroup] = []
         var indices: [String: Int] = [:]
         for bar in bars {
-            guard let group = bar.group else {
+            guard let group = bar.group, !group.isEmpty else {
                 ungrouped.append(bar)
                 continue
             }
-            if let idx = indices[group] {
-                groups[idx].bars.append(bar)
+            if let index = indices[group] {
+                groups[index].bars.append(bar)
             } else {
                 indices[group] = groups.count
                 groups.append(.init(group: group, bars: [bar]))
             }
         }
-        guard groups.count > 1 else {
-            return .init(ungrouped: ungrouped, limiting: groups.first, others: [])
+        let byReach = groups.filter { !$0.isReached(now: now) } + groups.filter { $0.isReached(now: now) }
+        return .init(ungrouped: ungrouped, groups: orderProviderQuotaGroups(providerID, groups: byReach, now: now))
+    }
+
+    static func orderProviderQuotaGroups(_ providerID: String, groups: [CompanionQuotaBarGroup],
+                                         now: Date) -> [CompanionQuotaBarGroup] {
+        guard providerID == "antigravity-cli" else {
+            return groups.filter { !$0.isReached(now: now) } + groups.filter { $0.isReached(now: now) }
         }
-        var bestIndex = 0
-        var bestRemaining = Int.max
-        for (index, group) in groups.enumerated() {
-            var groupMin = Int.max
-            for bar in group.bars {
-                if let remaining = bar.remainingFill(now: now), remaining < groupMin {
-                    groupMin = remaining
-                }
-            }
-            if groupMin < bestRemaining {
-                bestRemaining = groupMin
-                bestIndex = index
-            }
+        let gemini = antigravityGroupForModel("gemini", groups: groups)
+        let classified = groups.map { group in
+            var group = group
+            group.tier = group.group == gemini || group.group.lowercased().contains("gemini") ? .primary : .secondary
+            return group
         }
-        let others = groups.enumerated().compactMap { $0.offset == bestIndex ? nil : $0.element }
-        return .init(ungrouped: ungrouped, limiting: groups[bestIndex], others: others)
+        return classified.filter { $0.tier == .primary } + classified.filter { $0.tier == .secondary }
+    }
+
+    /// Match a pool name first, then public CLI membership, then the model family. Ambiguous
+    /// membership leaves the model unscoped, as on Desktop.
+    static func antigravityGroupForModel(_ model: String?, groups: [CompanionQuotaBarGroup]) -> String? {
+        guard let model else { return nil }
+        let normalized = normalizedModel(model)
+        guard !normalized.isEmpty, normalized != "default" else { return nil }
+        if let exact = groups.first(where: { $0.group.lowercased() == normalized }) { return exact.group }
+
+        let input = modelTokens(normalized)
+        let core = coreTokens(input)
+        let memberships = Set(groups.filter { group in
+            group.bars.flatMap { $0.models ?? [] }.contains { member in
+                let entry = coreTokens(modelTokens(member))
+                guard !core.isSubset(of: genericModelTokens), !entry.isSubset(of: genericModelTokens) else { return false }
+                return normalized == normalizedModel(member) || entry.isSubset(of: input) || core.isSubset(of: entry)
+            }
+        }.map(\.group))
+        if !memberships.isEmpty { return memberships.count == 1 ? memberships.first : nil }
+
+        let families: [String]
+        if normalized.range(of: "claude|opus|sonnet|haiku|fable", options: .regularExpression) != nil {
+            families = ["claude"]
+        } else if normalized.range(of: #"(^|[-_/:.\s(])(gpt|o\d)($|[-_/:.\s)\d])|openai|codex"#, options: .regularExpression) != nil {
+            families = ["gpt", "openai"]
+        } else if normalized.contains("gemini")
+                    || normalized.range(of: #"(^|[-_/:.\s(])(orchestrator|antigravity|agy)($|[-_/:.\s)])"#, options: .regularExpression) != nil {
+            families = ["gemini"]
+        } else {
+            guard let prefix = normalized.split(whereSeparator: { "-_/:.".contains($0) || $0.isWhitespace }).first,
+                  prefix.count >= 3, !genericModelTokens.contains(String(prefix)) else { return nil }
+            families = [String(prefix)]
+        }
+        let matches = Set(groups.map(\.group).filter { group in families.contains { group.lowercased().contains($0) } })
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    private static let genericModelTokens: Set<String> = [
+        "model", "models", "pro", "flash", "mini", "preview", "latest", "default", "beta", "exp", "experimental", "chat", "code"
+    ]
+    private static let effortTokens: Set<String> = ["low", "medium", "high", "xhigh", "minimal", "fast", "max"]
+
+    private static func normalizedModel(_ model: String) -> String {
+        let lower = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower.hasSuffix("[1m]") ? String(lower.dropLast(4)) : lower
+    }
+
+    private static func modelTokens(_ model: String) -> Set<String> {
+        Set(normalizedModel(model).split { !($0.isASCII && ($0.isLetter || $0.isNumber)) }.map(String.init))
+    }
+
+    private static func coreTokens(_ tokens: Set<String>) -> Set<String> {
+        tokens.filter { !effortTokens.contains($0) && !$0.allSatisfy(\.isNumber) }
     }
 }
 
 nonisolated struct CompanionQuotaBarGroup: Identifiable, Sendable, Equatable {
+    enum Tier: Sendable, Equatable { case primary, secondary }
     var group: String
     var bars: [CompanionQuotaBar]
+    var tier: Tier = .primary
     var id: String { group }
+
+    func isReached(now: Date) -> Bool {
+        bars.contains { $0.window.limitReached == true && !$0.hasReset(now: now) }
+    }
 }
 
 nonisolated struct CompanionGroupedQuotaBars: Sendable, Equatable {
     var ungrouped: [CompanionQuotaBar]
-    var limiting: CompanionQuotaBarGroup?
-    var others: [CompanionQuotaBarGroup]
+    var groups: [CompanionQuotaBarGroup]
 
-    var isEmpty: Bool { ungrouped.isEmpty && limiting == nil && others.isEmpty }
+    var isEmpty: Bool { ungrouped.isEmpty && groups.isEmpty }
 }
 
 nonisolated extension CompanionHelperQuota {
@@ -139,14 +201,15 @@ nonisolated extension CompanionHelperQuota {
         var window: String?
         var reading: Window
 
+        var models: [String]? { reading.models }
         var groupText: String { readable(group) ?? "Unknown group" }
         var bucketText: String { readable(bucket) ?? "Unknown bucket" }
         var windowText: String { readable(window) ?? "Unknown window" }
         private func readable(_ value: String?) -> String? {
             value.flatMap { $0.allSatisfy(\.isWhitespace) ? nil : $0 }
         }
-        func remainingFill(now: Date) -> Int? { reading.remainingFill(now: now) }
-        func remainingText(now: Date) -> String { reading.remainingText(now: now) }
+        func usedFill(now: Date) -> Int? { reading.usedFill(now: now) }
+        func usedText(now: Date) -> String { reading.usedText(now: now) }
         func resetText(now: Date, locale: Locale = .current, timeZone: TimeZone = .current) -> String? {
             reading.resetText(now: now, locale: locale, timeZone: timeZone)
         }
@@ -238,8 +301,8 @@ nonisolated extension CompanionHelperQuota {
         return bars
     }
 
-    func groupedPlanBars(now: Date) -> CompanionGroupedQuotaBars {
-        CompanionQuotaBar.groupPlanBars(planBars, now: now)
+    func groupedPlanBars(now: Date, providerID: String = "") -> CompanionGroupedQuotaBars {
+        CompanionQuotaBar.groupPlanBars(planBars, now: now, providerID: providerID)
     }
 
     /// "as of just now", "as of 2m ago", "as of 3h ago", "as of 3d ago".
@@ -301,18 +364,18 @@ nonisolated extension CompanionHelperQuota.Window {
         return resetsAt <= now
     }
 
-    /// Percent remaining to fill a bar with (100 = full budget, 0 = depleted), or nil when unknown or reset.
-    func remainingFill(now: Date) -> Int? {
+    /// Percent used (0 = fresh, 100 = depleted), or nil when unknown or reset.
+    func usedFill(now: Date) -> Int? {
         if hasReset(now: now) { return nil }
-        if limitReached == true { return 0 }
+        if limitReached == true { return 100 }
         guard let usedPercent, usedPercent.isFinite else { return nil }
-        return min(100, max(0, Int((100 - usedPercent).rounded())))
+        return Int(min(100, max(0, usedPercent)).rounded())
     }
 
-    /// "62% remaining", "Limit reached", or "unknown".
-    func remainingText(now: Date) -> String {
-        guard let remaining = remainingFill(now: now) else { return "unknown" }
-        return limitReached == true ? "Limit reached" : "\(remaining)% remaining"
+    /// "62% used", "100% used (Limit reached)", or "unknown".
+    func usedText(now: Date) -> String {
+        guard let used = usedFill(now: now) else { return "unknown" }
+        return limitReached == true ? "100% used (Limit reached)" : "\(used)% used"
     }
 
     /// "Resets Mon, 9:00 AM", including month and day when more than a week away, or "Reset since this reading".

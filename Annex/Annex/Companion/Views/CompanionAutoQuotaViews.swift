@@ -5,6 +5,8 @@ import ClubhouseTransport
 struct CompanionQuotaView: View {
     let quota: CompanionHelperQuota
     let labels: CompanionHelperRouting.Labels
+    var providerID = ""
+    var reserveCeiling: Int?
     var serverTime: Date? = nil
     var receivedAt: ContinuousClock.Instant? = nil // age stamp, not a timer
     /// Explicit reference time for historical snapshots (such as saved routing decisions).
@@ -14,6 +16,17 @@ struct CompanionQuotaView: View {
 
     private func label(_ family: String, _ code: String) -> String {
         CompanionHelperRouting.label(labels, family: family, code: code)
+    }
+
+    private var stateText: String {
+        if let text = labels["quota"]?[quota.state] { return text }
+        switch quota.state {
+        case "low": return "Limit getting low"
+        case "near_limit": return "Close to the limit"
+        case "exhausted": return "Limit reached"
+        case "unknown": return "unknown"
+        default: return label("quota", quota.state)
+        }
     }
 
     var body: some View {
@@ -30,27 +43,33 @@ struct CompanionQuotaView: View {
 
     // `instant` ages the reading; nothing waits on it.
     @ViewBuilder private func content(now: Date, instant: ContinuousClock.Instant) -> some View {
-        let grouped = quota.groupedPlanBars(now: now)
+        let grouped = quota.groupedPlanBars(now: now, providerID: providerID)
         let timestamp = CompanionHelperQuota.timestampLine(
             asOf: quota.asOf, serverTime: serverTime, receivedAt: receivedAt,
             showsReadingDate: showsReadingDate, currentInstant: instant
         )
         VStack(alignment: .leading, spacing: 8) {
             if quota.state != "known" {
-                Text(quota.state == "unknown" && grouped.isEmpty ? "unknown" : label("quota", quota.state))
+                Text(quota.state == "unknown" && grouped.isEmpty ? "unknown" : stateText)
                     .font(.subheadline)
                     .foregroundStyle(stateColor)
                     .accessibilityIdentifier("helper-quota-state-\(quota.state)")
             }
-            if let reason = quota.unknownReason {
+            if let reason = quota.unknownReason, !labels.isEmpty {
                 Text(label("unknown", reason))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
             if !grouped.isEmpty {
                 // Projections need the computer's clock: never for saved or undated readings.
-                CompanionPlanBarsView(grouped: grouped, now: now, showsProgress: showsProgress, tint: warningColor ?? .accentColor,
+                CompanionPlanBarsView(grouped: grouped, now: now, showsProgress: showsProgress, reserveCeiling: reserveCeiling,
                                       showsProjections: serverTime != nil && receivedAt != nil)
+                if showsProgress, let reserveCeiling, quota.planBars.contains(where: { $0.usedFill(now: now) != nil }) {
+                    Text("Auto reserve ceiling at \(reserveCeiling)% used")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
             } else if quota.state == "known" {
                 Text("unknown")
                     .font(.subheadline)
@@ -125,7 +144,7 @@ struct CompanionHelperDecisionDetails: View {
             ForEach(routing.quota.keys.sorted(), id: \.self) { provider in
                 if let quota = routing.quota[provider] {
                     DisclosureGroup(provider + " limit at decision") {
-                        CompanionQuotaView(quota: quota, labels: labels, referenceDate: routing.decidedAt ?? quota.asOf)
+                        CompanionQuotaView(quota: quota, labels: labels, providerID: provider, referenceDate: routing.decidedAt ?? quota.asOf)
                     }
                 }
             }
