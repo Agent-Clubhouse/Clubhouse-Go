@@ -329,11 +329,12 @@ struct CompanionTerminalKeyBar: View {
     let colors: CompanionTerminalColors
     @Environment(\.companionTelemetryScreen) private var screen
     private static let symbols = ["|", "~", "/", "-", "*", "$", "&", ">"]
+    fileprivate static let hitSize: CGFloat = 44
 
     var body: some View {
         HStack(spacing: 6) {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
+                HStack(spacing: 4) {
                     key("esc", "Escape", id: "esc", control: .terminalEscape) { session.press(.escape) }
                     key("tab", "Tab", id: "tab", control: .terminalTab) { session.press(.tab) }
                     key("ctrl", "Control", id: "ctrl", control: .terminalControl, selected: session.controlArmed) { session.controlArmed.toggle() }
@@ -359,13 +360,13 @@ struct CompanionTerminalKeyBar: View {
                 focus.toggle()
             } label: {
                 Image(systemName: focus.isEditing ? "keyboard.chevron.compact.down" : "keyboard")
-                    .frame(minWidth: 32, minHeight: 32)
+                    .frame(minWidth: Self.hitSize, minHeight: Self.hitSize)
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel(focus.isEditing ? "Hide keyboard" : "Show keyboard")
             .accessibilityIdentifier("terminal-keyboard")
             .padding(.trailing, 8)
         }
-        .padding(.vertical, 6)
         .disabled(!session.state.isLive)
         .foregroundStyle(Color(colors.foreground))
         .background(Color(colors.foreground).opacity(0.06))
@@ -406,6 +407,9 @@ private struct CompanionTerminalKeyStyle: ButtonStyle {
             .foregroundStyle(Color(selected ? colors.background : colors.foreground))
             .background(Color(selected ? colors.cursor : colors.foreground).opacity(selected ? 1 : configuration.isPressed ? 0.25 : 0.12),
                         in: .rect(cornerRadius: 8))
+            // The hit area is larger than the drawn key, so a thumb doesn't land on the neighbouring one.
+            .frame(minWidth: CompanionTerminalKeyBar.hitSize, minHeight: CompanionTerminalKeyBar.hitSize)
+            .contentShape(Rectangle())
     }
 }
 
@@ -434,18 +438,35 @@ struct CompanionTerminalCanvas: UIViewRepresentable {
     }
 }
 
-final class CompanionTerminalUIView: UIView, UITextViewDelegate {
+final class CompanionTerminalUIView: UIView, UITextViewDelegate, UIGestureRecognizerDelegate {
     private let session: CompanionTerminalSession
     var colors: CompanionTerminalColors { didSet { if colors != oldValue { applyColors(); setNeedsRender() } } }
     var onEditingChanged: ((Bool) -> Void)?
-    private let textView = UITextView(usingTextLayoutManager: false)
+    let textView = UITextView(usingTextLayoutManager: false)
+    /// Scrolls an agent terminal sideways when the desktop's columns are wider than the phone.
+    let horizontalScroll = UIScrollView()
     private let keyInput: CompanionTerminalKeyInput
     private var renderTask: Task<Void, Never>?
     private var lastRender = Date.distantPast
     private var followsOutput = true
     private var measuredSize = CGSize.zero
     private var resizeWork: Task<Void, Never>?
-    private var fontSize: CGFloat = 13
+    private(set) var fontSize = CGFloat(CompanionTerminalMetrics.baseSize)
+    private var fittedCols = 0
+    private(set) var zoom = 1.0
+    private var pinchStart = 1.0
+    private var lastRendered: NSAttributedString?
+    private(set) var textReplacements = 0
+    private var output = CompanionTerminalOutputTracker()
+    private var announceTask: Task<Void, Never>?
+    private var lastAnnouncement: Date?
+    private var lastTyped = Date.distantPast
+    var isVoiceOverRunning: () -> Bool = { UIAccessibility.isVoiceOverRunning }
+    /// Queued, so it doesn't cut off what VoiceOver is saying.
+    var announce: (String) -> Void = {
+        UIAccessibility.post(notification: .announcement,
+                             argument: NSAttributedString(string: $0, attributes: [.accessibilitySpeechQueueAnnouncement: true]))
+    }
     private static let inset = UIEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
 
     init(session: CompanionTerminalSession, colors: CompanionTerminalColors) {
@@ -465,12 +486,22 @@ final class CompanionTerminalUIView: UIView, UITextViewDelegate {
         textView.delegate = self
         textView.accessibilityIdentifier = "terminal-output"
         textView.accessibilityLabel = "Terminal output"
-        textView.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(textView)
-        NSLayoutConstraint.activate([
-            textView.leadingAnchor.constraint(equalTo: leadingAnchor), textView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            textView.topAnchor.constraint(equalTo: topAnchor), textView.bottomAnchor.constraint(equalTo: bottomAnchor),
-        ])
+        textView.accessibilityCustomActions = [UIAccessibilityCustomAction(name: "Read latest output") { [weak self] _ in
+            self?.readLatestOutput() ?? false
+        }]
+        horizontalScroll.contentInsetAdjustmentBehavior = .never
+        horizontalScroll.scrollsToTop = false
+        horizontalScroll.isScrollEnabled = !session.scope.resizesPTY
+        horizontalScroll.addSubview(textView)
+        addSubview(horizontalScroll)
+        if !session.scope.resizesPTY {
+            let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:)))
+            pinch.delegate = self
+            addGestureRecognizer(pinch)
+        }
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: CompanionTerminalUIView, _) in
+            view.fitToSize()
+        }
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
         tap.cancelsTouchesInView = false
         textView.addGestureRecognizer(tap)
@@ -495,6 +526,8 @@ final class CompanionTerminalUIView: UIView, UITextViewDelegate {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        horizontalScroll.frame = bounds
+        layoutText()
         guard bounds.size != measuredSize, bounds.width > 0, bounds.height > 0 else { return }
         measuredSize = bounds.size
         // Rotation and the keyboard animate the size; send the size it settles at.
@@ -509,20 +542,59 @@ final class CompanionTerminalUIView: UIView, UITextViewDelegate {
     }
 
     private func fitToSize() {
+        fit()
+        setNeedsRender()
+    }
+
+    /// The font for the person's text size and the space there is. A shell's new grid goes to the computer.
+    private func fit() {
         let width = bounds.width - Self.inset.left - Self.inset.right
         let height = bounds.height - Self.inset.top - Self.inset.bottom
         guard width > 0, height > 0 else { return }
+        let perPoint = Double(cellSize(100).width / 100)
+        let metrics = UIFontMetrics(forTextStyle: .body)
+        func scaled(_ size: Double) -> Double { Double(metrics.scaledValue(for: CGFloat(size), compatibleWith: traitCollection)) }
         if session.scope.resizesPTY {
-            fontSize = 13
+            fontSize = CGFloat(CompanionTerminalMetrics.shellFontSize(scaled: scaled(CompanionTerminalMetrics.baseSize),
+                                                                      width: Double(width), advancePerPoint: perPoint))
             let cell = cellSize(fontSize)
-            session.resize(cols: max(20, Int(width / cell.width)), rows: max(5, Int(height / cell.height)))
+            let grid = CompanionTerminalMetrics.gridSize(width: Double(width), height: Double(height),
+                                                         cellWidth: Double(cell.width), cellHeight: Double(cell.height))
+            session.resize(cols: grid.cols, rows: grid.rows)
         } else {
-            // An agent's PTY keeps the desktop's columns: the text shrinks to fit them, down to a readable floor.
-            let perPoint = cellSize(100).width / 100
-            fontSize = min(13, max(6, (width / CGFloat(session.screen.cols) / perPoint).rounded(.down)))
+            // An agent's PTY keeps the desktop's columns.
+            fittedCols = session.screen.cols
+            fontSize = CGFloat(CompanionTerminalMetrics.agentFontSize(width: Double(width), cols: fittedCols, advancePerPoint: perPoint,
+                                                                      scaledFloor: scaled(CompanionTerminalMetrics.agentFloorBase), zoom: zoom))
         }
-        setNeedsRender()
+        layoutText()
     }
+
+    private func layoutText() {
+        var width = bounds.width
+        if !session.scope.resizesPTY {
+            // A point spare, so rounding never wraps the last column.
+            let columns = (cellSize(fontSize).width * CGFloat(session.screen.cols)).rounded(.up) + 1
+            width = max(width, columns + Self.inset.left + Self.inset.right)
+        }
+        textView.frame = CGRect(x: 0, y: 0, width: width, height: bounds.height)
+        horizontalScroll.contentSize = textView.frame.size
+        let furthest = max(0, width - bounds.width)
+        if horizontalScroll.contentOffset.x > furthest { horizontalScroll.contentOffset.x = furthest }
+    }
+
+    @objc private func pinched(_ pinch: UIPinchGestureRecognizer) {
+        if pinch.state == .began { pinchStart = zoom }
+        if pinch.state == .began || pinch.state == .changed { setZoom(pinchStart * Double(pinch.scale)) }
+    }
+
+    func setZoom(_ value: Double) {
+        zoom = CompanionTerminalMetrics.clamp(value, CompanionTerminalMetrics.zoomRange)
+        fitToSize()
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 
     // MARK: Render
 
@@ -536,12 +608,21 @@ final class CompanionTerminalUIView: UIView, UITextViewDelegate {
         }
     }
 
-    private func render() {
+    func render() {
+        scheduleAnnouncement()
         // Redrawing would clear a selection the user is making; it resumes once they're done.
         guard textView.selectedRange.length == 0 else { return }
         lastRender = Date()
-        textView.attributedText = CompanionTerminalRenderer.attributed(session.screen, colors: colors, fontSize: fontSize,
-                                                                      showCursor: isFirstResponder || !session.scope.resizesPTY)
+        // A snapshot can bring the desktop's column count after the view was first measured.
+        if !session.scope.resizesPTY, session.screen.cols != fittedCols { fit() }
+        let text = CompanionTerminalRenderer.attributed(session.screen, colors: colors, fontSize: fontSize,
+                                                        showCursor: isFirstResponder || !session.scope.resizesPTY)
+        // Replacing the same text would move VoiceOver's reading position.
+        if lastRendered?.isEqual(to: text) != true {
+            lastRendered = text
+            textView.attributedText = text
+            textReplacements += 1
+        }
         if followsOutput { scrollToBottom() }
     }
 
@@ -550,6 +631,42 @@ final class CompanionTerminalUIView: UIView, UITextViewDelegate {
         let bottom = max(-textView.adjustedContentInset.top, textView.contentSize.height - textView.bounds.height + textView.adjustedContentInset.bottom)
         textView.setContentOffset(CGPoint(x: 0, y: bottom), animated: false)
     }
+
+    // MARK: VoiceOver
+
+    private var outputLines: [String] { session.screen.plainText().components(separatedBy: "\n") }
+
+    /// Looks at new output after it settles, at a limited rate, and only while VoiceOver is on.
+    private func scheduleAnnouncement() {
+        guard isVoiceOverRunning() else {
+            announceTask?.cancel(); announceTask = nil
+            output.reset()
+            return
+        }
+        guard announceTask == nil else { return }
+        let delay = CompanionTerminalOutputTracker.delay(since: lastAnnouncement.map { Date().timeIntervalSince($0) })
+        announceTask = AnnexClock.live.after(.seconds(delay)) { [weak self] in
+            self?.announceTask = nil
+            self?.announceNewOutput()
+        }
+    }
+
+    func announceNewOutput() {
+        guard isVoiceOverRunning(), window != nil else { return }
+        guard let text = output.observe(outputLines, typing: Date().timeIntervalSince(lastTyped) < 2) else { return }
+        lastAnnouncement = Date()
+        announce(text)
+    }
+
+    @discardableResult
+    func readLatestOutput() -> Bool {
+        let lines = outputLines
+        _ = output.observe(lines)
+        announce(output.latestOutput(lines) ?? "No output yet")
+        return true
+    }
+
+    fileprivate func noteTyping() { lastTyped = Date() }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard scrollView.isTracking || scrollView.isDecelerating else { return }
@@ -627,8 +744,8 @@ final class CompanionTerminalKeyInput: UIView, UIKeyInput {
     }
 
     var hasText: Bool { true }
-    func insertText(_ text: String) { owner?.editingChanged(true); session.type(text) }
-    func deleteBackward() { session.press(.backspace) }
+    func insertText(_ text: String) { owner?.editingChanged(true); owner?.noteTyping(); session.type(text) }
+    func deleteBackward() { owner?.noteTyping(); session.press(.backspace) }
 
     var autocorrectionType: UITextAutocorrectionType { get { .no } set {} }
     var autocapitalizationType: UITextAutocapitalizationType { get { .none } set {} }
