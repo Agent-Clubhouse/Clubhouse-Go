@@ -92,7 +92,7 @@ import Network
         return true
     }
     func testRuleProbeRejectsProcessLossAfterNativeFinish() async throws {
-        try await ruleProbe("<p>Synthetic retirement fault control</p>", rules: false)
+        try await ruleProbe("<p>Synthetic retirement fault control</p>", applyingRules: true)
         let coordinator = try XCTUnwrap(self.coordinator), view = try XCTUnwrap(self.view)
         XCTAssertEqual(loadProbe?.finishCount, 1)
         XCTAssertTrue(requireActiveRuleProbe())
