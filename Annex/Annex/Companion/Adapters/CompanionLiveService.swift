@@ -998,6 +998,25 @@ import ClubhouseTransport
         guard summary.days == days else { throw AnnexTransportError.malformedResponse }
         return summary
     }
+    func readActionsCatalog(hostID: String) async throws -> CompanionHostRead<CompanionActionsCatalog> {
+        try await hostRead(hostID) { try await $0.readActionsCatalog() }
+    }
+    func readActionHistory(hostID: String, actionID: String) async throws -> CompanionHostRead<CompanionActionHistory> {
+        try await hostRead(hostID) { try await $0.readActionHistory(actionID: actionID) }
+    }
+    func readProjectImports(hostID: String) async throws -> CompanionHostRead<[CompanionProjectImport]> {
+        try await hostRead(hostID) { try await $0.readProjectImports() }
+    }
+    /// A reply from an earlier connection is dropped. A refusal is only this read's: it never changes the host's state.
+    private func hostRead<Value: Sendable>(_ hostID: String, _ read: (any AnnexTransporting) async throws -> CompanionHostRead<Value>) async throws -> CompanionHostRead<Value> {
+        let generation = eventGenerations[hostID]
+        do {
+            let result = try await read(transport(for: hostID))
+            try Task.checkCancellation()
+            guard eventGenerations[hostID] == generation else { throw CancellationError() }
+            return result
+        } catch let error as AnnexTransportError { throw CompanionServiceError.unavailable(Self.readableError(error)) }
+    }
     private func rememberHelperRouting(_ page: CompanionHelperRouting, hostID: String) {
         guard hosts[hostID] != nil else { return }
         helperLabelsCache[hostID] = (page.revision, page.labels)

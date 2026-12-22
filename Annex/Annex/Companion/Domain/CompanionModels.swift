@@ -1236,6 +1236,10 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
     func helperRouting(hostID: String, projectID: String?, agentID: String?) async throws -> CompanionHelperRouting
     /// Nil when this Desktop does not implement usage summaries.
     func usageSummary(hostID: String, days: Int, refreshQuota: Bool) async throws -> CompanionUsageSummary?
+    /// The computer's Actions, one action's runs, and its repository imports. All read-only; an older computer is `unavailable`.
+    func readActionsCatalog(hostID: String) async throws -> CompanionHostRead<CompanionActionsCatalog>
+    func readActionHistory(hostID: String, actionID: String) async throws -> CompanionHostRead<CompanionActionHistory>
+    func readProjectImports(hostID: String) async throws -> CompanionHostRead<[CompanionProjectImport]>
     func settings(for target: CompanionTarget) async throws -> CompanionAgentSettings
     func updateSettings(_ change: CompanionSettingsChange, target: CompanionTarget, clientCommandID: String) async throws -> CompanionAgentSettings
     func checkExecutionPolicyUpdate(target: CompanionTarget, clientCommandID: String) async throws -> CompanionAgentSettings
@@ -1325,6 +1329,9 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
         guard days == 1 || days == 7 else { throw AnnexTransportError.invalidEndpoint }
         return nil
     }
+    func readActionsCatalog(hostID: String) async throws -> CompanionHostRead<CompanionActionsCatalog> { .unavailable(CompanionRemoteCopy.actionsUnavailable) }
+    func readActionHistory(hostID: String, actionID: String) async throws -> CompanionHostRead<CompanionActionHistory> { .unavailable(CompanionRemoteCopy.actionsUnavailable) }
+    func readProjectImports(hostID: String) async throws -> CompanionHostRead<[CompanionProjectImport]> { .unavailable(CompanionRemoteCopy.importsUnavailable) }
     func setDispatcher(enabled: Bool, hostID: String, clientCommandID: String) async throws {
         throw CompanionServiceError.unavailable("Update Clubhouse on your computer to turn the Dispatcher on from your device.")
     }
