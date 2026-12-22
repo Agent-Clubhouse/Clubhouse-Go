@@ -63,6 +63,17 @@ import ClubhouseTransport
         #expect(store.conversation(for: target).itemsRevision != before.itemsRevision)
         #expect(store.conversation(for: target).items == projector.items)
     }
+    @Test func theFirstRowOfAnEmptyChatStartsItsHistory() {
+        let target = CompanionPreviewService.dispatcherTarget
+        let store = CompanionStore(service: CompanionPreviewService())
+        store.apply(.timeline(target, items: [], sequence: 1, reset: true, sessionID: "empty"))
+        let empty = store.conversation(for: target).historyRevision
+        store.apply(.timeline(target, items: [], sequence: 2, reset: false, sessionID: "empty"))
+        #expect(store.conversation(for: target).historyRevision == empty)
+        store.apply(.timeline(target, items: [.notice(id: "first", text: "First")], sequence: 3, reset: false, sessionID: "empty"))
+        #expect(store.conversation(for: target).historyRevision != empty)
+        #expect(store.conversation(for: target).lastSequence == 3)
+    }
     @Test func queueRemovalRebuildsIndicesAndSessionResetPublishesHistory() {
         var projector = CompanionChatProjector()
         for i in 1...3 {

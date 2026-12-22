@@ -3028,7 +3028,7 @@ import Observation
             let previousItems = conversation(for: target).items
             let finalItems = merged + local
             // Usage, turn and session events republish the same rows. Writing them again would give the chat a new
-            // `itemsRevision` and rebuild its whole transcript.
+            // `itemsRevision` and rebuild its whole transcript. Text that differs only in Unicode composition counts as the same.
             if replacesTimeline || finalItems != previousItems {
                 // Same-session incremental reconciliations that continue the existing list (such as
                 // `turn_ended` flipping `isStreaming` to false) must not bump `historyRevision`, which
