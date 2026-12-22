@@ -26,7 +26,7 @@ JSX components, directives, math and diagrams have no executable renderer. Sourc
 syntax. This policy is file-only; chat rendering and the pinned desktop contract/fixtures are unchanged.
 
 - `Companion/Domain`: platform-independent presentation values and an Observation store. `CompanionTarget` includes host, project, and agent IDs. `CompanionService` injects history, command dispatch, and events. Domain models do not read credentials or open sockets.
-- `Companion/Views`: SwiftUI shell, timeline, composer, spawn sheet, tool details, approval and structured question cards.
+- `Companion/Views`: SwiftUI shell, timeline, composer, spawn sheet, tool details, approval and structured question cards. Follow the [visual design rules](visual-design.md): no left-border accent stripes on cards, rows, callouts or panels.
 - `Companion/Adapters`: protocol mapping and explicit debug preview service. `--companion-preview` never restores real paired sessions and displays a preview banner. Preview commands fail explicitly.
 - `Transport`: separate worker owns pinned TLS, credentials, pairing, replay and command transport. Desktop owns additive versioned mobile API.
 
