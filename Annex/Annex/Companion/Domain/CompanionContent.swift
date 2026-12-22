@@ -1,7 +1,7 @@
 import Foundation
 
 /// Values name content on the paired desktop. They are never URLs to load on iOS.
-enum CompanionContentReference: Hashable, Sendable, Identifiable {
+nonisolated enum CompanionContentReference: Hashable, Sendable, Identifiable {
     case image(String)
     case file(String)
     /// A Markdown href, resolved only after a tap; code-span paths stay literal.

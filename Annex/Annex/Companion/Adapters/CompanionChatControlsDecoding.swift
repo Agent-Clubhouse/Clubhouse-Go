@@ -4,7 +4,7 @@ import ClubhouseTransport
 #endif
 
 /// Wire shapes for `chatControls` and the chat events that change it, folded as the desktop's chat store folds them.
-extension CompanionChatControls {
+nonisolated extension CompanionChatControls {
     /// The chat snapshot's `chatControls`. Nil for `null` (no live session) or a desktop that doesn't send it.
     init?(snapshot json: AnnexJSON?) {
         guard let json, case .object = json else { return nil }
@@ -96,7 +96,7 @@ extension CompanionChatControls {
     }
 }
 
-extension CompanionChatContext {
+nonisolated extension CompanionChatContext {
     /// Snapshot `chatControls.context` and `session_info.contextLimits` share nullable reported facts.
     init?(json: AnnexJSON?) {
         guard let json, case .object = json else { return nil }

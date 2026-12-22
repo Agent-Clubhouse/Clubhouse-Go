@@ -491,7 +491,7 @@ struct CompanionAgent: Identifiable, Sendable, Equatable {
 }
 
 /// How full an agent's context window is (`usage.context`).
-struct CompanionContextUsage: Sendable, Equatable {
+nonisolated struct CompanionContextUsage: Sendable, Equatable {
     var used: Int
     var size: Int
     /// The usage event's own time. Older transcripts may omit it; never substitute local receipt or activity time.
@@ -549,7 +549,7 @@ struct CompanionProvider: Identifiable, Sendable, Equatable {
     var name: String
 }
 
-struct CompanionCapabilities: OptionSet, Sendable, Equatable {
+nonisolated struct CompanionCapabilities: OptionSet, Sendable, Equatable {
     let rawValue: Int
     static let chat = Self(rawValue: 1 << 0)
     static let steer = Self(rawValue: 1 << 1)
@@ -566,7 +566,7 @@ struct CompanionCapabilities: OptionSet, Sendable, Equatable {
 }
 
 /// Image bytes held on the phone. Compared by identity, so timeline diffs never compare megabytes.
-final class CompanionImageBytes: Sendable, Hashable {
+nonisolated final class CompanionImageBytes: Sendable, Hashable {
     // ARC-only teardown; reviewed in docs/isolated-deinit.md.
     nonisolated deinit {}
     let data: Data
@@ -584,13 +584,13 @@ struct CompanionImageAttachment: Identifiable, Sendable, Equatable {
     var height: Int
 }
 
-enum CompanionImageLimits {
+nonisolated enum CompanionImageLimits {
     /// The wire maximum for `chat.send.attachmentIds`, whatever a desktop advertises.
     static let maximumPerMessage = 10
 }
 
 /// An image in a user message. The phone keeps its own copy of what it sent; the desktop's echo adds a `mediaRef`.
-struct CompanionMessageImage: Identifiable, Sendable, Equatable {
+nonisolated struct CompanionMessageImage: Identifiable, Sendable, Equatable {
     var id: String
     var mimeType: String?
     var mediaRef: String?
@@ -601,7 +601,7 @@ struct CompanionMessageImage: Identifiable, Sendable, Equatable {
     var local: CompanionImageBytes?
 }
 
-struct CompanionMessage: Identifiable, Sendable, Equatable {
+nonisolated struct CompanionMessage: Identifiable, Sendable, Equatable {
     enum QueueState: String, Sendable { case queued, dispatching, delivered, failed, removed, submitted }
     enum Role: String, Sendable { case user, assistant, system }
     enum Delivery: Equatable, Sendable {
@@ -720,7 +720,7 @@ struct CompanionMessage: Identifiable, Sendable, Equatable {
 }
 
 /// One desktop `RoutedMessagePart`. Each part keeps its own sender, caption and bubble.
-struct CompanionRoutedMessagePart: Sendable, Equatable {
+nonisolated struct CompanionRoutedMessagePart: Sendable, Equatable {
     struct Sender: Sendable, Equatable {
         var agentID: String?
         var name: String
@@ -746,7 +746,7 @@ struct CompanionRoutedMessagePart: Sendable, Equatable {
     }
 }
 
-struct CompanionTool: Identifiable, Sendable, Equatable {
+nonisolated struct CompanionTool: Identifiable, Sendable, Equatable {
     enum State: String, Sendable { case running, completed, failed }
     /// The desktop's `ToolKind`. Older desktops don't send one.
     enum Kind: String, Sendable {
@@ -810,7 +810,7 @@ struct CompanionTool: Identifiable, Sendable, Equatable {
     }
 }
 
-struct CompanionApproval: Identifiable, Sendable, Equatable {
+nonisolated struct CompanionApproval: Identifiable, Sendable, Equatable {
     enum Resolution: Equatable, Sendable { case pending, submitting, allowed, denied, expired, cancelled, uncertain }
     var id: String
     var toolName: String
@@ -844,7 +844,7 @@ struct CompanionApproval: Identifiable, Sendable, Equatable {
     }
 }
 
-struct CompanionApprovalOption: Identifiable, Sendable, Equatable {
+nonisolated struct CompanionApprovalOption: Identifiable, Sendable, Equatable {
     enum Kind: String, Sendable {
         case allowOnce, rejectOnce, cancelTurn
         /// Lasting changes. Older desktops refuse them from a phone (`persistent_approval_not_supported`).
@@ -866,7 +866,7 @@ struct CompanionApprovalOption: Identifiable, Sendable, Equatable {
     var allows: Bool { kind == .allowOnce || kind == .allowSession || kind == .allowAlways }
 }
 
-struct CompanionQuestion: Identifiable, Sendable, Equatable {
+nonisolated struct CompanionQuestion: Identifiable, Sendable, Equatable {
     struct Prompt: Identifiable, Sendable, Equatable {
         struct Option: Identifiable, Sendable, Equatable { var id: String; var label: String; var detail: String? }
         var id: String
@@ -896,7 +896,7 @@ enum CompanionAnswer: Sendable, Equatable {
 
 /// A voice call's card in the Dispatcher chat: the desktop's `voice_call_summary` notice, display only. One card per call: a
 /// later notice for the same call replaces it where it stands (#1033).
-struct CompanionVoiceCallCard: Sendable, Equatable {
+nonisolated struct CompanionVoiceCallCard: Sendable, Equatable {
     var callID: String
     var title: String
     /// `pending`, `written` or `unavailable`; anything else reads as pending, as on the desktop.
@@ -911,7 +911,7 @@ struct CompanionVoiceCallCard: Sendable, Equatable {
     var isWritten: Bool { state == "written" && summary?.isEmpty == false }
 }
 
-enum CompanionTimelineItem: Identifiable, Sendable, Equatable {
+nonisolated enum CompanionTimelineItem: Identifiable, Sendable, Equatable {
     case message(CompanionMessage)
     case tool(CompanionTool)
     case approval(CompanionApproval)

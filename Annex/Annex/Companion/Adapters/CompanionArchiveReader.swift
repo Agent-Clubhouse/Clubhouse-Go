@@ -28,18 +28,11 @@ import ClubhouseTransport
             guard event["sessionId"]?.string == sessionID, let sequence = event["seq"]?.integer, sequence > 0 else { continue }
             accumulated[sequence] = event
         }
-        var projection = CompanionChatProjector()
-        // Saved sessions may predate queue_state; preserve their original turn-boundary rendering.
-        projection.allowsHistoricalQueueInference = true
-        for sequence in accumulated.keys.sorted() {
-            if let event = accumulated[sequence] { projection.apply(event) }
-        }
-        // Keep the latest page's dead-session signal when an older page omits it. Settle after replay, so
-        // turn boundaries and late delivery acknowledgments can still clear a row before it is marked unknown.
+        // Keep the latest page's dead-session signal when an older page omits it.
         let dead: Bool
         if case .bool(let value)? = snapshot["readOnly"] { dead = value }
         else { dead = before == nil ? false : readOnly }
-        if dead { projection.settleQueuedMessages() }
+        let projection = await CompanionChatProjector.replayingSaved(accumulated, settlingQueue: dead)
         readOnly = dead
         eventsBySequence = accumulated
         let next = snapshot["nextBeforeSeq"]?.integer
