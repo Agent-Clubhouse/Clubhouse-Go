@@ -212,6 +212,26 @@ Connection diagnostics on, a destination and its own consent, and it never recei
 Owner side, not code: the Framebriar registry entry for `clubhouse-annex` must have telemetry on;
 until then the gateway answers 403 and the emitter stops quietly until the next enrollment.
 
+## Recording taps
+
+Record a tap once, in the existing user action, never in `onAppear` or a destination builder:
+
+```swift
+AnnexTelemetry.shared.recordAction(screen: .home, control: .openSettings)
+```
+
+Shared controls (agent menus, desktop chips, quiet folds, sleep and wake) record themselves. Their owner supplies the
+screen with `.companionTelemetryScreen(.home)` and must not record the same tap again; without a screen they record
+nothing. `AnnexUIAction.Screen` and `.Control` are closed enums whose raw values are dashboard dimensions, so do not
+rename a shipped value, and never add an identifier, name, URL or other free text to an event. A `uiAction` means the
+person tapped, not that a desktop command succeeded; command outcomes have their own `app.action` logs.
+
+Don't add a tap gesture to a native `Menu` to notice it opening: it breaks the menu and misses VoiceOver activation.
+Record the menu's items instead.
+
+To count taps, filter `app.action` logs to `app.action.name == "uiAction"` and group by `screen` and `control`. Controls
+that still record nothing are tracked in #433.
+
 ## Feedback correlation out
 
 The vendored Framebriar SDK (tag `v0.7.1`, commit `bb9b614292e54e4a4d0e9a764f9cbc47b7fc1981`) includes
