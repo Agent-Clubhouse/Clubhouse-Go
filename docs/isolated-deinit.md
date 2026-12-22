@@ -493,3 +493,8 @@ Stable per-scope `openURL` environment relay (#1264) adds `CompanionOpenURLRelay
 `UserDefaults` owner, Codable/Sendable appearance values and an Int save revision; its static lookup holds
 instances weakly. It retains no callback, task or UI owner. `CompanionPreferences` replaces its optional
 `Data` comparison copy with that Int revision.
+
+#1325 lets the Dispatcher anchor finish a presentation when it reaches a window after the bounded
+container wait. `CompanionDispatcherAnchorView` (**arc_only**) is a `UIView` subclass whose only stored
+property is a weak owner pointer, with an empty `nonisolated deinit`. `CompanionDispatcherPresentationOwner`
+(**main_actor_task**) adds the Bool `active`; it gains no owner, task or callback, and its teardown is unchanged.

@@ -26,6 +26,27 @@ import ObjectiveC
     }
 }
 
+/// What a hosted root has reached, for mount-timeout messages.
+@MainActor final class CompanionHostedMount {
+    nonisolated deinit {}
+    fileprivate(set) var window: UIWindow?
+    fileprivate(set) var controller: UIViewController?
+    fileprivate(set) var appeared = false
+    fileprivate(set) var presentationReady = false
+    fileprivate(set) var presented = false
+
+    var diagnostics: String {
+        func anchor(in view: UIView) -> UIView? {
+            if String(describing: type(of: view)) == "CompanionDispatcherAnchorView" { return view }
+            return view.subviews.lazy.compactMap { anchor(in: $0) }.first
+        }
+        let dispatcher = window.flatMap { anchor(in: $0) }
+        return "appeared=\(appeared), isKeyWindow=\(window?.isKeyWindow == true), "
+            + "dispatcherPresentationReady=\(presentationReady), presented=\(presented), "
+            + "anchorInWindow=\(dispatcher != nil), dispatcherHosted=\(dispatcher?.subviews.isEmpty == false)"
+    }
+}
+
 @MainActor enum CompanionMediaRouteHarness {
     static func store(_ service: CompanionMediaRouteService) async throws -> (CompanionStore, CompanionTarget) {
         let store = CompanionStore(service: service)
@@ -49,6 +70,25 @@ import ObjectiveC
         window.rootViewController = controller
         window.makeKeyAndVisible()
         return (window, controller, { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() })
+    }
+
+    /// `host`, then the first layout and root appearance, so a later mount wait does not also absorb a cold
+    /// first mount on a loaded runner (#1325, as #1240 did for #1225).
+    static func hostAwaitingAppearance<V: View>(_ root: V, size: CGSize, file: StaticString = #filePath,
+                                                line: UInt = #line) async throws -> (CompanionHostedMount, () -> Void) {
+        let mount = CompanionHostedMount()
+        let previousObserver = CompanionDispatcherWarmupDiagnostics.observe
+        // Stage 0 is an owner update, which CompanionRootView sends only once `dispatcherPresentationReady` is set.
+        CompanionDispatcherWarmupDiagnostics.observe = { stage, flags in
+            if stage == 0 { mount.presentationReady = true; mount.presented = flags["presented"] == true }
+            previousObserver?(stage, flags)
+        }
+        let (window, controller, close) = try host(root.onAppear { mount.appeared = true }, size: size)
+        mount.window = window; mount.controller = controller
+        window.layoutIfNeeded()
+        let outcome = await MainQueueConditionPoll.run(timeout: 30) { mount.appeared }
+        XCTAssertTrue(outcome == .met, "Root did not appear (\(outcome); \(mount.diagnostics))", file: file, line: line)
+        return (mount, { close(); CompanionDispatcherWarmupDiagnostics.observe = previousObserver })
     }
 
     static func waitUntil(timeout: Duration = .seconds(10), _ predicate: @MainActor () -> Bool) async -> Bool {
