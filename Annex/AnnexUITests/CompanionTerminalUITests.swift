@@ -137,6 +137,20 @@ final class CompanionTerminalUITests: ReliableUITestCase {
         waitAndTap(app.buttons["terminal-done"], untilGone: output, timeout: 5, "Done closes the terminal")
     }
 
+    /// #1354: the drawn keys are compact, but each takes taps over at least 44 × 44 pt.
+    func testEveryTerminalKeyHasAFullSizeHitArea() {
+        let app = launchApp(["--companion-preview"], attempts: 1)
+        let output = openProjectTerminal(app)
+        waitForOutput(output, containing: "clubhouse %")
+        let keys = ["esc", "tab", "ctrl", "interrupt", "left", "up", "down", "right", "|", "~", "/", "-", "*", "$", "&", ">"]
+        for identifier in keys.map({ "terminal-key-\($0)" }) + ["terminal-paste", "terminal-keyboard"] {
+            let key = element(app, identifier)
+            XCTAssertTrue(key.exists, "The key bar offers \(identifier)")
+            XCTAssertGreaterThanOrEqual(key.frame.width, 44, "\(identifier) is \(key.frame.size)")
+            XCTAssertGreaterThanOrEqual(key.frame.height, 44, "\(identifier) is \(key.frame.size)")
+        }
+    }
+
     /// A login round trip with an invented address: the shell prints a long wrapped URL, Links lists it, Open shows it in
     /// the in-app browser, and Done returns to the same shell, which still echoes, with the keyboard and Paste usable.
     func testLinksOpenInTheInAppBrowserAndReturnToTheSameShell() {
