@@ -1,7 +1,8 @@
 # Classes and deinit on older iOS
 
 On iOS 26.0, releasing a main-actor class can crash the app. This page explains the rule we follow because of that, and
-how to review a change that trips it. Earlier per-class notes and test runs are in this file's git history.
+how to review a change that trips it. Each class's own
+reason is in `scripts/isolated-deinit-policy.json`. Earlier notes and test evidence are in this file's git history.
 
 ## The bug
 
@@ -11,8 +12,8 @@ Swift task but inside a synchronous task-local scope (#218). The stack shows `sw
 `TaskLocal::StopLookupScope`. SwiftUI teardown has reproduced it in our own classes (#349, #551).
 
 - Our simulators reproduce it on 26.0 and pass on 26.5. We haven't tested 26.1 to 26.4.
-- [Swift issue #88036](https://github.com/swiftlang/swift/issues/88036) reports it on 26.2 and older, and as fixed on
-  26.4. The runtime fix is [Swift PR #85204](https://github.com/swiftlang/swift/pull/85204). Apple hasn't said which iOS
+- [Swift issue #88036](https://github.com/swiftlang/swift/issues/88036) reports it on 26.2 and older, and says it
+  appears fixed on 26.4. The runtime fix is [Swift PR #85204](https://github.com/swiftlang/swift/pull/85204). Apple hasn't said which iOS
   version ships it.
 - The app still supports iOS 26.0, so the rule stays until that changes.
 
@@ -25,16 +26,21 @@ should have a line too, though the check can't enforce that. The policies are:
 |---|---|---|
 | `arc_only` | Everything it owns can be released on any thread: values, locks, tasks, `Sendable` closures that capture no UI, weak references, other `arc_only` classes | `nonisolated deinit {}` |
 | `main_actor_task` | It owns UI objects, or closures that may capture them, and its teardown can hit the bug | One `nonisolated deinit` that hands every UI owner to a `Task { @MainActor in … }` |
-| `main_actor` | It is a UIKit subclass or owns UI objects, and is released on the main thread | No deinit of its own. It stays exposed to the bug |
+| `main_actor` | It is a UIKit subclass, or owns or may own UI objects, or nobody has reviewed it for `arc_only` | No deinit of its own. It stays exposed to the bug |
 | `generated` | Xcode generates the class, so we can't change it | Nothing |
 
 If you aren't sure that something can be released on any thread, don't use `arc_only`.
 
+**One exception:** `CompanionStore` is `arc_only` but owns provider flows, which are `main_actor`. It is safe only because
+`CompanionRuntime`'s deinit task calls `store.shutdown()` before its first `await`, and `shutdown()` clears the flows. The
+check can't see that, so keep both steps.
+
 ## When the check fails
 
 The policy stores a hash of what each `arc_only` and `main_actor_task` class owns: its stored properties and their types,
-weak or unowned storage, property wrappers, macros and base classes. It also stores a hash of each closure that builds or
-feeds the queue, the Store, the lifecycle and the state lifetime. Methods, computed properties, comments and formatting
+weak or unowned storage, property wrappers, macros, base classes, and the properties of value types nested in the class. It
+also stores a hash of each place that builds a decision queue, Store, lifecycle or state lifetime, or that sets
+`CompanionLiveService`'s `onUnreachable`, `onRoutes` or `prepareResume`. Methods, computed properties, comments and formatting
 don't count.
 
 When one of those changes, the check fails and prints what the class owns now, with its new hash:
@@ -64,6 +70,8 @@ if a `main_actor` class has lost its own.
 - This is a review gate, not a proof. It shows that something changed, not that the change is safe.
 - A `main_actor` or `generated` class can still crash on an affected iOS version.
 - We haven't shown the crash in ordinary use of the app, and haven't ruled it out either.
+- The bug needs a synchronous task-local scope outside a Swift task. After updating an SDK, or adding a synchronous
+  `withValue`, check that no scope like that can release one of our classes.
 - An `.init` call whose type the parser can't work out fails the check if it could build one of the four reviewed owners.
   Write the type out.
 

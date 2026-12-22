@@ -36,7 +36,7 @@ def source_errors(policy, surfaces, read):
             errors.append(f'{name}: needs a valid policy and a reason')
         if mode != 'generated' and not source:
             errors.append(f'{name}: needs the path of the reviewed source')
-        if mode not in ('arc_only', 'main_actor_task'):
+        if mode not in ('arc_only', 'main_actor_task') or not source:
             continue
         found = surfaces.get(source, {})
         actual = found.get('classes', {}).get(name)
