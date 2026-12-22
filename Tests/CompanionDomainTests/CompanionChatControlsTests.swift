@@ -544,14 +544,6 @@ private actor ControlsTransport: AnnexTransporting {
         await store.load(target)
         return (service, store)
     }
-    private func waitUntil(_ condition: () async -> Bool) async throws {
-        for _ in 0..<400 {
-            if await condition() { return }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        Issue.record("Timed out waiting for fixture condition")
-        throw AnnexTransportError.disconnected
-    }
 
     @Test func olderDesktopKeepsTheReadOnlyBehaviour() async throws {
         let transport = ControlsTransport(modern: false)

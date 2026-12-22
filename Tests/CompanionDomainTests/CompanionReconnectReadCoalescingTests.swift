@@ -91,15 +91,6 @@ import Testing
         await transport.readRoutes.filter { $0.name == routeName }.count
     }
 
-    private static func waitUntil(_ condition: () async -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
-        for _ in 0..<1000 {
-            if await condition() { return }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        Issue.record("Timed out waiting for condition", sourceLocation: sourceLocation)
-        throw AnnexTransportError.disconnected
-    }
-
     @Test func completeSnapshotOnConnectAndReconnectSkipsRestCatalogAndCoalescesAgentState() async throws {
         let catalog = Self.multiProjectCatalog(projectCount: 16, agentsPerProject: 2)
         let seqCounter = AtomicSeqCounter()
@@ -355,7 +346,7 @@ import Testing
         await service.register(.init(host: trustedA, alias: "Desktop A", transport: transportA))
         await service.register(.init(host: trustedB, alias: "Desktop B", transport: transportB))
 
-        try await Self.waitUntil {
+        try await waitUntil {
             store.hosts.count == 2
                 && store.hosts.allSatisfy { $0.connection == .connected && $0.dispatcherHelperPermissions.count == 1 }
         }
@@ -369,9 +360,9 @@ import Testing
             await transportA.setRead("agentState", Self.helperState(agentID: "a-agent-1-1", status: "running", helperRequestID: reqID))
             await transportB.setRead("agentState", Self.helperState(agentID: "b-agent-1-1", status: "running", helperRequestID: reqID))
             await service.suspend()
-            try await Self.waitUntil { store.hosts.allSatisfy { $0.connection == .offline } }
+            try await waitUntil { store.hosts.allSatisfy { $0.connection == .offline } }
             await service.resume()
-            try await Self.waitUntil {
+            try await waitUntil {
                 store.hosts.allSatisfy { $0.connection == .connected && $0.dispatcherHelperPermissions.first?.requestID == reqID }
             }
         }
@@ -382,10 +373,10 @@ import Testing
             await transportA.emit(.message(.init(type: "agent:status", payload: .object([
                 "id": .string("a-agent-4-1"), "status": .string(nextStatus),
             ]))))
-            try await Self.waitUntil { manual.sleeperCount >= 1 }
+            try await waitUntil { manual.sleeperCount >= 1 }
             let before = await Self.count("agents", in: transportA)
             manual.advance(by: .seconds(31))
-            try await Self.waitUntil { await Self.count("agents", in: transportA) > before }
+            try await waitUntil { await Self.count("agents", in: transportA) > before }
         }
         try await Task.sleep(for: .milliseconds(50))
 
@@ -512,7 +503,7 @@ import Testing
         await service.register(.init(host: trusted, alias: "Desktop", transport: transport))
         // Immediately queue a blocking `network:changed` ahead of a second snapshot on a fresh connect cycle
         // AND verify the initial connect also never emitted `.connected` before `hasLoadedCatalog`.
-        try await Self.waitUntil { sawConnectedWithCatalog }
+        try await waitUntil { sawConnectedWithCatalog }
         #expect(!sawPrematureConnected, "Initial connect must never emit .connected before catalog loads")
 
         // Force a fresh cold-launch service where `capabilities` is held while `network:changed` + `snapshot` arrive
@@ -556,11 +547,11 @@ import Testing
         defer { coldObserver.cancel() }
 
         await coldService.register(.init(host: trusted, alias: "Cold Desktop", transport: coldTransport))
-        try await Self.waitUntil { await coldTransport.isReadPaused("capabilities") }
+        try await waitUntil { await coldTransport.isReadPaused("capabilities") }
         await coldTransport.emit(.message(.init(type: "network:changed", payload: networkPayload)))
         await coldTransport.emit(.message(Self.makeSnapshot(catalog.snapshotPayload, lastSeq: 1)))
 
-        try await Self.waitUntil { coldPaused }
+        try await waitUntil { coldPaused }
         await coldTransport.resumeRead("capabilities")
         // Let refresh(hostID:) run all the way to the pending-snapshot wait while the snapshot is still blocked.
         try await Task.sleep(for: .milliseconds(60))
@@ -572,7 +563,7 @@ import Testing
         // Release the blocked drain queue so the pending snapshot applies its catalog.
         coldGate?.resume()
         coldGate = nil
-        try await Self.waitUntil { coldConnectedWithCatalog }
+        try await waitUntil { coldConnectedWithCatalog }
         try await Task.sleep(for: .milliseconds(30))
 
         #expect(!coldPrematureConnected, "Cold launch must never emit .connected before applyCatalog finishes")
@@ -671,16 +662,16 @@ import Testing
         ])
         let trusted = try LiveServiceHarness.trustedHost()
         await service.register(.init(host: trusted, alias: "Stalled Desktop", transport: transport))
-        try await Self.waitUntil { await transport.isReadPaused("capabilities") }
+        try await waitUntil { await transport.isReadPaused("capabilities") }
         await transport.emit(.message(.init(type: "network:changed", payload: networkPayload)))
         await transport.emit(.message(Self.makeSnapshot(staleSnapshotPayload, lastSeq: 1)))
 
-        try await Self.waitUntil { networkPaused }
+        try await waitUntil { networkPaused }
         await transport.resumeRead("capabilities")
 
         // Keep `onNetwork` blocked past `pendingSnapshotWaitBound` (500 ms) so `refresh(hostID:)` falls back
         // to REST, applies the REST catalog before `.connected`, and preserves pre-seeded preferences.
-        try await Self.waitUntil { latestHost?.connection == .connected }
+        try await waitUntil { latestHost?.connection == .connected }
         #expect(!sawPrematureConnected, "REST fallback after bound must never emit .connected with an empty catalog")
         #expect(latestHost?.hasLoadedCatalog == true)
         #expect(latestHost?.projects.count == 6)
@@ -697,7 +688,7 @@ import Testing
         // regressing fresher REST rows or triggering a duplicate REST refresh.
         networkGate?.resume()
         networkGate = nil
-        try await Self.waitUntil { latestHost?.idleDays == 14 }
+        try await waitUntil { latestHost?.idleDays == 14 }
         try await Task.sleep(for: .milliseconds(40))
 
         #expect(latestHost?.agent(for: recentTarget)?.name == "Agent 1-1 Fresh",
@@ -736,7 +727,7 @@ import Testing
             "quickAgents": .object([:]),
         ])
         await transport.emit(.message(Self.makeSnapshot(newerSnapshotPayload, lastSeq: 2)))
-        try await Self.waitUntil { latestHost?.agent(for: recentTarget)?.name == "Agent 1-1 Newer WS" }
+        try await waitUntil { latestHost?.agent(for: recentTarget)?.name == "Agent 1-1 Newer WS" }
         #expect(await Self.count("projects", in: transport) == projectsAfterFallback,
                 "Newer complete WS snapshot > R applies without issuing a REST projects read")
 

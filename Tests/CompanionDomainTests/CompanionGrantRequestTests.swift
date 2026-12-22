@@ -496,14 +496,6 @@ private final class GrantTransport: AnnexTransporting, @unchecked Sendable {
         try await waitUntil { store.hosts.first?.grantRequests.count == 2 }
         return (service, store, transport)
     }
-    private func waitUntil(_ condition: () async -> Bool) async throws {
-        for _ in 0..<400 {
-            if await condition() { return }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        Issue.record("Timed out waiting for the fixture desktop")
-        throw AnnexTransportError.disconnected
-    }
     private func ids(_ store: CompanionStore) -> [String] { store.hosts.first?.grantRequests.map(\.id) ?? [] }
 
     @Test func theSnapshotListsRowsAndNeedsYouShowsTheListedAgents() async throws {
