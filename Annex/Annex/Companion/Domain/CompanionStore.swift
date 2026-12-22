@@ -926,6 +926,13 @@ import Observation
         await finishLoad(target, owner: beginLoad(target))
     }
 
+    /// Loads the chats behind the Needs you cards side by side, so one slow computer doesn't hold up the others' cards.
+    /// Each load runs on its own: the list changes whenever a request is answered, and cancelling the reads in flight
+    /// then would leave their cards empty. A Dispatcher helper has no chat to load.
+    func loadChats(for items: [CompanionAttentionItem]) {
+        for item in items where item.dispatcherHelperPermission == nil { Task { await load(item.agent.id) } }
+    }
+
     /// No history read while the desktop is reconnecting, offline or failed: with no live connection it could only wait
     /// out the request timeout. Items, `isLoaded` and any error stay as they are. The conversation is left needing a resync,
     /// so it never looks current, and the reconnect reloads it: the selection as soon as its desktop can serve history,
