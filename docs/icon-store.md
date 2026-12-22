@@ -5,7 +5,9 @@ host/kind/id/version references, rather than base64 or image bytes. Visible avat
 tasks load images asynchronously; view bodies never read disk. Quick agents keep the
 bolt, saved agent profile images precede emoji, agent faces are circular, and project faces square.
 The Dispatcher uses its entry in the agent reference map.
-See [agent avatar provenance and validation](agent-avatar-identity.md) for the profile-image source contract.
+When an agent has both an image and an emoji, Go deliberately shows the image. The desktop fixture
+`sender-identity.json` (`emoji_over_image`) records the desktop's emoji-first order, so the contract tests
+override that one case.
 
 ## Snapshot and fetch behavior
 
