@@ -1,6 +1,7 @@
 import Foundation
 import CryptoKit
 import Security
+import os
 
 /// Full, display-only replacement from one network member. Never union replicas.
 nonisolated public struct AnnexNetworkMember: Codable, Sendable, Equatable {
@@ -99,7 +100,7 @@ nonisolated public struct AnnexNetworkObservation: Codable, Sendable, Equatable 
     }
 }
 
-nonisolated public struct AnnexNetworkRemoval: Codable, Sendable, Equatable {
+nonisolated public struct AnnexNetworkRemoval: Codable, Sendable, Hashable {
     public let fingerprint: String
     public let removedAt: String
     public let pairingId: String?
@@ -122,9 +123,90 @@ nonisolated public struct AnnexNetworkRemoval: Codable, Sendable, Equatable {
         return l <= r
     }
     static func date(_ text: String) -> Date? {
-        let parser = ISO8601DateFormatter()
-        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return parser.date(from: text) ?? ISO8601DateFormatter().date(from: text)
+        parsers.withLockUnchecked { $0.fractional.date(from: text) ?? $0.whole.date(from: text) }
+    }
+    /// Creating a formatter costs far more than using one. The class is not Sendable, so the pair stays behind a lock.
+    private static let parsers = {
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return OSAllocatedUnfairLock(uncheckedState: (fractional: fractional, whole: ISO8601DateFormatter()))
+    }()
+}
+
+/// The removal journal saved with every computer's record.
+nonisolated extension AnnexNetworkRemoval {
+    /// The most removals saved with one computer's record; see `retained`.
+    static let maximumSavedCount = 1024
+
+    /// The distinct removals, in their first order. Whole entries are compared: two pairings of the same
+    /// computer have separate removals and both count.
+    static func unique(_ removals: [Self]) -> [Self] {
+        var seen = Set<Self>(minimumCapacity: removals.count)
+        return removals.filter { seen.insert($0).inserted }
+    }
+    /// The distinct removals in the order they are saved in.
+    static func journal(_ removals: [Self]) -> [Self] { unique(removals).sorted(by: precedes) }
+    static func precedes(_ lhs: Self, _ rhs: Self) -> Bool {
+        (lhs.fingerprint, lhs.pairingId ?? "", lhs.joinedAt ?? "", lhs.removedAt) < (rhs.fingerprint, rhs.pairingId ?? "", rhs.joinedAt ?? "", rhs.removedAt)
+    }
+
+    /// Bounds a saved journal; one within the limit is returned unchanged. Over it, removals are kept in this order:
+    /// 1. those that end a pairing in `held` (a saved computer's, or this phone's own), so an interrupted
+    ///    removal always completes after a restart;
+    /// 2. the newest removal of each computer, then each computer's second newest, and so on. In each round
+    ///    `known` computers come first, then newer removals.
+    /// Within 1, too, each pairing's computer keeps one before any keeps two. Newest is by `removedAt`, then
+    /// `joinedAt`; equal times fall back to `precedes`. `removedAt` only chooses what to keep: `ends` alone
+    /// decides what a removal ends. The order does not depend on the input's, and adding an evicted removal
+    /// again evicts it again, so re-applying the same view changes nothing.
+    static func retained(_ journal: [Self], held: [String: [AnnexNetworkPairing]], known: Set<String>, limit: Int = maximumSavedCount) -> [Self] {
+        guard journal.count > limit else { return journal }
+        struct Candidate {
+            let removal: AnnexNetworkRemoval, computer: String, endsHeld: Bool, isKnown: Bool, removed: Date, joined: Date
+            var round = 0
+        }
+        var candidates = journal.map { removal in
+            let computer = removal.fingerprint.lowercased()
+            return Candidate(removal: removal, computer: computer,
+                             endsHeld: held[computer]?.contains { removal.ends(pairingID: $0.id.isEmpty ? nil : $0.id, joinedAt: $0.joinedAt) } == true,
+                             isKnown: known.contains(computer), removed: date(removal.removedAt) ?? .distantPast,
+                             joined: removal.joinedAt.flatMap(date) ?? .distantPast)
+        }
+        func isNewer(_ lhs: Candidate, _ rhs: Candidate) -> Bool {
+            if lhs.removed != rhs.removed { return lhs.removed > rhs.removed }
+            if lhs.joined != rhs.joined { return lhs.joined > rhs.joined }
+            return precedes(lhs.removal, rhs.removal)
+        }
+        candidates.sort(by: isNewer)
+        var heldRounds: [String: Int] = [:], otherRounds: [String: Int] = [:]
+        for index in candidates.indices {
+            let computer = candidates[index].computer
+            if candidates[index].endsHeld {
+                candidates[index].round = heldRounds[computer, default: 0]; heldRounds[computer, default: 0] += 1
+            } else {
+                candidates[index].round = otherRounds[computer, default: 0]; otherRounds[computer, default: 0] += 1
+            }
+        }
+        candidates.sort { lhs, rhs in
+            if lhs.endsHeld != rhs.endsHeld { return lhs.endsHeld }
+            if lhs.round != rhs.round { return lhs.round < rhs.round }
+            if lhs.isKnown != rhs.isKnown { return lhs.isKnown }
+            return isNewer(lhs, rhs)
+        }
+        return candidates.prefix(limit).map(\.removal).sorted(by: precedes)
+    }
+}
+
+/// Removals by computer, so checking one pairing doesn't read the whole journal.
+nonisolated struct AnnexRemovalIndex {
+    private let removals: [String: [AnnexNetworkRemoval]]
+    init(_ journal: [AnnexNetworkRemoval]) { removals = Dictionary(grouping: journal) { $0.fingerprint.lowercased() } }
+    /// `computer` is a lowercase fingerprint.
+    func ends(_ computer: String, pairingID: String?, joinedAt: String) -> Bool {
+        removals[computer]?.contains { $0.ends(pairingID: pairingID, joinedAt: joinedAt) } == true
+    }
+    func ends(_ computer: String, _ pairing: AnnexNetworkPairing) -> Bool {
+        ends(computer, pairingID: pairing.id.isEmpty ? nil : pairing.id, joinedAt: pairing.joinedAt)
     }
 }
 

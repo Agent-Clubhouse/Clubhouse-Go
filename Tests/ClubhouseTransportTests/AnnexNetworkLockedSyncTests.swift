@@ -216,17 +216,19 @@ private func makeTwoDesktopNetwork(pairings: FaultablePairingStore = FaultablePa
 
 @Test func unlockedAndNonLockErrorsStillThrowImmediately() async throws {
     let (registry, pairings, a, b, _) = try await makeTwoDesktopNetwork()
+    // Not saved yet: an unchanged view needs no store access, so it has nothing to fail (#1350).
+    let changed = lockedSnapshot([a, b], removals: [lockedRemoval(String(repeating: "c", count: 64))])
 
     // Unlocked (deferWhenLocked: false): even -25308 throws immediately (kept only for a retry).
     await pairings.setFault(errSecInteractionNotAllowed)
     await #expect(throws: AnnexTransportError.persistenceFailed(errSecInteractionNotAllowed)) {
-        try await registry.reconcileNetwork(lockedSnapshot([a, b]), from: a.fingerprint, deferWhenLocked: false)
+        try await registry.reconcileNetwork(changed, from: a.fingerprint, deferWhenLocked: false)
     }
 
     // Locked, but a non-lock Keychain error (errSecIO): thrown, never silent.
     await pairings.setFault(errSecIO)
     await #expect(throws: AnnexTransportError.persistenceFailed(errSecIO)) {
-        try await registry.reconcileNetwork(lockedSnapshot([a, b]), from: a.fingerprint, deferWhenLocked: true)
+        try await registry.reconcileNetwork(changed, from: a.fingerprint, deferWhenLocked: true)
     }
 
     // A successful view clears what was kept.

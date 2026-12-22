@@ -49,8 +49,15 @@ nonisolated public struct AnnexSavedPairing: Sendable, CustomStringConvertible, 
 
 nonisolated public protocol AnnexPairingStore: Sendable {
     func loadAll() async throws -> [AnnexSavedPairing]
+    /// One computer's record, or nil. Stores that can read a single record should not decode the others.
+    func load(hostID: String) async throws -> AnnexSavedPairing?
     func save(_ pairing: AnnexSavedPairing) async throws
     func remove(hostID: String) async throws
+}
+nonisolated public extension AnnexPairingStore {
+    func load(hostID: String) async throws -> AnnexSavedPairing? {
+        try await loadAll().first { $0.host.hostID == hostID }
+    }
 }
 
 /// Instantiating this type performs no writes. save is called only after the
@@ -74,6 +81,16 @@ public actor KeychainAnnexPairingStore: AnnexPairingStore {
         guard status == errSecSuccess, let records = result as? [Data] else { throw AnnexTransportError.persistenceFailed(status) }
         // Surface corrupt data rather than silently resetting identity and pairing.
         return try records.map(AnnexSavedPairing.decode)
+    }
+    public func load(hostID: String) throws -> AnnexSavedPairing? {
+        var q = query(hostID: hostID)
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        q[kSecReturnData as String] = true
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(q as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let record = result as? Data else { throw AnnexTransportError.persistenceFailed(status) }
+        return try AnnexSavedPairing.decode(record)
     }
     public func save(_ pairing: AnnexSavedPairing) throws {
         let q = query(hostID: pairing.host.hostID)
