@@ -67,7 +67,7 @@ Only completion flags and existing durations are recorded, never metrics URLs,
 headers, network addresses, certificates, or credentials.
 
 The four-second default in route rediscovery is a separate race deadline. It
-cancels unfinished inspection probes, as can a winner's 300 ms preference grace
+cancels unfinished inspection probes, as can a winner's 120 ms preference grace
 or caller cancellation. It does not cancel the pinned HTTP session. Inspecting a
 certificate deliberately rejects the TLS challenge without sending credentials or
 an application request; only an exact match to the saved pin selects a route.

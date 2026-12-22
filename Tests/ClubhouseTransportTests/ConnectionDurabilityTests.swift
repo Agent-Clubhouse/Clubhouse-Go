@@ -49,6 +49,7 @@ private actor DurableIO: AnnexIO {
     /// Answers 304 even when the request named no ETag.
     var alwaysNotModified = false
     var refusesSockets = false
+    var socketFailure: any Error = URLError(.cannotConnectToHost)
     var wrongIdentity = false
     var holdsProjects = false
     private var held: CheckedContinuation<Void, Never>?
@@ -58,6 +59,7 @@ private actor DurableIO: AnnexIO {
     func set(etag: String?, for path: String) { etags[path] = etag }
     func set(alwaysNotModified: Bool) { self.alwaysNotModified = alwaysNotModified }
     func set(refusesSockets: Bool) { self.refusesSockets = refusesSockets }
+    func set(socketFailure: any Error) { self.socketFailure = socketFailure }
     func set(wrongIdentity: Bool) { self.wrongIdentity = wrongIdentity }
     func set(holdsProjects: Bool) { self.holdsProjects = holdsProjects }
     func releaseProjects() { held?.resume(); held = nil }
@@ -85,7 +87,7 @@ private actor DurableIO: AnnexIO {
     }
     func openWebSocket(_ request: URLRequest) throws -> any AnnexWebSocket {
         opens += 1
-        if refusesSockets { throw URLError(.cannotConnectToHost) }
+        if refusesSockets { throw socketFailure }
         let socket = DurableSocket(pong: .answers); sockets.append(socket); return socket
     }
 }
@@ -223,6 +225,44 @@ private let capabilitiesPath = "/api/v1/mobile/capabilities", projectsPath = "/a
         await f.transport.disconnect()
     }
 
+    /// Wi-Fi to cellular, or a VPN coming up, without an offline moment between: the clock never moves.
+    @Test func anotherUsableInterfaceEndsTheRetryDelayAndStartsOver() async throws {
+        var f = try await Fixture()
+        await f.transport.updateNetworkPath(wifi)
+        await f.io.set(refusesSockets: true)
+        try await f.transport.connect()
+        let first = try await f.nextRetry()
+        await f.clock.waitForSleeper(due: .seconds(first.delay)); f.clock.advance(by: .seconds(first.delay))
+        let second = try await f.nextRetry()
+        #expect(second.attempt == 2)
+        await f.clock.waitForSleeper(due: .seconds(second.delay))
+        let opens = await f.io.opens
+        // The same interface with another flag is not another network.
+        await f.transport.updateNetworkPath(AnnexNetworkPathSnapshot(isSatisfied: true, isConstrained: true, interfaceSignature: "wifi-en0"))
+        #expect(f.clock.sleeperCount == 1)
+        await f.transport.updateNetworkPath(cellular)
+        #expect(try await f.nextRetry().attempt == 1)
+        #expect(await f.io.opens == opens + 1)
+        await f.transport.disconnect()
+    }
+
+    @Test func noNetworkChangeShortensTheDelayAfterAnOversizedResponse() async throws {
+        var f = try await Fixture()
+        await f.transport.updateNetworkPath(wifi)
+        await f.io.set(socketFailure: AnnexTransportError.responseTooLarge)
+        await f.io.set(refusesSockets: true)
+        try await f.transport.connect()
+        guard case .retrying(_, let delay, .responseTooLarge) = try await f.next({ if case .retrying = $0 { true } else { false } }) else { return }
+        await f.clock.waitForSleeper(due: .seconds(delay))
+        await f.transport.updateNetworkPath(cellular)
+        await f.transport.updateNetworkPath(offline)
+        await f.transport.updateNetworkPath(wifi)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(f.clock.sleeperCount == 1)
+        #expect(await f.io.opens == 1)
+        await f.transport.disconnect()
+    }
+
     @Test func disconnectingWhileOfflineEndsTheWaitAndALaterConnectWorks() async throws {
         var f = try await Fixture()
         await f.transport.updateNetworkPath(offline)
@@ -339,6 +379,24 @@ private let capabilitiesPath = "/api/v1/mobile/capabilities", projectsPath = "/a
         _ = try await f.next { $0 == .connected }
         _ = try await f.transport.read(.projects)
         #expect(await f.io.last(projectsPath)?.value(forHTTPHeaderField: "If-None-Match") == nil)
+        await f.transport.disconnect()
+    }
+
+    /// Between connections the desktop's run is unknown, so nothing read then may answer for the next run.
+    @Test func aDocumentReadBetweenConnectionsNeverAnswersForTheNextRun() async throws {
+        var f = try await Fixture()
+        await f.io.set(etag: "\"1\"", for: projectsPath)
+        await f.io.set(refusesSockets: true)
+        try await f.transport.connect()
+        let retry = try await f.nextRetry()
+        let before = try await f.transport.read(.projects)
+        // The desktop restarts and reuses the same counter-like ETag for different content.
+        await f.io.set(epoch: "e2"); await f.io.set(refusesSockets: false)
+        await f.clock.waitForSleeper(due: .seconds(retry.delay)); f.clock.advance(by: .seconds(retry.delay))
+        _ = try await f.next { $0 == .connected }
+        let after = try await f.transport.read(.projects)
+        #expect(await f.io.last(projectsPath)?.value(forHTTPHeaderField: "If-None-Match") == nil)
+        #expect(after != before)
         await f.transport.disconnect()
     }
 

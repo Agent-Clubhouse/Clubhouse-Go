@@ -377,9 +377,12 @@ public actor AnnexTransport: AnnexTransporting {
             guard generation == requestedGeneration else { throw AnnexTransportError.disconnected }
             try Task.checkCancellation()
             if let timeout { request.timeoutInterval = timeout }
-            let documentKey = route.isConditional ? path + query.map { "\($0.name)=\($0.value ?? "")" } : nil
-            let cached = documentKey.flatMap { documents[$0] }
             let documentEpoch = capabilities?.epoch
+            // An ETag only means something to the desktop run that issued it. Between connections that run is
+            // unknown, so only the capability document, which names its own run, is conditional then.
+            let isConditional = route.isConditional && (documentEpoch != nil || path == Self.capabilitiesPath)
+            let documentKey = isConditional ? path + query.map { "\($0.name)=\($0.value ?? "")" } : nil
+            let cached = documentKey.flatMap { documents[$0] }
             if let cached { request.setValue(cached.etag, forHTTPHeaderField: "If-None-Match") }
             if let epoch = route.workflowEpoch, capabilities?.epoch != epoch { throw AnnexTransportError.disconnected }
             let response: AnnexHTTPResponse
@@ -400,9 +403,8 @@ public actor AnnexTransport: AnnexTransporting {
                     let (value, decoded) = try Self.validatedCapabilities(response, cached: cached?.value)
                     if let documentKey { remember(value, from: response, at: documentKey) }
                     commands = commands.filter { $0.key.epoch == decoded.epoch }
-                    if let previous = capabilities?.epoch, previous != decoded.epoch {
-                        serverClient = response.serverClient; forgetDocuments(keepingCapabilities: true)
-                    }
+                    if let previous = capabilities?.epoch, previous != decoded.epoch { serverClient = response.serverClient }
+                    if capabilities?.epoch != decoded.epoch { forgetDocuments(keepingCapabilities: true) }
                     capabilities = decoded
                     if (socket != nil || socketControlEpoch != nil), socketControlEpoch != decoded.epoch {
                         // Buffered frames still belong to the old binding, even if an epochless snapshot looks current.
@@ -415,7 +417,6 @@ public actor AnnexTransport: AnnexTransporting {
                     return value
                 } catch { capabilities = nil; throw error }
             }
-            // An ETag only means something to the desktop run that issued it.
             let sameEpoch = capabilities?.epoch == documentEpoch
             if response.status == 304, cached != nil, !sameEpoch { throw AnnexTransportError.disconnected }
             let value = try Self.document(response, cached: cached?.value)
@@ -914,7 +915,7 @@ public actor AnnexTransport: AnnexTransporting {
     }
 
     /// Waits out the retry delay, or an offline phone: no attempt can succeed then, so no timer runs either.
-    /// A returning network ends both, except the delay after an oversized response, which no network change fixes.
+    /// A returning or different network ends the wait, except the delay after an oversized response, which no network change fixes.
     private func waitToRetry(after delay: Double, answersNetworkReturn: Bool) async {
         if !answersNetworkReturn { try? await clock.sleep(.seconds(delay)) }
         else if networkPath?.isSatisfied != false {
@@ -937,14 +938,16 @@ public actor AnnexTransport: AnnexTransporting {
             return
         }
         let returned = path.isSatisfied && !previous.isSatisfied
-        if returned { retryAttempt = 0 }
-        if returned || (previous.isSatisfied && !path.isSatisfied) {
-            // Offline moves the loop from its delay to waiting for a network; online starts it again.
+        // Another usable network: earlier failures say nothing about it.
+        let moved = path.isSatisfied && (returned || path.interfaceSignature != previous.interfaceSignature)
+        if moved { retryAttempt = 0 }
+        if moved || (previous.isSatisfied && !path.isSatisfied) {
+            // Offline moves the loop from its delay to waiting for a network; a new network tries at once.
             retryDelay?.cancel(); retryDelay = nil
         }
         if returned { pathReturn?.finish(); pathReturn = nil }
         // The socket may be half-open on an interface that is gone. Ask now, not at the next heartbeat.
-        if returned || path.interfaceSignature != previous.interfaceSignature, path.isSatisfied, state == .connected {
+        if moved, state == .connected {
             Task { [weak self] in _ = await self?.probeLiveness(timeout: .seconds(2)) }
         }
     }
