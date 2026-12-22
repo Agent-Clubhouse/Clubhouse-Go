@@ -45,8 +45,8 @@ import Testing
         func text(_ lookback: CompanionQuotaProjection.Lookback, _ outcome: CompanionQuotaProjection.Outcome) -> String {
             CompanionQuotaProjection(lookback: lookback, newestAt: at, outcome: outcome).text(limitName: "weekly limit")
         }
-        #expect(text(.twoHours, .left(percent: 12)) == "At the last 2 hours’ rate, ~12% left at reset")
-        #expect(text(.day, .left(percent: 0)) == "At the last 24 hours’ rate, ~0% left at reset")
+        #expect(text(.twoHours, .left(percent: 12)) == "At the last 2 hours’ rate, projected ~88% used at reset")
+        #expect(text(.day, .left(percent: 0)) == "At the last 24 hours’ rate, projected ~100% used at reset")
         #expect(text(.twoHours, .runsOut(early: 0)) == "At the last 2 hours’ rate, weekly limit reached about when it resets")
         #expect(text(.twoHours, .runsOut(early: 299.999)) == "At the last 2 hours’ rate, weekly limit reached about when it resets")
         #expect(text(.day, .runsOut(early: 300)) == "At the last 24 hours’ rate, weekly limit reached ~5 minutes early")
@@ -167,14 +167,14 @@ import Testing
         """#)
         let weekly = try #require(routing.providers["claude-code"]?.quota?.planBars.first { $0.key == "weekly" })
         #expect(weekly.projections.count == 2)
-        #expect(weekly.projectionTexts(now: serverNow) == ["At the last 2 hours’ rate, ~9% left at reset"])
+        #expect(weekly.projectionTexts(now: serverNow) == ["At the last 2 hours’ rate, projected ~91% used at reset"])
         // A phone clock running an hour fast must not hide a current projection: callers pass serverNow.
         #expect(weekly.projectionTexts(now: serverNow.addingTimeInterval(3_600)).isEmpty)
         // The live path's serverNow: the computer's time plus time elapsed on the phone since receipt.
         let receivedAt = ContinuousClock.now
         let live = try #require(CompanionHelperQuota.serverNow(serverTime: serverNow.addingTimeInterval(-60), receivedAt: receivedAt,
                                                                currentInstant: receivedAt.advanced(by: .seconds(60))))
-        #expect(weekly.projectionTexts(now: live) == ["At the last 2 hours’ rate, ~9% left at reset"])
+        #expect(weekly.projectionTexts(now: live) == ["At the last 2 hours’ rate, projected ~91% used at reset"])
         #expect(weekly.projectionTexts(now: live.addingTimeInterval(1)).isEmpty)
     }
 }

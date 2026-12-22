@@ -48,6 +48,7 @@ nonisolated struct CompanionHelperRouting: Sendable, Equatable {
     var providers: [String: Provider]
     var agent: Agent?
     var auto: CompanionHelperAuto?
+    var autoBudgetPolicy: CompanionAutoBudgetPolicy?
     var serverTime: Date?
     var copilotAuto: Bool?
     var nextRefreshDelay: Double? { CompanionHelperQuota.nextRefreshDelay(providers.values.compactMap(\.quota)) }
@@ -130,7 +131,7 @@ nonisolated enum CompanionGrantRequestError: Error, LocalizedError, Equatable {
             guard readID == id else { return }
             settings = fresh; receivedAt = .now; error = nil
         } catch {
-            guard readID == id else { return }
+            guard readID == id, !Task.isCancelled, !(error is CancellationError) else { return }
             self.error = error.localizedDescription
         }
     }

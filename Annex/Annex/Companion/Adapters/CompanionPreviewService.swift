@@ -1403,6 +1403,19 @@ import ClubhouseTransport
         if showsAutoQuota && hostID == "preview-work" { return Self.planLimitsPage }
         return showsAutoQuota ? Self.autoQuotaPage(projectID: projectID, agentID: agentID) : Self.helperPresets
     }
+    func usageSummary(hostID: String, days: Int, refreshQuota: Bool) async throws -> CompanionUsageSummary? {
+        guard days == 1 || days == 7 else { throw AnnexTransportError.invalidEndpoint }
+        guard hostID == Self.target.hostID else { return nil }
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--companion-preview-generic-quotas") {
+            let page = try Self.genericQuotaPage()
+            let date = page.providers["antigravity-cli"]?.quota?.asOf
+            return Self.usageSummarySample(days: days, page: page, now: date ?? .now)
+        }
+        #endif
+        let page = Self.usagePreviewPage()
+        return Self.usageSummarySample(days: days, page: page, now: page.serverTime ?? .now)
+    }
     func settings(for target: CompanionTarget) async throws -> CompanionAgentSettings {
         if target == Self.dispatcherTarget {
             var settings = Self.dispatcherSettings

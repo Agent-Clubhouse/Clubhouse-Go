@@ -21,6 +21,7 @@ extension CompanionPreviewService {
             }
         }
         page.serverTime = Date(timeIntervalSince1970: 1800000000)
+        page.autoBudgetPolicy = .init(enabled: true, reserves: ["claude-code": 15, "codex-cli": 10, "antigravity-cli": 20])
         page.providers["claude-code"] = .init(autoEligible: true, models: [], cells: [:], quota: .init(json: previewRoutingJSON(modelWindowJSON)))
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-quota-projections") {
@@ -68,6 +69,82 @@ extension CompanionPreviewService {
         page.providers["codex-cli"]?.quota = .init(state: "unknown", unknownReason: "read_failed", asOf: page.serverTime,
             weekly: .init(usedPercent: nil, resetsAt: page.serverTime?.addingTimeInterval(86_400)), refreshAfterSeconds: 300)
         return page
+    }
+
+    static func usageSummarySample(days: Int, page: CompanionHelperRouting, now: Date) -> CompanionUsageSummary {
+        let multiplier = days == 1 ? 1 : 5
+        func totals(_ turns: Int, input: Int, cached: Int?, output: Int, reasoning: Int?) -> CompanionUsageRollupTotals {
+            .init(turns: turns * multiplier, turnsWithoutUsage: 0, turnsWithoutId: 0,
+                  input: Double(input * multiplier), cachedInput: cached.map { Double($0 * multiplier) },
+                  output: Double(output * multiplier), reasoning: reasoning.map { Double($0 * multiplier) },
+                  uncachedInput: cached.map { Double((input - $0) * multiplier) },
+                  missing: [:], sources: ["provider_turn": turns * multiplier])
+        }
+        let helpers = totals(4, input: 12_000, cached: 8_000, output: 2_000, reasoning: nil)
+        let orchestrators = totals(2, input: 8_000, cached: 6_000, output: 1_000, reasoning: nil)
+        let dispatcher = totals(3, input: 15_000, cached: 0, output: 4_000, reasoning: 1_000)
+        let roles: [CompanionUsageRoleRow] = [
+            .init(role: "dispatcher", totals: dispatcher), .init(role: "orchestrator", totals: orchestrators),
+            .init(role: "helper", totals: helpers)
+        ]
+        let claude = totals(6, input: 20_000, cached: 14_000, output: 3_000, reasoning: nil)
+        let providerRoles = ["claude-code": Array(roles.dropFirst()), "codex-cli": Array(roles.prefix(1))]
+        let usage = ["claude-code": claude, "codex-cli": dispatcher]
+
+        let preferredIDs = ["claude-code", "codex-cli", "antigravity-cli"]
+        let providerIDs = preferredIDs.filter { page.providers[$0] != nil }
+            + page.providers.keys.filter { !preferredIDs.contains($0) }.sorted()
+        let providers = providerIDs.map { id in
+            let quota = page.providers[id]?.quota
+            let history = quota?.planBars.compactMap { usageHistorySample($0, now: now) }
+            let name = CompanionProviderIdentity.label(id)
+            return CompanionUsageSummaryProvider(id: id, name: name,
+                quotaKind: id == "copilot-cli" ? .unknown : .reader, quota: quota, quotaHistory: history,
+                usage: usage[id], roles: providerRoles[id] ?? [])
+        }
+        let start = now.addingTimeInterval(-Double(days - 1) * CompanionQuotaBar.daySeconds)
+        let since = String(start.ISO8601Format().prefix(10))
+        return .init(days: days, since: since, providers: providers, roles: roles.filter { row in
+            providers.contains { $0.roles?.contains(row) == true }
+        }, otherProviders: [], noLines: !providers.contains { $0.usage != nil }, linesRecorded: true)
+    }
+
+    static func usagePreviewPage() -> CompanionHelperRouting {
+        var page = autoQuotaPage(projectID: nil, agentID: nil)
+        guard let now = page.serverTime else { return page }
+        let weekly = now.addingTimeInterval(2 * CompanionQuotaBar.daySeconds)
+        let fiveHour = now.addingTimeInterval(2 * CompanionQuotaBar.hourSeconds)
+        page.providers["codex-cli"]?.quota = .init(state: "known", asOf: now,
+            weekly: .init(usedPercent: 72, resetsAt: weekly),
+            fiveHour: .init(usedPercent: 35, resetsAt: fiveHour))
+        let buckets: [CompanionHelperQuota.Bucket] = [
+            .init(group: "Claude and GPT models", bucket: "Shared weekly", window: "weekly",
+                  reading: .init(usedPercent: 100, resetsAt: weekly, limitReached: true, models: ["claude", "gpt"])),
+            .init(group: "Gemini Models", bucket: "Gemini weekly", window: "weekly",
+                  reading: .init(usedPercent: 48, resetsAt: weekly, models: ["gemini"])),
+            .init(group: "Gemini Models", bucket: "Gemini 5-hour", window: "5h",
+                  reading: .init(usedPercent: 18, resetsAt: fiveHour, models: ["gemini"]))
+        ]
+        page.providers["antigravity-cli"] = .init(autoEligible: true, models: [], cells: [:],
+                                                 quota: .init(state: "known", asOf: now, buckets: buckets))
+        return page
+    }
+
+    private static func usageHistorySample(_ bar: CompanionQuotaBar, now: Date) -> CompanionProviderQuotaHistorySeries? {
+        guard let duration = bar.windowDuration, let used = bar.usedFill(now: now) else { return nil }
+        let nextReset = bar.window.resetsAt ?? now.addingTimeInterval(duration * 0.3)
+        let interval = min(12 * CompanionQuotaBar.hourSeconds, duration / 4)
+        let samples = stride(from: Int(CompanionUsageBurnHistory.duration / interval), through: 0, by: -1).map { step in
+            let at = now.addingTimeInterval(-Double(step) * interval)
+            let cycles = floor(nextReset.timeIntervalSince(at) / duration)
+            let reset = nextReset.addingTimeInterval(-cycles * duration)
+            let elapsed = 1 - reset.timeIntervalSince(at) / duration
+            let burn = 3 + elapsed * Double(60 + step % 17)
+            return CompanionQuotaHistorySampleV2(at: at.timeIntervalSince1970 * 1_000,
+                usedPercent: step == 0 ? Double(used) : burn, resetsAt: reset.timeIntervalSince1970 * 1_000,
+                limitReached: step == 0 ? bar.window.limitReached : nil, activity: .init(fixedActive: 1, helperActive: step % 3))
+        }
+        return .init(windowKey: bar.key, label: bar.label, group: bar.group, samples: samples)
     }
     private static func previewRoutingJSON(_ text: String) -> AnnexJSON { (try? JSONDecoder().decode(AnnexJSON.self, from: Data(text.utf8))) ?? .null }
     private static let autoQuotaCapabilityJSON = #"""

@@ -317,6 +317,11 @@ public actor AnnexTransport: AnnexTransporting {
                 path = ["api", "v1", "mobile", "helper-routing"]
                 if let project { query.append(.init(name: "projectId", value: project)) }
                 if let agent { query.append(.init(name: "agentId", value: agent)) }
+            case .usageSummary(let days, let refreshQuota):
+                guard days == 1 || days == 7 else { throw AnnexTransportError.invalidEndpoint }
+                path = ["api", "v1", "app", "usage-summary"]
+                query = [.init(name: "days", value: String(days))]
+                if refreshQuota { query.append(.init(name: "refreshQuota", value: "true")) }
             case .dispatcherSettings: path = ["api", "v1", "mobile", "dispatcher", "settings"]
             case .handoffs(let agent, let cursor, let epoch):
                 guard capabilities?.supportsHandoffs == true, capabilities?.epoch == epoch else { throw AnnexTransportError.unsupportedCapability("handoffs") }

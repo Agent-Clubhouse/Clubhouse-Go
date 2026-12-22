@@ -1994,6 +1994,12 @@ import Observation
         guard hosts.first(where: { $0.id == hostID })?.connection.canOperate == true else { throw CompanionServiceError.unavailable("Connect to the computer to read plan limits.") }
         return try await service.helperRouting(hostID: hostID, projectID: projectID, agentID: agentID)
     }
+    func usageSummary(hostID: String, days: Int, refreshQuota: Bool = false) async throws -> CompanionUsageSummary? {
+        guard hosts.first(where: { $0.id == hostID })?.connection.canOperate == true else {
+            throw CompanionServiceError.unavailable("Connect to the computer to read usage.")
+        }
+        return try await service.usageSummary(hostID: hostID, days: days, refreshQuota: refreshQuota)
+    }
     func settings(for target: CompanionTarget) async throws -> CompanionAgentSettings {
         guard canEditSettings(target) else { throw CompanionServiceError.unavailable("Update Clubhouse on your computer to change agent settings from your device.") }
         let generation = accessDefaultReadGeneration(hostID: target.hostID)

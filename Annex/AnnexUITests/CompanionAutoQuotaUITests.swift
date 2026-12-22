@@ -27,11 +27,11 @@ import XCTest
         capture(app, "Plan limits by computer — weekly progress")
         let studioBar = weekly.descendants(matching: .any).matching(identifier: "quota-bar-weekly").firstMatch
         XCTAssertTrue(studioBar.waitForExistence(timeout: 5))
-        XCTAssertEqual(studioBar.value as? String, "59% remaining")
+        XCTAssertEqual(studioBar.value as? String, "41% used")
         XCTAssertTrue(studioBar.label.contains("Weekly") && studioBar.label.contains("Resets"), studioBar.label)
         let studioText = descendantText(weekly)
         XCTAssertTrue(studioText.contains("Claude Code") && studioText.contains("as of "), studioText)
-        XCTAssertFalse(studioText.contains("Read at") || studioText.contains("% used"), studioText)
+        XCTAssertFalse(studioText.contains("Read at"), studioText)
         // Without the computer's `projections` (older computers), no rate line appears anywhere.
         XCTAssertFalse(studioText.contains("rate"), "No projection without the field: \(studioText)")
         let offline = element(app, "plan-limits-unavailable-preview-laptop")
@@ -40,15 +40,16 @@ import XCTest
         let work = element(app, "plan-limits-preview-work-claude-code")
         XCTAssertTrue(scrollUntilExists(work, in: app) && scrollTo(work, in: app))
         let workBar = work.descendants(matching: .any).matching(identifier: "quota-bar-weekly").firstMatch
-        XCTAssertEqual(workBar.value as? String, "12% remaining")
+        XCTAssertEqual(workBar.value as? String, "88% used")
+        XCTAssertFalse(element(app, "plan-limits-error-preview-work").exists, "Older Desktop should fall back without an error")
         let workText = descendantText(work)
         XCTAssertTrue(workText.contains("Limit getting low") && workText.contains("Resets"), workText)
-        XCTAssertFalse(workText.contains("% used") || workText.contains("High use") || workText.contains("Almost all used"), workText)
+        XCTAssertFalse(workText.contains("High use") || workText.contains("Almost all used"), workText)
         let unknown = element(app, "plan-limits-preview-work-codex-cli")
         XCTAssertTrue(scrollUntilExists(unknown, in: app) && scrollTo(unknown, in: app))
         let unknownText = descendantText(unknown)
         XCTAssertTrue(unknownText.contains("Couldn’t check") && unknownText.contains("unknown"), unknownText)
-        XCTAssertFalse(unknownText.contains("0% used") || unknownText.contains("0% remaining"), unknownText)
+        XCTAssertFalse(unknownText.contains("0% used"), unknownText)
         let unsupported = element(app, "plan-limits-unavailable-preview-legacy")
         XCTAssertTrue(scrollUntilExists(unsupported, in: app) && scrollTo(unsupported, in: app))
         capture(app, "Plan limits — separate accounts and unsupported computer")
@@ -62,8 +63,28 @@ import XCTest
         capture(app, "Plan limits — accessibility text size")
         let studioBar = weekly.descendants(matching: .any).matching(identifier: "quota-bar-weekly").firstMatch
         XCTAssertTrue(studioBar.waitForExistence(timeout: 5))
-        XCTAssertEqual(studioBar.value as? String, "59% remaining")
+        XCTAssertEqual(studioBar.value as? String, "41% used")
         XCTAssertTrue(studioBar.label.contains("Resets"), studioBar.label)
+    }
+
+    func testUsageProviderTabShowsHistoryAndScopedRolesForTheSelectedPeriod() {
+        let app = launchApp(["--companion-preview", "--companion-preview-auto-quota"])
+        let link = element(app, "settings-plan-limits")
+        waitAndTap(app.buttons["Settings"], until: link)
+        let codexTab = app.buttons["usage-tab-preview-studio-codex-cli"]
+        waitAndTap(link, until: codexTab)
+        let week = app.buttons["7 days"]
+        XCTAssertTrue(week.waitForExistence(timeout: 5))
+        week.tap()
+        let chart = element(app, "usage-burn-summary")
+        waitAndTap(codexTab, until: chart)
+        XCTAssertTrue(chart.label.contains("readings") && chart.label.contains("% used"), chart.label)
+        let tokens = element(app, "usage-tokens-preview-studio-codex-cli")
+        XCTAssertTrue(scrollUntilExists(tokens, in: app) && scrollTo(tokens, in: app))
+        let scoped = element(app, "usage-role-preview-studio-dispatcher")
+        XCTAssertTrue(scrollUntilExists(scoped, in: app) && scrollTo(scoped, in: app))
+        XCTAssertTrue(scoped.label.contains("15 turns"), scoped.label)
+        XCTAssertFalse(element(app, "usage-role-preview-studio-helper").exists)
     }
 
     func testPlanLimitsIncludesGenericQuotaGroupsForCLIsWithoutPresets() {
@@ -72,21 +93,21 @@ import XCTest
         waitAndTap(app.buttons["Settings"], until: link)
         let antigravity = element(app, "plan-limits-preview-studio-antigravity-cli")
         waitAndTap(link, until: antigravity)
-        // Most-limiting group ("Other Models", 0% remaining) surfaces first; "Gemini Models" starts collapsed.
+        // Gemini leads with count-up usage. Other pool readings start collapsed.
         let collapsedText = descendantText(antigravity)
         XCTAssertTrue(collapsedText.contains("Antigravity CLI"), "Known provider id must use display label: \(collapsedText)")
         XCTAssertTrue(collapsedText.contains("Read at ") && !collapsedText.contains("as of "), "Missing serverTime must render only Read at, never as of: \(collapsedText)")
-        XCTAssertTrue(collapsedText.contains("Other Models") && collapsedText.contains("0% remaining") && collapsedText.contains("Resets"), collapsedText)
-        XCTAssertFalse(collapsedText.contains("Gemini Models"), "Non-limiting model groups should start collapsed")
+        XCTAssertTrue(collapsedText.contains("Gemini Models") && collapsedText.contains("4% used") && collapsedText.contains("Resets"), collapsedText)
+        XCTAssertFalse(collapsedText.contains("100% used"), "Secondary model pool readings should start collapsed")
         XCTAssertFalse(antigravity.descendants(matching: .any).matching(identifier: "quota-bar-weekly").firstMatch.exists, "Buckets take precedence over duplicate top-level weekly window")
         XCTAssertFalse(antigravity.descendants(matching: .any).matching(identifier: "quota-bar-fiveHour").firstMatch.exists, "Buckets take precedence over duplicate top-level 5-hour window")
         XCTAssertFalse(antigravity.descendants(matching: .any).matching(identifier: "quota-bar-other:0").firstMatch.exists, "Buckets take precedence over duplicate otherWindows")
         let toggle = antigravity.buttons["quota-other-groups-toggle"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
-        assertMinimumTarget(toggle, "Show other model groups", width: 0)
+        assertMinimumTarget(toggle, "Claude and GPT models", width: 0)
         toggle.tap()
         let expandedText = descendantText(antigravity)
-        for text in ["Gemini Models", "Weekly", "Daily", "Hourly", "96% remaining", "75% remaining", "unknown"] {
+        for text in ["Claude and GPT models", "100% used (Limit reached)", "Gemini Models", "Weekly", "Daily", "Hourly", "4% used", "25% used", "unknown"] {
             XCTAssertTrue(expandedText.contains(text), "Plan limits must retain \(text): \(expandedText)")
         }
         let missing = element(app, "plan-limits-preview-studio-unknown-cli")
@@ -160,8 +181,8 @@ import XCTest
             waitAndTap(link, until: studio)
             let weekly = studio.descendants(matching: .any).matching(identifier: "quota-bar-weekly").firstMatch
             XCTAssertTrue(weekly.waitForExistence(timeout: 5))
-            XCTAssertEqual(weekly.value as? String, "59% remaining")
-            XCTAssertTrue(weekly.label.hasSuffix(", At the last 2 hours’ rate, weekly limit reached ~2 days early, At the last 24 hours’ rate, ~12% left at reset"),
+            XCTAssertEqual(weekly.value as? String, "41% used")
+            XCTAssertTrue(weekly.label.hasSuffix(", At the last 2 hours’ rate, weekly limit reached ~2 days early, At the last 24 hours’ rate, projected ~88% used at reset"),
                           weekly.label)
             let fable = studio.descendants(matching: .any).matching(identifier: "quota-bar-model:Fable").firstMatch
             XCTAssertTrue(fable.waitForExistence(timeout: 5))

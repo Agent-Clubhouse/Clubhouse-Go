@@ -52,9 +52,9 @@ import XCTest
             let weeklyBar = plan.descendants(matching: .any).matching(identifier: "quota-bar-weekly").firstMatch
             let fiveHourBar = plan.descendants(matching: .any).matching(identifier: "quota-bar-fiveHour").firstMatch
             XCTAssertTrue(weeklyBar.exists && weeklyBar.label.contains("Weekly"), weeklyBar.debugDescription)
-            XCTAssertTrue((weeklyBar.value as? String)?.hasSuffix("% remaining") == true, String(describing: weeklyBar.value))
+            XCTAssertTrue((weeklyBar.value as? String)?.hasSuffix("% used") == true, String(describing: weeklyBar.value))
             XCTAssertTrue(fiveHourBar.exists && fiveHourBar.label.contains("5-hour"), fiveHourBar.debugDescription)
-            XCTAssertTrue((fiveHourBar.value as? String)?.hasSuffix("% remaining") == true, String(describing: fiveHourBar.value))
+            XCTAssertTrue((fiveHourBar.value as? String)?.hasSuffix("% used") == true, String(describing: fiveHourBar.value))
             XCTAssertFalse(element(app, "plan-limits-preview-studio-codex-cli").exists)
             XCTAssertFalse(element(app, "plan-limits-preview-studio-copilot-cli").exists)
             XCTAssertFalse(element(app, "plan-limits-preview-work-claude-code").exists)

@@ -22,10 +22,10 @@ extension CompanionPreviewService {
             "fiveHour": {"usedPercent": 10, "resetsAt": "2027-01-14T13:00:00.000Z"},
             "otherWindows": [{"usedPercent": 4, "resetsAt": "2027-01-15T08:00:00.000Z"}],
             "buckets": [
-              {"group": "Gemini Models", "bucket": "Gemini limit", "window": "weekly", "usedPercent": 4, "resetsAt": "2027-01-15T08:00:00.000Z"},
+              {"group": "Gemini Models", "bucket": "Gemini limit", "window": "weekly", "usedPercent": 4, "resetsAt": "2027-01-15T08:00:00.000Z", "models": ["gemini"]},
               {"group": "Gemini Models", "bucket": "Daily limit", "window": "daily", "usedPercent": 25, "resetsAt": null},
               {"group": "Gemini Models", "bucket": "Hourly limit", "window": "hourly", "usedPercent": null, "resetsAt": null},
-              {"group": "Other Models", "bucket": "Other limit", "window": "rolling_moon", "usedPercent": 100, "resetsAt": "2027-01-15T09:00:00.000Z", "unknownField": 7}
+              {"group": "Claude and GPT models", "bucket": "Other limit", "window": "rolling_moon", "usedPercent": 100, "resetsAt": "2027-01-15T09:00:00.000Z", "limitReached": true, "models": ["claude", "gpt"], "unknownField": 7}
             ]
           }
         },
