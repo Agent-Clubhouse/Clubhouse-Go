@@ -15,7 +15,7 @@ import ClubhouseTransport
         #expect(!rules.contains { (($0["trigger"] as? [String: Any])?["url-filter"] as? String) == "^https?://" })
     }
     #endif
-    @Test func testDefaultAndRemoteCSPKeepSandboxAndInteractionGuards() {
+    @Test func testCSPKeepsSandboxAndInteractionGuards() {
         let blocked = CompanionHTMLPreviewPolicy.csp
         #expect(blocked.contains("script-src 'unsafe-inline'"))
         #expect(blocked.contains("style-src 'unsafe-inline'"))
