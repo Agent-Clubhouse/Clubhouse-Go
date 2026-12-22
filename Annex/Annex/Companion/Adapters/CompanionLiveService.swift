@@ -2150,6 +2150,8 @@ import ClubhouseTransport
             if envelope.type == "snapshot" {
                 let token = projectionOrder[hostID]?.token
                 guard projectionOrder[hostID, default: .init()].admitSnapshot(envelope) else { return }
+                // The desktop counts it as delivered. Until it's applied, there's nowhere to continue from.
+                appliedPoints.removeValue(forKey: hostID)
                 if envelope.payload != nil {
                     // A freshly admitted WebSocket snapshot with a payload supersedes an earlier REST catalog request;
                     // if it turns out to be incomplete, receive("snapshot") schedules a full REST fallback (#1210).
@@ -2178,7 +2180,7 @@ import ClubhouseTransport
             for envelope in events { applyHeader(envelope, hostID: hostID) }
             event = .resumed(.init(epoch: resumption.epoch, sinceSequence: resumption.sinceSequence, lastSequence: resumption.lastSequence,
                                    capabilitiesMatched: resumption.capabilitiesMatched, socketSurvived: resumption.socketSurvived,
-                                   events: events, deliveredSequence: resumption.deliveredSequence))
+                                   events: events, deliveredSequence: resumption.deliveredSequence, skippedEvents: resumption.skippedEvents))
         }
         if case .message(let envelope) = event, let payload = envelope.payload {
             switch envelope.type {
@@ -2311,6 +2313,7 @@ import ClubhouseTransport
                 hosts[hostID]?.groupProjects = retired.groups
                 hosts[hostID]?.groupProjectsError = retired.error
             }
+            if resumption.skippedEvents { rereadChats(hostID: hostID) }
             let owesCatalog = owedCatalogs.contains(hostID) || hosts[hostID]?.catalogRefreshFailed == true
             if !owesCatalog, let revision = projectionOrder[hostID]?.snapshotRevision { completeSnapshotRevision[hostID] = revision }
             // A status shown by its event may not have reached the rows yet.
@@ -2321,6 +2324,12 @@ import ClubhouseTransport
             resumedPasses.insert(hostID)
             if !resumption.capabilitiesMatched { staleCapabilities.insert(hostID) }
             scheduleRefresh(hostID: hostID, requireCatalogRead: owesCatalog)
+            emitHosts()
+        } else if resumption.skippedEvents {
+            rereadChats(hostID: hostID)
+            beginSynchronizing(hostID: hostID)
+            resumedPasses.insert(hostID)
+            scheduleRefresh(hostID: hostID)
             emitHosts()
         }
         for envelope in resumption.events {
@@ -2341,12 +2350,22 @@ import ClubhouseTransport
     }
     /// Events of this chat were missed, so whatever follows isn't continuous with what it shows now.
     private func breakChat(_ target: CompanionTarget) {
+        chatBreaks[target.hostID] = UUID()
         guard chatBases[target] != nil, chatBases[target]?.beforeBreak == nil else { return }
         chatBases[target]?.beforeBreak = projections[target]
     }
     private func breakChats(hostID: String) {
         chatBreaks[hostID] = UUID()
         for target in Array(chatBases.keys) where target.hostID == hostID { breakChat(target) }
+    }
+
+    /// A replay with skips doesn't say whose events are missing, so no chat can continue: each is read whole again, open
+    /// ones as soon as the host is back.
+    private func rereadChats(hostID: String) {
+        chatBreaks[hostID] = UUID()
+        chatBases = chatBases.filter { $0.key.hostID != hostID }
+        clearFullReviews(hostID: hostID)
+        emit(.resyncRequired(hostID: hostID))
     }
 
     private func subscriptionEnded(hostID: String, error: Error) {
@@ -2625,7 +2644,6 @@ import ClubhouseTransport
                 let performanceSnapshotStart = CompanionPerformance.begin(), performanceSnapshotFence = AnnexDiagnosticsCaptureFence.capture()
                 let work = UUID()
                 snapshotWork[hostID] = work
-                appliedPoints.removeValue(forKey: hostID)
                 defer {
                     if snapshotWork[hostID] == work { snapshotWork.removeValue(forKey: hostID) }
                     signalSnapshotSettled(hostID: hostID)
@@ -2688,7 +2706,7 @@ import ClubhouseTransport
                 hosts[hostID]?.idleDays = Self.idleDays(from: payload["idleDays"])
                 if let theme = Self.theme(from: payload["theme"], terminal: payload["terminalColors"]) { hosts[hostID]?.theme = theme }
                 refreshHelperRoutingLabels(hostID: hostID)
-                if let epoch = envelope.controlEpoch, let sequence = envelope.snapshotSequence {
+                if let epoch = envelope.controlEpoch, let sequence = envelope.snapshotSequence, !hasQueuedSnapshot(hostID: hostID) {
                     appliedPoints[hostID] = .init(epoch: epoch, sequence: sequence)
                 }
                 if let theme = hosts[hostID]?.theme {
@@ -2747,6 +2765,12 @@ import ClubhouseTransport
                     bufferHostSequences[target, default: []].append(envelope.seq)
                 } else {
                     project(event, target: target, hostSequence: envelope.seq, alreadyAdmitted: true, performanceReceipt: envelope.performanceReceipt)
+                }
+            case "frame:omitted":
+                // Agent text too long for a frame. The chat's next read has it, if it starts from before here.
+                if payload["originalType"]?.string == "chat:event", let agentID = payload["agentId"]?.string {
+                    for target in Array(chatBases.keys) where target.hostID == hostID && target.agentID == agentID { breakChat(target) }
+                    chatBreaks[hostID] = UUID()
                 }
             case "agent:spawned":
                 rememberQuick(payload, hostID: hostID)
@@ -2817,7 +2841,10 @@ import ClubhouseTransport
     }
 
     private func hasPendingSnapshot(hostID: String) -> Bool {
-        snapshotWork[hostID] != nil || pendingEvents[hostID]?.contains { event in
+        snapshotWork[hostID] != nil || hasQueuedSnapshot(hostID: hostID)
+    }
+    private func hasQueuedSnapshot(hostID: String) -> Bool {
+        pendingEvents[hostID]?.contains { event in
             if case .message(let envelope) = event { return envelope.type == "snapshot" }
             return false
         } == true

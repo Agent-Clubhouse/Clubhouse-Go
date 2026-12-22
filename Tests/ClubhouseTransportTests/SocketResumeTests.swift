@@ -177,10 +177,20 @@ private actor SyncIO: AnnexIO {
         let old = try decode("")
         #expect(!old.supportsChatDelta && !old.supportsSocketResume && !old.supportsBackgroundLease)
         #expect(old.progressiveSnapshot == nil && old.conditionalGet == nil && old.compression == nil)
-        let new = try decode(#","chatDelta":{"version":1,"supportsNotModified":true},"wsResume":{"version":1},"backgroundLease":{"version":1,"defaultLeaseMs":180000,"maxLeaseMs":300000},"progressiveSnapshot":{"version":1,"patches":["agent","project","network"]},"conditionalGet":{"version":1,"routes":["chat"]},"compression":{"version":1,"http":["br","gzip"],"ws":["permessage-deflate"]}"#)
+        // The contract's own example (phase B wire contract v1, section 1).
+        let new = try decode(#"""
+            ,
+              "chatDelta": {"version": 1, "path": "/api/v1/mobile/agents/{agentId}/chat", "afterSeqParam": "afterSeq", "sessionIdParam": "sessionId", "defaultLimit": 100, "maxLimit": 2000, "supportsNotModified": true},
+              "wsResume": {"version": 1, "params": ["sinceSeq", "epoch", "sessionId", "capsHash"], "frames": ["resume:ok", "replay:start", "replay:end", "replay:gap"]},
+              "backgroundLease": {"version": 1, "clientFrames": ["client:backgrounding", "client:foreground"], "serverFrames": ["lease:ack"], "defaultLeaseMs": 180000, "maxLeaseMs": 300000},
+              "progressiveSnapshot": {"version": 1, "connectParam": "progressive=1", "tier1Type": "snapshot:tier1", "tier2Type": "snapshot:tier2", "patches": ["agent:updated", "project:updated", "network:updated"]},
+              "conditionalGet": {"version": 1, "routes": ["/api/v1/mobile/capabilities", "/api/v1/mobile/network", "/api/v1/projects", "/api/v1/projects/{projectId}/agents", "/api/v1/mobile/projects/imports", "/api/v1/mobile/dispatcher/settings", "/api/v1/mobile/helper-routing", "/api/v1/mobile/agents/{agentId}/settings", "/api/v1/mobile/agents/{agentId}/chat"]},
+              "compression": {"version": 1, "http": ["gzip", "br"], "ws": ["permessage-deflate"]}
+            """#)
         #expect(new.supportsChatDelta && new.supportsSocketResume && new.supportsBackgroundLease)
-        #expect(new.backgroundLease?.maxLeaseMs == 300_000 && new.compression?.ws == ["permessage-deflate"])
-        #expect(new.progressiveSnapshot?.patches == ["agent", "project", "network"])
+        #expect(new.backgroundLease?.maxLeaseMs == 300_000 && new.compression?.ws == ["permessage-deflate"] && new.compression?.http == ["gzip", "br"])
+        #expect(new.progressiveSnapshot?.patches == ["agent:updated", "project:updated", "network:updated"])
+        #expect(new.conditionalGet?.routes?.contains("/api/v1/mobile/agents/{agentId}/chat") == true && new.conditionalGet?.routes?.count == 9)
         let off = try decode(#","chatDelta":{"version":0},"wsResume":null"#)
         #expect(!off.supportsChatDelta && !off.supportsSocketResume)
     }
@@ -198,7 +208,7 @@ private actor SyncIO: AnnexIO {
         let seen = try await f.connected()
         let resumed = try #require(resumption(seen))
         #expect(resumed.epoch == "ep_1" && resumed.sinceSequence == 100 && resumed.lastSequence == 104)
-        #expect(resumed.events.map(\.seq) == [101, 102, 104], "The filler takes a place and says nothing")
+        #expect(resumed.events.map(\.seq) == [101, 102, 104] && resumed.skippedEvents, "The filler takes a place, and says something may be missing")
         #expect(resumed.capabilitiesMatched && !resumed.socketSurvived && resumed.deliveredSequence == 100)
         #expect(!seen.contains(where: isResync))
         let query = await f.io.query(1)
@@ -221,7 +231,7 @@ private actor SyncIO: AnnexIO {
                                    #"{"type":"replay:start","epoch":"ep_1","fromSeq":100,"toSeq":100,"count":0}"#, Self.end(100)]])
         try await f.drop()
         let resumed = try #require(resumption(try await f.connected()))
-        #expect(resumed.events.isEmpty && resumed.lastSequence == 100 && !resumed.capabilitiesMatched)
+        #expect(resumed.events.isEmpty && resumed.lastSequence == 100 && !resumed.capabilitiesMatched && !resumed.skippedEvents)
         await f.transport.disconnect()
     }
 
@@ -360,10 +370,10 @@ private actor SyncIO: AnnexIO {
         #expect(await f.transport.resumeForeground())
         #expect(await socket.sent("client:foreground") == [.object(["type": .string("client:foreground"),
             "payload": .object(["sessionId": .string(session), "sinceSeq": .integer(100)])])])
-        await socket.deliver([Self.start(to: 102), Self.event(101), Self.event(102), Self.end(102), Self.event(103, replayed: false)])
+        await socket.deliver([Self.start(to: 102), #"{"type":"seq:skipped","seq":101,"replayed":true}"#, Self.event(102), Self.end(102), Self.event(103, replayed: false)])
         let seen = try await f.through { if case .message(let envelope) = $0 { envelope.seq == 103 } else { false } }
         let resumed = try #require(resumption(seen))
-        #expect(resumed.socketSurvived && resumed.events.map(\.seq) == [101, 102])
+        #expect(resumed.socketSurvived && resumed.skippedEvents && resumed.events.map(\.seq) == [102])
         #expect(!seen.contains(where: isResync))
         #expect(await f.io.upgrades.count == 1)
         await f.transport.disconnect()

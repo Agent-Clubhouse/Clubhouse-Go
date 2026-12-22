@@ -71,11 +71,16 @@ nonisolated public struct AnnexResumption: Sendable, Equatable {
     /// The last event before these that went out on `events()`. Later ones up to `sinceSequence` were terminal output,
     /// which has its own stream, so a consumer that applied this one has missed nothing.
     public let deliveredSequence: Int64
+    /// The desktop filled places in the range without saying what was there. Usually those events weren't for this phone,
+    /// but an agent that stopped takes everything it sent before with it, so its chat may have a hole.
+    public let skippedEvents: Bool
     public init(epoch: String, sinceSequence: Int64, lastSequence: Int64, capabilitiesMatched: Bool = true,
-                socketSurvived: Bool = false, events: [AnnexEnvelope] = [], deliveredSequence: Int64? = nil) {
+                socketSurvived: Bool = false, events: [AnnexEnvelope] = [], deliveredSequence: Int64? = nil,
+                skippedEvents: Bool = false) {
         self.epoch = epoch; self.sinceSequence = sinceSequence; self.lastSequence = lastSequence
         self.deliveredSequence = min(deliveredSequence ?? sinceSequence, sinceSequence)
         self.capabilitiesMatched = capabilitiesMatched; self.socketSurvived = socketSurvived; self.events = events
+        self.skippedEvents = skippedEvents
     }
 }
 
@@ -105,6 +110,7 @@ nonisolated struct AnnexResumeExchange: Sendable {
     private var toSequence: Int64
     private var capabilitiesMatched = true
     private var events: [AnnexEnvelope] = []
+    private var skippedEvents = false
     private var bytes = 0
     private(set) var cursor: AnnexReplayCursor
 
@@ -141,7 +147,8 @@ nonisolated struct AnnexResumeExchange: Sendable {
             guard envelope.epoch == epoch, cursor.lastSequence == toSequence,
                   envelope.lastSeq == nil || envelope.lastSeq == toSequence else { throw Violation() }
             return .finished(.init(epoch: epoch, sinceSequence: sinceSequence, lastSequence: toSequence,
-                                   capabilitiesMatched: capabilitiesMatched, socketSurvived: socketSurvived, events: events))
+                                   capabilitiesMatched: capabilitiesMatched, socketSurvived: socketSurvived, events: events,
+                                   skippedEvents: skippedEvents))
         case (_, .accepted) where envelope.seq != nil: throw Violation()
         case (_, .replaying) where envelope.seq != nil:
             switch cursor.accept(envelope) {
@@ -151,8 +158,8 @@ nonisolated struct AnnexResumeExchange: Sendable {
             }
             bytes += count
             guard bytes <= Self.maximumReplayBytes else { throw Violation() }
-            // The desktop fills the place of an event this phone doesn't get, so the numbering has no holes.
-            if envelope.type != "seq:skipped" { events.append(envelope) }
+            // The desktop fills the place of an event it no longer has or won't send, so the numbering has no holes.
+            if envelope.type == "seq:skipped" { skippedEvents = true } else { events.append(envelope) }
             return .consumed
         default: return .unrelated
         }

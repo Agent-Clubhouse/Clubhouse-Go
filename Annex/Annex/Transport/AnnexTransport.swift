@@ -1247,7 +1247,7 @@ public actor AnnexTransport: AnnexTransporting {
         let events = resumption.events.filter { !Self.isTerminalFrame($0) }
         emit(.resumed(.init(epoch: resumption.epoch, sinceSequence: resumption.sinceSequence, lastSequence: resumption.lastSequence,
                             capabilitiesMatched: resumption.capabilitiesMatched, socketSurvived: resumption.socketSurvived, events: events,
-                            deliveredSequence: deliveredSequence)))
+                            deliveredSequence: deliveredSequence, skippedEvents: resumption.skippedEvents)))
         deliveredSequence = resumption.lastSequence
         if !resumption.socketSurvived { transition(.connected) }
         for frame in terminal { emitTerminal(.frame(frame)) }

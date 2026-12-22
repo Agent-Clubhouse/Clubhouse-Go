@@ -188,6 +188,7 @@ actor ScriptedAnnexTransport: AnnexTransporting {
     private var conditional: [String: [AnnexConditionalRead]] = [:]
     private(set) var validators: [String?] = []
     func enqueueRead(_ route: String, _ value: AnnexJSON?, etag: String? = nil) { conditional[route, default: []].append(.init(value: value, etag: etag)) }
+    func discardReads(_ route: String) { conditional[route] = nil }
     func read(_ route: AnnexReadRoute, ifNoneMatch etag: String?) async throws -> AnnexConditionalRead {
         let name = Self.key(route)
         validators.append(etag)

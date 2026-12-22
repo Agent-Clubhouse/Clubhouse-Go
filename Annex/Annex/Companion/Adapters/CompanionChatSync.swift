@@ -63,7 +63,13 @@ nonisolated struct CompanionChatBase: Sendable {
             guard let value = answer.value else { return validator == nil ? nil : .unchanged }
             validator = nil
             // The desktop couldn't continue, or is an older one that ignored the question: it sent the latest page instead.
-            guard value["delta"] == .bool(true) else { return .page(value, etag: answer.etag) }
+            guard value["delta"] == .bool(true) else {
+                // Then it answers from what it has at hand, which after the agent woke is only what followed. Its saved
+                // history, read without `afterSeq`, has the rest.
+                if value["gapReason"]?.string == "evicted" { return nil }
+                if value["gap"] == .bool(true), value["truncated"].boolValue, value["events"].arrayValue.count < openLimit { return nil }
+                return .page(value, etag: answer.etag)
+            }
             guard value["sessionId"]?.string == base.sessionID, value["epoch"]?.string == base.epoch else { return nil }
             pages.append(value)
             guard value["hasMore"].boolValue else { return .tail(pages, etag: answer.etag) }

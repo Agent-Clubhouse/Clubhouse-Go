@@ -46,6 +46,10 @@ import Testing
         value.merge(fields) { _, new in new }
         return .object(value)
     }
+    /// What the desktop has at hand after the agent stopped at 10 and woke, asked for what follows 2: a gap, and only 11.
+    private static var woken: AnnexJSON {
+        answer(11...11, last: 11, delta: false, after: 2, truncated: true, fields: ["gapReason": .string("evicted")])
+    }
     private static func live(_ chat: Int64, host: Int64) -> AnnexEnvelope {
         .init(type: "chat:event", payload: .object(["agentId": .string("agent"), "event": said(chat)]), seq: host)
     }
@@ -100,11 +104,11 @@ import Testing
         await h.transport.enqueueRead("chatHistory", Self.answer(1...2, last: 2, delta: false), etag: "v1")
         _ = try await h.service.history(for: h.target)
         let page = understandsTheQuestion
-            ? Self.answer(11...12, last: 12, delta: false, after: 2, truncated: true, session: "s2", fields: ["gapReason": .string("session_changed")])
+            ? Self.answer(11...110, last: 110, delta: false, after: 2, truncated: true, session: "s2", fields: ["gapReason": .string("session_changed")])
             : H.chatSnapshot(session: "s2", fields: ["events": .array([Self.said(11, session: "s2"), Self.said(12, session: "s2")]), "truncated": .bool(true)])
         await h.transport.enqueueRead("chatTail", page)
         let history = try await h.service.history(for: h.target)
-        #expect(ids(history.items) == messages(11...12) && history.sessionID == "s2" && history.hasEarlierMessages)
+        #expect(ids(history.items) == messages(understandsTheQuestion ? 11...110 : 11...12) && history.sessionID == "s2" && history.hasEarlierMessages)
         #expect(await chatRoutes(h).count == 2, "One round trip")
     }
 
@@ -238,6 +242,136 @@ import Testing
         try await h.waitUntil { h.host?.canSpawn == true }
         let after = await reads(h).dropFirst(before)
         #expect(Array(after) == ["capabilities"])
+    }
+
+    /// An agent worked (3–10), stopped and woke (11) while the phone was away. The desktop forgets a stopped agent's events,
+    /// so its replay has 11 and a skip. Asked for what follows 2 it would send only 11; its saved history has them all.
+    @Test(arguments: [false, true]) func aChatWhoseMissedEventsWereForgottenIsReadAgain(socketSurvived: Bool) async throws {
+        let h = try await start(); defer { h.stop() }
+        await h.transport.enqueueRead("chatHistory", Self.answer(1...2, last: 2, delta: false), etag: "v1")
+        h.store.selection = h.target
+        await h.store.load(h.target, force: true)
+        #expect(ids(h.store.conversation(for: h.target).items) == messages(1...2))
+        await h.transport.enqueueRead("chatTail", Self.woken)
+        await h.transport.enqueueRead("chatHistory", Self.answer(1...11, last: 11, delta: false), etag: "v2")
+        let resumption = AnnexResumption(epoch: "epoch", sinceSequence: 100, lastSequence: 110, socketSurvived: socketSurvived,
+                                         events: [Self.live(11, host: 110)], skippedEvents: true)
+        if socketSurvived { await h.transport.emit(.resumed(resumption)) } else {
+            await h.transport.resumeNextConnect(resumption)
+            await h.service.reconnect(hostID: H.hostID)
+        }
+        try await h.waitUntil { h.host?.connection == .connected && ids(h.store.conversation(for: h.target).items).contains("message:m11") }
+        // What the open chat does by itself, then what any later read finds.
+        try? await h.waitUntil { ids(h.store.conversation(for: h.target).items) == messages(1...11) }
+        #expect(ids(h.store.conversation(for: h.target).items) == messages(1...11))
+        #expect(await chatRoutes(h).map(\.name) == ["chatHistory", "chatHistory"])
+        await h.transport.discardReads("chatTail")
+        await h.transport.enqueueRead("chatTail", nil, etag: "v2")
+        let later = try await h.service.history(for: h.target).items
+        #expect(ids(later) == messages(1...11))
+        #expect(await chatRoutes(h).last?.afterSeq == 11)
+    }
+
+    /// Most skips are events that were never for a phone. They cost an open chat one bounded page, and nothing else.
+    @Test func aHarmlessSkipCostsAnOpenChatOnePage() async throws {
+        let h = try await start(); defer { h.stop() }
+        await h.transport.enqueueRead("chatHistory", Self.answer(1...2, last: 2, delta: false), etag: "v1")
+        h.store.selection = h.target
+        await h.store.load(h.target, force: true)
+        let before = await reads(h).count
+        await h.transport.enqueueRead("chatHistory", Self.answer(1...2, last: 2, delta: false), etag: "v1")
+        await h.transport.resumeNextConnect(.init(epoch: "epoch", sinceSequence: 100, lastSequence: 110, skippedEvents: true))
+        await h.service.reconnect(hostID: H.hostID)
+        try? await h.waitUntil {
+            let conversation = h.store.conversation(for: h.target), count = await reads(h).count
+            return h.host?.connection == .connected && count > before && !conversation.requiresResync && !conversation.isLoading
+        }
+        #expect(ids(h.store.conversation(for: h.target).items) == messages(1...2))
+        let after = await reads(h).dropFirst(before)
+        #expect(Array(after) == ["chatHistory"])
+        #expect(await chatRoutes(h).last?.limit == 100)
+    }
+
+    /// The same absence across an ordinary reconnect: what the desktop has at hand is not the transcript.
+    @Test func aPageOfOnlyWhatFollowedAWakeIsNotTheTranscript() async throws {
+        let h = try await start(); defer { h.stop() }
+        await h.transport.enqueueRead("chatHistory", Self.answer(1...2, last: 2, delta: false), etag: "v1")
+        _ = try await h.service.history(for: h.target)
+        try await h.refreshCatalog()
+        await h.transport.emit(.message(Self.snapshot(200)))
+        await h.transport.emit(.message(Self.live(11, host: 201)))
+        try await h.waitUntil { ids(h.store.conversation(for: h.target).items).contains("message:m11") }
+        await h.transport.enqueueRead("chatTail", Self.woken)
+        await h.transport.enqueueRead("chatHistory", Self.answer(1...11, last: 11, delta: false), etag: "v2")
+        let items = try await h.service.history(for: h.target).items
+        #expect(ids(items) == messages(1...11))
+        #expect(await chatRoutes(h).map(\.afterSeq) == [nil, 2, nil])
+    }
+
+    /// A skip while a chat is being read: the answer may be from before the hole, and mustn't count as past it.
+    @Test func aReadThatSpansASkipIsStillReadWhole() async throws {
+        let h = try await start(); defer { h.stop() }
+        await h.transport.enqueueRead("chatHistory", Self.answer(1...2, last: 2, delta: false), etag: "v1")
+        _ = try await h.service.history(for: h.target)
+        await h.transport.pauseNextRead("chatTail")
+        await h.transport.enqueueRead("chatTail", Self.answer(3...3, last: 3, delta: true, after: 2))
+        let reading = Task { try await h.service.history(for: h.target) }
+        try await h.waitUntil { await h.transport.isReadPaused("chatTail") }
+        let events = h.service.events()
+        await h.transport.emit(.resumed(.init(epoch: "epoch", sinceSequence: 100, lastSequence: 110, socketSurvived: true,
+                                              events: [Self.live(11, host: 110)], skippedEvents: true)))
+        await h.transport.emit(.message(.init(type: "helper_routing:changed", payload: .object(["revision": .string("seen")]), seq: 111)))
+        for await event in events { if case .hosts(let hosts) = event, hosts.first?.helperRoutingRevision == "seen" { break } }
+        await h.transport.resumeRead("chatTail")
+        _ = try await reading.value
+        await h.transport.enqueueRead("chatTail", Self.woken)
+        await h.transport.enqueueRead("chatHistory", Self.answer(1...11, last: 11, delta: false))
+        let items = try await h.service.history(for: h.target).items
+        #expect(ids(items) == messages(1...11))
+        #expect(await chatRoutes(h).map(\.afterSeq) == [nil, 2, 3, nil], "One whole read, and no more")
+    }
+
+    /// The desktop counts a snapshot as delivered once sent. One still queued here when the app is suspended never applied.
+    @Test func aSnapshotDroppedBeforeItAppliedIsNotResumedPast() async throws {
+        let h = try await start(); defer { h.stop() }
+        var held: CheckedContinuation<Void, Never>?
+        h.service.onNetwork = { _, _ in await withCheckedContinuation { held = $0 } }
+        let network = try #require(try ContractFixtures.json("network-changed.json")["frame"]?["payload"])
+        await h.transport.emit(.message(.init(type: "network:changed", payload: network)))
+        try await h.waitUntil { held != nil }
+        let events = h.service.events()
+        await h.transport.emit(.message(Self.snapshot(100)))
+        // Its headers are applied, and reported, as it's queued.
+        for await event in events { if case .hosts = event { break } }
+        await h.service.suspend()
+        held?.resume()
+        h.service.onNetwork = nil
+        await h.service.resume()
+        try await h.waitUntil { await h.transport.resumePoints.count == 1 }
+        #expect(await h.transport.resumePoints == [nil])
+    }
+
+    /// Text too long for a frame is only named there. A later delta has to start before it.
+    @Test(arguments: [false, true]) func textLeftOutOfAFrameIsStillAskedFor(replayed: Bool) async throws {
+        let h = try await start(); defer { h.stop() }
+        await h.transport.enqueueRead("chatHistory", Self.answer(1...2, last: 2, delta: false), etag: "v1")
+        await h.store.load(h.target, force: true)
+        let omitted = AnnexEnvelope(type: "frame:omitted", payload: .object([
+            "version": .integer(1), "originalType": .string("chat:event"), "eventType": .string("agent_message"), "agentId": .string("agent"),
+            "sessionId": .string("s1"), "eventSeq": .integer(3), "bytes": .integer(9_000_000),
+        ]), seq: 101)
+        if replayed {
+            await h.transport.resumeNextConnect(.init(epoch: "epoch", sinceSequence: 100, lastSequence: 102, events: [omitted, Self.live(4, host: 102)]))
+            await h.service.reconnect(hostID: H.hostID)
+        } else {
+            await h.transport.emit(.message(omitted))
+            await h.transport.emit(.message(Self.live(4, host: 102)))
+        }
+        try await h.waitUntil { ids(h.store.conversation(for: h.target).items).contains("message:m4") }
+        await h.transport.enqueueRead("chatTail", Self.answer(3...4, last: 4, delta: true, after: 2), etag: "v2")
+        let items = try await h.service.history(for: h.target).items
+        #expect(ids(items) == messages(1...4))
+        #expect(await chatRoutes(h).last?.afterSeq == 2)
     }
 
     /// The desktop continued from an event this phone was sent but never applied, or from another run.
