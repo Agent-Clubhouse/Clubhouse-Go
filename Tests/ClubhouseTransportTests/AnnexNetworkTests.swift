@@ -1417,8 +1417,12 @@ private func pausingNetwork() async throws -> (AnnexTransportRegistry, PausingPa
 }
 private let learnedRoute = "learned.tail1234.ts.net"
 
-/// Lets `task` run until it has either finished or is waiting on the held route update.
-private func settle() async { for _ in 0..<200 { await Task.yield() } }
+/// Returns once a change is waiting for the held write of the same record.
+private func waitForRecordWaiter(_ registry: AnnexTransportRegistry) async {
+    let deadline = ContinuousClock.now + .seconds(30)
+    while await registry.recordWaiterCount != 1, ContinuousClock.now < deadline { await Task.yield() }
+    #expect(await registry.recordWaiterCount == 1)
+}
 
 @Test(arguments: [true, false])
 func forgettingDuringARouteUpdateLeavesNoSavedRecord(heldAtLoad: Bool) async throws {
@@ -1428,7 +1432,7 @@ func forgettingDuringARouteUpdateLeavesNoSavedRecord(heldAtLoad: Bool) async thr
     await store.entered.wait()
     // Not refused as busy: it completes once the route update has finished.
     let forgetting = Task { try await registry.remove(hostID: b.fingerprint) }
-    await settle()
+    await waitForRecordWaiter(registry)
     await store.resume.release()
     try await learning.value
     try await forgetting.value
@@ -1445,7 +1449,7 @@ func aNetworkRemovalDuringARouteUpdateIsKept(heldAtLoad: Bool) async throws {
     await store.entered.wait()
     let removed = removal(b.fingerprint)
     let revoking = Task { try await registry.reconcileNetwork(snapshot([a], removals: [removed]), from: a.fingerprint) }
-    await settle()
+    await waitForRecordWaiter(registry)
     await store.resume.release()
     try await learning.value
     _ = try await revoking.value
@@ -1464,7 +1468,7 @@ func aNetworkViewDuringItsOwnHostsRouteUpdateKeepsBothChanges(heldAtLoad: Bool) 
     #expect(await registry.all().count == 2)
     let removed = removal(b.fingerprint)
     let revoking = Task { try await registry.reconcileNetwork(snapshot([a], removals: [removed]), from: a.fingerprint) }
-    await settle()
+    await waitForRecordWaiter(registry)
     await store.resume.release()
     try await learning.value
     #expect(try await revoking.value)
@@ -1483,7 +1487,7 @@ func aNetworkViewDuringItsOwnHostsRouteUpdateKeepsBothChanges(heldAtLoad: Bool) 
     let saving = Task { try await registry.reconcileNetwork(snapshot([a, b], removals: [ended]), from: a.fingerprint) }
     await store.entered.wait()
     let forgetting = Task { try await registry.remove(hostID: b.fingerprint) }
-    await settle()
+    await waitForRecordWaiter(registry)
     #expect(try await store.record(b.fingerprint) != nil, "The removal waits for the save in progress")
     await store.resume.release()
     _ = try await saving.value
@@ -1517,10 +1521,9 @@ private actor SleepingIO: AnnexIO {
     func openWebSocket(_ request: URLRequest) async throws -> any AnnexWebSocket { throw AnnexTransportError.disconnected }
 }
 
-private func sleepingNewcomer(clock: AnnexClock = .live) async throws -> (AnnexTransportRegistry, MemoryAnnexPairingStore, SleepingIO, a: AnnexNetworkMember, b: AnnexNetworkMember) {
+private func sleepingNewcomer<Store: AnnexPairingStore>(store: Store = MemoryAnnexPairingStore(), clock: AnnexClock = .live) async throws -> (AnnexTransportRegistry, Store, SleepingIO, a: AnnexNetworkMember, b: AnnexNetworkMember) {
     let a = try await member(desktopA.get(), isSelf: true), b = try await member(desktopB.get(), isSelf: true)
     let ioA = try await NetworkIO(desktopA.get()), ioB = try await SleepingIO(NetworkIO(desktopB.get()))
-    let store = MemoryAnnexPairingStore()
     let registry = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: store, pairingIO: { host, _ -> any AnnexIO in
         host.hostID == a.fingerprint ? ioA : ioB
     }, clock: clock)
@@ -1551,6 +1554,28 @@ private func sleepingNewcomer(clock: AnnexClock = .live) async throws -> (AnnexT
     #expect(await store.loadAll().first { $0.host.hostID == b.fingerprint }?.network?.needsIntroduction == false)
     #expect(try await registry.reapplyDeferredNetworkSync())
     #expect(try await registry.reapplyDeferredNetworkSync() == false)
+}
+
+/// Moving either computer while the newcomer is being asked ends the exchange, but neither failed to answer.
+@Test(arguments: [true, false])
+func aLocalChangeDuringAnIntroductionDoesNotDelayTheNextOne(movesExisting: Bool) async throws {
+    let clock = AnnexManualClock()
+    let (registry, store, sleeping, a, b) = try await sleepingNewcomer(store: PausingPairingStore(), clock: clock.clock)
+    let introduction = Task { await registry.performNetworkIntroductions() }
+    await sleeping.asked.wait()
+    let moved = movesExisting ? a.fingerprint : b.fingerprint
+    if movesExisting { await store.hold(.load) }
+    let moving = Task { try await registry.relocate(hostID: moved, to: AnnexEndpoint.advertised(host: "moved.tail1234.ts.net", port: 7432)) }
+    // The existing computer is still being moved when the newcomer answers; the newcomer has already moved.
+    if movesExisting { await store.entered.wait() } else { _ = try await moving.value }
+    await sleeping.wake()
+    #expect(await introduction.value == false)
+    #expect(await store.record(b.fingerprint)?.network?.needsIntroduction == true)
+    await store.resume.release()
+    _ = try await moving.value
+    // The clock has not moved.
+    #expect(await registry.performNetworkIntroductions())
+    #expect(await store.record(b.fingerprint)?.network?.needsIntroduction == false)
 }
 
 @Test func anUnansweredIntroductionWaitsBeforeRetryingUntilThatComputerReports() async throws {

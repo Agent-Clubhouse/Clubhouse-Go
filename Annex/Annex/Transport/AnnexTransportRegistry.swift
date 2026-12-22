@@ -336,7 +336,6 @@ public actor AnnexTransportRegistry {
         let before = alternates[hostID] ?? []
         let after = Self.merge(reported, before).filter { !$0.sameAddress(as: current) }
         guard !after.elementsEqual(before, by: { $0.sameAddress(as: $1) }) else { return }
-        let requestedRevision = revision
         func isCurrent() -> Bool {
             guard let latest = registrations[hostID] else { return false }
             return latest.pairingIncarnation == registration.pairingIncarnation && latest.host.endpoint.sameAddress(as: current)
@@ -344,7 +343,7 @@ public actor AnnexTransportRegistry {
         if pairings != nil {
             let saved = try await loadAllPairings(deferWhenLocked: deferWhenLocked).first { $0.host.hostID == hostID }
             // An interrupted update is learned again from the desktop's next report.
-            guard requestedRevision == revision, isCurrent(), !busyHosts.contains(hostID) else { return }
+            guard isCurrent(), !busyHosts.contains(hostID) else { return }
             if let saved, saved.host.endpoint.sameAddress(as: current) {
                 try await savePairing(saved.replacingRoutes(after), deferWhenLocked: deferWhenLocked)
             }
@@ -352,6 +351,8 @@ public actor AnnexTransportRegistry {
         guard isCurrent() else { return }
         alternates[hostID] = after
     }
+    /// Changes waiting for another write of the same record; tests wait on it to order a race.
+    var recordWaiterCount: Int { recordWaiters.count }
     private func resumeRecordWaiters() {
         let waiters = recordWaiters
         recordWaiters.removeAll()
@@ -1288,12 +1289,15 @@ extension AnnexTransportRegistry {
         var applied = false
         for newcomer in networkStates.keys.sorted() where networkStates[newcomer]?.needsIntroduction == true {
             for existing in networkStates.keys.sorted() where existing != newcomer && mayIntroduce(newcomer) && mayIntroduce(existing) {
+                let transports = (registrations[existing]?.transportID, registrations[newcomer]?.transportID)
                 // The computer a failure counts against: the one being asked, else the newcomer.
-                var asking = existing
+                var asking = newcomer
                 do {
+                    // The newcomer first: waiting for it must not age the existing computer's view.
+                    let new = try await networkRequest(hostID: newcomer, introduction: [existing, newcomer])
+                    asking = existing
                     let old = try await networkRequest(hostID: existing, introduction: [existing, newcomer])
                     asking = newcomer
-                    let new = try await networkRequest(hostID: newcomer, introduction: [existing, newcomer])
                     guard let old, let new, let desktop = new.members.first(where: { $0.isSelf == true }) else { continue }
                     applied = true
                     try await reconcileNetwork(old, from: existing)
@@ -1311,7 +1315,14 @@ extension AnnexTransportRegistry {
                     networkStates[newcomer]?.needsIntroduction = false
                     try await saveNetworkState(for: newcomer)
                     break
-                } catch { delayIntroduction(asking) /* Stays pending; a later refresh or reconnect retries. */ }
+                } catch {
+                    // Stays pending; a later refresh or reconnect retries. A local change to either computer
+                    // (moving, re-pairing or removing it) interrupts the exchange without either having failed.
+                    if transports == (registrations[existing]?.transportID, registrations[newcomer]?.transportID),
+                       networkAuthorized(existing), networkAuthorized(newcomer) {
+                        delayIntroduction(asking)
+                    }
+                }
             }
         }
         return applied
