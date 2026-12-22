@@ -211,6 +211,7 @@
     "Tests/CompanionDomainTests/ExecutionPolicyPreviewTests.swift",
     "Tests/CompanionDomainTests/ManagedCreationContextTests.swift",
     "Tests/CompanionDomainTests/StreamDiagnosticsTests.swift",
+    "Tests/CompanionDomainTests/WaitUntil.swift",
     "Tests/CompanionDomainTests/WakeFirstMessageChoiceTests.swift"
   ],
   "support": [
