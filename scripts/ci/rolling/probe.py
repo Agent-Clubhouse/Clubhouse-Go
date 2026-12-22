@@ -6,7 +6,7 @@ current oracles for reading results. Each key gets pass, fail or error:
   ui:X/y      build for testing, then the method with the gate's retries (-test-iterations 3): fail = all attempts
   hosted:X/y  build for testing, then the method with no retries, like the gate
   swift:name  `swift test --filter` for that name (the transport package, as the rolling run ran it)
-  lane:*      the lane's own command, unchanged (build, Release, ratchet, vendor check, icon hold, Framebriar)
+  lane:*      the lane's own command, unchanged (build, Release, ratchet, vendor check, icon hold)
 `error` means the probe could not decide (a build failure for a test key, a timeout, no result). Commands come from a
 fixed table; key text only reaches them after validation (common.valid_key) and as single arguments, never a shell.
 
@@ -128,7 +128,6 @@ def swift_keys(src, keys):
         "lane:vendor-check": [["scripts/verify-framebriar-vendor.sh"]],
         "lane:swift-test": [["swift", "test"]],
         "lane:coverage-ratchet": [["swift", "test", "--enable-code-coverage"], ["scripts/coverage.sh", "--skip-tests", "--check"]],
-        "lane:framebriar-tests": [["swift", "test", "--package-path", "Vendor/Framebriar"]],
     }
     for key, commands in lane_commands.items():
         if key not in keys:

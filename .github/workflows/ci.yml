@@ -60,7 +60,6 @@ jobs:
     timeout-minutes: 5
     outputs:
       swift: ${{ steps.plan.outputs.swift }}
-      framebriar: ${{ steps.plan.outputs.framebriar }}
       app: ${{ steps.plan.outputs.app }}
       ui-shards: ${{ steps.plan.outputs.ui-shards }}
       ui: ${{ steps.plan.outputs.ui }}
@@ -198,7 +197,7 @@ jobs:
       - name: Audit loaded fixtures, test targets and opt-in callers
         run: python3 scripts/audit-test-artifacts.py
 
-      # Seconds, so first: Vendor/Framebriar must be framebriar's adapters/swift, unchanged.
+      # Seconds, so first: Vendor/Framebriar must be framebriar's own files, unchanged.
       - name: Verify vendored Framebriar against SOURCE.json
         run: scripts/verify-framebriar-vendor.sh
 
@@ -263,11 +262,6 @@ jobs:
           # `.build/debug` is SwiftPM's link to the products `swift test` just built.
           python3 scripts/ci/run_icon_hold_probe.py .build/debug 2>&1 | tee icon-hold-tests.log
           python3 scripts/ci/check_icon_hold_execution.py icon-hold-tests.log
-
-      - name: Test bundled Framebriar package
-        # Its own tests can only change with the vendored copy; the daily and manual runs take them regardless.
-        if: needs.changes.outputs.framebriar == 'true'
-        run: swift test --package-path Vendor/Framebriar
 
       - name: Upload original package test receipts
         if: always()

@@ -104,14 +104,17 @@ class ResultsTests(unittest.TestCase):
 
     def test_swift_lane_outcomes(self):
         log = (FIXTURES / "swift-test-run-46557867251.log").read_text()
-        record = results.swift_outcome(log, "success", "failure", "skipped", "success", "success")
+        record = results.swift_outcome(log, "success", "failure", "skipped", "success")
         self.assertTrue(record["complete"])
         self.assertEqual(list(record["failed"]), ["swift:explicitSocketCancelReachesNativeCompletionAndSendsGoingAway"])
-        record = results.swift_outcome("", "success", "failure", "", "success", "success")
+        record = results.swift_outcome("", "success", "failure", "", "success")
         self.assertEqual(list(record["failed"]), ["lane:swift-test"], "a failure with no parsable name still counts")
-        record = results.swift_outcome("", "success", "success", "failure", "success", "success")
+        record = results.swift_outcome("", "success", "success", "failure", "success")
         self.assertEqual(list(record["failed"]), ["lane:coverage-ratchet"])
-        record = results.swift_outcome("", "success", "success", "", "success", "cancelled")
+        record = results.swift_outcome("", "success", "success", "success", "failure")
+        self.assertEqual(list(record["failed"]), ["lane:icon-hold"])
+        self.assertTrue(record["complete"])
+        record = results.swift_outcome("", "success", "success", "success", "cancelled")
         self.assertFalse(record["complete"])
 
 

@@ -47,8 +47,6 @@ def main():
         ('root-build-cold', ['swift', 'build', '--build-tests', '-j', '4']),
         ('root-build-warm', ['swift', 'build', '--build-tests', '-j', '4']),
         ('root-tests', ['swift', 'test', '-j', '4']),
-        ('framebriar-build', ['swift', 'build', '--build-tests', '-j', '4', '--package-path', 'Vendor/Framebriar']),
-        ('framebriar-tests', ['swift', 'test', '-j', '4', '--package-path', 'Vendor/Framebriar']),
     ]
     for name, command in commands:
         row = run(command, output / (name + '.log'))

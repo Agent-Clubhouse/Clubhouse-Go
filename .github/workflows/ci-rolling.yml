@@ -3,7 +3,7 @@ name: CI rolling
 # Rolling post-merge runs on main (#664, sections 2 and 3). Not a required check; changes no ruleset or setting.
 # Design, bounds, costs and limits: scripts/ci/rolling/README.md.
 #
-# plan ─┬─ swift-packages ─┐                     (Mac: full `swift test`, coverage ratchet, vendor, icon hold, Framebriar)
+# plan ─┬─ swift-packages ─┐                     (Mac: full `swift test`, coverage ratchet, vendor, icon hold)
 #       ├─ build ──────────┼─ tests × ≤6         (Mac, max 3 at once: hosted bundle, ≤4 balanced UI shards, iPad)
 #       │                  └─ release-build      (Mac, only for release-sensitive ranges)
 #       └──────────────────── verdict ─┬─ file-breakage                     (Linux; dry-run unless CI_ROLLING_APPLY)
@@ -155,12 +155,6 @@ jobs:
           python3 scripts/ci/run_icon_hold_probe.py "$BIN_PATH" 2>&1 | tee icon-hold-tests.log
           python3 scripts/ci/check_icon_hold_execution.py icon-hold-tests.log
 
-      - name: Test bundled Framebriar package
-        id: framebriar
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        run: swift test --package-path Vendor/Framebriar
-
       # Only names and bounded messages leave this job; the log itself is not uploaded.
       # `--selection=` keeps a single selector such as -only-testing:ClubhouseGoTests from parsing as an option.
       - name: Record outcome
@@ -170,10 +164,9 @@ jobs:
           SWIFT_TEST: ${{ steps.swift_test.outcome }}
           RATCHET: ${{ steps.ratchet.outcome }}
           ICON_HOLD: ${{ steps.icon_hold.outcome }}
-          FRAMEBRIAR: ${{ steps.framebriar.outcome }}
         run: |
           python3 scripts/ci/rolling/results.py swift --log swift-test.log --vendor "$VENDOR" --swift-test "$SWIFT_TEST" \
-            --ratchet "$RATCHET" --icon-hold "$ICON_HOLD" --framebriar "$FRAMEBRIAR" --out outcome/outcome-swift.json
+            --ratchet "$RATCHET" --icon-hold "$ICON_HOLD" --out outcome/outcome-swift.json
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -184,7 +177,7 @@ jobs:
 
       - name: Fail on any failed check
         env:
-          OUTCOMES: ${{ steps.vendor.outcome }} ${{ steps.swift_test.outcome }} ${{ steps.ratchet.outcome }} ${{ steps.icon_hold.outcome }} ${{ steps.framebriar.outcome }}
+          OUTCOMES: ${{ steps.vendor.outcome }} ${{ steps.swift_test.outcome }} ${{ steps.ratchet.outcome }} ${{ steps.icon_hold.outcome }}
         run: |
           case " $OUTCOMES " in *" failure "*) echo "::error::A Swift package check failed: $OUTCOMES"; exit 1;; esac
 

@@ -8,7 +8,7 @@ settings change. No secrets. Never merges anything.**
 | Step | Where | Script |
 | --- | --- | --- |
 | Find the range: from the last *covered* rolling run's head to main's head (first-parent) | Linux | `plan.py` |
-| Scope: union of the gate's impact selection (`ui_scope.plan`, unchanged) for every commit, plus carried work, plus the full hosted bundle, full Mac `swift test` + coverage ratchet (+ vendor, icon hold, Framebriar), Release when release-sensitive, iPad when needed | Linux | `plan.py` |
+| Scope: union of the gate's impact selection (`ui_scope.plan`, unchanged) for every commit, plus carried work, plus the full hosted bundle, full Mac `swift test` + coverage ratchet (+ vendor, icon hold), Release when release-sensitive, iPad when needed | Linux | `plan.py` |
 | Balance UI selectors over ≤ 4 shards (longest first onto the lightest; classes over the target split into methods) | Linux | `plan.py` |
 | Run with the gate's own oracles: UI retries ×3 with retries reported, hosted/iPad no retries, `verify-xcresult.py`, `verify_selection.py` | Mac | workflow |
 | Reduce each job to an outcome record (keys, bounded messages, complete or not) | Mac | `results.py` |
