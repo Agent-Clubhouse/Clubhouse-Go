@@ -1,4 +1,5 @@
 #if DEBUG
+import ClubhouseTransport
 import SwiftUI
 
 /// Opt-in recording harness. The user/test starts each mount after video recording has begun.
