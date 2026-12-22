@@ -26,6 +26,12 @@ nonisolated struct CompanionHostReadState<Value: Sendable>: Sendable {
     }
     /// A failed refresh keeps what was already read, with the failure beside it.
     mutating func fail(_ message: String) { error = message; unavailable = nil }
+
+    /// Whether to keep reading. Judged from what is shown now, so any read that finds running work starts it:
+    /// the first one, a pull to refresh or a retry.
+    func repeats(connected: Bool, active: Bool, while running: (Value) -> Bool) -> Bool {
+        connected && active && value.map(running) == true
+    }
 }
 
 nonisolated enum CompanionRemoteCopy {
@@ -62,12 +68,24 @@ nonisolated struct CompanionActionSummary: Identifiable, Equatable, Sendable {
     /// Who made it: "You", an agent, the Dispatcher or a group project.
     var scope: String?
     var nextRunAt: Date?
+    /// When a recurring action stops by itself.
+    var endsAt: Date?
+    /// Runs left of the most it may start, when it has a limit.
+    var runsLeft: RunsLeft?
     /// Why Clubhouse turned it off.
     var offReason: String?
     /// The last failure, until a run succeeds.
     var problem: String?
     var lastRun: CompanionActionRun?
 
+    struct RunsLeft: Equatable, Sendable { var remaining: Int; var maximum: Int }
+
+    /// "3 of 5 runs left. Ends Jan 4, 2027 at 9:00 AM", or nil when nothing limits it.
+    var limits: String? {
+        let parts = [runsLeft.map { "\($0.remaining) of \($0.maximum) run\($0.maximum == 1 ? "" : "s") left" },
+                     endsAt.map { "Ends \($0.formatted(date: .abbreviated, time: .shortened))" }].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: ". ")
+    }
     var stateLabel: String { running ? "Running" : enabled ? "Enabled" : "Paused" }
     var stateTone: CompanionRemoteTone { running ? .active : enabled ? .success : .neutral }
 }
@@ -278,6 +296,8 @@ nonisolated struct CompanionProjectImport: Identifiable, Equatable, Sendable {
     }
 
     var isRunning: Bool { retirement == nil && phase.isRunning }
+    /// Offline, a saved row can't vouch that anything is still moving.
+    func showsProgress(connected: Bool) -> Bool { connected && isRunning }
 
     /// "owner/repository" from the address, or the best name the receipt has.
     var name: String {

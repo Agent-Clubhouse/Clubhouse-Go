@@ -86,6 +86,8 @@ extension CompanionActionSummary {
                       index == 0 ? step : step.prefix(1).lowercased() + step.dropFirst()
                   }.joined(separator: ", then "),
                   scope: names.owner(json["owner"]), nextRunAt: date(json["nextRunAt"]),
+                  endsAt: date(json["endsAt"]),
+                  runsLeft: json["maxRuns"]?.int.map { RunsLeft(remaining: max(0, $0 - max(0, json["runsUsed"]?.int ?? 0)), maximum: $0) },
                   offReason: text(json["offReason"]), problem: text(json["problem"]),
                   lastRun: json["lastRun"].flatMap(CompanionActionRun.init(json:)))
     }
@@ -110,7 +112,7 @@ extension CompanionActionTrigger {
         switch json?["kind"]?.string {
         case "schedule": self = .schedule(Self.scheduleText(cron: text(json?["cron"]) ?? ""))
         case "once": self = .once(date(json?["at"]))
-        case "event": self = .event(Self.eventText(json, names: names))
+        case "event": self = .event(([Self.eventText(json, names: names)] + Self.conditions(json)).joined(separator: ", "))
         case let kind: self = .other(CompanionRemoteCopy.label(forUnknown: kind ?? ""))
         }
     }
@@ -132,6 +134,31 @@ extension CompanionActionTrigger {
             return "When \(subject) \(phrase) for \(delay)"
         }
         return "\(delay) after \(subject) \(phrase)\(branch)"
+    }
+    /// What else must hold before it runs. A condition this version can't read is still mentioned, so a limited action
+    /// never looks unlimited.
+    private nonisolated static func conditions(_ json: AnnexJSON?) -> [String] {
+        func present(_ key: String) -> AnnexJSON? { json?[key].flatMap { $0 == .null || $0 == .bool(false) ? nil : $0 } }
+        var parts: [String] = []
+        var unread = false
+        func add(_ key: String, _ describe: (AnnexJSON) -> String?) {
+            guard let value = present(key) else { return }
+            if let part = describe(value) { parts.append(part) } else { unread = true }
+        }
+        if json?["source"]?["kind"]?.string == "group_project", let topic = text(json?["source"]?["topic"]) { parts.append("topic \(topic)") }
+        add("absenceMinutes") { $0.int.map { "after at least \(minutes($0)) away" } }
+        add("coalesceSeconds") { $0.int.map { "grouped for \(count($0, "second"))" } }
+        add("throttle") { value in
+            guard let runs = value["maxRuns"]?.int, let window = value["perMinutes"]?.int, window > 0 else { return nil }
+            return "at most \(count(runs, "run")) per \(minutes(window))"
+        }
+        add("afterLocalTime") { value in
+            let time = (value.string ?? "").split(separator: ":").map { Int($0) }
+            guard time.count == 2, let hour = time[0], let minute = time[1], (0...23).contains(hour), (0...59).contains(minute) else { return nil }
+            return "at or after \(clock(hour: hour, minute: minute))"
+        }
+        add("oncePerDay") { $0 == .bool(true) ? "once per day" : nil }
+        return unread ? parts + ["more conditions on your computer"] : parts
     }
     private nonisolated static func count(_ value: Int, _ unit: String) -> String { "\(value) \(unit)\(value == 1 ? "" : "s")" }
     private nonisolated static func minutes(_ value: Int) -> String {

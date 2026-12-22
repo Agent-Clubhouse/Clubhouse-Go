@@ -181,6 +181,57 @@ struct CompanionActionsAndImportsTests {
         for transport in [catalog, history, imports] { #expect(await transport.commands == 0) }
     }
 
+    @Test func anyReadThatFindsARunningImportStartsRepeating() {
+        let running = [CompanionProjectImport(id: "r", phase: .fetching)], idle = [CompanionProjectImport(id: "i", phase: .completed)]
+        func repeats(_ state: CompanionHostReadState<[CompanionProjectImport]>, connected: Bool = true, active: Bool = true) -> Bool {
+            state.repeats(connected: connected, active: active) { $0.contains(where: \.isRunning) }
+        }
+        var refreshed = CompanionHostReadState<[CompanionProjectImport]>()
+        #expect(!repeats(refreshed))
+        refreshed.apply(.available(idle))
+        #expect(!repeats(refreshed))
+        refreshed.apply(.available(running))
+        #expect(repeats(refreshed), "Idle, then a pull to refresh finds one running")
+        #expect(!repeats(refreshed, connected: false) && !repeats(refreshed, active: false))
+        refreshed.fail("Busy")
+        #expect(repeats(refreshed), "One failed refresh doesn't stop following a running import")
+        refreshed.apply(.available(idle))
+        #expect(!repeats(refreshed))
+
+        var retried = CompanionHostReadState<[CompanionProjectImport]>()
+        retried.fail("Busy")
+        #expect(!repeats(retried))
+        retried.apply(.available(running))
+        #expect(repeats(retried), "A failure, then Try again finds one running")
+        retried.apply(.unavailable("Older"))
+        #expect(!repeats(retried))
+    }
+
+    @Test func onlyAConnectedRunningImportShowsProgress() {
+        let running = CompanionProjectImport(id: "r", phase: .cloned), done = CompanionProjectImport(id: "d", phase: .completed)
+        #expect(running.showsProgress(connected: true) && !running.showsProgress(connected: false))
+        #expect(!done.showsProgress(connected: true))
+    }
+
+    @Test func limitsAndExtraConditionsAreShown() throws {
+        let actions = try CompanionActionsCatalog(json: json(#"""
+        {"context": {"groupProjects": [{"id": "g", "name": "Release"}]}, "actions": [
+          {"id": "1", "maxRuns": 5, "runsUsed": 2, "trigger": {"kind": "event", "event": "group_project.message_posted",
+            "source": {"kind": "group_project", "groupProjectId": "g", "topic": "status"}, "coalesceSeconds": 30,
+            "throttle": {"maxRuns": 1, "perMinutes": 60}, "afterLocalTime": "09:30", "oncePerDay": true}},
+          {"id": "2", "maxRuns": 1, "runsUsed": 4, "endsAt": 1800000000000,
+           "trigger": {"kind": "event", "event": "app.returned", "absenceMinutes": 45, "source": {"kind": "app"}, "throttle": "new shape"}},
+          {"id": "3", "trigger": {"kind": "event", "event": "app.started", "source": {"kind": "app"}, "oncePerDay": false}}
+        ]}
+        """#)).actions
+        #expect(actions[0].trigger.summary == "When Release gets a message, topic status, grouped for 30 seconds, at most 1 run per 1 hour, at or after 9:30 AM, once per day")
+        #expect(actions[0].limits == "3 of 5 runs left")
+        #expect(actions[1].trigger.summary == "When Clubhouse returns to use, after at least 45 minutes away, more conditions on your computer")
+        #expect(actions[1].runsLeft == .init(remaining: 0, maximum: 1) && actions[1].endsAt == Date(timeIntervalSince1970: 1_800_000_000))
+        #expect(actions[1].limits?.hasPrefix("0 of 1 run left. Ends ") == true)
+        #expect(actions[2].trigger.summary == "When Clubhouse starts" && actions[2].limits == nil)
+    }
+
     @Test func aFailedRefreshKeepsTheLastRowsAndUnavailableClearsThem() {
         var state = CompanionHostReadState<Int>()
         #expect(state.isWaiting)

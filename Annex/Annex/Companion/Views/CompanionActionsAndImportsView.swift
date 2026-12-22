@@ -37,7 +37,12 @@ private struct CompanionHostReadContext: Equatable {
     let active: Bool
 }
 
-/// Reads when shown, on pull to refresh, and again while `repeatsWhile` holds. Offline and older computers get a calm
+private struct CompanionHostReadRepeat: Equatable {
+    let context: CompanionHostReadContext
+    let repeats: Bool
+}
+
+/// Reads when shown, on pull to refresh, and every five seconds while `repeatsWhile` holds. Offline and older computers get a calm
 /// explanation; a failed refresh keeps the last rows.
 private struct CompanionHostReadList<Value: Sendable, Rows: View>: View {
     let store: CompanionStore
@@ -47,7 +52,8 @@ private struct CompanionHostReadList<Value: Sendable, Rows: View>: View {
     let symbol: String
     let read: () async throws -> CompanionHostRead<Value>
     var repeatsWhile: (Value) -> Bool = { _ in false }
-    @ViewBuilder let rows: (Value) -> Rows
+    /// The value, and whether the computer is connected now.
+    @ViewBuilder let rows: (Value, Bool) -> Rows
     @State private var state = CompanionHostReadState<Value>()
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.companionPalette) private var palette
@@ -55,6 +61,11 @@ private struct CompanionHostReadList<Value: Sendable, Rows: View>: View {
     private var host: CompanionHost? { store.hosts.first { $0.id == hostID } }
     private var context: CompanionHostReadContext {
         .init(endpoint: host?.endpoint, epoch: host?.controlEpoch, connected: host?.connection.canOperate == true, active: scenePhase == .active)
+    }
+    /// Changes, and so starts or stops the repeating reads, whenever any read changes whether something is running.
+    private var repeating: CompanionHostReadRepeat {
+        let context = context
+        return .init(context: context, repeats: state.repeats(connected: context.connected, active: context.active, while: repeatsWhile))
     }
 
     var body: some View {
@@ -64,7 +75,7 @@ private struct CompanionHostReadList<Value: Sendable, Rows: View>: View {
                 if !connected || state.error != nil {
                     Section { notice(connected ? state.error ?? "" : "This computer is offline. Showing what was last read.", retries: connected) }
                 }
-                rows(value)
+                rows(value, connected)
             } else if !connected {
                 Section { notice("Connect to this computer to read its \(noun).", retries: false) }
             } else if let unavailable = state.unavailable {
@@ -80,7 +91,11 @@ private struct CompanionHostReadList<Value: Sendable, Rows: View>: View {
         .companionListStyle()
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: context) { await poll() }
+        .task(id: context) { if context.active { await load() } }
+        .task(id: repeating) {
+            guard repeating.repeats else { return }
+            while (try? await Task.sleep(for: .seconds(5))) != nil { await load() }
+        }
         .refreshable {
             AnnexTelemetry.shared.recordAction(screen: .projectInfo, control: .refresh)
             // Pull to refresh ends its task when the list redraws; finish the read regardless.
@@ -96,15 +111,6 @@ private struct CompanionHostReadList<Value: Sendable, Rows: View>: View {
                 Task { await load() }
             }
             .listRowBackground(CompanionCardBackground())
-        }
-    }
-
-    private func poll() async {
-        guard context.connected, context.active else { return }
-        await load()
-        while !Task.isCancelled, let value = state.value, repeatsWhile(value) {
-            guard (try? await Task.sleep(for: .seconds(5))) != nil else { return }
-            await load()
         }
     }
 
@@ -183,7 +189,7 @@ struct CompanionActionsView: View {
 
     var body: some View {
         CompanionHostReadList(store: store, hostID: hostID, title: "Actions", noun: "Actions", symbol: "bolt",
-                              read: { try await store.readActionsCatalog(hostID: hostID) }) { catalog in
+                              read: { try await store.readActionsCatalog(hostID: hostID) }) { catalog, _ in
             Section {
                 if catalog.actions.isEmpty { Text("No Actions on this computer.").foregroundStyle(.secondary) }
                 ForEach(catalog.actions) { action in
@@ -207,6 +213,7 @@ private struct CompanionActionRow: View {
             CompanionRemoteTitleRow(title: action.name, badge: action.stateLabel, tone: action.stateTone)
             Text(action.trigger.summary).font(.subheadline)
             Group {
+                if let limits = action.limits { Text(limits) }
                 if let scope = action.scope { Text("Made by \(scope)") }
                 if let run = action.lastRun {
                     Text("Last run: \(run.outcome.label)\(run.startedAt.map { ", \(remoteTime($0))" } ?? "")")
@@ -231,10 +238,11 @@ struct CompanionActionHistoryView: View {
 
     var body: some View {
         CompanionHostReadList(store: store, hostID: hostID, title: action.name, noun: "run history", symbol: "clock.arrow.circlepath",
-                              read: { try await store.readActionHistory(hostID: hostID, actionID: action.id) }) { history in
+                              read: { try await store.readActionHistory(hostID: hostID, actionID: action.id) }) { history, _ in
             Section("Action") {
                 LabeledContent("Status", value: action.stateLabel)
                 LabeledContent("Trigger", value: action.trigger.summary)
+                if let limits = action.limits { LabeledContent("Limits", value: limits) }
                 if let steps = action.steps { LabeledContent("Steps", value: steps) }
                 if let scope = action.scope { LabeledContent("Made by", value: scope) }
                 if action.enabled, let next = action.nextRunAt { LabeledContent("Next run", value: remoteTime(next)) }
@@ -283,13 +291,13 @@ struct CompanionProjectImportsView: View {
         CompanionHostReadList(store: store, hostID: hostID, title: "Repository imports", noun: "repository imports",
                               symbol: "square.and.arrow.down",
                               read: { try await store.readProjectImports(hostID: hostID) },
-                              repeatsWhile: { $0.contains(where: \.isRunning) }) { imports in
+                              repeatsWhile: { $0.contains(where: \.isRunning) }) { imports, connected in
             if imports.isEmpty {
                 Section { Text("No repository imports on this computer.").foregroundStyle(.secondary) }
                     .listRowBackground(CompanionCardBackground())
             }
             ForEach(imports) { item in
-                Section { CompanionProjectImportRows(item: item) }
+                Section { CompanionProjectImportRows(item: item, connected: connected) }
                     .listRowBackground(CompanionCardBackground())
             }
             Section {} footer: { Text("Start, cancel or release imports on your computer.") }
@@ -299,14 +307,15 @@ struct CompanionProjectImportsView: View {
 
 private struct CompanionProjectImportRows: View {
     let item: CompanionProjectImport
+    let connected: Bool
     @Environment(\.companionPalette) private var palette
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             CompanionRemoteTitleRow(title: item.name, badge: item.statusLabel, tone: item.statusTone)
             if let url = item.plan.url { Text(url).font(.footnote).foregroundStyle(Color(palette.secondaryLabel)) }
-            // Only a running import shows progress; every other phase is its badge alone.
-            if item.isRunning {
+            // Only a running import on a connected computer shows progress; otherwise the badge stands alone.
+            if item.showsProgress(connected: connected) {
                 if let progress = item.progress {
                     ProgressView(value: Double(progress), total: 100) { Text("\(progress)%").font(.footnote) }
                         .accessibilityLabel("Import progress").accessibilityValue("\(progress)%")
