@@ -1422,6 +1422,15 @@ import ClubhouseTransport
         let page = Self.usagePreviewPage()
         return Self.usageSummarySample(days: days, page: page, now: page.serverTime ?? .now)
     }
+    func readActionsCatalog(hostID: String) async throws -> CompanionHostRead<CompanionActionsCatalog> {
+        try Self.actionsCatalogSample(hostID: hostID, now: .now)
+    }
+    func readActionHistory(hostID: String, actionID: String) async throws -> CompanionHostRead<CompanionActionHistory> {
+        try Self.actionHistorySample(hostID: hostID, actionID: actionID, now: .now)
+    }
+    func readProjectImports(hostID: String) async throws -> CompanionHostRead<[CompanionProjectImport]> {
+        try Self.projectImportsSample(hostID: hostID, now: .now)
+    }
     func settings(for target: CompanionTarget) async throws -> CompanionAgentSettings {
         if target == Self.dispatcherTarget {
             var settings = Self.dispatcherSettings

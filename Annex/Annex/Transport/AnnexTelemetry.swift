@@ -481,15 +481,15 @@ nonisolated extension AnnexReadRoute {
         switch self {
         case .identity: .identity
         case .status: .status
-        case .projects: .projects
+        case .projects, .projectImports: .projects
         case .capabilities, .network: .capabilities
         case .agents, .agentState: .agents
         case .chat, .chatHistory: .history
         case .chatSessions, .sessions, .transcript: .archive
         case .chatContent, .chatLink, .chatStat: .media
         case .createOptions: .agentOptions
-        case .agentSettings, .helperRouting, .usageSummary, .dispatcherSettings, .groupRoles, .groupRoleOutcome: .agentSettings
-        case .handoffs, .handoffTargets: .history
+        case .agentSettings, .helperRouting, .usageSummary, .dispatcherSettings, .groupRoles, .groupRoleOutcome, .actionsCatalog: .agentSettings
+        case .handoffs, .handoffTargets, .actionHistory: .history
         case .gitStatus, .gitDiff: .changes
         }
     }

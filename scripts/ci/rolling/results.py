@@ -6,7 +6,7 @@ and whether the job produced a usable result at all. Only this record crosses to
 raw xcresult and logs stay in the same artifacts ci.yml already uploads.
 
   results.py tests --kind ui|hosted|ipad --name NAME --selection "FLAGS" --tests-json PATH --run-outcome OUTCOME --out PATH
-  results.py swift --log PATH --vendor O --swift-test O --ratchet O --icon-hold O --framebriar O --out PATH
+  results.py swift --log PATH --vendor O --swift-test O --ratchet O --icon-hold O --out PATH
   results.py lanes --name NAME --lane KEY=OUTCOME [--lane ...] --out PATH
 
 An OUTCOME is a step's `steps.<id>.outcome`: success, failure, cancelled or skipped (empty when it never ran).
@@ -150,7 +150,7 @@ def swift_failures(log_text):
             for key, name in failed.items() if common.valid_key(key)}
 
 
-def swift_outcome(log_text, vendor, swift_test, ratchet, icon_hold, framebriar):
+def swift_outcome(log_text, vendor, swift_test, ratchet, icon_hold):
     record = {"job": "Rolling Swift packages", "kind": "swift", "complete": True, "failed": {}, "retried": [],
               "no_result": [], "notes": []}
     if vendor == "failure":
@@ -163,12 +163,11 @@ def swift_outcome(log_text, vendor, swift_test, ratchet, icon_hold, framebriar):
     elif swift_test == "success" and ratchet not in DECIDED:
         record["complete"] = False
         record["notes"].append(f"coverage ratchet did not run ({ratchet or 'never started'})")
-    for key, outcome in (("lane:icon-hold", icon_hold), ("lane:framebriar-tests", framebriar)):
-        if outcome == "failure":
-            record["failed"][key] = ""
-        elif outcome not in DECIDED:
-            record["complete"] = False
-            record["notes"].append(f"{key} did not run ({outcome or 'never started'})")
+    if icon_hold == "failure":
+        record["failed"]["lane:icon-hold"] = ""
+    elif icon_hold not in DECIDED:
+        record["complete"] = False
+        record["notes"].append(f"lane:icon-hold did not run ({icon_hold or 'never started'})")
     if swift_test not in DECIDED or vendor not in DECIDED:
         record["complete"] = False
         record["notes"].append(f"swift test: {swift_test or 'never started'}; vendor check: {vendor or 'never started'}")
@@ -200,7 +199,7 @@ def main(argv=None):
     tests.add_argument("--out", required=True)
     swift = sub.add_parser("swift")
     swift.add_argument("--log", required=True)
-    for step in ("vendor", "swift-test", "ratchet", "icon-hold", "framebriar"):
+    for step in ("vendor", "swift-test", "ratchet", "icon-hold"):
         swift.add_argument(f"--{step}", default="")
     swift.add_argument("--out", required=True)
     lanes = sub.add_parser("lanes")
@@ -212,7 +211,7 @@ def main(argv=None):
         record = tests_outcome(args.kind, args.name, args.selection, common.load_json(args.tests_json), args.run_outcome)
     elif args.mode == "swift":
         log = Path(args.log).read_text(errors="replace") if Path(args.log).is_file() else ""
-        record = swift_outcome(log, args.vendor, args.swift_test, args.ratchet, args.icon_hold, args.framebriar)
+        record = swift_outcome(log, args.vendor, args.swift_test, args.ratchet, args.icon_hold)
     else:
         record = lanes_outcome(args.name, [tuple(item.split("=", 1)) if "=" in item else (item, "") for item in args.lane])
     common.write_json(args.out, record)

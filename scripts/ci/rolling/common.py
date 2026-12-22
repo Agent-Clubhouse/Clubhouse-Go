@@ -37,7 +37,6 @@ LANES = {
     "swift-test": "`swift test` for the transport package (failed without a parsable test name)",
     "coverage-ratchet": "the coverage ratchet (coverage-baseline.json)",
     "icon-hold": "the icon-hold probe on a constrained cooperative pool",
-    "framebriar-tests": "`swift test` for the bundled Framebriar package",
 }
 KINDS = ("ui", "hosted", "ipad", "swift", "lane", "infra")
 # What a bisect probe can re-run. iPad keys need a second simulator family and are left to the next cycle; infra

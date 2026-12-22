@@ -416,13 +416,17 @@ extension CompanionNetworkTests {
     /// Like any visible alert, the network alert fences `externalLaunchRestorationReady` until it is acknowledged (#1154).
     @Test func unlockedAndPersistentNetworkSyncFailuresSurfaceInNetworkErrorOnly() async throws {
         let a = try AnnexClientIdentity.ephemeral(), b = try AnnexClientIdentity.ephemeral()
-        func member(_ identity: AnnexClientIdentity, isSelf: Bool) throws -> AnnexNetworkMember {
-            .init(fingerprint: try identity.fingerprint, publicKey: identity.pairingIdentity.publicKeyBase64, name: isSelf ? "Studio" : "Travel", icon: "computer", color: "indigo", kind: "desktop", hosts: ["127.0.0.1"], port: 7432,
+        func member(_ identity: AnnexClientIdentity, isSelf: Bool, name: String? = nil) throws -> AnnexNetworkMember {
+            .init(fingerprint: try identity.fingerprint, publicKey: identity.pairingIdentity.publicKeyBase64, name: name ?? (isSelf ? "Studio" : "Travel"), icon: "computer", color: "indigo", kind: "desktop", hosts: ["127.0.0.1"], port: 7432,
                   certFingerprint: identity.certificateFingerprint, certPem: "-----BEGIN CERTIFICATE-----\n" + identity.certificateDER.base64EncodedString() + "\n-----END CERTIFICATE-----\n",
                   online: isSelf, isSelf: isSelf, joinedAt: "2026-11-08T10:00:00.000Z", pairingId: "desktop")
         }
         let memberA = try member(a, isSelf: true), memberB = try member(b, isSelf: false)
         let initial = AnnexNetworkSnapshot(version: 1, joined: true, members: [memberA, memberB], removals: [])
+        /// A view that is not saved yet: an unchanged one needs no Keychain access, so it cannot fail (#1350).
+        func renamed(_ name: String) throws -> AnnexNetworkSnapshot {
+            .init(version: 1, joined: true, members: [memberA, try member(b, isSelf: false, name: name)], removals: [])
+        }
         let ioA = try NetworkRuntimeIO(desktop: a, view: initial), ioB = try NetworkRuntimeIO(desktop: b, view: initial)
         let pairings = LockablePairingStore()
         let notifications = NotificationCenter()
@@ -439,7 +443,8 @@ extension CompanionNetworkTests {
         //    it surfaces in networkError, never restoreError, and the view is kept for a retry.
         runtime.enterBackground()
         await pairings.setFault(errSecInteractionNotAllowed)
-        await runtime.service.onNetwork?(memberA.fingerprint, initial)
+        let unsaved = try renamed("Travel 1")
+        await runtime.service.onNetwork?(memberA.fingerprint, unsaved)
         #expect(runtime.networkError != nil)
         #expect(runtime.restoreError == nil)
         #expect(!runtime.externalLaunchRestorationReady)
@@ -454,7 +459,7 @@ extension CompanionNetworkTests {
         // 2. Non-lock Keychain failure while locked (errSecIO) surfaces immediately in networkError.
         protectedDataAvailable = false
         await pairings.setFault(errSecIO)
-        try await ioA.change(initial)
+        try await ioA.change(renamed("Travel 2"))
         #expect(await eventually { runtime.networkError != nil })
         #expect(runtime.restoreError == nil)
         runtime.acknowledgeNetworkError()
@@ -462,7 +467,7 @@ extension CompanionNetworkTests {
         // 3. Locked -25308 defers silently; if it STILL fails at unlock it surfaces once and is kept, and the
         //    next foreground applies it.
         await pairings.setFault(errSecInteractionNotAllowed)
-        try await ioA.change(initial)
+        try await ioA.change(renamed("Travel 3"))
         #expect(await eventually { await registry.hasDeferredNetworkSync() })
         try? await Task.sleep(for: .milliseconds(150))
         #expect(runtime.networkError == nil)
