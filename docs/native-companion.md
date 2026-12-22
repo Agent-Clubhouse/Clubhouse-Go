@@ -1,6 +1,6 @@
 # Native companion presentation
 
-The companion centers the mobile experience on conversations and agent steering. Home groups projects and agents by desktop and highlights working agents and requests needing attention. iPhone and iPad share the same tabs (Home, Dispatch, Needs you, Search); `.sidebarAdaptable` lets iPad show them as a sidebar. Each conversation carries its desktop/project context, typed message/tool/approval/question rows, a retained draft, and explicit connection state. Tool output and code are progressively disclosed. Native semantic fonts, selectable text, VoiceOver labels, and keyboard shortcuts are used throughout.
+The companion centers the mobile experience on conversations and agent steering. Home groups projects and agents by desktop and highlights working agents and requests needing attention. iPhone and iPad share the same tabs (Home, Needs you and Search, plus Dispatcher when a desktop has one); `.sidebarAdaptable` lets iPad show them as a sidebar. Each conversation carries its desktop/project context, typed message/tool/approval/question rows, a retained draft, and explicit connection state. Tool output and code are progressively disclosed. Native semantic fonts, selectable text, VoiceOver labels, and keyboard shortcuts are used throughout.
 
 ## Boundaries
 
@@ -28,8 +28,10 @@ syntax. This policy is file-only; chat rendering and the pinned desktop contract
 PDF, image and other binary previews hold at most 8 MiB of decoded bytes (`CompanionContent.maximumPreviewBytes`,
 12 MiB encoded on the wire). PDFKit opens the bytes in memory with no document URL, and only for content the desktop
 marks `pdf`, never because of a MIME type. A locked, empty or unreadable PDF shows why it can't open; the phone
-never asks for a PDF password. Save to Files and Share export the original bytes already loaded, under a safe filename and their
-detected type, with no second desktop read. Partial, oversized or metadata-only content cannot be exported.
+never asks for a PDF password. For PDFs and images (including SVG), Save to Files and Share export the original bytes
+already loaded, under a safe filename and their detected type, with no second desktop read. Partial, oversized or
+metadata-only content cannot be exported. Tapping a web link or a link to another file in a PDF does nothing; long-pressing
+a link, and Launch, Print and form actions, have not been tested.
 
 - `Companion/Domain`: platform-independent presentation values and an Observation store. `CompanionTarget` includes host, project, and agent IDs. `CompanionService` injects history, command dispatch, and events. Domain models do not read credentials or open sockets.
 - `Companion/Views`: SwiftUI shell, timeline, composer, spawn sheet, tool details, approval and structured question cards.

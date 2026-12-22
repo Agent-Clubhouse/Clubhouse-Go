@@ -223,9 +223,14 @@ AnnexTelemetry.shared.recordAction(screen: .home, control: .openSettings)
 Shared controls (agent menus, desktop chips, quiet folds, sleep and wake) record themselves. Their owner supplies the
 screen with `.companionTelemetryScreen(.home)` and must not record the same tap again; without a screen they record
 nothing. `AnnexUIAction.Screen` and `.Control` are closed enums whose raw values are dashboard dimensions, so do not
-rename a shipped value. A `uiAction` means the person tapped, not that a desktop command succeeded; command outcomes
-have their own `app.action` logs. To count taps, filter `app.action` logs to `app.action.name == "uiAction"` and group
-by `screen` and `control`. Controls that still record nothing are tracked in #433.
+rename a shipped value, and never add an identifier, name, URL or other free text to an event. A `uiAction` means the
+person tapped, not that a desktop command succeeded; command outcomes have their own `app.action` logs.
+
+Don't add a tap gesture to a native `Menu` to notice it opening: it breaks the menu and misses VoiceOver activation.
+Record the menu's items instead.
+
+To count taps, filter `app.action` logs to `app.action.name == "uiAction"` and group by `screen` and `control`. Controls
+that still record nothing are tracked in #433.
 
 ## Feedback correlation out
 
