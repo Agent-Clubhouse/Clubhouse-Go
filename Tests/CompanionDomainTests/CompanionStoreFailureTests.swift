@@ -616,6 +616,19 @@ import Testing
         #expect(service.contentCalls.count == 26, "Recent entries stay cached")
     }
 
+    @Test func aMemoryWarningFreesDesktopImagesAndTheNextReadFetchesThemAgain() async {
+        let service = ScriptedCompanionService()
+        let store = makeStore(service, host: host { $0.richContentAvailable = true })
+        let remote = CompanionMessageImage(id: "r", mediaRef: "ref")
+        let local = CompanionMessageImage(id: "l", local: .init(Data([9])))
+        #expect(await store.imageBytes(remote, target: target) != nil)
+        store.purgeRemoteImages()
+        #expect(store.cachedImageBytes(remote, target: target) == nil)
+        #expect(store.cachedImageBytes(local, target: target)?.data == Data([9]), "The phone's own picture is not a cache")
+        #expect(await store.imageBytes(remote, target: target)?.data == Data("image:ref".utf8))
+        #expect(service.contentCalls.count == 2)
+    }
+
     @Test func remoteImagesNeedRichContentAConnectionAndImageBytes() async {
         let service = ScriptedCompanionService()
         let store = makeStore(service)

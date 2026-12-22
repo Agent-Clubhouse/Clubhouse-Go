@@ -909,6 +909,13 @@ import Observation
         return nil
     }
 
+    /// Frees the fetched desktop images under memory pressure: up to 24 of 8 MiB each. An image on screen keeps its own
+    /// decoded copy, and one that scrolls back into view is read again.
+    func purgeRemoteImages() {
+        remoteImages.removeAll()
+        remoteImageOrder.removeAll()
+    }
+
     /// A read from before recovery no longer owns the spinner or the conversation.
     /// Its HTTP completion may arrive later; the generation guard in load rejects it.
     private func retireHistoryLoads(hostID: String, includeStartupReads: Bool) {
