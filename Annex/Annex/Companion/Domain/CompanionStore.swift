@@ -909,8 +909,8 @@ import Observation
         return nil
     }
 
-    /// Frees the fetched desktop images under memory pressure: up to 24 of 8 MiB each. An image on screen keeps its own
-    /// decoded copy, and one that scrolls back into view is read again.
+    /// Under memory pressure, frees the fetched images of chats that aren't open: up to 24 of 8 MiB each. An open
+    /// chat's images keep their own bytes, and reopening another chat reads its images again.
     func purgeRemoteImages() {
         remoteImages.removeAll()
         remoteImageOrder.removeAll()

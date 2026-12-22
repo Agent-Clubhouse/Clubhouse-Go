@@ -199,8 +199,13 @@ private struct CompanionMessageImageTile: View {
             let fetched = await presenter?.resolvedLoadImage(image)
             // The tile moved to other bytes mid-fetch: never show the stale fetch (#1031 review).
             guard !Task.isCancelled else { return }
-            loaded = fetched.map { (taskKey, $0.data, $0.box) }
+            if let fetched { loaded = (taskKey, fetched.data, fetched.box) }
             settledLayoutInvalidator?.invalidate()
+        }
+        // The store's cache can be cleared at any time, and a load that failed while the desktop was away doesn't run
+        // again. Keep whatever is showing, so this tile never falls back to the placeholder.
+        .onChange(of: displayed?.box, initial: true) { _, box in
+            if let box, loaded?.key != currentLoadTaskID { loaded = (currentLoadTaskID, box.data, box) }
         }
     }
 
