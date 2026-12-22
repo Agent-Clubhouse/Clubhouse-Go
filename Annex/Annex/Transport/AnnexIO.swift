@@ -14,6 +14,13 @@ nonisolated final class AnnexWebSocketOwnerLease: @unchecked Sendable {
     }
 }
 
+nonisolated extension AnnexEndpoint {
+    /// Whether an authentication challenge comes from exactly this host and port.
+    func matches(_ space: URLProtectionSpace) -> Bool {
+        space.host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]")) == host && space.port == Int(port)
+    }
+}
+
 /// Pinned leaf certificate plus exact endpoint; TLS interception, DNS changes
 /// and a forged certificate common name cannot replace the approved host.
 nonisolated final class AnnexPinnedSessionDelegate: NSObject, URLSessionTaskDelegate, Sendable {
@@ -72,8 +79,7 @@ nonisolated final class AnnexPinnedSessionDelegate: NSObject, URLSessionTaskDele
         let trace = telemetry.begin(.tls, parent: diagnostic)
         defer { trace.end() }
         if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodClientCertificate {
-            guard challenge.protectionSpace.host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]")) == host.endpoint.host,
-                  challenge.protectionSpace.port == Int(host.endpoint.port), let clientIdentity else {
+            guard host.endpoint.matches(challenge.protectionSpace), let clientIdentity else {
                 connectionFailure.record(.rejected)
                 trace.fail(.authentication)
                 return (.cancelAuthenticationChallenge, nil)
@@ -82,8 +88,7 @@ nonisolated final class AnnexPinnedSessionDelegate: NSObject, URLSessionTaskDele
             return (.useCredential, URLCredential(identity: clientIdentity.securityIdentity, certificates: nil, persistence: .none))
         }
         guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-              challenge.protectionSpace.host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]")) == host.endpoint.host,
-              challenge.protectionSpace.port == Int(host.endpoint.port),
+              host.endpoint.matches(challenge.protectionSpace),
               let trust = challenge.protectionSpace.serverTrust,
               let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
               let leaf = chain.first else {
@@ -168,7 +173,7 @@ nonisolated public final class PinnedAnnexIO: AnnexIO, Sendable {
         try await performBounded(request, limit: min(maximumResponseBytes, max(1, maximumBytes)))
     }
     public func performContent(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse {
-        try await performBounded(request, limit: min(maximumResponseBytes, max(1, maximumBytes)))
+        try await perform(request, maximumBytes: maximumBytes)
     }
     public func performFullEvent(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse {
         try await performBounded(request, limit: min(AnnexFullEvent.maximumBytes, max(1, maximumBytes)), fullEvent: true)
@@ -185,22 +190,17 @@ nonisolated public final class PinnedAnnexIO: AnnexIO, Sendable {
             diagnostic?.number(.requestBytes, Double(request.httpBody?.count ?? 0))
             let delegate = AnnexPinnedSessionDelegate(host: host, clientIdentity: clientIdentity, diagnostic: diagnostic, telemetry: telemetry, operationDiagnostic: operationDiagnostic)
             do {
-                let body: Data
-                let http: HTTPURLResponse
+                let download = AnnexPinnedDownload(trust: delegate, maximumBytes: limit)
+                let (body, http): (Data, HTTPURLResponse)
                 if fullEvent {
-                    (body, http) = try await AnnexFullEventDownload(trust: delegate, maximumBytes: limit).perform(request)
+                    let configuration = Self.configuration(resourceTimeout: 300)
+                    configuration.timeoutIntervalForRequest = 300
+                    request.timeoutInterval = 300
+                    let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+                    defer { session.invalidateAndCancel() }
+                    (body, http) = try await download.perform(request, in: session)
                 } else {
-                    let (bytes, response) = try await session.bytes(for: request, delegate: delegate)
-                    guard let response = response as? HTTPURLResponse else { throw AnnexTransportError.malformedResponse }
-                    http = response
-                    guard response.expectedContentLength <= limit else { throw AnnexTransportError.responseTooLarge }
-                    var received = Data()
-                    for try await byte in bytes {
-                        try Task.checkCancellation()
-                        guard received.count < limit else { throw AnnexTransportError.responseTooLarge }
-                        received.append(byte)
-                    }
-                    body = received
+                    (body, http) = try await download.perform(request, in: session)
                 }
                 try Task.checkCancellation()
                 diagnostic?.number(.statusCode, Double(http.statusCode))
