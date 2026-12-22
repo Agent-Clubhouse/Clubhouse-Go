@@ -909,6 +909,13 @@ import Observation
         return nil
     }
 
+    /// Under memory pressure, frees the fetched images of chats that aren't open: up to 24 of 8 MiB each. An open
+    /// chat's images keep their own bytes, and reopening another chat reads its images again.
+    func purgeRemoteImages() {
+        remoteImages.removeAll()
+        remoteImageOrder.removeAll()
+    }
+
     /// A read from before recovery no longer owns the spinner or the conversation.
     /// Its HTTP completion may arrive later; the generation guard in load rejects it.
     private func retireHistoryLoads(hostID: String, includeStartupReads: Bool) {
@@ -2132,6 +2139,10 @@ import Observation
     func handoffTargets(for target: CompanionTarget, responseID: String? = nil) async throws -> CompanionHandoffChoicesRead {
         guard !isShutDown else { throw CompanionServiceError.unavailable("This device session has ended.") }
         return try await service.handoffTargets(for: target, responseID: responseID)
+    }
+    func managedHooks(_ request: CompanionManagedHookRequest, target: CompanionTarget) async throws -> CompanionManagedHookReply {
+        guard !isShutDown else { throw CompanionServiceError.unavailable("This device session has ended.") }
+        return try await service.managedHooks(request, target: target)
     }
     func groupRoles(for target: CompanionGroupTarget) async throws -> CompanionGroupRoleRead {
         guard !isShutDown else { throw CompanionServiceError.unavailable("This device session has ended.") }

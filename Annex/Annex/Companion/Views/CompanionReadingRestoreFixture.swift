@@ -1,4 +1,5 @@
 #if DEBUG
+import ClubhouseTransport
 import SwiftUI
 
 /// Opt-in, socket-free fixture for a real pan after bounded restore exhaustion.

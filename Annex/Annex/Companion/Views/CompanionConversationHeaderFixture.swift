@@ -1,4 +1,5 @@
 #if DEBUG
+import ClubhouseTransport
 import SwiftUI
 import UIKit
 

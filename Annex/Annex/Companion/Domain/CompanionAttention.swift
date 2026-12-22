@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(ClubhouseTransport)
+import ClubhouseTransport
+#endif
 
 struct CompanionDecisionNotice: Identifiable, Equatable, Sendable {
     enum Cause: Equatable, Sendable {

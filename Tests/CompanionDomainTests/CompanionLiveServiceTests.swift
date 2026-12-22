@@ -186,14 +186,6 @@ private actor LiveTestTransport: AnnexTransporting {
         await service.register(.init(host: host, alias: "Fixture", transport: transport))
         return (service, store)
     }
-    private func waitUntil(_ condition: () async -> Bool) async throws {
-        for _ in 0..<200 {
-            if await condition() { return }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        Issue.record("Timed out waiting for fixture condition")
-        throw AnnexTransportError.disconnected
-    }
     private func event(_ session: String, sequence: Int64, text: String) -> AnnexJSON {
         .object(["sessionId": .string(session), "seq": .integer(sequence), "type": .string("agent_message"),
                  "data": .object(["messageId": .string(text), "text": .string(text)])])
