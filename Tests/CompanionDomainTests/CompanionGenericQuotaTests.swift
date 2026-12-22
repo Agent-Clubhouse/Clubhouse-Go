@@ -265,19 +265,27 @@ import Testing
     }
 
     @Test func severityAndReadOnlyReserveCeilingMatchDesktopThresholds() throws {
-        let raw: AnnexJSON = .object([
-            "revision": .string("r"), "providers": .object([:]), "labels": .object([:]),
-            "autoBudgetPolicy": .object(["enabled": .bool(true), "version": .integer(1),
-                                         "reserves": .object(["codex-cli": .integer(30), "claude-code": .integer(0)])])
-        ])
-        let policy = try #require(CompanionHelperRouting(json: raw).autoBudgetPolicy)
+        let policyJSON: AnnexJSON = .object(["enabled": .bool(true), "version": .integer(1),
+                                             "reserves": .object(["codex-cli": .integer(30), "claude-code": .integer(0)])])
+        func routing(policy: AnnexJSON, invalid: Bool = false) throws -> CompanionHelperRouting {
+            try CompanionHelperRouting(json: .object([
+                "revision": .string("r"), "providers": .object([:]), "labels": .object([:]),
+                "autoBudget": .object(["policy": policy, "invalid": .bool(invalid), "editable": .bool(false)])
+            ]))
+        }
+        let policy = try #require(routing(policy: policyJSON).autoBudgetPolicy)
         #expect(policy.ceiling(for: "codex-cli") == 70)
         #expect(policy.ceiling(for: "claude-code") == 100)
         #expect(policy.ceiling(for: "antigravity-cli") == 90)
         #expect(policy.ceiling(for: "copilot-cli") == nil)
         #expect(CompanionAutoBudgetPolicy(enabled: false, reserves: policy.reserves).ceiling(for: "codex-cli") == nil)
+        #expect(try routing(policy: .null).autoBudgetPolicy == nil)
+        #expect(try routing(policy: policyJSON, invalid: true).autoBudgetPolicy == nil)
+        #expect(try CompanionHelperRouting(json: .object([
+            "revision": .string("r"), "providers": .object([:]), "labels": .object([:]), "autoBudgetPolicy": policyJSON
+        ])).autoBudgetPolicy == nil)
         #expect(CompanionAutoBudgetPolicy(json: .object(["enabled": .bool(true), "version": .integer(1),
-            "reserves": .object(["codex-cli": .number(15.5)])])) == nil)
+            "reserves": .object(["codex-cli": .number(15.5), "claude-code": .integer(10)])])) == nil)
         #expect(CompanionAutoBudgetPolicy(json: nil) == nil)
 
         typealias Severity = CompanionQuotaBar.Severity

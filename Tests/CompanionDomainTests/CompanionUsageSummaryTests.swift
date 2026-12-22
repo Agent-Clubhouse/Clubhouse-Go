@@ -48,6 +48,75 @@ struct CompanionUsageSummaryTests {
         #expect(summary.providers[1].usage == nil && summary.providers[2].usage == nil)
     }
 
+    @Test func tokenSummaryCompactsReportedLargeCounts() throws {
+        let raw = try JSONDecoder().decode(AnnexJSON.self, from: Data(payload.utf8))
+        let summary = try CompanionUsageSummary(json: raw)
+        var usage = try #require(summary.providers.first?.usage)
+        usage.input = 1_200_000
+        usage.cachedInput = 1_000_000
+        usage.output = 40_000
+        usage.reasoning = 1_900
+        #expect(usage.summaryText.contains("1.2M input (1M cached), 40K output, 1.9K reasoning"))
+        usage.output = 12_500
+        #expect(usage.summaryText.contains("13K output"))
+    }
+
+    @Test func missedQuotaRefreshKeepsOnlyThatProvidersPreviouslyMeasuredLimits() throws {
+        let raw = try JSONDecoder().decode(AnnexJSON.self, from: Data(payload.utf8))
+        let old = try CompanionUsageSummary(json: raw)
+        let oldProvider = try #require(old.providers.first)
+        for reason in ["read_failed", "not_read", "stale"] {
+            var incoming = old
+            incoming.days = 1
+            incoming.providers[0].quota = .init(state: "unknown", unknownReason: reason,
+                                                asOf: oldProvider.quota?.asOf?.addingTimeInterval(600))
+            incoming.providers[0].windowReadAt = nil
+            incoming.providers[0].quotaHistory = []
+            incoming.providers[0].usage = nil
+            incoming.providers[0].roles = []
+            incoming.providers[1].quota = .init(state: "known", weekly: .init(usedPercent: 0))
+            incoming.roles = []
+            let result = incoming.retainingPlanLimits(from: old)
+            #expect(result.retainedProviderIDs == ["antigravity-cli"])
+            #expect(result.summary.providers[0].quota == oldProvider.quota)
+            #expect(result.summary.providers[0].windowReadAt == oldProvider.windowReadAt)
+            #expect(result.summary.providers[0].quotaHistory == [])
+            #expect(result.summary.providers[0].usage == nil)
+            #expect(result.summary.providers[0].roles == [])
+            #expect(result.summary.providers[1] == incoming.providers[1])
+            #expect(result.summary.roles.isEmpty && result.summary.days == 1)
+            #expect(incoming.retainingPlanLimits(from: nil).retainedProviderIDs.isEmpty)
+        }
+        var unfinished = old
+        unfinished.providers[0].quota = nil
+        #expect(unfinished.retainingPlanLimits(from: old).summary.providers[0].quota == oldProvider.quota)
+    }
+
+    @Test func quotaAnswersReplaceHeldReadingsEvenWhenTheyHaveNoPlanOrExplicitZero() throws {
+        let raw = try JSONDecoder().decode(AnnexJSON.self, from: Data(payload.utf8))
+        let old = try CompanionUsageSummary(json: raw)
+        let answers: [CompanionHelperQuota] = [
+            .init(state: "unknown", unknownReason: "not_applicable"),
+            .init(state: "unknown", unknownReason: "not_supported"),
+            .init(state: "known", weekly: .init(usedPercent: 0)),
+            .init(state: "exhausted", weekly: .init(limitReached: true))
+        ]
+        for answer in answers {
+            var incoming = old
+            incoming.providers[0].quota = answer
+            incoming.providers[0].windowReadAt = nil
+            let result = incoming.retainingPlanLimits(from: old)
+            #expect(result.retainedProviderIDs.isEmpty)
+            #expect(result.summary.providers[0].quota == answer)
+            #expect(result.summary.providers[0].windowReadAt == nil)
+        }
+        var unsupported = old
+        unsupported.providers[0].quotaKind = .unknown
+        unsupported.providers[0].quota = nil
+        let result = unsupported.retainingPlanLimits(from: old)
+        #expect(result.retainedProviderIDs.isEmpty && result.summary.providers[0].quota == nil)
+    }
+
     @Test func requiredSummaryKeysAndDaysAreValidated() throws {
         let raw = try JSONDecoder().decode(AnnexJSON.self, from: Data(payload.utf8))
         guard case .object(var fields) = raw else { Issue.record("Expected summary object"); return }

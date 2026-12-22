@@ -24,6 +24,7 @@ struct CompanionPlanLimitsView: View {
         var summary: CompanionUsageSummary?
         var usesLegacyLimits = false
         var failed = false
+        var retainedProviderIDs: Set<String> = []
     }
 
     @Bindable var store: CompanionStore
@@ -58,6 +59,7 @@ struct CompanionPlanLimitsView: View {
                 if group.host.connection.canOperate, let summary = reading?.summary {
                     CompanionUsageMachine(group: group, showsMachineName: groups.count > 1,
                                           summary: summary, days: days, refreshFailed: reading?.failed == true,
+                                          retainedProviderIDs: reading?.retainedProviderIDs ?? [],
                                           routing: screen.readings[group.id])
                 } else {
                     Section {
@@ -117,10 +119,16 @@ struct CompanionPlanLimitsView: View {
         guard days == period, !Task.isCancelled else { return }
         let id = UUID()
         usageByHost[hostID, default: UsageRead()].requestID = id
+        usageByHost[hostID]?.failed = false
         do {
             let summary = try await store.usageSummary(hostID: hostID, days: period, refreshQuota: refreshQuota)
             guard !Task.isCancelled, days == period, usageByHost[hostID]?.requestID == id else { return }
-            usageByHost[hostID] = UsageRead(requestID: id, summary: summary, usesLegacyLimits: summary == nil)
+            if let summary {
+                let result = summary.retainingPlanLimits(from: usageByHost[hostID]?.summary)
+                usageByHost[hostID] = UsageRead(requestID: id, summary: result.summary, retainedProviderIDs: result.retainedProviderIDs)
+            } else {
+                usageByHost[hostID] = UsageRead(requestID: id, usesLegacyLimits: true)
+            }
         } catch {
             guard !(error is CancellationError), !Task.isCancelled, days == period,
                   usageByHost[hostID]?.requestID == id else { return }
@@ -160,6 +168,7 @@ private struct CompanionUsageMachine: View {
     let summary: CompanionUsageSummary
     let days: Int
     let refreshFailed: Bool
+    let retainedProviderIDs: Set<String>
     let routing: CompanionHelperPresetsScreen?
     @State private var providerID: String?
 
@@ -191,6 +200,12 @@ private struct CompanionUsageMachine: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(provider.name).font(.headline)
                     if provider.quotaKind == .reader, let quota = provider.quota {
+                        if retainedProviderIDs.contains(provider.id) {
+                            Text("Last reading · refresh failed")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .accessibilityIdentifier("usage-quota-refresh-missed-\(group.id)-\(provider.id)")
+                        }
                         CompanionQuotaView(quota: quota, labels: routing?.settings?.labels ?? [:],
                                            providerID: provider.id, reserveCeiling: reserveCeiling(for: provider.id),
                                            serverTime: routing?.settings?.serverTime, receivedAt: routing?.receivedAt,

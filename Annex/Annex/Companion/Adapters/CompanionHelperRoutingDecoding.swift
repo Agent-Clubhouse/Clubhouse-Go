@@ -36,7 +36,8 @@ extension CompanionHelperRouting {
                             models: models ?? [], cells: cells, quota: quota)
         }
         auto = CompanionHelperAuto(json: json["auto"])
-        autoBudgetPolicy = CompanionAutoBudgetPolicy(json: json["autoBudgetPolicy"])
+        let autoBudget = json["autoBudget"]
+        autoBudgetPolicy = autoBudget?["invalid"] == .bool(true) ? nil : CompanionAutoBudgetPolicy(json: autoBudget?["policy"])
         copilotAuto = json["copilotAuto"]?.boolOrNil
         serverTime = json["serverTime"].flatMap(CompanionTimestamp.date(from:))
         if let usable = json["agent"]?["usable"]?.boolOrNil { agent = .init(usable: usable, reason: json["agent"]?["reason"]?.string) }

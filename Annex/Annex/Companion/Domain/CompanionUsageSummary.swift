@@ -15,6 +15,34 @@ nonisolated struct CompanionUsageSummary: Sendable, Equatable {
     var otherProviders: [OtherProvider]
     var noLines: Bool
     var linesRecorded: Bool
+
+    /// Match Desktop's quota cache for incomplete reads. Token totals, roles and
+    /// burn history always come from the newly requested summary.
+    func retainingPlanLimits(from previous: Self?) -> (summary: Self, retainedProviderIDs: Set<String>) {
+        guard let previous else { return (self, []) }
+        let held = Dictionary(previous.providers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var summary = self
+        var retained: Set<String> = []
+        for index in summary.providers.indices {
+            let incoming = summary.providers[index]
+            guard incoming.quotaKind == .reader, incoming.quota?.isPlanLimitAnswer != true,
+                  let prior = held[incoming.id], prior.quotaKind == .reader, prior.quota?.hasPlanLimitReading == true else { continue }
+            summary.providers[index].quota = prior.quota
+            summary.providers[index].windowReadAt = prior.windowReadAt
+            retained.insert(incoming.id)
+        }
+        return (summary, retained)
+    }
+}
+
+private nonisolated extension CompanionHelperQuota {
+    var isPlanLimitAnswer: Bool {
+        unknownReason == "not_applicable" || unknownReason == "not_supported" || hasPlanLimitReading
+    }
+
+    var hasPlanLimitReading: Bool {
+        planBars.contains { $0.window.usedPercent?.isFinite == true || $0.window.limitReached == true }
+    }
 }
 
 nonisolated struct CompanionUsageSummaryProvider: Identifiable, Sendable, Equatable {
@@ -46,7 +74,7 @@ nonisolated struct CompanionUsageRollupTotals: Sendable, Equatable {
 
     var summaryText: String {
         guard turns > 0 else { return "No usage logged" }
-        let cached = cachedInput.map { " (\($0.formatted()) cached)" } ?? ""
+        let cached = cachedInput.map { " (\(tokens($0)) cached)" } ?? ""
         var text = "\(turns.formatted()) \(turns == 1 ? "turn" : "turns"), "
             + "\(tokens(input)) input\(cached), \(tokens(output)) output, \(tokens(reasoning)) reasoning"
         if let cacheWrite { text += ", \(tokens(cacheWrite)) cache write" }
@@ -58,7 +86,16 @@ nonisolated struct CompanionUsageRollupTotals: Sendable, Equatable {
     }
 
     private func tokens(_ value: Double?) -> String {
-        value?.formatted() ?? "unknown"
+        guard let value else { return "unknown" }
+        func compact(_ unit: Double, _ suffix: String) -> String {
+            let digits = value >= 10 * unit ? 0 : 1
+            let style = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0...digits))
+                .rounded(rule: .toNearestOrAwayFromZero).grouping(.never).locale(Locale(identifier: "en_US_POSIX"))
+            return (value / unit).formatted(style) + suffix
+        }
+        if value >= 1_000_000 { return compact(1_000_000, "M") }
+        if value >= 1_000 { return compact(1_000, "K") }
+        return value.rounded().formatted(.number.precision(.fractionLength(0)))
     }
 }
 

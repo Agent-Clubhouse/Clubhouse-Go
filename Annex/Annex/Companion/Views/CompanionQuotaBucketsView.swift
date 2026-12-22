@@ -118,10 +118,11 @@ struct CompanionPlanBarsView: View {
                     } label: {
                         Text(group.group)
                             .font(.subheadline)
-                            .frame(minHeight: 44, alignment: .leading)
                     }
-                    .accessibilityIdentifier(group == grouped.groups.first { $0.tier == .secondary }
-                                             ? "quota-other-groups-toggle" : "quota-other-groups-toggle-\(group.id)")
+                    .disclosureGroupStyle(CompanionQuotaPoolDisclosureStyle(
+                        identifier: group.id == grouped.groups.first { $0.tier == .secondary }?.id
+                            ? "quota-other-groups-toggle" : "quota-other-groups-toggle-\(group.id)"
+                    ))
                 } else {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(group.group)
@@ -144,5 +145,33 @@ struct CompanionPlanBarsView: View {
     private func barView(_ bar: CompanionQuotaBar) -> some View {
         CompanionQuotaBarView(bar: bar, now: now, showsProgress: showsProgress,
                               reserveCeiling: reserveCeiling, showsProjections: showsProjections)
+    }
+}
+
+/// Keep the disclosure header's full row available as a touch target.
+private struct CompanionQuotaPoolDisclosureStyle: DisclosureGroupStyle {
+    let identifier: String
+
+    func makeBody(configuration: Configuration) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                configuration.isExpanded.toggle()
+            } label: {
+                HStack(spacing: 8) {
+                    configuration.label
+                    Spacer(minLength: 4)
+                    Image(systemName: configuration.isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(configuration.isExpanded ? "Expanded" : "Collapsed")
+            .accessibilityIdentifier(identifier)
+            if configuration.isExpanded { configuration.content }
+        }
     }
 }
