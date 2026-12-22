@@ -1795,18 +1795,26 @@ import ClubhouseTransport
     }
     /// A catalog read failed and nothing newer replaced it. The socket is live (losing it cancels the refresh), so a
     /// connected host with a loaded catalog keeps both, and commands stay available; otherwise the host shows the
-    /// failure. Either way the catalog is read again after a bounded delay, without waiting for a socket event.
+    /// failure. The catalog is read again after a bounded delay, without waiting for a socket event, unless the desktop
+    /// refused this pairing: repeating the read can't change that, so the next event or reconnect reads it instead.
     private func recordCatalogFailure(_ error: any Error, hostID: String) {
         guard let host = hosts[hostID] else { return }
         if !host.connection.canOperate || !hasCatalogToKeep(hostID: hostID) || Self.refusesAccess(error) {
             hosts[hostID]?.connection = .failed(Self.readableError(error))
         }
         hosts[hostID]?.catalogRefreshFailed = true
+        if Self.refusesAccess(error) {
+            cancelCatalogRetry(hostID: hostID)
+            catalogRefreshRequired.insert(hostID)
+            return
+        }
         scheduleCatalogRetry(hostID: hostID)
     }
     private func scheduleCatalogRetry(hostID: String) {
         guard let generation = eventGenerations[hostID], !isSuspended else { return }
-        // Whatever refreshes next must read the catalog, not count the snapshot from before the failure as current.
+        // Whatever refreshes next, even a targeted refresh already queued, must be a full pass that reads the catalog
+        // and doesn't count the snapshot from before the failure as current.
+        fullRefreshRequested.insert(hostID)
         catalogRefreshRequired.insert(hostID)
         let attempt = catalogRetryAttempts[hostID, default: 0]
         catalogRetryAttempts[hostID] = attempt + 1
@@ -2710,6 +2718,8 @@ import ClubhouseTransport
                 } catch {
                     guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
                     guard projectionOrder[hostID]?.token == refreshToken else { fullRefreshRequested.insert(hostID); refreshAgain.insert(hostID); return }
+                    // A host already shown as failed, such as after a refused pairing, needs a successful read to connect.
+                    if case .failed? = hosts[hostID]?.connection { throw error }
                     guard hasCatalogToKeep(hostID: hostID), !Self.refusesAccess(error) else { throw error }
                     catalogError = error
                 }

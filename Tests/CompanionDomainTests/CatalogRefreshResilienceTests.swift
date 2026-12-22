@@ -113,15 +113,54 @@ import Testing
         try await Self.failRefresh(h, clock) // waits for a 1 s retry again
     }
 
-    /// The desktop refusing this pairing is not a failed read: the host still says so.
-    @Test func aRefusedPairingIsStillShownAsFailed() async throws {
+    // MARK: A refused pairing
+
+    enum Refresh: CaseIterable { case full, targeted, cold }
+    static let refusals: [AnnexTransportError] = [.unauthorized, .forbidden, .identityMismatch, .trustRequired, .credentialMissing,
+                                                  .rejected(status: 401, code: "peer_not_paired")]
+    /// The desktop refusing this pairing is not a failed read: the host says so, and nothing repeats the read.
+    @Test(arguments: refusals, Refresh.allCases)
+    func aRefusedPairingIsShownAsFailedAndNotRetried(_ refusal: AnnexTransportError, _ refresh: Refresh) async throws {
+        let clock = AnnexManualClock()
+        let h = try await Self.start(clock, waitForConnection: refresh != .cold, extra: {
+            if refresh == .cold { await $0.failProjects(refusal) }
+        }, prepare: { $0.statusRefreshInterval = .zero })
+        defer { h.stop() }
+        switch refresh {
+        case .full:
+            await h.transport.failProjects(refusal)
+            await Self.refresh(h)
+        case .targeted:
+            await h.transport.failAgents(refusal, forProject: "p2")
+            await h.transport.emit(.message(.init(type: "agent:status", payload: .object(["id": .string("a2"), "status": .string("running")]))))
+        case .cold: break
+        }
+        try await h.waitUntil { h.host?.connection == .failed(CompanionLiveService.readableError(refusal)) }
+        #expect(!h.store.canOperate(h.target) && h.host?.catalogRefreshFailed == true)
+        let before = await Self.passes(h)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(clock.sleeperCount == 0, "a refusal schedules no retry")
+        clock.advance(by: .seconds(60))
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await Self.passes(h) == before)
+    }
+
+    @Test func aFailedReadAfterARefusalDoesNotReconnectTheHost() async throws {
         let clock = AnnexManualClock()
         let h = try await Self.start(clock)
         defer { h.stop() }
         await h.transport.failProjects(.unauthorized)
         await Self.refresh(h)
-        try await h.waitUntil { h.host?.connection == .failed("Pair this computer again to restore access.") }
+        try await h.waitUntil { h.host?.connection == .failed(CompanionLiveService.readableError(AnnexTransportError.unauthorized)) }
+        await h.transport.failProjects(Self.failure)
+        await Self.refresh(h)
+        try await h.waitUntil { h.host?.connection == .failed(CompanionLiveService.readableError(Self.failure)) }
         #expect(!h.store.canOperate(h.target))
+        // An ordinary failure retries, and a successful read connects.
+        await h.transport.failProjects(nil)
+        await clock.waitForSleeper(due: .seconds(1))
+        clock.advance(by: .seconds(1))
+        try await h.waitUntil { h.host?.connection == .connected && h.host?.catalogRefreshFailed == false }
     }
 
     // MARK: One project
@@ -175,6 +214,24 @@ import Testing
         clock.advance(by: .seconds(1))
         try await h.waitUntil { h.host?.catalogRefreshFailed == false }
         #expect(await Self.passes(h) == before + 1)
+    }
+
+    /// A targeted refresh queued behind one that fails runs as a full pass, without waiting for the retry.
+    @Test func aStatusRefreshQueuedBehindAFailedOneRunsInFull() async throws {
+        let clock = AnnexManualClock()
+        let h = try await Self.start(clock, prepare: { $0.statusRefreshInterval = .zero })
+        defer { h.stop() }
+        func status(_ id: String) async {
+            await h.transport.emit(.message(.init(type: "agent:status", payload: .object(["id": .string(id), "status": .string("running")]))))
+        }
+        let before = await Self.passes(h), reads = await h.transport.agentsReadOrder.count
+        await h.transport.failAgents(Self.failure, forProject: "p2")
+        await h.transport.setAgentsDelay(.milliseconds(500), forProject: "p2")
+        await status("a2")
+        try await h.waitUntil { await h.transport.agentsReadOrder.count > reads }
+        await status("a3")
+        try await h.waitUntil { await Self.passes(h) == before + 1 }
+        #expect(h.host?.connection == .connected)
     }
 
     @Test func keptRowsKeepTheirSnapshotMetadataAndUnknownProjectsStayUnlisted() throws {

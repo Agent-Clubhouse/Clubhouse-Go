@@ -127,17 +127,22 @@ import Testing
         await h.stop()
     }
 
-    /// The owner stays current, but the desktop can't serve history by `canReadHistory`: its catalog refresh failed
-    /// before any catalog loaded, on a live connection (#647), so the read is still issued. The refusal shows as any
-    /// failure, with no re-read; that host's next resync or reconnect reloads it. The host's report is applied to the
-    /// store directly, because this fixture always loads a catalog.
+    /// The owner stays current, but the desktop can't serve history by `canReadHistory`. Its connection is live and only
+    /// the catalog refresh was refused (#647), so the read is still issued. The refusal shows as any failure, with no
+    /// re-read; that host's next resync or reconnect reloads it.
     @Test func aRefusalWhileOnlyTheCatalogRefreshFailedIsShownWithoutReread() async throws {
         let (h, earlier) = try await Self.startOnEarlierRun()
-        h.store.stop()
-        var host = try #require(h.host)
-        host.connection = .failed("Computer request failed (500): catalog_failed.")
-        host.catalogRefreshFailed = true
-        h.store.apply(.hosts([host]))
+        // Trigger a structural catalog refresh that `/api/v1/projects` refuses, leaving the socket live with only the
+        // catalog refresh failed (`catalogRefreshFailed == true && canReadHistory == false`). A 500 would keep the host
+        // connected (#1349).
+        await h.io.hold("/api/v1/projects")
+        try await h.io.sendChatFrame(.object([
+            "type": .string("agent:deleted"),
+            "payload": .object(["id": .string("gone")]),
+        ]))
+        try await h.wait("projects held") { await h.io.isHeld("/api/v1/projects") }
+        await h.io.release("/api/v1/projects", status: 403, body: .object(["error": .string("forbidden")]))
+        try await h.wait("catalog refused") { h.host?.catalogRefreshFailed == true }
         #expect(h.host?.catalogRefreshFailed == true && h.host?.canReadHistory == false)
         #expect(h.conversation.items == earlier)
         let reads0 = await h.chatReads()

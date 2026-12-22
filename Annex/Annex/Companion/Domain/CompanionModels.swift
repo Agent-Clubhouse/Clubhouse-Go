@@ -123,9 +123,9 @@ struct CompanionHost: Identifiable, Sendable, Equatable {
     var name: String
     var endpoint: String
     var connection: CompanionConnection { didSet { catalogRefreshFailed = false } }
-    /// The last catalog refresh failed on a live connection, and a retry is scheduled. With a loaded catalog the host
-    /// stays `.connected` on its last-known rows (#1349); before any has loaded it is `.failed`, though the desktop can
-    /// still serve chat history. A successful refresh or any connection change clears it.
+    /// The last catalog refresh failed on a live connection. With a loaded catalog the host stays `.connected` on its
+    /// last-known rows (#1349); before any has loaded, or when the desktop refused this pairing, it is `.failed`. A retry
+    /// is scheduled except after a refusal. A successful refresh or any connection change clears it.
     var catalogRefreshFailed = false
     /// When this computer was last reachable: set as a live connection ends, or from another computer's presence
     /// report while this one is away. Not updated while connected, so it never churns the host's observers.
