@@ -1,0 +1,75 @@
+import Foundation
+#if canImport(ClubhouseTransport)
+import ClubhouseTransport
+#endif
+
+/// What the last read of a chat covered, so the next one can ask for only what came after it (`chatDelta`).
+nonisolated struct CompanionChatBase: Sendable {
+    /// Bounded pages: a first open shows the latest messages, and catching up takes them in larger steps.
+    static let openLimit = 100, tailLimit = 500
+    /// A chat this far behind is opened again rather than caught up.
+    static let maximumTailReads = 20
+
+    /// What the transcript showed when the desktop answered. Only an unmoved transcript may be kept on a 304.
+    struct Mark: Equatable, Sendable {
+        var sequence: Int, queue: Int64, status: CompanionAgentStatus, capabilities: CompanionCapabilities
+        init(_ projection: CompanionChatProjector) {
+            sequence = projection.lastSequence; queue = projection.queueStateSequence
+            status = projection.status; capabilities = projection.capabilities
+        }
+    }
+
+    /// Session sequences mean something only within the desktop run that numbered them.
+    var epoch: String
+    var sessionID: String
+    /// The desktop's last sequence, which can be past the last event it sent: some events aren't for this phone.
+    var sequence: Int
+    var hasEarlierMessages: Bool
+    var contentRoots: CompanionContentRoots
+    var isReadOnly: Bool
+    var etag: String?
+    var mark: Mark
+    /// The transcript from before a break in this chat's events. Live events after a break still show, but catching up
+    /// starts here, so the missing ones between are asked for. Nil while nothing was missed.
+    var beforeBreak: CompanionChatProjector?
+
+    enum Read: Sendable {
+        /// 304: nothing happened since the last read.
+        case unchanged
+        /// Everything after the transcript this began from, oldest first. The last page also says how the chat stands now.
+        case tail([AnnexJSON], etag: String?)
+        /// The whole transcript to show, in place of any earlier one.
+        case page(AnnexJSON, etag: String?)
+    }
+
+    /// Reads a chat from `start`, or its latest page when there's nothing to continue from.
+    @concurrent static func read(agentID: String, from start: (base: CompanionChatBase, transcript: CompanionChatProjector)?,
+                                 transport: any AnnexTransporting) async throws -> Read {
+        if let start, let read = try await tail(agentID: agentID, base: start.base, transcript: start.transcript, transport: transport) { return read }
+        let page = try await transport.read(.chatHistory(agentID: agentID, sessionID: nil, beforeSeq: nil, limit: openLimit), ifNoneMatch: nil)
+        guard let value = page.value else { throw AnnexTransportError.malformedResponse }
+        return .page(value, etag: page.etag)
+    }
+
+    /// Nil when what came back can't be joined to `transcript`.
+    private static func tail(agentID: String, base: CompanionChatBase, transcript: CompanionChatProjector,
+                             transport: any AnnexTransporting) async throws -> Read? {
+        var after = max(base.sequence, transcript.lastSequence)
+        var validator = Mark(transcript) == base.mark ? base.etag : nil
+        var pages: [AnnexJSON] = []
+        while pages.count < maximumTailReads {
+            let answer = try await transport.read(.chatTail(agentID: agentID, sessionID: base.sessionID, afterSeq: Int64(after), limit: tailLimit),
+                                                  ifNoneMatch: validator)
+            guard let value = answer.value else { return validator == nil ? nil : .unchanged }
+            validator = nil
+            // The desktop couldn't continue, or is an older one that ignored the question: it sent the latest page instead.
+            guard value["delta"] == .bool(true) else { return .page(value, etag: answer.etag) }
+            guard value["sessionId"]?.string == base.sessionID, value["epoch"]?.string == base.epoch else { return nil }
+            pages.append(value)
+            guard value["hasMore"].boolValue else { return .tail(pages, etag: answer.etag) }
+            guard let last = value["events"].arrayValue.last?["seq"]?.integer, last > after else { return nil }
+            after = Int(last)
+        }
+        return nil
+    }
+}

@@ -68,6 +68,30 @@ public actor AnnexTransport: AnnexTransporting {
     private var documents: [[String]: CachedDocument] = [:]
     private static let documentCapacity = 64
     private static let capabilitiesPath = ["api", "v1", "mobile", "capabilities"]
+    /// Names this phone's session to the desktop, so a new socket finds the lease an earlier one left. One per
+    /// transport, so a new pairing never shares it.
+    private let syncSessionID = "go-" + UUID().uuidString.lowercased()
+    /// What a new socket needs to continue from `cursor` instead of a snapshot: the desktop run it was talking to, as
+    /// that run described itself. Set only once a connection has its baseline, and dropped when anything about it is in doubt.
+    private struct ResumeBase { var capabilities: AnnexCapabilities; var document: AnnexJSON; var etag: String? }
+    private var resumeBase: ResumeBase?
+    /// The answer that produced `capabilities`.
+    private var capabilitiesDocument: AnnexJSON?
+    private var resumeExchange: AnnexResumeExchange?
+    private var resumeDeadline: Task<Void, Never>?
+    /// Ends the current socket with a named failure rather than the cancellation that closing it would report.
+    private var connectionFailure: AsyncThrowingStream<Void, Error>.Continuation?
+    /// A resume that ends in a snapshot still has to tell the consumer it reconnected.
+    private var announcesReconnect = false
+    /// The desktop said which run it is on this socket, but not yet what it supports: take the epoch of the next
+    /// capability document as this socket's own.
+    private var adoptsControlEpoch = false
+    /// The last sequences sent out on `events()` and as terminal output, which a resume must neither skip nor repeat.
+    private var deliveredSequence: Int64?
+    private var terminalSequence: Int64?
+    /// `client:backgrounding` went out on this socket and `client:foreground` hasn't.
+    private var isParked = false
+    private var leaseIsAcknowledged = false
 
     public init(host: TrustedAnnexHost, credentials: any AnnexCredentialStore, clientIdentity: AnnexClientIdentity? = nil,
                 io: (any AnnexIO)? = nil, eventCapacity: Int = 256, commandCapacity: Int = 256, backoff: AnnexBackoff = AnnexBackoff(), telemetry: AnnexTelemetry = .shared, clock: AnnexClock = .live) {
@@ -173,13 +197,18 @@ public actor AnnexTransport: AnnexTransporting {
         }
     }
 
-    public func connect() async throws {
+    public func connect() async throws { try await connect(resumingFrom: nil) }
+    public func connect(resumingFrom point: AnnexResumePoint?) async throws {
         return try await telemetry.measure(.connection) {
             guard loop == nil else { return }
             let requestedGeneration = generation
             guard try await credentials.credential(for: host.hostID) != nil else { throw AnnexTransportError.credentialMissing }
             guard loop == nil, generation == requestedGeneration else { return }
             try Task.checkCancellation()
+            if let point, point.sequence >= 0, point.epoch == resumeBase?.capabilities.epoch,
+               let last = cursor.lastSequence, point.sequence <= last {
+                cursor.rewind(to: point.sequence)
+            } else { resumeBase = nil }
             beginConnection()
 
         }
@@ -213,6 +242,7 @@ public actor AnnexTransport: AnnexTransporting {
         forgetDocuments(keepingCapabilities: true)
         let oldSocket = socket; socket = nil
         socketControlEpoch = nil
+        endResumeExchange(); isParked = false
         fullEventReviews.removeAll()
         serverClient = nil
         capabilities = nil
@@ -277,20 +307,23 @@ public actor AnnexTransport: AnnexTransporting {
     }
 
     public func read(_ route: AnnexReadRoute) async throws -> AnnexJSON {
-        try await readResponse(route, maximumBytes: nil)
+        try await readResponse(route, maximumBytes: nil).document
+    }
+    public func read(_ route: AnnexReadRoute, ifNoneMatch etag: String?) async throws -> AnnexConditionalRead {
+        try await readResponse(route, maximumBytes: nil, validator: etag)
     }
     /// A read the connection itself waits on. A dead route gives up well before the general 30 s request timeout.
     private func connectRead(_ route: AnnexReadRoute) async throws -> AnnexJSON {
-        try await readResponse(route, maximumBytes: nil, timeout: networkPath?.isConstrained == true ? 15 : 8)
+        try await readResponse(route, maximumBytes: nil, timeout: networkPath?.isConstrained == true ? 15 : 8).document
     }
     public func read(_ route: AnnexReadRoute, maximumBytes: Int) async throws -> AnnexJSON {
         guard case .chatContent = route, maximumBytes > 0 else { throw AnnexTransportError.invalidEndpoint }
-        return try await readResponse(route, maximumBytes: maximumBytes)
+        return try await readResponse(route, maximumBytes: maximumBytes).document
     }
-    private func readResponse(_ route: AnnexReadRoute, maximumBytes: Int?, timeout: TimeInterval? = nil) async throws -> AnnexJSON {
+    private func readResponse(_ route: AnnexReadRoute, maximumBytes: Int?, timeout: TimeInterval? = nil, validator: String? = nil) async throws -> AnnexConditionalRead {
         let scope = AnnexDetailedPerformanceAdmission.beginNetwork(route.localPerformanceEndpoint)
         do {
-            let value = try await readResponseMeasured(route, maximumBytes: maximumBytes, timeout: timeout)
+            let value = try await readResponseMeasured(route, maximumBytes: maximumBytes, timeout: timeout, validator: validator)
             AnnexDetailedPerformanceAdmission.finishNetwork(scope, phase: .completed)
             return value
         } catch {
@@ -298,7 +331,7 @@ public actor AnnexTransport: AnnexTransporting {
             throw error
         }
     }
-    private func readResponseMeasured(_ route: AnnexReadRoute, maximumBytes: Int?, timeout: TimeInterval?) async throws -> AnnexJSON {
+    private func readResponseMeasured(_ route: AnnexReadRoute, maximumBytes: Int?, timeout: TimeInterval?, validator: String?) async throws -> AnnexConditionalRead {
         return try await telemetry.measure(route.diagnosticOperation) {
             let requestedGeneration = generation
             let path: [String]; var query: [URLQueryItem] = []; var encodedQuery: String?
@@ -328,6 +361,11 @@ public actor AnnexTransport: AnnexTransporting {
                 query = [URLQueryItem(name: "limit", value: String(min(2000, max(1, limit))))]
                 if let session { query.append(URLQueryItem(name: "sessionId", value: session)) }
                 if let before { query.append(URLQueryItem(name: "beforeSeq", value: String(max(1, before)))) }
+            case .chatTail(let agent, let session, let after, let limit):
+                guard !session.isEmpty, after >= 0 else { throw AnnexTransportError.invalidEndpoint }
+                path = ["api", "v1", "mobile", "agents", agent, "chat"]
+                query = [.init(name: "sessionId", value: session), .init(name: "afterSeq", value: String(after)),
+                         .init(name: "limit", value: String(min(2000, max(1, limit))))]
             case .agents(let project): path = ["api", "v1", "projects", project, "agents"]
             case .agentState: path = ["api", "v1", "mobile", "agents", "state"]
             case .sessions(let agent): path = ["api", "v1", "agents", agent, "sessions"]
@@ -385,7 +423,7 @@ public actor AnnexTransport: AnnexTransporting {
             let isConditional = route.isConditional && (documentEpoch != nil || path == Self.capabilitiesPath)
             let documentKey = isConditional ? path + query.map { "\($0.name)=\($0.value ?? "")" } : nil
             let cached = documentKey.flatMap { documents[$0] }
-            if let cached { request.setValue(cached.etag, forHTTPHeaderField: "If-None-Match") }
+            if let etag = cached?.etag ?? validator { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
             if let epoch = route.workflowEpoch, capabilities?.epoch != epoch { throw AnnexTransportError.disconnected }
             let response: AnnexHTTPResponse
             if let maximumBytes { response = try await io.performContent(request, maximumBytes: maximumBytes) }
@@ -408,6 +446,9 @@ public actor AnnexTransport: AnnexTransporting {
                     if let previous = capabilities?.epoch, previous != decoded.epoch { serverClient = response.serverClient }
                     if capabilities?.epoch != decoded.epoch { forgetDocuments(keepingCapabilities: true) }
                     capabilities = decoded
+                    capabilitiesDocument = value
+                    if resumeBase != nil { rememberResumeBase() }
+                    if adoptsControlEpoch { socketControlEpoch = decoded.epoch }
                     if (socket != nil || socketControlEpoch != nil), socketControlEpoch != decoded.epoch {
                         // Buffered frames still belong to the old binding, even if an epochless snapshot looks current.
                         let oldSocket = stopConnection()
@@ -416,14 +457,15 @@ public actor AnnexTransport: AnnexTransporting {
                         beginConnection()
                         await oldSocket?.close()
                     }
-                    return value
-                } catch { capabilities = nil; throw error }
+                    return .init(value: value, etag: response.etag)
+                } catch { capabilities = nil; resumeBase = nil; throw error }
             }
             let sameEpoch = capabilities?.epoch == documentEpoch
             if response.status == 304, cached != nil, !sameEpoch { throw AnnexTransportError.disconnected }
+            if response.status == 304, cached == nil, let validator { return .init(value: nil, etag: response.etag ?? validator) }
             let value = try Self.document(response, cached: cached?.value)
             if let documentKey, sameEpoch { remember(value, from: response, at: documentKey) }
-            return value
+            return .init(value: value, etag: response.etag)
 
         }
     }
@@ -856,32 +898,51 @@ public actor AnnexTransport: AnnexTransporting {
                     verifiedPinnedIdentity = true
                 }
                 connectCapabilities = nil
-                do {
-                    let document = try await connectRead(.capabilities)
-                    if let epoch = capabilities?.epoch { connectCapabilities = (current, epoch, document) }
+                // Continuing needs one round trip: the desktop checks the run and position named in the socket request.
+                // Until it agrees, `capabilities` stays nil and nothing can be commanded.
+                let offer = resumeBase.flatMap { base in cursor.lastSequence.map { (base: base, since: $0) } }
+                if offer == nil {
+                    do {
+                        let document = try await connectRead(.capabilities)
+                        if let epoch = capabilities?.epoch { connectCapabilities = (current, epoch, document) }
+                    }
+                    catch AnnexTransportError.rejected(status: 404, code: _, message: _) { capabilities = nil }
                 }
-                catch AnnexTransportError.rejected(status: 404, code: _, message: _) { capabilities = nil }
-                let controlEpoch = capabilities?.epoch
+                let connectingAs = offer?.base.capabilities ?? capabilities
+                let controlEpoch = connectingAs?.epoch
                 socketControlEpoch = controlEpoch
-                socketUsesIconRefs = (capabilities?.iconRefs?.version ?? 0) >= 1
+                socketUsesIconRefs = (connectingAs?.iconRefs?.version ?? 0) >= 1
                 var query = [URLQueryItem(name: "client", value: "mobile")]
                 if socketUsesIconRefs { query.append(URLQueryItem(name: "iconRefs", value: "1")) }
+                if connectingAs?.supportsSocketResume == true || connectingAs?.supportsBackgroundLease == true {
+                    query.append(URLQueryItem(name: "sessionId", value: syncSessionID))
+                }
+                if let offer {
+                    query.append(URLQueryItem(name: "sinceSeq", value: String(offer.since)))
+                    query.append(URLQueryItem(name: "epoch", value: offer.base.capabilities.epoch))
+                    if let etag = offer.base.etag { query.append(URLQueryItem(name: "capsHash", value: Self.opaqueTag(etag))) }
+                }
                 let request = try await authorizedRequest(path: ["ws"], query: query, webSocket: true)
                 guard current == generation && !Task.isCancelled else { return }
                 let newSocket = try await io.openWebSocket(request)
                 guard current == generation && !Task.isCancelled else { await newSocket.close(); return }
-                guard controlEpoch == capabilities?.epoch else {
+                guard socketControlEpoch == controlEpoch, controlEpoch == capabilities?.epoch || (offer != nil && capabilities == nil) else {
                     await newSocket.close()
                     throw AnnexTransportError.disconnected
                 }
                 socket = newSocket; socketOpens += 1
-                try await sendTelemetryHello(on: newSocket, attemptID: attemptID, generation: current)
+                isParked = false; leaseIsAcknowledged = false
+                try await sendTelemetryHello(on: newSocket, attemptID: attemptID, controlAvailable: connectingAs?.controlAvailable == true, generation: current)
                 cursor.beginConnection()
                 awaitingFirstSnapshot = true
                 droppedBeforeSnapshot = false; awaitingInitialReplay = false
-                if hasConnected { emit(.resyncRequired(.reconnected)) }
+                if let offer {
+                    resumeExchange = .init(epoch: offer.base.capabilities.epoch, sessionID: syncSessionID, cursor: cursor,
+                                           sinceSequence: offer.since, socketSurvived: false)
+                    announcesReconnect = hasConnected
+                } else if hasConnected { emit(.resyncRequired(.reconnected)) }
                 hasConnected = true
-                try await consume(newSocket, generation: current, controlEpoch: controlEpoch)
+                try await consume(newSocket, generation: current)
                 }
             } catch {
                 diagnostic.fail(error); diagnostic.end()
@@ -894,11 +955,12 @@ public actor AnnexTransport: AnnexTransporting {
                 capabilities = nil
                 forgetDocuments(keepingCapabilities: true)
                 socketControlEpoch = nil
+                endResumeExchange(); isParked = false
                 let oldSocket = socket; socket = nil; await oldSocket?.close()
                 guard current == generation && !Task.isCancelled else { return }
                 if let terminal = terminalError(error) {
                     // Trust nothing learned before a refusal: the next connect checks the identity again.
-                    verifiedPinnedIdentity = false; forgetDocuments(keepingCapabilities: false)
+                    verifiedPinnedIdentity = false; forgetDocuments(keepingCapabilities: false); resumeBase = nil
                     transition(.failed(terminal)); loop = nil; return
                 }
                 if healthySeconds >= 30 { retryAttempt = 0 }
@@ -976,8 +1038,8 @@ public actor AnnexTransport: AnnexTransporting {
 
     /// Hello/ack is itself capability negotiation. Old hosts ignore unknown
     /// messages; normal snapshots/chat never wait for this optional ack.
-    private func sendTelemetryHello(on socket: any AnnexWebSocket, attemptID: UUID, generation current: UUID) async throws {
-        guard telemetry.isEnabled, capabilities?.controlAvailable == true else { return }
+    private func sendTelemetryHello(on socket: any AnnexWebSocket, attemptID: UUID, controlAvailable: Bool, generation current: UUID) async throws {
+        guard telemetry.isEnabled, controlAvailable else { return }
         let span = telemetry.begin(.handshake)
         let request = AnnexTelemetryHandshake.Request(instanceID: telemetry.instanceID, attemptID: attemptID)
         let payload = try JSONDecoder().decode(AnnexJSON.self, from: JSONEncoder().encode(request))
@@ -1042,15 +1104,19 @@ public actor AnnexTransport: AnnexTransporting {
         return nil
     }
 
-    private func consume(_ socket: any AnnexWebSocket, generation current: UUID, controlEpoch: String?) async throws {
+    private func consume(_ socket: any AnnexWebSocket, generation current: UUID) async throws {
         let (failureTimeout, timeout) = AsyncThrowingStream<Void, Error>.makeStream()
         defer {
             if current == generation {
                 snapshotFailureDeadline?.cancel(); snapshotFailureDeadline = nil
                 initialReplayDeadline?.cancel(); initialReplayDeadline = nil
+                resumeDeadline?.cancel(); resumeDeadline = nil
+                connectionFailure = nil
             }
             timeout.finish()
         }
+        connectionFailure = timeout
+        if resumeExchange != nil { expectResume(within: .seconds(10), generation: current) }
         // Structured lifetime: ping, receive and the explicit-failure signal stop together.
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask { for try await _ in failureTimeout {} }
@@ -1064,7 +1130,7 @@ public actor AnnexTransport: AnnexTransporting {
                     while !Task.isCancelled {
                         let data = try await socket.receive()
                         guard let self else { return }
-                        try await self.receive(data, socket: socket, generation: current, controlEpoch: controlEpoch, snapshotFailure: timeout)
+                        try await self.receive(data, socket: socket, generation: current, snapshotFailure: timeout)
                     }
                 } catch { await socket.close(); throw error }
             }
@@ -1096,6 +1162,159 @@ public actor AnnexTransport: AnnexTransporting {
         }
     }
 
+    // MARK: Continuing without a snapshot (`wsResume`, `backgroundLease`)
+
+    /// An ETag's own characters, as the desktop compares them.
+    private static func opaqueTag(_ etag: String) -> String {
+        let quoted = etag.hasPrefix("W/") ? String(etag.dropFirst(2)) : etag
+        return quoted.count >= 2 && quoted.hasPrefix("\"") && quoted.hasSuffix("\"") ? String(quoted.dropFirst().dropLast()) : quoted
+    }
+    /// The current connection has its baseline and is bound to the run its capabilities describe.
+    private func rememberResumeBase() {
+        guard let capabilities, capabilities.supportsSocketResume, let capabilitiesDocument,
+              socketControlEpoch == nil || socketControlEpoch == capabilities.epoch else { resumeBase = nil; return }
+        resumeBase = .init(capabilities: capabilities, document: capabilitiesDocument, etag: documents[Self.capabilitiesPath]?.etag)
+    }
+    private func endResumeExchange() {
+        resumeExchange = nil
+        resumeDeadline?.cancel(); resumeDeadline = nil
+    }
+    private func expectResume(within limit: Duration, generation current: UUID) {
+        resumeDeadline?.cancel()
+        resumeDeadline = Task { [weak self, clock] in
+            do { try await clock.sleep(limit) } catch { return }
+            await self?.expireResume(generation: current)
+        }
+    }
+    private func expireResume(generation current: UUID) {
+        guard current == generation, !Task.isCancelled, let exchange = resumeExchange else { return }
+        endResumeExchange()
+        // A desktop that never granted the lease ignores `client:foreground` and never stopped sending.
+        if exchange.socketSurvived, !exchange.isAnswered, !leaseIsAcknowledged { return }
+        // A surviving socket that went quiet still leaves a good position; a new socket's offer doesn't get a second try.
+        if !exchange.socketSurvived { resumeBase = nil }
+        connectionFailure?.finish(throwing: URLError(.timedOut))
+    }
+
+    /// Takes a frame that belongs to the open exchange. False when it is still to be handled as usual, which includes
+    /// the snapshot that replaces a refused resume.
+    private func advanceResume(with envelope: AnnexEnvelope, bytes: Int, generation current: UUID) async throws -> Bool {
+        guard var exchange = resumeExchange else { return false }
+        let step: AnnexResumeExchange.Step
+        do { step = try exchange.accept(envelope, bytes: bytes, live: cursor) }
+        catch {
+            endResumeExchange(); resumeBase = nil
+            telemetry.record(.replay, event: .gap)
+            emit(.resyncRequired(.replayGap))
+            throw AnnexTransportError.disconnected
+        }
+        switch step {
+        case .unrelated: return false
+        case .consumed:
+            let wasAnswered = resumeExchange?.isAnswered == true
+            resumeExchange = exchange
+            // Answered: a long replay over a slow network gets longer than the answer did.
+            if exchange.isAnswered, !wasAnswered { expectResume(within: .seconds(30), generation: current) }
+            return true
+        case .finished(let resumption):
+            endResumeExchange()
+            finishResume(resumption, cursor: exchange.cursor, generation: current)
+            return true
+        case .snapshotFollows(let epoch):
+            endResumeExchange()
+            try await awaitSnapshotInstead(epoch: epoch, socketSurvived: exchange.socketSurvived, generation: current)
+            return envelope.type != "snapshot"
+        }
+    }
+
+    private func finishResume(_ resumption: AnnexResumption, cursor agreed: AnnexReplayCursor, generation current: UUID) {
+        cursor = agreed
+        telemetry.record(.replay)
+        if !resumption.socketSurvived, let base = resumeBase {
+            capabilities = base.capabilities
+            capabilitiesDocument = base.document
+            connectCapabilities = (current, base.capabilities.epoch, base.document)
+            awaitingFirstSnapshot = false; droppedBeforeSnapshot = false
+            snapshotFailureDeadline?.cancel(); snapshotFailureDeadline = nil
+            connectedSince = clock.now()
+            connectionDiagnostic?.event(.connected); connectionDiagnostic?.end(); connectionDiagnostic = nil
+            state = .connected
+        }
+        // Going back to what the consumer applied can go back past terminal output already shown.
+        let terminal = resumption.events.filter { Self.isTerminalFrame($0) && ($0.seq ?? .max) > (terminalSequence ?? -1) }
+        let events = resumption.events.filter { !Self.isTerminalFrame($0) }
+        emit(.resumed(.init(epoch: resumption.epoch, sinceSequence: resumption.sinceSequence, lastSequence: resumption.lastSequence,
+                            capabilitiesMatched: resumption.capabilitiesMatched, socketSurvived: resumption.socketSurvived, events: events,
+                            deliveredSequence: deliveredSequence)))
+        deliveredSequence = resumption.lastSequence
+        if !resumption.socketSurvived { transition(.connected) }
+        for frame in terminal { emitTerminal(.frame(frame)) }
+        terminalSequence = max(terminalSequence ?? -1, resumption.lastSequence)
+    }
+
+    /// The desktop can't continue, so this same socket starts from a snapshot, exactly as a new connection does.
+    private func awaitSnapshotInstead(epoch: String?, socketSurvived: Bool, generation current: UUID) async throws {
+        telemetry.record(.replay, event: .gap)
+        cursor.beginConnection()
+        awaitingFirstSnapshot = true
+        if socketSurvived {
+            guard epoch == nil || epoch == socketControlEpoch else { throw AnnexTransportError.disconnected }
+            emit(.resyncRequired(.replayGap))
+            return
+        }
+        if let base = resumeBase, epoch == base.capabilities.epoch {
+            // The same run, so commands may name it again. Its features may have moved on: the first refresh reads them.
+            capabilities = base.capabilities
+            capabilitiesDocument = base.document
+        } else {
+            // Another run of the desktop, perhaps another version. Nothing held from the old one applies.
+            resumeBase = nil; capabilities = nil; capabilitiesDocument = nil
+            forgetDocuments(keepingCapabilities: true)
+            adoptsControlEpoch = true
+            defer { adoptsControlEpoch = false }
+            do {
+                let document = try await connectRead(.capabilities)
+                guard current == generation, let found = capabilities?.epoch else { throw AnnexTransportError.disconnected }
+                guard epoch == nil || epoch == found else { throw AnnexTransportError.disconnected }
+                connectCapabilities = (current, found, document)
+            } catch AnnexTransportError.rejected(status: 404, code: _, message: _) {
+                guard current == generation else { throw AnnexTransportError.disconnected }
+                capabilities = nil; socketControlEpoch = nil
+            }
+            socketUsesIconRefs = socketUsesIconRefs && (capabilities?.iconRefs?.version ?? 0) >= 1
+        }
+        if announcesReconnect { announcesReconnect = false; emit(.resyncRequired(.reconnected)) }
+    }
+
+    public func beginBackgroundLease(_ duration: Duration?) async -> Bool {
+        guard state == .connected, resumeExchange == nil, !awaitingFirstSnapshot, let socket,
+              let capabilities, capabilities.supportsBackgroundLease, let lease = capabilities.backgroundLease,
+              let frame = try? AnnexLeaseFrame.backgrounding(sessionID: syncSessionID, leaseMs: AnnexLeaseFrame.milliseconds(duration, lease: lease)) else { return false }
+        let current = generation
+        isParked = true; leaseIsAcknowledged = false
+        do { try await socket.send(frame) } catch {
+            if current == generation { isParked = false }
+            return false
+        }
+        return current == generation && state == .connected
+    }
+
+    public func resumeForeground() async -> Bool {
+        guard state == .connected, let socket else { return false }
+        guard isParked, let epoch = socketControlEpoch, let since = cursor.lastSequence, resumeExchange == nil,
+              let frame = try? AnnexLeaseFrame.foreground(sessionID: syncSessionID, sinceSequence: since) else { return true }
+        let current = generation
+        isParked = false
+        // Before sending: the answer can beat the send's own completion.
+        resumeExchange = .init(epoch: epoch, sessionID: syncSessionID, cursor: cursor, sinceSequence: since, socketSurvived: true)
+        expectResume(within: .seconds(10), generation: current)
+        do { try await socket.send(frame) } catch {
+            if current == generation { connectionFailure?.finish(throwing: URLError(.networkConnectionLost)) }
+            return false
+        }
+        return current == generation && state == .connected
+    }
+
     private func isAwaitingFirstSnapshot(generation current: UUID) -> Bool {
         current == generation && awaitingFirstSnapshot
     }
@@ -1105,7 +1324,6 @@ public actor AnnexTransport: AnnexTransporting {
     }
 
     private func receive(_ data: Data, socket: any AnnexWebSocket, generation current: UUID,
-                         controlEpoch: String?,
                          snapshotFailure: AsyncThrowingStream<Void, Error>.Continuation) async throws {
         guard current == generation else { throw CancellationError() }
         guard data.count <= 16 * 1024 * 1024 else {
@@ -1128,6 +1346,11 @@ public actor AnnexTransport: AnnexTransporting {
             acceptTelemetryAck(envelope.payload)
             return
         }
+        if envelope.type == "lease:ack" {
+            if isParked, envelope.payload?["sessionId"]?.string == syncSessionID { leaseIsAcknowledged = true }
+            return
+        }
+        if resumeExchange != nil, try await advanceResume(with: envelope, bytes: data.count, generation: current) { return }
         // The socket is authenticated and REST commands still work. Give a later broadcast time to
         // supply the missing snapshot before reconnecting; repeated errors do not extend the grace.
         if awaitingFirstSnapshot, envelope.type == "error", !Self.isTerminalFrame(envelope),
@@ -1185,6 +1408,7 @@ public actor AnnexTransport: AnnexTransporting {
             }
             if awaitingFirstSnapshot { connectedSince = clock.now() }
             awaitingFirstSnapshot = false
+            rememberResumeBase()
             snapshotFailureDeadline?.cancel(); snapshotFailureDeadline = nil
             connectionDiagnostic?.event(.connected); connectionDiagnostic?.end(); connectionDiagnostic = nil
             transition(.connected)
@@ -1195,13 +1419,19 @@ public actor AnnexTransport: AnnexTransporting {
                 // There is no positive input ack: cancel only the chunks not yet sent when refusal arrives.
                 terminalInputBatches.removeValue(forKey: id)
             }
+            if let seq = envelope.seq { terminalSequence = seq }
             emitTerminal(.frame(envelope)); return
         }
         if envelope.type == "snapshot" {
             envelope.iconReferencesEnabled = socketUsesIconRefs
-            envelope.controlEpoch = controlEpoch
+            envelope.controlEpoch = socketControlEpoch
         }
         if telemetry.isEnabled { envelope.diagnosticBinding = telemetryBinding }
+        if envelope.type == "snapshot" {
+            deliveredSequence = cursor.lastSequence
+            // A new baseline: another desktop run numbers its events from the start.
+            terminalSequence = cursor.lastSequence
+        } else if let seq = envelope.seq { deliveredSequence = seq }
         emit(.message(envelope))
         if envelope.type == "snapshot", requestSnapshotReplay, let seq = cursor.lastSequence {
             var replay: [String: AnnexJSON] = ["type": .string("replay"), "since": .integer(seq)]
