@@ -111,6 +111,8 @@ import ClubhouseTransport
     /// The last event each host's state includes, and the desktop run it belongs to. Nil while a snapshot is being
     /// applied, so a connection never continues from a half-applied one.
     private var appliedPoints: [String: AnnexResumePoint] = [:]
+    /// The latest event applied on arrival rather than queued. It counts once everything queued before it is applied.
+    private var unqueuedSequences: [String: Int64] = [:]
     /// Hosts subscribed or resynchronized since their last baseline: chat events may have been missed.
     private var awaitsBaseline: Set<String> = []
     /// Renewed at each such break, so a history read that spans one knows it.
@@ -1946,6 +1948,8 @@ import ClubhouseTransport
         eventDrainTasks.removeValue(forKey: hostID)?.cancel()
         overflowRecoveryTasks.removeValue(forKey: hostID)?.cancel()
         pendingEvents.removeValue(forKey: hostID)
+        // Applied, but maybe ahead of queued events that are now dropped: those and this come again.
+        unqueuedSequences.removeValue(forKey: hostID)
         snapshotWork.removeValue(forKey: hostID)
         pendingCatalogRebuilds.remove(hostID)
         statusPatches.removeValue(forKey: hostID)
@@ -2178,6 +2182,12 @@ import ClubhouseTransport
         }
         if case .message(let envelope) = event, let payload = envelope.payload {
             switch envelope.type {
+            case "app_update:changed":
+                // Progress can flood, so it never waits in the queue or fills it.
+                applyHeader(envelope, hostID: hostID)
+                if let sequence = envelope.seq { unqueuedSequences[hostID] = sequence }
+                if eventDrainTasks[hostID] == nil { noteUnqueued(hostID: hostID) }
+                return
             case "snapshot":
                 // These independent headers stay in wire order, ahead of slow icon/catalog work.
                 let epoch = envelope.controlEpoch ?? envelope.epoch
@@ -2211,6 +2221,7 @@ import ClubhouseTransport
                 if case .message(let envelope) = event { self?.noteApplied(envelope, hostID: hostID, generation: generation) }
             }
             guard self?.eventGenerations[hostID] == generation else { return }
+            self?.noteUnqueued(hostID: hostID)
             self?.eventDrainTasks[hostID] = nil
         }
     }
@@ -2255,8 +2266,15 @@ import ClubhouseTransport
     }
 
     private func noteApplied(_ envelope: AnnexEnvelope, hostID: String, generation: UUID) {
-        guard eventGenerations[hostID] == generation, let sequence = envelope.seq,
-              let point = appliedPoints[hostID], sequence > point.sequence else { return }
+        guard eventGenerations[hostID] == generation, let sequence = envelope.seq else { return }
+        advanceApplied(to: sequence, hostID: hostID)
+    }
+    /// Only when nothing that came earlier is still queued.
+    private func noteUnqueued(hostID: String) {
+        if let sequence = unqueuedSequences.removeValue(forKey: hostID) { advanceApplied(to: sequence, hostID: hostID) }
+    }
+    private func advanceApplied(to sequence: Int64, hostID: String) {
+        guard let point = appliedPoints[hostID], sequence > point.sequence else { return }
         appliedPoints[hostID] = .init(epoch: point.epoch, sequence: sequence)
     }
     /// Another pairing, or no pairing: nothing from this one may be continued.
@@ -2276,6 +2294,8 @@ import ClubhouseTransport
     private func receive(_ resumption: AnnexResumption, hostID: String) async {
         guard let generation = eventGenerations[hostID] else { return }
         if !resumption.socketSurvived {
+            // Everything sent before this has been applied, except what arrived while this waited.
+            if let sequence = unqueuedSequences[hostID], sequence <= resumption.sinceSequence { noteUnqueued(hostID: hostID) }
             // The desktop continued from what was sent. Anything sent but not applied here would be lost for good.
             guard let point = appliedPoints[hostID], point.epoch == resumption.epoch,
                   point.sequence >= resumption.deliveredSequence, point.sequence <= resumption.sinceSequence,
@@ -2308,9 +2328,7 @@ import ClubhouseTransport
             guard !Task.isCancelled, eventGenerations[hostID] == generation else { return }
             noteApplied(envelope, hostID: hostID, generation: generation)
         }
-        if let point = appliedPoints[hostID], point.epoch == resumption.epoch, resumption.lastSequence > point.sequence {
-            appliedPoints[hostID] = .init(epoch: point.epoch, sequence: resumption.lastSequence)
-        }
+        if appliedPoints[hostID]?.epoch == resumption.epoch { advanceApplied(to: resumption.lastSequence, hostID: hostID) }
     }
 
     // MARK: Continuing a chat (`chatDelta`)

@@ -190,7 +190,7 @@ import Testing
     @Test func aResumedConnectionReadsNothingAndKeepsWhatItShowed() async throws {
         let h = try await start(); defer { h.stop() }
         await h.transport.enqueueRead("chatHistory", Self.answer(1...2, last: 2, delta: false))
-        _ = try await h.service.history(for: h.target)
+        await h.store.load(h.target, force: true)
         await h.transport.emit(.message(Self.live(3, host: 101)))
         try await h.waitUntil { ids(h.store.conversation(for: h.target).items).contains("message:m3") }
         #expect(h.host?.groupProjects != nil)
@@ -208,6 +208,21 @@ import Testing
         await h.service.reconnect(hostID: H.hostID)
         try await h.waitUntil { await h.transport.resumePoints.count == 2 }
         #expect(await h.transport.resumePoints.last == .init(epoch: "epoch", sequence: 401))
+    }
+
+    /// Update progress is applied on arrival, outside the event queue, and still counts as received.
+    @Test func updateProgressMovesTheResumePoint() async throws {
+        let h = try await start(); defer { h.stop() }
+        let events = h.service.events()
+        await h.transport.emit(.message(.init(type: "app_update:changed", payload: .object([:]), seq: 101)))
+        await h.transport.emit(.message(.init(type: "helper_routing:changed", payload: .object(["revision": .string("seen")]), seq: 102)))
+        await h.transport.emit(.message(.init(type: "app_update:changed", payload: .object([:]), seq: 103)))
+        await h.transport.emit(.message(.init(type: "helper_routing:changed", payload: .object(["revision": .string("last")]))))
+        for await event in events { if case .hosts(let hosts) = event, hosts.first?.helperRoutingRevision == "last" { break } }
+        await h.transport.resumeNextConnect(.init(epoch: "epoch", sinceSequence: 103, lastSequence: 103))
+        await h.service.reconnect(hostID: H.hostID)
+        try await h.waitUntil { h.host?.connection == .connected }
+        #expect(await h.transport.resumePoints == [.init(epoch: "epoch", sequence: 103)])
     }
 
     @Test func changedCapabilitiesAreReadOnceAfterConnecting() async throws {
