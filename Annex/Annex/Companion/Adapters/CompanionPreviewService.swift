@@ -21,7 +21,6 @@ import ClubhouseTransport
     private var previewHandoffResults: [String: CompanionHandoffToolResult] = [:]
     private var remoteWorkflowFixture: Bool { ProcessInfo.processInfo.arguments.contains("--companion-preview-remote-workflows") }
     private var providerV2FixtureSaved = false
-    private var providerV2FixtureUnknown = false
     private var providerV2FixtureApplied: CompanionProviderV2Applied?
     private var providerV2FixtureAttempts: Set<String> = []
     private var providerV2FixtureStarts: Set<String> = []
@@ -1103,7 +1102,7 @@ import ClubhouseTransport
             let key = provider == "claude-code" ? "inheritedPreview" : providerV2FixtureSaved ? "savedDefaultsPreview" : "preview"
             let value = try CompanionProviderV2Fixture.value(key, target: target).decode(AnnexProviderPreviewV2.self)
             let capability = try CompanionProviderV2Fixture.value("applyCapability", target: target).decode(AnnexProviderApplyV2Capability.self)
-            print("PROVIDER_V2_FIXTURE preview provider=\(provider) saved=\(value.contract.saved.provider) unknown=\(providerV2FixtureUnknown) starts=\(providerV2FixtureStarts.count)")
+            print("PROVIDER_V2_FIXTURE preview provider=\(provider) saved=\(value.contract.saved.provider) starts=\(providerV2FixtureStarts.count)")
             return .init(value: value, target: target, epoch: "synthetic-v2", generation: UUID(uuidString: "00000000-0000-4000-8000-000000000001")!, capabilityRevision: UUID(uuidString: "00000000-0000-4000-8000-000000000001")!, capability: capability)
         }
         #endif
@@ -1112,16 +1111,13 @@ import ClubhouseTransport
     func applyProviderV2(_ target: CompanionTarget, preview: CompanionProviderV2Preview, clientCommandID: String) async throws -> CompanionProviderV2ApplyOutcome {
         #if DEBUG && canImport(UIKit)
         if providerV2Fixture, target == Self.sleepingTarget {
-            guard !providerV2FixtureUnknown, !providerV2FixtureAttempts.contains(clientCommandID), preview.target == target,
+            guard !providerV2FixtureAttempts.contains(clientCommandID), preview.target == target,
                   preview.value.permitsApply(capability: preview.capability), preview.value.contract.proposed.provider == "codex-cli",
                   preview.value.preview.expectedState == "000000000000000000000000000000000000000000000000000000000000000b" else { throw previewError }
             providerV2FixtureAttempts.insert(clientCommandID); providerV2FixtureSaved = true
             let value = try CompanionProviderV2Fixture.value("applied", target: target).decode(AnnexProviderApplyReceiptV2.self)
             guard value.matches(preview.value) else { throw previewError }
             print("PROVIDER_V2_FIXTURE apply id=\(clientCommandID) starts=\(providerV2FixtureStarts.count)")
-            if ProcessInfo.processInfo.arguments.contains("--companion-preview-provider-v2-lost-apply") {
-                providerV2FixtureUnknown = true; throw CompanionServiceError.uncertain("Synthetic Apply reply lost. No result query or resend is performed.")
-            }
             let applied = CompanionProviderV2Applied(value: value, target: target, epoch: preview.epoch, commandID: clientCommandID)
             providerV2FixtureApplied = applied
             return .saved(applied)
@@ -1132,15 +1128,12 @@ import ClubhouseTransport
     func startProviderV2(_ target: CompanionTarget, applied: CompanionProviderV2Applied, witness: CompanionProviderV2Preview, clientCommandID: String) async throws -> CompanionProviderV2StartOutcome {
         #if DEBUG && canImport(UIKit)
         if providerV2Fixture, target == Self.sleepingTarget {
-            guard !providerV2FixtureUnknown, !providerV2FixtureAttempts.contains(clientCommandID), providerV2FixtureApplied == applied,
+            guard !providerV2FixtureAttempts.contains(clientCommandID), providerV2FixtureApplied == applied,
                   !ProcessInfo.processInfo.arguments.contains("--companion-preview-provider-v2-no-start"), witness.target == target,
                   witness.value.contract.saved == applied.value.contract.saved,
                   witness.value.preview.expectedState == applied.value.nextWake?.readyToken else { throw previewError }
             providerV2FixtureAttempts.insert(clientCommandID); providerV2FixtureStarts.insert(clientCommandID)
             print("PROVIDER_V2_FIXTURE start id=\(clientCommandID) apply=\(applied.commandID) starts=\(providerV2FixtureStarts.count)")
-            if ProcessInfo.processInfo.arguments.contains("--companion-preview-provider-v2-lost-start") {
-                providerV2FixtureUnknown = true; throw CompanionServiceError.uncertain("Synthetic Start reply lost. Its creation is unknown and no additional Start is sent.")
-            }
             return .evidence(try CompanionProviderV2Fixture.start(target: target, applied: applied, id: clientCommandID), completed: true)
         }
         #endif

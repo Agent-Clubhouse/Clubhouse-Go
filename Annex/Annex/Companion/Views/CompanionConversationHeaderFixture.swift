@@ -206,7 +206,6 @@ struct CompanionConversationHeaderFixture: View {
             if glassScenario == "slash" { store.drafts[target] = "/" }
             if arguments.contains("--companion-header-offline") { host.connection = .offline }
             if arguments.contains("--companion-header-reconnecting") { host.connection = .reconnecting }
-            if arguments.contains("--companion-header-synchronizing") { host.connection = .synchronizing }
             store.apply(.hosts([host]))
             // Synthetic setup only: this entire fixture is DEBUG-only and requires both preview/header flags.
             let draftPrefix = "--companion-preview-draft="
