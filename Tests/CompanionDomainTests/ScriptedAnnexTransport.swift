@@ -145,10 +145,14 @@ actor ScriptedAnnexTransport: AnnexTransporting {
         defer { pendingConnectCaps = nil }
         return pendingConnectCaps
     }
+    /// Later connects start but report nothing, as at a computer that never answers; the test emits what happens.
+    private var connectsSilently = false
+    func setConnectSilently(_ silent: Bool = true) { connectsSilently = silent }
     func connect() throws {
         connectCount += 1
         if !connectErrors.isEmpty { throw connectErrors.removeFirst() }
         if provideConnectCapabilities { pendingConnectCaps = capabilitiesDocument }
+        if connectsSilently { return }
         emit(.connection(.connected))
         if let make = snapshotOnConnect { emit(.message(make())) }
     }

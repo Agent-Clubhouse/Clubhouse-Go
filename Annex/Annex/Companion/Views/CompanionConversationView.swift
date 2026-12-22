@@ -81,7 +81,8 @@ struct CompanionConversationView: View, Equatable {
     private var connection: CompanionConnection { store.hostMetadata(for: target)?.connection ?? .offline }
     private var recoveryStatus: CompanionRecoveryStatus {
         .init(connection: connection, isLoading: decisions.isLoading,
-              requiresResync: decisions.requiresResync, error: decisions.error)
+              requiresResync: decisions.requiresResync, error: decisions.error,
+              lastSeen: store.hostMetadata(for: target)?.lastSeen)
     }
     private var canRespond: Bool { store.canOperate(target) && agent.capabilities.contains(.approve) && !store.pendingCommands.contains(target) }
     /// A running terminal agent's own PTY takes the chat's place, when the desktop lets the phone attach to it.
@@ -557,6 +558,7 @@ struct CompanionConversationView: View, Equatable {
                 dismissComposer: dismissComposer,
                 header: { timelineHeader(recoveryIsVisible: state.recoveryIsVisible) }).equatable()
         }
+        .environment(\.companionHostOffline, connection == .offline)
         // The hidden renderer owns a private reader. Opening seeds from the current real bookmark,
         // including a reading choice made elsewhere after the idle render was prepared.
         .id(CompanionConversationLoadIdentity(target: target, prewarming: isPrewarming))

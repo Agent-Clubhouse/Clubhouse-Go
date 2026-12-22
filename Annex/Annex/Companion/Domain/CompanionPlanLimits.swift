@@ -9,11 +9,14 @@ struct CompanionPlanLimitsGroup: Identifiable, Sendable {
     let host: CompanionHost
     var id: String { host.id }
     var canRead: Bool { host.connection.canOperate && host.helperRouting?.version == 1 && host.helperRouting?.quota == true }
-    var unavailableText: String? {
-        if !host.connection.canOperate { return host.connection.sentence(hostName: host.name) }
+    var unavailableText: String? { unavailableText(now: Date()) }
+    func unavailableText(now: Date) -> String? {
+        if !host.connection.canOperate { return host.connectionSentence(now: now) }
         if !canRead { return "This computer doesn’t report plan limits." }
         return nil
     }
+    /// A person can ask an unreachable computer to try again. One already recovering needs no second request.
+    var canRetryConnection: Bool { !host.connection.canOperate && !host.connection.isRecovering }
     static func groups(_ hosts: [CompanionHost]) -> [Self] { hosts.map { Self(host: $0) } }
     func providerIDs(in page: CompanionHelperRouting) -> [String] {
         Set(host.providers.map(\.id)).union(page.providers.keys).sorted()

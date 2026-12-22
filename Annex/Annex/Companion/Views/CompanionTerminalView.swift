@@ -91,7 +91,8 @@ struct CompanionTerminalScreenView: View {
         NavigationStack {
             Group {
                 if let session {
-                    CompanionTerminalPane(session: session, colors: colors, focus: focus)
+                    CompanionTerminalPane(session: session, colors: colors, focus: focus,
+                                          offline: .init(store: store, hostID: scope.hostID))
                 } else {
                     ContentUnavailableView("Terminal unavailable", systemImage: "terminal", description: Text(openError ?? ""))
                 }
@@ -218,7 +219,8 @@ struct CompanionAgentTerminalPane: View {
     private var interactiveBody: some View {
         Group {
             if let session {
-                CompanionTerminalPane(session: session, colors: (store.host(for: target)?.theme ?? .clubhouse).terminal)
+                CompanionTerminalPane(session: session, colors: (store.host(for: target)?.theme ?? .clubhouse).terminal,
+                                      offline: .init(store: store, hostID: target.hostID))
             } else if let openError {
                 ContentUnavailableView("Terminal unavailable", systemImage: "terminal", description: Text(openError))
             } else {
@@ -245,14 +247,25 @@ struct CompanionAgentTerminalPane: View {
 struct CompanionTerminalPane: View {
     let session: CompanionTerminalSession
     let colors: CompanionTerminalColors
+    /// Set while the terminal's computer has settled as offline: the banner says so instead of spinning.
+    private let offline: Offline?
+    struct Offline {
+        let label: String
+        let retry: () -> Void
+        init?(store: CompanionStore, hostID: String) {
+            guard let host = store.hostMetadata(forHostID: hostID), host.connection == .offline else { return nil }
+            label = "\(CompanionOfflineLabel.text(host.connection, lastSeen: host.lastSeen)). The terminal reopens when it reconnects."
+            retry = { Task { await store.reconnect(hostID: hostID) } }
+        }
+    }
     /// The full-screen terminal shares its focus with the toolbar, which restores the keyboard after a sheet or page.
     private let sharedFocus: CompanionTerminalFocus?
     @State private var ownFocus = CompanionTerminalFocus()
     @Environment(\.companionTelemetryScreen) private var screen
     private var focus: CompanionTerminalFocus { sharedFocus ?? ownFocus }
 
-    init(session: CompanionTerminalSession, colors: CompanionTerminalColors, focus: CompanionTerminalFocus? = nil) {
-        self.session = session; self.colors = colors; sharedFocus = focus
+    init(session: CompanionTerminalSession, colors: CompanionTerminalColors, focus: CompanionTerminalFocus? = nil, offline: Offline? = nil) {
+        self.session = session; self.colors = colors; sharedFocus = focus; self.offline = offline
     }
 
     var body: some View {
@@ -272,6 +285,8 @@ struct CompanionTerminalPane: View {
                 banner(message, systemImage: "exclamationmark.triangle", action: ("Dismiss", .close, session.clearInputError))
             }
         case .closed: EmptyView()
+        case .connecting where offline != nil, .reconnecting where offline != nil:
+            if let offline { banner(offline.label, systemImage: "wifi.slash", action: ("Retry", .retry, offline.retry)) }
         case .connecting: banner("Connecting…", systemImage: nil, progress: true)
         case .reconnecting: banner("Reconnecting to your computer…", systemImage: nil, progress: true)
         case .exited(let code):

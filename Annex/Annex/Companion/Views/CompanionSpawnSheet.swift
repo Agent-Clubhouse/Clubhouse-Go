@@ -180,7 +180,7 @@ struct CompanionSpawnSheet: View {
                             .font(.caption).foregroundStyle(Color(palette.secondaryLabel))
                     }
                     if let host = selectedHost, !host.connection.canOperate {
-                        Label("\(host.connection.sentence(hostName: host.name)). Retry before starting an agent.", systemImage: "wifi.exclamationmark")
+                        Label("\(host.connectionSentence()). Retry before starting an agent.", systemImage: "wifi.exclamationmark")
                             .font(.subheadline).foregroundStyle(Color(palette.warning))
                     }
                     CompanionNoticeLabel.at(.spawn, in: store, style: .sheetError)
@@ -470,7 +470,7 @@ struct CompanionSpawnSheet: View {
                             .accessibilityIdentifier("new-agent-managed-unavailable")
                     }
                     if let host = selectedHost, !host.connection.canOperate {
-                        Label("\(host.connection.sentence(hostName: host.name)). Retry before creating an agent.", systemImage: "wifi.exclamationmark")
+                        Label("\(host.connectionSentence()). Retry before creating an agent.", systemImage: "wifi.exclamationmark")
                             .font(.subheadline).foregroundStyle(Color(palette.warning))
                     }
                     CompanionNoticeLabel.at(.create, in: store, style: .sheetError, identifier: "new-agent-error")
@@ -485,7 +485,7 @@ struct CompanionSpawnSheet: View {
                     Button("Try again", action: retryOptions)
                 }
             } else {
-                Section { ProgressView("Loading the computer's options…").frame(maxWidth: .infinity) }
+                Section { CompanionHostLoadingView("Loading the computer's options…", store: store, hostID: selectedHost?.id).frame(maxWidth: .infinity) }
             }
             Section {
                 EmptyView()
