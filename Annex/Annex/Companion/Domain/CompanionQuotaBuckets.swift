@@ -215,24 +215,6 @@ nonisolated extension CompanionHelperQuota {
         }
     }
 
-    struct BucketGroup: Sendable, Equatable {
-        var name: String
-        var buckets: [Bucket]
-    }
-
-    var bucketGroups: [BucketGroup] {
-        var groups: [BucketGroup] = []
-        var indices: [String?: Int] = [:]
-        for bucket in buckets {
-            if let index = indices[bucket.group] { groups[index].buckets.append(bucket) }
-            else {
-                indices[bucket.group] = groups.count
-                groups.append(.init(name: bucket.groupText, buckets: [bucket]))
-            }
-        }
-        return groups
-    }
-
     /// Normalize every reported window into bars matching desktop `quotaBars`.
     var planBars: [CompanionQuotaBar] {
         if !buckets.isEmpty {

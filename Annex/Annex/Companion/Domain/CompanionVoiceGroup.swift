@@ -30,7 +30,7 @@ nonisolated enum CompanionGroupParticipantStatus: String, Equatable, Sendable, C
     /// The person muted this participant: listen-only. It is never played, but still hears the mic when the
     /// host says `hearsMic`.
     case muted
-    /// Connection lost, inside `leaveGrace`: audio and its floor turn stop.
+    /// Connection lost, inside the desktop's leave grace: audio and its floor turn stop.
     case paused
     /// The grace passed: gone from the call. Adding it back is a fresh join with fresh consent.
     case left
@@ -193,10 +193,6 @@ nonisolated enum CompanionGroupCall {
     static let snapshotKeepalive: Duration = .milliseconds(4_000)
     /// `GROUP_CALL_SNAPSHOT_STALE_MS`: with no snapshot (or keepalive) for this long, the group shows as degraded.
     static let snapshotStale: Duration = .milliseconds(10_000)
-    /// `GROUP_CALL_LEAVE_GRACE_MS`: paused → left.
-    static let leaveGrace: Duration = .milliseconds(1_500)
-    /// `GROUP_CALL_CATCH_UP_MAX_CHARS`. The primary writes the catch-up; the phone never sends one.
-    static let catchUpMaximumCharacters = 2_000
 
     /// The call's time bound. On an upgrade it is what is left of the 1:1 call's own bound, not a fresh cap.
     static func capText(_ seconds: Int) -> String? {

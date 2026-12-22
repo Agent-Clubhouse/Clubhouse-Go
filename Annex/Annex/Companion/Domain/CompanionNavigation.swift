@@ -260,14 +260,4 @@ extension CompanionStore {
     func homeStackChanged(from previous: [CompanionRoute], to next: [CompanionRoute]) {
         if previous.contains(where: \.isProject) && !next.contains(where: \.isProject) { dismissNotice(.projectState) }
     }
-
-    /// The same connected-agent, helper-request and grant-request rule as Needs you, restricted to Dispatchers.
-    var dispatcherNeedsYouCount: Int {
-        hosts.filter(\.connection.canOperate).reduce(0) { count, host in
-            let target = host.dispatcher?.liveAgent?.id
-            return count + (host.dispatcher?.liveAgent?.status.needsYou == true ? 1 : 0)
-                + helperRequests(on: host).filter { $0.agentTarget == target }.count
-                + grantRequests(on: host).filter { $0.agentTarget == target }.count
-        }
-    }
 }

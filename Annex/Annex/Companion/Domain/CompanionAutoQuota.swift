@@ -12,7 +12,6 @@ nonisolated struct CompanionHelperAuto: Sendable, Equatable {
     var source: String
     var reason: String?
     var scopes: [String: Scope]
-    func sourceText(labels: CompanionHelperRouting.Labels) -> String { CompanionHelperRouting.label(labels, family: "autoSource", code: source) }
     func reasonText(labels: CompanionHelperRouting.Labels) -> String? {
         reason.map { CompanionHelperRouting.label(labels, family: "autoOff", code: $0) }
     }

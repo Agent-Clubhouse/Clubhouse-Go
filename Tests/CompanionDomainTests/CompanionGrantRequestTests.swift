@@ -188,7 +188,7 @@ private func ask(_ id: String = "grant_ask", at seconds: TimeInterval = 60) -> C
         let (store, _) = makeStore([request], dispatcher: dispatcherAgent)
         let item = store.attentionItems(now: now).first
         #expect(item?.grantRequest == request && item?.agent.id == dispatcherAgent.id && item?.projectName == CompanionDispatcher.name)
-        #expect(store.dispatcherNeedsYouCount == 1 && store.needsYouCount == 1)
+        #expect(store.needsYouCount == 1)
         #expect(store.grantRequests(for: dispatcherAgent.id, now: now) == [request])
     }
 
