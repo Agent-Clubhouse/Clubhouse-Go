@@ -342,6 +342,20 @@ struct CompanionImageThumbnail: View {
         width > 0 && height > 0 && width <= maximumPixels / height
     }
 
+    /// The first frame, scaled down and turned upright. Reads the declared size first, and decodes only images
+    /// within the size policy.
+    nonisolated static func downsampled(_ source: CGImageSource, maxPixelSize: Int, maximumPixels: Int = maximumPixels) -> CGImage? {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              dimensionsAllowed(width: width, height: height, maximumPixels: maximumPixels) else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+        ] as CFDictionary)
+    }
+
     nonisolated static func decode(_ data: Data, maxPixelSize: Int) -> UIImage? {
         decode(data, maxPixelSize: maxPixelSize, maximumPixels: maximumPixels)
     }
@@ -349,17 +363,8 @@ struct CompanionImageThumbnail: View {
     nonisolated static func decode(_ data: Data, maxPixelSize: Int, maximumPixels: Int) -> UIImage? {
         // Animated GIFs keep their frames (#1031); everything else stays a single downsampled frame.
         if let animated = CompanionAnimatedImage.decode(data, maxPixelSize: maxPixelSize) { return animated }
-        // Read the declared size first and decode only images within the size policy.
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? Int,
-              let height = properties[kCGImagePropertyPixelHeight] as? Int,
-              dimensionsAllowed(width: width, height: height, maximumPixels: maximumPixels),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
-              ] as CFDictionary) else { return nil }
+              let image = downsampled(source, maxPixelSize: maxPixelSize, maximumPixels: maximumPixels) else { return nil }
         return CompanionAnimatedImage.still(image, from: data)
     }
 }

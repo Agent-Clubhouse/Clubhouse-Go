@@ -14,8 +14,7 @@ import Testing
         #expect(provider.cells.isEmpty && !provider.autoEligible)
         let quota = try #require(provider.quota)
         #expect(quota.buckets.count == 4)
-        #expect(quota.bucketGroups.map(\.name) == ["Gemini Models", "Claude and GPT models"])
-        #expect(quota.bucketGroups.map { $0.buckets.count } == [3, 1])
+        #expect(quota.buckets.map(\.groupText) == ["Gemini Models", "Gemini Models", "Gemini Models", "Claude and GPT models"])
         #expect(quota.buckets.map(\.window) == ["weekly", "daily", "hourly", "rolling_moon"])
         #expect(quota.buckets.first?.reading.usedPercent == 4)
         #expect(quota.buckets.first?.models == ["gemini"])
@@ -44,7 +43,6 @@ import Testing
             .object([:]), .null, .object(["group": .null, "bucket": .null, "window": .null, "usedPercent": .null, "resetsAt": .null])
         ])])))
         #expect(q.buckets.count == 3)
-        #expect(q.bucketGroups.count == 1)
         for b in q.buckets {
             #expect(b.groupText == "Unknown group" && b.bucketText == "Unknown bucket" && b.windowText == "Unknown window")
             #expect(b.usedText(now: now) == "unknown")
@@ -53,7 +51,7 @@ import Testing
             var raw: [String: AnnexJSON] = ["state": .string("unknown")]
             raw["buckets"] = buckets
             let missing = try #require(CompanionHelperQuota(json: .object(raw)))
-            #expect(missing.buckets.isEmpty && missing.bucketGroups.isEmpty)
+            #expect(missing.buckets.isEmpty)
         }
     }
 

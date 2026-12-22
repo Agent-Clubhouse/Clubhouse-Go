@@ -29,15 +29,8 @@ import SwiftUI
     static var frozen: ((Bool) -> Void)?
 }
 
-private nonisolated struct CompanionHomeBuildCountingKey: EnvironmentKey {
-    static let defaultValue = false
-}
-
 extension EnvironmentValues {
     /// Only Home enables this value; no Release environment API or scroll tracking.
-    var companionHomeBuildCounting: Bool {
-        get { self[CompanionHomeBuildCountingKey.self] }
-        set { self[CompanionHomeBuildCountingKey.self] = newValue }
-    }
+    @Entry var companionHomeBuildCounting: Bool = false
 }
 #endif

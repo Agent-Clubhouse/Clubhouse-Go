@@ -29,7 +29,7 @@ struct CompanionZIPListingView: View {
                             Image(systemName: entry.isDirectory ? "folder" : "doc").accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(verbatim: entry.name).font(.callout.monospaced()).textSelection(.enabled)
-                                Text("\(ByteCountFormatter.string(fromByteCount: entry.uncompressedSize, countStyle: .file)) • \(ByteCountFormatter.string(fromByteCount: entry.compressedSize, countStyle: .file)) compressed")
+                                Text("\(CompanionContent.byteLabel(entry.uncompressedSize)) • \(CompanionContent.byteLabel(entry.compressedSize)) compressed")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                         }

@@ -165,7 +165,7 @@ import WebKit
         waiter.cancel()
         let waited = await waiter.value
         XCTAssertNil(waited)
-        XCTAssertLessThan(cancelled.duration(to: .now), .seconds(1), "Cancellation must not wait out the 20-second bound")
+        XCTAssertLessThan(cancelled.duration(to: .now), .seconds(1), "Cancellation must not wait out the lease bound")
     }
     func testRevisionBumpDuringTheWaitExitsWithoutTakingTheNewLease() async throws {
         let box = PipelineStateBox()
@@ -200,7 +200,7 @@ import WebKit
                 }, render: { _, _, _ in
                     renders += 1
                     return renders == 1 ? nil : Data([7])
-                })
+                }, renderAttempts: 1)
         }
         let revision = state.revision
         let first = await request()
@@ -282,6 +282,108 @@ import WebKit
         XCTAssertNotNil(current)
         XCTAssertEqual(CompanionHTMLThumbnail.cache[CompanionHTMLThumbnail.key(path: bPath, source: bSource, dark: false)], current)
     }
+    func testTimedOutRenderRetriesUnderTheSameRequest() async {
+        let box = PipelineStateBox()
+        var reads = 0, renders = 0
+        let result = await box.load(revision: box.state.revision, read: { reads += 1; return box.card },
+                                    render: { renders += 1; return renders == 1 ? nil : Data([7]) })
+        XCTAssertEqual(result, Data([7]))
+        XCTAssertEqual(renders, 2)
+        XCTAssertEqual(reads, 1, "A retry reuses the source already read")
+        XCTAssertEqual(box.state.cachedSnapshot(for: box.key), Data([7]))
+    }
+    func testRenderRetriesAreBoundedByCountAndWindow() async {
+        for (window, expected) in [(Duration.seconds(20), 3), (Duration.zero, 1)] {
+            let box = PipelineStateBox()
+            var renders = 0
+            let result = await box.load(revision: box.state.revision, read: { box.card },
+                                        render: { renders += 1; return nil }, retryWindow: window)
+            XCTAssertNil(result)
+            XCTAssertEqual(renders, expected)
+            XCTAssertTrue(box.state.ready.isEmpty)
+            XCTAssertNotNil(box.state.begin(box.key), "Exhausted retries must release the lease")
+        }
+    }
+    func testLosingOwnershipOrForegroundStopsRenderRetries() async {
+        enum Loss: CaseIterable { case invalidated, rescoped, stale, takenOver, takenOverAndClosed, alreadyForeground }
+        for loss in Loss.allCases {
+            let box = PipelineStateBox()
+            var renders = 0
+            var current = true
+            var epoch: Int? = loss == .alreadyForeground ? nil : 0
+            let result = await box.load(revision: box.state.revision, read: { box.card }, render: {
+                renders += 1
+                switch loss {
+                case .invalidated: box.state.invalidate([box.key])
+                case .rescoped: box.state.activate("replacement")
+                case .stale: current = false
+                case .takenOver: epoch = nil
+                case .takenOverAndClosed: epoch = 1
+                case .alreadyForeground: break
+                }
+                return nil
+            }, isCurrent: { current }, foregroundEpoch: { epoch })
+            XCTAssertNil(result)
+            XCTAssertEqual(renders, 1, "\(loss)")
+        }
+    }
+    func testCancellationDuringTheRetryDelayReturnsPromptly() async throws {
+        let box = PipelineStateBox()
+        let rendered = expectation(description: "First attempt timed out")
+        var renders = 0
+        let revision = box.state.revision
+        let request = Task {
+            await box.load(revision: revision, read: { box.card },
+                           render: { renders += 1; rendered.fulfill(); return nil }, retryDelay: .seconds(30))
+        }
+        await fulfillment(of: [rendered], timeout: 5)
+        let cancelled = ContinuousClock.now
+        request.cancel()
+        let result = await request.value
+        XCTAssertNil(result)
+        XCTAssertLessThan(cancelled.duration(to: .now), .seconds(5))
+        XCTAssertEqual(renders, 1)
+    }
+    func testForegroundAdmissionChangesTheIdleEpoch() throws {
+        let before = try XCTUnwrap(CompanionHTMLThumbnail.idleForegroundEpoch)
+        let foreground = CompanionHTMLSandbox.Coordinator(stopped: { XCTFail($0) })
+        let view = CompanionHTMLSandbox.makeWebView(coordinator: foreground)
+        defer { foreground.retire(); withExtendedLifetime(view) {} }
+        XCTAssertNil(CompanionHTMLThumbnail.idleForegroundEpoch)
+        foreground.retire()
+        let after = try XCTUnwrap(CompanionHTMLThumbnail.idleForegroundEpoch)
+        XCTAssertNotEqual(before, after)
+    }
+    func testSlowWebKitStartDoesNotConsumeTheRenderBudget() async {
+        // Withholds the load past the full render budget (4 s) so the served-wait loop actually waits
+        // on launchTimeout, then serves and renders — proving the render timer starts after served.
+        var delayedLoad: Task<Void, Never>?
+        defer { delayedLoad?.cancel() }
+        let snapshot = await CompanionHTMLThumbnail.render(path: "cold-" + UUID().uuidString, source: "<p>Cold</p>",
+            dark: false, timeout: 4, launchTimeout: 30, afterAdmission: { coordinator in
+                let view = coordinator.webView
+                coordinator.webView = nil
+                delayedLoad = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(4500))
+                    guard !Task.isCancelled, !coordinator.retired, let view else { return }
+                    coordinator.webView = view
+                    coordinator.update(source: "<p>Cold served</p>")
+                }
+            })
+        XCTAssertNotNil(snapshot)
+    }
+    func testWebKitThatNeverServesStopsAtTheLaunchBound() async {
+        let started = ContinuousClock.now
+        var hung: CompanionHTMLSandbox.Coordinator?
+        let snapshot = await CompanionHTMLThumbnail.render(path: "hung-" + UUID().uuidString, source: "<p>Hung</p>",
+            dark: false, timeout: 60, launchTimeout: 0.3, afterAdmission: { coordinator in
+                hung = coordinator
+                coordinator.webView = nil // The pending load finds no view, so the document is never requested.
+            })
+        XCTAssertNil(snapshot)
+        XCTAssertEqual(hung?.retired, true)
+        XCTAssertLessThan(started.duration(to: .now), .seconds(20), "The render budget must not extend a hung launch")
+    }
     private func eventually(_ predicate: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(2)
         while Date() < deadline {
@@ -307,10 +409,14 @@ import WebKit
     var card: CompanionContent { CompanionContent(kind: "text", name: reference.label, mimeType: "text/html", text: "<p>Card</p>") }
     init() { state.activate("fixture") }
     func load(revision: Int, read: @escaping @MainActor () async -> CompanionContent?,
-              render: @escaping @MainActor () async -> Data? = { Data([7]) }) async -> Data? {
+              render: @escaping @MainActor () async -> Data? = { Data([7]) },
+              isCurrent: @escaping @MainActor () -> Bool = { true },
+              retryDelay: Duration = .milliseconds(10), retryWindow: Duration = .seconds(20),
+              foregroundEpoch: @escaping @MainActor () -> Int? = { 0 }) async -> Data? {
         await CompanionHTMLThumbnailRequestPipeline.load(reference: reference, dark: false, scope: "fixture",
             state: Binding(get: { self.state }, set: { self.state = $0 }), revision: revision,
-            isCurrent: { true }, read: read, render: { _, _, _ in await render() })
+            isCurrent: isCurrent, read: read, render: { _, _, _ in await render() },
+            retryDelay: retryDelay, retryWindow: retryWindow, foregroundEpoch: foregroundEpoch)
     }
 }
 

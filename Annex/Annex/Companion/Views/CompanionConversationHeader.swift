@@ -289,9 +289,6 @@ struct CompanionConversationUsageSheet: View {
 
     private var agent: CompanionAgent? { store.agent(for: target) }
     private var scope: CompanionAgentPlanLimitsScope { .init(target: target, agent: agent) }
-    private func tokens(_ count: Int) -> String {
-        count.formatted(.number.notation(.compactName)).lowercased()
-    }
 
     var body: some View {
         NavigationStack {
@@ -303,7 +300,7 @@ struct CompanionConversationUsageSheet: View {
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 6) {
                             if let usage = agent?.contextUsage {
-                                Text("\(tokens(usage.used)) of \(tokens(usage.size)) tokens")
+                                Text("\(CompanionContextUsage.tokenLabel(usage.used)) of \(CompanionContextUsage.tokenLabel(usage.size)) tokens")
                                     .font(.headline).monospacedDigit()
                                     .accessibilityIdentifier("companion-context-token-count")
                             } else {

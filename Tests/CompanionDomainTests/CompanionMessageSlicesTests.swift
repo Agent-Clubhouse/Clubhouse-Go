@@ -246,4 +246,13 @@ import Testing
             #expect((before.hiddenCount > 0) == (after.hiddenCount > 0))
         }
     }
+    @Test func respelledTimelineEntryIsNeverTreatedAsUnchanged() {
+        let nfc = "caf\u{00E9}", nfd = "cafe\u{0301}"
+        let before = CompanionTimelineItem.message(CompanionMessage(id: "m", role: .user, text: nfc))
+        let after = CompanionTimelineItem.message(CompanionMessage(id: "m", role: .user, text: nfd))
+        let rows = (CompanionTimelineEntry.row(.item(before)), CompanionTimelineEntry.row(.item(after)))
+        #expect(rows.0 == rows.1)
+        #expect(!rows.0.hasRawEqualFileInputs(to: rows.1))
+        #expect(rows.0.hasRawEqualFileInputs(to: CompanionTimelineEntry.row(.item(before))))
+    }
 }

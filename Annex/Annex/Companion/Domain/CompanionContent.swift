@@ -1,7 +1,7 @@
 import Foundation
 
 /// Values name content on the paired desktop. They are never URLs to load on iOS.
-enum CompanionContentReference: Hashable, Sendable, Identifiable {
+nonisolated enum CompanionContentReference: Hashable, Sendable, Identifiable {
     case image(String)
     case file(String)
     /// A Markdown href, resolved only after a tap; code-span paths stay literal.
@@ -234,11 +234,6 @@ enum CompanionContentReference: Hashable, Sendable, Identifiable {
         }
         return "Rich previews aren't available from \(hostName). Check Settings > Agents & providers > Rich chat content on your computer, and update Clubhouse if needed."
     }
-    /// While rich previews are unavailable, one hint replaces every link, under the latest eligible row.
-    static func hintRowID(in rows: [CompanionTimelineRow], richContentAvailable: Bool) -> String? {
-        guard !richContentAvailable else { return nil }
-        return rows.last { !offered(references(in: $0), richContentAvailable: true).isEmpty }?.id
-    }
     private static func unique(_ references: [Self]) -> [Self] {
         Array(Set(references)).sorted { $0.id < $1.id }
     }
@@ -354,9 +349,17 @@ nonisolated final class CompanionContentReferenceCache: @unchecked Sendable {
     }
 }
 
+extension CompanionContentReference {
+    /// While rich previews are unavailable, one hint replaces every link, under the latest eligible row.
+    static func hintRowID(in rows: [CompanionTimelineRow], richContentAvailable: Bool) -> String? {
+        guard !richContentAvailable else { return nil }
+        return rows.last { !offered(references(in: $0), richContentAvailable: true).isEmpty }?.id
+    }
+}
+
 /// One chat snapshot's content eligibility hints, for either a current or archived conversation.
 /// The desktop still resolves and authorizes every path, symlinks included, and may refuse it.
-struct CompanionContentRoots: Hashable, Sendable {
+nonisolated struct CompanionContentRoots: Hashable, Sendable {
     var paths: [String] = []
     /// A Windows desktop (`ptyHost.platform == "win32"`): `/` and `\` are both separators and case doesn't matter.
     var windows = false
@@ -415,7 +418,7 @@ struct CompanionContent: Sendable {
         if truncated { return [loaded.map { "\($0) loaded" }, total.map { "\($0) total" }, "Partial preview"].compactMap { $0 }.joined(separator: " • ") }
         return total ?? loaded.map { "\($0) preview" } ?? "Size unavailable"
     }
-    static func byteLabel(_ count: Int) -> String {
+    static func byteLabel(_ count: some BinaryInteger) -> String {
         ByteCountFormatter.string(fromByteCount: Int64(count), countStyle: .file)
     }
 

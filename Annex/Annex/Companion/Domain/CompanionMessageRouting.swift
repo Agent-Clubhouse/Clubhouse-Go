@@ -5,12 +5,12 @@ import ClubhouseTransport
 #endif
 
 /// Desktop message-routing.ts. Compute at the message boundary, never from a SwiftUI body.
-enum CompanionMessageDisplay: Sendable, Equatable {
+nonisolated enum CompanionMessageDisplay: Sendable, Equatable {
     case you(String)
     case others([CompanionRoutedMessagePart])
 }
 
-enum CompanionMessageRouting {
+nonisolated enum CompanionMessageRouting {
     private static let sectionHeader = pattern(#"^(\d+) updates, oldest first:\n\n"#)
     private static let clubhouse = pattern(#"^\[Clubhouse\] "#)
     private static let helper = pattern(#"^\[FROM HELPER:([^\]]+?) \(([^)\]]+)\)\] "#)

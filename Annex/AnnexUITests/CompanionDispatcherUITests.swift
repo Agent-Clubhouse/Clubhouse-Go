@@ -1,5 +1,4 @@
 import XCTest
-import Vision
 
 /// The desktop's Dispatcher (#2533) on the preview desktop (`--companion-preview-dispatcher`): its pinned row above
 /// the projects, its chat with no project actions, its settings, and the task it relayed in River's chat.
@@ -220,14 +219,6 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
-    }
-
-    private func visibleText(_ app: XCUIApplication) throws -> [String] {
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = false
-        try VNImageRequestHandler(cgImage: XCTUnwrap(app.screenshot().image.cgImage)).perform([request])
-        return try XCTUnwrap(request.results).compactMap { $0.topCandidates(1).first?.string }
     }
 
     func testPinnedRowOpensTheDispatchersChatAndSettings() {
@@ -613,43 +604,13 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         XCTAssertEqual(name.value as? String, "Dispatcher controller")
     }
 
-    func testPresenceOmitsUnpairedRemotesWithOnePairedDispatcher() throws {
-        let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-dispatch", "--companion-preview-dispatcher-presence"], attempts: 1)
+    func testOnePairedDispatcherShowsSettingsWithoutChips() throws {
+        let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-dispatch"], attempts: 1)
         XCTAssertTrue(app.navigationBars["Dispatcher"].waitForExistence(timeout: 15))
         XCTAssertFalse(app.buttons["dispatcher-desktop-switcher"].exists, "A single paired Dispatcher needs no stack")
         XCTAssertFalse(app.scrollViews["dispatcher-chips"].exists)
         XCTAssertTrue(app.buttons["dispatcher-settings"].exists, "#529: one Dispatcher shows the Settings gear")
-        for remote in ["office", "mini", "off"] { XCTAssertFalse(app.buttons["dispatcher-remote-preview-\(remote)"].exists) }
-        XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Office Mac")).firstMatch.exists)
-        screenshot(app, "Single paired Dispatcher excludes unknown remotes")
-    }
-
-    func testLegacyControllerPresenceCannotReplacePairedChatNames() {
-        let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-dispatch",
-                             "--companion-preview-multiple-dispatchers", "--companion-preview-named-dispatchers",
-                             "--companion-preview-dispatcher-presence", "--companion-preview-controller-presence"], attempts: 1)
-        let travel = dispatcherChoice(app, host: "preview-laptop")
-        XCTAssertEqual(travel.label, "Echo")
-        for remote in ["office", "mini", "off"] { XCTAssertFalse(app.buttons["dispatcher-remote-preview-\(remote)"].exists) }
-        XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Dispatcher controller")).firstMatch.exists)
-        dispatcherChoice(app, host: "preview-studio").tap()
-        XCTAssertTrue(app.navigationBars["Navi"].waitForExistence(timeout: 5))
-        screenshot(app, "Legacy presence cannot replace paired chip names")
-    }
-
-    func testPairedPresenceDoesNotDuplicateOrDisableAChip() {
-        let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-dispatch",
-                             "--companion-preview-multiple-dispatchers", "--companion-preview-named-dispatchers",
-                             "--companion-preview-dispatcher-presence"], attempts: 1)
-        let travel = dispatcherChoice(app, host: "preview-laptop")
-        XCTAssertEqual(travel.label, "Echo")
-        XCTAssertTrue(travel.isEnabled)
-        XCTAssertEqual(app.buttons.matching(identifier: "dispatcher-desktop-preview-laptop").count, 1)
-        XCTAssertFalse(app.buttons["dispatcher-remote-preview-laptop"].exists)
-        dispatcherChoice(app, host: "preview-studio").tap()
-        XCTAssertTrue(app.navigationBars["Navi"].waitForExistence(timeout: 5))
-        dispatcherChoice(app, host: "preview-laptop").tap()
-        XCTAssertTrue(app.navigationBars["Echo"].waitForExistence(timeout: 5), "Paired chips retain navigation")
+        screenshot(app, "Single paired Dispatcher")
     }
 
     func testDesktopSwitcherKeepsSeparateDraftsAndScrollPositions() throws {

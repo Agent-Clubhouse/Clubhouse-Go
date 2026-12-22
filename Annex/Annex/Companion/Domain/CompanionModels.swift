@@ -17,63 +17,6 @@ struct CompanionProjectTarget: Hashable, Sendable, Identifiable {
     var id: Self { self }
 }
 
-/// One vocabulary for paired desktops and read-only Dispatcher presence. Presentation never grants authority.
-enum CompanionMachineState: Equatable, Sendable {
-    case connected, working, asleep, offline, turnedOff, connecting, reconnecting, unknown
-
-    init(presenceState: String) {
-        switch presenceState {
-        case "online": self = .connected
-        case "working": self = .working
-        case "asleep": self = .asleep
-        case "offline": self = .offline
-        case "off": self = .turnedOff
-        case "connecting": self = .connecting
-        case "reconnecting": self = .reconnecting
-        default: self = .unknown
-        }
-    }
-
-    var label: String {
-        switch self {
-        case .connected: "Connected"
-        case .working: "Working"
-        case .asleep: "Asleep"
-        case .offline: "Offline"
-        case .turnedOff: "Turned off"
-        // A first connection cannot truthfully be called a reconnection.
-        case .connecting: "Connecting"
-        case .reconnecting: "Reconnecting"
-        case .unknown: "Unknown"
-        }
-    }
-
-    var symbol: String? {
-        switch self {
-        case .connected, .connecting, .reconnecting: nil
-        case .working: "gearshape.2"
-        case .asleep: "moon"
-        case .offline: "wifi.slash"
-        case .turnedOff: "power"
-        case .unknown: "questionmark.circle"
-        }
-    }
-
-}
-
-struct CompanionMachineStatePresentation: Equatable, Sendable {
-    static let unreachableFromPhone = "Can't reach from this device"
-    let label: String
-    let symbol: String?
-    let detail: String
-
-    /// Native menu subtitles truncate long or extra lines. Use a short, complete warning there.
-    /// Keep the full wording in `detail` for accessibility and other presentation surfaces.
-    var menuDetail: String {
-        detail.replacingOccurrences(of: Self.unreachableFromPhone, with: "Can't reach")
-    }
-}
-
 enum CompanionConnection: Equatable, Sendable {
     case offline
     case connecting
@@ -83,15 +26,21 @@ enum CompanionConnection: Equatable, Sendable {
     case failed(String)
 
     var canOperate: Bool { self == .connected }
-    var machineState: CompanionMachineState {
+    var label: String {
         switch self {
-        case .offline, .failed: .offline
-        case .connecting: .connecting
-        case .reconnecting, .synchronizing: .reconnecting
-        case .connected: .connected
+        case .offline, .failed: "Offline"
+        // A first connection cannot truthfully be called a reconnection.
+        case .connecting: "Connecting"
+        case .reconnecting, .synchronizing: "Reconnecting"
+        case .connected: "Connected"
         }
     }
-    var label: String { machineState.label }
+    var symbol: String? {
+        switch self {
+        case .offline, .failed: "wifi.slash"
+        case .connecting, .reconnecting, .synchronizing, .connected: nil
+        }
+    }
     /// The state as a sentence about one desktop, such as "Looking for Mac…".
     func sentence(hostName name: String) -> String {
         switch self {
@@ -123,8 +72,9 @@ struct CompanionHost: Identifiable, Sendable, Equatable {
     var name: String
     var endpoint: String
     var connection: CompanionConnection { didSet { catalogRefreshFailed = false } }
-    /// The `.failed` connection is only a failed catalog refresh: the desktop's connection is still live and can serve
-    /// chat history. Any later connection change clears it, so it never outlives the failure that set it.
+    /// The last catalog refresh failed on a live connection. With a loaded catalog the host stays `.connected` on its
+    /// last-known rows (#1349); before any has loaded, or when the desktop refused this pairing, it is `.failed`. A retry
+    /// is scheduled except after a refusal. A successful refresh or any connection change clears it.
     var catalogRefreshFailed = false
     /// When this computer was last reachable: set as a live connection ends, or from another computer's presence
     /// report while this one is away. Not updated while connected, so it never churns the host's observers.
@@ -225,9 +175,6 @@ struct CompanionHost: Identifiable, Sendable, Equatable {
     /// never sorts, pins, idles or spawns like a project.
     var dispatcher: CompanionDispatcher?
     var dispatcherPresence: CompanionDispatcherPresence?
-    /// Local receipt time of the entire report, not the remote's offline-only lastSeen.
-    var dispatcherPresenceReceivedAt: Date?
-    var dispatcherPresenceError: String?
 
     /// The snapshot's chosen chat identity, with settings supplying any later rename.
     var dispatcherAgent: CompanionAgent? {
@@ -259,11 +206,9 @@ struct CompanionHost: Identifiable, Sendable, Equatable {
 /// It shows as a pinned row above the projects while it's on.
 struct CompanionDispatcher: Sendable, Equatable {
     static let name = "Dispatcher"
-    static let controllerName = "Dispatcher controller"
-    nonisolated static func chatDisplayName(_ value: String?, fromPresence: Bool = false) -> String {
+    nonisolated static func chatDisplayName(_ value: String?) -> String {
         let name = value ?? ""
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty || (fromPresence && trimmed == controllerName) ? Self.name : name
+        return name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Self.name : name
     }
     static let defaultProjectID = "__dispatcher__"
     /// The desktop's Settings › Dispatcher notes.
@@ -491,13 +436,15 @@ struct CompanionAgent: Identifiable, Sendable, Equatable {
 }
 
 /// How full an agent's context window is (`usage.context`).
-struct CompanionContextUsage: Sendable, Equatable {
+nonisolated struct CompanionContextUsage: Sendable, Equatable {
     var used: Int
     var size: Int
     /// The usage event's own time. Older transcripts may omit it; never substitute local receipt or activity time.
     var reportedAt: Date? = nil
     /// Rounded, capped at 100 (`chatUsage`). Nil without a window size.
     var percent: Int? { size > 0 ? min(100, Int((Double(used) / Double(size) * 100).rounded())) : nil }
+    /// A short token count, such as "128k".
+    static func tokenLabel(_ count: Int) -> String { count.formatted(.number.notation(.compactName)).lowercased() }
 }
 
 /// The desktop's `AgentDetailedStatus`: its state (`needs_permission`, `tool_error`…), message, tool and when it began.
@@ -549,7 +496,7 @@ struct CompanionProvider: Identifiable, Sendable, Equatable {
     var name: String
 }
 
-struct CompanionCapabilities: OptionSet, Sendable, Equatable {
+nonisolated struct CompanionCapabilities: OptionSet, Sendable, Equatable {
     let rawValue: Int
     static let chat = Self(rawValue: 1 << 0)
     static let steer = Self(rawValue: 1 << 1)
@@ -566,7 +513,7 @@ struct CompanionCapabilities: OptionSet, Sendable, Equatable {
 }
 
 /// Image bytes held on the phone. Compared by identity, so timeline diffs never compare megabytes.
-final class CompanionImageBytes: Sendable, Hashable {
+nonisolated final class CompanionImageBytes: Sendable, Hashable {
     // ARC-only teardown; reviewed in docs/isolated-deinit.md.
     nonisolated deinit {}
     let data: Data
@@ -584,13 +531,13 @@ struct CompanionImageAttachment: Identifiable, Sendable, Equatable {
     var height: Int
 }
 
-enum CompanionImageLimits {
+nonisolated enum CompanionImageLimits {
     /// The wire maximum for `chat.send.attachmentIds`, whatever a desktop advertises.
     static let maximumPerMessage = 10
 }
 
 /// An image in a user message. The phone keeps its own copy of what it sent; the desktop's echo adds a `mediaRef`.
-struct CompanionMessageImage: Identifiable, Sendable, Equatable {
+nonisolated struct CompanionMessageImage: Identifiable, Sendable, Equatable {
     var id: String
     var mimeType: String?
     var mediaRef: String?
@@ -601,7 +548,7 @@ struct CompanionMessageImage: Identifiable, Sendable, Equatable {
     var local: CompanionImageBytes?
 }
 
-struct CompanionMessage: Identifiable, Sendable, Equatable {
+nonisolated struct CompanionMessage: Identifiable, Sendable, Equatable {
     enum QueueState: String, Sendable { case queued, dispatching, delivered, failed, removed, submitted }
     enum Role: String, Sendable { case user, assistant, system }
     enum Delivery: Equatable, Sendable {
@@ -706,21 +653,32 @@ struct CompanionMessage: Identifiable, Sendable, Equatable {
     }
     var images: [CompanionMessageImage] = []
 
-    /// Exact raw UTF-8 comparison of message text and routed parts so canonically equivalent
-    /// but byte-distinct file targets (e.g. NFC vs NFD paths) never compare equal across
-    /// cached/equatable rows (#1229).
+    /// Exact raw UTF-8 comparison of displayed, copied and file-target text so canonically equivalent
+    /// but byte-distinct values (e.g. NFC vs NFD) never compare equal across cached/equatable rows
+    /// (#1229, #1287). Callers pair it with `==`.
     func hasRawEqualFileInputs(to other: Self) -> Bool {
         guard CompanionRawPath.sameUTF8(text, other.text),
-              routed.count == other.routed.count else { return false }
+              CompanionRawPath.sameUTF8(subagentID ?? "", other.subagentID ?? ""),
+              routed.count == other.routed.count,
+              images.count == other.images.count else { return false }
         for (lhs, rhs) in zip(routed, other.routed) {
-            guard CompanionRawPath.sameUTF8(lhs.text, rhs.text) else { return false }
+            guard CompanionRawPath.sameUTF8(lhs.text, rhs.text),
+                  CompanionRawPath.sameUTF8(lhs.sender?.name ?? "", rhs.sender?.name ?? "") else { return false }
         }
-        return true
+        for (lhs, rhs) in zip(images, other.images) {
+            guard CompanionRawPath.sameUTF8(lhs.name ?? "", rhs.name ?? "") else { return false }
+        }
+        switch (delivery, other.delivery) {
+        case (.failed(let lhs), .failed(let rhs)), (.uncertain(let lhs), .uncertain(let rhs)):
+            return CompanionRawPath.sameUTF8(lhs, rhs)
+        default:
+            return true
+        }
     }
 }
 
 /// One desktop `RoutedMessagePart`. Each part keeps its own sender, caption and bubble.
-struct CompanionRoutedMessagePart: Sendable, Equatable {
+nonisolated struct CompanionRoutedMessagePart: Sendable, Equatable {
     struct Sender: Sendable, Equatable {
         var agentID: String?
         var name: String
@@ -746,7 +704,7 @@ struct CompanionRoutedMessagePart: Sendable, Equatable {
     }
 }
 
-struct CompanionTool: Identifiable, Sendable, Equatable {
+nonisolated struct CompanionTool: Identifiable, Sendable, Equatable {
     enum State: String, Sendable { case running, completed, failed }
     /// The desktop's `ToolKind`. Older desktops don't send one.
     enum Kind: String, Sendable {
@@ -798,10 +756,14 @@ struct CompanionTool: Identifiable, Sendable, Equatable {
         guard let kind, kind.isReadOnly else { return false }
         return state != .failed && !awaitsApproval && !hasChanges && images.isEmpty
     }
-    /// Exact raw UTF-8 comparison of fields that can supply raw file targets (`output` and `images`),
-    /// avoiding Swift canonical Unicode equivalence conflating distinct file paths (Refs #1241).
+    /// Exact raw UTF-8 comparison of displayed and copied text and of fields that can supply raw file
+    /// targets (`output` and `images`), avoiding Swift canonical Unicode equivalence (Refs #1241, #1287).
     func hasRawEqualFileInputs(to other: Self) -> Bool {
         guard CompanionRawPath.sameUTF8(output ?? "", other.output ?? ""),
+              CompanionRawPath.sameUTF8(summary, other.summary),
+              CompanionRawPath.sameUTF8(name, other.name),
+              CompanionRawPath.sameUTF8(location ?? "", other.location ?? ""),
+              CompanionRawPath.sameUTF8(subagentID ?? "", other.subagentID ?? ""),
               images.count == other.images.count else { return false }
         for (lhs, rhs) in zip(images, other.images) {
             guard CompanionRawPath.sameUTF8(lhs.id, rhs.id) else { return false }
@@ -810,7 +772,7 @@ struct CompanionTool: Identifiable, Sendable, Equatable {
     }
 }
 
-struct CompanionApproval: Identifiable, Sendable, Equatable {
+nonisolated struct CompanionApproval: Identifiable, Sendable, Equatable {
     enum Resolution: Equatable, Sendable { case pending, submitting, allowed, denied, expired, cancelled, uncertain }
     var id: String
     var toolName: String
@@ -842,9 +804,22 @@ struct CompanionApproval: Identifiable, Sendable, Equatable {
     nonisolated var displaySummary: String? {
         summary != displayTitle && summary != toolName ? summary : nil
     }
+    /// Exact raw UTF-8 comparison of the request's titles, details and option wording (Refs #1287).
+    func hasRawEqualFileInputs(to other: Self) -> Bool {
+        guard CompanionRawPath.sameUTF8(toolName, other.toolName),
+              CompanionRawPath.sameUTF8(summary, other.summary),
+              CompanionRawPath.sameUTF8(title ?? "", other.title ?? ""),
+              CompanionRawPath.sameUTF8(detail ?? "", other.detail ?? ""),
+              options.count == other.options.count else { return false }
+        for (lhs, rhs) in zip(options, other.options) {
+            guard CompanionRawPath.sameUTF8(lhs.label, rhs.label),
+                  CompanionRawPath.sameUTF8(lhs.scope ?? "", rhs.scope ?? "") else { return false }
+        }
+        return true
+    }
 }
 
-struct CompanionApprovalOption: Identifiable, Sendable, Equatable {
+nonisolated struct CompanionApprovalOption: Identifiable, Sendable, Equatable {
     enum Kind: String, Sendable {
         case allowOnce, rejectOnce, cancelTurn
         /// Lasting changes. Older desktops refuse them from a phone (`persistent_approval_not_supported`).
@@ -866,7 +841,7 @@ struct CompanionApprovalOption: Identifiable, Sendable, Equatable {
     var allows: Bool { kind == .allowOnce || kind == .allowSession || kind == .allowAlways }
 }
 
-struct CompanionQuestion: Identifiable, Sendable, Equatable {
+nonisolated struct CompanionQuestion: Identifiable, Sendable, Equatable {
     struct Prompt: Identifiable, Sendable, Equatable {
         struct Option: Identifiable, Sendable, Equatable { var id: String; var label: String; var detail: String? }
         var id: String
@@ -896,7 +871,7 @@ enum CompanionAnswer: Sendable, Equatable {
 
 /// A voice call's card in the Dispatcher chat: the desktop's `voice_call_summary` notice, display only. One card per call: a
 /// later notice for the same call replaces it where it stands (#1033).
-struct CompanionVoiceCallCard: Sendable, Equatable {
+nonisolated struct CompanionVoiceCallCard: Sendable, Equatable {
     var callID: String
     var title: String
     /// `pending`, `written` or `unavailable`; anything else reads as pending, as on the desktop.
@@ -911,7 +886,7 @@ struct CompanionVoiceCallCard: Sendable, Equatable {
     var isWritten: Bool { state == "written" && summary?.isEmpty == false }
 }
 
-enum CompanionTimelineItem: Identifiable, Sendable, Equatable {
+nonisolated enum CompanionTimelineItem: Identifiable, Sendable, Equatable {
     case message(CompanionMessage)
     case tool(CompanionTool)
     case approval(CompanionApproval)
@@ -927,6 +902,27 @@ enum CompanionTimelineItem: Identifiable, Sendable, Equatable {
         case .question(let value): "question:\(value.id)"
         case .notice(let id, _): "notice:\(id)"
         case .voiceCall(let card): "voice-call:\(card.callID)"
+        }
+    }
+
+    /// Exact raw UTF-8 comparison of an item's displayed text (Refs #1287). Callers pair it with `==`.
+    func hasRawEqualFileInputs(to other: Self) -> Bool {
+        switch (self, other) {
+        case (.message(let a), .message(let b)): return a.hasRawEqualFileInputs(to: b)
+        case (.tool(let a), .tool(let b)): return a.hasRawEqualFileInputs(to: b)
+        case (.approval(let a), .approval(let b)): return a.hasRawEqualFileInputs(to: b)
+        case (.question(let a), .question(let b)):
+            guard a.prompts.count == b.prompts.count else { return false }
+            return zip(a.prompts, b.prompts).allSatisfy { lhs, rhs in
+                CompanionRawPath.sameUTF8(lhs.text, rhs.text) && lhs.options.count == rhs.options.count
+                    && zip(lhs.options, rhs.options).allSatisfy {
+                        CompanionRawPath.sameUTF8($0.label, $1.label) && CompanionRawPath.sameUTF8($0.detail ?? "", $1.detail ?? "")
+                    }
+            }
+        case (.notice(_, let a), .notice(_, let b)): return CompanionRawPath.sameUTF8(a, b)
+        case (.voiceCall(let a), .voiceCall(let b)):
+            return CompanionRawPath.sameUTF8(a.title, b.title) && CompanionRawPath.sameUTF8(a.text, b.text)
+        default: return false
         }
     }
 }

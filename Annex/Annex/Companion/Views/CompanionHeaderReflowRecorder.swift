@@ -221,15 +221,8 @@ import UIKit
     }
 }
 
-private struct CompanionHeaderReflowRecorderKey: EnvironmentKey {
-    static let defaultValue: CompanionHeaderReflowRecorder? = nil
-}
-
 extension EnvironmentValues {
-    var headerReflowRecorder: CompanionHeaderReflowRecorder? {
-        get { self[CompanionHeaderReflowRecorderKey.self] }
-        set { self[CompanionHeaderReflowRecorderKey.self] = newValue }
-    }
+    @Entry var headerReflowRecorder: CompanionHeaderReflowRecorder? = nil
 }
 
 struct CompanionHeaderReflowProbe: View {

@@ -2125,7 +2125,7 @@ struct CompanionNeedsYouView: View {
         let unavailable = hosts.filter { !$0.connection.canOperate }
         if unavailable.count == 1 {
             let host = unavailable[0]
-            return "\(host.name) \(host.connection.presentation().label.lowercased())"
+            return "\(host.name) \(host.connection.label.lowercased())"
         }
         return unavailable.isEmpty ? nil : "\(unavailable.count) computers not connected"
     }

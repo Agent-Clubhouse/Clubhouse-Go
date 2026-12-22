@@ -4,7 +4,7 @@ import ClubhouseTransport
 #endif
 
 /// Exact source identity, retained even when the visible summary is shortened further for layout.
-struct CompanionEventReference: Sendable, Equatable, Identifiable {
+nonisolated struct CompanionEventReference: Sendable, Equatable, Identifiable {
     let sessionID: String
     let sequence: Int64
     let truncation: AnnexJSON?

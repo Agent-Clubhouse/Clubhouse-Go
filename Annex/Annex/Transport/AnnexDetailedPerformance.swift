@@ -271,7 +271,6 @@ nonisolated public struct AnnexDetailedPerformanceRecord: Codable, Sendable {
 /// Every discarded category is counted, including the all-critical saturation case.
 nonisolated public struct AnnexDetailedPerformanceBuffer: Sendable {
     public static let capacity = 256
-    public static let byteCapacity = 512 * 1_024
     public private(set) var pendingBytes = 0
     public enum Limits: Sendable { case standalone, main, transport }
     private let recordLimit: Int

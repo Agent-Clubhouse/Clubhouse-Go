@@ -161,12 +161,6 @@ struct CompanionHelperStartAlerts: ViewModifier {
     }
 }
 
-private struct CompanionHelperLabelsKey: EnvironmentKey {
-    static let defaultValue: [String: CompanionHelperRouting.Labels] = [:]
-}
 extension EnvironmentValues {
-    var companionHelperLabels: [String: CompanionHelperRouting.Labels] {
-        get { self[CompanionHelperLabelsKey.self] }
-        set { self[CompanionHelperLabelsKey.self] = newValue }
-    }
+    @Entry var companionHelperLabels: [String: CompanionHelperRouting.Labels] = [:]
 }

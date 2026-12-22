@@ -4,7 +4,6 @@ import SwiftUI
 struct CompanionDispatcherRecoveryView: View {
     @Bindable var store: CompanionStore
     let target: CompanionTarget
-    @Environment(\.dismiss) private var dismiss
 
     private var recovery: CompanionDispatcherRecovery? { store.dispatcherRecovery(for: target) }
     private var chatPrompt: CompanionDispatcherChatPrompt? {

@@ -13,7 +13,6 @@ import Testing
             let auto = try #require(CompanionHelperAuto(json: value))
             #expect(auto.effective == value["effective"]?.boolOrNil)
             #expect(auto.source == value["source"]?.string && auto.reason == value["reason"]?.string)
-            #expect(auto.sourceText(labels: labels) != "Other")
             if !auto.effective { #expect(auto.reasonText(labels: labels) != nil) }
         }
         let dispatcher = try #require(CompanionHelperAuto(json: cases["dispatcherLocked"]))

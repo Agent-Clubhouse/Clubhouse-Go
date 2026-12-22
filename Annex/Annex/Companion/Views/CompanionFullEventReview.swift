@@ -19,14 +19,8 @@ struct CompanionFullEventPresenter: Equatable {
         return left == right
     }
 }
-private struct CompanionFullEventPresenterKey: EnvironmentKey {
-    static let defaultValue: CompanionFullEventPresenter? = nil
-}
 extension EnvironmentValues {
-    var companionFullEventPresenter: CompanionFullEventPresenter? {
-        get { self[CompanionFullEventPresenterKey.self] }
-        set { self[CompanionFullEventPresenterKey.self] = newValue }
-    }
+    @Entry var companionFullEventPresenter: CompanionFullEventPresenter? = nil
 }
 
 struct CompanionFullEventButton: View {

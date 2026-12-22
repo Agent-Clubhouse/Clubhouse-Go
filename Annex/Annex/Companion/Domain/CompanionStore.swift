@@ -882,10 +882,6 @@ import Observation
         return remoteImages[reference]
     }
 
-    func cachedImageData(_ image: CompanionMessageImage, target: CompanionTarget) -> Data? {
-        cachedImageBytes(image, target: target)?.data
-    }
-
     /// The byte container behind a message image: the phone's own copy, or the desktop's when its Rich chat content is on.
     func imageBytes(_ image: CompanionMessageImage, target: CompanionTarget) async -> CompanionImageBytes? {
         if let local = image.local { return local }
@@ -899,11 +895,6 @@ import Observation
         remoteImageOrder.append(reference)
         while remoteImageOrder.count > 24 { remoteImages.removeValue(forKey: remoteImageOrder.removeFirst()) }
         return box
-    }
-
-    /// The bytes behind a message image: the phone's own copy, or the desktop's when its Rich chat content is on.
-    func imageData(_ image: CompanionMessageImage, target: CompanionTarget) async -> Data? {
-        await imageBytes(image, target: target)?.data
     }
 
     private func messageImage(id: String, target: CompanionTarget) -> CompanionMessageImage? {
@@ -3390,6 +3381,9 @@ import Observation
             if homeDecisionItems[target] != nil { homeDecisionItems[target] = nil }
         } else if homeDecisionItems[target] != decisions {
             homeDecisionItems[target] = decisions
+        } else if !CompanionConversationState.sameDecisionText(homeDecisionItems[target] ?? [], decisions) {
+            // `@Observable` skips notifications for canonically equal values (Refs #1287).
+            withMutation(keyPath: \.homeDecisionItems) { homeDecisionItems[target] = decisions }
         }
     }
 

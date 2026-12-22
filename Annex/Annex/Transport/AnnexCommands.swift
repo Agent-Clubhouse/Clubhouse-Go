@@ -482,7 +482,6 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
     public let fullEvents: FullEvents?
     public var supportsFullEvents: Bool { fullEvents?.isSupported == true }
     public let events: Events?
-    public var supportsQueueState: Bool { events?.queueState == "queue_state" }
     public struct Idempotency: Decodable, Sendable {
         public let scope: String
         public let maxEntries: Int
