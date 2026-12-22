@@ -25,6 +25,14 @@ successful catalog pass, a new synchronizing period, or `cancelRefresh` (disconn
 removal); one that outlives the service wakes, finds nil and ends. The nested `AgentsRead` is a Sendable result value
 that is never stored. No callback, UI owner, teardown mode or deinit changes.
 
+Per-host wake reconnects add value state to two reviewed **arc_only** classes. `CompanionLiveService` gains a `Duration`,
+an `AnnexClock` value, and three host-keyed task maps (route-stall timers, membership reads and Dispatcher settings
+reads; the latter two also hold a UUID and a Bool). Each task captures the service weakly plus a host id and UUIDs, and
+is cancelled when that host's connection is replaced, suspended or removed; one that outlives the service finds nil and
+ends. Its new `onConnectStalled` callback is assigned once, in AppRoot, and captures Runtime weakly like `onUnreachable`;
+the surface tool now registers it. `CompanionRuntime` gains two `Set<String>` values, and its `prepareResume` closure calls a
+different method with the same weak capture. No UI owner, teardown mode or deinit changes.
+
 The app's minimum deployment target remains iOS 26.0. Debug and Release use default MainActor isolation. With local Xcode 26.0.1 / Swift 6.2, compiler SIL proves that this setting synthesizes isolated deinits even for an explicitly `@MainActor` class whose source contains no deinit. Without the setting, the same explicit class has an ordinary deinit. Changing the setting app-wide would change other inferred actor isolation; this patch preserves it.
 
 A standalone UIKit startup app, without XCTest or Swift Testing, reproduces SIGABRT on iOS 26.0 (23A343): main thread, no current Swift task, a private synchronous Int TaskLocal scope, and release of an implicit-deinit actor class. Its crash reports show malloc pointer-not-allocated → TaskLocal::StopLookupScope → swift_task_deinitOnExecutorImpl. State churn and Go telemetry are not prerequisites. Outside the scope, after the scope, in a Swift task, with an unisolated class, or with explicit empty/nonisolated deinit, the controls complete. `simctl launch` can return zero after this abort; probes require a completion marker instead.
