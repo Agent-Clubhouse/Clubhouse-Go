@@ -1511,11 +1511,6 @@
       "source": "Annex/Annex/Companion/Views/CompanionHTMLFullView.swift",
       "reason": "SFSafariViewController delegate retains an injected MainActor completion callback capturing preview SwiftUI state and the full-view session. Preserve synthesized MainActor teardown; no ARC-only exemption for callback captures."
     },
-    "CompanionHTMLConsentStore": {
-      "policy": "main_actor",
-      "source": "Annex/Annex/Companion/Domain/CompanionHTMLPreviewPolicy.swift",
-      "reason": "Observable MainActor consent state owns UserDefaults, identifier-only grant values and synthesized observation storage. Observation can retain UI observation callbacks. Preserve isolated teardown instead of assuming the observation graph is ARC-only."
-    },
     "CompanionHTMLSandbox.RetiredDelegate": {
       "policy": "main_actor",
       "source": "Annex/Annex/Companion/Views/CompanionHTMLSandboxView.swift",
@@ -1777,35 +1772,6 @@
           "order": "[ String ]",
           "registered": "Set < String >",
           "scope": "Scope ?"
-        },
-        "storageMacros": []
-      }
-    },
-    "CompanionVoiceIndicatorModel": {
-      "policy": "arc_only",
-      "source": "Annex/Annex/Companion/Domain/CompanionVoiceIndicatorModel.swift",
-      "reason": "Explicit nonisolated deinit avoids the older runtime bug. Model owns only Sendable value inputs, clocks, engine, particle field, adapter, generation and activity flags, String key and UI-free LRU of immutable CGImage sprites. Its palette closures synchronously capture only colour/contrast/sample values. It owns no task or observer; delayed completion tasks are external and carry a generation/key witness. Unmount retires that witness and explicitly releases all sprites on MainActor. Model moved from Views to Domain to exercise production geometry/admission/publication in SwiftPM. No UIKit graph or off-main teardown effect is introduced.",
-      "surface": {
-        "bases": [],
-        "nestedValueProperties": {
-          "CompanionVoiceIndicatorModel.PaletteRead": {
-            "generation": "Int",
-            "identity": "String",
-            "key": "String ?"
-          }
-        },
-        "properties": {
-          "adapter": "CompanionVoiceIndicatorAdapter",
-          "clock": "CompanionVoiceIndicatorClock",
-          "current": "CompanionVoiceIndicatorSprites ?",
-          "engine": "CompanionVoiceIndicatorEngine",
-          "field": "CompanionVoiceParticleField",
-          "input": "CompanionVoiceIndicatorInput",
-          "mounted": "Bool",
-          "paletteGeneration": "Int",
-          "paletteKey": "String ?",
-          "running": "Bool",
-          "sprites": "CompanionVoiceLRU < String , CompanionVoiceIndicatorSprites >"
         },
         "storageMacros": []
       }
@@ -2099,7 +2065,7 @@
     },
     "CompanionTranscriptSplitState": {
       "policy": "arc_only",
-      "source": "Annex/Annex/Companion/Views/CompanionSettledTranscriptHost.swift",
+      "source": "Annex/Annex/Companion/Domain/CompanionTranscriptSplit.swift",
       "reason": "Stores only optional CompanionTarget, optional String activeTurnTailStartID/activeTurnWindowStartID, Bool wasLiveTurn/pendingQuietSettle, and optional CompanionFileStatScope/UInt64 frozen stat revision for idle-anchored mid-turn split and window-start stability; no callbacks, tasks, or UI owners (#1313).",
       "surface": {
         "bases": [],
@@ -2118,7 +2084,7 @@
     },
     "CompanionEntryVisibilityToken": {
       "policy": "arc_only",
-      "source": "Annex/Annex/Companion/Views/CompanionSettledTranscriptHost.swift",
+      "source": "Annex/Annex/Companion/Domain/CompanionTranscriptSplit.swift",
       "reason": "Observable Bool token for per-entry viewport visibility; no callbacks, tasks, or UI owners (#1313).",
       "surface": {
         "bases": [
@@ -2135,7 +2101,7 @@
     },
     "CompanionTranscriptViewportVisibility": {
       "policy": "arc_only",
-      "source": "Annex/Annex/Companion/Views/CompanionSettledTranscriptHost.swift",
+      "source": "Annex/Annex/Companion/Domain/CompanionTranscriptSplit.swift",
       "reason": "Dictionary of ARC-only CompanionEntryVisibilityToken values and Set<String> visibleIDs; no callbacks, tasks, or UI owners (#1313).",
       "surface": {
         "bases": [],

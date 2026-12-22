@@ -542,10 +542,10 @@ struct CompanionVoiceCallStage: View {
         if let injectedRenderState {
             CompanionCosmicV2View(voice: voice, agent: agent, name: name, renderState: injectedRenderState)
         } else {
-            CompanionVoiceIndicatorView(voice: voice, agent: agent, name: name)
+            CompanionCosmicV2View(voice: voice, agent: agent, name: name)
         }
         #else
-        CompanionVoiceIndicatorView(voice: voice, agent: agent, name: name)
+        CompanionCosmicV2View(voice: voice, agent: agent, name: name)
         #endif
     }
 }

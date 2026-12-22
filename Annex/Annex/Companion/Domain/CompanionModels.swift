@@ -115,7 +115,7 @@ enum CompanionConnection: Equatable, Sendable {
 }
 
 struct CompanionHost: Identifiable, Sendable, Equatable {
-    /// Authenticated persistent pairing scope for human HTML consent.
+    /// Which authenticated pairing this host's content belongs to. A change closes open file previews.
     var contentPermissionScope: String? = nil
     var desktopClient: AnnexPeerClientInfo? = nil
     var desktopVersionDisplay: String { desktopClient?.versionDisplay ?? "Version: unknown · Build: unknown" }

@@ -53,7 +53,7 @@ import CryptoKit
             coordinator.retire()
             if active == token { active = nil; thumbnailCoordinator = nil }
         }
-        coordinator.update(source: source, remote: false)
+        coordinator.update(source: source)
         await afterAdmission(coordinator)
         // The scheme handler reports receipt, then native loading must finish before snapshotting.
         while !coordinator.document.served || view.isLoading {

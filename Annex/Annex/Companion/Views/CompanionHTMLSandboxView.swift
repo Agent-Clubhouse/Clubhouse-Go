@@ -5,7 +5,6 @@ import WebKit
 /// Review-gated iOS mapping. Never shares the app's bridge, persistent website data or file access.
 struct CompanionHTMLSandbox: UIViewRepresentable {
     let source: String
-    let remote: Bool
     let stopped: @MainActor (String) -> Void
     var ownerID = UUID()
     func makeCoordinator() -> Coordinator { Coordinator(ownerID: ownerID, stopped: stopped) }
@@ -33,7 +32,7 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
         return view
     }
     func updateUIView(_ view: WKWebView, context: Context) {
-        context.coordinator.update(source: source, remote: remote)
+        context.coordinator.update(source: source)
     }
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) { coordinator.retire() }
 
@@ -87,7 +86,6 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
         weak var webView: WKWebView?
         let stopped: @MainActor (String) -> Void
         var current: String?
-        var remote: Bool?
         var allowedInitial: URL?
         var generation = UUID()
         var retired = false
@@ -115,9 +113,8 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
              }) {
             self.ownerID = ownerID; self.stopped = stopped; self.compileRules = compileRules
         }
-        func update(source: String, remote: Bool) {
-            let permitsRemote = remote && CompanionHTMLPreviewPolicy.remoteContentEnabled
-            guard !retired, current != source || self.remote != permitsRemote else { return }
+        func update(source: String) {
+            guard !retired, current != source else { return }
             if !admitted {
                 if let active = Self.active, active !== self {
                     guard active.ownerID == ownerID else { stop("Another HTML preview is active. Close it before opening this page. Source remains available."); return }
@@ -125,7 +122,7 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
                 }
                 Self.active = self; admitted = true
             }
-            current = source; self.remote = permitsRemote
+            current = source
             generation = UUID(); let generation = generation
             // The old document still executes until the replacement commits. Preserve its
             // pending probe and original deadline across any number of setup generations.
@@ -143,7 +140,7 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
                     let url = URL(string: "\(CompanionHTMLPreviewPolicy.scheme)://\(UUID().uuidString)/document")!
                     let identifier = "companion-html-" + UUID().uuidString
                     self.ruleIdentifiers.append(identifier)
-                    let rules = try await self.compileRules(identifier, CompanionHTMLPreviewPolicy.rules(remote: permitsRemote, documentURL: url))
+                    let rules = try await self.compileRules(identifier, CompanionHTMLPreviewPolicy.rules(documentURL: url))
                     guard !self.retired, self.generation == generation, let rules else {
                         WKContentRuleListStore.default().removeContentRuleList(forIdentifier: identifier) { _ in }
                         return
@@ -152,7 +149,7 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
                     controller.add(rules) // Add the replacement deny policy before removing its predecessor.
                     for previous in self.appliedRules { controller.remove(previous) }
                     self.appliedRules = [rules]
-                    self.document.url = url; self.document.data = data; self.document.csp = CompanionHTMLPreviewPolicy.csp(remote: permitsRemote); self.document.served = false
+                    self.document.url = url; self.document.data = data; self.document.csp = CompanionHTMLPreviewPolicy.csp; self.document.served = false
                     self.allowedInitial = url
                     self.currentNavigation = webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
                 } catch { guard !self.retired, self.generation == generation else { return }; self.stop("HTML isolation could not be configured. Source remains available.") }

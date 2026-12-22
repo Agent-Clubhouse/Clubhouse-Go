@@ -50,7 +50,7 @@ import ClubhouseTransport
         let foreground = CompanionHTMLSandbox.Coordinator(stopped: { XCTFail($0) })
         let view = CompanionHTMLSandbox.makeWebView(coordinator: foreground)
         defer { foreground.retire(); held?.resume(); task.cancel() }
-        foreground.update(source: "<p>Human preview</p>", remote: false)
+        foreground.update(source: "<p>Human preview</p>")
         XCTAssertTrue(thumbnail?.retired == true)
         XCTAssertFalse(foreground.retired)
         XCTAssertNotNil(view)
@@ -172,7 +172,7 @@ import ClubhouseTransport
         let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator, scripts: false)
         defer { coordinator.retire() }
         let probe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator)
-        coordinator.update(source: "<p id='result'>unchanged</p><script>document.getElementById('result').textContent='script ran';fetch('\(trap.http)/script')</script><img src='\(trap.http)/image'><style>@import url('\(trap.http)/style');</style>", remote: false)
+        coordinator.update(source: "<p id='result'>unchanged</p><script>document.getElementById('result').textContent='script ran';fetch('\(trap.http)/script')</script><img src='\(trap.http)/image'><style>@import url('\(trap.http)/style');</style>")
         try await probe.waitForFinish()
         let text = try await view.evaluateJavaScript("document.getElementById('result').textContent") as? String
         XCTAssertEqual(text, "unchanged")
