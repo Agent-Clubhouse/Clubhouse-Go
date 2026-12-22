@@ -541,7 +541,7 @@ extension CompanionStore {
         guard host.canAnswerHelperRequests else { return [] }
         let listed = Set(host.allAgents.map(\.id))
         return host.helperRequests.filter { request in
-            listed.contains(request.agentTarget) && (request.expiresAt.map { $0 > now } ?? true)
+            listed.contains(request.agentTarget) && !request.isExpired(at: now)
         }
     }
 
