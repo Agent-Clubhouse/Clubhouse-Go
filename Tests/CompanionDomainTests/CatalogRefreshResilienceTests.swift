@@ -116,7 +116,7 @@ import Testing
     // MARK: A refused pairing
 
     enum Refresh: CaseIterable { case full, targeted, cold }
-    static let refusals: [AnnexTransportError] = [.unauthorized, .forbidden, .identityMismatch, .trustRequired, .credentialMissing,
+    nonisolated static let refusals: [AnnexTransportError] = [.unauthorized, .forbidden, .identityMismatch, .trustRequired, .credentialMissing,
                                                   .rejected(status: 401, code: "peer_not_paired")]
     /// The desktop refusing this pairing is not a failed read: the host says so, and nothing repeats the read.
     @Test(arguments: refusals, Refresh.allCases)
