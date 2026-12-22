@@ -8,11 +8,15 @@ import WebKit
     private var loadProbe: CompanionHTMLNativeLoadProbe?
     override func tearDown() { coordinator?.retire(); coordinator = nil; webView = nil; loadProbe = nil; super.tearDown() }
     private func start(_ source: String, stopped: @escaping @MainActor (String) -> Void = { _ in }) -> WKWebView {
+        let view = makeGuest(stopped: stopped)
+        coordinator?.update(source: source)
+        return view
+    }
+    private func makeGuest(stopped: @escaping @MainActor (String) -> Void) -> WKWebView {
         let coordinator = CompanionHTMLSandbox.Coordinator(stopped: stopped)
         let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator)
         self.coordinator = coordinator; webView = view
         loadProbe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator)
-        coordinator.update(source: source)
         return view
     }
     private func waitUntil(_ predicate: @escaping @MainActor () async -> Bool, timeout: TimeInterval = 4) async -> Bool {
@@ -160,10 +164,16 @@ import WebKit
 
     func testPublishedNonBudgetHostileFixturesCannotLeaveTheAdmittedDocument() async throws {
         let fixtures = ["escape-origin", "meta-refresh", "base-href", "nested-srcdoc", "data-navigation", "blob-navigation", "form-action", "dns-prefetch", "webrtc", "window-open-top"]
+        try await CompanionHTMLWebKitTestSupport.warmUpIfNeeded(in: self)
         for name in fixtures {
             coordinator?.retire(); coordinator = nil; webView = nil
             let source = try XCTUnwrap(CompanionHTMLTestFixtures.sources[name + ".html"])
-            let view = start(source) { reason in XCTFail("\(name): \(reason)") }
+            let view = makeGuest { reason in XCTFail("\(name): \(reason)\n\(self.loadProbe?.diagnostics ?? "")") }
+            // The product only shows a preview in a window. WebKit treats an unattached page as
+            // background work, which the 5 s response deadline does not allow for (#1327).
+            let unmount = try await CompanionHTMLWebKitTestSupport.mount(view, in: self)
+            defer { coordinator?.retire(); unmount() }
+            coordinator?.update(source: source)
             let probe = try XCTUnwrap(loadProbe)
             try await probe.waitForFinish()
             XCTAssertTrue(coordinator?.document.served == true, "\(name) never reached the WebKit document handler")
