@@ -2094,7 +2094,7 @@
     },
     "CompanionTranscriptSplitState": {
       "policy": "arc_only",
-      "source": "Annex/Annex/Companion/Views/CompanionSettledTranscriptHost.swift",
+      "source": "Annex/Annex/Companion/Domain/CompanionTranscriptSplit.swift",
       "reason": "Stores only optional CompanionTarget, optional String activeTurnTailStartID/activeTurnWindowStartID, Bool wasLiveTurn/pendingQuietSettle, and optional CompanionFileStatScope/UInt64 frozen stat revision for idle-anchored mid-turn split and window-start stability; no callbacks, tasks, or UI owners (#1313).",
       "surface": {
         "bases": [],
@@ -2113,7 +2113,7 @@
     },
     "CompanionEntryVisibilityToken": {
       "policy": "arc_only",
-      "source": "Annex/Annex/Companion/Views/CompanionSettledTranscriptHost.swift",
+      "source": "Annex/Annex/Companion/Domain/CompanionTranscriptSplit.swift",
       "reason": "Observable Bool token for per-entry viewport visibility; no callbacks, tasks, or UI owners (#1313).",
       "surface": {
         "bases": [
@@ -2130,7 +2130,7 @@
     },
     "CompanionTranscriptViewportVisibility": {
       "policy": "arc_only",
-      "source": "Annex/Annex/Companion/Views/CompanionSettledTranscriptHost.swift",
+      "source": "Annex/Annex/Companion/Domain/CompanionTranscriptSplit.swift",
       "reason": "Dictionary of ARC-only CompanionEntryVisibilityToken values and Set<String> visibleIDs; no callbacks, tasks, or UI owners (#1313).",
       "surface": {
         "bases": [],
