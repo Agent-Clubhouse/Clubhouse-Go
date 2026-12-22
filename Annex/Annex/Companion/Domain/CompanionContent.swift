@@ -234,11 +234,6 @@ nonisolated enum CompanionContentReference: Hashable, Sendable, Identifiable {
         }
         return "Rich previews aren't available from \(hostName). Check Settings > Agents & providers > Rich chat content on your computer, and update Clubhouse if needed."
     }
-    /// While rich previews are unavailable, one hint replaces every link, under the latest eligible row.
-    @MainActor static func hintRowID(in rows: [CompanionTimelineRow], richContentAvailable: Bool) -> String? {
-        guard !richContentAvailable else { return nil }
-        return rows.last { !offered(references(in: $0), richContentAvailable: true).isEmpty }?.id
-    }
     private static func unique(_ references: [Self]) -> [Self] {
         Array(Set(references)).sorted { $0.id < $1.id }
     }
@@ -351,6 +346,14 @@ nonisolated final class CompanionContentReferenceCache: @unchecked Sendable {
             }
         }
         return computed
+    }
+}
+
+extension CompanionContentReference {
+    /// While rich previews are unavailable, one hint replaces every link, under the latest eligible row.
+    static func hintRowID(in rows: [CompanionTimelineRow], richContentAvailable: Bool) -> String? {
+        guard !richContentAvailable else { return nil }
+        return rows.last { !offered(references(in: $0), richContentAvailable: true).isEmpty }?.id
     }
 }
 
