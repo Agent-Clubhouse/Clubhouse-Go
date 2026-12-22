@@ -554,6 +554,9 @@ import Testing
         for (pid, rows) in catalog.agents { await coldTransport.setAgents(rows, forProject: pid) }
         let coldService = CompanionLiveService(iconStore: CompanionIconStore(directory: iconRoot))
         defer { coldService.remove(hostID: hostID) }
+        // The bound never passes here, however slow the machine: this is the snapshot that arrives in time.
+        let coldClock = AnnexManualClock(), coldOrigin = coldClock.now, coldBase = ContinuousClock.now
+        coldService.statusRefreshClock = .init(now: { coldBase + .seconds(coldClock.now.timeIntervalSince(coldOrigin)) }, timer: coldClock.clock)
 
         var coldGate: CheckedContinuation<Void, Never>?
         var coldPaused = false
@@ -591,8 +594,8 @@ import Testing
 
         try await waitUntil { coldPaused }
         await coldTransport.resumeRead("capabilities")
-        // Let refresh(hostID:) run all the way to the pending-snapshot wait while the snapshot is still blocked.
-        try await Task.sleep(for: .milliseconds(60))
+        // refresh(hostID:) reached the pending-snapshot wait while the snapshot is still blocked.
+        await coldClock.waitForSleeper(due: CompanionLiveService.pendingSnapshotWaitBound)
         #expect(coldHost?.connection != .connected, "Must not emit .connected while connect snapshot is still pending")
         #expect(!coldPrematureConnected)
         #expect(prefs.recentAgents == [recentTarget])

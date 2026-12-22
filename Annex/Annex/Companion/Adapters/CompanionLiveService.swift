@@ -68,7 +68,7 @@ import ClubhouseTransport
     /// them cost one `projects/:id/agents` read per project per pass (#1094). Structural events, connects, resyncs,
     /// overflow recovery and status the cache can't patch still refresh at once.
     var statusRefreshInterval: Duration = .seconds(30)
-    /// The safety cadence's time. Tests drive it rather than wait out real intervals.
+    /// Time for the safety cadence and the pending-snapshot wait. Tests drive it rather than wait out real intervals.
     var statusRefreshClock: CompanionRefreshClock = .live
     /// When each host's last full catalog pass began.
     private var lastCatalogPass: [String: ContinuousClock.Instant] = [:]
@@ -2616,8 +2616,8 @@ import ClubhouseTransport
             snapshotWaiters[hostID]?.removeValue(forKey: id)?.finish()
             return
         }
-        let timer = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: timeout)
+        let timer = Task { @MainActor [weak self, clock = statusRefreshClock.timer] in
+            try? await clock.sleep(timeout)
             self?.snapshotWaiters[hostID]?.removeValue(forKey: id)?.finish()
         }
         defer { timer.cancel() }
@@ -2788,9 +2788,9 @@ import ClubhouseTransport
             // `applyCatalog`, so cold-launch preference pruning and notice reconciliation never see an
             // empty catalog (#1210). Also wait on forced reads so pre-command snapshots drain first,
             // bounded by `pendingSnapshotWaitBound` so a stalled icon actor falls back to REST cleanly.
-            let snapshotWaitDeadline = ContinuousClock.now + Self.pendingSnapshotWaitBound
+            let snapshotWaitDeadline = statusRefreshClock.now() + Self.pendingSnapshotWaitBound
             while hasPendingSnapshot(hostID: hostID) {
-                let remaining = snapshotWaitDeadline - ContinuousClock.now
+                let remaining = snapshotWaitDeadline - statusRefreshClock.now()
                 guard remaining > .zero else { break }
                 await waitForPendingSnapshot(hostID: hostID, generation: generation, timeout: remaining)
                 guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
@@ -2826,7 +2826,7 @@ import ClubhouseTransport
                     guard projectionOrder[hostID]?.token == refreshToken else { fullRefreshRequested.insert(hostID); refreshAgain.insert(hostID); return }
                     // With no earlier rows to keep, a project that couldn't be read would show as having no agents.
                     if let error = read.firstFailure, !hasCatalogToKeep(hostID: hostID) { throw error }
-                    let timedOutPendingSnapshot = hasPendingSnapshot(hostID: hostID) && ContinuousClock.now >= snapshotWaitDeadline
+                    let timedOutPendingSnapshot = hasPendingSnapshot(hostID: hostID) && statusRefreshClock.now() >= snapshotWaitDeadline
                     if projectionOrder[hostID]?.snapshotRevision == snapshotRevision,
                        (forceCatalogRead || !hasPendingSnapshot(hostID: hostID) || hosts[hostID]?.hasLoadedCatalog != true || timedOutPendingSnapshot) {
                         catalogRefreshRequired.remove(hostID)
@@ -4486,7 +4486,7 @@ nonisolated final class CompanionLeasedTransport: AnnexTransporting, @unchecked 
     }
 }
 
-/// Time for the safety refresh cadence: `now` is continuous, so it counts time the phone slept (AnnexClock's monotonic
+/// Time for the safety refresh cadence and the pending-snapshot wait: `now` is continuous, so it counts time the phone slept (AnnexClock's monotonic
 /// time doesn't), and `timer` waits out the rest of an interval.
 nonisolated struct CompanionRefreshClock: Sendable {
     var now: @Sendable () -> ContinuousClock.Instant
