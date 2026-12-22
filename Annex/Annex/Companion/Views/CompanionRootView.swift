@@ -2245,9 +2245,7 @@ private struct CompanionNeedsYouContent: View {
             }
         }
         .task(id: loadIDs) {
-            guard !loadIDs.isEmpty else { return }
-            // A Dispatcher helper has no chat to load.
-            for item in items where item.dispatcherHelperPermission == nil && !store.conversationChrome(for: item.agent.id).isLoaded { await store.load(item.agent.id) }
+            store.loadChats(for: isFrozen ? [] : items)
         }
     }
 
