@@ -112,13 +112,15 @@ import Testing
         let h = try await start(); defer { h.stop() }
         await h.transport.enqueueRead("chatHistory", Self.answer(1...2, last: 2, delta: false))
         _ = try await h.service.history(for: h.target)
-        await h.transport.enqueueRead("chatTail", switch fault {
+        let tail: AnnexJSON = switch fault {
         case "epoch": Self.answer(3...4, last: 4, delta: true, after: 2, epoch: "other")
         case "session": Self.answer(3...4, last: 4, delta: true, after: 2, session: "s2")
         default: Self.answer(nil, last: 4, delta: true, after: 2, hasMore: true)
-        })
+        }
+        await h.transport.enqueueRead("chatTail", tail)
         await h.transport.enqueueRead("chatHistory", Self.answer(3...5, last: 5, delta: false))
-        #expect(ids(try await h.service.history(for: h.target).items) == messages(3...5))
+        let items1 = try await h.service.history(for: h.target).items
+        #expect(ids(items1) == messages(3...5))
     }
 
     @Test func aNewDesktopRunIsNeverAskedForATail() async throws {
@@ -144,13 +146,15 @@ import Testing
         await h.transport.emit(.message(Self.live(5, host: 201)))
         try await h.waitUntil { ids(h.store.conversation(for: h.target).items).contains("message:m5") }
         await h.transport.enqueueRead("chatTail", Self.answer(3...5, last: 5, delta: true, after: 2), etag: "v2")
-        #expect(ids(try await h.service.history(for: h.target).items) == messages(1...5))
+        let items2 = try await h.service.history(for: h.target).items
+        #expect(ids(items2) == messages(1...5))
         #expect(await chatRoutes(h).last?.afterSeq == 2)
         // Continuous again: live events count from here.
         await h.transport.emit(.message(Self.live(6, host: 202)))
         try await h.waitUntil { ids(h.store.conversation(for: h.target).items).contains("message:m6") }
         await h.transport.enqueueRead("chatTail", Self.answer(nil, last: 6, delta: true, after: 6), etag: "v3")
-        #expect(ids(try await h.service.history(for: h.target).items) == messages(1...6))
+        let items3 = try await h.service.history(for: h.target).items
+        #expect(ids(items3) == messages(1...6))
         #expect(await chatRoutes(h).last?.afterSeq == 6)
         #expect(await h.transport.validators.last == .some(nil), "The transcript moved since that ETag")
     }
@@ -171,9 +175,11 @@ import Testing
         await h.transport.emit(.message(.init(type: "helper_routing:changed", payload: .object(["revision": .string("seen")]), seq: 202)))
         for await event in events { if case .hosts(let hosts) = event, hosts.first?.helperRoutingRevision == "seen" { break } }
         await h.transport.resumeRead("chatTail")
-        #expect(ids(try await reading.value.items) == ["message:m1", "message:m2", "message:m3", "message:m5"])
+        let items4 = try await reading.value.items
+        #expect(ids(items4) == ["message:m1", "message:m2", "message:m3", "message:m5"])
         await h.transport.enqueueRead("chatTail", Self.answer(4...5, last: 5, delta: true, after: 3))
-        #expect(ids(try await h.service.history(for: h.target).items) == messages(1...5))
+        let items5 = try await h.service.history(for: h.target).items
+        #expect(ids(items5) == messages(1...5))
         #expect(await chatRoutes(h).last?.afterSeq == 3)
     }
 
@@ -215,7 +221,8 @@ import Testing
         await h.transport.addCommands(["agent.spawn"])
         await h.transport.resumeRead("capabilities")
         try await h.waitUntil { h.host?.canSpawn == true }
-        #expect(await Array(reads(h).dropFirst(before)) == ["capabilities"])
+        let after = await reads(h).dropFirst(before)
+        #expect(Array(after) == ["capabilities"])
     }
 
     /// The desktop continued from an event this phone was sent but never applied, or from another run.
