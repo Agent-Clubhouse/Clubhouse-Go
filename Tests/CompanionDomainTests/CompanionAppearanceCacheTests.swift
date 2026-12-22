@@ -267,6 +267,25 @@ import Testing
         #expect(Set(cache.read().keys) == ["b"])
     }
 
+    @Test func unchangedReportsDecodeTheStoredCacheOnce() {
+        let defaults = self.defaults(), cache = CompanionAppearanceCache(defaults: defaults)
+        let hosts = (0..<5).map { "sample-\($0)" }
+        for host in hosts { cache.remember(hostID: host, theme: .clubhouse, icons: .init()) }
+        #expect(cache.read().count == 5)
+        let settled = cache.decodeCount, copy = cache
+        for _ in 0..<3 { for host in hosts { copy.remember(hostID: host, theme: .clubhouse, icons: .init()) } }
+        cache.remove(hostID: "missing"); cache.retain(hostIDs: Set(hosts))
+        #expect(cache.decodeCount == settled)
+        // Another instance over the same defaults: its writes and removals are still seen.
+        let other = CompanionAppearanceCache(defaults: defaults)
+        var theme = CompanionDesktopTheme.clubhouse; theme.id = "sample-changed"
+        other.remember(hostID: hosts[0], theme: theme, icons: .init())
+        #expect(cache.read()[hosts[0]]?.theme.id == "sample-changed")
+        other.remove(hostID: hosts[0])
+        cache.remember(hostID: hosts[0], theme: theme, icons: .init())
+        #expect(other.read()[hosts[0]]?.theme.id == "sample-changed")
+    }
+
     @Test func oversizedOrInvalidCachedPayloadsAreIgnored() throws {
         let defaults = self.defaults(), cache = CompanionAppearanceCache(defaults: self.defaults())
         let ownCache = CompanionAppearanceCache(defaults: defaults)

@@ -14,6 +14,15 @@ struct CompanionAppearanceCache {
     static let hostLimit = 16
     static let byteLimit = 512 * 1024
     private let defaults: UserDefaults?
+    /// Shared by copies of this value. Keyed by the stored bytes, so a write from any instance is seen.
+    private final class Decoded {
+        // ARC-only teardown: values only; see docs/isolated-deinit.md.
+        nonisolated deinit {}
+        var last: (data: Data, entries: [String: CompanionHostAppearance])?
+        var count = 0
+    }
+    private let decoded = Decoded()
+    var decodeCount: Int { decoded.count }
     init(defaults: UserDefaults? = nil) { self.defaults = defaults }
 
     var storedData: Data? {
@@ -21,20 +30,22 @@ struct CompanionAppearanceCache {
         return data
     }
     func read() -> [String: CompanionHostAppearance] {
-        guard let data = storedData,
-              let entries = try? JSONDecoder().decode([String: CompanionHostAppearance].self, from: data),
-              entries.count <= Self.hostLimit else { return [:] }
-        return entries.filter { valid($0.value, hostID: $0.key) }
+        guard let data = storedData else { return [:] }
+        if let last = decoded.last, last.data == data { return last.entries }
+        decoded.count += 1
+        let stored = (try? JSONDecoder().decode([String: CompanionHostAppearance].self, from: data)) ?? [:]
+        let entries = stored.count <= Self.hostLimit ? stored.filter { valid($0.value, hostID: $0.key) } : [:]
+        decoded.last = (data, entries)
+        return entries
     }
     func remember(hostID: String, theme: CompanionDesktopTheme, icons: CompanionIconCatalog) {
         guard defaults != nil else { return }
-        let bounded = CompanionIconCatalog(
-            projects: Dictionary(uniqueKeysWithValues: icons.projects.sorted { $0.key < $1.key }.prefix(256).map { ($0.key, $0.value) }),
-            agents: Dictionary(uniqueKeysWithValues: icons.agents.sorted { $0.key < $1.key }.prefix(256).map { ($0.key, $0.value) }))
+        let bounded = CompanionIconCatalog(projects: Self.bounded(icons.projects), agents: Self.bounded(icons.agents))
+        var entries = read()
+        // Stored entries are already valid, so an unchanged report needs no further check.
+        if let old = entries[hostID], old.theme == theme, old.icons == bounded { return }
         let next = CompanionHostAppearance(theme: theme, icons: bounded, updatedAt: .now)
         guard valid(next, hostID: hostID) else { return }
-        var entries = read()
-        if let old = entries[hostID], old.theme == theme, old.icons == bounded { return }
         entries[hostID] = next
         while !entries.isEmpty {
             if entries.count <= Self.hostLimit, let data = try? JSONEncoder().encode(entries), data.count <= Self.byteLimit {
@@ -43,6 +54,10 @@ struct CompanionAppearanceCache {
             guard let oldest = entries.min(by: { $0.value.updatedAt < $1.value.updatedAt })?.key else { break }
             entries[oldest] = nil
         }
+    }
+    private static func bounded(_ icons: [String: CompanionIconReference]) -> [String: CompanionIconReference] {
+        guard icons.count > 256 else { return icons }
+        return Dictionary(uniqueKeysWithValues: icons.sorted { $0.key < $1.key }.prefix(256).map { ($0.key, $0.value) })
     }
     func remove(hostID: String) {
         var entries = read()
