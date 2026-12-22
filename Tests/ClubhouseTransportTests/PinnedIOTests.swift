@@ -41,7 +41,7 @@ import Foundation
         }
         let wrongHost = try TrustedAnnexHost(endpoint: endpoint, verifiedHostID: hostID, verifiedCertificatePin: AnnexCertificatePin(sha256: String(repeating: "00", count: 32)))
         let wrongPin = PinnedAnnexIO(host: wrongHost, clientIdentity: client)
-        await #expect(throws: Error.self) { try await wrongPin.perform(request) }
+        await #expect(throws: AnnexTransportError.identityMismatch) { try await wrongPin.perform(request) }
         let afterFailure = try await io.perform(request)
         #expect(try JSONDecoder().decode(AnnexJSON.self, from: afterFailure.data)["received"]?.integer == 5)
         // Both ways of framing an HTTP body enforce the same cap, without a retry.
@@ -76,7 +76,7 @@ import Foundation
         let fullIdentity = try await io.performFullEvent(request, maximumBytes: 4096)
         #expect(try JSONDecoder().decode(AnnexJSON.self, from: fullIdentity.data)["clientCN"]?.string == client.fingerprint)
         #expect(try await io.performFullEvent(URLRequest(url: endpoint.url(path: ["redirect"])), maximumBytes: 4096).status == 302)
-        await #expect(throws: Error.self) { try await wrongPin.performFullEvent(request, maximumBytes: 4096) }
+        await #expect(throws: AnnexTransportError.identityMismatch) { try await wrongPin.performFullEvent(request, maximumBytes: 4096) }
         let aboveSocketCap = URLRequest(url: try endpoint.url(path: ["sized"], query: [.init(name: "bytes", value: String(17 * 1024 * 1024))]))
         #expect(try await io.performFullEvent(aboveSocketCap, maximumBytes: AnnexFullEvent.maximumBytes).data.count == 17 * 1024 * 1024)
         let cancelled = Task { [request] in try await io.performFullEvent(request, maximumBytes: 4096) }
@@ -84,6 +84,11 @@ import Foundation
         await #expect(throws: CancellationError.self) { try await cancelled.value }
         let overFullCap = URLRequest(url: try endpoint.url(path: ["sized"], query: [.init(name: "bytes", value: String(AnnexFullEvent.maximumBytes + 1))]))
         await #expect(throws: AnnexTransportError.responseTooLarge) { try await io.performFullEvent(overFullCap, maximumBytes: Int.max) }
+        // The server reads this request and never answers it.
+        let stalled = Task { try await io.perform(URLRequest(url: endpoint.url(path: ["stall"]))) }
+        try await Task.sleep(for: .milliseconds(100))
+        stalled.cancel()
+        await #expect(throws: CancellationError.self) { try await stalled.value }
         telemetry.setEnabled(false)
         request.setValue("injected-secret", forHTTPHeaderField: "baggage")
         request.setValue(propagated, forHTTPHeaderField: "traceparent")

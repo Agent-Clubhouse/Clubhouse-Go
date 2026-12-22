@@ -21,6 +21,36 @@ extension EnvironmentValues {
     }
 }
 
+/// Gives selectable text a fresh identity when it is respelled with canonically equal but different
+/// scalars. SwiftUI's `Text` compares canonically and would keep the old bytes for selection (Refs #1287).
+/// Appends and ordinary edits keep identity.
+private struct CompanionExactTextIdentity<Value: CompanionExactComparable>: ViewModifier {
+    let key: CompanionExactKey<Value>
+    @State private var respellings = 0
+    func body(content: Content) -> some View {
+        content.id(respellings)
+            .onChange(of: key) { old, new in
+                if old.value == new.value { respellings &+= 1 }
+            }
+    }
+}
+
+extension View {
+    func companionExactText<Value: CompanionExactComparable>(_ value: Value) -> some View {
+        modifier(CompanionExactTextIdentity(key: CompanionExactKey(value: value)))
+    }
+}
+
+/// The source behind a run of Markdown blocks. Blocks compare canonically, so this re-runs their views
+/// when the source is respelled, and again when a deferred parse of it lands (Refs #1287).
+struct CompanionExactSource: Equatable {
+    var text = ""
+    var pending = false
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.pending == rhs.pending && CompanionRawPath.sameUTF8(lhs.text, rhs.text)
+    }
+}
+
 struct CompanionMessageView: View, Equatable {
     @Environment(\.companionPerformanceCounter) private var performanceCounter
     /// Closure-free action wiring so SwiftUI structural diffing sees unchanged rows as equal even before
@@ -97,7 +127,9 @@ struct CompanionMessageView: View, Equatable {
 
     @ViewBuilder private var richText: some View {
         if let slice {
-            CompanionMarkdownBlocks(blocks: slice.blocks, depth: 0).frame(maxWidth: .infinity, alignment: .leading)
+            CompanionMarkdownBlocks(blocks: slice.blocks, depth: 0,
+                                    source: CompanionExactSource(text: message.text, pending: slice.awaitingUpdate))
+                .frame(maxWidth: .infinity, alignment: .leading)
         } else {
             CompanionRichText(text: message.text, isStreaming: message.isStreaming, messageID: "message:\(message.id)")
         }
@@ -127,7 +159,7 @@ struct CompanionMessageView: View, Equatable {
             .accessibilityIdentifier("companion-message-source")
             if !message.images.isEmpty { CompanionMessageImages(images: message.images) }
             if !text.isEmpty || message.images.isEmpty {
-                Text(CompanionMarkdown.literal(text)).textSelection(.enabled)
+                Text(CompanionMarkdown.literal(text)).textSelection(.enabled).companionExactText(text)
                     .padding(.horizontal, 14).padding(.vertical, 10)
                     .background(Color(palette.tintSoft), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             }
@@ -269,7 +301,7 @@ struct CompanionSentPartView: View {
         if part.fromClubhouse {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) { Text("Clubhouse"); timestamp }
-                Text(CompanionMarkdown.literal(part.text)).textSelection(.enabled)
+                Text(CompanionMarkdown.literal(part.text)).textSelection(.enabled).companionExactText(part.text)
             }
             .font(.caption).foregroundStyle(.secondary)
             .accessibilityElement(children: hasLinks ? .contain : .ignore)
@@ -338,7 +370,7 @@ struct CompanionSentPartView: View {
                 #if DEBUG
                 let _ = CompanionRoutedLinkProbe.record?("literal:\(message.id):\(index)", literal.runs.compactMap { $0.link?.absoluteString })
                 #endif
-                Text(literal).textSelection(.enabled)
+                Text(literal).textSelection(.enabled).companionExactText(part.text)
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
@@ -384,7 +416,7 @@ struct CompanionRichText: View {
             CompanionRoutedLinkProbe.record?(messageID, urls)
         }
         #endif
-        return CompanionMarkdownBlocks(blocks: blocks, depth: 0)
+        return CompanionMarkdownBlocks(blocks: blocks, depth: 0, source: CompanionExactSource(text: text))
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -393,10 +425,11 @@ struct CompanionMarkdownBlocks: View {
     let blocks: [CompanionMarkdownBlock]
     let depth: Int
     var spacing: CGFloat = 12
+    var source = CompanionExactSource()
     var body: some View {
         VStack(alignment: .leading, spacing: spacing) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                CompanionMarkdownBlockView(block: block, depth: depth)
+                CompanionMarkdownBlockView(block: block, depth: depth, source: source)
             }
         }
         // Always as tall as its content (#1086). In the conversation SwiftUI can lay a reply out again offering the
@@ -409,19 +442,20 @@ struct CompanionMarkdownBlocks: View {
 struct CompanionMarkdownBlockView: View {
     let block: CompanionMarkdownBlock
     let depth: Int
+    var source = CompanionExactSource()
     var body: some View {
         switch block {
         case .paragraph(let text):
-            Text(text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            Text(text).textSelection(.enabled).companionExactText(text).frame(maxWidth: .infinity, alignment: .leading)
         case .heading(let level, let text):
-            Text(text).font(Self.headingFont(level)).textSelection(.enabled)
+            Text(text).font(Self.headingFont(level)).textSelection(.enabled).companionExactText(text)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, level <= 2 ? 4 : 0)
                 .accessibilityAddTraits(.isHeader)
         case .list(let list):
-            CompanionMarkdownListView(list: list, depth: depth)
+            CompanionMarkdownListView(list: list, depth: depth, source: source)
         case .quote(let blocks):
-            CompanionMarkdownBlocks(blocks: blocks, depth: depth, spacing: 8)
+            CompanionMarkdownBlocks(blocks: blocks, depth: depth, spacing: 8, source: source)
                 .foregroundStyle(.secondary)
                 .padding(.leading, 12)
                 .overlay(alignment: .leading) {
@@ -434,9 +468,9 @@ struct CompanionMarkdownBlockView: View {
         case .code(let language, let code):
             CompanionCodeBlock(language: language, code: code)
         case .table(let table):
-            CompanionMarkdownTableView(table: table)
+            CompanionMarkdownTableView(table: table, source: source)
         case .plain(let text):
-            Text(text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            Text(text).textSelection(.enabled).companionExactText(text).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -453,13 +487,14 @@ struct CompanionMarkdownBlockView: View {
 struct CompanionMarkdownListView: View {
     let list: CompanionMarkdownList
     let depth: Int
+    var source = CompanionExactSource()
     @ScaledMetric(relativeTo: .body) private var markerWidth: CGFloat = 20
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(Array(list.items.enumerated()), id: \.offset) { index, item in
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     marker(index: index, item: item).frame(minWidth: markerWidth, alignment: .trailing)
-                    CompanionMarkdownBlocks(blocks: item.blocks, depth: depth + 1, spacing: 6)
+                    CompanionMarkdownBlocks(blocks: item.blocks, depth: depth + 1, spacing: 6, source: source)
                 }
             }
         }
@@ -482,6 +517,7 @@ struct CompanionMarkdownListView: View {
 /// then "Show all"; tap anywhere to open the whole table full screen.
 struct CompanionMarkdownTableView: View {
     let table: CompanionMarkdownTable
+    var source = CompanionExactSource()
     var body: some View {
         let shown = CompanionMarkdownInlineLimit.shownRows(table)
         CompanionMarkdownBlockFrame(preview: .init(.table(table)), caption: "Table · \(table.rows.count) \(table.rows.count == 1 ? "row" : "rows")",
@@ -549,14 +585,14 @@ struct CompanionToolCard: View, Equatable {
     }
     private var detail: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if !tool.summary.isEmpty { Text(tool.summary).font(.callout.monospaced()).textSelection(.enabled) }
+            if !tool.summary.isEmpty { Text(tool.summary).font(.callout.monospaced()).textSelection(.enabled).companionExactText(tool.summary) }
             output
             ForEach(tool.cutEvents) { reference in CompanionFullEventButton(reference: reference) }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
     @ViewBuilder private var output: some View {
         if let result = tool.output, !result.isEmpty {
-            Text(result).font(.callout.monospaced()).textSelection(.enabled)
+            Text(result).font(.callout.monospaced()).textSelection(.enabled).companionExactText(result)
                 .accessibilityIdentifier("companion-tool-output-\(tool.id)")
         }
     }
@@ -796,7 +832,7 @@ struct CompanionApprovalCard: View, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         guard let left = lhs.actionSource, let right = rhs.actionSource else { return false }
         return left == right
-            && lhs.approval == rhs.approval
+            && lhs.approval == rhs.approval && lhs.approval.hasRawEqualFileInputs(to: rhs.approval)
             && lhs.queuePosition == rhs.queuePosition
             && lhs.canRespond == rhs.canRespond
             && lhs.actionsArePinned == rhs.actionsArePinned
@@ -841,11 +877,11 @@ struct CompanionApprovalCard: View, Equatable {
                 }
             }
             if !live { Text(requestTitle).font(.subheadline.weight(.semibold)) }
-            if let summary = approval.displaySummary { Text(summary).font(.body).textSelection(.enabled) }
+            if let summary = approval.displaySummary { Text(summary).font(.body).textSelection(.enabled).companionExactText(summary) }
             if let detail = approval.detail, !detail.isEmpty {
                 DisclosureGroup("Review details", isExpanded: showDetails) {
                     ScrollView(.horizontal) {
-                        Text(detail).font(.callout.monospaced()).textSelection(.enabled).padding(.vertical, 8)
+                        Text(detail).font(.callout.monospaced()).textSelection(.enabled).companionExactText(detail).padding(.vertical, 8)
                     }
                 }.font(.subheadline)
             }

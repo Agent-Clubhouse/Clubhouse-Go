@@ -1,6 +1,6 @@
 import Foundation
 
-extension CompanionContentReference {
+nonisolated extension CompanionContentReference {
     /// Compiled once for the constant pattern rather than on every reference scan (#1205).
     private static let markdownLineTargetRegex = try? NSRegularExpression(
         pattern: #"^(.+\.(?:md|markdown|mdx))(?::([1-9][0-9]*)(?::[1-9][0-9]*)?|#L([1-9][0-9]*)(?:-L[1-9][0-9]*)?)$"#,

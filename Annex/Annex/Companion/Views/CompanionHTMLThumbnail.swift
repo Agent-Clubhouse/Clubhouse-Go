@@ -10,11 +10,15 @@ import CryptoKit
     private static var active: UUID?
     private static weak var thumbnailCoordinator: CompanionHTMLSandbox.Coordinator?
     private static weak var foregroundCoordinator: CompanionHTMLSandbox.Coordinator?
+    private static var foregroundAdmissions = 0
+    /// Nil while a foreground preview is live; a changed value means one was admitted in between.
+    static var idleForegroundEpoch: Int? { foregroundCoordinator?.retired == false ? nil : foregroundAdmissions }
     /// Foreground admission wins synchronously, before its coordinator reaches the single-owner gate.
     static func admitForeground(_ coordinator: CompanionHTMLSandbox.Coordinator) {
         thumbnailCoordinator?.retire()
         thumbnailCoordinator = nil; active = nil
         foregroundCoordinator = coordinator
+        foregroundAdmissions += 1
     }
     static func key(path: String, source: String, dark: Bool) -> String {
         CompanionRawPath(path).hexKey + ":" + String(dark) + ":" + SHA256.hash(data: Data(source.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -25,10 +29,13 @@ import CryptoKit
         while order.count > 24 { cache.removeValue(forKey: order.removeFirst()) }
         cache[key] = bytes
     }
+    /// `launchTimeout` bounds WebKit startup up to the first document request; `timeout` starts after it,
+    /// so a cold helper-process launch does not consume the load and snapshot budget (#1303).
     static func render(path: String, source: String, dark: Bool, timeout: TimeInterval = 4, queueTimeout: TimeInterval = 12,
+                       launchTimeout: TimeInterval = 8,
                        afterAdmission: @MainActor (CompanionHTMLSandbox.Coordinator) async -> Void = { _ in },
                        afterSnapshot: @MainActor () async -> Void = {}) async -> Data? {
-        guard source.utf8.count <= maximumSourceBytes, timeout > 0, queueTimeout > 0 else { return nil }
+        guard source.utf8.count <= maximumSourceBytes, timeout > 0, queueTimeout > 0, launchTimeout > 0 else { return nil }
         let key = key(path: path, source: source, dark: dark)
         if let hit = cache[key] { remember(hit, for: key); return hit }
         // Admission is bounded separately; other cards do not spend this card's execution budget.
@@ -39,7 +46,7 @@ import CryptoKit
             do { try await Task.sleep(for: .milliseconds(50)) } catch { return nil }
         }
         guard !Task.isCancelled, ContinuousClock.now < queueDeadline, foregroundCoordinator?.retired != false else { return nil }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
+        let launchDeadline = ContinuousClock.now.advanced(by: .seconds(launchTimeout))
         // Recheck after admission: another visible card may have populated this entry.
         if let hit = cache[key] { remember(hit, for: key); return hit }
         let token = UUID(); active = token
@@ -55,8 +62,15 @@ import CryptoKit
         }
         coordinator.update(source: source)
         await afterAdmission(coordinator)
-        // The scheme handler reports receipt, then native loading must finish before snapshotting.
-        while !coordinator.document.served || view.isLoading {
+        // The scheme handler reports receipt: WebKit has launched and requested the document.
+        while !coordinator.document.served {
+            guard !Task.isCancelled, active == token, !coordinator.retired, ContinuousClock.now < launchDeadline else { return nil }
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return nil }
+        }
+        guard ContinuousClock.now < launchDeadline else { return nil }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
+        // Native loading must then finish before snapshotting.
+        while view.isLoading {
             guard !Task.isCancelled, active == token, !coordinator.retired, ContinuousClock.now < deadline else { return nil }
             do { try await Task.sleep(for: .milliseconds(50)) } catch { return nil }
         }

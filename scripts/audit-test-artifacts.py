@@ -3,7 +3,7 @@
 
 This is a conservative source-reference inventory, not runtime/coverage proof. The contract suite also requires
 an explicit test reference for every indexed desktop fixture; a generic decode-all loop does not consume it.
-Vendored packages are outside this inventory and retain their complete upstream manifests and own test targets.
+Vendored packages are outside this inventory.
 """
 import argparse
 import ast

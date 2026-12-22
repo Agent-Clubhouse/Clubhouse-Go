@@ -8,7 +8,6 @@ in the test's own name and comments. The story of an investigation belongs in it
 | Tier | Where | What it proves | Needs |
 | --- | --- | --- | --- |
 | Package | `Tests/ClubhouseTransportTests`, `Tests/CompanionDomainTests` | Transport, stores, projections and the desktop contract | macOS, and Node for the pinned-wire tests |
-| Vendored SDK | `Vendor/Framebriar` | Feedback SDK | macOS |
 | Hosted unit | `Annex/AnnexTests` (bundle `ClubhouseGoTests`) | Real SwiftUI and UIKit views mounted inside the app | Simulator |
 | UI | `Annex/AnnexUITests` (bundle `ClubhouseGoUITests`) | Whole-app journeys on synthetic data | Simulator |
 | Live E2E | `scripts/e2e-live.sh` | The app against a real desktop build with a fake CLI | Simulator, Node, network |
@@ -18,8 +17,7 @@ Put a test in the lowest tier that can fail for the right reason. Use a UI test 
 navigation, the native keyboard, gestures, or real layout.
 
 ```sh
-swift test                                   # ClubhouseTransportTests, CompanionDomainTests
-swift test --package-path Vendor/Framebriar  # vendored Framebriar SDK
+swift test  # ClubhouseTransportTests, CompanionDomainTests
 xcodebuild -project Annex/Annex.xcodeproj -scheme ClubhouseGo \
   -destination 'platform=iOS Simulator,name=<iPhone simulator>' \
   -derivedDataPath /tmp/clubhouse-go-dd CODE_SIGNING_ALLOWED=NO test
@@ -43,7 +41,6 @@ default MainActor isolation. When you add a transport source file, add its synch
 | Pushes to `main` | Also a small set of UI tests, iPad tests and the Release build where the change needs them, and the coverage ratchet. Hosted tests gate from here on. |
 | The daily run | Every lane, with the fast UI core and one rotating slice |
 | Manual runs, `ci:full`, and pushes to `main` with several commits | Every lane and every UI test |
-| `Vendor/Framebriar` changes, and the daily and manual runs | Also the vendored SDK tests |
 
 - Pull requests, merge groups and single-commit pushes run only the lanes their files need (`scripts/ci/changes.py`,
   `scripts/ci/ui_scope.py`). A green push to `main` is therefore not proof that every UI test passed.

@@ -56,6 +56,27 @@ nonisolated struct CompanionRawPath: Hashable, Sendable {
     }
 }
 
+/// Text whose exact Unicode scalars matter, not only its canonical `==` (Refs #1287, #1229).
+nonisolated protocol CompanionExactComparable: Equatable, Sendable {
+    func hasSameScalars(as other: Self) -> Bool
+}
+
+extension String: CompanionExactComparable {
+    nonisolated func hasSameScalars(as other: String) -> Bool { CompanionRawPath.sameUTF8(self, other) }
+}
+
+extension AttributedString: CompanionExactComparable {
+    nonisolated func hasSameScalars(as other: AttributedString) -> Bool {
+        unicodeScalars.elementsEqual(other.unicodeScalars)
+    }
+}
+
+/// Holds displayed text so NFC and NFD spellings compare unequal, without copying it (Refs #1287).
+nonisolated struct CompanionExactKey<Value: CompanionExactComparable>: Equatable, Sendable {
+    let value: Value
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.value.hasSameScalars(as: rhs.value) }
+}
+
 /// Conversation-owned metadata only. Pending, missing and unavailable paths never authorize chips.
 struct CompanionFileStatCache: Sendable {
     static let batchLimit = 200

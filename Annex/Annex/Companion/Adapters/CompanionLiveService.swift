@@ -72,6 +72,14 @@ import ClubhouseTransport
     var statusRefreshClock: CompanionRefreshClock = .live
     /// When each host's last full catalog pass began.
     private var lastCatalogPass: [String: ContinuousClock.Instant] = [:]
+    /// Waits before each retry of a failed catalog refresh; the last one repeats (#1349).
+    nonisolated static let catalogRetryDelays: [Duration] = [.seconds(1), .seconds(3), .seconds(10), .seconds(30)]
+    /// Times those retries. Tests drive it rather than wait.
+    var catalogRetryClock: AnnexClock = .live
+    /// At most one scheduled retry per host. A successful pass or any connection change cancels it.
+    private var catalogRetryTasks: [String: Task<Void, Never>] = [:]
+    /// Failed passes in a row, for the next delay. Cleared with the retry.
+    private var catalogRetryAttempts: [String: Int] = [:]
     private var trailingStatusRefresh: [String: Task<Void, Never>] = [:]
     /// The last catalog each host applied (projects, agents, quick agents, meta). A status event patches its row here
     /// and re-applies it, so the row comes from the same mapping as a catalog read.
@@ -433,32 +441,17 @@ import ClubhouseTransport
             do {
                 let snapshot = try await transport.read(.chat(agentID: target.agentID))
                 guard historyGenerations[target] == generation, projectionOrder[target.hostID]?.token == hostToken else { throw CancellationError() }
-                var projection = CompanionChatProjector()
-                // A dead transcript describes its own queue era; today's host capability cannot govern its fallback.
-                projection.allowsHistoricalQueueInference = snapshot["readOnly"].boolValue
-                projection.sessionID = snapshot["sessionId"]?.string
-                // Queue kind must be known before replaying turn_started from a snapshot tail.
-                if let caps = snapshot["capabilities"], caps != .null { projection.updateCapabilities(caps) }
-                if projection.sessionID == projections[target]?.sessionID {
-                    projection.commandIDsByMessage = projections[target]?.commandIDsByMessage ?? [:]
+                var projection = await CompanionChatProjector.replaying(snapshot)
+                // The replay is a second wait. A newer load, a reconnect or a cancellation during it wins, as during the read;
+                // live events kept going to the buffer.
+                guard historyGenerations[target] == generation, projectionOrder[target.hostID]?.token == hostToken else { throw CancellationError() }
+                try Task.checkCancellation()
+                if snapshot["sessionId"]?.string == projections[target]?.sessionID {
+                    projection.restoreCommandIDs(projections[target]?.commandIDsByMessage ?? [:])
                 }
-                for event in snapshot["events"].arrayValue where projection.sessionID == nil || event["sessionId"]?.string == projection.sessionID { projection.apply(event) }
-                if projection.sessionID == nil { projection.sessionID = snapshot["sessionId"]?.string }
-                for event in snapshot["pendingPermissions"].arrayValue + snapshot["pendingQuestions"].arrayValue where projection.sessionID == nil || event["sessionId"]?.string == projection.sessionID {
-                    projection.apply(event, allowOlderPending: true)
+                if case .object? = snapshot["chatControls"], let previous = projections[target], previous.sessionID == projection.sessionID {
+                    projection.controls.awaitingEfforts = previous.controls.awaitingEfforts && projection.effortsSequence <= previous.effortsSequence
                 }
-                if let caps = snapshot["capabilities"], caps != .null { projection.updateCapabilities(caps) }
-                // The desktop's own fold is authoritative; live events after it fold on top.
-                if var controls = CompanionChatControls(snapshot: snapshot["chatControls"]) {
-                    if let previous = projections[target], previous.sessionID == projection.sessionID {
-                        controls.awaitingEfforts = previous.controls.awaitingEfforts && projection.effortsSequence <= previous.effortsSequence
-                    }
-                    projection.controls = controls
-                }
-                // The desktop's list stands even when the page of events doesn't reach back to commands_available.
-                if case .array? = snapshot["slashCommands"] { projection.slashCommands = CompanionSlashCommand.list(snapshot["slashCommands"]) }
-                projection.applyQueueSnapshot(snapshot)
-                projection.status = CompanionChatProjector.status(snapshot["state"]?.string)
                 let isReadOnly = snapshot["readOnly"].boolValue || snapshot["sessionId"] == .null
                 if isReadOnly {
                     projection.capabilities = snapshot["canStart"].boolValue && capabilities[target.hostID]?.commands.contains("agent.start") == true ? [.chat, .wake] : []
@@ -997,6 +990,25 @@ import ClubhouseTransport
         let summary = try CompanionUsageSummary(json: raw)
         guard summary.days == days else { throw AnnexTransportError.malformedResponse }
         return summary
+    }
+    func readActionsCatalog(hostID: String) async throws -> CompanionHostRead<CompanionActionsCatalog> {
+        try await hostRead(hostID) { try await $0.readActionsCatalog() }
+    }
+    func readActionHistory(hostID: String, actionID: String) async throws -> CompanionHostRead<CompanionActionHistory> {
+        try await hostRead(hostID) { try await $0.readActionHistory(actionID: actionID) }
+    }
+    func readProjectImports(hostID: String) async throws -> CompanionHostRead<[CompanionProjectImport]> {
+        try await hostRead(hostID) { try await $0.readProjectImports() }
+    }
+    /// A reply from an earlier connection is dropped. A refusal is only this read's: it never changes the host's state.
+    private func hostRead<Value: Sendable>(_ hostID: String, _ read: (any AnnexTransporting) async throws -> CompanionHostRead<Value>) async throws -> CompanionHostRead<Value> {
+        let generation = eventGenerations[hostID]
+        do {
+            let result = try await read(transport(for: hostID))
+            try Task.checkCancellation()
+            guard eventGenerations[hostID] == generation else { throw CancellationError() }
+            return result
+        } catch let error as AnnexTransportError { throw CompanionServiceError.unavailable(Self.readableError(error)) }
     }
     private func rememberHelperRouting(_ page: CompanionHelperRouting, hostID: String) {
         guard hosts[hostID] != nil else { return }
@@ -1768,6 +1780,67 @@ import ClubhouseTransport
         signalSnapshotSettled(hostID: hostID)
         trailingStatusRefresh.removeValue(forKey: hostID)?.cancel()
         lastCatalogPass.removeValue(forKey: hostID)
+        cancelCatalogRetry(hostID: hostID)
+    }
+
+    // MARK: Failed catalog refresh (#1349)
+
+    /// Rows this pairing can keep showing when a read fails: a complete catalog has loaded, and re-pairing
+    /// (`clearAppearance`) has not dropped it since.
+    private func hasCatalogToKeep(hostID: String) -> Bool {
+        hosts[hostID]?.hasLoadedCatalog == true && lastCatalog[hostID] != nil
+    }
+    /// The desktop refused this pairing rather than failing to answer. The host shows that, whatever is loaded.
+    nonisolated private static func refusesAccess(_ error: any Error) -> Bool {
+        switch error as? AnnexTransportError {
+        case .unauthorized, .forbidden, .identityMismatch, .trustRequired, .credentialMissing, .rejected(status: 401, code: _, message: _): true
+        default: false
+        }
+    }
+    /// A catalog read failed and nothing newer replaced it. The socket is live (losing it cancels the refresh), so a
+    /// connected host with a loaded catalog keeps both, and commands stay available; otherwise the host shows the
+    /// failure. The catalog is read again after a bounded delay, without waiting for a socket event, unless the desktop
+    /// refused this pairing: repeating the read can't change that, so the next event or reconnect reads it instead.
+    private func recordCatalogFailure(_ error: any Error, hostID: String) {
+        guard let host = hosts[hostID] else { return }
+        if !host.connection.canOperate || !hasCatalogToKeep(hostID: hostID) || Self.refusesAccess(error) {
+            hosts[hostID]?.connection = .failed(Self.readableError(error))
+        }
+        hosts[hostID]?.catalogRefreshFailed = true
+        if Self.refusesAccess(error) {
+            cancelCatalogRetry(hostID: hostID)
+            catalogRefreshRequired.insert(hostID)
+            return
+        }
+        scheduleCatalogRetry(hostID: hostID)
+    }
+    private func scheduleCatalogRetry(hostID: String) {
+        guard let generation = eventGenerations[hostID], !isSuspended else { return }
+        // Whatever refreshes next, even a targeted refresh already queued, must be a full pass that reads the catalog
+        // and doesn't count the snapshot from before the failure as current.
+        fullRefreshRequested.insert(hostID)
+        catalogRefreshRequired.insert(hostID)
+        let attempt = catalogRetryAttempts[hostID, default: 0]
+        catalogRetryAttempts[hostID] = attempt + 1
+        catalogRetryTasks.removeValue(forKey: hostID)?.cancel()
+        let delay = Self.catalogRetryDelays[min(attempt, Self.catalogRetryDelays.count - 1)]
+        catalogRetryTasks[hostID] = catalogRetryClock.after(delay) { [weak self] in
+            guard let self, self.eventGenerations[hostID] == generation else { return }
+            self.catalogRetryTasks.removeValue(forKey: hostID)
+            self.scheduleRefresh(hostID: hostID, requireCatalogRead: true)
+        }
+    }
+    private func cancelCatalogRetry(hostID: String) {
+        catalogRetryTasks.removeValue(forKey: hostID)?.cancel()
+        catalogRetryAttempts.removeValue(forKey: hostID)
+    }
+    /// A complete socket snapshot is a successful catalog pass too.
+    private func snapshotRepairedCatalog(hostID: String) {
+        cancelCatalogRetry(hostID: hostID)
+        guard hosts[hostID]?.catalogRefreshFailed == true else { return }
+        if hosts[hostID]?.connection == .connected { hosts[hostID]?.catalogRefreshFailed = false }
+        // Shown as failed since before any catalog loaded: a pass now finds this one and connects.
+        else { scheduleRefresh(hostID: hostID) }
     }
 
     /// The safety refresh after a patched status event (see `statusRefreshInterval`): due one interval after the
@@ -1801,6 +1874,7 @@ import ClubhouseTransport
             && !(dirtyStatusProjects[hostID]?.isEmpty ?? true)
             && lastCatalog[hostID]?["projects"] != nil
             && hosts[hostID]?.connection == .connected
+            && hosts[hostID]?.catalogRefreshFailed != true // a failed refresh still owes a full pass (#1349)
         scheduleRefresh(hostID: hostID, full: !canTarget, requireCatalogRead: !canTarget)
     }
 
@@ -2106,9 +2180,12 @@ import ClubhouseTransport
                 // Every socket snapshot emits connected, including broadcasts on the same socket.
                 // A reconnect's preceding resync may already be reading (or have read) the catalog.
                 // Neither needs another full pass; catalog-change events still enqueue follow-ups.
-                if hosts[hostID]?.connection == .connected ||
+                // Exception: a connected host with a failed catalog refresh (for example after a manual reconnect
+                // whose invalidateEvents cancelled the retry timer without leaving .connected) still needs a pass (#1349).
+                let staleConnected = hosts[hostID]?.connection == .connected && hosts[hostID]?.catalogRefreshFailed == true
+                if (hosts[hostID]?.connection == .connected && (!staleConnected || refreshTasks[hostID] != nil)) ||
                     (hosts[hostID]?.connection == .synchronizing && refreshTasks[hostID] != nil) { break }
-                beginSynchronizing(hostID: hostID); emitHosts()
+                if !staleConnected { beginSynchronizing(hostID: hostID); emitHosts() }
                 needsCatchUp.insert(hostID)
                 scheduleRefresh(hostID: hostID)
             case .connecting:
@@ -2236,6 +2313,7 @@ import ClubhouseTransport
                         dirtyStatusProjects.removeValue(forKey: hostID)
                         lastCatalogPass[hostID] = statusRefreshClock.now()
                         trailingStatusRefresh.removeValue(forKey: hostID)?.cancel()
+                        snapshotRepairedCatalog(hostID: hostID)
                     } else {
                         completeSnapshotRevision.removeValue(forKey: hostID)
                         scheduleRefresh(hostID: hostID, requireCatalogRead: true)
@@ -2606,6 +2684,8 @@ import ClubhouseTransport
                 && snapshotRevision != nil
                 && (completeSnapshotRevision[hostID] == snapshotRevision
                     || restFallbackSnapshotRevision[hostID] == snapshotRevision)
+            // A failure that keeps the loaded catalog. The pass still catches up and connects, then retries the read (#1349).
+            var catalogError: (any Error)?
             if !snapshotCoversCatalog {
                 // Only clear dirty status projects and trailing safety refresh when a full REST pass actually runs.
                 lastCatalogPass[hostID] = statusRefreshClock.now()
@@ -2613,28 +2693,40 @@ import ClubhouseTransport
                 dirtyStatusProjects.removeValue(forKey: hostID)
                 let patchMark = statusPatchSequence
                 AnnexPerformanceIngress.shared.restRefresh()
-                let rawProjects = try await transport.read(.projects)
-                let projects = rawProjects["projects"] ?? rawProjects
-                let agents = try await Self.readAgents(Optional(projects).arrayValue, transport: transport)
-                guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
-                guard projectionOrder[hostID]?.token == refreshToken else { fullRefreshRequested.insert(hostID); refreshAgain.insert(hostID); return }
-                let timedOutPendingSnapshot = hasPendingSnapshot(hostID: hostID) && ContinuousClock.now >= snapshotWaitDeadline
-                if projectionOrder[hostID]?.snapshotRevision == snapshotRevision,
-                   (forceCatalogRead || !hasPendingSnapshot(hostID: hostID) || hosts[hostID]?.hasLoadedCatalog != true || timedOutPendingSnapshot) {
-                    catalogRefreshRequired.remove(hostID)
-                    // Status events that arrived during the read are newer than it; older ones it already reflects.
-                    let newer = (statusPatches[hostID] ?? [:]).filter { $0.value.sequence > patchMark }
-                    statusPatches[hostID] = newer
-                    var catalog: AnnexJSON = .object(["projects": projects, "agents": .object(agents), "quickAgents": quickCatalog[hostID] ?? .object([:])])
-                    for (agentID, patch) in newer.sorted(by: { $0.value.sequence < $1.value.sequence }) {
-                        catalog = Self.patching(catalog, agentID: agentID, fields: patch.fields) ?? catalog
+                do {
+                    let rawProjects = try await transport.read(.projects)
+                    let projects = rawProjects["projects"] ?? rawProjects
+                    let read = try await Self.readAgents(Optional(projects).arrayValue, transport: transport)
+                    guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
+                    guard projectionOrder[hostID]?.token == refreshToken else { fullRefreshRequested.insert(hostID); refreshAgain.insert(hostID); return }
+                    // With no earlier rows to keep, a project that couldn't be read would show as having no agents.
+                    if let error = read.firstFailure, !hasCatalogToKeep(hostID: hostID) { throw error }
+                    let timedOutPendingSnapshot = hasPendingSnapshot(hostID: hostID) && ContinuousClock.now >= snapshotWaitDeadline
+                    if projectionOrder[hostID]?.snapshotRevision == snapshotRevision,
+                       (forceCatalogRead || !hasPendingSnapshot(hostID: hostID) || hosts[hostID]?.hasLoadedCatalog != true || timedOutPendingSnapshot) {
+                        catalogRefreshRequired.remove(hostID)
+                        // Status events that arrived during the read are newer than it; older ones it already reflects.
+                        let newer = (statusPatches[hostID] ?? [:]).filter { $0.value.sequence > patchMark }
+                        statusPatches[hostID] = newer
+                        var catalog = Self.catalog(projects: projects, read: read, keeping: lastCatalog[hostID], quickAgents: quickCatalog[hostID])
+                        for (agentID, patch) in newer.sorted(by: { $0.value.sequence < $1.value.sequence }) {
+                            catalog = Self.patching(catalog, agentID: agentID, fields: patch.fields) ?? catalog
+                        }
+                        applyCatalog(catalog, hostID: hostID)
+                        catalogError = read.firstFailure
+                        // Record that a fresher REST catalog already covered this stalled `snapshotRevision` so a
+                        // late-arriving snapshot for the same revision does not regress rows or double-apply (#1210).
+                        if let snapshotRevision, catalogError == nil, hasPendingSnapshot(hostID: hostID) {
+                            restFallbackSnapshotRevision[hostID] = snapshotRevision
+                        }
                     }
-                    applyCatalog(catalog, hostID: hostID)
-                    // Record that a fresher REST catalog already covered this stalled `snapshotRevision` so a
-                    // late-arriving snapshot for the same revision does not regress rows or double-apply (#1210).
-                    if let snapshotRevision, hasPendingSnapshot(hostID: hostID) {
-                        restFallbackSnapshotRevision[hostID] = snapshotRevision
-                    }
+                } catch {
+                    guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
+                    guard projectionOrder[hostID]?.token == refreshToken else { fullRefreshRequested.insert(hostID); refreshAgain.insert(hostID); return }
+                    // A host already shown as failed, such as after a refused pairing, needs a successful read to connect.
+                    if case .failed? = hosts[hostID]?.connection { throw error }
+                    guard hasCatalogToKeep(hostID: hostID), !Self.refusesAccess(error) else { throw error }
+                    catalogError = error
                 }
             }
             let helperReadToken: UUID? = (needsCatchUp.contains(hostID) && newCapabilities?.supportsDispatcherHelpers == true) ? UUID() : nil
@@ -2676,6 +2768,7 @@ import ClubhouseTransport
             }
             guard projectionOrder[hostID]?.token == refreshToken else { fullRefreshRequested.insert(hostID); refreshAgain.insert(hostID); return }
             hosts[hostID]?.connection = .connected
+            if let catalogError { recordCatalogFailure(catalogError, hostID: hostID) } else { cancelCatalogRetry(hostID: hostID) }
             endReconnectPresentation(hostID: hostID)
             // Kept for a launch that finds this computer already off, in case nothing gets to stamp the loss.
             lastSeenCache.remember(hostID: hostID, date: reconnectClock.now())
@@ -2683,8 +2776,7 @@ import ClubhouseTransport
         } catch {
             guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
             guard projectionOrder[hostID]?.token == refreshToken else { fullRefreshRequested.insert(hostID); refreshAgain.insert(hostID); return }
-            hosts[hostID]?.connection = .failed(Self.readableError(error))
-            hosts[hostID]?.catalogRefreshFailed = true
+            recordCatalogFailure(error, hostID: hostID)
             // The connection itself is live, so losing it later earns its own brief reconnect.
             endReconnectPresentation(hostID: hostID)
         }
@@ -2702,10 +2794,17 @@ import ClubhouseTransport
         let patchMark = statusPatchSequence
         do {
             let targetProjects = projectIDs.map { AnnexJSON.object(["id": .string($0)]) }
-            let updatedAgents = try await Self.readAgents(targetProjects, transport: transport)
+            let read = try await Self.readAgents(targetProjects, transport: transport)
             guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
             guard projectionOrder[hostID]?.token == refreshToken else {
                 fullRefreshRequested.insert(hostID)
+                refreshAgain.insert(hostID)
+                return
+            }
+            // A project removed on the desktop since the last full pass falls back to a full catalog refresh.
+            guard read.missing.isEmpty else {
+                fullRefreshRequested.insert(hostID)
+                catalogRefreshRequired.insert(hostID)
                 refreshAgain.insert(hostID)
                 return
             }
@@ -2714,7 +2813,7 @@ import ClubhouseTransport
                   case .object(var catalogObject)? = lastCatalog[hostID] else { return }
             var agentsMap: [String: AnnexJSON] = if case .object(let existing)? = catalogObject["agents"] { existing } else { [:] }
             var refreshedAgentIDs: Set<String> = []
-            for (projectID, rows) in updatedAgents {
+            for (projectID, rows) in read.agents {
                 for oldRow in agentsMap[projectID].arrayValue {
                     if let id = oldRow["id"]?.string { refreshedAgentIDs.insert(id) }
                 }
@@ -2737,45 +2836,57 @@ import ClubhouseTransport
                 catalog = Self.patching(catalog, agentID: agentID, fields: patch.fields) ?? catalog
             }
             applyCatalog(catalog, hostID: hostID)
+            // Projects that couldn't be read keep their rows, and a full pass retries them (#1349).
+            if let error = read.firstFailure { recordCatalogFailure(error, hostID: hostID) }
             emitHosts()
-        } catch is CancellationError {
-        } catch AnnexTransportError.rejected(status: 404, code: _, message: _) {
-            // A project removed on the desktop since the last full pass falls back to a full catalog refresh.
-            guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
-            fullRefreshRequested.insert(hostID)
-            catalogRefreshRequired.insert(hostID)
-            refreshAgain.insert(hostID)
         } catch {
-            guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
+            // Only cancellation ends the read as a whole, except a refusal of this pairing.
+            guard !(error is CancellationError), !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
             guard projectionOrder[hostID]?.token == refreshToken else {
                 fullRefreshRequested.insert(hostID)
                 refreshAgain.insert(hostID)
                 return
             }
-            hosts[hostID]?.connection = .failed(Self.readableError(error))
-            hosts[hostID]?.catalogRefreshFailed = true
+            recordCatalogFailure(error, hostID: hostID)
             emitHosts()
         }
     }
 
     /// Enough concurrent per-project reads to hide round trips without crowding the desktop or the phone's connection pool.
     nonisolated static let agentsReadConcurrency = 4
+    /// One pass over projects' agents. A project is in exactly one of `agents`, `missing` and `failed`.
+    nonisolated struct AgentsRead: Sendable {
+        var agents: [String: AnnexJSON] = [:]
+        /// Answered 404: deleted on the desktop after the project list was read.
+        var missing: Set<String> = []
+        /// Couldn't be read this time.
+        var failed: Set<String> = []
+        /// The first failure in project order.
+        var firstFailure: (any Error)?
+    }
     /// Every project's agents, at most `agentsReadConcurrency` reads at a time. Results merge in project order, so a
-    /// repeated project id resolves exactly as the serial loop did (the later one wins). The first failure throws and
-    /// cancels the rest, as the serial loop's first failure did.
+    /// repeated project id resolves exactly as a serial loop would (the later one wins). One project's failure doesn't
+    /// stop the others (#1349). Cancellation, or a desktop that refuses this pairing, throws and cancels the rest.
     nonisolated static func readAgents(_ projects: [AnnexJSON], transport: any AnnexTransporting,
-                                       limit: Int = agentsReadConcurrency) async throws -> [String: AnnexJSON] {
+                                       limit: Int = agentsReadConcurrency) async throws -> AgentsRead {
         let ids = projects.compactMap { project -> String? in
             guard let id = project["id"]?.string, !id.isEmpty else { return nil }
             return id
         }
-        var results = [AnnexJSON?](repeating: nil, count: ids.count)
-        try await withThrowingTaskGroup(of: (Int, AnnexJSON).self) { group in
+        var results = [Result<AnnexJSON, any Error>?](repeating: nil, count: ids.count)
+        try await withThrowingTaskGroup(of: (Int, Result<AnnexJSON, any Error>).self) { group in
             var next = 0
             func add() {
                 let index = next, id = ids[index]
                 next += 1
-                group.addTask { (index, try await transport.read(.agents(projectID: id))) }
+                group.addTask {
+                    do { return (index, .success(try await transport.read(.agents(projectID: id)))) }
+                    catch {
+                        try Task.checkCancellation()
+                        if error is CancellationError || refusesAccess(error) { throw error }
+                        return (index, .failure(error))
+                    }
+                }
             }
             while next < min(max(1, limit), ids.count) { add() }
             while let (index, result) = try await group.next() {
@@ -2783,18 +2894,44 @@ import ClubhouseTransport
                 if next < ids.count { add() }
             }
         }
-        var agents: [String: AnnexJSON] = [:]
+        var read = AgentsRead()
         for (index, id) in ids.enumerated() {
-            guard let result = results[index] else { continue }
-            agents[id] = result["agents"] ?? result
+            if case .success(let result)? = results[index] { read.agents[id] = result["agents"] ?? result }
         }
-        return agents
+        for (index, id) in ids.enumerated() where read.agents[id] == nil {
+            guard case .failure(let error)? = results[index] else { continue }
+            if case AnnexTransportError.rejected(status: 404, code: _, message: _) = error { read.missing.insert(id); continue }
+            read.failed.insert(id)
+            if read.firstFailure == nil { read.firstFailure = error }
+        }
+        read.failed.subtract(read.missing)
+        return read
+    }
+    /// The catalog a full pass read, without projects deleted meanwhile. A project that couldn't be read keeps its
+    /// `last` rows and their snapshot metadata; with none it stays unlisted, which `applyCatalog` takes as unknown.
+    nonisolated static func catalog(projects: AnnexJSON, read: AgentsRead, keeping last: AnnexJSON?, quickAgents: AnnexJSON?) -> AnnexJSON {
+        var projects = projects, agents = read.agents, meta: [String: AnnexJSON] = [:]
+        if !read.missing.isEmpty, case .array(let values) = projects {
+            projects = .array(values.filter { !read.missing.contains($0["id"]?.string ?? "") })
+        }
+        for id in read.failed {
+            guard let rows = last?["agents"]?[id] else { continue }
+            agents[id] = rows
+            for row in Optional(rows).arrayValue {
+                if let agentID = row["id"]?.string, let entry = last?["agentsMeta"]?[agentID] { meta[agentID] = entry }
+            }
+        }
+        var catalog: [String: AnnexJSON] = ["projects": projects, "agents": .object(agents), "quickAgents": quickAgents ?? .object([:])]
+        if !meta.isEmpty { catalog["agentsMeta"] = .object(meta) }
+        return .object(catalog)
     }
 
     private func beginSynchronizing(hostID: String) {
         hosts[hostID]?.connection = .synchronizing
         hosts[hostID]?.historyReadable = false
         historyReadTokens[hostID] = UUID()
+        // Every caller refreshes under the new synchronizing period.
+        cancelCatalogRetry(hostID: hostID)
     }
 
     private func applyDispatcherPresence(_ value: AnnexJSON?, hostID: String) {

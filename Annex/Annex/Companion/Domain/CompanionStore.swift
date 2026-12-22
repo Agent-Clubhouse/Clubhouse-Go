@@ -306,6 +306,9 @@ import Observation
         let beganWithOperableConnection: Bool
     }
     @ObservationIgnored private var historyGenerations: [CompanionTarget: HistoryLoadOwner] = [:]
+    /// One computer's Needs you chats still to read, and how many loops are reading them.
+    private nonisolated final class ChatQueue { var waiting: [CompanionTarget] = []; var loops = 0 }
+    @ObservationIgnored private var chatQueues: [String: ChatQueue] = [:]
     /// Desktop ids of uploaded images, by `CompanionMessageImage.id`, so a retry doesn't upload them again.
     @ObservationIgnored private var uploadedAttachmentIDs: [String: String] = [:]
     /// Sessions that refused images (`images_not_supported`), by agent. A new session may take them.
@@ -403,6 +406,7 @@ import Observation
 
     func shutdown() {
         isShutDown = true
+        loadChats(for: [])
         clearFileStatWork()
         stop()
         retiredSleepConfirmations.removeAll()
@@ -922,6 +926,28 @@ import Observation
         guard force || (!conversation(for: target).isLoaded && !conversation(for: target).isLoading) else { return }
         guard !historyReadIsDeferred(target) else { return }
         await finishLoad(target, owner: beginLoad(target))
+    }
+
+    /// Loads the chats behind the Needs you cards. Computers don't wait for each other, and each is asked for at most two
+    /// chats at a time, so an Allow or Deny doesn't queue behind them. A new list replaces the one still waiting, but a
+    /// read in flight always finishes: cancelling it would leave its card empty. A Dispatcher helper has no chat to load.
+    func loadChats(for items: [CompanionAttentionItem]) {
+        let chats = Dictionary(grouping: items.filter { $0.dispatcherHelperPermission == nil }.map(\.agent.id), by: \.hostID)
+        // A computer that left the list may have dropped its connection, with its reads stuck until they time out.
+        // Its queue goes too, so those reads don't count against the computer when it returns.
+        for (hostID, queue) in chatQueues where chats[hostID] == nil { queue.waiting = []; chatQueues[hostID] = nil }
+        for (hostID, waiting) in chats {
+            let queue = chatQueues[hostID] ?? ChatQueue()
+            chatQueues[hostID] = queue
+            queue.waiting = waiting
+            while queue.loops < 2 {
+                queue.loops += 1
+                Task {
+                    while let target = queue.waiting.first { queue.waiting.removeFirst(); await load(target) }
+                    queue.loops -= 1
+                }
+            }
+        }
     }
 
     /// No history read while the desktop is reconnecting, offline or failed: with no live connection it could only wait
@@ -1998,6 +2024,23 @@ import Observation
         }
         return try await service.usageSummary(hostID: hostID, days: days, refreshQuota: refreshQuota)
     }
+    func readActionsCatalog(hostID: String) async throws -> CompanionHostRead<CompanionActionsCatalog> {
+        try requireConnected(hostID, to: "read its Actions")
+        return try await service.readActionsCatalog(hostID: hostID)
+    }
+    func readActionHistory(hostID: String, actionID: String) async throws -> CompanionHostRead<CompanionActionHistory> {
+        try requireConnected(hostID, to: "read this action's history")
+        return try await service.readActionHistory(hostID: hostID, actionID: actionID)
+    }
+    func readProjectImports(hostID: String) async throws -> CompanionHostRead<[CompanionProjectImport]> {
+        try requireConnected(hostID, to: "read its repository imports")
+        return try await service.readProjectImports(hostID: hostID)
+    }
+    private func requireConnected(_ hostID: String, to purpose: String) throws {
+        guard hosts.first(where: { $0.id == hostID })?.connection.canOperate == true else {
+            throw CompanionServiceError.unavailable("Connect to this computer to \(purpose).")
+        }
+    }
     func settings(for target: CompanionTarget) async throws -> CompanionAgentSettings {
         guard canEditSettings(target) else { throw CompanionServiceError.unavailable("Update Clubhouse on your computer to change agent settings from your device.") }
         let generation = accessDefaultReadGeneration(hostID: target.hostID)
@@ -3029,20 +3072,24 @@ import Observation
             }
             let previousItems = conversation(for: target).items
             let finalItems = merged + local
-            // Same-session incremental reconciliations that continue the existing list (such as
-            // `turn_ended` flipping `isStreaming` to false) must not bump `historyRevision`, which
-            // is reserved for reloads, session changes, resets, or structural list replacements.
-            let continuesSameList = !replacesTimeline
-                && !previousItems.isEmpty
-                && finalItems.count >= previousItems.count
-                && zip(previousItems, finalItems).allSatisfy { $0.id == $1.id }
-            conversations[target, default: .init()].items = finalItems
-            reconcileFileStatsAfterHistory(previousItems, target: target,
-                replacement: replacesTimeline || Self.replacesFileStatContent(previousItems, with: finalItems))
-            refreshHomeDecisionItems(finalItems, for: target)
-            if !continuesSameList {
-                conversations[target, default: .init()].historyRevision = UUID()
+            // Usage, turn and session events republish the same rows. Writing them again would give the chat a new
+            // `itemsRevision` and rebuild its whole transcript. Text that differs only in Unicode composition counts as the same.
+            if replacesTimeline || finalItems != previousItems {
+                // Same-session incremental reconciliations that continue the existing list (such as
+                // `turn_ended` flipping `isStreaming` to false) must not bump `historyRevision`, which
+                // is reserved for reloads, session changes, resets, or structural list replacements.
+                let continuesSameList = !replacesTimeline
+                    && !previousItems.isEmpty
+                    && finalItems.count >= previousItems.count
+                    && zip(previousItems, finalItems).allSatisfy { $0.id == $1.id }
+                conversations[target, default: .init()].items = finalItems
+                reconcileFileStatsAfterHistory(previousItems, target: target,
+                    replacement: replacesTimeline || Self.replacesFileStatContent(previousItems, with: finalItems))
+                if !continuesSameList {
+                    conversations[target, default: .init()].historyRevision = UUID()
+                }
             }
+            refreshHomeDecisionItems(finalItems, for: target)
             conversations[target, default: .init()].lastSequence = sequence
             conversations[target, default: .init()].sessionID = sessionID
             reconcileDecisionNotices(authoritativeTarget: replacesTimeline ? target : nil)
@@ -3334,6 +3381,9 @@ import Observation
             if homeDecisionItems[target] != nil { homeDecisionItems[target] = nil }
         } else if homeDecisionItems[target] != decisions {
             homeDecisionItems[target] = decisions
+        } else if !CompanionConversationState.sameDecisionText(homeDecisionItems[target] ?? [], decisions) {
+            // `@Observable` skips notifications for canonically equal values (Refs #1287).
+            withMutation(keyPath: \.homeDecisionItems) { homeDecisionItems[target] = decisions }
         }
     }
 

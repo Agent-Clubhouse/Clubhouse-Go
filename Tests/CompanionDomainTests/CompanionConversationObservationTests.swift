@@ -35,6 +35,52 @@ import Testing
         #expect(store.lastActivity(of: agents[0]) == early)
     }
 
+    /// NFC and NFD spellings are `==` to Swift, but copy and selection must see the new bytes (#1287).
+    @Test func respelledDisplayTextIsNeverTreatedAsUnchanged() {
+        let nfc = "caf\u{00E9}", nfd = "cafe\u{0301}"
+        #expect(nfc == nfd && !nfc.utf8.elementsEqual(nfd.utf8))
+        #expect(CompanionExactKey(value: nfc) != CompanionExactKey(value: nfd))
+        #expect(CompanionExactKey(value: AttributedString(nfc)) != CompanionExactKey(value: AttributedString(nfd)))
+        #expect(CompanionExactKey(value: AttributedString(nfc)) == CompanionExactKey(value: AttributedString(nfc)))
+        func differs(_ make: (String) -> CompanionTimelineItem, sourceLocation: SourceLocation = #_sourceLocation) {
+            let before = make(nfc), after = make(nfd)
+            #expect(before == after, sourceLocation: sourceLocation)
+            #expect(!before.hasRawEqualFileInputs(to: after), sourceLocation: sourceLocation)
+            #expect(before.hasRawEqualFileInputs(to: make(nfc)), sourceLocation: sourceLocation)
+        }
+        differs { .message(CompanionMessage(id: "m", role: .user, text: $0)) }
+        differs { .message(CompanionMessage(id: "m", role: .user, text: "x", delivery: .failed($0))) }
+        differs { .tool(CompanionTool(id: "t", name: "Run", summary: $0, state: .completed)) }
+        differs { .tool(CompanionTool(id: "t", name: $0, summary: "", state: .completed)) }
+        differs { .tool(CompanionTool(id: "t", name: "Run", summary: "", output: $0, state: .completed)) }
+        differs { .approval(CompanionApproval(id: "a", toolName: "Bash", summary: $0)) }
+        differs { .approval(CompanionApproval(id: "a", toolName: "Bash", summary: "s", title: $0)) }
+        differs { .approval(CompanionApproval(id: "a", toolName: "Bash", summary: "s", detail: $0)) }
+        differs { .notice(id: "n", text: $0) }
+    }
+
+    @Test func respelledApprovalReachesDecisionChromeAndHomeObservers() {
+        let store = CompanionStore(service: CompanionPreviewService())
+        defer { store.stop() }
+        func approval(_ text: String) -> CompanionTimelineItem {
+            .approval(CompanionApproval(id: "ask", toolName: "Bash", summary: text, title: text, detail: text))
+        }
+        store.apply(.upsert(a, approval("caf\u{00E9}"), sequence: 1))
+        let decisions = ConversationInvalidations(), chrome = ConversationInvalidations(), home = ConversationInvalidations()
+        withObservationTracking { _ = store.conversationDecisions(for: a) } onChange: { decisions.record() }
+        withObservationTracking { _ = store.conversationChrome(for: a) } onChange: { chrome.record() }
+        withObservationTracking { _ = store.homeDecisionItems } onChange: { home.record() }
+        store.apply(.upsert(a, approval("cafe\u{0301}"), sequence: 2))
+        #expect(decisions.count == 1 && chrome.count == 1 && home.count == 1)
+        for items in [store.conversationDecisions(for: a).decisionItems,
+                      store.conversationChrome(for: a).decisionItems, store.homeDecisionItems[a] ?? []] {
+            guard case .approval(let value)? = items.first else { Issue.record("Expected an approval"); continue }
+            for text in [value.summary, value.title ?? "", value.detail ?? ""] {
+                #expect(text.utf8.elementsEqual("cafe\u{0301}".utf8))
+            }
+        }
+    }
+
     @Test func targetAndChromeObservationsIgnoreUnrelatedStreamText() {
         let store = CompanionStore(service: CompanionPreviewService())
         defer { store.stop() }

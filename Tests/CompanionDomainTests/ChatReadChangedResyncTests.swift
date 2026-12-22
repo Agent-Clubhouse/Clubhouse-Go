@@ -98,13 +98,13 @@ import Testing
         await h.stop()
     }
 
-    /// The owner stays current, but the desktop can't serve history by `canReadHistory`. Its connection is live and only
-    /// the catalog refresh failed (#647), so the read is still issued. The refusal shows as any failure, with no re-read;
-    /// that host's next resync or reconnect reloads it.
-    @Test func aRefusalWhileOnlyTheCatalogRefreshFailedIsShownWithoutReread() async throws {
+    /// A failed catalog refresh leaves a loaded, live desktop connected (#1349): it still serves history, so the refusal
+    /// is re-read once like any other.
+    @Test func aRefusalAfterACatalogRefreshFailedOnALiveConnectionRereadsOnce() async throws {
         let (h, earlier) = try await Self.startOnEarlierRun()
+        h.service.catalogRetryClock = h.manual.clock // never advanced here, so no retry runs
         // Trigger a structural catalog refresh while `/api/v1/projects` fails, leaving the socket live with only
-        // the catalog refresh failed (`catalogRefreshFailed == true && canReadHistory == false`).
+        // the catalog refresh failed.
         await h.io.hold("/api/v1/projects")
         try await h.io.sendChatFrame(.object([
             "type": .string("agent:deleted"),
@@ -113,6 +113,36 @@ import Testing
         try await h.wait("projects held") { await h.io.isHeld("/api/v1/projects") }
         await h.io.release("/api/v1/projects", status: 500, body: .object(["error": .string("catalog_failed")]))
         try await h.wait("catalog failed") { h.host?.catalogRefreshFailed == true }
+        #expect(h.host?.connection.canOperate == true && h.host?.canReadHistory == true)
+        #expect(h.conversation.items == earlier)
+        let reads0 = await h.chatReads()
+        await h.io.hold(h.fixture.chatPath)
+        let refresh = Task { await h.store.load(h.target, force: true) }
+        try await h.wait("held") { await h.io.isHeld(h.fixture.chatPath) }
+        await h.io.release(h.fixture.chatPath, status: 409, body: Self.refusal)
+        await refresh.value
+        await h.settle(150)
+        #expect(await h.chatReads() - reads0 == 2, "the refused read and exactly one re-read")
+        #expect(h.usable && h.texts().contains(h.fixture.expectedReply))
+        await h.stop()
+    }
+
+    /// The owner stays current, but the desktop can't serve history by `canReadHistory`. Its connection is live and only
+    /// the catalog refresh was refused (#647), so the read is still issued. The refusal shows as any failure, with no
+    /// re-read; that host's next resync or reconnect reloads it.
+    @Test func aRefusalWhileOnlyTheCatalogRefreshFailedIsShownWithoutReread() async throws {
+        let (h, earlier) = try await Self.startOnEarlierRun()
+        // Trigger a structural catalog refresh that `/api/v1/projects` refuses, leaving the socket live with only the
+        // catalog refresh failed (`catalogRefreshFailed == true && canReadHistory == false`). A 500 would keep the host
+        // connected (#1349).
+        await h.io.hold("/api/v1/projects")
+        try await h.io.sendChatFrame(.object([
+            "type": .string("agent:deleted"),
+            "payload": .object(["id": .string("gone")]),
+        ]))
+        try await h.wait("projects held") { await h.io.isHeld("/api/v1/projects") }
+        await h.io.release("/api/v1/projects", status: 403, body: .object(["error": .string("forbidden")]))
+        try await h.wait("catalog refused") { h.host?.catalogRefreshFailed == true }
         #expect(h.host?.catalogRefreshFailed == true && h.host?.canReadHistory == false)
         #expect(h.conversation.items == earlier)
         let reads0 = await h.chatReads()

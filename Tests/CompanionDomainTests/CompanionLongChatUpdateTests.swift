@@ -29,6 +29,51 @@ import ClubhouseTransport
         #expect(store.conversation(for: target).items == projector.items)
         #expect(projector.items.last?.id == "message:reply")
     }
+    /// Most turns send several of these. Each once gave the chat a new revision, which rebuilt the whole transcript.
+    @Test func eventsThatChangeNoRowKeepTheChatRevision() {
+        var projector = CompanionChatProjector()
+        for i in 1...300 {
+            projector.apply(CompanionLongChatPerformanceTests.event("agent_message", i, ["messageId": .string("m\(i)"), "text": .string("Reply \(i)")]))
+        }
+        let target = CompanionPreviewService.dispatcherTarget
+        let store = CompanionStore(service: CompanionPreviewService())
+        store.apply(.timeline(target, items: projector.items, sequence: projector.lastSequence, reset: true, sessionID: projector.sessionID))
+        let before = store.conversation(for: target)
+        func apply(_ type: String, _ data: [String: AnnexJSON]) {
+            let event = CompanionLongChatPerformanceTests.event(type, projector.lastSequence + 1, data)
+            let session = projector.sessionID
+            projector.apply(event)
+            store.apply(projector.liveUpdate(for: event, target: target, previousSessionID: session))
+        }
+        let quiet: [(String, [String: AnnexJSON])] = [
+            ("turn_started", ["trigger": .string("user")]),
+            ("session_state", ["state": .string("working")]),
+            ("usage", ["context": .object(["used": .integer(10), "size": .integer(100)])]),
+            ("commands_available", ["commands": .array([])]),
+            ("turn_ended", ["stopReason": .string("end_turn")])
+        ]
+        for (type, data) in quiet {
+            apply(type, data)
+            let after = store.conversation(for: target)
+            #expect(after.itemsRevision == before.itemsRevision, "\(type) changed no row")
+            #expect(after.historyRevision == before.historyRevision, "\(type) changed no row")
+            #expect(after.lastSequence == projector.lastSequence, "\(type) still advances the chat")
+        }
+        apply("notice", ["message": .string("Something new")])
+        #expect(store.conversation(for: target).itemsRevision != before.itemsRevision)
+        #expect(store.conversation(for: target).items == projector.items)
+    }
+    @Test func theFirstRowOfAnEmptyChatStartsItsHistory() {
+        let target = CompanionPreviewService.dispatcherTarget
+        let store = CompanionStore(service: CompanionPreviewService())
+        store.apply(.timeline(target, items: [], sequence: 1, reset: true, sessionID: "empty"))
+        let empty = store.conversation(for: target).historyRevision
+        store.apply(.timeline(target, items: [], sequence: 2, reset: false, sessionID: "empty"))
+        #expect(store.conversation(for: target).historyRevision == empty)
+        store.apply(.timeline(target, items: [.notice(id: "first", text: "First")], sequence: 3, reset: false, sessionID: "empty"))
+        #expect(store.conversation(for: target).historyRevision != empty)
+        #expect(store.conversation(for: target).lastSequence == 3)
+    }
     @Test func queueRemovalRebuildsIndicesAndSessionResetPublishesHistory() {
         var projector = CompanionChatProjector()
         for i in 1...3 {

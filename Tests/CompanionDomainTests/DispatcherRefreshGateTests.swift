@@ -415,19 +415,20 @@ import Testing
         for reversed in [false, true] {
             let transport = await ScriptedAnnexTransport()
             await Self.configureMergeProjects(transport, reversed: reversed)
-            results.append(try await CompanionLiveService.readAgents(projects, transport: transport))
-            results.append(try await CompanionLiveService.readAgents(projects, transport: transport, limit: 1))
+            results.append(try await CompanionLiveService.readAgents(projects, transport: transport).agents)
+            results.append(try await CompanionLiveService.readAgents(projects, transport: transport, limit: 1).agents)
         }
         let expected = Dictionary(uniqueKeysWithValues: Self.mergeProjects.map { ($0, Self.agentsList($0)) })
         for result in results { #expect(result == expected) }
     }
 
-    /// One failed agents read fails the refresh, as the serial loop did.
-    @Test func aFailedAgentsReadFailsTheRefresh() async throws {
+    /// One failed agents read marks the refresh failed, but the host keeps its connection and every project's agents (#1349).
+    @Test func aFailedAgentsReadMarksTheRefreshFailedAndKeepsTheHost() async throws {
         let h = try await H.start { await Self.configureMergeProjects($0, reversed: false) }
         defer { h.stop() }
         await h.transport.failAgents(.rejected(status: 500, code: "internal", message: "Boom"), forProject: "p3")
         try await h.refreshCatalog(allowingFailure: true)
-        guard case .failed = h.host?.connection else { Issue.record("expected failed, got \(String(describing: h.host?.connection))"); return }
+        #expect(h.host?.connection == .connected && h.host?.catalogRefreshFailed == true)
+        #expect(h.host?.projects.first { $0.id == "p3" }?.agents.map(\.id.agentID) == ["p3-a"])
     }
 }
