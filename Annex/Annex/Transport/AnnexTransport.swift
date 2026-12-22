@@ -32,6 +32,8 @@ public actor AnnexTransport: AnnexTransporting {
     private var cursor = AnnexReplayCursor()
     private var socketUsesIconRefs = false
     private var awaitingFirstSnapshot = false
+    /// Tells one opened socket from the next; the retry loop replaces them without a new `generation`.
+    private var socketOpens = 0
     private var connectedSince: Date?
     private var snapshotFailureDeadline: Task<Void, Never>?
     private var droppedBeforeSnapshot = false
@@ -872,7 +874,7 @@ public actor AnnexTransport: AnnexTransporting {
                     await newSocket.close()
                     throw AnnexTransportError.disconnected
                 }
-                socket = newSocket
+                socket = newSocket; socketOpens += 1
                 try await sendTelemetryHello(on: newSocket, attemptID: attemptID, generation: current)
                 cursor.beginConnection()
                 awaitingFirstSnapshot = true
@@ -953,8 +955,9 @@ public actor AnnexTransport: AnnexTransporting {
     }
 
     public func probeLiveness(timeout: Duration) async -> Bool {
-        guard state == .connected, let socket else { return false }
-        let current = generation
+        // Any open socket: one still waiting for its first snapshot is healthy too, and may be mid-download.
+        guard let socket else { return false }
+        let current = generation, opened = socketOpens
         // Not the caller's task: cancelling a ping closes its socket, and a caller that stops caring
         // about the answer must not cost a healthy connection.
         let ping = Task { try await socket.ping(timeout: timeout) }
@@ -964,7 +967,7 @@ public actor AnnexTransport: AnnexTransporting {
             await socket.close()
             return false
         }
-        return current == generation && state == .connected
+        return current == generation && opened == socketOpens && self.socket != nil
     }
 
     /// Hello/ack is itself capability negotiation. Old hosts ignore unknown

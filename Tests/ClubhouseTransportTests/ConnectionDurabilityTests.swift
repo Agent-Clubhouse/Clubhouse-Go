@@ -12,7 +12,7 @@ private actor DurableSocket: AnnexWebSocket {
     private var pong: Pong
     private(set) var closed = false
     private(set) var probes: [Duration] = []
-    init(pong: Pong) { self.pong = pong }
+    init(pong: Pong, withholdsSnapshot: Bool = false) { self.pong = pong; snapshot = !withholdsSnapshot }
     func receive() async throws -> Data {
         if closed { throw AnnexTransportError.disconnected }
         if snapshot { snapshot = false; return Data(#"{"type":"snapshot","payload":{"lastSeq":0,"projects":[],"agents":{}}}"#.utf8) }
@@ -51,6 +51,8 @@ private actor DurableIO: AnnexIO {
     var refusesSockets = false
     var socketFailure: any Error = URLError(.cannotConnectToHost)
     var wrongIdentity = false
+    private var withholdsSnapshots = false
+    func withholdSnapshots() { withholdsSnapshots = true }
     var holdsProjects = false
     private var held: CheckedContinuation<Void, Never>?
     var holding: Bool { held != nil }
@@ -88,7 +90,7 @@ private actor DurableIO: AnnexIO {
     func openWebSocket(_ request: URLRequest) throws -> any AnnexWebSocket {
         opens += 1
         if refusesSockets { throw socketFailure }
-        let socket = DurableSocket(pong: .answers); sockets.append(socket); return socket
+        let socket = DurableSocket(pong: .answers, withholdsSnapshot: withholdsSnapshots); sockets.append(socket); return socket
     }
 }
 
@@ -151,6 +153,37 @@ private let capabilitiesPath = "/api/v1/mobile/capabilities", projectsPath = "/a
         await f.transport.disconnect()
         #expect(await f.transport.probeLiveness(timeout: .seconds(2)) == false)
         #expect(await socket.probes.count == 1, "Nothing is asked once disconnected")
+    }
+
+    @Test func aSocketStillWaitingForItsSnapshotAnswersAProbe() async throws {
+        let f = try await Fixture()
+        await f.io.withholdSnapshots()
+        let connecting = Task { [transport = f.transport] in try? await transport.connect() }
+        try await eventually("an answered probe") { await f.transport.probeLiveness(timeout: .seconds(2)) }
+        let socket = try #require(await f.io.sockets.first)
+        #expect(await socket.closed == false)
+        await socket.set(.fails)
+        #expect(await f.transport.probeLiveness(timeout: .seconds(2)) == false)
+        #expect(await socket.closed)
+        await f.transport.disconnect()
+        await connecting.value
+    }
+
+    /// The retry loop keeps its generation, so only the socket itself tells an old answer from a current one.
+    @Test func anAnswerFromAReplacedSocketDoesNotCount() async throws {
+        var f = try await Fixture(); try await f.connect()
+        let socket = try #require(await f.io.sockets.first)
+        await socket.set(.holds)
+        let probe = Task { [transport = f.transport] in await transport.probeLiveness(timeout: .seconds(2)) }
+        try await eventually("the ping") { await !socket.probes.isEmpty }
+        await socket.close()
+        let retry = try await f.nextRetry()
+        await f.clock.waitForSleeper(due: .seconds(retry.delay)); f.clock.advance(by: .seconds(retry.delay))
+        _ = try await f.next { $0 == .connected }
+        await socket.releasePong()
+        #expect(await probe.value == false)
+        #expect(await f.io.sockets.last?.closed == false)
+        await f.transport.disconnect()
     }
 
     @Test func aFailedProbeClosesTheSocketAndReconnectsWithoutAHeartbeat() async throws {

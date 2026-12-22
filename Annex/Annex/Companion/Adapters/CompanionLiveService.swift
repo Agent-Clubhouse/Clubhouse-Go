@@ -1773,9 +1773,9 @@ import ClubhouseTransport
         for id in Array(trailingStatusRefresh.keys) { armStatusRefresh(hostID: id) }
         onGraceTransition?(.began)
     }
-    /// The app came back inside the window. Side by side, each connection that is up is asked once whether it still
-    /// answers and replaced only if it doesn't; a computer that isn't connected is tried again now, as after any return,
-    /// rather than waiting out its retry delay.
+    /// The app came back inside the window. Side by side, each connected computer is asked once whether it still answers
+    /// and reconnected only if it doesn't. One that is offline, failed or waiting to retry is tried again now, as after
+    /// any return. One already connecting or loading is left alone: starting over would only throw its progress away.
     func returnFromGrace() async {
         guard !Task.isCancelled, !isSuspended else { return }
         resumeStatusRefreshes()
@@ -1792,7 +1792,11 @@ import ClubhouseTransport
     private func reconnectUnlessAnswering(hostID: String) async {
         guard let transport = transports[hostID] else { return }
         let generation = eventGenerations[hostID]
-        if !awaitsRoute(hostID: hostID), await transport.probeLiveness(timeout: .seconds(2)) { return }
+        switch hosts[hostID]?.connection {
+        case .connected: if await transport.probeLiveness(timeout: .seconds(2)) { return }
+        case .offline, .failed, .reconnecting: break
+        case .connecting, .synchronizing, nil: return
+        }
         // Left again, or something newer already replaced this connection.
         guard !Task.isCancelled, !isSuspended, eventGenerations[hostID] == generation else { return }
         watchForStall(hostID: hostID)

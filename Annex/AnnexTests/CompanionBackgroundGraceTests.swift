@@ -13,12 +13,14 @@ private actor GraceSocket: AnnexWebSocket {
     private var holdsPings = false
     private var heldPing: CheckedContinuation<Void, Never>?
     var isPingHeld: Bool { heldPing != nil }
+    private let withholdsSnapshot: Bool
+    init(withholdsSnapshot: Bool) { self.withholdsSnapshot = withholdsSnapshot }
     func silence() { answers = false }
     func holdPings() { holdsPings = true }
     func releasePing() { holdsPings = false; heldPing?.resume(); heldPing = nil }
     func receive() async throws -> Data {
         guard !closed else { throw AnnexTransportError.disconnected }
-        if initial {
+        if initial, !withholdsSnapshot {
             initial = false
             return Data(#"{"type":"snapshot","payload":{"lastSeq":0,"projects":[],"agents":{}}}"#.utf8)
         }
@@ -40,8 +42,14 @@ private actor GraceIO: AnnexIO {
     let identity = AnnexPairingIdentity()
     private(set) var requests = 0
     private(set) var sockets: [GraceSocket] = []
-    func perform(_ request: URLRequest) throws -> AnnexHTTPResponse {
+    private var withholdsSnapshots = false
+    private var holdsCatalog = false
+    private var heldCatalog: [CheckedContinuation<Void, Never>] = []
+    /// Later sockets open but never send their snapshot, like a large one on a slow link.
+    func withholdSnapshots(holdingCatalog: Bool) { withholdsSnapshots = true; holdsCatalog = holdingCatalog }
+    func perform(_ request: URLRequest) async throws -> AnnexHTTPResponse {
         requests += 1
+        if holdsCatalog, request.url?.lastPathComponent == "projects" { await withCheckedContinuation { heldCatalog.append($0) } }
         let value: AnnexJSON
         switch request.url?.lastPathComponent {
         case "identity":
@@ -56,9 +64,14 @@ private actor GraceIO: AnnexIO {
         return try .init(status: 200, data: JSONEncoder().encode(value))
     }
     func openWebSocket(_ request: URLRequest) -> any AnnexWebSocket {
-        let socket = GraceSocket(); sockets.append(socket); return socket
+        let socket = GraceSocket(withholdsSnapshot: withholdsSnapshots); sockets.append(socket); return socket
     }
-    func releaseAll() async { for socket in sockets { await socket.releasePing() } }
+    func releaseAll() async {
+        holdsCatalog = false
+        for held in heldCatalog { held.resume() }
+        heldCatalog = []
+        for socket in sockets { await socket.releasePing() }
+    }
 }
 
 /// UIKit's background-task assertion with a test-driven expiration.
@@ -256,6 +269,37 @@ private actor RecordingTransport: AnnexTransporting {
         await harness.runtime.lifecycle.settle()
         let count = await harness.io.sockets.count
         XCTAssertEqual(count, 2, "Exactly one reconnect")
+    }
+
+    func testAReturnLeavesAComputerThatIsStillLoadingAlone() async throws {
+        try await assertReturnKeepsASocketAwaitingItsSnapshot(service: .synchronizing, pings: 0)
+    }
+
+    /// The REST catalog can show the computer as connected while its new socket still waits for the first snapshot.
+    func testAReturnKeepsAConnectedSocketStillWaitingForItsSnapshot() async throws {
+        try await assertReturnKeepsASocketAwaitingItsSnapshot(service: .connected, pings: 1)
+    }
+
+    private func assertReturnKeepsASocketAwaitingItsSnapshot(service: CompanionConnection, pings expected: Int) async throws {
+        let harness = try await connected()
+        await harness.io.withholdSnapshots(holdingCatalog: service == .synchronizing)
+        await harness.io.sockets[0].close()
+        try await eventually("a retry delay") { harness.runtime.store.hosts.first?.connection == .reconnecting }
+        try await eventually("the transport's own reconnect") {
+            harness.clock.advance(by: .milliseconds(100))
+            return await harness.io.sockets.count == 2
+        }
+        try await eventually("\(service)") { harness.runtime.store.hosts.first?.connection == service }
+        harness.runtime.enterBackground()
+        harness.runtime.enterForeground()
+        await harness.runtime.lifecycle.settle()
+        try await Task.sleep(for: .milliseconds(100))
+        let sockets = await harness.io.sockets
+        XCTAssertEqual(sockets.count, 2, "No reconnect")
+        let closed = await sockets[1].closed, pings = await sockets[1].pings
+        XCTAssertFalse(closed, "A socket waiting for its snapshot is healthy")
+        XCTAssertEqual(pings, expected)
+        XCTAssertEqual(harness.runtime.store.hosts.first?.connection, service)
     }
 
     func testLeavingAgainDuringTheProbeStartsNoReconnect() async throws {
