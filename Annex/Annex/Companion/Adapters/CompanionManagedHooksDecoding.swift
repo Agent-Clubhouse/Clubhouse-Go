@@ -34,7 +34,9 @@ private nonisolated enum HookWire {
         guard let text = value?.string, text.utf16.count <= max else { throw Failure.invalid }
         return text
     }
-    static func texts(_ value: AnnexJSON?) throws -> [String] { try array(value, max: 128).map { try text($0) } }
+    /// The same text, with hidden characters spelled out for display.
+    static func shown(_ value: AnnexJSON?, max: Int = 4096) throws -> String { CompanionManagedHookText.inline(try text(value, max: max)) }
+    static func shownTexts(_ value: AnnexJSON?) throws -> [String] { try array(value, max: 128).map { try shown($0) } }
     static func nullable<T>(_ value: AnnexJSON?, _ read: (AnnexJSON) throws -> T) throws -> T? {
         guard let value else { throw Failure.invalid }
         return value == .null ? nil : try read(value)
@@ -266,6 +268,7 @@ nonisolated extension CompanionManagedHookReply {
 // MARK: Review content
 
 nonisolated extension CompanionManagedHookReview {
+    /// Also prepares all displayed text, so this belongs off the main actor: a review can be megabytes long.
     init(wire data: Data) throws {
         guard let json = try? JSONDecoder().decode(AnnexJSON.self, from: data) else { throw CompanionManagedHookError.invalid }
         let fields = try HookWire.fields(json, ["finalPlan", "status", "event", "cadence", "matcher", "projectedMatcher", "nativeMapping",
@@ -276,25 +279,25 @@ nonisolated extension CompanionManagedHookReview {
         try HookWire.check(plan.proposedDigest == status.planDigest && fields["failure"] == .string("deny"))
         let files = try HookWire.array(fields["files"], max: 1000).map(Self.file)
         try HookWire.check(Set(files.map { $0.path.lowercased() }).count == files.count)
-        self.init(plan: plan, status: status, event: try HookWire.text(fields["event"]), cadence: try HookWire.text(fields["cadence"]),
+        self.init(plan: plan, status: status, event: try HookWire.shown(fields["event"]), cadence: try HookWire.shown(fields["cadence"]),
                   matcher: try Self.matcher(fields["matcher"]),
                   projectedMatcher: try HookWire.nullable(fields["projectedMatcher"]) { try Self.matcher($0) },
-                  nativeMapping: try HookWire.nullable(fields["nativeMapping"]) { try HookWire.text($0) },
-                  sourceContract: try HookWire.text(fields["sourceContract"]), projectedInput: try HookWire.text(fields["projectedInput"]),
-                  projectedOutput: try HookWire.text(fields["projectedOutput"]), command: try HookWire.text(fields["command"]),
-                  args: try HookWire.texts(fields["args"]), interpreter: try HookWire.text(fields["interpreter"]),
+                  nativeMapping: try HookWire.nullable(fields["nativeMapping"]) { try HookWire.shown($0) },
+                  sourceContract: try HookWire.shown(fields["sourceContract"]), projectedInput: try HookWire.shown(fields["projectedInput"]),
+                  projectedOutput: try HookWire.shown(fields["projectedOutput"]), command: .init(try HookWire.text(fields["command"])),
+                  args: try HookWire.array(fields["args"], max: 128).map { .init(try HookWire.text($0)) }, interpreter: try HookWire.shown(fields["interpreter"]),
                   timeoutSeconds: try HookWire.integer(fields["timeoutSeconds"], min: 1, max: 60),
                   isAsynchronous: try HookWire.bool(fields["asynchronous"]),
-                  cwd: try HookWire.choice(fields["cwd"], ["bundle-root", "worktree"]), envNames: try HookWire.texts(fields["envNames"]),
-                  writableBindings: try HookWire.texts(fields["writableBindings"]), restrictions: try HookWire.texts(fields["restrictions"]),
+                  cwd: try HookWire.choice(fields["cwd"], ["bundle-root", "worktree"]), envNames: try HookWire.shownTexts(fields["envNames"]),
+                  writableBindings: try HookWire.shownTexts(fields["writableBindings"]), restrictions: try HookWire.shownTexts(fields["restrictions"]),
                   files: files)
     }
 
     private static func matcher(_ value: AnnexJSON?) throws -> CompanionManagedHookMatcher {
         let fields = try HookWire.fields(value, ["language"], optional: ["dialect", "pattern"])
         return .init(language: try HookWire.choice(fields["language"], ["all", "exact", "regex"]),
-                     dialect: try fields["dialect"].map { try HookWire.text($0, max: 128) },
-                     pattern: try fields["pattern"].map { try HookWire.text($0, max: 128) })
+                     dialect: try fields["dialect"].map { try HookWire.shown($0, max: 128) },
+                     pattern: try fields["pattern"].map { try HookWire.shown($0, max: 128) })
     }
 
     /// Each file's digest covers its decoded bytes, so it's checked here rather than only displayed.
@@ -307,7 +310,7 @@ nonisolated extension CompanionManagedHookReview {
         guard let bytes = isText ? Data(source.utf8) : Data(base64Encoded: source) else { throw CompanionManagedHookError.invalid }
         let digest = try HookWire.sha(fields["sha256"])
         guard CompanionManagedHookDigest.sha256(bytes) == digest else { throw CompanionManagedHookError.contentMismatch }
-        return .init(path: path, content: isText ? .text(source) : .binary, byteCount: bytes.count, sha256: digest,
+        return .init(path: path, shownPath: CompanionManagedHookText.inline(path), content: isText ? .text(.init(source)) : .binary, byteCount: bytes.count, sha256: digest,
                      isExecutable: try HookWire.bool(fields["executable"]))
     }
 }
@@ -338,7 +341,7 @@ nonisolated extension CompanionManagedHookPlan {
         self.init(provider: provider, runtime: runtime, platform: try HookWire.identifier(target["platform"]),
                   previousDigest: try HookWire.nullable(digests["previous"]) { try HookWire.planDigest($0) },
                   proposedDigest: try HookWire.planDigest(digests["proposed"]), isBlocked: isBlocked,
-                  snapshot: String(decoding: try encoder.encode(json), as: UTF8.self))
+                  snapshot: .init(String(decoding: try encoder.encode(json), as: UTF8.self)))
     }
 
     private static func provenance(_ value: AnnexJSON?) throws {
@@ -462,13 +465,15 @@ nonisolated enum CompanionManagedHooksWire {
     }
 
     static func decode(_ response: AnnexHTTPResponse, for request: CompanionManagedHookRequest) throws -> CompanionManagedHookReply {
+        let code = response.status == 200 ? nil : (try? JSONDecoder().decode(AnnexJSON.self, from: response.data))?["error"]?.string
         switch response.status {
         case 200: break
+        // Access can end while the computer is acting on a decision, so its result isn't known.
+        case 403 where request.isDecision && code == "authorization_revoked": throw CompanionManagedHookError.unconfirmed
         case 404, 405: throw CompanionManagedHookError.unsupported
         case 401, 403: throw CompanionManagedHookError.notAllowed
         case 400, 413: throw CompanionManagedHookError.invalid
         case 409:
-            let code = (try? JSONDecoder().decode(AnnexJSON.self, from: response.data))?["error"]?.string
             throw request != .status && code == "managed_hooks_stale_or_unsupported" ? CompanionManagedHookError.stale : .unavailable
         default: throw request.isDecision ? CompanionManagedHookError.unconfirmed : .unavailable
         }

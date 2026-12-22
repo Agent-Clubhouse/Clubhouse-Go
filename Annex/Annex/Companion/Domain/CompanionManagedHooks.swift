@@ -156,7 +156,7 @@ nonisolated struct CompanionManagedHookPlan: Equatable, Sendable {
     var previousDigest: String?
     var proposedDigest: String
     var isBlocked: Bool
-    var snapshot: String
+    var snapshot: CompanionManagedHookText
 }
 
 nonisolated struct CompanionManagedHookMatcher: Equatable, Sendable {
@@ -170,8 +170,10 @@ nonisolated struct CompanionManagedHookMatcher: Equatable, Sendable {
 }
 
 nonisolated struct CompanionManagedHookFile: Equatable, Sendable, Identifiable {
-    enum Content: Equatable, Sendable { case text(String), binary }
+    enum Content: Equatable, Sendable { case text(CompanionManagedHookText), binary }
     var path: String
+    /// The path with hidden characters spelled out.
+    var shownPath: String
     var content: Content
     var byteCount: Int
     var sha256: String
@@ -179,6 +181,7 @@ nonisolated struct CompanionManagedHookFile: Equatable, Sendable, Identifiable {
     var id: String { path }
 }
 
+/// Verified review content, already prepared for display: every string here has its hidden characters spelled out.
 nonisolated struct CompanionManagedHookReview: Equatable, Sendable {
     var plan: CompanionManagedHookPlan
     var status: CompanionManagedHookStatus
@@ -190,8 +193,8 @@ nonisolated struct CompanionManagedHookReview: Equatable, Sendable {
     var sourceContract: String
     var projectedInput: String
     var projectedOutput: String
-    var command: String
-    var args: [String]
+    var command: CompanionManagedHookText
+    var args: [CompanionManagedHookText]
     var interpreter: String
     var timeoutSeconds: Int
     var isAsynchronous: Bool
@@ -401,6 +404,11 @@ nonisolated struct CompanionManagedHookText: Equatable, Sendable {
         close(continues: false)
         self.segments = segments
         revealedCount = revealed
+    }
+
+    /// A short value as one unsplit string.
+    static func inline(_ source: String) -> String {
+        source.unicodeScalars.contains(where: isHidden) ? Self(source, targetLength: Int.max / 4).segments[0].text : source
     }
 
     private static func isHidden(_ scalar: Unicode.Scalar) -> Bool {

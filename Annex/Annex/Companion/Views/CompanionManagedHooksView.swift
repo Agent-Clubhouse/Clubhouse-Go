@@ -255,9 +255,9 @@ private struct CompanionManagedHookPlanSections: View {
             CompanionManagedHookDigestRow(title: "Proposed plan", digest: review.plan.proposedDigest)
         }
         Section("Command") {
-            CompanionManagedHookTextRows(title: "Command", source: review.command)
+            CompanionManagedHookTextRows(title: "Command", text: review.command)
             ForEach(Array(review.args.enumerated()), id: \.offset) { index, argument in
-                CompanionManagedHookTextRows(title: "Argument \(index + 1)", source: argument)
+                CompanionManagedHookTextRows(title: "Argument \(index + 1)", text: argument)
             }
             row("Interpreter", review.interpreter)
             row("Timeout", "\(review.timeoutSeconds) seconds")
@@ -274,13 +274,13 @@ private struct CompanionManagedHookPlanSections: View {
                 row("Executable", file.isExecutable ? "Yes" : "No")
                 CompanionManagedHookDigestRow(title: "SHA-256", digest: file.sha256)
                 switch file.content {
-                case .text(let source): CompanionManagedHookTextRows(title: "Contents", source: source)
+                case .text(let text): CompanionManagedHookTextRows(title: "Contents", text: text)
                 case .binary: Text("Binary file, \(file.byteCount) bytes. It can't be shown as text; its digest was verified.")
                 }
-            } header: { Text(verbatim: CompanionManagedHookText(file.path, targetLength: Int.max / 4).segments[0].text).textCase(nil) }
+            } header: { Text(verbatim: file.shownPath).textCase(nil) }
         }
         Section("Complete final plan") {
-            CompanionManagedHookTextRows(title: "Final plan", source: review.plan.snapshot)
+            CompanionManagedHookTextRows(title: "Final plan", text: review.plan.snapshot)
         }
     }
 
@@ -289,7 +289,7 @@ private struct CompanionManagedHookPlanSections: View {
     private func row(_ title: LocalizedStringKey, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title).font(.subheadline).foregroundStyle(.secondary)
-            Text(verbatim: CompanionManagedHookText(value, targetLength: Int.max / 4).segments[0].text).textSelection(.enabled)
+            Text(verbatim: value).textSelection(.enabled)
         }
         .accessibilityElement(children: .combine)
     }
@@ -309,13 +309,8 @@ private struct CompanionManagedHookDigestRow: View {
 
 /// Complete text as lazy rows, so a long script stays responsive without being shortened.
 private struct CompanionManagedHookTextRows: View {
-    private let title: LocalizedStringKey
-    private let text: CompanionManagedHookText
-
-    init(title: LocalizedStringKey, source: String) {
-        self.title = title
-        text = CompanionManagedHookText(source)
-    }
+    let title: LocalizedStringKey
+    let text: CompanionManagedHookText
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {

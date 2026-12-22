@@ -3440,7 +3440,9 @@ import ClubhouseTransport
         }
         let reply = try await CompanionManagedHooksWire.send(request, target: target, over: try transport(for: target.hostID))
         // A reply from a replaced pairing says nothing about the current one.
-        guard registeredTransportIDs[target.hostID] == owner else { throw CompanionManagedHookError.stale }
+        guard registeredTransportIDs[target.hostID] == owner else {
+            throw request.isDecision ? CompanionManagedHookError.unconfirmed : .stale
+        }
         return reply
     }
 
@@ -4048,6 +4050,9 @@ nonisolated final class CompanionLeasedTransport: AnnexTransporting, @unchecked 
     func takeConnectCapabilities() async -> AnnexJSON? { isLive ? await base.takeConnectCapabilities() : nil }
     func supportsShellReattach() async -> Bool? { await base.supportsShellReattach() }
     func voice(_ route: AnnexVoiceRoute, body: Data?) async throws -> AnnexHTTPResponse { try await current().voice(route, body: body) }
+    func managedHooks(projectID: String, agentID: String, body: Data) async throws -> AnnexHTTPResponse {
+        try await current().managedHooks(projectID: projectID, agentID: agentID, body: body)
+    }
     func sendVoiceHeartbeat(sessionID: String, seq: Int, playbackDrained: Bool) async throws {
         try await current().sendVoiceHeartbeat(sessionID: sessionID, seq: seq, playbackDrained: playbackDrained)
     }

@@ -146,9 +146,10 @@ import Testing
     @Test func aCompleteReviewDecodesWithItsWholePlan() throws {
         let review = try CompanionManagedHookReview(wire: reviewDocument())
         #expect(review.plan.proposedDigest == review.status.planDigest && review.plan.provider == "claude-code")
-        #expect(review.plan.snapshot.contains("protectedComposition") && review.plan.snapshot.contains("https://example.com/plugins/shell-guard"))
+        let snapshot = review.plan.snapshot.segments.map(\.text).joined(separator: "\n")
+        #expect(snapshot.contains("protectedComposition") && snapshot.contains("https://example.com/plugins/shell-guard"))
         #expect(review.files.map(\.path) == ["guard.js", "support/icon.bin"])
-        #expect(review.files[0].content == .text(CompanionManagedHooksSample.guardScript) && review.files[0].isExecutable)
+        #expect(review.files[0].content == .text(.init(CompanionManagedHooksSample.guardScript)) && review.files[0].isExecutable)
         #expect(review.files[1].content == .binary && review.files[1].byteCount == 4)
     }
 
@@ -181,6 +182,13 @@ import Testing
     @Test func aFileWhoseContentDoesNotMatchItsDigestIsRefused() throws {
         let document = try reviewDocument(["files", "0", "content"], .string("console.log('other')"))
         #expect(throws: Failure.contentMismatch) { try CompanionManagedHookReview(wire: document) }
+    }
+
+    @Test func hiddenCharactersAreSpelledOutWhenTheReviewIsDecoded() throws {
+        let review = try CompanionManagedHookReview(wire: reviewDocument(["restrictions"], .array([.string("a\u{202E}b")])))
+        #expect(review.restrictions == ["a⟦U+202E⟧b"])
+        let command = try CompanionManagedHookReview(wire: reviewDocument(["command"], .string("node\u{200B}"))).command
+        #expect(command.revealedCount == 1 && command.segments.map(\.text) == ["node⟦U+200B⟧"])
     }
 
     // MARK: Assembly
@@ -324,7 +332,8 @@ import Testing
 
         hooks = loaded
         let later = start.addingTimeInterval(601)
-        #expect(!hooks.dropExpiredInspection(now: start))
+        let dropped = hooks.dropExpiredInspection(now: start)
+        #expect(!dropped)
         #expect(hooks.approvalBlock(for: row, now: later) == .expired)
         #expect(throws: Failure.expired) { try hooks.takeApproval(for: row.key, now: later) }
         #expect(hooks.inspected == nil)
@@ -364,6 +373,9 @@ import Testing
         }
         #expect(await failure(404) == .unsupported)
         #expect(await failure(403) == .notAllowed)
+        #expect(await failure(403, "authorization_revoked") == .notAllowed)
+        #expect(await failure(403, "peer_role_not_allowed", request: .deny(pin)) == .notAllowed)
+        #expect(await failure(403, "authorization_revoked", request: .deny(pin)) == .unconfirmed)
         #expect(await failure(400) == .invalid)
         #expect(await failure(409, "managed_hooks_stale_or_unsupported", request: .review(pin)) == .stale)
         #expect(await failure(409, "managed_hooks_unavailable", request: .review(pin)) == .unavailable)
