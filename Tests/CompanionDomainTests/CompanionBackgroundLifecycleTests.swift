@@ -103,13 +103,6 @@ private actor TransitionGate {
 }
 
 @MainActor @Suite(.serialized) struct CompanionBackgroundLifecycleTests {
-    private func wait(_ condition: () async -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
-        for _ in 0..<1000 {
-            if await condition() { return }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        Issue.record("Timed out", sourceLocation: sourceLocation); throw AnnexTransportError.disconnected
-    }
 
     // MARK: The lease
 
@@ -180,7 +173,7 @@ private actor TransitionGate {
 
     @Test func backgroundClosesTheSocketInsideOneBackgroundTaskThatThenEnds() async throws {
         let f = try await Fixture()
-        try await wait { f.connection == .connected }
+        try await waitUntil { f.connection == .connected }
         f.lifecycle.update(.inactive)
         #expect(f.tasks.begun.isEmpty, "Inactive is transient and takes no background time")
         f.lifecycle.update(.background)
@@ -189,7 +182,7 @@ private actor TransitionGate {
         await f.lifecycle.settle()
         let socket = try #require(await f.io.sockets.first)
         #expect(await socket.closeCount == 1, "The close (1001 in production) was requested inside the task")
-        try await wait { f.connection == .offline }
+        try await waitUntil { f.connection == .offline }
         #expect(f.tasks.held.isEmpty && f.tasks.ended == [1])
         #expect(f.log.entries == ["begin:1", "close:0", "end:1"], "The task ends only after the close")
         await f.stop()
@@ -198,9 +191,9 @@ private actor TransitionGate {
     @Test func expirationEndsTheTaskWhileSuspensionIsStillRunning() async throws {
         let gate = TransitionGate()
         let f = try await Fixture(gate: gate)
-        try await wait { f.connection == .connected }
+        try await waitUntil { f.connection == .connected }
         f.lifecycle.update(.background)
-        try await wait { await gate.waiting }
+        try await waitUntil { await gate.waiting }
         f.tasks.expire(1)
         #expect(f.tasks.ended == [1] && f.tasks.held.isEmpty, "Expiration ends the task at once")
         await gate.release()
@@ -215,9 +208,9 @@ private actor TransitionGate {
     @Test func expiryMidSuspendThenForegroundReconnectsAndASecondCycleStillWorks() async throws {
         let gate = TransitionGate()
         let f = try await Fixture(gate: gate)
-        try await wait { f.connection == .connected }
+        try await waitUntil { f.connection == .connected }
         f.lifecycle.update(.background)
-        try await wait { await gate.waiting }
+        try await waitUntil { await gate.waiting }
         f.tasks.expire(1)
         #expect(f.tasks.ended == [1] && f.tasks.held.isEmpty)
         f.lifecycle.update(.inactive)
@@ -226,7 +219,7 @@ private actor TransitionGate {
         #expect(await f.io.sockets.count == 1, "Foreground cannot overtake the pending suspension")
         await gate.release()
         await f.lifecycle.settle()
-        try await wait { f.connection == .connected }
+        try await waitUntil { f.connection == .connected }
         var sockets = await f.io.sockets
         #expect(sockets.count == 2)
         #expect(await sockets[0].closeCount == 1)
@@ -236,11 +229,11 @@ private actor TransitionGate {
         f.lifecycle.update(.background)
         #expect(f.tasks.held == [2])
         await f.lifecycle.settle()
-        try await wait { f.connection == .offline }
+        try await waitUntil { f.connection == .offline }
         #expect(await sockets[1].closeCount == 1)
         f.lifecycle.update(.active)
         await f.lifecycle.settle()
-        try await wait { f.connection == .connected }
+        try await waitUntil { f.connection == .connected }
         sockets = await f.io.sockets
         #expect(sockets.count == 3)
         #expect(await sockets[2].closeCount == 0)
@@ -251,22 +244,22 @@ private actor TransitionGate {
     @Test func rapidFlipsEndEveryTaskExactlyOnceAndNeverHoldOneInTheForeground() async throws {
         let gate = TransitionGate()
         let f = try await Fixture(gate: gate)
-        try await wait { f.connection == .connected }
+        try await waitUntil { f.connection == .connected }
         for phase in [CompanionLifecycle.Phase.background, .inactive, .active, .background, .background, .inactive, .active, .background] {
             f.lifecycle.update(phase)
         }
         #expect(f.tasks.begun == [1, 2, 3], "One task per queued suspension, none for foregrounds or repeats")
         // The first suspension is inside its transition; the other two await the one before them.
-        try await wait { await gate.waiting }
+        try await waitUntil { await gate.waiting }
         #expect(f.tasks.held == [1, 2, 3], "Each queued suspension holds its task while it waits")
         await gate.release()
         await f.lifecycle.settle()
         #expect(f.tasks.held.isEmpty && f.tasks.endedExactlyOnce && f.tasks.ended.count == 3)
-        try await wait { f.connection == .offline }
+        try await waitUntil { f.connection == .offline }
         f.lifecycle.update(.active)
         await f.lifecycle.settle()
         #expect(f.tasks.begun.count == 3, "Foreground takes no background time")
-        try await wait { f.connection == .connected }
+        try await waitUntil { f.connection == .connected }
         #expect(f.tasks.held.isEmpty)
         await f.stop()
     }
@@ -274,7 +267,7 @@ private actor TransitionGate {
     @Test func aRefusedBackgroundTaskStillSuspends() async throws {
         let f = try await Fixture()
         f.tasks.refuses = true
-        try await wait { f.connection == .connected }
+        try await waitUntil { f.connection == .connected }
         f.lifecycle.update(.background)
         await f.lifecycle.settle()
         #expect(await f.io.sockets.first?.closeCount == 1)
@@ -286,13 +279,13 @@ private actor TransitionGate {
     /// request timeout has to pass first. The manual clock never moves in this test.
     @Test func foregroundReconnectsImmediatelyWithoutWaitingOnAnyDeadline() async throws {
         let f = try await Fixture()
-        try await wait { f.connection == .connected }
+        try await waitUntil { f.connection == .connected }
         f.lifecycle.update(.background)
         await f.lifecycle.settle()
         let start = f.clock.now
         f.lifecycle.update(.active)
         await f.lifecycle.settle()
-        try await wait { f.connection == .connected }
+        try await waitUntil { f.connection == .connected }
         let sockets = await f.io.sockets
         #expect(sockets.count == 2)
         #expect(await sockets[1].closeCount == 0)

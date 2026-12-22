@@ -354,7 +354,8 @@ import UniformTypeIdentifiers
         window.addSubview(view)
         view.configure(image: image, playing: true, fill: false)
         XCTAssertTrue(view.isPlaying)
-        let ended = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(3)) { view.isFinished }
+        // Hosted runners can pause for several seconds here too (#1306, #1144).
+        let ended = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(15)) { view.isFinished }
         XCTAssertTrue(ended, "A play-once GIF finishes")
         XCTAssertFalse(view.isPlaying, "No display link after the last play")
         XCTAssertEqual(view.frameIndex, 1, "Ends on the last frame")

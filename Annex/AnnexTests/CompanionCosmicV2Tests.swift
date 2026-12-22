@@ -290,13 +290,14 @@ final class CompanionCosmicV2Tests: XCTestCase {
     private struct HostedStageFixture: View {
         let voice: CompanionVoiceController
         let renderState: CompanionCosmicV2RenderState
+        var agent: CompanionAgent? = nil
         @Bindable var controls: HostedControls
 
         var body: some View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack {
-                        CompanionCosmicV2View(voice: voice, agent: nil, name: "Dispatcher", renderState: renderState)
+                        CompanionCosmicV2View(voice: voice, agent: agent, name: "Dispatcher", renderState: renderState)
                             .frame(width: 360, height: 220)
                             .id("indicator")
                         Color.clear.frame(height: 2400)
@@ -388,6 +389,34 @@ final class CompanionCosmicV2Tests: XCTestCase {
         XCTAssertLessThan(renderState.clock.realClock - bgClock, 0.14)
     }
 
+    private actor IconRequests {
+        var count = 0
+        func fetch() -> CompanionIconStore.Response { count += 1; return .init(status: 404, contentType: "", data: Data()) }
+    }
+
+    @MainActor
+    func testMountedStagePictureCacheMissNeverCallsRemoteFetcher() async throws {
+        let host = "voice-stage-fixture-\(UUID())", requests = IconRequests()
+        await CompanionIconStore.shared.setFetcher(for: host) { _, _ in await requests.fetch() }
+        let icon = CompanionIconReference(host: host, kind: .agent, id: "dispatcher", version: "v1")
+        var agent = CompanionAgent(id: .init(hostID: host, projectID: "p", agentID: "dispatcher"), name: "Dispatcher", subtitle: "", status: .idle)
+        agent.icon = icon
+        let voice = makeVoiceController(peer: CompanionMockVoicePeer())
+        let renderState = CompanionCosmicV2RenderState(input: makeInput(.listen))
+        let window = try mountInWindow(HostedStageFixture(voice: voice, renderState: renderState, agent: agent, controls: HostedControls()))
+        defer { window.isHidden = true; window.rootViewController = nil; voice.shutdown() }
+        // `paletteGeneration` advances when the stage starts its picture read.
+        try await waitUntil { renderState.mounted && renderState.paletteKey != nil && renderState.paletteGeneration > 0 }
+        try await Task.sleep(for: .milliseconds(350))
+        let stageRequests = await requests.count
+        XCTAssertEqual(stageRequests, 0, "The stage reads the picture from the local cache only")
+        XCTAssertNil(renderState.avatarImage)
+        _ = await CompanionIconStore.shared.image(for: icon, points: 48)
+        let positiveControl = await requests.count
+        XCTAssertEqual(positiveControl, 1, "The fetcher must be live for the zero-request assertion to be meaningful")
+        await CompanionIconStore.shared.remove(host: host)
+    }
+
     @MainActor
     private final class PendingVoiceBroker: CompanionVoiceBroker {
         nonisolated deinit {}
@@ -399,6 +428,44 @@ final class CompanionCosmicV2Tests: XCTestCase {
         func hangUp(hostID: String, sessionID: String) async {}
         func heartbeat(hostID: String, sessionID: String, seq: Int, playbackDrained: Bool) async {}
         func cancel() { pending?.resume(throwing: CancellationError()); pending = nil }
+    }
+
+    /// The agent's picture can change mid-call while the old one is still being read.
+    @MainActor
+    func testSlowReadOfTheOldPictureNeverReplacesTheNewOneWhileMounted() throws {
+        let old = CompanionIconReference(host: "h", kind: .agent, id: "a", version: "1")
+        let new = CompanionIconReference(host: "h", kind: .agent, id: "a", version: "2")
+        let oldKey = "h/agent/a@1", newKey = "h/agent/a@2"
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = try XCTUnwrap(CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
+                                              space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let oldImage = try XCTUnwrap(context.makeImage()), newImage = try XCTUnwrap(context.makeImage())
+        let sample = [UInt8](repeating: 255, count: 48 * 48 * 4)
+        let state = CompanionCosmicV2RenderState(input: makeInput(.listen))
+        state.setActivity(mounted: true, inViewport: true, sceneActive: true)
+        state.input.picture = CompanionVoiceIndicatorPicture(cacheKey: oldKey)
+        let oldRead = try XCTUnwrap(state.beginPaletteRead(pictureKey: oldKey))
+
+        // The picture has changed but its read has not begun: the identity alone rejects the old result.
+        state.input.picture = CompanionVoiceIndicatorPicture(cacheKey: newKey)
+        state.completePaletteRead(oldRead, icon: old, avatarImage: oldImage, sample: sample)
+        XCTAssertNil(state.loadedIcon)
+        XCTAssertNil(state.avatarImage)
+
+        let newRead = try XCTUnwrap(state.beginPaletteRead(pictureKey: newKey))
+        state.completePaletteRead(newRead, icon: new, avatarImage: newImage, sample: sample)
+        let paletteKey = try XCTUnwrap(state.paletteKey)
+        XCTAssertEqual(state.loadedIcon, new)
+
+        state.completePaletteRead(oldRead, icon: old, avatarImage: oldImage, sample: sample)
+        XCTAssertEqual(state.loadedIcon, new)
+        XCTAssertTrue(state.avatarImage === newImage)
+        XCTAssertEqual(state.paletteKey, paletteKey)
+
+        // Changed back before the first read lands: same identity again, so only the generation rejects it.
+        state.input.picture = CompanionVoiceIndicatorPicture(cacheKey: oldKey)
+        state.completePaletteRead(oldRead, icon: old, avatarImage: oldImage, sample: sample)
+        XCTAssertEqual(state.loadedIcon, new)
     }
 
     @MainActor

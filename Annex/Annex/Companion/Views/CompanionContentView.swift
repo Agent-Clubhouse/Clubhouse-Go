@@ -920,9 +920,7 @@ private struct CompanionContentPage: View {
             if CompanionMarkdownFilePreview.isMarkdown(content) {
                 CompanionMarkdownFileView(text: text, line: reference.markdownLineTarget?.line, truncated: content.truncated)
             } else if content.permitsScriptedHTML, CompanionHTMLPreviewPolicy.enabled, CompanionHTMLPreviewPolicy.isHTML(content) {
-                CompanionHTMLFileView(content: content, identity: store.hostMetadata(for: target)?.contentPermissionScope.map {
-                    .init(hostID: target.hostID, pairingScope: $0, projectID: target.projectID, desktopPath: content.desktopPath)
-                }, origin: "\(store.hostMetadata(for: target)?.name ?? "Computer") • \(store.agent(for: target)?.name ?? target.agentID)")
+                CompanionHTMLFileView(content: content, origin: "\(store.hostMetadata(for: target)?.name ?? "Computer") • \(store.agent(for: target)?.name ?? target.agentID)")
             } else if CompanionSyntaxPreview.extensions.contains((content.name as NSString).pathExtension.lowercased()) || (content.name as NSString).pathExtension.lowercased() == "csv" {
                 CompanionStructuredFileView(content: content)
             } else {

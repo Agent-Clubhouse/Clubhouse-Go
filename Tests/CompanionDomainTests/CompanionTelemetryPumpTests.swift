@@ -109,18 +109,10 @@ private final class PumpNaps: @unchecked Sendable {
         }
     }
 
-    private func wait(_ condition: () async -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
-        for _ in 0..<1000 {
-            if await condition() { return }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        Issue.record("Timed out", sourceLocation: sourceLocation); throw AnnexTransportError.disconnected
-    }
-
     /// Active until the session's first flush has run (it only fixes eligibility) and the pump is waiting.
     private func activeAndIdle(_ f: Fixture, _ consent: CompanionTelemetryPump.Consent? = nil) async throws {
         f.set(.active, consent)
-        try await wait { f.naps.napping == 1 }
+        try await waitUntil { f.naps.napping == 1 }
         #expect(await f.collector.bodies.isEmpty)
     }
 
@@ -132,7 +124,7 @@ private final class PumpNaps: @unchecked Sendable {
         #expect(f.tasks.begun.isEmpty, "Inactive pauses; it takes no background time")
         f.set(.background)
         #expect(f.tasks.held == [1], "Begun synchronously at the phase change")
-        try await wait { f.tasks.held.isEmpty }
+        try await waitUntil { f.tasks.held.isEmpty }
         let bodies = await f.collector.bodies
         #expect(bodies.count == 1)
         #expect(bodies.first?.contains(record) == true)
@@ -149,12 +141,12 @@ private final class PumpNaps: @unchecked Sendable {
         let first = f.capture()
         await f.collector.holdNext()
         f.naps.wake()
-        try await wait { await f.collector.waiting == 1 }
+        try await waitUntil { await f.collector.waiting == 1 }
         let later = f.capture()
         f.set(.inactive); f.set(.background)
         #expect(f.tasks.held == [1])
         await f.collector.release()
-        try await wait { f.tasks.held.isEmpty }
+        try await waitUntil { f.tasks.held.isEmpty }
         try await Task.sleep(for: .milliseconds(100))
         let bodies = await f.collector.bodies
         #expect(bodies.count == 1, "No second request under the background task")
@@ -173,18 +165,18 @@ private final class PumpNaps: @unchecked Sendable {
         f.set(.inactive)
         let record = f.capture()
         f.naps.wake()
-        try await wait { f.naps.napping == 1 && f.naps.count == 2 }
+        try await waitUntil { f.naps.napping == 1 && f.naps.count == 2 }
         f.naps.wake()
-        try await wait { f.naps.napping == 1 && f.naps.count == 3 }
+        try await waitUntil { f.naps.napping == 1 && f.naps.count == 3 }
         #expect(await f.collector.bodies.isEmpty, "Nothing is sent while inactive")
         #expect(f.tasks.begun.isEmpty, "Inactive takes no background time")
         f.set(.active)
         f.naps.wake()
-        try await wait { await f.collector.bodies.count == 1 }
+        try await waitUntil { await f.collector.bodies.count == 1 }
         // Wake only once the next nap has begun; a wake before it starts would be lost.
-        try await wait { f.naps.napping == 1 && f.naps.count == 4 }
+        try await waitUntil { f.naps.napping == 1 && f.naps.count == 4 }
         f.naps.wake()
-        try await wait { f.naps.napping == 1 && f.naps.count == 5 }
+        try await waitUntil { f.naps.napping == 1 && f.naps.count == 5 }
         let bodies = await f.collector.bodies
         #expect(bodies.count == 1, "Exactly one send, no duplicate")
         // A new session would have excluded this record, captured before it began: this is the same session.
@@ -198,10 +190,10 @@ private final class PumpNaps: @unchecked Sendable {
         _ = f.capture()
         await f.collector.holdNext()
         f.set(.inactive); f.set(.background)
-        try await wait { await f.collector.waiting == 1 }
+        try await waitUntil { await f.collector.waiting == 1 }
         f.tasks.expire(1)
         #expect(f.tasks.ended == [1] && f.tasks.held.isEmpty)
-        try await wait { await f.collector.cancelled == 1 }
+        try await waitUntil { await f.collector.cancelled == 1 }
         try await Task.sleep(for: .milliseconds(100))
         #expect(f.tasks.ended == [1], "Completion after expiry ends nothing twice")
         #expect(await f.collector.bodies.count == 1)
@@ -228,16 +220,16 @@ private final class PumpNaps: @unchecked Sendable {
         _ = f.capture()
         await f.collector.holdNext()
         f.set(.inactive); f.set(.background)
-        try await wait { await f.collector.waiting == 1 }
+        try await waitUntil { await f.collector.waiting == 1 }
         f.set(.background, f.off)
-        try await wait { await f.collector.cancelled == 1 }
-        try await wait { f.tasks.held.isEmpty }
+        try await waitUntil { await f.collector.cancelled == 1 }
+        try await waitUntil { f.tasks.held.isEmpty }
         #expect(f.tasks.ended == [1] && f.tasks.endedExactlyOnce)
         _ = f.capture()
         f.set(.active, f.off)
-        try await wait { f.naps.napping == 1 }
+        try await waitUntil { f.naps.napping == 1 }
         f.naps.wake()
-        try await wait { f.naps.count >= 3 }
+        try await waitUntil { f.naps.count >= 3 }
         #expect(await f.collector.bodies.count == 1, "Only the request begun before revocation")
         #expect(await f.exporter.health().delivered == 0)
     }
@@ -248,17 +240,17 @@ private final class PumpNaps: @unchecked Sendable {
         let first = f.capture()
         await f.collector.holdNext()
         f.set(.inactive); f.set(.background)
-        try await wait { await f.collector.waiting == 1 }
+        try await waitUntil { await f.collector.waiting == 1 }
         f.set(.inactive); f.set(.active)
         try await Task.sleep(for: .milliseconds(50))
         #expect(f.naps.count == 1, "The new session waits for the finishing one")
         await f.collector.release()
-        try await wait { f.tasks.held.isEmpty }
+        try await waitUntil { f.tasks.held.isEmpty }
         #expect(await f.exporter.health().delivered == 1, "The background export completed, not cancelled")
-        try await wait { f.naps.napping == 1 && f.naps.count == 2 }
+        try await waitUntil { f.naps.napping == 1 && f.naps.count == 2 }
         let second = f.capture()
         f.naps.wake()
-        try await wait { await f.collector.bodies.count == 2 }
+        try await waitUntil { await f.collector.bodies.count == 2 }
         let bodies = await f.collector.bodies
         #expect(bodies[0].contains(first))
         #expect(bodies[1].contains(second))
@@ -272,18 +264,18 @@ private final class PumpNaps: @unchecked Sendable {
         let stale = f.capture()
         await f.collector.setStatus(503)
         f.naps.wake()
-        try await wait { await f.collector.bodies.count == 1 }
-        try await wait { f.naps.napping == 1 }
+        try await waitUntil { await f.collector.bodies.count == 1 }
+        try await waitUntil { f.naps.napping == 1 }
         await f.collector.setStatus(200)
         // The retained batch is in backoff, so the background flush sends nothing; the session ends and drops it.
         f.set(.inactive); f.set(.background)
-        try await wait { f.tasks.held.isEmpty }
+        try await waitUntil { f.tasks.held.isEmpty }
         #expect(await f.collector.bodies.count == 1)
         f.set(.active)
-        try await wait { f.naps.napping == 1 && f.naps.count == 3 }
+        try await waitUntil { f.naps.napping == 1 && f.naps.count == 3 }
         let fresh = f.capture()
         f.naps.wake()
-        try await wait { await f.collector.bodies.count == 2 }
+        try await waitUntil { await f.collector.bodies.count == 2 }
         let body = await f.collector.bodies[1]
         #expect(body.contains(fresh))
         #expect(!body.contains(stale))

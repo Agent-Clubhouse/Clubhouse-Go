@@ -267,7 +267,7 @@ import SwiftUI
         await model.setActive(true)
         await model.connect(String(repeating: "i", count: 43))
         recordRetry(on: source)
-        let local = AnnexFeedbackDiagnostics.capture(from: source)
+        let local = CompanionFeedback.diagnosticsSnapshot(from: source)
         #expect(local.state == .attached && local.lines == 3)
         let report = try ReviewedFeedback(configuration: config, notes: "fixture")
         #expect(await model.submit(report))
@@ -560,13 +560,38 @@ import SwiftUI
         let url = try #require(bundle.url(forResource: "report-diagnostics-v1", withExtension: "json"))
         let fixture = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
         let contract = try #require(fixture["contract"] as? [String: Any]), limits = try #require(contract["limits"] as? [String: Int])
-        #expect(result.lines == AnnexFeedbackDiagnostics.maximumEntries && result.lines <= limits["entries"]!)
+        #expect(result.state == .attached && result.lines > 0 && result.lines <= limits["entries"]!)
         #expect(try JSONEncoder().encode(result).count <= limits["totalBytes"]!)
         #expect(result.dropped > 0)
         let attrs = try #require(contract["attrs"] as? [String: Any]), enums = try #require(attrs["enums"] as? [String: [String]])
         for entry in result.entries {
             if case .string(let failure) = entry.attrs?["failure"] { #expect(enums["failure"]!.contains(failure)) }
         }
+    }
+
+    @Test func excerptKeepsEachRecordsFieldsLevelAndTimeWindow() throws {
+        let source = AnnexTelemetry(); source.setEnabled(true)
+        #expect(CompanionFeedback.diagnosticsSnapshot(from: source).reason == "empty")
+        let connection = UUID()
+        let failed = source.begin(.websocket)
+        failed.identifier(.connectionID, connection); failed.identifier(.peerInstanceID, UUID())
+        failed.number(.connectMs, 12); failed.number(.dnsMs, 3); failed.fail(.connection); failed.end()
+        let cancelled = source.begin(.reconnect); cancelled.fail(.cancelled); cancelled.end()
+        source.record(.foreground)
+        let result = CompanionFeedback.diagnosticsSnapshot(from: source)
+        try result.validate()
+        #expect(result.state == .attached && result.lines == 3 && result.dropped == 0)
+        #expect(result.droppedAttrs == 2, "The peer identity and DNS time are left out and counted")
+        let entry = try #require(result.entries.first { $0.event == "websocket" })
+        #expect(entry.ns == "annex" && entry.level == .error)
+        #expect(entry.attrs?["failure"] == "closed" && entry.attrs?["connectMs"] == 12)
+        #expect(entry.attrs?["operation"] == "websocket" && entry.attrs?["durationMs"] != nil)
+        #expect(entry.attrs?["connectionId"] == .string(connection.uuidString.lowercased()))
+        let record = try #require(source.snapshot().records.first { $0.operation == .websocket })
+        #expect(entry.attrs?["traceId"] == .string(record.traceID) && entry.attrs?["spanId"] == .string(record.id))
+        #expect(result.entries.first { $0.event == "reconnect" }?.level == .debug)
+        #expect(result.entries.first { $0.event == "foreground" }?.level == .info)
+        #expect(CompanionFeedback.diagnosticsSnapshot(from: source, now: Date().addingTimeInterval(301)).state == .none)
     }
 
     @Test func buildSHAReachesTheConfiguration() throws {

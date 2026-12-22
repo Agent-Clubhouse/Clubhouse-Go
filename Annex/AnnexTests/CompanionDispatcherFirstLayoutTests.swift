@@ -13,7 +13,7 @@ import ClubhouseTransport
     }
 
     func testIdleWarmupLaysOutCachedContentWithoutExposingIt() async throws {
-        let clock = ClubhouseGo.AnnexManualClock()
+        let clock = AnnexManualClock()
         let owner = CompanionDispatcherPresentationOwner(clock: clock.clock)
         let root = UIViewController()
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
@@ -67,7 +67,7 @@ import ClubhouseTransport
     }
 
     func testCompletedWarmupSurvivesSuspendAndResumeWithoutAnotherAttempt() async throws {
-        let clock = ClubhouseGo.AnnexManualClock()
+        let clock = AnnexManualClock()
         let owner = CompanionDispatcherPresentationOwner(clock: clock.clock)
         let root = UIViewController()
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
@@ -115,7 +115,7 @@ import ClubhouseTransport
     }
 
     func testVisibleDeceleratingScrollAbortsTheOneShotWarmup() async throws {
-        let clock = ClubhouseGo.AnnexManualClock()
+        let clock = AnnexManualClock()
         let owner = CompanionDispatcherPresentationOwner(clock: clock.clock)
         let root = UIViewController()
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
@@ -140,7 +140,7 @@ import ClubhouseTransport
     }
 
     func testOpeningBeforeIdleWarmupCancelsItAndUsesTheLayoutFallback() async throws {
-        let clock = ClubhouseGo.AnnexManualClock()
+        let clock = AnnexManualClock()
         let owner = CompanionDispatcherPresentationOwner(clock: clock.clock)
         let root = UIViewController()
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
@@ -164,7 +164,7 @@ import ClubhouseTransport
     }
 
     func testRetirementCancelsIdleWarmupWithoutRetainingTheOwner() async {
-        let clock = ClubhouseGo.AnnexManualClock()
+        let clock = AnnexManualClock()
         var owner: CompanionDispatcherPresentationOwner? = CompanionDispatcherPresentationOwner(clock: clock.clock)
         owner?.update(content: AnyView(Text("Hidden")), presented: false, reduceMotion: false,
                       warmupContent: AnyView(Text("Cached")), warmupKey: "cached-history")
@@ -180,7 +180,7 @@ import ClubhouseTransport
 
     /// Moves the injected clock until the warm-up ends. Its background-priority task can start seconds late on a loaded
     /// runner, so this keeps advancing instead of bounding the start.
-    private func finishWarmup(_ owner: CompanionDispatcherPresentationOwner, on clock: ClubhouseGo.AnnexManualClock) async throws {
+    private func finishWarmup(_ owner: CompanionDispatcherPresentationOwner, on clock: AnnexManualClock) async throws {
         let warming = try XCTUnwrap(owner.warmup)
         let ended = DispatcherStageLog()
         Task { @MainActor in await warming.value; ended.finished = true }
@@ -604,7 +604,7 @@ import ClubhouseTransport
             do { try await Task.sleep(nanoseconds: 10_000_000); relative.fulfill() } catch { }
         }
         let third = Task { @MainActor in
-            do { try await ClubhouseGo.AnnexClock.live.sleep(.milliseconds(10)); wrapped.fulfill() } catch { }
+            do { try await AnnexClock.live.sleep(.milliseconds(10)); wrapped.fulfill() } catch { }
         }
         defer { first.cancel(); second.cancel(); third.cancel() }
         await fulfillment(of: [duration, relative, wrapped], timeout: 2)

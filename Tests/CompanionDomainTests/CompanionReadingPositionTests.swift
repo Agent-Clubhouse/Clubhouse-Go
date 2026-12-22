@@ -234,6 +234,11 @@ struct CompanionReadingPositionTests {
         let bottom = CompanionScrollMetrics(offset: 540, contentHeight: 1_000, containerHeight: 500, bottomInset: 40)
         #expect(!bookmark.showsLatestButton(bottom))
     }
+    @Test func latestIndicatorStaysHiddenWhileFollowingEvenAwayFromBottom() {
+        let above = CompanionScrollMetrics(offset: 0, contentHeight: 1_000, containerHeight: 500)
+        #expect(!CompanionReadingPosition(followsLatest: true).showsLatestButton(above))
+        #expect(CompanionReadingPosition(followsLatest: false).showsLatestButton(above))
+    }
     @Test func latestTracksKeyboardAndSafeArea() {
         #expect(CompanionScrollMetrics(offset: 540, contentHeight: 1_000, containerHeight: 500, bottomInset: 40).isAtLatest)
         #expect(!CompanionScrollMetrics(offset: 100, contentHeight: 1_000, containerHeight: 500, bottomInset: 40).isAtLatest)
@@ -265,55 +270,20 @@ struct CompanionReadingPositionTests {
         #expect(!CompanionScrollMetrics(offset: 523, contentHeight: 1_000, containerHeight: 500, bottomInset: 40).isAtLatest)
         #expect(CompanionScrollMetrics(offset: -100, contentHeight: 200, containerHeight: 800, topInset: 100, bottomInset: 50).isAtLatest)
     }
-    @Test func navigationUsesViewportTopAndIncludesStructuredQuestions() {
-        let entries: [CompanionTimelineEntry] = [.row(.item(.question(.init(id: "q", prompts: []))))]
-        #expect(CompanionAssistantNavigation.targets(in: entries) == ["question:q"])
-        let targets = ["a", "b", "c"]
-        let frames: [String: ClosedRange<Double>] = ["a": 0...100, "b": 100...200, "c": 200...300]
-        #expect(CompanionAssistantNavigation.destination(in: targets, frames: frames, viewportTop: 110, forward: false) == "b")
-        #expect(CompanionAssistantNavigation.destination(in: targets, frames: frames, viewportTop: 100, forward: false) == "a")
-        #expect(CompanionAssistantNavigation.destination(in: targets, frames: frames, viewportTop: 110, forward: true) == "c")
-    }
-    @Test func navigationOnlyTargetsUserFacingAssistantRepliesOncePerMessage() {
-        let rows: [CompanionTimelineRow] = [
-            .item(.message(.init(id: "user", role: .user, text: "Hello"))),
-            .item(.message(.init(id: "reply", role: .assistant, text: String(repeating: "Reply.\n\n", count: 200)))),
-            .item(.message(.init(id: "system", role: .system, text: "Thinking"))),
-            .item(.message(.init(id: "helper", role: .user, text: "[FROM:Builder] Hi", source: "mcp"))),
-            .item(.message(.init(id: "empty", role: .assistant, text: ""))),
-            .item(.message(.init(id: "last", role: .assistant, text: "Done")))
-        ]
-        let targets = CompanionAssistantNavigation.targets(in: CompanionTimelineEntry.entries(for: rows, budget: 100))
-        #expect(targets.count == 2)
-        #expect(CompanionAssistantNavigation.previous(in: targets, before: nil) == targets.last)
-        #expect(CompanionAssistantNavigation.previous(in: targets, before: targets.first) == nil)
-        #expect(CompanionAssistantNavigation.next(in: targets, after: targets.first) == targets.last)
-        #expect(CompanionAssistantNavigation.next(in: targets, after: targets.last) == nil)
-    }
-
-    @Test func navigationSkipsRepliesWithNothingVisibleAndKeepsEachOtherOnce() {
-        let rows: [CompanionTimelineRow] = [
-            .item(.message(.init(id: "blank", role: .assistant, text: " \n\t\u{A0}\u{2003}"))),
-            .item(.message(.init(id: "marker", role: .assistant, text: "TASK_RESULT:abc  \n"))),
-            .item(.message(.init(id: "marked", role: .assistant, text: "TASK_RESULT:abc done"))),
-            .item(.message(.init(id: "late", role: .assistant, text: "\n\n  .")))
-        ]
-        let entries = CompanionTimelineEntry.entries(for: rows)
-        #expect(CompanionAssistantNavigation.targets(in: entries + entries)
-            == entries.filter { ["message:marked", "message:late"].contains($0.rowID) }.map(\.id))
-    }
-
-    @Test(arguments: [400.0, 740]) func nextResumesFollowingForAVisibleOrClampedDestination(offset: Double) {
-        let metrics = CompanionScrollMetrics(offset: offset, contentHeight: 1_000, containerHeight: 300, topInset: 20, bottomInset: 40)
-        let targets = ["a", "b", "c"]
-        let frames: [String: ClosedRange<Double>] = ["a": 0...500, "b": 600...650, "c": 900...950]
-        #expect(CompanionAssistantNavigation.destination(in: targets, frames: frames, viewportTop: metrics.normalizedOffset, forward: true) != nil)
-        #expect(CompanionAssistantNavigation.nextDestination(in: targets, frames: frames, metrics: metrics) == nil)
-    }
-
-    @Test func nextStillTargetsAnOffscreenMessage() {
-        let metrics = CompanionScrollMetrics(offset: 100, contentHeight: 1_000, containerHeight: 300, topInset: 20, bottomInset: 40)
-        #expect(CompanionAssistantNavigation.nextDestination(in: ["a", "b"], frames: ["a": 0...100, "b": 600...650], metrics: metrics) == "b")
+    @Test func aReplyIsAQuestionOrAVisibleAnswerFromTheMainAgent() {
+        func hasReply(_ item: CompanionTimelineItem, budget: Int? = nil) -> Bool {
+            let rows: [CompanionTimelineRow] = [.item(.message(.init(id: "user", role: .user, text: "Hello"))), .item(item)]
+            return CompanionTimelineEntry.hasReply(in: budget.map { CompanionTimelineEntry.entries(for: rows, budget: $0) }
+                ?? CompanionTimelineEntry.entries(for: rows))
+        }
+        func reply(_ text: String) -> CompanionTimelineItem { .message(.init(id: "reply", role: .assistant, text: text)) }
+        #expect(!CompanionTimelineEntry.hasReply(in: []))
+        #expect(hasReply(.question(.init(id: "q", prompts: []))))
+        #expect(hasReply(reply("Done")) && hasReply(reply("\n\n  .")) && hasReply(reply("TASK_RESULT:abc done")))
+        #expect(hasReply(reply(String(repeating: "Reply.\n\n", count: 200)), budget: 100), "A long reply is split into slices")
+        for blank in ["", " \n\t\u{A0}\u{2003}", "TASK_RESULT:abc  \n"] { #expect(!hasReply(reply(blank))) }
+        #expect(!hasReply(.message(.init(id: "system", role: .system, text: "Thinking"))))
+        #expect(!hasReply(.message(.init(id: "helper", role: .user, text: "[FROM:Builder] Hi", source: "mcp"))))
     }
 }
 

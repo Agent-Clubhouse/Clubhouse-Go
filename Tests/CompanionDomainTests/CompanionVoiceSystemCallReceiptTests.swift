@@ -55,8 +55,8 @@ import Testing
         let export = String(decoding: try telemetry.exportJSON(), as: UTF8.self)
         // The tracing collector (OTLP) payload, built from every retained record.
         let otlp = String(decoding: try AnnexOTLPJSON.encode(telemetry.snapshot().records), as: UTF8.self)
-        // The developer feedback diagnostics payload.
-        let feedback = String(decoding: try AnnexFeedbackDiagnostics.capture(from: telemetry).encoded(), as: UTF8.self)
+        // What each record adds to the developer feedback diagnostics.
+        let feedback = String(describing: telemetry.snapshot().records.map(AnnexFeedbackDiagnostics.fields))
         for (name, payload) in [("export", export), ("otlp", otlp), ("feedback", feedback)] {
             for marker in markers { #expect(!payload.contains(marker), "\(marker) in \(name)") }
         }

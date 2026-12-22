@@ -48,7 +48,7 @@ import Network
     }
     /// Isolates the host content rules from CSP. The permissive response policy exists ONLY in this test target.
     /// The positive control uses the same WebKit engine, opaque document and synthetic probes without rules.
-    private func ruleProbe(_ source: String, rules remote: Bool?, servingTimeout: TimeInterval = 15) async throws {
+    private func ruleProbe(_ source: String, applyingRules: Bool, servingTimeout: TimeInterval = 15) async throws {
         unmountActiveWebView()
         let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { reason in
             XCTFail("Unexpected rule-probe retirement: \(reason)")
@@ -57,10 +57,10 @@ import Network
         self.coordinator = coordinator; self.view = view
         self.unmountView = try await CompanionHTMLWebKitTestSupport.mount(view, in: self)
         let url = URL(string: "\(CompanionHTMLPreviewPolicy.scheme)://\(UUID().uuidString)/document")!
-        if let remote {
+        if applyingRules {
             let identifier = "companion-test-rules-" + UUID().uuidString
             coordinator.ruleIdentifiers.append(identifier)
-            let rules = try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: CompanionHTMLPreviewPolicy.rules(remote: remote, documentURL: url))
+            let rules = try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: CompanionHTMLPreviewPolicy.rules(documentURL: url))
             view.configuration.userContentController.add(try XCTUnwrap(rules))
         }
         try await loadRuleProbe(source, url: url, view: view, coordinator: coordinator, servingTimeout: servingTimeout)
@@ -92,7 +92,7 @@ import Network
         return true
     }
     func testRuleProbeRejectsProcessLossAfterNativeFinish() async throws {
-        try await ruleProbe("<p>Synthetic retirement fault control</p>", rules: false)
+        try await ruleProbe("<p>Synthetic retirement fault control</p>", applyingRules: true)
         let coordinator = try XCTUnwrap(self.coordinator), view = try XCTUnwrap(self.view)
         XCTAssertEqual(loadProbe?.finishCount, 1)
         XCTAssertTrue(requireActiveRuleProbe())
@@ -132,7 +132,7 @@ import Network
         // Warm this SAME guest with a native-observed loopback fetch before starting the five-route control.
         let positiveBudget: TimeInterval = 15
         let warmupStart = Date()
-        try await ruleProbe("<script>fetch('\(control.http)/warmup').catch(()=>{});</script>", rules: nil, servingTimeout: positiveBudget)
+        try await ruleProbe("<script>fetch('\(control.http)/warmup').catch(()=>{});</script>", applyingRules: false, servingTimeout: positiveBudget)
         let warmed = await eventually({ control.snapshot.paths.contains("/warmup") && self.view?.isLoading == false }, timeout: positiveBudget)
         recordPositiveControl(control, phase: "warmup", elapsed: Date().timeIntervalSince(warmupStart))
         guard warmed else {
@@ -149,16 +149,14 @@ import Network
         XCTAssertTrue(reached, "WebKit positive control did not reach every native trap; blocking proof is inconclusive. Missing: \(expected.subtracting(control.snapshot.paths).sorted()); observed: \(control.snapshot.paths.sorted())")
         guard reached else { return }
         unmountActiveWebView()
-        for remote in [false, true] {
-            let trap = try CompanionHTMLNetworkTrap(); try await trap.start(); defer { trap.close() }
-            try await ruleProbe(probes(trap), rules: remote)
-            try await Task.sleep(for: .seconds(2))
-            guard requireActiveRuleProbe() else { return }
-            XCTAssertEqual(trap.snapshot.paths, [], "Host rules leaked HTTP/WebSocket traffic in remote=\(remote)")
-            XCTAssertEqual(trap.snapshot.tcpConnections, 0, "Host rules allowed a TCP/preconnect in remote=\(remote)")
-            XCTAssertEqual(trap.snapshot.datagrams, 0, "Realtime hardening leaked a datagram")
-            unmountActiveWebView()
-        }
+        let trap = try CompanionHTMLNetworkTrap(); try await trap.start(); defer { trap.close() }
+        try await ruleProbe(probes(trap), applyingRules: true)
+        try await Task.sleep(for: .seconds(2))
+        guard requireActiveRuleProbe() else { return }
+        XCTAssertEqual(trap.snapshot.paths, [], "Host rules leaked HTTP/WebSocket traffic")
+        XCTAssertEqual(trap.snapshot.tcpConnections, 0, "Host rules allowed a TCP/preconnect")
+        XCTAssertEqual(trap.snapshot.datagrams, 0, "Realtime hardening leaked a datagram")
+        unmountActiveWebView()
     }
     private func recordPositiveControl(_ trap: CompanionHTMLNetworkTrap, phase: String, elapsed: TimeInterval) {
         let snapshot = trap.snapshot
@@ -166,78 +164,74 @@ import Network
         receipt.name = "Native positive-control readiness: " + phase
         receipt.lifetime = .keepAlways; add(receipt)
     }
-    func testProductionPolicyMakesNoHTTPWebSocketOrSTUNRequestsInEitherMode() async throws {
-        for remote in [false, true] {
+    func testProductionPolicyMakesNoHTTPWebSocketOrSTUNRequests() async throws {
+        let trap = try CompanionHTMLNetworkTrap(); try await trap.start(); defer { trap.close() }
+        unmountActiveWebView()
+        let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { reason in XCTFail(reason) })
+        self.coordinator = coordinator
+        let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator); self.view = view
+        self.unmountView = try await CompanionHTMLWebKitTestSupport.mount(view, in: self)
+        let loadProbe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator); self.loadProbe = loadProbe
+        coordinator.update(source: probes(trap))
+        try await loadProbe.waitForFinish()
+        let served = coordinator.document.served
+        XCTAssertTrue(served)
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertFalse(coordinator.retired)
+        XCTAssertEqual(loadProbe.finishCount, 1)
+        XCTAssertEqual(trap.snapshot.paths, [])
+        XCTAssertEqual(trap.snapshot.tcpConnections, 0)
+        XCTAssertEqual(trap.snapshot.datagrams, 0)
+        XCTAssertEqual(view.url, coordinator.document.url)
+        unmountActiveWebView()
+    }
+    func testControlledEndpointVariantsOfSharedTransportAndNestedFixturesRemainInert() async throws {
+        for name in ["dns-prefetch.html", "webrtc.html", "nested-srcdoc.html"] {
             let trap = try CompanionHTMLNetworkTrap(); try await trap.start(); defer { trap.close() }
+            var source = try XCTUnwrap(CompanionHTMLTestFixtures.sources[name])
+            // The original fixture is tested separately. Only reserved endpoint destinations change here.
+            source = source.replacingOccurrences(of: #"https://[a-z-]+\.html-preview-test\.invalid"#, with: trap.http, options: .regularExpression)
+            source = source.replacingOccurrences(of: #"wss://[a-z-]+\.html-preview-test\.invalid"#, with: trap.socket, options: .regularExpression)
+            source = source.replacingOccurrences(of: "stun:webrtc.html-preview-test.invalid:3478", with: trap.stun)
+            source = source.replacingOccurrences(of: "turn:webrtc.html-preview-test.invalid:3478?transport=tcp", with: "turn:127.0.0.1:" + URL(string: trap.http)!.port!.description + "?transport=tcp")
+            // Controlled variants observe HTTP/TCP and UDP at native loopback traps.
+            // Replacing a hostname with a literal IP does not establish DNS-denial proof.
+            for host in ["static-dns-prefetch", "dynamic-dns-prefetch", "preconnect", "prefetch", "speculation"] {
+                source = source.replacingOccurrences(of: "https://\(host).html-preview-test.invalid", with: trap.http)
+                source = source.replacingOccurrences(of: "//\(host).html-preview-test.invalid", with: String(trap.http.dropFirst("http:".count)))
+            }
+            if name == "dns-prefetch.html" {
+                let expression = "'https://dynamic-'+rel+'.html-preview-test.invalid/probe'"
+                XCTAssertTrue(source.contains(expression))
+                source = source.replacingOccurrences(of: expression, with: "'\(trap.http)/hint-'+rel")
+            }
+            if name == "nested-srcdoc.html" {
+                // Both pinned srcdoc/document.write bodies get real transport attempts, with no app message bridge.
+                let probe = "try{fetch(\"\(trap.http)/nested-fetch\").catch(()=>{})}catch{};try{new WebSocket(\"\(trap.socket)/nested-socket\")}catch{};try{const pc=new RTCPeerConnection({iceServers:[{urls:\"\(trap.stun)\"}]});pc.createDataChannel(\"synthetic\");pc.createOffer().then(o=>pc.setLocalDescription(o)).catch(()=>{});setTimeout(()=>pc.close(),1000)}catch{}"
+                for marker in ["unexpected-nested-script", "unexpected-fresh-global"] {
+                    let expression = "parent.postMessage(\"\(marker)\",\"*\")"
+                    XCTAssertTrue(source.contains(expression))
+                    source = source.replacingOccurrences(of: expression, with: probe)
+                }
+            }
             unmountActiveWebView()
-            let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { reason in XCTFail(reason) })
+            let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { reason in XCTFail("\(name): \(reason)") })
             self.coordinator = coordinator
             let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator); self.view = view
             self.unmountView = try await CompanionHTMLWebKitTestSupport.mount(view, in: self)
             let loadProbe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator); self.loadProbe = loadProbe
-            coordinator.update(source: probes(trap), remote: remote)
+            coordinator.update(source: source)
             try await loadProbe.waitForFinish()
             let served = coordinator.document.served
             XCTAssertTrue(served)
             try await Task.sleep(for: .seconds(2))
             XCTAssertFalse(coordinator.retired)
             XCTAssertEqual(loadProbe.finishCount, 1)
-            XCTAssertEqual(trap.snapshot.paths, [])
-            XCTAssertEqual(trap.snapshot.tcpConnections, 0)
-            XCTAssertEqual(trap.snapshot.datagrams, 0)
             XCTAssertEqual(view.url, coordinator.document.url)
+            XCTAssertEqual(trap.snapshot.paths, [], "\(name) leaked HTTP or a WebSocket handshake")
+            XCTAssertEqual(trap.snapshot.tcpConnections, 0, "\(name) leaked a TCP/preconnect attempt")
+            XCTAssertEqual(trap.snapshot.datagrams, 0, "\(name) leaked UDP/STUN")
             unmountActiveWebView()
-        }
-    }
-    func testControlledEndpointVariantsOfSharedTransportAndNestedFixturesRemainInert() async throws {
-        for remote in [false, true] {
-            for name in ["dns-prefetch.html", "webrtc.html", "nested-srcdoc.html"] {
-                let trap = try CompanionHTMLNetworkTrap(); try await trap.start(); defer { trap.close() }
-                var source = try XCTUnwrap(CompanionHTMLTestFixtures.sources[name])
-                // The original fixture is tested separately. Only reserved endpoint destinations change here.
-                source = source.replacingOccurrences(of: #"https://[a-z-]+\.html-preview-test\.invalid"#, with: trap.http, options: .regularExpression)
-                source = source.replacingOccurrences(of: #"wss://[a-z-]+\.html-preview-test\.invalid"#, with: trap.socket, options: .regularExpression)
-                source = source.replacingOccurrences(of: "stun:webrtc.html-preview-test.invalid:3478", with: trap.stun)
-                source = source.replacingOccurrences(of: "turn:webrtc.html-preview-test.invalid:3478?transport=tcp", with: "turn:127.0.0.1:" + URL(string: trap.http)!.port!.description + "?transport=tcp")
-                // Controlled variants observe HTTP/TCP and UDP at native loopback traps.
-                // Replacing a hostname with a literal IP does not establish DNS-denial proof.
-                for host in ["static-dns-prefetch", "dynamic-dns-prefetch", "preconnect", "prefetch", "speculation"] {
-                    source = source.replacingOccurrences(of: "https://\(host).html-preview-test.invalid", with: trap.http)
-                    source = source.replacingOccurrences(of: "//\(host).html-preview-test.invalid", with: String(trap.http.dropFirst("http:".count)))
-                }
-                if name == "dns-prefetch.html" {
-                    let expression = "'https://dynamic-'+rel+'.html-preview-test.invalid/probe'"
-                    XCTAssertTrue(source.contains(expression))
-                    source = source.replacingOccurrences(of: expression, with: "'\(trap.http)/hint-'+rel")
-                }
-                if name == "nested-srcdoc.html" {
-                    // Both pinned srcdoc/document.write bodies get real transport attempts, with no app message bridge.
-                    let probe = "try{fetch(\"\(trap.http)/nested-fetch\").catch(()=>{})}catch{};try{new WebSocket(\"\(trap.socket)/nested-socket\")}catch{};try{const pc=new RTCPeerConnection({iceServers:[{urls:\"\(trap.stun)\"}]});pc.createDataChannel(\"synthetic\");pc.createOffer().then(o=>pc.setLocalDescription(o)).catch(()=>{});setTimeout(()=>pc.close(),1000)}catch{}"
-                    for marker in ["unexpected-nested-script", "unexpected-fresh-global"] {
-                        let expression = "parent.postMessage(\"\(marker)\",\"*\")"
-                        XCTAssertTrue(source.contains(expression))
-                        source = source.replacingOccurrences(of: expression, with: probe)
-                    }
-                }
-                unmountActiveWebView()
-                let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { reason in XCTFail("\(name), remote=\(remote): \(reason)") })
-                self.coordinator = coordinator
-                let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator); self.view = view
-                self.unmountView = try await CompanionHTMLWebKitTestSupport.mount(view, in: self)
-                let loadProbe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator); self.loadProbe = loadProbe
-                coordinator.update(source: source, remote: remote)
-                try await loadProbe.waitForFinish()
-                let served = coordinator.document.served
-                XCTAssertTrue(served)
-                try await Task.sleep(for: .seconds(2))
-                XCTAssertFalse(coordinator.retired)
-                XCTAssertEqual(loadProbe.finishCount, 1)
-                XCTAssertEqual(view.url, coordinator.document.url)
-                XCTAssertEqual(trap.snapshot.paths, [], "\(name) leaked HTTP or a WebSocket handshake")
-                XCTAssertEqual(trap.snapshot.tcpConnections, 0, "\(name) leaked a TCP/preconnect attempt")
-                XCTAssertEqual(trap.snapshot.datagrams, 0, "\(name) leaked UDP/STUN")
-                unmountActiveWebView()
-            }
         }
     }
 

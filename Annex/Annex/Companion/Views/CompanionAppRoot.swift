@@ -891,6 +891,9 @@ struct CompanionAppRoot: View {
                     do { try await AnnexClock.live.sleep(.seconds(15)) } catch { return }
                 }
             }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                runtime.store.purgeRemoteImages()
+            }
             // A recreated root must apply its current phase to the surviving runtime,
             // including an initial active phase after the old root suspended it.
             .onChange(of: scenePhase, initial: true) { _, phase in

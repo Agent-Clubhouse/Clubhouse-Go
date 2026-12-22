@@ -7,37 +7,31 @@ import ClubhouseTransport
     #if !DEBUG
     @Test func testReleaseEnablesLocalHTMLWithRemoteContentUnconditionallyOff() throws {
         #expect(CompanionHTMLPreviewPolicy.enabled)
-        #expect(!CompanionHTMLPreviewPolicy.remoteContentEnabled)
-        #expect(!CompanionHTMLPreviewPolicy.csp(remote: true).contains("https:"))
-        #expect(CompanionHTMLPreviewPolicy.csp(remote: true).contains("connect-src 'none'"))
+        #expect(!CompanionHTMLPreviewPolicy.csp.contains("https:"))
+        #expect(CompanionHTMLPreviewPolicy.csp.contains("connect-src 'none'"))
         let url = URL(string: "clubhouse-html-preview://release-test/document")!
-        let rules = try JSONSerialization.jsonObject(with: Data(CompanionHTMLPreviewPolicy.rules(remote: true, documentURL: url).utf8)) as! [[String: Any]]
+        let rules = try JSONSerialization.jsonObject(with: Data(CompanionHTMLPreviewPolicy.rules(documentURL: url).utf8)) as! [[String: Any]]
         #expect(rules.count == 4)
         #expect(!rules.contains { (($0["trigger"] as? [String: Any])?["url-filter"] as? String) == "^https?://" })
     }
     #endif
-    @Test func testDefaultAndRemoteCSPKeepSandboxAndInteractionGuards() {
-        let blocked = CompanionHTMLPreviewPolicy.csp(remote: false)
+    @Test func testCSPKeepsSandboxAndInteractionGuards() {
+        let blocked = CompanionHTMLPreviewPolicy.csp
         #expect(blocked.contains("script-src 'unsafe-inline'"))
         #expect(blocked.contains("style-src 'unsafe-inline'"))
         #expect(blocked.contains("connect-src 'none'"))
-        for remote in [false, true] {
-            let csp = CompanionHTMLPreviewPolicy.csp(remote: remote)
-            for directive in ["sandbox allow-scripts", "frame-src 'none'", "worker-src 'none'", "object-src 'none'", "base-uri 'none'", "form-action 'none'"] { #expect(csp.contains(directive)) }
-            for denied in ["allow-same-origin", "unsafe-eval", "ws:", "wss:", "file:"] { #expect(!(csp.contains(denied))) }
-        }
+        let csp = CompanionHTMLPreviewPolicy.csp
+        for directive in ["sandbox allow-scripts", "frame-src 'none'", "worker-src 'none'", "object-src 'none'", "base-uri 'none'", "form-action 'none'"] { #expect(csp.contains(directive)) }
+        for denied in ["allow-same-origin", "unsafe-eval", "ws:", "wss:", "file:"] { #expect(!(csp.contains(denied))) }
     }
     @Test func testRuleListsBlockAllBeforeSpecificOwnedAndResourceExceptions() throws {
         let url = URL(string: "clubhouse-html-preview://sample/document")!
-        for remote in [false, true] {
-            let rules = try JSONSerialization.jsonObject(with: Data(CompanionHTMLPreviewPolicy.rules(remote: remote, documentURL: url).utf8)) as! [[String: Any]]
-            #expect((rules[0]["trigger"] as? [String: String])?["url-filter"] == ".*")
-            #expect((rules[0]["action"] as? [String: String])?["type"] == "block")
-            #expect(!CompanionHTMLPreviewPolicy.remoteContentEnabled)
-            #expect(rules.count == 4) // deny all; exact owned document; separate embedded data and blob rules
-            #expect(!rules.contains { (($0["trigger"] as? [String: Any])?["url-filter"] as? String) == "^https?://" })
-            #expect(!CompanionHTMLPreviewPolicy.csp(remote: remote).contains("https:"))
-        }
+        let rules = try JSONSerialization.jsonObject(with: Data(CompanionHTMLPreviewPolicy.rules(documentURL: url).utf8)) as! [[String: Any]]
+        #expect((rules[0]["trigger"] as? [String: String])?["url-filter"] == ".*")
+        #expect((rules[0]["action"] as? [String: String])?["type"] == "block")
+        #expect(rules.count == 4) // deny all; exact owned document; separate embedded data and blob rules
+        #expect(!rules.contains { (($0["trigger"] as? [String: Any])?["url-filter"] as? String) == "^https?://" })
+        #expect(!CompanionHTMLPreviewPolicy.csp.contains("https:"))
     }
     @Test func testDocumentFilterPreservesScriptDataButRemovesIdentityAndHints() throws {
         let source = "<base href='https://bad.invalid/'><meta http-equiv='refresh' content='0;url=https://bad.invalid'><link rel='dns-prefetch' href='https://bad.invalid'><script>const x = '<base href=\"literal\">';document.body.dataset.ok='yes';</script><h1>Café</h1>"
@@ -63,26 +57,6 @@ import ClubhouseTransport
         let rendered = try CompanionHTMLPreviewPolicy.document(source)
         #expect(start.duration(to: clock.now) < .seconds(6))
         #expect(rendered.suffix(source.utf8.count) == Data(source.utf8))
-    }
-    @Test @MainActor func testRememberedGrantsBindHostProjectCanonicalFileAndRevokeLiveObservation() {
-        let suite = "html-consent-tests-" + UUID().uuidString
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let store = CompanionHTMLConsentStore(defaults: defaults)
-        let file = CompanionHTMLIdentity(hostID: "host-a", pairingScope: "pairing-a", projectID: "project-a", desktopPath: "/docs/report.html")
-        let otherHost = CompanionHTMLIdentity(hostID: "host-b", pairingScope: "pairing-a", projectID: "project-a", desktopPath: "/docs/report.html")
-        let sibling = CompanionHTMLIdentity(hostID: "host-a", pairingScope: "pairing-a", projectID: "project-a", desktopPath: "/docs/other.html")
-        #expect(!(store.permits(file))); store.remember(file, scope: .file)
-        #expect(store.permits(file)); #expect(!(store.permits(otherHost))); #expect(!(store.permits(sibling)))
-        store.remember(file, scope: .project); #expect(store.permits(sibling))
-        let restored = CompanionHTMLConsentStore(defaults: defaults)
-        #expect(restored.permits(file))
-        #expect(!restored.permits(CompanionHTMLIdentity(hostID: "host-a", pairingScope: "replacement-pairing", projectID: "project-a", desktopPath: "/docs/report.html")))
-        restored.revoke(file)
-        #expect(!(restored.permits(file))); #expect(!(restored.permits(sibling)))
-        let persisted = defaults.dictionaryRepresentation().description
-        #expect(!(persisted.contains("/docs/"))); #expect(!(persisted.contains("report.html")))
-        #expect(CompanionHTMLIdentity(hostID: "host", pairingScope: "pairing-a", projectID: "project", desktopPath: nil).fileID == nil)
     }
     @Test func testFullViewCopiesArePrivateAndNeverDeleteEditsOrLinks() throws {
         let copy = try CompanionHTMLTemporaryCopy.create("<h1>Sample</h1>")
@@ -121,23 +95,21 @@ import ClubhouseTransport
 
     @Test func testOwnedDocumentRuleIsExactEvenWhenTheURLContainsRegexMetacharacters() throws {
         let url = try #require(URL(string: "clubhouse-html-preview://owned/report.v1?item=a+b"))
-        for remote in [false, true] {
-            let data = Data(try CompanionHTMLPreviewPolicy.rules(remote: remote, documentURL: url).utf8)
-            let rules = try #require(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
-            let trigger = try #require(rules[1]["trigger"] as? [String: Any])
-            let pattern = try #require(trigger["url-filter"] as? String)
-            let exact = try NSRegularExpression(pattern: pattern)
-            func matches(_ value: String) -> Bool {
-                exact.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)) != nil
-            }
-            #expect(matches(url.absoluteString))
-            #expect(!matches(url.absoluteString + "&other=1"))
-            #expect(!matches(url.absoluteString.replacingOccurrences(of: "report.v1", with: "reportXv1")))
-            #expect(!matches("https://outside.invalid/" + url.absoluteString))
-            for rule in rules.dropFirst(2) {
-                let resourceTypes = (rule["trigger"] as? [String: Any])?["resource-type"] as? [String]
-                #expect(resourceTypes == ["image", "font", "media"])
-            }
+        let data = Data(try CompanionHTMLPreviewPolicy.rules(documentURL: url).utf8)
+        let rules = try #require(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+        let trigger = try #require(rules[1]["trigger"] as? [String: Any])
+        let pattern = try #require(trigger["url-filter"] as? String)
+        let exact = try NSRegularExpression(pattern: pattern)
+        func matches(_ value: String) -> Bool {
+            exact.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)) != nil
+        }
+        #expect(matches(url.absoluteString))
+        #expect(!matches(url.absoluteString + "&other=1"))
+        #expect(!matches(url.absoluteString.replacingOccurrences(of: "report.v1", with: "reportXv1")))
+        #expect(!matches("https://outside.invalid/" + url.absoluteString))
+        for rule in rules.dropFirst(2) {
+            let resourceTypes = (rule["trigger"] as? [String: Any])?["resource-type"] as? [String]
+            #expect(resourceTypes == ["image", "font", "media"])
         }
     }
 
@@ -223,50 +195,6 @@ import ClubhouseTransport
         #expect(try String(contentsOf: fresh.url, encoding: .utf8) == "<h1>Fresh</h1>")
         #expect(try String(contentsOf: edited.url, encoding: .utf8) == "<h1>User edit</h1>")
         #expect(FileManager.default.fileExists(atPath: ownerURL.path))
-    }
-
-    @Test @MainActor func testStoredConsentCannotEnableRemoteLoadsAndForgetPreservesUnrelatedGrants() throws {
-        let suite = "html-disabled-consent-" + UUID().uuidString
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let store = CompanionHTMLConsentStore(defaults: defaults)
-        let file = CompanionHTMLIdentity(hostID: "host", pairingScope: "pair", projectID: "project", desktopPath: "/report.html")
-        let noFile = CompanionHTMLIdentity(hostID: "host", pairingScope: "pair", projectID: "project", desktopPath: nil)
-        store.remember(noFile, scope: .file)
-        #expect(store.grants.isEmpty)
-        store.remember(file, scope: .file)
-        store.remember(file, scope: .file)
-        store.remember(file, scope: .project)
-        #expect(store.grants.count == 2)
-        let grant = try #require(store.grants.first { $0.scope == .file })
-        #expect(grant.id == "file:" + (try #require(file.fileID)))
-        store.forget(grant)
-        #expect(store.grants.map(\.scope) == [.project])
-        let restored = CompanionHTMLConsentStore(defaults: defaults)
-        #expect(restored.permits(file))
-        #expect(!CompanionHTMLPreviewPolicy.remoteContentEnabled)
-        #expect(CompanionHTMLPreviewPolicy.csp(remote: restored.permits(file)) == CompanionHTMLPreviewPolicy.csp(remote: false))
-    }
-
-    @Test @MainActor func testInvalidStoredGrantsFailClosedAndValidGrantsStayBounded() throws {
-        let suite = "html-invalid-consent-" + UUID().uuidString
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let key = "companion.htmlRemoteGrants.v1"
-        defaults.set(Data("not-json".utf8), forKey: key)
-        #expect(CompanionHTMLConsentStore(defaults: defaults).grants.isEmpty)
-        let invalid = ["/report.html", String(repeating: "g", count: 64)]
-        let records = invalid.map { CompanionHTMLConsentStore.Grant(scope: .file, identifier: $0) } + (0..<205).map {
-            CompanionHTMLConsentStore.Grant(scope: .project, identifier: String(format: "%064x", $0))
-        }
-        defaults.set(try JSONEncoder().encode(records), forKey: key)
-        let store = CompanionHTMLConsentStore(defaults: defaults)
-        #expect(store.grants.count == 200)
-        #expect(store.grants == Array(records.dropFirst(invalid.count).prefix(200)))
-        let file = CompanionHTMLIdentity(hostID: "other", pairingScope: "pair", projectID: "project", desktopPath: "/report.html")
-        store.remember(file, scope: .file)
-        #expect(!store.permits(file))
-        #expect(store.grants.count == 200)
     }
 
     @Test @MainActor func testNormalPreviewServiceServesExactHTMLOnlyForItsSampleTarget() async throws {

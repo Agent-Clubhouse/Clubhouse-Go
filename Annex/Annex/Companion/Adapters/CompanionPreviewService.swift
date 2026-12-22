@@ -4,7 +4,7 @@ import ClubhouseTransport
 #endif
 
 /// Sample desktop for the welcome screen's "Look around first" demo (and App Review), and the DEBUG preview launch.
-/// Never selected by pairing; commands fail with "Preview only" except explicit
+/// Never selected by pairing; commands fail with "Preview only" except sample hook reviews and explicit
 /// DEBUG in-memory acceptance fixtures. Those never contact or configure a host.
 @MainActor final class CompanionPreviewService: CompanionService {
     #if DEBUG
@@ -50,6 +50,12 @@ import ClubhouseTransport
     // ARC-only teardown; reviewed in docs/isolated-deinit.md.
     nonisolated deinit {}
     private var continuation: AsyncStream<CompanionEvent>.Continuation?
+    /// Sample hook reviews, answered in memory. Nothing is registered or run.
+    private var sampleManagedHooks: [CompanionTarget: CompanionManagedHooksSample] = [:]
+    func managedHooks(_ request: CompanionManagedHookRequest, target: CompanionTarget) async throws -> CompanionManagedHookReply {
+        let response = sampleManagedHooks[target, default: .init()].respond(to: try request.wireBody(), now: Date())
+        return try CompanionManagedHooksWire.decode(response, for: request)
+    }
     /// UI tests stream tool updates into River's conversation (`--companion-preview-stream`).
     private let streamsUpdates: Bool
     static let target = CompanionTarget(hostID: "preview-studio", projectID: "clubhouse", agentID: "river")

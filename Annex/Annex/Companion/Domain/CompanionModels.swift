@@ -64,7 +64,7 @@ enum CompanionConnection: Equatable, Sendable {
 }
 
 struct CompanionHost: Identifiable, Sendable, Equatable {
-    /// Authenticated persistent pairing scope for human HTML consent.
+    /// Which authenticated pairing this host's content belongs to. A change closes open file previews.
     var contentPermissionScope: String? = nil
     var desktopClient: AnnexPeerClientInfo? = nil
     var desktopVersionDisplay: String { desktopClient?.versionDisplay ?? "Version: unknown · Build: unknown" }
@@ -1170,6 +1170,8 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
     func handoffTargets(for target: CompanionTarget, responseID: String?) async throws -> CompanionHandoffChoicesRead
     func performHandoff(_ intent: AnnexHandoffIntent, target: CompanionTarget, list: CompanionHandoffListRead?, choices: CompanionHandoffChoicesRead?, clientCommandID: String) async throws -> CompanionHandoffToolResult
     func checkHandoff(_ target: CompanionTarget, clientCommandID: String) async throws -> CompanionHandoffToolResult
+    /// One managed-hook status, review or decision request for an agent.
+    func managedHooks(_ request: CompanionManagedHookRequest, target: CompanionTarget) async throws -> CompanionManagedHookReply
     func createGroup(_ request: AnnexGroupCreate, hostID: String, clientCommandID: String) async throws -> CompanionGroupCreateResult
     func checkGroupCreate(hostID: String, clientCommandID: String) async throws -> CompanionGroupCreateResult
     func groupRoles(for target: CompanionGroupTarget) async throws -> CompanionGroupRoleRead
@@ -1233,6 +1235,7 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
     func handoffTargets(for target: CompanionTarget, responseID: String?) async throws -> CompanionHandoffChoicesRead { throw CompanionServiceError.unavailable("Handoff choices are not available on this computer.") }
     func performHandoff(_ intent: AnnexHandoffIntent, target: CompanionTarget, list: CompanionHandoffListRead?, choices: CompanionHandoffChoicesRead?, clientCommandID: String) async throws -> CompanionHandoffToolResult { throw CompanionServiceError.unavailable("Handoffs are not available on this computer.") }
     func checkHandoff(_ target: CompanionTarget, clientCommandID: String) async throws -> CompanionHandoffToolResult { throw CompanionServiceError.uncertain("The original handoff result is unavailable. Check the computer.") }
+    func managedHooks(_ request: CompanionManagedHookRequest, target: CompanionTarget) async throws -> CompanionManagedHookReply { throw CompanionManagedHookError.unsupported }
     func createGroup(_ request: AnnexGroupCreate, hostID: String, clientCommandID: String) async throws -> CompanionGroupCreateResult { throw CompanionServiceError.unavailable("Group creation is not available on this computer.") }
     func checkGroupCreate(hostID: String, clientCommandID: String) async throws -> CompanionGroupCreateResult { throw CompanionServiceError.uncertain("The original group result is unavailable. Check the computer.") }
     func groupRoles(for target: CompanionGroupTarget) async throws -> CompanionGroupRoleRead { throw CompanionServiceError.unavailable("Group roles are not available on this computer.") }

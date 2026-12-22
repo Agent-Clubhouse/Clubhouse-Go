@@ -30,7 +30,7 @@ import UIKit
     @ObservationIgnored let lastSeenCache: CompanionLastSeenCache
     private(set) var clearedAppearanceHostIDs: Set<String> = []
     private(set) var cachedAppearances: [String: CompanionHostAppearance]
-    @ObservationIgnored private var appearanceData: Data?
+    @ObservationIgnored private var appearanceRevision: Int
     @ObservationIgnored private let defaults: UserDefaults
     /// The system's name for this phone (overridable in tests). Without the user-assigned-device-name entitlement iOS reports only "iPhone".
     let systemDeviceName: String
@@ -124,8 +124,8 @@ import UIKit
         self.defaults = defaults
         appearanceCache = CompanionAppearanceCache(defaults: defaults)
         lastSeenCache = CompanionLastSeenCache(defaults: defaults)
-        appearanceData = appearanceCache.storedData
         cachedAppearances = appearanceCache.read()
+        appearanceRevision = appearanceCache.revision
         self.systemDeviceName = systemDeviceName ?? Self.currentDeviceName()
         lastTab = CompanionTab.restored(defaults.string(forKey: Key.lastTab))
         recentAgents = Array((defaults.data(forKey: Key.recentAgents).flatMap { try? JSONDecoder().decode([CompanionTarget].self, from: $0) } ?? []).prefix(3))
@@ -143,6 +143,7 @@ import UIKit
         collapsedAgentKeys = Set(defaults.stringArray(forKey: Key.collapsedAgents) ?? [])
         expandedFolds = Set(defaults.stringArray(forKey: Key.expandedFolds) ?? [])
         defaults.removeObject(forKey: "companion.startScreen")
+        defaults.removeObject(forKey: "companion.htmlRemoteGrants.v1") // Remote-content permissions that no build could use.
         if defaults.string(forKey: Key.lastTab) == "agents" { defaults.set(lastTab.rawValue, forKey: Key.lastTab) }
     }
 
@@ -191,9 +192,9 @@ import UIKit
     }
 
     func refreshAppearanceCache() {
-        let data = appearanceCache.storedData
-        guard data != appearanceData else { return }
-        appearanceData = data
+        let revision = appearanceCache.revision
+        guard revision != appearanceRevision else { return }
+        appearanceRevision = revision
         let next = appearanceCache.read()
         if next != cachedAppearances { cachedAppearances = next }
         // Only a fresh service report can repopulate a removed cache entry.
