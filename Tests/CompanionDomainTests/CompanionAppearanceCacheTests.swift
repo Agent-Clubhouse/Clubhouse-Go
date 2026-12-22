@@ -7,14 +7,16 @@ import Testing
     private func defaults() -> UserDefaults { UserDefaults(suiteName: "appearance-\(UUID())")! }
 
     @Test func coldLaunchRestoresOnlyAppearanceAndSeparatesDesktops() throws {
-        let defaults = self.defaults()
+        let name = "appearance-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
         let cache = CompanionAppearanceCache(defaults: defaults)
         var theme = CompanionDesktopTheme.clubhouse
         theme.name = "Sample blue"; theme.accent = .init(hex: "#2244dd")!
         let icon = CompanionIconReference.inline(host: "sample-a", kind: .agent, id: "agent", data: Data([1, 2, 3]))
         cache.remember(hostID: "sample-a", theme: theme, icons: .init(agents: ["agent": icon]))
         cache.remember(hostID: "sample-b", theme: .clubhouse, icons: .init())
-        let restored = CompanionAppearanceCache(defaults: defaults).read()
+        let restored = CompanionAppearanceCache(defaults: try #require(UserDefaults(suiteName: name))).read()
         #expect(restored["sample-a"]?.theme == theme)
         #expect(restored["sample-a"]?.icons.agents["agent"] == icon)
         #expect(restored["sample-b"]?.icons.agents.isEmpty == true)
@@ -42,15 +44,17 @@ import Testing
         #expect(cache.read().isEmpty)
     }
 
-    @Test func preferencesRestoreThemeBeforeAnyHostReportAndForgetRemovedPairings() {
-        let defaults = self.defaults()
+    @Test func preferencesRestoreThemeBeforeAnyHostReportAndForgetRemovedPairings() throws {
+        let name = "appearance-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
         let cache = CompanionAppearanceCache(defaults: defaults)
         var theme = CompanionDesktopTheme.clubhouse; theme.id = "sample-cached"
         cache.remember(hostID: "sample", theme: theme, icons: .init())
         let preferences = CompanionPreferences(defaults: defaults, systemDeviceName: "Sample phone")
         preferences.lastTab = .dispatcher; preferences.lastDispatcherHostID = "sample"
         #expect(preferences.sharedTheme(hosts: []).id == "sample-cached")
-        let relaunched = CompanionPreferences(defaults: defaults, systemDeviceName: "Sample phone")
+        let relaunched = CompanionPreferences(defaults: try #require(UserDefaults(suiteName: name)), systemDeviceName: "Sample phone")
         #expect(relaunched.sharedTheme(hosts: []).id == "sample-cached")
         relaunched.retainAppearance(on: [])
         #expect(relaunched.cachedAppearances.isEmpty)
@@ -116,7 +120,9 @@ import Testing
     }
 
     @Test func rePairInvalidatesRetainedNavigationAndHydratedServiceBeforeAnyFreshSnapshot() async throws {
-        let defaults = self.defaults()
+        let name = "appearance-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
         let cache = CompanionAppearanceCache(defaults: defaults)
         let hostID = LiveServiceHarness.hostID
         var seed = CompanionPreviewService.hosts(now: .now, dispatcher: true)[0]
@@ -165,7 +171,7 @@ import Testing
         #expect(current.target == desktop.target && current.displayName == desktop.displayName)
         #expect(current.icon == nil && current.color == nil && current.emoji == nil)
         #expect(harness.host?.theme == nil)
-        let fresh = CompanionPreferences(defaults: defaults, systemDeviceName: "Sample phone")
+        let fresh = CompanionPreferences(defaults: try #require(UserDefaults(suiteName: name)), systemDeviceName: "Sample phone")
         #expect(fresh.cachedAppearances[hostID] == nil)
         let reloaded = try #require(fresh.dispatcherDesktops?.first { $0.id == hostID })
         #expect(reloaded.target == desktop.target && reloaded.displayName == desktop.displayName)
@@ -304,7 +310,9 @@ import Testing
     }
 
     @Test func rePairClearsOnlyThatDesktopsAppearanceAndPreservesNavigationIdentity() throws {
-        let defaults = self.defaults()
+        let name = "appearance-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
         let cache = CompanionAppearanceCache(defaults: defaults)
         var first = CompanionPreviewService.hosts(now: .now, dispatcher: true)[0]
         let target = try #require(first.dispatcherAgent?.id)
@@ -330,7 +338,7 @@ import Testing
         #expect(preferences.cachedAppearances[first.id] == nil)
         #expect(preferences.cachedAppearances[other.id] == beforeOther)
         #expect(preferences.dispatcherDesktops?.last == otherDesktop)
-        let relaunched = CompanionPreferences(defaults: defaults, systemDeviceName: "Sample phone")
+        let relaunched = CompanionPreferences(defaults: try #require(UserDefaults(suiteName: name)), systemDeviceName: "Sample phone")
         #expect(relaunched.dispatcherDesktops?.first == cleared)
         #expect(relaunched.dispatcherDesktops?.last == otherDesktop)
         #expect(relaunched.cachedAppearances[first.id] == nil)

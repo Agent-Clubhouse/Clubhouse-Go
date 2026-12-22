@@ -64,7 +64,8 @@ struct CompanionColdAppearanceFixture: View {
             let seed = CompanionPreferences(defaults: defaults, systemDeviceName: "Sample phone")
             seed.lastTab = .dispatcher; seed.lastHostID = hostID; seed.lastDispatcherHostID = hostID
             seed.dispatcherDesktops = [CompanionDispatcherDesktop(host: host)!]
-            // Fresh preference object reads persisted values, with no live host report.
+            // A new preference object over the same defaults instance, with no live host report. Its appearance comes
+            // from the shared in-memory copy, not a disk read, so it also sees later `cache.remember` calls.
             preferences = CompanionPreferences(defaults: defaults, systemDeviceName: "Sample phone")
             ready = true
         }

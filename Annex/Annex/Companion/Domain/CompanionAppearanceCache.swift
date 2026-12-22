@@ -16,7 +16,8 @@ struct CompanionHostAppearance: Codable, Equatable, Sendable {
     private let memory: CompanionAppearanceMemory?
     init(defaults: UserDefaults? = nil) { memory = defaults.map { CompanionAppearanceMemory.shared(for: $0) } }
 
-    /// Changes on every save through any cache over the same defaults, so a holder can tell without reading.
+    /// Changes on every save through any cache over the same `UserDefaults` instance, so a holder can tell without
+    /// reading.
     var revision: Int { memory?.revision ?? 0 }
     var storedData: Data? {
         guard let data = memory?.defaults.data(forKey: Self.key), data.count <= Self.byteLimit else { return nil }
@@ -89,8 +90,9 @@ struct CompanionHostAppearance: Codable, Equatable, Sendable {
     }
 }
 
-/// One decoded copy per `UserDefaults` instance, shared by every cache over it. Those caches are the key's only
-/// writers, so after the first read this copy is authoritative and the defaults are only written.
+/// One decoded copy per `UserDefaults` instance, shared by every cache over that instance. Two instances opened on
+/// the same suite hold independent copies. The app writes the key only through one instance, so after the first read
+/// its copy is authoritative and the defaults are only written.
 @MainActor final class CompanionAppearanceMemory {
     // ARC-only teardown; reviewed in docs/isolated-deinit.md.
     nonisolated deinit {}
