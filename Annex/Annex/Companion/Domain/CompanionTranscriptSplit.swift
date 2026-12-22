@@ -315,15 +315,18 @@ enum CompanionTranscriptSplit {
 // MARK: - Viewport Visibility
 
 /// Per-entry visibility token driven by the outer transcript viewport rather than `.onScrollVisibilityChange`
-/// inside a nested `UIHostingController`. Only HTML chips observe their own row's token, so scrolling causes
-/// zero unrelated row rebuilds.
+/// inside a nested `UIHostingController`. Only HTML chips and `CompanionFarRowDrawing` observe their own row's
+/// token, so scrolling causes zero unrelated row rebuilds.
 @MainActor @Observable final class CompanionEntryVisibilityToken: Equatable {
     // ARC-only teardown; reviewed in docs/isolated-deinit.md.
     nonisolated deinit {}
     var isVisible: Bool
+    /// More than a screen away from the viewport, so its drawing can be dropped. False until a measured frame says so.
+    var isFar: Bool
 
-    init(isVisible: Bool = false) {
+    init(isVisible: Bool = false, isFar: Bool = false) {
         self.isVisible = isVisible
+        self.isFar = isFar
     }
 
     nonisolated static func == (lhs: CompanionEntryVisibilityToken, rhs: CompanionEntryVisibilityToken) -> Bool {
@@ -338,10 +341,11 @@ enum CompanionTranscriptSplit {
     nonisolated deinit {}
     private var tokens: [String: CompanionEntryVisibilityToken] = [:]
     private var visibleIDs: Set<String> = []
+    private var farIDs: Set<String> = []
 
     func token(for entryID: String) -> CompanionEntryVisibilityToken {
         if let existing = tokens[entryID] { return existing }
-        let created = CompanionEntryVisibilityToken(isVisible: visibleIDs.contains(entryID))
+        let created = CompanionEntryVisibilityToken(isVisible: visibleIDs.contains(entryID), isFar: farIDs.contains(entryID))
         tokens[entryID] = created
         return created
     }
@@ -358,8 +362,18 @@ enum CompanionTranscriptSplit {
         let top = offset - margin
         let bottom = offset + viewportHeight + margin
         var next = Set<String>()
-        for (id, range) in frames where range.upperBound > top && range.lowerBound < bottom {
-            next.insert(id)
+        var nextFar = Set<String>()
+        for (id, range) in frames {
+            if range.upperBound > top && range.lowerBound < bottom {
+                next.insert(id)
+            } else if range.upperBound < offset - viewportHeight || range.lowerBound > offset + 2 * viewportHeight {
+                nextFar.insert(id)
+            }
+        }
+        if nextFar != farIDs {
+            for id in farIDs.subtracting(nextFar) { tokens[id]?.isFar = false }
+            for id in nextFar.subtracting(farIDs) { tokens[id]?.isFar = true }
+            farIDs = nextFar
         }
         guard next != visibleIDs else { return false }
         let turnedOff = visibleIDs.subtracting(next)
@@ -376,10 +390,13 @@ enum CompanionTranscriptSplit {
             tokens.removeValue(forKey: key)
         }
         visibleIDs.formIntersection(validIDs)
+        farIDs.formIntersection(validIDs)
     }
 
     func reset() {
         for id in visibleIDs { tokens[id]?.isVisible = false }
         visibleIDs.removeAll()
+        for id in farIDs { tokens[id]?.isFar = false }
+        farIDs.removeAll()
     }
 }

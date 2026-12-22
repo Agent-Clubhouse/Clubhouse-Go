@@ -95,6 +95,49 @@ import ClubhouseTransport
 
     // MARK: - 5. VoiceOver Focus Scrolling & Settled Frame-Sink Jumps (In-Window + Off-Window)
 
+    /// Rows more than a screen away aren't drawn (`CompanionFarRowDrawing`), but VoiceOver must still be able to reach them.
+    func testRowsFarAboveTheScreenStayAccessible() async throws {
+        let store = CompanionStore(service: CompanionPreviewService())
+        let target = CompanionPreviewService.target
+        store.apply(.hosts(CompanionPreviewService.hosts(now: .now)))
+        await store.load(target)
+        let agent = try XCTUnwrap(store.agent(for: target))
+        store.apply(.timeline(target, items: (0..<40).map { index in
+            .message(.init(id: "far-\(index)", role: index.isMultiple(of: 2) ? .user : .assistant,
+                           text: "Far row \(index) starts here.\nLine two of the row.\nLine three of the row."))
+        }, sequence: 5_000, reset: true, sessionID: "far-rows"))
+
+        let (window, previous) = try makeKeyWindow()
+        let host = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }.environment(\.scenePhase, .active))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+        }
+        try await pump(window, cycles: 35)
+        let scrollView = try XCTUnwrap(findScrollView(in: host.view))
+        XCTAssertGreaterThan(scrollView.contentOffset.y, scrollView.bounds.height, "The first row must be more than a screen above")
+
+        var pending: [NSObject] = [host.view], visited: Set<ObjectIdentifier> = [], labels: [String] = []
+        while let element = pending.popLast() {
+            guard visited.insert(ObjectIdentifier(element)).inserted else { continue }
+            if let label = element.accessibilityLabel { labels.append(label) }
+            let count = element.accessibilityElementCount()
+            if let children = element.accessibilityElements as? [NSObject], !children.isEmpty {
+                pending += children
+            } else if count > 0 && count != NSNotFound {
+                pending += (0..<count).compactMap { element.accessibilityElement(at: $0) as? NSObject }
+            } else if let view = element as? UIView {
+                pending += view.subviews
+            }
+        }
+        for index in [0, 1, 39] {
+            XCTAssertTrue(labels.contains { $0.contains("Far row \(index) starts here") }, "Row \(index) must stay reachable")
+        }
+    }
+
     func testVoiceOverFocusInSettledScrollsEnclosingScrollViewAndPausesFollowing() async throws {
         let store = CompanionStore(service: CompanionPreviewService())
         let target = CompanionPreviewService.target

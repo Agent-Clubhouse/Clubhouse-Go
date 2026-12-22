@@ -691,6 +691,17 @@ struct CompanionSettledHostedRoot: View {
     }
 }
 
+/// Drops the drawing of rows more than a screen away. The transcript lays out every loaded row so heights stay stable
+/// (#188), and each drawn row keeps its text layers, which reached 100 MB in one long chat (#1100). Unlike a plain
+/// `opacity`, `visualEffect` changes neither layout nor what VoiceOver can reach.
+struct CompanionFarRowDrawing: ViewModifier {
+    let visibility: CompanionEntryVisibilityToken
+
+    func body(content: Content) -> some View {
+        content.visualEffect { [isFar = visibility.isFar] row, _ in row.opacity(isFar ? 0 : 1) }
+    }
+}
+
 private struct CompanionSettledRowsList: View, Equatable {
     let revision: UInt64
     let cache: CompanionTranscriptSectionCache
@@ -733,6 +744,7 @@ private struct CompanionSettledRowsList: View, Equatable {
                         liveSnapshots: nil
                     )
                     .equatable()
+                    .modifier(CompanionFarRowDrawing(visibility: viewportVisibility.token(for: id)))
                     .environment(\.companionEntryViewportVisibility, viewportVisibility.token(for: id))
                     .layoutValue(key: CompanionEntryFrameIDsKey.self, value: row.entry.frameIDs)
                     #if DEBUG
@@ -1350,6 +1362,7 @@ struct CompanionTranscriptTailSection: View, Equatable {
                         liveSnapshots: liveSnapshots
                     )
                     .equatable()
+                    .modifier(CompanionFarRowDrawing(visibility: viewportVisibility.token(for: rowID)))
                     .environment(\.companionEntryViewportVisibility, viewportVisibility.token(for: rowID))
                     .layoutValue(key: CompanionEntryFrameIDsKey.self, value: row.entry.frameIDs)
                     .id(rowID)

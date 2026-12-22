@@ -358,4 +358,28 @@ private final class ParsedByteMeter: @unchecked Sendable {
             if case .parsedBytes(let count) = event { self.lock.withLock { self.bytes += count } }
         }, operation: body)
     }
+
+    @Test @MainActor func onlyRowsMoreThanAScreenAwayDropTheirDrawing() {
+        let visibility = CompanionTranscriptViewportVisibility()
+        let frames = Dictionary(uniqueKeysWithValues: (0..<10).map { ("row-\($0)", Double($0) * 1_000...Double($0) * 1_000 + 900) })
+        func far() -> Set<String> { Set(frames.keys.filter { visibility.token(for: $0).isFar }) }
+        func rows(_ indices: Int...) -> Set<String> { Set(indices.map { "row-\($0)" }) }
+        #expect(far().isEmpty, "Rows are drawn until they have been measured")
+
+        // The screen shows 5,000...5,800, so rows reaching into 4,200...6,600 stay drawn.
+        visibility.update(frames: frames, offset: 5_000, viewportHeight: 800)
+        #expect(far() == rows(0, 1, 2, 3, 7, 8, 9))
+        #expect(visibility.token(for: "group-card").isFar == false, "A row without its own frame stays drawn")
+
+        // Rows 0 and 1 come back when the reader jumps to the top. Nothing far is ever visible.
+        visibility.update(frames: frames, offset: 0, viewportHeight: 800)
+        #expect(far() == rows(2, 3, 4, 5, 6, 7, 8, 9))
+        #expect(frames.keys.allSatisfy { !visibility.token(for: $0).isFar || !visibility.token(for: $0).isVisible })
+
+        // A row that lost its frame, and every row after a reset, is drawn again.
+        visibility.update(frames: frames.filter { $0.key != "row-9" }, offset: 0, viewportHeight: 800)
+        #expect(!visibility.token(for: "row-9").isFar)
+        visibility.reset()
+        #expect(far().isEmpty)
+    }
 }

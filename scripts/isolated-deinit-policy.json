@@ -2104,13 +2104,14 @@
     "CompanionEntryVisibilityToken": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Domain/CompanionTranscriptSplit.swift",
-      "reason": "Observable Bool token for per-entry viewport visibility; no callbacks, tasks, or UI owners (#1313).",
+      "reason": "Observable Bool flags for per-entry viewport visibility and distance; no callbacks, tasks, or UI owners (#1313).",
       "surface": {
         "bases": [
           "Equatable"
         ],
         "nestedValueProperties": {},
         "properties": {
+          "isFar": "Bool",
           "isVisible": "Bool"
         },
         "storageMacros": [
@@ -2121,11 +2122,12 @@
     "CompanionTranscriptViewportVisibility": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Domain/CompanionTranscriptSplit.swift",
-      "reason": "Dictionary of ARC-only CompanionEntryVisibilityToken values and Set<String> visibleIDs; no callbacks, tasks, or UI owners (#1313).",
+      "reason": "Dictionary of ARC-only CompanionEntryVisibilityToken values and Set<String> visibleIDs/farIDs; no callbacks, tasks, or UI owners (#1313).",
       "surface": {
         "bases": [],
         "nestedValueProperties": {},
         "properties": {
+          "farIDs": "Set < String >",
           "tokens": "[ String : CompanionEntryVisibilityToken ]",
           "visibleIDs": "Set < String >"
         },
