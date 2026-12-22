@@ -41,7 +41,7 @@ struct CompanionAgentBufferView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Read-only CLI snapshot from your computer. Refresh to see new output.")
                 .font(.caption).foregroundStyle(.secondary)
-            if loading { ProgressView("Reading terminal…") }
+            if loading { CompanionHostLoadingView("Reading terminal…", store: store, hostID: target.hostID) }
             if let error { Text(error).foregroundStyle(.secondary) }
             if let snapshot {
                 ScrollView([.vertical, .horizontal]) {

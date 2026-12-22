@@ -76,7 +76,7 @@ struct CompanionAppUpdateView: View {
                         Text(CompanionAppUpdateText.status(update)).font(.headline)
                             .accessibilityIdentifier("app-update-status")
                         Text("Running \(update.currentVersion) on \(host.name)").font(.subheadline).foregroundStyle(.secondary)
-                        if update.state == .downloading {
+                        if update.state == .downloading, host.connection != .offline {
                             ProgressView(value: update.downloadProgress, total: 100)
                                 .accessibilityIdentifier("app-update-progress")
                         }
@@ -97,7 +97,8 @@ struct CompanionAppUpdateView: View {
                             }
 
                             if request.state == .pendingApproval && host.appUpdateApproval == nil {
-                                ProgressView("Waiting for the computer's interruption review…")
+                                if host.connection == .offline { Text("The computer's interruption review waits until it reconnects.") }
+                                else { ProgressView("Waiting for the computer's interruption review…") }
                             }
                             if request.canCancel && host.appUpdateApproval == nil {
                                 Button("Cancel update request", role: .destructive) {

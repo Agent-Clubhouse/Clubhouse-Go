@@ -64,7 +64,7 @@ struct CompanionPlanLimitsView: View {
                 } else {
                     Section {
                         if !group.host.connection.canOperate || reading?.usesLegacyLimits == true {
-                            CompanionPlanLimitsMachine(group: group, reading: screen.readings[group.id])
+                            CompanionPlanLimitsMachine(store: store, group: group, reading: screen.readings[group.id])
                         } else if reading?.failed == true {
                             usageError(group.id)
                         } else {
@@ -94,9 +94,15 @@ struct CompanionPlanLimitsView: View {
             CompanionUIActions.record(.refresh, on: .planLimits)
             let period = days
             await withTaskGroup(of: Void.self) { tasks in
-                for group in groups where group.host.connection.canOperate {
-                    tasks.addTask { @MainActor in
-                        await load(group, days: period, refreshQuota: true)
+                for group in groups {
+                    if group.host.connection.canOperate {
+                        tasks.addTask { @MainActor in
+                            await load(group, days: period, refreshQuota: true)
+                        }
+                    } else if group.canRetryConnection {
+                        // Returns once the attempt has started; its brief Connecting state shows in the section.
+                        // Its own task: closing this screen cancels the refresh, never a reconnect under way.
+                        tasks.addTask { @MainActor in await Task { await store.reconnect(hostID: group.id) }.value }
                     }
                 }
             }
@@ -315,8 +321,18 @@ private struct CompanionUsageMachine: View {
     }
 }
 
+private struct CompanionPlanLimitsUnavailableText: View {
+    let group: CompanionPlanLimitsGroup
+    var body: some View {
+        CompanionLastSeenClock(isActive: group.host.connection == .offline && group.host.lastSeen != nil) { now in
+            Text(group.unavailableText(now: now) ?? "").foregroundStyle(.secondary)
+        }
+    }
+}
+
 /// The Settings page and the agent sheet share unknown, offline and stale-reading presentation.
 private struct CompanionPlanLimitsMachine: View {
+    let store: CompanionStore
     let group: CompanionPlanLimitsGroup
     let reading: CompanionHelperPresetsScreen?
     var providerID: String? = nil
@@ -325,9 +341,11 @@ private struct CompanionPlanLimitsMachine: View {
         providerID.map { [$0] } ?? group.providerIDs(in: page)
     }
     @ViewBuilder var body: some View {
-        if let unavailable = group.unavailableText {
-            Text(unavailable).foregroundStyle(.secondary).accessibilityIdentifier("plan-limits-unavailable-\(group.id)")
+        if group.unavailableText != nil {
+            CompanionPlanLimitsUnavailableText(group: group)
+                .accessibilityIdentifier("plan-limits-unavailable-\(group.id)")
             if case .failed(let message) = group.host.connection { Text(message).font(.subheadline) }
+            if group.canRetryConnection { CompanionConnectionRetryButton(store: store, hostID: group.id) }
         } else {
             if let error = reading?.error {
                 Text(error).foregroundStyle(.red).accessibilityIdentifier("plan-limits-error-\(group.id)")
@@ -376,11 +394,12 @@ struct CompanionAgentPlanLimitsSection: View {
         Section {
             if let group {
                 if let providerID = scope.providerID {
-                    CompanionPlanLimitsMachine(group: group, reading: screen.readings[group.id], providerID: providerID)
+                    CompanionPlanLimitsMachine(store: store, group: group, reading: screen.readings[group.id], providerID: providerID)
                 } else {
                     Text("This agent’s provider is unknown.").foregroundStyle(.secondary)
                         .accessibilityIdentifier("companion-context-provider-unknown")
-                    if let unavailable = group.unavailableText { Text(unavailable).foregroundStyle(.secondary) }
+                    if group.unavailableText != nil { CompanionPlanLimitsUnavailableText(group: group) }
+                    if group.canRetryConnection { CompanionConnectionRetryButton(store: store, hostID: group.id) }
                 }
             } else {
                 Text("Computer unavailable. Reported values may be out of date.").foregroundStyle(.secondary)

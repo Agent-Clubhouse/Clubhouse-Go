@@ -51,7 +51,14 @@ struct CompanionAgentDetailsSheet: View {
                     Label(details.status.label, systemImage: details.status.symbol).foregroundStyle(Color(palette.secondaryLabel))
                 }
                 .accessibilityIdentifier("agent-details-status")
-                if loading && settings == nil {
+                if let host = store.hostMetadata(for: target), host.connection == .offline {
+                    LabeledContent("Computer") {
+                        CompanionOfflineLabel(connection: host.connection, lastSeen: host.lastSeen)
+                            .foregroundStyle(Color(palette.secondaryLabel))
+                    }
+                    .accessibilityIdentifier("agent-details-offline")
+                    CompanionConnectionRetryButton(store: store, hostID: host.id)
+                } else if loading && settings == nil {
                     HStack { ProgressView(); Text("Loading details…").foregroundStyle(Color(palette.secondaryLabel)) }
                         .font(.subheadline)
                 }

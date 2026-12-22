@@ -7,6 +7,7 @@ nonisolated struct CompanionHostMetadata: Equatable, Sendable {
     var id: String
     var name: String
     var connection: CompanionConnection
+    var lastSeen: Date?
     var controlEpoch: String?
     var hasLoadedCatalog: Bool
     var theme: CompanionDesktopTheme?
@@ -32,6 +33,7 @@ nonisolated struct CompanionHostMetadata: Equatable, Sendable {
         id = host.id
         name = host.name
         connection = host.connection
+        lastSeen = host.lastSeen
         controlEpoch = host.controlEpoch
         hasLoadedCatalog = host.hasLoadedCatalog
         theme = host.theme

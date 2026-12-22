@@ -47,14 +47,9 @@ struct CompanionAttentionAvailability {
     var emptyDetail: String
     var emptySystemImage: String
 
-    init(hosts: [CompanionHost]) {
+    init(hosts: [CompanionHost], now: Date = Date()) {
         unavailableHosts = hosts.filter { !$0.connection.canOperate }.map { host in
-            let isConnecting: Bool
-            switch host.connection {
-            case .connecting, .reconnecting, .synchronizing: isConnecting = true
-            default: isConnecting = false
-            }
-            return .init(id: host.id, name: host.name, title: host.connection.sentence(hostName: host.name), isConnecting: isConnecting)
+            .init(id: host.id, name: host.name, title: host.connectionSentence(now: now), isConnecting: host.connection.isRecovering)
         }
         if hosts.isEmpty {
             emptyTitle = "No computers paired"

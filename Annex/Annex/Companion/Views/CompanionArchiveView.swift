@@ -19,7 +19,7 @@ struct CompanionArchiveView: View {
                     Section { Text(message).font(.subheadline).foregroundStyle(.secondary)
                         .accessibilityIdentifier("native-history-unavailable") }
                 }
-                if isLoading { ProgressView("Loading sessions…") }
+                if isLoading { CompanionHostLoadingView("Loading sessions…", store: store, hostID: target.hostID) }
                 if let error {
                     Section {
                         Text(error).foregroundStyle(.secondary)
@@ -83,7 +83,7 @@ private struct CompanionArchivedSessionView: View {
                         .font(.subheadline).foregroundStyle(.secondary)
                     if let error { Text(error).foregroundStyle(.secondary) }
                     if let transcript {
-                        if transcript.isLoading { ProgressView("Loading messages…").frame(maxWidth: .infinity) }
+                        if transcript.isLoading { CompanionHostLoadingView("Loading messages…", store: store, hostID: target.hostID).frame(maxWidth: .infinity) }
                         if let error = transcript.error {
                             Text(error).foregroundStyle(.secondary)
                             Button("Try again") { Task { await transcript.loadEarlier() } }

@@ -105,7 +105,7 @@ private struct CompanionProviderV2Form: View {
                         .accessibilityAddTraits(flow.selectedProvider == provider.id ? .isSelected : [])
                     }
                 }
-                if flow.busy { Section { ProgressView("Checking with computer…") } }
+                if flow.busy { Section { CompanionHostLoadingView("Checking with computer…", store: store, hostID: target.hostID) } }
                 if let error = flow.error { Section { Text(error).foregroundStyle(.red).accessibilityIdentifier("provider-flow-error") } }
                 if flow.blocksMutations {
                     Section {

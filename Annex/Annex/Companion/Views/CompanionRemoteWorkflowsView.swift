@@ -195,7 +195,7 @@ private struct CompanionGroupRolesForm: View {
                 if !writable { Section { Text("Role changes must be made on this group's native computer.").foregroundStyle(.secondary) } }
             }
             Section {
-                if loading { ProgressView("Loading roles…") }
+                if loading { CompanionHostLoadingView("Loading roles…", store: store, hostID: target.hostID) }
                 Button("Reload roles", systemImage: "arrow.clockwise") { Task { await load() } }.disabled(loading || pending)
                 if let notice { Text(notice) }
                 if let error { Text(error).foregroundStyle(.red) }
@@ -283,7 +283,7 @@ struct CompanionHandoffsPage: View {
             }
             Section {
                 Button("Refresh", systemImage: "arrow.clockwise") { Task { await load() } }.disabled(loading)
-                if loading { ProgressView("Loading handoffs…") }
+                if loading { CompanionHostLoadingView("Loading handoffs…", store: store, hostID: target.hostID) }
                 if let error { Text(error).foregroundStyle(.red) }
             }
         }
@@ -294,7 +294,8 @@ struct CompanionHandoffsPage: View {
             await load()
             while !Task.isCancelled {
                 do { try await AnnexClock.live.sleep(.seconds(15)) } catch { break }
-                if visible { await load() }
+                // An offline computer can't answer; its reconnect is the next useful read.
+                if visible, store.hostMetadata(for: target)?.connection != .offline { await load() }
             }
         }
     }

@@ -92,7 +92,7 @@ struct CompanionFullEventReview: View {
                     .scrollEdgeEffectStyle(.soft, for: .bottom)
                 } else if let failure {
                     ContentUnavailableView("Full review unavailable", systemImage: "exclamationmark.triangle", description: Text(failure))
-                } else { ProgressView("Fetching full event…") }
+                } else { CompanionHostLoadingView("Fetching full event…", store: store, hostID: target.hostID) }
             }
             .safeAreaBar(edge: .bottom, spacing: 0) {
                 if full?.event["type"]?.string == "permission_request", !reachedEnd {

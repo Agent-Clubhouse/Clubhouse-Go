@@ -91,7 +91,7 @@ struct CompanionDispatcherSettingsSections: View {
                 }
             }
         } else {
-            Section { ProgressView("Loading Dispatcher settings…").frame(maxWidth: .infinity) }
+            Section { CompanionHostLoadingView("Loading Dispatcher settings…", store: store, hostID: hostID).frame(maxWidth: .infinity) }
         }
     }
 

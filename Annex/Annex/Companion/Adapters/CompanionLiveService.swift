@@ -119,9 +119,33 @@ import ClubhouseTransport
     /// The latest Dispatcher helper read per host. An older read that lands later is dropped.
     private var helperPermissionReads: [String: UUID] = [:]
 
-    init(iconStore: CompanionIconStore = .shared, appearanceCache: CompanionAppearanceCache = .init()) {
+    /// How long an unreachable computer may show Connecting or Reconnecting before it settles as offline. Whichever
+    /// comes first ends it: this many failed attempts, or this much time. An attempt at a computer that is switched
+    /// off can wait out a whole request timeout, so the attempt count alone would leave a spinner up for minutes.
+    nonisolated static let settledOfflineAttemptThreshold = 4
+    var briefReconnectLimit: Duration = .seconds(20)
+    /// Times the brief period and stamps last-seen. Tests drive it rather than wait.
+    var reconnectClock: AnnexClock = .live
+    /// One host's reconnect presentation, from losing its connection until it is `.connected` again. The transport
+    /// retries with its own backoff throughout; this only decides what the person sees.
+    private struct ReconnectPresentation {
+        /// Failed attempts since the connection was lost or the person asked to retry. The transport's own attempt
+        /// number also counts drops between short-lived connections, and restarts when a route changes.
+        var failures = 0
+        /// Shown as `.offline`. Background attempts stay silent until one opens a connection.
+        var isSettled = false
+        /// A settled host's transport has begun connecting, which `connection` doesn't show.
+        var isProbing = false
+        var deadline: Task<Void, Never>?
+    }
+    private var reconnects: [String: ReconnectPresentation] = [:]
+    private let lastSeenCache: CompanionLastSeenCache
+
+    init(iconStore: CompanionIconStore = .shared, appearanceCache: CompanionAppearanceCache = .init(),
+         lastSeenCache: CompanionLastSeenCache = .init()) {
         self.iconStore = iconStore
         self.appearanceCache = appearanceCache
+        self.lastSeenCache = lastSeenCache
     }
     /// A command as first sent, for its retries. Keyed by machine too: a command id names one command on one desktop,
     /// and the desktop ties its receipt to the command as sent, agent reference included.
@@ -248,9 +272,14 @@ import ClubhouseTransport
         registeredTransportIDs.removeValue(forKey: hostID)
         voicePairings.removeValue(forKey: hostID)
         retireVoicePairing(hostID: hostID)
-        if hosts[hostID] != nil, hosts[hostID]?.connection != .connecting {
-            hosts[hostID]?.connection = .connecting
-            emitHosts()
+        // A different pairing starts over, even for a computer that had settled as offline.
+        endReconnectPresentation(hostID: hostID)
+        if hosts[hostID] != nil {
+            beginReconnectPresentation(hostID: hostID)
+            if hosts[hostID]?.connection != .connecting {
+                setUnavailable(.connecting, hostID: hostID)
+                emitHosts()
+            }
         }
     }
     /// A pairing for this host is starting. The registry may store a new credential at any point before the new
@@ -363,18 +392,25 @@ import ClubhouseTransport
         host.contentPermissionScope = registration.contentPermissionScope
         host.name = registration.alias.isEmpty ? endpoint.host : registration.alias
         host.endpoint = "\(endpoint.host):\(endpoint.port)"
-        host.connection = .connecting
+        // A new route for a settled computer is another silent attempt; anything else shows a brief Connecting.
+        let staysSettled = reconnects[id]?.isSettled == true && host.connection == .offline
+        if hosts[id] == nil { host.lastSeen = lastSeenCache.read()[id] }
         hosts[id] = host
+        if !staysSettled {
+            beginReconnectPresentation(hostID: id)
+            setUnavailable(.connecting, hostID: id)
+        }
         emitHosts()
         guard let generation = await subscribe(to: transport, hostID: id), eventGenerations[id] == generation else { return }
         guard !Task.isCancelled, registrationIntents[id] == intent, !isSuspended else {
-            if isSuspended { hosts[id]?.connection = .offline; emitHosts() }
+            if isSuspended { pauseReconnectPresentation(hostID: id); setUnavailable(.offline, hostID: id); emitHosts() }
             return
         }
         do { try await transport.connect() }
         catch {
             guard !isSuspended, eventGenerations[id] == generation else { return }
-            hosts[id]?.connection = .failed(Self.readableError(error)); emitHosts()
+            endReconnectPresentation(hostID: id)
+            setUnavailable(.failed(Self.readableError(error)), hostID: id); emitHosts()
         }
     }
 
@@ -1433,21 +1469,90 @@ import ClubhouseTransport
         default: readableError(error)
         }
     }
+    /// The person asked (Retry, pull to refresh): show Connecting for a fresh brief period, even if it had settled.
     func reconnect(hostID: String) async {
+        guard !Task.isCancelled, !isSuspended, transports[hostID] != nil else { return }
+        endReconnectPresentation(hostID: hostID)
+        beginReconnectPresentation(hostID: hostID)
+        await reopenConnection(hostID: hostID)
+    }
+    /// Replaces the connection without changing how a settled host is shown. Once the old connection is given up the
+    /// replacement always finishes, even if the caller is cancelled (a pull to refresh whose screen closed): stopping
+    /// halfway would leave no event subscription and no retry loop. Suspension and newer connections still end it.
+    private func reopenConnection(hostID: String) async {
         let detailedStart = CompanionDetailedPerformance.begin(); CompanionDetailedPerformance.refresh(.reconnect, .started)
         defer { CompanionDetailedPerformance.refresh(.reconnect, .completed, since: detailedStart) }
         guard !Task.isCancelled, !isSuspended, let transport = transports[hostID] else { return }
         invalidateEvents(hostID: hostID)
         let generation = UUID()
         eventGenerations[hostID] = generation
+        await Task { await self.replaceConnection(transport, hostID: hostID, generation: generation) }.value
+    }
+    private func replaceConnection(_ transport: any AnnexTransporting, hostID: String, generation: UUID) async {
+        guard !isSuspended, eventGenerations[hostID] == generation else { return }
         await transport.disconnect()
-        guard !Task.isCancelled, !isSuspended, eventGenerations[hostID] == generation else { return }
+        guard !isSuspended, eventGenerations[hostID] == generation else { return }
         guard let subscription = await subscribe(to: transport, hostID: hostID),
-              !Task.isCancelled, !isSuspended, eventGenerations[hostID] == subscription else { return }
+              !isSuspended, eventGenerations[hostID] == subscription else { return }
         do { try await transport.connect() }
         catch {
             guard !isSuspended, eventGenerations[hostID] == subscription else { return }
-            hosts[hostID]?.connection = .failed(Self.readableError(error)); emitHosts()
+            endReconnectPresentation(hostID: hostID)
+            setUnavailable(.failed(Self.readableError(error)), hostID: hostID); emitHosts()
+        }
+    }
+
+    // MARK: Brief reconnect, then settled offline
+
+    /// Starts the brief period if this host isn't already in one. A route change mid-way doesn't extend it.
+    private func beginReconnectPresentation(hostID: String) {
+        guard reconnects[hostID] == nil else { return }
+        var presentation = ReconnectPresentation()
+        presentation.deadline = reconnectClock.after(briefReconnectLimit) { [weak self] in self?.settleOffline(hostID: hostID) }
+        reconnects[hostID] = presentation
+    }
+    private func endReconnectPresentation(hostID: String) {
+        reconnects.removeValue(forKey: hostID)?.deadline?.cancel()
+    }
+    /// Suspended: nothing is being tried. A settled host resumes silently; any other gets a fresh brief period.
+    private func pauseReconnectPresentation(hostID: String) {
+        if reconnects[hostID]?.isSettled == true { reconnects[hostID]?.isProbing = false }
+        else { endReconnectPresentation(hostID: hostID) }
+    }
+    /// The brief period is over. While a connection is synchronizing only the bookkeeping changes: that is real
+    /// progress, and reaching `.connected` ends this presentation.
+    private func settleOffline(hostID: String) {
+        guard reconnects[hostID]?.isSettled == false else { return }
+        reconnects[hostID]?.deadline?.cancel()
+        reconnects[hostID]?.deadline = nil
+        reconnects[hostID]?.isSettled = true
+        guard let connection = hosts[hostID]?.connection, connection == .connecting || connection == .reconnecting else { return }
+        // The transport may still be inside its first attempt, whose `.connecting` was already reported.
+        reconnects[hostID]?.isProbing = connection == .connecting
+        setUnavailable(.offline, hostID: hostID)
+        emit(.resyncRequired(hostID: hostID))
+        emitHosts()
+    }
+    /// Every path off a live connection goes through here, so last-seen is stamped exactly as it ends.
+    private func setUnavailable(_ connection: CompanionConnection, hostID: String) {
+        guard let host = hosts[hostID] else { return }
+        if host.connection == .connected || host.connection == .synchronizing || host.catalogRefreshFailed {
+            let now = reconnectClock.now()
+            hosts[hostID]?.lastSeen = now
+            lastSeenCache.remember(hostID: hostID, date: now)
+        }
+        hosts[hostID]?.connection = connection
+    }
+    /// Another computer's presence report can know a later time than this device does.
+    private func applyReportedLastSeen(_ presence: CompanionDispatcherPresence?) {
+        for remote in presence?.remotes ?? [] {
+            let id = remote.machineId.lowercased()
+            guard let host = hosts[id], !host.connection.canOperate,
+                  let reported = CompanionLastSeen.date(presence: remote.lastSeen) else { continue }
+            let seen = min(reported, reconnectClock.now())
+            guard host.lastSeen.map({ seen > $0 }) ?? true else { continue }
+            hosts[id]?.lastSeen = seen
+            lastSeenCache.remember(hostID: id, date: seen)
         }
     }
     /// Re-pairing keeps navigation identities but cannot retain the previous pairing's chrome.
@@ -1521,6 +1626,8 @@ import ClubhouseTransport
         windowsHosts.remove(hostID)
         iconCatalog.removeValue(forKey: hostID)
         appearanceCache.remove(hostID: hostID)
+        endReconnectPresentation(hostID: hostID)
+        lastSeenCache.remove(hostID: hostID)
         Task { await iconStore.remove(host: hostID) }
         dispatcherCatalog.removeValue(forKey: hostID)
         dispatcherEnabled.removeValue(forKey: hostID)
@@ -1540,7 +1647,8 @@ import ClubhouseTransport
         for (id, transport) in Array(transports) {
             invalidateEvents(hostID: id)
             clearDispatcherVoiceCallActive(hostID: id)
-            hosts[id]?.connection = .offline
+            pauseReconnectPresentation(hostID: id)
+            setUnavailable(.offline, hostID: id)
             emit(.resyncRequired(hostID: id))
             await transport.disconnect()
         }
@@ -1596,7 +1704,7 @@ import ClubhouseTransport
         let reconnects = transports.keys.filter { !reconnected.contains($0) }.map { id in
             Task { [weak self] in
                 guard let self, !Task.isCancelled, !self.isSuspended, self.lifecycleGeneration == generation else { return }
-                await self.reconnect(hostID: id)
+                await self.reopenConnection(hostID: id)
             }
         }
         await withTaskCancellationHandler {
@@ -1830,7 +1938,8 @@ import ClubhouseTransport
         }
         invalidateEvents(hostID: hostID)
         clearDispatcherVoiceCallActive(hostID: hostID)
-        hosts[hostID]?.connection = .failed(Self.readableError(error))
+        endReconnectPresentation(hostID: hostID)
+        setUnavailable(.failed(Self.readableError(error)), hostID: hostID)
         emit(.resyncRequired(hostID: hostID))
         emitHosts()
     }
@@ -1858,7 +1967,7 @@ import ClubhouseTransport
             await refresh?.value
             guard !Task.isCancelled, self?.eventGenerations[hostID] == generation else { return }
             self?.overflowRecoveryTasks.removeValue(forKey: hostID)
-            await self?.reconnect(hostID: hostID)
+            await self?.reopenConnection(hostID: hostID)
         }
     }
 
@@ -1979,13 +2088,16 @@ import ClubhouseTransport
         case .connection(let state):
             CompanionDetailedPerformance.connection(state)
             if state == .connecting { CompanionVoiceWire.connectionChanged(hostID: hostID) }
+            let wasConnecting = hosts[hostID]?.connection == .connecting || reconnects[hostID]?.isProbing == true
+            let staysOffline = hosts[hostID]?.connection == .offline && reconnects[hostID]?.isSettled == true
+            reconnects[hostID]?.isProbing = false
             if state != .connected {
                 streamDiagnostics.disconnect(hostID: hostID)
                 clearFullReviews(hostID: hostID)
                 clearDispatcherVoiceCallActive(hostID: hostID)
                 // The subscription's initial disconnected report may drain after
                 // connect has begun. It does not retire a read of this first session.
-                if state != .connecting, hosts[hostID]?.connection != .connecting {
+                if state != .connecting, !wasConnecting {
                     invalidateProjectionReads(hostID: hostID)
                 }
             }
@@ -2001,26 +2113,44 @@ import ClubhouseTransport
                 scheduleRefresh(hostID: hostID)
             case .connecting:
                 cancelRefresh(hostID: hostID)
-                hosts[hostID]?.connection = .connecting
+                beginReconnectPresentation(hostID: hostID)
+                if reconnects[hostID]?.isSettled == true {
+                    reconnects[hostID]?.isProbing = true
+                    setUnavailable(.offline, hostID: hostID)
+                } else { setUnavailable(.connecting, hostID: hostID) }
             case .disconnected, .suspended:
                 cancelRefresh(hostID: hostID)
-                hosts[hostID]?.connection = .offline
+                pauseReconnectPresentation(hostID: hostID)
+                setUnavailable(.offline, hostID: hostID)
                 emit(.resyncRequired(hostID: hostID))
             case .reconnecting:
                 cancelRefresh(hostID: hostID)
-                hosts[hostID]?.connection = .reconnecting
+                beginReconnectPresentation(hostID: hostID)
+                reconnects[hostID]?.failures += 1
+                if reconnects[hostID]?.isSettled == true {
+                    // A silent attempt failed, or a connection it opened dropped before it was ready.
+                    let wasOffline = hosts[hostID]?.connection == .offline
+                    setUnavailable(.offline, hostID: hostID)
+                    if !wasOffline { emit(.resyncRequired(hostID: hostID)) }
+                } else {
+                    setUnavailable(.reconnecting, hostID: hostID)
+                    if reconnects[hostID]?.failures ?? 0 >= Self.settledOfflineAttemptThreshold { settleOffline(hostID: hostID) }
+                }
             case .failed(let error):
                 if case .rejected(status: 401, code: "peer_not_paired", message: _) = error {
                     await onNetworkRefusal?(hostID)
                     guard hosts[hostID] != nil else { return }
                 }
                 cancelRefresh(hostID: hostID)
-                hosts[hostID]?.connection = .failed(Self.readableError(error))
+                endReconnectPresentation(hostID: hostID)
+                setUnavailable(.failed(Self.readableError(error)), hostID: hostID)
             case .retrying(_, _, let error):
                 cancelRefresh(hostID: hostID)
-                hosts[hostID]?.connection = .failed(Self.readableError(error) + (error == .responseTooLarge ? " We'll try again shortly." : ""))
+                endReconnectPresentation(hostID: hostID)
+                setUnavailable(.failed(Self.readableError(error) + (error == .responseTooLarge ? " We'll try again shortly." : "")), hostID: hostID)
             }
-            emitHosts()
+            // A silent attempt that changes nothing on screen reports nothing.
+            if !staysOffline || hosts[hostID]?.connection != .offline { emitHosts() }
             switch state {
             case .reconnecting, .failed: if !isSuspended { onUnreachable?(hostID) }
             default: break
@@ -2548,12 +2678,17 @@ import ClubhouseTransport
             }
             guard projectionOrder[hostID]?.token == refreshToken else { fullRefreshRequested.insert(hostID); refreshAgain.insert(hostID); return }
             hosts[hostID]?.connection = .connected
+            endReconnectPresentation(hostID: hostID)
+            // Kept for a launch that finds this computer already off, in case nothing gets to stamp the loss.
+            lastSeenCache.remember(hostID: hostID, date: reconnectClock.now())
             refreshHelperRoutingLabels(hostID: hostID)
         } catch {
             guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
             guard projectionOrder[hostID]?.token == refreshToken else { fullRefreshRequested.insert(hostID); refreshAgain.insert(hostID); return }
             hosts[hostID]?.connection = .failed(Self.readableError(error))
             hosts[hostID]?.catalogRefreshFailed = true
+            // The connection itself is live, so losing it later earns its own brief reconnect.
+            endReconnectPresentation(hostID: hostID)
         }
         emitHosts()
     }
@@ -2677,6 +2812,7 @@ import ClubhouseTransport
             hosts[hostID]?.dispatcherPresence = try value.decode(CompanionDispatcherPresence.self)
             hosts[hostID]?.dispatcherPresenceReceivedAt = Date()
             hosts[hostID]?.dispatcherPresenceError = nil
+            applyReportedLastSeen(hosts[hostID]?.dispatcherPresence)
         } catch {
             hosts[hostID]?.dispatcherPresence = nil
             hosts[hostID]?.dispatcherPresenceReceivedAt = nil

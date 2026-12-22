@@ -219,7 +219,8 @@ import ClubhouseTransport
         #else
         self.preferences = persistsDrafts ? CompanionPreferences() : CompanionPreferences(defaults: UserDefaults(suiteName: "companion-integration") ?? .standard)
         #endif
-        let service = CompanionLiveService(appearanceCache: self.preferences.appearanceCache)
+        let service = CompanionLiveService(appearanceCache: self.preferences.appearanceCache,
+                                           lastSeenCache: self.preferences.lastSeenCache)
         self.service = service
         var liveBroker: CompanionLiveVoiceBroker?
         #if DEBUG

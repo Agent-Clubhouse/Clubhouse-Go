@@ -439,17 +439,8 @@ private struct CompanionDispatcherHostedRootBody: View {
                         }))
                         .id(target)
                     } else {
-                        VStack(spacing: 20) {
-                            CompanionIdentityFace(name: desktop.displayName, color: desktop.color,
-                                                  emoji: desktop.emoji, icon: desktop.icon, size: 72, cachedOnly: true)
-                            Text(desktop.displayName).font(.headline)
-                            ProgressView("Loading the Dispatcher…")
-                            Text("Waiting for \(desktop.name)").font(.caption).foregroundStyle(.secondary)
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .companionBackground()
-                        .companionVoiceReturnInset(active: visible)
-                        .accessibilityIdentifier("dispatcher-cached-loading")
+                        CompanionDispatcherCachedView(store: store, desktop: desktop)
+                            .companionVoiceReturnInset(active: visible)
                     }
                 }
                 .opacity(selectedHostID == desktop.id ? 1 : 0)
@@ -504,8 +495,7 @@ private struct CompanionDispatcherHostedDestination: View {
             Group {
                 switch host.connection {
                 case .offline, .failed:
-                    ContentUnavailableView(host.connection.label, systemImage: "wifi.exclamationmark",
-                                           description: Text(host.connection.detail))
+                    CompanionHostUnavailableView(store: store, host: host)
                 case .connected:
                     ProgressView("Loading agent…")
                 default:

@@ -853,7 +853,7 @@ struct CompanionConversationComposer: View {
     }
 
     /// Only for a transcript already on screen: a first load has its own indicator in the transcript.
-    private var isShowingRefresh: Bool { showRefreshing && conversation.isLoading && store.untrackedItemCount(for: target) > 0 }
+    private var isShowingRefresh: Bool { showRefreshing && connection != .offline && conversation.isLoading && store.untrackedItemCount(for: target) > 0 }
 
     private var composerCaptionText: String? {
         if !connection.canOperate { return "Draft saved while you reconnect" }

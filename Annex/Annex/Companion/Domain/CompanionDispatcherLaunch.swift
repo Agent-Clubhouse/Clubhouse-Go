@@ -39,10 +39,7 @@ enum CompanionDispatcherLaunchResolution: Equatable {
             // record hide guidance or the other ready choices indefinitely.
             switch host.connection { case .offline, .failed: return false; default: break }
             if let dispatcher = host.dispatcher, dispatcher.isVisible && dispatcher.isLoading { return true }
-            switch host.connection {
-            case .connecting, .reconnecting, .synchronizing: return host.dispatcher == nil
-            default: return false
-            }
+            return host.connection.isRecovering && host.dispatcher == nil
         }
         if unresolved { return .waiting }
         if choices.count == 1 { return .open(choices[0]) }
