@@ -39,14 +39,6 @@ import ClubhouseTransport
         return nil
     }
 
-    func findSettledHostController(in root: UIViewController) -> CompanionSettledHostViewController? {
-        if let vc = root as? CompanionSettledHostViewController { return vc }
-        for child in root.children {
-            if let found = findSettledHostController(in: child) { return found }
-        }
-        return nil
-    }
-
     func waitForRenderedCenterPixel(
         in view: UIView,
         window: UIWindow,
