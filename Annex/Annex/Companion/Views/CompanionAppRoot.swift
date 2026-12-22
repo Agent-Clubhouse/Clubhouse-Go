@@ -82,8 +82,9 @@ import ClubhouseTransport
     nonisolated deinit {
         // Keep owned subtrees alive until a real main-actor task, avoiding the iOS 26.0
         // isolated-deinit task-local runtime bug during UIKit's deferred root destruction.
-        Task { @MainActor [feedback, appTelemetry, feedbackPresenter, store, service, lifecycle, voice, groupCall, rootSettings, terminationCleanup] in
+        Task { @MainActor [feedback, appTelemetry, feedbackPresenter, store, service, lifecycle, voice, groupCall, rootSettings, networkPath, terminationCleanup] in
             terminationCleanup?()
+            networkPath.stop()
             rootSettings.stop()
             groupCall.shutdown()
             voice.shutdown()
@@ -108,6 +109,8 @@ import ClubhouseTransport
     let store: CompanionStore
     let registry: AnnexTransportRegistry
     let lifecycle: CompanionLifecycle
+    /// One monitor for every computer's connection; started with the runtime.
+    private let networkPath: any AnnexNetworkPathMonitoring
     let preferences: CompanionPreferences
     /// Narrowly observed root preferences (#1204); avoids unfiltered `@AppStorage` invalidations.
     let rootSettings: CompanionRootSettings
@@ -199,7 +202,10 @@ import ClubhouseTransport
     private var deferredNetworkReapplyRequested = false
     private let isProtectedDataAvailable: @MainActor () -> Bool
 
-    init(registry: AnnexTransportRegistry = AnnexTransportRegistry(pairings: KeychainAnnexPairingStore()), persistsDrafts: Bool = true, voice: CompanionVoiceController? = nil, voiceAvailability: CompanionVoiceAvailability? = nil, terminationNotifications: NotificationCenter = .default, isProtectedDataAvailable: (@MainActor () -> Bool)? = nil, rootSettings: CompanionRootSettings? = nil) {
+    init(registry: AnnexTransportRegistry = AnnexTransportRegistry(pairings: KeychainAnnexPairingStore()), persistsDrafts: Bool = true, voice: CompanionVoiceController? = nil, voiceAvailability: CompanionVoiceAvailability? = nil, terminationNotifications: NotificationCenter = .default, isProtectedDataAvailable: (@MainActor () -> Bool)? = nil, rootSettings: CompanionRootSettings? = nil,
+         backgroundTasks: (any CompanionBackgroundTasking)? = nil, graceDuration: Duration = CompanionLifecycle.defaultGraceDuration,
+         lifecycleClock: AnnexClock = .live, networkPath: (any AnnexNetworkPathMonitoring)? = nil) {
+        self.networkPath = networkPath ?? CompanionSystemNetworkPath()
         self.terminationNotifications = terminationNotifications
         self.isProtectedDataAvailable = isProtectedDataAvailable ?? { UIApplication.shared.isProtectedDataAvailable }
         self.rootSettings = rootSettings ?? CompanionRootSettings(defaults: .standard)
@@ -248,14 +254,19 @@ import ClubhouseTransport
         #endif
         self.voiceAvailability = availability
         self.groupCall = Self.makeGroupCall(voice: self.voice, service: service, broker: liveBroker, availability: availability)
-        self.lifecycle = CompanionLifecycle(backgroundTasks: CompanionUIKitBackgroundTasks()) { active in
+        self.lifecycle = CompanionLifecycle(backgroundTasks: backgroundTasks ?? CompanionUIKitBackgroundTasks(),
+                                            graceDuration: graceDuration, clock: lifecycleClock, transition: { active in
             if active {
                 await service.resume()
                 // Only now can a computer be asked again (#1061). Cancelled: the app left before this finished.
                 if !Task.isCancelled { availability.foregrounded(enabledLocally: CompanionVoiceSetting.isEnabled) }
             }
-            else { await service.suspend() }
-        }
+            else {
+                // Inside the grace window the connections still answer, so availability stops only here.
+                availability.suspended()
+                await service.suspend()
+            }
+        }, onGraceStart: { service.beginGrace() }, onWakeFromGrace: { await service.returnFromGrace() })
         #if DEBUG
         if let testState {
             self.store = testState.store
@@ -441,10 +452,8 @@ import ClubhouseTransport
         if voice.keepsConnectionInBackground { backgroundDeferredForVoice = true }
         else { suspendConnections() }
     }
-    private func suspendConnections() {
-        voiceAvailability.suspended()
-        lifecycle.update(.background)
-    }
+    /// After the grace window. The feedback and telemetry pumps stop at once, on the scene phase.
+    private func suspendConnections() { lifecycle.update(.background) }
     func enterForeground() {
         isInBackground = false
         voice.sceneForegrounded()
@@ -488,6 +497,8 @@ import ClubhouseTransport
                 }
             } catch { self.networkError = CompanionLiveService.readableError(error) }
         }
+        networkPath.onChange = { [weak service] path in service?.updateNetworkPath(path) }
+        networkPath.start()
         service.prepareResume = { [weak self] in await self?.connectCommittedRoutes() ?? [] }
         // An interrupted re-apply, or a sync kept while its computer was busy, retries without
         // waiting for the next unlock or foreground.

@@ -392,6 +392,22 @@ import Testing
         #expect(harness.store.dispatcherSettings(hostID: LiveServiceHarness.hostID) == nil)
     }
 
+    @Test func aCancelledReadThatFindsTheDispatcherOffClearsNothing() async throws {
+        let harness = try await start()
+        defer { harness.stop() }
+        let hostID = LiveServiceHarness.hostID
+        _ = try await harness.store.loadDispatcherSettings(hostID: hostID)
+        await harness.transport.pauseNextRead("dispatcherSettings")
+        let superseded = Task { try await harness.service.dispatcherSettings(hostID: hostID) }
+        try await harness.waitUntil { await harness.transport.isReadPaused("dispatcherSettings") }
+        superseded.cancel()
+        await harness.transport.failRead("dispatcherSettings", .rejected(status: 404, code: "dispatcher_off"))
+        await harness.transport.resumeRead("dispatcherSettings")
+        await #expect(throws: CancellationError.self) { _ = try await superseded.value }
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(harness.store.dispatcherSettings(hostID: hostID) != nil)
+    }
+
     @Test func olderDesktopsWithoutTheRouteOfferNoSettings() async throws {
         let harness = try await start(settings: false)
         defer { harness.stop() }

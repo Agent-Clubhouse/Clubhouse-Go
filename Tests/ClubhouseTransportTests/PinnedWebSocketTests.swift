@@ -159,7 +159,7 @@ private func text(_ data: Data) -> String { String(decoding: data, as: UTF8.self
     }
 }
 
-/// The caller's deadline, not the heartbeat's 10 s, decides when an unanswered ping fails and closes the socket.
+/// The caller's deadline, not the heartbeat's 10 s, decides when an unanswered ping fails. The socket stays open.
 @Test(.timeLimit(.minutes(1))) func pinnedWebSocketPingFailsAtTheCallersDeadline() async throws {
     let fixture = try await WSFixture.start()
     try await fixture.stopping {
@@ -167,14 +167,38 @@ private func text(_ data: Data) -> String { String(decoding: data, as: UTF8.self
         let io = PinnedAnnexIO(host: fixture.host, clientIdentity: try await socketIdentity.get(), telemetry: AnnexTelemetry(), clock: clock.clock)
         let socket = try await io.openWebSocket(fixture.webSocketRequest())
         // URLSession only reads pongs while a receive is outstanding, as the transport's receive loop always is.
-        let reader = Task { while true { _ = try await socket.receive() } }
+        let reader = Task { while text(try await socket.receive()) != "still open" {} }
         try await socket.ping(timeout: .seconds(2)) // answered
         try await socket.send(Data("mute".utf8))
         let ping = Task { try await socket.ping(timeout: .seconds(2)) }
         await clock.waitForSleeper(due: .seconds(2))
         clock.advance(by: .seconds(2))
-        await #expect(throws: URLError.self) { try await ping.value }
-        // The deadline closed the socket, which ends the outstanding receive.
+        await #expect(throws: URLError(.timedOut)) { try await ping.value }
+        try await socket.send(Data("still open".utf8))
+        try await reader.value
+        await socket.close()
+    }
+}
+
+/// Half a message has arrived and the pong waits behind the rest, as while a large snapshot downloads.
+@Test(.timeLimit(.minutes(1))) func aPingTimingOutMidMessageLosesNeitherTheMessageNorTheSocket() async throws {
+    let fixture = try await WSFixture.start()
+    try await fixture.stopping {
+        let clock = AnnexManualClock()
+        let io = PinnedAnnexIO(host: fixture.host, clientIdentity: try await socketIdentity.get(), telemetry: AnnexTelemetry(), clock: clock.clock)
+        let socket = try await io.openWebSocket(fixture.webSocketRequest())
+        _ = try await socket.receive() // greeting
+        let message = Task { try await socket.receive() }
+        try await socket.send(Data("half:400000".utf8))
+        let ping = Task { try await socket.ping(timeout: .seconds(2)) }
+        await clock.waitForSleeper(due: .seconds(2))
+        clock.advance(by: .seconds(2))
+        await #expect(throws: URLError(.timedOut)) { try await ping.value }
+        try await socket.send(Data("rest".utf8))
+        #expect(try await message.value.count == 400_000)
+        let reader = Task { try await socket.receive() }
+        try await socket.ping(timeout: .seconds(2))
+        await socket.close()
         await #expect(throws: (any Error).self) { try await reader.value }
     }
 }

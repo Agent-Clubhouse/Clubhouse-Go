@@ -263,8 +263,9 @@ nonisolated public protocol AnnexTransporting: Sendable {
     /// Accepted window: a capability change that keeps the epoch, made between that pre-socket read and the first
     /// refresh, is missed by that refresh and shows on the next pass.
     func takeConnectCapabilities() async -> AnnexJSON?
-    /// Whether the open connection still answers, within `timeout`. False when it isn't connected or doesn't answer; a
-    /// connection that doesn't answer is closed first, so its reconnect starts at once.
+    /// Whether the open socket still answers, within `timeout`, even before its first snapshot. False when there is none
+    /// or it doesn't answer; one that doesn't answer is closed first, so its reconnect starts at once.
+    /// Silence before the first snapshot counts as alive: the answer may be waiting behind the snapshot's download.
     func probeLiveness(timeout: Duration) async -> Bool
     /// The phone's current network path. Offline pauses reconnecting; its return, or a move to another
     /// interface, acts at once instead of waiting for a retry delay or a missed heartbeat.

@@ -242,6 +242,44 @@ import Testing
         #expect(h.host?.projects.count == 16, "All 14 untouched projects remain intact")
     }
 
+    @Test func safetyRefreshWaitsOutTheBackgroundGraceWindow() async throws {
+        let catalog = Self.multiProjectCatalog(projectCount: 2, agentsPerProject: 1, status: "running")
+        let manual = AnnexManualClock()
+        let base = ContinuousClock.now, origin = manual.now
+        let h = try await LiveServiceHarness.start(configure: { transport in
+            await transport.setProjects(catalog.projects)
+            for (pid, rows) in catalog.agents { await transport.setAgents(rows, forProject: pid) }
+            await transport.setSnapshotOnConnect { Self.makeSnapshot(catalog.snapshotPayload, lastSeq: 1) }
+        }, prepare: { service in
+            service.statusRefreshInterval = .seconds(30)
+            service.statusRefreshClock = .init(now: { base + .seconds(manual.now.timeIntervalSince(origin)) }, timer: manual.clock)
+        })
+        defer { h.stop() }
+        try await h.waitUntil { h.host?.connection == .connected && h.host?.projects.count == 2 }
+        func finish(_ index: Int) async throws {
+            await h.transport.emit(.message(.init(type: "agent:status", payload: .object([
+                "id": .string("agent-\(index)-1"), "status": .string("idle"),
+            ]))))
+            try await h.waitUntil {
+                h.host?.agent(for: .init(hostID: LiveServiceHarness.hostID, projectID: "proj-\(index)", agentID: "agent-\(index)-1"))?.status == .idle
+            }
+        }
+        let before = await Self.count("agents", in: h.transport)
+        try await finish(1)
+        try await h.waitUntil { manual.sleeperCount == 1 }
+
+        h.service.beginGrace()
+        try await h.waitUntil { manual.sleeperCount == 0 }
+        manual.advance(by: .seconds(31))
+        try await finish(2) // Overdue by now, so in the foreground this would read at once.
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await Self.count("agents", in: h.transport) == before, "Status patches still apply; nothing is polled")
+
+        await h.service.returnFromGrace()
+        try await h.waitUntil { await Self.count("agents", in: h.transport) == before + 2 }
+        #expect(Set(await h.transport.agentsReadOrder.suffix(2)) == ["proj-1", "proj-2"], "Both waiting projects, once each")
+    }
+
     @Test func structuralEventAfterCompleteSnapshotStillRunsRestCatalogRefresh() async throws {
         let catalog = Self.multiProjectCatalog(projectCount: 3, agentsPerProject: 1)
         let h = try await LiveServiceHarness.start(configure: { transport in
@@ -516,6 +554,9 @@ import Testing
         for (pid, rows) in catalog.agents { await coldTransport.setAgents(rows, forProject: pid) }
         let coldService = CompanionLiveService(iconStore: CompanionIconStore(directory: iconRoot))
         defer { coldService.remove(hostID: hostID) }
+        // The bound never passes here, however slow the machine: this is the snapshot that arrives in time.
+        let coldClock = AnnexManualClock(), coldOrigin = coldClock.now, coldBase = ContinuousClock.now
+        coldService.statusRefreshClock = .init(now: { coldBase + .seconds(coldClock.now.timeIntervalSince(coldOrigin)) }, timer: coldClock.clock)
 
         var coldGate: CheckedContinuation<Void, Never>?
         var coldPaused = false
@@ -553,8 +594,8 @@ import Testing
 
         try await waitUntil { coldPaused }
         await coldTransport.resumeRead("capabilities")
-        // Let refresh(hostID:) run all the way to the pending-snapshot wait while the snapshot is still blocked.
-        try await Task.sleep(for: .milliseconds(60))
+        // refresh(hostID:) reached the pending-snapshot wait while the snapshot is still blocked.
+        await coldClock.waitForSleeper(due: CompanionLiveService.pendingSnapshotWaitBound)
         #expect(coldHost?.connection != .connected, "Must not emit .connected while connect snapshot is still pending")
         #expect(!coldPrematureConnected)
         #expect(prefs.recentAgents == [recentTarget])
