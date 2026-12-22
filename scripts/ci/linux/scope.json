@@ -140,6 +140,7 @@
     "Annex/Annex/Transport/AnnexHelperRouting.swift",
     "Annex/Annex/Transport/AnnexIOModels.swift",
     "Annex/Annex/Transport/AnnexNetworkModels.swift",
+    "Annex/Annex/Transport/AnnexNetworkPath.swift",
     "Annex/Annex/Transport/AnnexOTLPModels.swift",
     "Annex/Annex/Transport/AnnexPerformanceReceipt.swift",
     "Annex/Annex/Transport/AnnexProviderControl.swift",

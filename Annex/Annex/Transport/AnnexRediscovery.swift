@@ -14,7 +14,7 @@ nonisolated public enum AnnexRediscovery {
     /// `grace`. Nil when none answers before `timeout`. Away from home this takes about
     /// as long as one Tailscale round trip instead of a connection timeout.
     public static func firstAnswering(_ host: TrustedAnnexHost, routes: [AnnexEndpoint],
-                                      grace: Duration = .milliseconds(300), timeout: Duration = .seconds(4), clock: AnnexClock = .live,
+                                      grace: Duration = .milliseconds(120), timeout: Duration = .seconds(4), clock: AnnexClock = .live,
                                       probe: @escaping @Sendable (AnnexEndpoint) async throws -> AnnexCertificatePin) async -> AnnexEndpoint? {
         var unique: [AnnexEndpoint] = []
         for route in routes where !unique.contains(where: { $0.sameAddress(as: route) }) { unique.append(route) }

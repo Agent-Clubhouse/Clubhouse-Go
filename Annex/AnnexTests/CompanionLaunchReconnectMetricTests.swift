@@ -171,10 +171,10 @@ private struct MetricIO: AnnexIO {
     /// Wait until every desktop is connected with its catalog loaded and at least the expected reads recorded,
     /// then confirm no further requests arrive during `quiet` so duplicate reads are still caught (#1244).
     /// Returns when the last request ended.
-    private func waitForQuiet(_ fixture: Fixture,
+    private func waitForQuiet(_ fixture: Fixture, identities: Int = 1,
                               quiet: Duration = .milliseconds(200), timeout: Duration = .seconds(15),
                               file: StaticString = #filePath, line: UInt = #line) async throws -> ContinuousClock.Instant {
-        let expected: [String: Int] = ["identity": 1, "capabilities": 1, "ws": 1]
+        let expected: [String: Int] = ["identity": identities, "capabilities": 1, "ws": 1]
         let deadline = ContinuousClock.now + timeout
         var reachedExpected = false
         while ContinuousClock.now < deadline {
@@ -221,9 +221,10 @@ private struct MetricIO: AnnexIO {
         Int(duration.components.seconds * 1000 + duration.components.attoseconds / 1_000_000_000_000_000)
     }
 
-    /// One connection's reads per desktop: one identity, one capability document, one socket, and
-    /// zero redundant REST project/agent reads when the WebSocket snapshot already carries the catalog (#1220, #1244).
-    private func assertOneConnectionEach(_ fixture: Fixture,
+    /// One connection's reads per desktop: `identities` identity reads (none when the same transport reconnects),
+    /// one capability document, one socket, and zero redundant REST project/agent reads when the WebSocket
+    /// snapshot already carries the catalog (#1220, #1244).
+    private func assertOneConnectionEach(_ fixture: Fixture, identities: Int = 1,
                                          file: StaticString = #filePath, line: UInt = #line) async {
         let hosts = fixture.runtime.store.hosts
         XCTAssertEqual(hosts.count, Self.desktops, "All saved desktops must appear", file: file, line: line)
@@ -233,7 +234,7 @@ private struct MetricIO: AnnexIO {
         let reads = await fixture.network.reads
         for address in fixture.addresses {
             let counts = reads[address] ?? [:]
-            XCTAssertEqual(counts["identity"], 1, "\(address) identity", file: file, line: line)
+            XCTAssertEqual(counts["identity", default: 0], identities, "\(address) identity", file: file, line: line)
             XCTAssertEqual(counts["capabilities"], 1, "\(address) capabilities: the refresh reuses the connect's", file: file, line: line)
             XCTAssertEqual(counts["ws"], 1, "\(address) sockets", file: file, line: line)
             XCTAssertNil(counts["projects"], "\(address) complete snapshot skips redundant REST projects read", file: file, line: line)
@@ -265,12 +266,12 @@ private struct MetricIO: AnnexIO {
         let state = Self.signposter.beginInterval("reconnect-to-quiet")
         let started = ContinuousClock.now
         await fixture.runtime.service.resume()
-        let last = try await waitForQuiet(fixture)
+        let last = try await waitForQuiet(fixture, identities: 0)
         Self.signposter.endInterval("reconnect-to-quiet", state)
         let elapsed = milliseconds(last - started)
         let together = await fixture.network.mostDesktopsAtOnce
         print("RECONNECT_METRIC desktops=\(Self.desktops) reconnect_to_quiet_ms=\(elapsed) most_desktops_at_once=\(together)")
-        await assertOneConnectionEach(fixture)
+        await assertOneConnectionEach(fixture, identities: 0)
         XCTAssertEqual(together, Self.desktops, "Every desktop connects alongside the others")
     }
 

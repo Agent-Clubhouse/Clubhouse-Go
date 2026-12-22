@@ -263,6 +263,12 @@ nonisolated public protocol AnnexTransporting: Sendable {
     /// Accepted window: a capability change that keeps the epoch, made between that pre-socket read and the first
     /// refresh, is missed by that refresh and shows on the next pass.
     func takeConnectCapabilities() async -> AnnexJSON?
+    /// Whether the open connection still answers, within `timeout`. False when it isn't connected or doesn't answer; a
+    /// connection that doesn't answer is closed first, so its reconnect starts at once.
+    func probeLiveness(timeout: Duration) async -> Bool
+    /// The phone's current network path. Offline pauses reconnecting; its return, or a move to another
+    /// interface, acts at once instead of waiting for a retry delay or a missed heartbeat.
+    func updateNetworkPath(_ path: AnnexNetworkPathSnapshot) async
 }
 
 nonisolated public extension AnnexTransporting {
@@ -284,6 +290,9 @@ nonisolated public extension AnnexTransporting {
     }
     func desktopClientInfo() async -> AnnexPeerClientInfo? { nil }
     func takeConnectCapabilities() async -> AnnexJSON? { nil }
+    /// Not known to be alive.
+    func probeLiveness(timeout: Duration) async -> Bool { false }
+    func updateNetworkPath(_ path: AnnexNetworkPathSnapshot) async {}
     func fullEvent(agentID: String, sessionID: String, sequence: Int64) async throws -> AnnexFullEvent { throw AnnexTransportError.unsupportedCapability("fullEvents") }
     func agentBuffer(agentID: String) async throws -> AnnexAgentBuffer { throw AnnexTransportError.unsupportedCapability("agent-buffer") }
     func icon(kind: String, id: String, version: String, ifNoneMatch: String? = nil) async throws -> AnnexHTTPResponse { throw AnnexTransportError.unsupportedCapability("iconRefs") }
@@ -327,6 +336,13 @@ nonisolated enum AnnexVoiceHeartbeat {
 }
 
 nonisolated extension AnnexReadRoute {
+    /// Routes worth asking "has this changed?" about: read again on every reconnect or refresh, and small enough to keep.
+    var isConditional: Bool {
+        switch self {
+        case .capabilities, .network, .projects, .agents, .helperRouting, .agentSettings: true
+        default: false
+        }
+    }
     var workflowEpoch: String? {
         switch self {
         case .handoffs(_, _, let epoch), .handoffTargets(_, _, let epoch), .groupRoles(_, let epoch), .groupRoleOutcome(_, _, let epoch): epoch
