@@ -958,11 +958,15 @@ public actor AnnexTransport: AnnexTransporting {
         // Any open socket: one still waiting for its first snapshot is healthy too, and may be mid-download.
         guard let socket else { return false }
         let current = generation, opened = socketOpens
-        // Not the caller's task: cancelling a ping closes its socket, and a caller that stops caring
-        // about the answer must not cost a healthy connection.
+        // Unset until the first snapshot, and again once the connection ends.
+        let loading = connectedSince == nil
+        // Not the caller's task: a caller that stops caring about the answer must not cost a healthy connection.
         let ping = Task { try await socket.ping(timeout: timeout) }
         do { try await ping.value }
-        catch {
+        catch let error as URLError where error.code == .timedOut && loading {
+            // The desktop's pong waits behind the snapshot it is sending, and a message can't be seen until all of
+            // it has arrived. A slow download looks silent, so only the heartbeat may give up on this socket.
+        } catch {
             // The receive loop fails with it and starts the reconnect.
             await socket.close()
             return false

@@ -5,7 +5,7 @@ import Testing
 
 /// Liveness probes, network-path changes, the once-only identity read and conditional reads (`If-None-Match`).
 private actor DurableSocket: AnnexWebSocket {
-    enum Pong { case answers, fails, holds }
+    enum Pong { case answers, timesOut, breaks, holds }
     private var snapshot = true
     private var pending: CheckedContinuation<Data, Error>?
     private var held: CheckedContinuation<Void, Never>?
@@ -19,12 +19,14 @@ private actor DurableSocket: AnnexWebSocket {
         return try await withCheckedThrowingContinuation { pending = $0 }
     }
     func send(_ data: Data) {}
-    func ping() {}
+    /// The heartbeat, which closes an unanswered socket as URLSession's does.
+    func ping() throws { if pong == .timesOut { close(); throw URLError(.timedOut) } }
     func ping(timeout: Duration) async throws {
         probes.append(timeout)
         switch pong {
         case .answers: break
-        case .fails: throw URLError(.timedOut)
+        case .timesOut: throw URLError(.timedOut)
+        case .breaks: throw URLError(.networkConnectionLost)
         case .holds:
             await withCheckedContinuation { held = $0 }
             // As URLSession: a cancelled ping fails.
@@ -162,9 +164,28 @@ private let capabilitiesPath = "/api/v1/mobile/capabilities", projectsPath = "/a
         try await eventually("an answered probe") { await f.transport.probeLiveness(timeout: .seconds(2)) }
         let socket = try #require(await f.io.sockets.first)
         #expect(await socket.closed == false)
-        await socket.set(.fails)
+        await socket.set(.breaks)
         #expect(await f.transport.probeLiveness(timeout: .seconds(2)) == false)
         #expect(await socket.closed)
+        await f.transport.disconnect()
+        await connecting.value
+    }
+
+    /// A pong waits behind the snapshot being downloaded, so silence then is left to the heartbeat.
+    @Test func aProbeTimingOutBeforeTheFirstSnapshotLeavesTheSocketToTheHeartbeat() async throws {
+        var f = try await Fixture()
+        await f.io.withholdSnapshots()
+        let connecting = Task { [transport = f.transport] in try? await transport.connect() }
+        // The heartbeat's wait, so the socket is being read.
+        await f.clock.waitForSleeper(due: .seconds(20))
+        let socket = try #require(await f.io.sockets.first)
+        await socket.set(.timesOut)
+        #expect(await f.transport.probeLiveness(timeout: .seconds(2)), "Not reported dead, so the app doesn't reconnect it")
+        #expect(await socket.probes.count == 1)
+        #expect(await socket.closed == false)
+        f.clock.advance(by: .seconds(20))
+        #expect(try await f.nextRetry().attempt == 1)
+        #expect(await socket.closed, "The heartbeat still ends a dead one")
         await f.transport.disconnect()
         await connecting.value
     }
@@ -189,7 +210,7 @@ private let capabilitiesPath = "/api/v1/mobile/capabilities", projectsPath = "/a
     @Test func aFailedProbeClosesTheSocketAndReconnectsWithoutAHeartbeat() async throws {
         var f = try await Fixture(); try await f.connect()
         let socket = try #require(await f.io.sockets.first)
-        await socket.set(.fails)
+        await socket.set(.timesOut)
         #expect(await f.transport.probeLiveness(timeout: .seconds(2)) == false)
         #expect(await socket.closed)
         let retry = try await f.nextRetry()
@@ -221,7 +242,7 @@ private let capabilitiesPath = "/api/v1/mobile/capabilities", projectsPath = "/a
         let socket = try #require(await f.io.sockets.first)
         await f.transport.updateNetworkPath(wifi)
         await f.transport.updateNetworkPath(AnnexNetworkPathSnapshot(isSatisfied: true, isConstrained: true, interfaceSignature: "wifi-en0"))
-        await socket.set(.fails)
+        await socket.set(.timesOut)
         await f.transport.updateNetworkPath(cellular)
         #expect(try await f.nextRetry().attempt == 1, "The half-open socket failed without a heartbeat")
         #expect(await socket.probes == [.seconds(2)], "The first path and an unchanged interface ask nothing")

@@ -20,8 +20,9 @@ nonisolated public struct AnnexHTTPResponse: Sendable {
 nonisolated public protocol AnnexWebSocket: Sendable {
     func receive() async throws -> Data
     func send(_ data: Data) async throws
+    /// The heartbeat. No pong within 10 s fails it and closes the socket.
     func ping() async throws
-    /// As `ping()`, failing (and closing the socket) when no pong arrives within `timeout`.
+    /// Fails with `URLError(.timedOut)` when no pong arrives within `timeout`. The socket stays open: the caller decides.
     func ping(timeout: Duration) async throws
     func close() async
 }
