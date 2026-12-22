@@ -22,8 +22,10 @@ struct CompanionRecoveryStatusView: View {
 
     var body: some View {
         if status.isVisible {
-            CompanionCompactConnectionBanner(title: headline, systemImage: symbol,
-                                             isInProgress: status.isInProgress) { actions }
+            CompanionLastSeenClock(isActive: status.lastSeen != nil) { now in
+                CompanionCompactConnectionBanner(title: status.headline(hostName: hostName, now: now), systemImage: symbol,
+                                                 isInProgress: status.isInProgress) { actions }
+            }
             .padding(.horizontal, 16)
             .padding(.top, dynamicTypeSize.isAccessibilitySize ? 8 : 0)
             .padding(.bottom, 6)
@@ -33,15 +35,6 @@ struct CompanionRecoveryStatusView: View {
                 CompanionRecoveryStatusDetails(status: status, onRetry: onRetry)
                     .environment(\.companionPalette, palette)
             }
-        }
-    }
-
-    private var headline: String {
-        guard let hostName else { return status.title }
-        switch status.phase {
-        case .offline: return "\(hostName) is offline"
-        case .connectionFailed: return "\(hostName) isn't connected"
-        default: return status.title
         }
     }
 
@@ -184,7 +177,8 @@ struct CompanionDesktopConnectionBanner: View {
         #if DEBUG
         let _ = CompanionHomeBuildProbe.count(.connection, when: countsHomeBuilds)
         #endif
-        let notice = CompanionConnectionNotice(hosts: presentationHosts ?? store.hosts)
+        let hosts = presentationHosts ?? store.hosts
+        let notice = CompanionConnectionNotice(hosts: hosts)
         #if DEBUG
         let _ = hostedTestSeam?(HostedTestSeam(retryHostIDs: notice.retryHostIDs,
                                               retryDisabled: retryDisabled(notice.retryHostIDs),
@@ -192,18 +186,21 @@ struct CompanionDesktopConnectionBanner: View {
         #endif
         Group {
             if notice.isVisible {
-                CompanionCompactConnectionBanner(title: notice.title, isInProgress: notice.isInProgress,
-                                                 titleIdentifier: "\(identifierPrefix)-connection-title") {
-                    if !notice.retryHostIDs.isEmpty {
-                        #if DEBUG
-                        observedRetryButton(notice)
-                        #else
-                        Button("Retry") { retry(notice.retryHostIDs) }
-                            .buttonStyle(CompanionBannerActionButtonStyle())
-                            .disabled(retryDisabled(notice.retryHostIDs))
-                            .accessibilityLabel(notice.retryLabel)
-                            .accessibilityIdentifier(notice.retryHostIDs.count == 1 ? "\(identifierPrefix)-retry-\(notice.retryHostIDs[0])" : "\(identifierPrefix)-retry-all")
-                        #endif
+                CompanionLastSeenClock(isActive: hosts.contains { $0.connection == .offline && $0.lastSeen != nil }) { now in
+                    CompanionCompactConnectionBanner(title: CompanionConnectionNotice(hosts: hosts, now: now).title,
+                                                     isInProgress: notice.isInProgress,
+                                                     titleIdentifier: "\(identifierPrefix)-connection-title") {
+                        if !notice.retryHostIDs.isEmpty {
+                            #if DEBUG
+                            observedRetryButton(notice)
+                            #else
+                            Button("Retry") { retry(notice.retryHostIDs) }
+                                .buttonStyle(CompanionBannerActionButtonStyle())
+                                .disabled(retryDisabled(notice.retryHostIDs))
+                                .accessibilityLabel(notice.retryLabel)
+                                .accessibilityIdentifier(notice.retryHostIDs.count == 1 ? "\(identifierPrefix)-retry-\(notice.retryHostIDs[0])" : "\(identifierPrefix)-retry-all")
+                            #endif
+                        }
                     }
                 }
                 #if DEBUG
@@ -309,7 +306,8 @@ struct CompanionRecoveryStatusDetails: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text(status.title).font(.headline).accessibilityAddTraits(.isHeader)
+                    CompanionLastSeenClock(isActive: status.lastSeen != nil) { Text(status.headline(hostName: nil, now: $0)) }
+                        .font(.headline).accessibilityAddTraits(.isHeader)
                     Text(status.explanation).textSelection(.enabled)
                         .accessibilityIdentifier("companion-recovery-explanation")
                     if let action = status.retryAction {

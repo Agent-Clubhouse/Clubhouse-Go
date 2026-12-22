@@ -126,6 +126,9 @@ struct CompanionHost: Identifiable, Sendable, Equatable {
     /// The `.failed` connection is only a failed catalog refresh: the desktop's connection is still live and can serve
     /// chat history. Any later connection change clears it, so it never outlives the failure that set it.
     var catalogRefreshFailed = false
+    /// When this computer was last reachable: set as a live connection ends, or from another computer's presence
+    /// report while this one is away. Not updated while connected, so it never churns the host's observers.
+    var lastSeen: Date?
     var projects: [CompanionProject]
     var canLinkProjects = false
     var projectLinks: AnnexProjectLinks?

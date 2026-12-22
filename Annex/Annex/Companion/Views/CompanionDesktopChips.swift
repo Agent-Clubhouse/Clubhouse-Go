@@ -56,7 +56,7 @@ struct CompanionDesktopChips: View {
                         chip("All", symbol: nil, value: .all, label: "All computers", id: "desktop-chip-all")
                         ForEach(available) { host in
                             let state = host.connection.presentation()
-                            chip(host.name, symbol: state.symbol, value: .host(host.id), label: "\(host.name), \(state.label)", id: "desktop-chip-host-\(host.id)")
+                            chip(host.name, symbol: state.symbol, value: .host(host.id), label: "\(host.name), \(host.connectionLabel())", id: "desktop-chip-host-\(host.id)")
                         }
                     }
                     .padding(.vertical, 2)

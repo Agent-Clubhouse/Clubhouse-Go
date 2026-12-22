@@ -7,17 +7,17 @@ struct CompanionConnectionNotice: Equatable, Sendable {
     let retryHostIDs: [String]
     let retryLabel: String
 
-    init(hosts: [CompanionHost]) {
+    init(hosts: [CompanionHost], now: Date = Date()) {
         let unavailable = hosts.filter { !$0.connection.canOperate }
-        let recovering = unavailable.filter { Self.isRecovering($0.connection) }
-        let idle = unavailable.filter { !Self.isRecovering($0.connection) }
+        let recovering = unavailable.filter { $0.connection.isRecovering }
+        let idle = unavailable.filter { !$0.connection.isRecovering }
         isInProgress = !recovering.isEmpty
         retryHostIDs = idle.map(\.id)
         retryLabel = idle.count == 1 ? "Retry \(idle[0].name)" : "Retry disconnected computers"
 
         let offline: String
         if idle.count == 1 {
-            offline = idle[0].connection == .offline ? "\(idle[0].name) is offline" : "\(idle[0].name) isn't connected"
+            offline = idle[0].connection == .offline ? idle[0].connectionSentence(now: now) : "\(idle[0].name) isn't connected"
         } else if !idle.isEmpty {
             offline = "\(idle.map(\.name).formatted(.list(type: .and))) aren't connected"
         } else { offline = "" }
@@ -31,13 +31,6 @@ struct CompanionConnectionNotice: Equatable, Sendable {
     }
 
     var isVisible: Bool { !title.isEmpty }
-
-    private static func isRecovering(_ connection: CompanionConnection) -> Bool {
-        switch connection {
-        case .connecting, .reconnecting, .synchronizing: true
-        default: false
-        }
-    }
 }
 
 /// Presentation only: a stale conversation does not establish that recovery is running.
@@ -71,8 +64,11 @@ struct CompanionRecoveryStatus: Equatable, Sendable {
     let connectionError: String?
     let conversationError: String?
     let requiresResync: Bool
+    /// When the computer was last reachable, for the offline headline only.
+    let lastSeen: Date?
 
-    init(connection: CompanionConnection, isLoading: Bool, requiresResync: Bool, error: String?) {
+    init(connection: CompanionConnection, isLoading: Bool, requiresResync: Bool, error: String?, lastSeen: Date? = nil) {
+        self.lastSeen = connection == .offline ? lastSeen : nil
         self.requiresResync = requiresResync
         conversationError = Self.nonempty(error)
         if case .failed(let message) = connection { connectionError = Self.nonempty(message) }
@@ -107,6 +103,15 @@ struct CompanionRecoveryStatus: Equatable, Sendable {
         case .refreshFailed, .refreshRequired: .refreshConversation
         default: nil
         }
+    }
+    /// `title` with the computer named and its last-seen time, when each is known.
+    func headline(hostName: String?, now: Date = Date()) -> String {
+        let base: String = switch (phase, hostName) {
+        case (.offline, let name?): "\(name) is offline"
+        case (.connectionFailed, let name?): "\(name) isn't connected"
+        default: title
+        }
+        return [base, CompanionLastSeen.text(lastSeen, now: now)].compactMap { $0 }.joined(separator: " · ")
     }
     var title: String {
         switch phase {

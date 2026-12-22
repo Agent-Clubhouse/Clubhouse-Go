@@ -48,6 +48,7 @@
     "Annex/Annex/Companion/Domain/CompanionIconCatalogTypes.swift",
     "Annex/Annex/Companion/Domain/CompanionIconTypes.swift",
     "Annex/Annex/Companion/Domain/CompanionLargeCatalogFixture.swift",
+    "Annex/Annex/Companion/Domain/CompanionLastSeen.swift",
     "Annex/Annex/Companion/Domain/CompanionLifecycle.swift",
     "Annex/Annex/Companion/Domain/CompanionMachinePresentation.swift",
     "Annex/Annex/Companion/Domain/CompanionMessageRouting.swift",

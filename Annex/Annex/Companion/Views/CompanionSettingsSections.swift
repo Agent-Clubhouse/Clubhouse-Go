@@ -26,7 +26,7 @@ struct CompanionSettingsSections: View {
                         forget: { forget(host) }, endSession: { endSession(host) })
                 } label: {
                     CompanionSettingsRowLabel(host.name, symbol: "desktopcomputer",
-                        tone: host.connection.canOperate ? .accent : .secondary, value: host.connection.label)
+                        tone: host.connection.canOperate ? .accent : .secondary, value: host.connectionLabel())
                 }
                 .disabled(removingHostID == host.id)
                 .accessibilityIdentifier("settings-desktop-\(host.id)")
@@ -135,7 +135,7 @@ private struct CompanionSettingsDesktopPage: View {
             if let host {
                 Section {
                     CompanionSettingsRowLabel(host.name, symbol: "desktopcomputer", tone: .accent,
-                        value: host.connection.label)
+                        value: host.connectionLabel())
                     Text(host.endpoint).font(.subheadline).textSelection(.enabled)
                     if case .failed(let message) = host.connection {
                         Text(message).font(.subheadline).foregroundStyle(.secondary)

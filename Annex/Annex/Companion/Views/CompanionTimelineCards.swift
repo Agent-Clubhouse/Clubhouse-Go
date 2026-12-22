@@ -51,6 +51,7 @@ struct CompanionMessageView: View, Equatable {
     var slice: CompanionMessageSlice?
     var expansion: CompanionTranscriptExpansion
     @Environment(\.companionPalette) private var palette
+    @Environment(\.companionHostOffline) private var hostOffline
 
     /// Like the desktop: agent replies have no author label; your messages sit on the right with their source.
     var body: some View {
@@ -76,7 +77,7 @@ struct CompanionMessageView: View, Equatable {
                             .accessibilityIdentifier("companion-subagent-\(message.id)")
                     }
                     richText
-                    if (message.isStreaming || slice?.awaitingUpdate == true) && slice?.isLast != false { ProgressView().controlSize(.small).accessibilityLabel("Responding") }
+                    if (message.isStreaming || slice?.awaitingUpdate == true) && slice?.isLast != false && !hostOffline { ProgressView().controlSize(.small).accessibilityLabel("Responding") }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             case .system:
@@ -604,6 +605,7 @@ struct CompanionActivityCard: View, Equatable {
     let expansion: CompanionTranscriptExpansion
     @Environment(\.companionSenderResolver) private var resolver
     @Environment(\.companionPalette) private var palette
+    @Environment(\.companionHostOffline) private var hostOffline
     private var state: CompanionPartExpansion { expansion.state(key: "activity:\(parts.first?.id ?? "")") }
     var body: some View {
         let _ = performanceCounter?.redraw(.card)
@@ -629,7 +631,7 @@ struct CompanionActivityCard: View, Equatable {
                 }
                 Button { toggleExpansionWithoutAnimation(state, currentlyOpen: open) } label: {
                     HStack(spacing: 8) {
-                        if parts.contains(where: \.isRunning) { ProgressView().controlSize(.small) }
+                        if parts.contains(where: \.isRunning) && !hostOffline { ProgressView().controlSize(.small) }
                         else { Image(systemName: "ellipsis.bubble") }
                         VStack(alignment: .leading, spacing: 2) {
                             Text(CompanionActivityPart.summary(parts)).font(.subheadline)
@@ -717,6 +719,7 @@ struct CompanionToolGroupCard: View, Equatable {
     @Bindable var store: CompanionStore
     let target: CompanionTarget
     @Environment(\.companionPalette) private var palette
+    @Environment(\.companionHostOffline) private var hostOffline
 
     private var groupExpansion: CompanionPartExpansion {
         store.transcriptExpansion(for: target).state(key: "tools:\(tools.first?.id ?? "")")
@@ -735,7 +738,7 @@ struct CompanionToolGroupCard: View, Equatable {
                         Text(names).font(.caption).foregroundStyle(Color(palette.secondaryLabel)).lineLimit(1)
                     }
                     Spacer()
-                    if isRunning { ProgressView().controlSize(.small).accessibilityLabel("Running") }
+                    if isRunning && !hostOffline { ProgressView().controlSize(.small).accessibilityLabel("Running") }
                     Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption.weight(.semibold))
                         .foregroundStyle(Color(palette.secondaryLabel))
                 }

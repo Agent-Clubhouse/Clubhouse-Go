@@ -25,8 +25,7 @@ extension CompanionConnection {
 extension CompanionDispatcherPresence.Remote {
         func presentation(now: Date = Date()) -> CompanionMachineStatePresentation {
             let seen = lastSeen.flatMap {
-                (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse($0))
-                    ?? (try? Date.ISO8601FormatStyle().parse($0))
+                CompanionLastSeen.date(presence: $0)
             }
             return machineState.presentation(lastSeen: seen, linkBlocked: link.blocksReachability, now: now)
         }

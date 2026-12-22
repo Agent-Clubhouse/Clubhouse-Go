@@ -22,6 +22,10 @@ nonisolated public struct AnnexSavedPairing: Sendable, CustomStringConvertible, 
     init(host: TrustedAnnexHost, alias: String, routes: [AnnexEndpoint] = [], identity: AnnexClientIdentity, credential: AnnexCredential, network: AnnexNetworkState? = nil, invitation: Invitation? = nil) {
         self.host = host; self.alias = alias; self.routes = routes; self.identity = identity; self.credential = credential; self.network = network; self.invitation = invitation
     }
+    /// The same record with only its other addresses changed.
+    func replacingRoutes(_ routes: [AnnexEndpoint]) -> Self {
+        .init(host: host, alias: alias, routes: routes, identity: identity, credential: credential, network: network, invitation: invitation)
+    }
     private struct Archive: Codable {
         let version: Int
         let host: TrustedAnnexHost

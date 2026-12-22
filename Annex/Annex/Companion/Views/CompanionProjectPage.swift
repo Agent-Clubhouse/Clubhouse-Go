@@ -134,7 +134,7 @@ struct CompanionProjectPage: View {
                 }
                 ForEach(members.filter { !$0.host.connection.canOperate }) { member in
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("\(entry.label(for: member)) · \(projectMachineDetail(member.host.connection))")
+                        Text("\(entry.label(for: member)) · \(projectMachineDetail(member.host))")
                         Button("Retry") {
                             AnnexTelemetry.shared.recordAction(screen: .project, control: .retry)
                             Task { await store.reconnect(hostID: member.host.id) }
@@ -452,7 +452,7 @@ struct CompanionProjectMachineChooser: View {
     }
 
     private func detail(_ member: CompanionProjectMember) -> String {
-        if !member.host.connection.canOperate { return projectMachineDetail(member.host.connection) }
+        if !member.host.connection.canOperate { return projectMachineDetail(member.host) }
         if action == .wake, store.sleepingAgents(in: member.id).isEmpty { return "No sleeping agents" }
         if action == .terminal {
             switch terminal?.availability(.project(member.id)) {
@@ -465,7 +465,9 @@ struct CompanionProjectMachineChooser: View {
     }
 }
 
-private func projectMachineDetail(_ connection: CompanionConnection) -> String {
+private func projectMachineDetail(_ host: CompanionHost) -> String {
+    let connection = host.connection
+    if connection == .offline { return host.connectionLabel() }
     let blocked: Bool
     if case .failed = connection { blocked = true } else { blocked = false }
     return connection.presentation(linkBlocked: blocked).detail

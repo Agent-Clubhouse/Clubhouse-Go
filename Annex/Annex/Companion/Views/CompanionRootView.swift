@@ -693,17 +693,8 @@ struct CompanionRootView: View {
                             }))
                             .id(target)
                     } else {
-                        VStack(spacing: 20) {
-                            CompanionIdentityFace(name: desktop.displayName, color: desktop.color,
-                                                  emoji: desktop.emoji, icon: desktop.icon, size: 72, cachedOnly: true)
-                            Text(desktop.displayName).font(.headline)
-                            ProgressView("Loading the Dispatcher…")
-                            Text("Waiting for \(desktop.name)").font(.caption).foregroundStyle(.secondary)
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .companionBackground()
-                        .companionVoiceReturnInset(active: !warming && visible)
-                        .accessibilityIdentifier("dispatcher-cached-loading")
+                        CompanionDispatcherCachedView(store: store, desktop: desktop)
+                            .companionVoiceReturnInset(active: !warming && visible)
                     }
                 }
                 .opacity(navigation.dispatcherHostID == desktop.id ? 1 : 0)
@@ -761,8 +752,7 @@ struct CompanionRootView: View {
             Group {
                 switch host.connection {
                 case .offline, .failed:
-                    ContentUnavailableView(host.connection.label, systemImage: "wifi.exclamationmark",
-                                           description: Text(host.connection.detail))
+                    CompanionHostUnavailableView(store: store, host: host)
                 case .connected:
                     ProgressView("Loading agent…")
                 default:
@@ -956,9 +946,17 @@ struct CompanionHomeView: View {
         return (display?.attention ?? contentValues?.attention ?? store.homeAttentionItems()).filter { scope.contains($0.agent.id) }
     }
     private var multipleHosts: Bool { scope.showsHostTags }
-    /// Agents of an offline desktop drop out of the list instead of showing stale states.
+    /// Agents of a desktop that was never reached drop out of the list. One seen before keeps its place with its cached
+    /// catalog, labelled offline, so projects don't vanish when a long reconnect settles.
     private func isListed(_ host: CompanionHost) -> Bool {
-        switch host.connection { case .offline, .failed: false; default: true }
+        switch host.connection {
+        case .offline: Self.keepsOfflineCatalog(host)
+        case .failed: false
+        default: true
+        }
+    }
+    private static func keepsOfflineCatalog(_ host: CompanionHost) -> Bool {
+        host.connection == .offline && host.lastSeen != nil && host.hasLoadedCatalog
     }
 
     var body: some View {
@@ -1464,6 +1462,8 @@ struct CompanionHomeView: View {
                 }
             } else if entry.host.connection.canOperate {
                 projectRows(tree: group.tree, projectID: projectID, target: entry.id, parentLines: parentLines)
+            } else if Self.keepsOfflineCatalog(entry.host), let member = entry.members.first {
+                offlineMember(entry, member)
             } else {
                 Text("Agents appear when this computer reconnects.")
                     .foregroundStyle(Color(palette.secondaryLabel))
@@ -1563,11 +1563,8 @@ struct CompanionHomeView: View {
         // Presence is read-only context. Never infer desktop reachability from an agent's activity.
         let reported = renderHosts.flatMap { $0.dispatcherPresence?.remotes ?? [] }
             .filter { $0.machineId.caseInsensitiveCompare(host.id) == .orderedSame }
-            .compactMap { remote in remote.lastSeen.flatMap {
-                (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse($0))
-                    ?? (try? Date.ISO8601FormatStyle().parse($0))
-            } }
-        return (reported + [observedConnectedAt[host.id]].compactMap { $0 })
+            .compactMap { CompanionLastSeen.date(presence: $0.lastSeen) }
+        return (reported + [observedConnectedAt[host.id], host.lastSeen].compactMap { $0 })
             .filter { $0.timeIntervalSinceReferenceDate.isFinite }.max()
     }
 
@@ -1575,14 +1572,16 @@ struct CompanionHomeView: View {
         let expanded = expandedOfflineHosts.contains(member.host.id)
         let cached = member.project.agents.filter { !CompanionFinishedRuns.hasFinished($0) }
         let count: Int? = member.host.hasLoadedCatalog || !member.project.agents.isEmpty ? cached.count : nil
-        let label = CompanionHomeOfflineMachineSummary(name: machineLabel(entry, member), lastSeen: lastSeen(member.host), agentCount: count).text
+        let summary = CompanionHomeOfflineMachineSummary(name: machineLabel(entry, member), lastSeen: lastSeen(member.host), agentCount: count)
         Button {
             withAnimation(reduceMotion ? nil : .snappy) {
                 if expanded { expandedOfflineHosts.remove(member.host.id) }
                 else { expandedOfflineHosts.insert(member.host.id) }
             }
         } label: {
-            CompanionFoldLabel(text: label, isOpen: expanded)
+            CompanionLastSeenClock(isActive: summary.lastSeen != nil) { now in
+                CompanionFoldLabel(text: summary.text(now: now), isOpen: expanded)
+            }
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(minHeight: 44)
         }
@@ -1901,6 +1900,8 @@ private struct CompanionLiveDispatcherRow: View {
 
 private func companionDispatcherDetail(host: CompanionHost, activity: @autoclosure () -> Date?) -> String? {
     guard let agent = host.dispatcherAgent else { return nil }
+    // A cached message would read as current work.
+    if host.connection == .offline { return host.connectionLabel() }
     if let message = agent.detail?.message, !message.isEmpty { return message }
     return activity()?.formatted(.relative(presentation: .named))
 }
@@ -1918,7 +1919,9 @@ private struct CompanionDispatcherRowContent: View, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.host.id == rhs.host.id && lhs.host.dispatcherAgent == rhs.host.dispatcherAgent
             && lhs.hostTag == rhs.hostTag && lhs.detail == rhs.detail
+            && lhs.showsOffline == rhs.showsOffline && lhs.host.lastSeen == rhs.host.lastSeen
     }
+    private var showsOffline: Bool { host.connection == .offline }
 
     var body: some View {
         #if DEBUG
@@ -1935,13 +1938,22 @@ private struct CompanionDispatcherRowContent: View, Equatable {
             .modifier(CompanionAgentMenu(target: agent.id))
         } else {
             HStack(spacing: 12) {
-                ProgressView().frame(width: 32, height: 32)
+                if showsOffline {
+                    Image(systemName: "wifi.slash").foregroundStyle(Color(palette.secondaryLabel))
+                        .frame(width: 32, height: 32).accessibilityHidden(true)
+                } else {
+                    ProgressView().frame(width: 32, height: 32)
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(CompanionDispatcher.name).font(.body)
                         if let hostTag { CompanionHostTag(name: hostTag) }
                     }
-                    Text("Loading the Dispatcher…").font(.subheadline).foregroundStyle(Color(palette.secondaryLabel))
+                    Group {
+                        if showsOffline { CompanionOfflineLabel(connection: host.connection, lastSeen: host.lastSeen) }
+                        else { Text("Loading the Dispatcher…") }
+                    }
+                    .font(.subheadline).foregroundStyle(Color(palette.secondaryLabel))
                 }
             }
             .accessibilityElement(children: .combine)
@@ -1972,11 +1984,16 @@ struct CompanionDispatcherUnavailableView: View {
                 }
                 CompanionNoticeLabel.at(.dispatcher(hostID: hostID), in: store, style: .footnote)
             }
+        } else if let host, host.connection.isRecovering {
+            ProgressView(host.connection.sentence(hostName: host.name)).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ContentUnavailableView {
                 Label("Dispatcher unavailable", systemImage: "point.3.connected.trianglepath.dotted")
             } description: {
-                Text("The computer is offline. The Dispatcher shows again when it reconnects.")
+                CompanionLastSeenClock(isActive: host?.connection == .offline && host?.lastSeen != nil) { now in
+                    let seen = host.flatMap { $0.connection == .offline ? CompanionLastSeen.text($0.lastSeen, now: now) : nil }
+                    Text("The computer is offline\(seen.map { ", \($0)" } ?? ""). The Dispatcher shows again when it reconnects.")
+                }
             } actions: {
                 Button("Retry") { Task { await store.reconnect(hostID: hostID) } }
             }

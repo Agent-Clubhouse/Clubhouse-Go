@@ -372,7 +372,7 @@ struct CompanionAgentSettingsForm: View {
                         }
                     }
                 } else {
-                    ProgressView("Loading settings…").frame(maxWidth: .infinity)
+                    CompanionHostLoadingView("Loading settings…", store: store, hostID: target.hostID).frame(maxWidth: .infinity)
                 }
                 if store.host(for: target)?.canReadHandoffs == true, agent?.isQuick == false {
                     Section {
@@ -1085,7 +1085,9 @@ struct CompanionCreatedAgentNotice: View {
         HStack(alignment: .top, spacing: 12) {
             switch agent.status {
             case .starting:
-                ProgressView()
+                if store.hostMetadata(for: agent.id)?.connection == .offline {
+                    Image(systemName: "wifi.slash").foregroundStyle(Color(palette.secondaryLabel))
+                } else { ProgressView() }
                 text("Setting up \(agent.name)", "Making its worktree and branch on your computer.")
             case .failed:
                 Image(systemName: "exclamationmark.circle").foregroundStyle(Color(palette.error))

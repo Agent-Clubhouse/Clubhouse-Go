@@ -201,7 +201,7 @@ private func savedPairing(_ desktop: Desktop, alias: String = "Saved") async thr
     decision.cancel()
     await io.release.release()
     await #expect(throws: AnnexTransportError.trustRequired) { try await task.value }
-    await registry.introduceNetworkMembers()
+    await registry.performNetworkIntroductions()
     #expect(await registry.all().isEmpty)
     #expect(await saved.loadAll().isEmpty)
     #expect(await credentials.credential(for: desktop.host.hostID) == nil)

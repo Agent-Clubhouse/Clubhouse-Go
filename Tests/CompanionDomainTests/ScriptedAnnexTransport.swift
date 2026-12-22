@@ -145,14 +145,25 @@ actor ScriptedAnnexTransport: AnnexTransporting {
         defer { pendingConnectCaps = nil }
         return pendingConnectCaps
     }
-    func connect() throws {
+    /// Later connects start but report nothing, as at a computer that never answers; the test emits what happens.
+    private var connectsSilently = false
+    func setConnectSilently(_ silent: Bool = true) { connectsSilently = silent }
+    /// Holds the next `connect` or `disconnect` until `resumeRead` with the same name. Like the real transport, a held
+    /// connect whose caller was cancelled meanwhile throws instead of starting.
+    private func holdStep(_ name: String) async {
+        guard pauseNext.remove(name) != nil else { return }
+        await withCheckedContinuation { paused[name] = $0 }
+    }
+    func connect() async throws {
         connectCount += 1
+        if pauseNext.contains("connect") { await holdStep("connect"); try Task.checkCancellation() }
         if !connectErrors.isEmpty { throw connectErrors.removeFirst() }
         if provideConnectCapabilities { pendingConnectCaps = capabilitiesDocument }
+        if connectsSilently { return }
         emit(.connection(.connected))
         if let make = snapshotOnConnect { emit(.message(make())) }
     }
-    func disconnect() { disconnectCount += 1; emit(.connection(.disconnected)) }
+    func disconnect() async { disconnectCount += 1; emit(.connection(.disconnected)); await holdStep("disconnect") }
     func emit(_ event: AnnexTransportEvent) { continuation?.yield(event) }
 
     // MARK: Voice

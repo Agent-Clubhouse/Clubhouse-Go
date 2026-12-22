@@ -54,6 +54,27 @@ private func state(_ helpers: [AnnexJSON]) -> AnnexJSON {
 }
 
 @MainActor struct CompanionDispatcherHelperPermissionTests {
+    /// #1195, #1196: from the desktop's own row to what the voice approval card names, with no title sent.
+    @Test func anUntitledMCPHelperRequestNamesTheHelperAndAReadableToolOnTheVoiceCard() throws {
+        let tool = "mcp__clubhouse__message_parent"
+        let rows = CompanionDispatcherHelperPermission.list(from: state([
+            helperRow("durable_helper_1", requestID: "req-1", title: "", tool: tool, label: ""),
+        ]), hostID: "mac")
+        let permission = try #require(rows.first)
+        #expect(permission.approval.title == nil && permission.approval.toolName == tool)
+        #expect(permission.approval.displayTitle == "Clubhouse · message parent")
+        #expect(permission.canAllow && permission.allowLabel == "Allow" && permission.denyLabel == "Deny")
+        var host = CompanionHost(id: "mac", name: "Studio", endpoint: "", connection: .connected, projects: [])
+        host.dispatcherHelperPermissions = rows
+        let resolved = CompanionVoiceAttention(hostID: "mac", agentID: "durable_helper_1").resolve(on: host)
+        #expect(resolved.helperPermission == permission && resolved.target == nil)
+        #expect(resolved.agentName == "Dispatcher helper")
+        let titled = CompanionDispatcherHelperPermission.list(from: state([
+            helperRow("durable_helper_1", requestID: "req-1", title: "Ask parent", tool: tool),
+        ]), hostID: "mac")
+        #expect(titled.first?.approval.displayTitle == "Ask parent")
+    }
+
     @Test func decodesAHelperRowWithItsPendingRequestAndKeepsTheLabelAsIs() throws {
         let rows = CompanionDispatcherHelperPermission.list(from: state([
             helperRow("helper-1", requestID: "req-1", title: "Run npm test", label: "Dispatcher helper"),

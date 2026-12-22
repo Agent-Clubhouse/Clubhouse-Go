@@ -465,6 +465,7 @@ private func samplePNGAttachment(id: String = "img-1") -> CompanionImageAttachme
         await harness.transport.finishEvents(throwing: AnnexTransportError.queueOverflow)
         try await harness.waitUntil { harness.host?.dispatcher?.voiceCallActive == false }
         #expect(!harness.store.isDispatcherVoiceLocked(voiceLockDispatcherTarget), "recoverOverflow must clear voiceCallActive immediately")
+        try await harness.waitUntil { await harness.transport.isReadPaused("capabilities") }
         await harness.transport.setFeature("dispatcher", voiceLockDispatcherFeature(enabled: true, voiceCallActive: false))
         await harness.transport.resumeRead("capabilities")
         try await harness.waitUntil { harness.host?.connection == .connected }

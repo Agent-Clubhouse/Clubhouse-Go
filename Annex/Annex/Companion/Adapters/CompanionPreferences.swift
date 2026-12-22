@@ -27,6 +27,7 @@ import UIKit
         static let expandedFolds = "companion.expandedFolds"
     }
     @ObservationIgnored let appearanceCache: CompanionAppearanceCache
+    @ObservationIgnored let lastSeenCache: CompanionLastSeenCache
     private(set) var clearedAppearanceHostIDs: Set<String> = []
     private(set) var cachedAppearances: [String: CompanionHostAppearance]
     @ObservationIgnored private var appearanceRevision: Int
@@ -122,6 +123,7 @@ import UIKit
     init(defaults: UserDefaults = .standard, systemDeviceName: String? = nil) {
         self.defaults = defaults
         appearanceCache = CompanionAppearanceCache(defaults: defaults)
+        lastSeenCache = CompanionLastSeenCache(defaults: defaults)
         cachedAppearances = appearanceCache.read()
         appearanceRevision = appearanceCache.revision
         self.systemDeviceName = systemDeviceName ?? Self.currentDeviceName()

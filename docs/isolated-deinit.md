@@ -10,6 +10,14 @@ the timeout's structured child tasks are cancelled and joined within `start`. Th
 surface in `isolated-deinit-policy.json`, so no existing policy entry requires updating; the compiled
 deinit check still applies without any policy waiver.
 
+Calm offline settling adds value state to two reviewed **arc_only** classes. `CompanionLiveService` gains a
+`Duration`, an `AnnexClock` value, a `CompanionLastSeenCache` value over UserDefaults, and a host-keyed map of
+`ReconnectPresentation` structs (one Int, two Bools and an optional `Task<Void, Never>` deadline).
+Each deadline task captures the service weakly plus a host id, and is cancelled when that host connects, settles,
+fails, suspends or is removed; one that outlives the service wakes, finds nil and ends. `CompanionPreferences`
+gains the same cache value. The two AppRoot constructor captures change only by passing that cache to
+`CompanionLiveService`. No callback, UI owner, teardown mode or deinit changes.
+
 The app's minimum deployment target remains iOS 26.0. Debug and Release use default MainActor isolation. With local Xcode 26.0.1 / Swift 6.2, compiler SIL proves that this setting synthesizes isolated deinits even for an explicitly `@MainActor` class whose source contains no deinit. Without the setting, the same explicit class has an ordinary deinit. Changing the setting app-wide would change other inferred actor isolation; this patch preserves it.
 
 A standalone UIKit startup app, without XCTest or Swift Testing, reproduces SIGABRT on iOS 26.0 (23A343): main thread, no current Swift task, a private synchronous Int TaskLocal scope, and release of an implicit-deinit actor class. Its crash reports show malloc pointer-not-allocated → TaskLocal::StopLookupScope → swift_task_deinitOnExecutorImpl. State churn and Go telemetry are not prerequisites. Outside the scope, after the scope, in a Swift task, with an unisolated class, or with explicit empty/nonisolated deinit, the controls complete. `simctl launch` can return zero after this abort; probes require a completion marker instead.

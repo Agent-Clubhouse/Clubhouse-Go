@@ -988,7 +988,7 @@ private struct CompanionContentPage: View {
         let exportMessage: String = exportError ?? ""
         return GeometryReader { geometry in
             VStack(alignment: .leading, spacing: 16) {
-                if loading { ProgressView("Loading from your computer…") }
+                if loading { CompanionHostLoadingView("Loading from your computer…", store: store, hostID: target.hostID) }
                 if let linkError {
                     switch linkError {
                     case .missing:

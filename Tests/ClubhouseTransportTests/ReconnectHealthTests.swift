@@ -156,3 +156,25 @@ func reconnectHealthCancellationAndIdentityMismatchStop(terminal: Bool) async th
     clock.advance(by: .seconds(1000))
     #expect(await io.requests == 1)
 }
+
+/// The service settles a long outage as offline from these events, so the transport must keep trying at a bounded
+/// pace, report each failure as `.reconnecting` (never a new `.connecting`), and recover on its own.
+@Test(.timeLimit(.minutes(1))) func reconnectHealthLongOutageKeepsACalmBoundedCadenceAndRecovers() async throws {
+    let clock = AnnexManualClock(); let io = HealthIO(clock: clock)
+    let transport = try await healthTransport(io)
+    var events = await transport.events().makeAsyncIterator()
+    try await transport.connect()
+    while let event = try await events.next() { if event == .connection(.connecting) { break } }
+    for expected in 1...40 {
+        await clock.waitForSleepers(); clock.advance(by: .seconds(31))
+        guard case .connection(.reconnecting(let attempt, let delay))? = try await events.next() else {
+            Issue.record("Attempt \(expected) reported something other than its failure"); return
+        }
+        #expect(attempt == expected && delay <= 30)
+        if expected >= 7 { #expect(delay >= 15, "A long outage never returns to fast retries") }
+        if expected == 40 { await io.configure() }
+        await releaseRetry(clock, delay: delay)
+    }
+    #expect(try await events.next() == .connection(.connected))
+    await transport.disconnect()
+}
