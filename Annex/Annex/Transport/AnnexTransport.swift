@@ -704,6 +704,26 @@ public actor AnnexTransport: AnnexTransporting {
         return try await io.perform(request, maximumBytes: route.maximumResponseBytes)
     }
 
+    /// `POST /api/v1/projects/:projectId/agents/:agentId/managed-hooks`. The body and reply have the computer's own limits.
+    public func managedHooks(projectID: String, agentID: String, body: Data) async throws -> AnnexHTTPResponse {
+        try await telemetry.measure(.command) {
+            guard body.count <= 4096 else { throw AnnexTransportError.commandTooLarge }
+            let requestedGeneration = generation
+            var request = try await authorizedRequest(path: ["api", "v1", "projects", projectID, "agents", agentID, "managed-hooks"])
+            guard generation == requestedGeneration else { throw AnnexTransportError.commandNotSent }
+            try Task.checkCancellation()
+            request.httpMethod = "POST"; request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            let response: AnnexHTTPResponse
+            do { response = try await io.perform(request, maximumBytes: 128 * 1024) }
+            catch let failure as URLError where [.cannotFindHost, .cannotConnectToHost, .notConnectedToInternet].contains(failure.code) {
+                throw AnnexTransportError.commandNotSent
+            }
+            guard generation == requestedGeneration else { throw AnnexTransportError.disconnected }
+            return response
+        }
+    }
+
     /// `POST /api/v1/agents/:agentId/permission-response` with `{requestId, decision}`. Refusals keep their codes:
     /// 404 `request_not_found`, 409 `incomplete_representation`; 403 reads as `forbidden`.
     public func respondToHelperPermission(agentID: String, requestID: String, allow: Bool) async throws {

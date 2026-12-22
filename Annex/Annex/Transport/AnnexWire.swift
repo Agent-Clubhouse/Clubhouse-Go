@@ -247,6 +247,9 @@ nonisolated public protocol AnnexTransporting: Sendable {
     func supportsShellReattach() async -> Bool?
     /// One voice broker request with an opaque JSON body. Returns the raw response, including 4xx, for the caller to map.
     func voice(_ route: AnnexVoiceRoute, body: Data?) async throws -> AnnexHTTPResponse
+    /// One managed-hook review request with an opaque JSON body. Returns the raw response, including 4xx, for the caller
+    /// to map. Sent once: a chunk or content proof can't be replayed.
+    func managedHooks(projectID: String, agentID: String, body: Data) async throws -> AnnexHTTPResponse
     /// One `voice.heartbeat` for a live voice session, over the paired event WebSocket. The host never answers.
     func sendVoiceHeartbeat(sessionID: String, seq: Int, playbackDrained: Bool) async throws
     /// The capability document this connection read just before opening its WebSocket, handed out once per
@@ -290,6 +293,7 @@ nonisolated public extension AnnexTransporting {
     func sendTerminal(_ frame: AnnexTerminalFrame) async throws { throw AnnexTransportError.unsupportedCapability("terminal") }
     func supportsShellReattach() async -> Bool? { false }
     func voice(_ route: AnnexVoiceRoute, body: Data?) async throws -> AnnexHTTPResponse { throw AnnexTransportError.unsupportedCapability("voice") }
+    func managedHooks(projectID: String, agentID: String, body: Data) async throws -> AnnexHTTPResponse { throw AnnexTransportError.unsupportedCapability("managed-hooks") }
     func sendVoiceHeartbeat(sessionID: String, seq: Int, playbackDrained: Bool) async throws { throw AnnexTransportError.unsupportedCapability("voice") }
     func sendVoiceHeartbeat(sessionID: String, seq: Int) async throws {
         try await sendVoiceHeartbeat(sessionID: sessionID, seq: seq, playbackDrained: false)

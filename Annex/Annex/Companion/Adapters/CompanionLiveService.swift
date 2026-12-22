@@ -3434,6 +3434,16 @@ import ClubhouseTransport
         return (caps, owner, try transport(for: target.hostID))
     }
 
+    func managedHooks(_ request: CompanionManagedHookRequest, target: CompanionTarget) async throws -> CompanionManagedHookReply {
+        guard !isSuspended, hosts[target.hostID]?.connection.canOperate == true, let owner = registeredTransportIDs[target.hostID] else {
+            throw CompanionServiceError.unavailable("Reconnect to this computer to review its hooks.")
+        }
+        let reply = try await CompanionManagedHooksWire.send(request, target: target, over: try transport(for: target.hostID))
+        // A reply from a replaced pairing says nothing about the current one.
+        guard registeredTransportIDs[target.hostID] == owner else { throw CompanionManagedHookError.stale }
+        return reply
+    }
+
     func handoffs(for target: CompanionTarget, cursor: String?) async throws -> CompanionHandoffListRead {
         let generation = UUID()
         handoffListGenerations[target] = generation
