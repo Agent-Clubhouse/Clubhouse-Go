@@ -1,8 +1,8 @@
 # Classes and deinit on older iOS
 
 On iOS 26.0, releasing a main-actor class can crash the app. This page explains the rule we follow because of that, and
-how to review a change that trips it. Each class's own
-reason is in `scripts/isolated-deinit-policy.json`. Earlier notes and test evidence are in this file's git history.
+how to review a change that trips it. Each class's own reason is in `scripts/isolated-deinit-policy.json`. Earlier notes
+and test evidence are in this file's git history.
 
 ## The bug
 
@@ -13,8 +13,8 @@ Swift task but inside a synchronous task-local scope (#218). The stack shows `sw
 
 - Our simulators reproduce it on 26.0 and pass on 26.5. We haven't tested 26.1 to 26.4.
 - [Swift issue #88036](https://github.com/swiftlang/swift/issues/88036) reports it on 26.2 and older, and says it
-  appears fixed on 26.4. The runtime fix is [Swift PR #85204](https://github.com/swiftlang/swift/pull/85204). Apple hasn't said which iOS
-  version ships it.
+  appears fixed on 26.4. The runtime fix is [Swift PR #85204](https://github.com/swiftlang/swift/pull/85204). Apple hasn't
+  said which iOS version ships it.
 - The app still supports iOS 26.0, so the rule stays until that changes.
 
 ## The rule
@@ -40,8 +40,8 @@ check can't see that, so keep both steps.
 The policy stores a hash of what each `arc_only` and `main_actor_task` class owns: its stored properties and their types,
 weak or unowned storage, property wrappers, macros, base classes, and the properties of value types nested in the class. It
 also stores a hash of each place that builds a decision queue, Store, lifecycle or state lifetime, or that sets
-`CompanionLiveService`'s `onUnreachable`, `onRoutes` or `prepareResume`. Methods, computed properties, comments and formatting
-don't count.
+`CompanionLiveService`'s `onUnreachable`, `onRoutes` or `prepareResume`. Methods, computed properties, comments and
+formatting don't count.
 
 When one of those changes, the check fails and prints what the class owns now, with its new hash:
 
