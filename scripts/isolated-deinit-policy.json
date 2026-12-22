@@ -569,16 +569,35 @@
         "storageMacros": []
       }
     },
+    "CompanionAppearanceMemory": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Domain/CompanionAppearanceCache.swift",
+      "reason": "Holds the thread-safe UserDefaults owner, the decoded Codable/Sendable appearance entries (numeric RGB, String/enum values, icon references and Date) and an Int save revision. The static lookup holds instances only weakly. No callbacks, tasks, UI objects, observers or deinit cleanup.",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {
+          "CompanionAppearanceMemory.Holder": {
+            "memory": "weak CompanionAppearanceMemory ?"
+          }
+        },
+        "properties": {
+          "defaults": "UserDefaults",
+          "entries": "[ String : CompanionHostAppearance ] ?",
+          "revision": "Int"
+        },
+        "storageMacros": []
+      }
+    },
     "CompanionPreferences": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Adapters/CompanionPreferences.swift",
-      "reason": "Stored choices are values and UserDefaults; UIDevice is read during init, not retained. Last tab is a Sendable raw-value enum; recent agents contain only Sendable CompanionTarget values. Cached Dispatcher desktops own only String and CompanionTarget values, with no UI objects or callbacks. Dispatch restoration (#444) adds only an optional String preference independent of Home selection. Appearance persistence adds only a CompanionAppearanceCache value wrapping the existing thread-safe UserDefaults owner, optional bounded Data and a dictionary of Codable/Sendable theme, icon-reference and Date values. Transitive data is numeric RGB, String/enum values and CoW dictionaries/arrays, with no UIImage, callback, transport or UI owner. Empty deinit remains unchanged. Re-pair appearance invalidation adds only a Set<String> of host identifiers; no callbacks or teardown resources. Last-seen persistence adds only a CompanionLastSeenCache value wrapping the same UserDefaults owner; it stores Strings and Doubles, with no callback, UI owner or teardown change.",
+      "reason": "Stored choices are values and UserDefaults; UIDevice is read during init, not retained. Last tab is a Sendable raw-value enum; recent agents contain only Sendable CompanionTarget values. Cached Dispatcher desktops own only String and CompanionTarget values, with no UI objects or callbacks. Dispatch restoration (#444) adds only an optional String preference independent of Home selection. Appearance persistence adds only a CompanionAppearanceCache value holding its shared CompanionAppearanceMemory, an Int save revision and a dictionary of Codable/Sendable theme, icon-reference and Date values. Transitive data is numeric RGB, String/enum values and CoW dictionaries/arrays, with no UIImage, callback, transport or UI owner. Empty deinit remains unchanged. Re-pair appearance invalidation adds only a Set<String> of host identifiers; no callbacks or teardown resources. Last-seen persistence adds only a CompanionLastSeenCache value wrapping the same UserDefaults owner; it stores Strings and Doubles, with no callback, UI owner or teardown change.",
       "surface": {
         "bases": [],
         "nestedValueProperties": {},
         "properties": {
           "appearanceCache": "CompanionAppearanceCache",
-          "appearanceData": "Data ?",
+          "appearanceRevision": "Int",
           "cachedAppearances": "[ String : CompanionHostAppearance ]",
           "collapsedAgentKeys": "Set < String >",
           "defaults": "UserDefaults",
