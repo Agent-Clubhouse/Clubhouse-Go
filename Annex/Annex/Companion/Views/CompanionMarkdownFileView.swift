@@ -1,5 +1,6 @@
 import SwiftUI
 import ImageIO
+import ClubhouseTransport
 
 struct CompanionMarkdownFileView: View {
     @Environment(\.openURL) private var openExternalURL
@@ -176,23 +177,19 @@ private struct CompanionMarkdownFileImage: View {
                 let configuration = URLSessionConfiguration.ephemeral
                 configuration.urlCredentialStorage = nil
                 configuration.httpCookieStorage = nil
-                let session = URLSession(configuration: configuration)
+                let session = URLSession(configuration: configuration, delegate: CompanionMarkdownHTTPSOnly(), delegateQueue: nil)
                 defer { session.invalidateAndCancel() }
-                let (stream, response) = try await session.bytes(for: URLRequest(url: url, timeoutInterval: 30), delegate: CompanionMarkdownHTTPSOnly())
-                guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode),
-                      response.url?.scheme?.lowercased() == "https",
-                      CompanionMarkdownFilePolicy.rasterMIMETypes.contains(response.mimeType?.lowercased() ?? ""),
-                      response.expectedContentLength <= CompanionMarkdownFilePolicy.maximumImageBytes else {
-                    throw CompanionServiceError.unavailable("This image type or size is not supported.")
+                do {
+                    (data, _) = try await AnnexBoundedDownload(maximumBytes: CompanionMarkdownFilePolicy.maximumImageBytes) { response in
+                        guard (200..<300).contains(response.statusCode), response.url?.scheme?.lowercased() == "https",
+                              CompanionMarkdownFilePolicy.rasterMIMETypes.contains(response.mimeType?.lowercased() ?? "") else {
+                            throw CompanionServiceError.unavailable("This image type or size is not supported.")
+                        }
+                        return true
+                    }.perform(URLRequest(url: url, timeoutInterval: 30), in: session)
+                } catch AnnexTransportError.responseTooLarge {
+                    throw CompanionServiceError.unavailable("This image exceeds the 2 MB preview limit.")
                 }
-                var bytes = Data()
-                for try await byte in stream {
-                    guard bytes.count < CompanionMarkdownFilePolicy.maximumImageBytes else {
-                        throw CompanionServiceError.unavailable("This image exceeds the 2 MB preview limit.")
-                    }
-                    bytes.append(byte)
-                }
-                data = bytes
             }
             let started = resource
             let decoded = try await CompanionMarkdownFileImageDecoder.decode(data)
