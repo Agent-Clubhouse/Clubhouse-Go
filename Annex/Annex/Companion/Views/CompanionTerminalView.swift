@@ -353,7 +353,9 @@ struct CompanionTerminalKeyBar: View {
                 CompanionUIActions.record(.pasteTerminalInput, on: screen)
                 Task { @MainActor in session.paste(strings.joined(separator: "\n")) }
             }
-            .labelStyle(.titleAndIcon).buttonBorderShape(.capsule).controlSize(.small)
+            // The system draws and hit-tests this control, so it has to be large itself rather than padded.
+            .labelStyle(.titleAndIcon).buttonBorderShape(.capsule).controlSize(.large)
+            .frame(minWidth: Self.hitSize, minHeight: Self.hitSize)
             .accessibilityIdentifier("terminal-paste")
             Button {
                 CompanionUIActions.record(.toggleTerminalKeyboard, on: screen)
@@ -454,18 +456,23 @@ final class CompanionTerminalUIView: UIView, UITextViewDelegate, UIGestureRecogn
     private(set) var fontSize = CGFloat(CompanionTerminalMetrics.baseSize)
     private var fittedCols = 0
     private(set) var zoom = 1.0
-    private var pinchStart = 1.0
+    private var unzoomedSize = CompanionTerminalMetrics.baseSize
     private var lastRendered: NSAttributedString?
     private(set) var textReplacements = 0
     private var output = CompanionTerminalOutputTracker()
     private var announceTask: Task<Void, Never>?
+    /// The announcement VoiceOver hasn't finished. Nothing more is posted until it does.
+    private var speaking: String?
+    private var speechTimeout: Task<Void, Never>?
     private var lastAnnouncement: Date?
     private var lastTyped = Date.distantPast
     var isVoiceOverRunning: () -> Bool = { UIAccessibility.isVoiceOverRunning }
-    /// Queued, so it doesn't cut off what VoiceOver is saying.
-    var announce: (String) -> Void = {
-        UIAccessibility.post(notification: .announcement,
-                             argument: NSAttributedString(string: $0, attributes: [.accessibilitySpeechQueueAnnouncement: true]))
+    /// New output is queued, so it doesn't cut off what VoiceOver is saying. What the person asked for is immediate.
+    var announce: (_ text: String, _ immediate: Bool) -> Void = { text, immediate in
+        let priority: UIAccessibilityPriority = immediate ? .high : .default
+        UIAccessibility.post(notification: .announcement, argument: NSAttributedString(string: text, attributes: [
+            .accessibilitySpeechQueueAnnouncement: !immediate, .accessibilitySpeechAnnouncementPriority: priority,
+        ]))
     }
     private static let inset = UIEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
 
@@ -505,6 +512,9 @@ final class CompanionTerminalUIView: UIView, UITextViewDelegate, UIGestureRecogn
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
         tap.cancelsTouchesInView = false
         textView.addGestureRecognizer(tap)
+        // A selector observer is removed with the view.
+        NotificationCenter.default.addObserver(self, selector: #selector(announcementFinished(_:)),
+                                               name: UIAccessibility.announcementDidFinishNotification, object: nil)
         applyColors()
     }
 
@@ -566,6 +576,8 @@ final class CompanionTerminalUIView: UIView, UITextViewDelegate, UIGestureRecogn
             fittedCols = session.screen.cols
             fontSize = CGFloat(CompanionTerminalMetrics.agentFontSize(width: Double(width), cols: fittedCols, advancePerPoint: perPoint,
                                                                       scaledFloor: scaled(CompanionTerminalMetrics.agentFloorBase), zoom: zoom))
+            unzoomedSize = CompanionTerminalMetrics.agentUnzoomedSize(width: Double(width), cols: fittedCols, advancePerPoint: perPoint,
+                                                                      scaledFloor: scaled(CompanionTerminalMetrics.agentFloorBase))
         }
         layoutText()
     }
@@ -584,12 +596,14 @@ final class CompanionTerminalUIView: UIView, UITextViewDelegate, UIGestureRecogn
     }
 
     @objc private func pinched(_ pinch: UIPinchGestureRecognizer) {
-        if pinch.state == .began { pinchStart = zoom }
-        if pinch.state == .began || pinch.state == .changed { setZoom(pinchStart * Double(pinch.scale)) }
+        guard pinch.state == .began || pinch.state == .changed else { return }
+        // Applied step by step, so reversing at a limit takes effect at once.
+        setZoom(zoom * Double(pinch.scale))
+        pinch.scale = 1
     }
 
     func setZoom(_ value: Double) {
-        zoom = CompanionTerminalMetrics.clamp(value, CompanionTerminalMetrics.zoomRange)
+        zoom = CompanionTerminalMetrics.effectiveZoom(value, size: unzoomedSize)
         fitToSize()
     }
 
@@ -640,6 +654,8 @@ final class CompanionTerminalUIView: UIView, UITextViewDelegate, UIGestureRecogn
     private func scheduleAnnouncement() {
         guard isVoiceOverRunning() else {
             announceTask?.cancel(); announceTask = nil
+            speechTimeout?.cancel(); speechTimeout = nil
+            speaking = nil
             output.reset()
             return
         }
@@ -652,18 +668,41 @@ final class CompanionTerminalUIView: UIView, UITextViewDelegate, UIGestureRecogn
     }
 
     func announceNewOutput() {
-        guard isVoiceOverRunning(), window != nil else { return }
+        // While VoiceOver is still speaking, output isn't looked at, so what arrives meanwhile is read as one.
+        guard isVoiceOverRunning(), window != nil, speaking == nil else { return }
         guard let text = output.observe(outputLines, typing: Date().timeIntervalSince(lastTyped) < 2) else { return }
         lastAnnouncement = Date()
-        announce(text)
+        speak(text, immediate: false)
     }
 
     @discardableResult
     func readLatestOutput() -> Bool {
-        let lines = outputLines
-        _ = output.observe(lines)
-        announce(output.latestOutput(lines) ?? "No output yet")
+        announceTask?.cancel(); announceTask = nil
+        // What is read now is not announced again.
+        _ = output.observe(outputLines)
+        speak(CompanionTerminalOutputTracker.latestOutput(session.screen.readableLines) ?? "No output yet", immediate: true)
         return true
+    }
+
+    private func speak(_ text: String, immediate: Bool) {
+        speaking = text
+        speechTimeout?.cancel()
+        let timeout = CompanionTerminalOutputTracker.speechTimeout(characters: text.count)
+        speechTimeout = AnnexClock.live.after(.seconds(timeout)) { [weak self] in self?.speechEnded() }
+        announce(text, immediate)
+    }
+
+    @objc private func announcementFinished(_ notification: Notification) {
+        let value = notification.userInfo?[UIAccessibility.announcementStringValueUserInfoKey]
+        // Other announcements finish too; only this view's own one lets the next go.
+        guard let text = (value as? String) ?? (value as? NSAttributedString)?.string, text == speaking else { return }
+        speechEnded()
+    }
+
+    private func speechEnded() {
+        speechTimeout?.cancel(); speechTimeout = nil
+        speaking = nil
+        scheduleAnnouncement()
     }
 
     fileprivate func noteTyping() { lastTyped = Date() }

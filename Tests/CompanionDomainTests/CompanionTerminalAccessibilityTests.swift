@@ -44,7 +44,6 @@ private let advance = 0.6
     #expect(tracker.observe(["$ make", "ok", "ok"]) == "ok\nok")
     #expect(tracker.observe(["$ make", "ok", "ok"]) == nil)
     #expect(tracker.observe(["$ make", "ok", "ok", "ok"]) == "ok")
-    #expect(tracker.latest == ["ok"])
 }
 
 @Test func scrollbackTrimmedFromTheTopIsNotReadAgain() {
@@ -59,7 +58,10 @@ private let advance = 0.6
     _ = tracker.observe(["$ list"])
     let added = (1...10).map { "item \($0)" }
     #expect(tracker.observe(["$ list"] + added) == "item 7\nitem 8\nitem 9\nitem 10")
-    #expect(tracker.latestOutput(["$ list"] + added) == added.joined(separator: "\n"))
+    #expect(CompanionTerminalOutputTracker.latestOutput(["$ list"] + added) == (["$ list"] + added).joined(separator: "\n"))
+    let many = (1...30).map { "row \($0)" }
+    #expect(CompanionTerminalOutputTracker.latestOutput(many) == many.suffix(20).joined(separator: "\n"))
+    #expect(CompanionTerminalOutputTracker.latestOutput([String(repeating: "a", count: 3_000)])?.count == 2_000)
 }
 
 @Test func typingEchoIsNotAnnouncedButItsOutputIs() {
@@ -69,10 +71,41 @@ private let advance = 0.6
     #expect(tracker.observe(["$ echo hi", "hi", "$"], typing: true) == "$ echo hi\nhi")
 }
 
-@Test func readLatestFallsBackToTheEndOfTheOutput() {
-    let tracker = CompanionTerminalOutputTracker()
-    #expect(tracker.latestOutput(["", "  "]) == nil)
-    #expect(tracker.latestOutput(["a", "b", "", "c", "d", "e", "f", ""]) == "b\nc\nd\ne\nf")
+@Test func readLatestSkipsBlankLinesAndRules() {
+    #expect(CompanionTerminalOutputTracker.latestOutput(["", "  ", "────"]) == nil)
+    #expect(CompanionTerminalOutputTracker.latestOutput(["a", "", "────", "b", ""]) == "a\nb")
+}
+
+@Test func aLaterPromptOrStatusLineDoesNotHideTheResult() {
+    var tracker = CompanionTerminalOutputTracker()
+    _ = tracker.observe(["$ make"])
+    _ = tracker.observe(["$ make", "build passed"])
+    let lines = ["$ make", "build passed", "river %", "working 3s"]
+    _ = tracker.observe(lines)
+    #expect(CompanionTerminalOutputTracker.latestOutput(lines)?.contains("build passed") == true)
+}
+
+@Test func aClearedScreenDoesNotReadTheOutputAboveIt() {
+    var screen = CompanionTerminalScreen(cols: 20, rows: 4)
+    screen.feed("old 1\r\nold 2\r\nold 3\r\nold 4\r\nold 5\r\nnew")
+    // A full screen reads on into its scrollback.
+    #expect(CompanionTerminalOutputTracker.latestOutput(screen.readableLines)?.hasPrefix("old 1") == true)
+    screen.feed("\u{1B}[2J\u{1B}[Hfresh")
+    #expect(CompanionTerminalOutputTracker.latestOutput(screen.readableLines) == "fresh")
+}
+
+@Test func zoomStopsWhereTheTextStopsChanging() {
+    #expect(CompanionTerminalMetrics.effectiveZoom(10, size: 13) == 32.0 / 13)
+    #expect(CompanionTerminalMetrics.effectiveZoom(0.1, size: 11) == 8.0 / 11)
+    #expect(CompanionTerminalMetrics.effectiveZoom(10, size: 10) == 3)
+    #expect(CompanionTerminalMetrics.effectiveZoom(0.1, size: 20) == 0.5)
+    #expect(CompanionTerminalMetrics.effectiveZoom(1.5, size: 13) == 1.5)
+}
+
+@Test func waitingForSpeechIsBounded() {
+    #expect(CompanionTerminalOutputTracker.speechTimeout(characters: 0) == 3)
+    #expect(CompanionTerminalOutputTracker.speechTimeout(characters: 100) == 13)
+    #expect(CompanionTerminalOutputTracker.speechTimeout(characters: 2_000) == 30)
 }
 
 @Test func announcementsAreRateLimited() {

@@ -143,7 +143,7 @@ final class CompanionTerminalUITests: ReliableUITestCase {
         let output = openProjectTerminal(app)
         waitForOutput(output, containing: "clubhouse %")
         let keys = ["esc", "tab", "ctrl", "interrupt", "left", "up", "down", "right", "|", "~", "/", "-", "*", "$", "&", ">"]
-        for identifier in keys.map({ "terminal-key-\($0)" }) + ["terminal-keyboard"] {
+        for identifier in keys.map({ "terminal-key-\($0)" }) + ["terminal-paste", "terminal-keyboard"] {
             let key = element(app, identifier)
             XCTAssertTrue(key.exists, "The key bar offers \(identifier)")
             XCTAssertGreaterThanOrEqual(key.frame.width, 44, "\(identifier) is \(key.frame.size)")

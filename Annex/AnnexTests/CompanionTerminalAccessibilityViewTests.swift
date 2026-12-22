@@ -65,12 +65,18 @@ import UIKit
         #expect(session.screen.cols == 200, "Zoom never resizes the desktop's terminal")
     }
 
+    private func finish(_ text: String) {
+        NotificationCenter.default.post(name: UIAccessibility.announcementDidFinishNotification, object: nil,
+                                        userInfo: [UIAccessibility.announcementStringValueUserInfoKey: text])
+    }
+
     @Test func unchangedOutputIsNotReplacedAndLatestOutputIsRead() throws {
         let (window, view, session, _) = try terminal(.agentPTY(target))
         defer { window.isHidden = true }
         var spoken: [String] = []
         view.isVoiceOverRunning = { true }
-        view.announce = { spoken.append($0) }
+        var immediate: [Bool] = []
+        view.announce = { spoken.append($0); immediate.append($1) }
         session.apply(.output("ready\r\n"))
         view.render()
         let replacements = view.textReplacements
@@ -85,7 +91,22 @@ import UIKit
         view.announceNewOutput()
         #expect(spoken == ["build passed"])
         #expect(view.textView.accessibilityCustomActions?.map(\.name) == ["Read latest output"])
+        // Nothing more goes out until VoiceOver finishes, and then what arrived meanwhile is read together.
+        session.apply(.output("step one\r\n"))
+        view.announceNewOutput()
+        session.apply(.output("step two\r\n"))
+        view.announceNewOutput()
+        #expect(spoken == ["build passed"])
+        finish("something else")
+        view.announceNewOutput()
+        #expect(spoken == ["build passed"])
+        finish("build passed")
+        view.announceNewOutput()
+        #expect(spoken == ["build passed", "step one\nstep two"])
+
+        // Asking goes at once, even while an announcement is in flight.
         view.readLatestOutput()
-        #expect(spoken == ["build passed", "build passed"])
+        #expect(spoken.last == "ready\nbuild passed\nstep one\nstep two")
+        #expect(immediate == [false, false, true])
     }
 }

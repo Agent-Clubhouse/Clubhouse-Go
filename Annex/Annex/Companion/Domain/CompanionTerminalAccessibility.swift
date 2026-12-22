@@ -23,10 +23,21 @@ enum CompanionTerminalMetrics {
     /// Fits the desktop's columns down to a readable floor (`scaledFloor` is `agentFloorBase` at the person's text
     /// size), then applies the pinch.
     static func agentFontSize(width: Double, cols: Int, advancePerPoint: Double, scaledFloor: Double, zoom: Double) -> Double {
+        let size = agentUnzoomedSize(width: width, cols: cols, advancePerPoint: advancePerPoint, scaledFloor: scaledFloor)
+        return clamp(size * clamp(zoom, zoomRange), zoomedSizeRange)
+    }
+
+    static func agentUnzoomedSize(width: Double, cols: Int, advancePerPoint: Double, scaledFloor: Double) -> Double {
         let floor = clamp(scaledFloor.rounded(), agentFloorRange)
         let fitted = (width / Double(max(cols, 1)) / advancePerPoint).rounded(.down)
-        let size = max(floor, min(baseSize, fitted))
-        return clamp(size * clamp(zoom, zoomRange), zoomedSizeRange)
+        return max(floor, min(baseSize, fitted))
+    }
+
+    /// The zooms that change the size of text drawn at `size`, so a pinch never goes past where it has an effect.
+    static func effectiveZoom(_ zoom: Double, size: Double) -> Double {
+        let lowest = max(zoomRange.lowerBound, zoomedSizeRange.lowerBound / size)
+        let highest = min(zoomRange.upperBound, zoomedSizeRange.upperBound / size)
+        return clamp(zoom, lowest...highest)
     }
 
     static func gridSize(width: Double, height: Double, cellWidth: Double, cellHeight: Double) -> (cols: Int, rows: Int) {
@@ -47,15 +58,18 @@ struct CompanionTerminalOutputTracker: Sendable {
     static let window = 200
 
     private var previous: [String]?
-    /// The newest lines that appeared.
-    private(set) var latest: [String] = []
 
     /// How long to wait before looking at new output, `since` seconds after the last announcement.
     static func delay(since: TimeInterval?) -> TimeInterval {
         max(settle, interval - (since ?? interval))
     }
 
-    mutating func reset() { previous = nil; latest = [] }
+    /// The longest to wait for VoiceOver to report that it finished, before the next announcement may go.
+    static func speechTimeout(characters: Int) -> TimeInterval {
+        min(30, 3 + Double(characters) / 10)
+    }
+
+    mutating func reset() { previous = nil }
 
     /// Looks at the output now and returns a short announcement for what's new, or nil. The first look only records
     /// where things stand. `typing` leaves out the person's own input being echoed on the line they're typing.
@@ -72,15 +86,13 @@ struct CompanionTerminalOutputTracker: Sendable {
         }
         if typing, added.count == 1, removed.contains(where: { added[0].hasPrefix($0) || $0.hasPrefix(added[0]) }) { return nil }
         guard !added.isEmpty else { return nil }
-        latest = added
         return Self.spoken(added, lines: 4, characters: 300)
     }
 
-    /// For "Read latest output": the newest lines, or the end of the output when nothing has appeared since.
-    func latestOutput(_ lines: [String]) -> String? {
-        let fallback = Self.tail(lines).filter(Self.isMeaningful).suffix(5)
-        let chosen = latest.isEmpty ? Array(fallback) : latest
-        return chosen.isEmpty ? nil : Self.spoken(chosen, lines: 20, characters: 2_000)
+    /// For "Read latest output": the end of what's there now, so a later prompt or status line never hides a result.
+    static func latestOutput(_ lines: [String]) -> String? {
+        let meaningful = tail(lines).filter(isMeaningful)
+        return meaningful.isEmpty ? nil : spoken(meaningful, lines: 20, characters: 2_000)
     }
 
     private static func tail(_ lines: [String]) -> [String] {
@@ -100,5 +112,14 @@ struct CompanionTerminalOutputTracker: Sendable {
 
     private static func spoken(_ added: [String], lines: Int, characters: Int) -> String {
         String(added.suffix(lines).joined(separator: "\n").suffix(characters))
+    }
+}
+
+extension CompanionTerminalScreen {
+    /// The lines "Read latest output" reads from. While output fills the screen its history is part of it; a screen
+    /// that was cleared and hasn't filled again is read alone, not the older output above it.
+    var readableLines: [String] {
+        let lines = plainText().components(separatedBy: "\n")
+        return cursorRow == rows - 1 ? lines : Array(lines.dropFirst(scrollback.count))
     }
 }
