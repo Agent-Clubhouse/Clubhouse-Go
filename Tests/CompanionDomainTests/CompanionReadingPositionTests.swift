@@ -234,6 +234,11 @@ struct CompanionReadingPositionTests {
         let bottom = CompanionScrollMetrics(offset: 540, contentHeight: 1_000, containerHeight: 500, bottomInset: 40)
         #expect(!bookmark.showsLatestButton(bottom))
     }
+    @Test func latestIndicatorStaysHiddenWhileFollowingEvenAwayFromBottom() {
+        let above = CompanionScrollMetrics(offset: 0, contentHeight: 1_000, containerHeight: 500)
+        #expect(!CompanionReadingPosition(followsLatest: true).showsLatestButton(above))
+        #expect(CompanionReadingPosition(followsLatest: false).showsLatestButton(above))
+    }
     @Test func latestTracksKeyboardAndSafeArea() {
         #expect(CompanionScrollMetrics(offset: 540, contentHeight: 1_000, containerHeight: 500, bottomInset: 40).isAtLatest)
         #expect(!CompanionScrollMetrics(offset: 100, contentHeight: 1_000, containerHeight: 500, bottomInset: 40).isAtLatest)
