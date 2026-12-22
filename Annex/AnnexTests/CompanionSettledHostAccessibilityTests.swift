@@ -122,6 +122,9 @@ import ClubhouseTransport
         let first = visibility.token(for: "message:far-0"), last = visibility.token(for: "message:far-39")
         XCTAssertTrue(first.isFar, "The first row must be more than a screen above, so its drawing is dropped")
         XCTAssertFalse(last.isFar)
+        let drawn = drawnRows(in: scrollView)
+        XCTAssertGreaterThan(drawn.near, 0, "Rows on screen are drawn")
+        XCTAssertEqual(drawn.far, 0, "Far rows must release their drawing, not only hide it (#1100)")
 
         var pending: [NSObject] = [host.view], visited: Set<ObjectIdentifier> = [], labels: [String] = []
         while let element = pending.popLast() {
@@ -144,6 +147,18 @@ import ClubhouseTransport
         try await pump(window, cycles: 10)
         XCTAssertFalse(first.isFar, "Rows are drawn again once the reader is back")
         XCTAssertTrue(last.isFar)
+    }
+
+    /// Counts the layers that hold drawn content, split by whether they lie more than a screen and a half off screen.
+    private func drawnRows(in scrollView: UIScrollView) -> (near: Int, far: Int) {
+        let kept = scrollView.bounds.insetBy(dx: -10_000, dy: -1.5 * scrollView.bounds.height)
+        var near = 0, far = 0, pending: [CALayer] = [scrollView.layer]
+        while let layer = pending.popLast() {
+            pending += layer.sublayers ?? []
+            guard layer.contents != nil else { continue }
+            if kept.intersects(layer.convert(layer.bounds, to: scrollView.layer)) { near += 1 } else { far += 1 }
+        }
+        return (near, far)
     }
 
     func testVoiceOverFocusInSettledScrollsEnclosingScrollViewAndPausesFollowing() async throws {

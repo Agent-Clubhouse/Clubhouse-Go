@@ -695,10 +695,18 @@ struct CompanionSettledHostedRoot: View {
 /// (#188), and each drawn row keeps its text layers, which reached 100 MB in one long chat (#1100). Unlike a plain
 /// `opacity`, `visualEffect` changes neither layout nor what VoiceOver can reach.
 struct CompanionFarRowDrawing: ViewModifier {
-    let visibility: CompanionEntryVisibilityToken
+    @Environment(\.companionEntryViewportVisibility) private var visibility
 
     func body(content: Content) -> some View {
-        content.visualEffect { [isFar = visibility.isFar] row, _ in row.opacity(isFar ? 0 : 1) }
+        content.visualEffect { [isFar = visibility?.isFar == true] row, _ in row.opacity(isFar ? 0 : 1) }
+    }
+}
+
+extension View {
+    /// A context menu for content inside a transcript row. A menu keeps its content's layers whatever is applied
+    /// outside it, so far rows must drop their drawing inside each menu as well (#1100).
+    func companionTranscriptContextMenu(@ViewBuilder menuItems: () -> some View) -> some View {
+        modifier(CompanionFarRowDrawing()).contextMenu(menuItems: menuItems)
     }
 }
 
@@ -744,7 +752,7 @@ private struct CompanionSettledRowsList: View, Equatable {
                         liveSnapshots: nil
                     )
                     .equatable()
-                    .modifier(CompanionFarRowDrawing(visibility: viewportVisibility.token(for: id)))
+                    .modifier(CompanionFarRowDrawing())
                     .environment(\.companionEntryViewportVisibility, viewportVisibility.token(for: id))
                     .layoutValue(key: CompanionEntryFrameIDsKey.self, value: row.entry.frameIDs)
                     #if DEBUG
@@ -1362,7 +1370,7 @@ struct CompanionTranscriptTailSection: View, Equatable {
                         liveSnapshots: liveSnapshots
                     )
                     .equatable()
-                    .modifier(CompanionFarRowDrawing(visibility: viewportVisibility.token(for: rowID)))
+                    .modifier(CompanionFarRowDrawing())
                     .environment(\.companionEntryViewportVisibility, viewportVisibility.token(for: rowID))
                     .layoutValue(key: CompanionEntryFrameIDsKey.self, value: row.entry.frameIDs)
                     .id(rowID)

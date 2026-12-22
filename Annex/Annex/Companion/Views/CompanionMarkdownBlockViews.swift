@@ -98,7 +98,7 @@ struct CompanionMarkdownBlockFrame<Content: View>: View {
         .background(background, in: RoundedRectangle(cornerRadius: 12))
         .contentShape(RoundedRectangle(cornerRadius: 12))
         .onTapGesture(perform: open)
-        .contextMenu {
+        .companionTranscriptContextMenu {
             Button("Open", systemImage: "arrow.up.left.and.arrow.down.right", action: open)
             Button(preview.copyTitle, systemImage: "doc.on.doc", action: copy)
         }
