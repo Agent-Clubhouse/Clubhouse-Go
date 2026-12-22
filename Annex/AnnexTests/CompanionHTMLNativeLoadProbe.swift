@@ -118,7 +118,7 @@ import WebKit
     /// attached `WKWebView` outside `Coordinator`'s 15-second setup watchdog so tests measure sandbox/liveness budgets
     /// rather than cold simulator XPC launch (#975, #1144).
     ///
-    /// Uses static HTML with `baseURL: nil`, `.nonPersistent()` storage, and attaches the compiled `remote: false`
+    /// Uses static HTML with `baseURL: nil`, `.nonPersistent()` storage, and attaches the compiled
     /// block-all-network rule list to the warm-up view so warm-up cannot issue any network request.
     static func warmUpIfNeeded(in testCase: XCTestCase) async throws {
         guard !webKitLaunched else { return }
@@ -126,7 +126,7 @@ import WebKit
         let ruleURL = URL(string: "\(CompanionHTMLPreviewPolicy.scheme)://warmup/document")!
         let compiledRules = try await WKContentRuleListStore.default().compileContentRuleList(
             forIdentifier: ruleID,
-            encodedContentRuleList: try CompanionHTMLPreviewPolicy.rules(remote: false, documentURL: ruleURL)
+            encodedContentRuleList: try CompanionHTMLPreviewPolicy.rules(documentURL: ruleURL)
         )
         defer { WKContentRuleListStore.default().removeContentRuleList(forIdentifier: ruleID) { _ in } }
 
@@ -163,7 +163,7 @@ import WebKit
         let ruleURL = URL(string: "\(CompanionHTMLPreviewPolicy.scheme)://warmup/document")!
         let compiledRules = try await WKContentRuleListStore.default().compileContentRuleList(
             forIdentifier: ruleID,
-            encodedContentRuleList: try CompanionHTMLPreviewPolicy.rules(remote: false, documentURL: ruleURL)
+            encodedContentRuleList: try CompanionHTMLPreviewPolicy.rules(documentURL: ruleURL)
         )
         var ownershipTransferred = false
         defer {

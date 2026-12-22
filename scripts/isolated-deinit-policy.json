@@ -1511,11 +1511,6 @@
       "source": "Annex/Annex/Companion/Views/CompanionHTMLFullView.swift",
       "reason": "SFSafariViewController delegate retains an injected MainActor completion callback capturing preview SwiftUI state and the full-view session. Preserve synthesized MainActor teardown; no ARC-only exemption for callback captures."
     },
-    "CompanionHTMLConsentStore": {
-      "policy": "main_actor",
-      "source": "Annex/Annex/Companion/Domain/CompanionHTMLPreviewPolicy.swift",
-      "reason": "Observable MainActor consent state owns UserDefaults, identifier-only grant values and synthesized observation storage. Observation can retain UI observation callbacks. Preserve isolated teardown instead of assuming the observation graph is ARC-only."
-    },
     "CompanionHTMLSandbox.RetiredDelegate": {
       "policy": "main_actor",
       "source": "Annex/Annex/Companion/Views/CompanionHTMLSandboxView.swift",

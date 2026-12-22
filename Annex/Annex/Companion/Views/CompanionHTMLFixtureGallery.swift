@@ -15,14 +15,12 @@ struct CompanionHTMLFixtureGallery: View {
                 Section("Isolated hostile fixtures") {
                     ForEach(CompanionHTMLFixtureSample.sources.keys.sorted().filter { !acceptance.contains($0) }, id: \.self) { link($0) }
                 }
-                NavigationLink("HTML remote permissions") { CompanionHTMLPermissionSettings() }
             }.navigationTitle("HTML fixture gallery")
         }
     }
     private func link(_ name: String) -> some View {
         NavigationLink(name) {
-            CompanionHTMLFileView(content: .init(kind: "text", name: name, mimeType: "text/html", text: CompanionHTMLFixtureSample.sources[name] ?? supplements[name]),
-                identity: .init(hostID: "fixture-host", pairingScope: "fixture-pairing", projectID: "fixture-project", desktopPath: "/fixtures/" + name))
+            CompanionHTMLFileView(content: .init(kind: "text", name: name, mimeType: "text/html", text: CompanionHTMLFixtureSample.sources[name] ?? supplements[name]))
                 .padding().navigationTitle(name).navigationBarTitleDisplayMode(.inline)
         }
     }

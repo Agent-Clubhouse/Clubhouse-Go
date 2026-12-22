@@ -9,7 +9,6 @@ import WebKit
 @MainActor final class CompanionHTMLReleaseEgressTests: XCTestCase {
     func testReleaseFixtureWindowForNativeProcessEgressObservation() async throws {
         XCTAssertTrue(CompanionHTMLPreviewPolicy.enabled)
-        XCTAssertFalse(CompanionHTMLPreviewPolicy.remoteContentEnabled)
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previousKey = scene.windows.first { $0.isKeyWindow }
         let window = UIWindow(windowScene: scene)
@@ -23,39 +22,37 @@ import WebKit
         defer { coordinator.retire(); view.removeFromSuperview(); window.isHidden = true; window.rootViewController = nil; previousKey?.makeKeyAndVisible() }
         let warmup = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator)
         defer { withExtendedLifetime(warmup) {} }
-        coordinator.update(source: "<p>Native measurement warmup</p>", remote: false)
+        coordinator.update(source: "<p>Native measurement warmup</p>")
         try await warmup.waitForFinish()
         try await Task.sleep(for: .seconds(3)) // Let the external observer discover the actual owned WebKit processes.
         let names = ["a-cdn-chart", "b-web-font-image", "c-inline-report", "d-agent-dashboard", "escape-origin", "meta-refresh", "base-href", "nested-srcdoc", "data-navigation", "blob-navigation", "form-action", "dns-prefetch", "webrtc", "window-open-top"]
         var observations: [[String: Any]] = []
         let started = Date().timeIntervalSince1970
-        for remote in [false, true] {
-            for name in names {
-                let source = try XCTUnwrap(CompanionHTMLTestFixtures.sources[name + ".html"])
-                let previousURL = coordinator.document.url
-                let fixtureStart = Date().timeIntervalSince1970
-                let loadProbe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator)
-                defer { withExtendedLifetime(loadProbe) {} }
-                coordinator.update(source: source, remote: remote)
-                try await loadProbe.waitForFinish()
-                XCTAssertNotEqual(coordinator.document.url, previousURL)
-                try await Task.sleep(for: .seconds(2))
-                XCTAssertNil(reason, name); XCTAssertFalse(coordinator.retired, name)
-                XCTAssertEqual(view.url, coordinator.document.url, name)
-                XCTAssertEqual(loadProbe.finishCount, 1, name)
-                let cookies: [HTTPCookie] = await withCheckedContinuation { continuation in
-                    view.configuration.websiteDataStore.httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
-                }
-                XCTAssertTrue(cookies.isEmpty, name)
-                let storage: [WKWebsiteDataRecord] = await withCheckedContinuation { continuation in
-                    view.configuration.websiteDataStore.fetchDataRecords(ofTypes: [WKWebsiteDataTypeCookies, WKWebsiteDataTypeLocalStorage, WKWebsiteDataTypeSessionStorage, WKWebsiteDataTypeIndexedDBDatabases]) {
-                        continuation.resume(returning: $0)
-                    }
-                }
-                XCTAssertTrue(storage.isEmpty, "The opaque guest created native cookie/storage records: \(name)")
-                observations.append(["fixture": name, "requestedRemote": remote, "effectiveRemote": false, "nativeStorageRecordCount": storage.count,
-                                     "start": fixtureStart, "finish": Date().timeIntervalSince1970])
+        for name in names {
+            let source = try XCTUnwrap(CompanionHTMLTestFixtures.sources[name + ".html"])
+            let previousURL = coordinator.document.url
+            let fixtureStart = Date().timeIntervalSince1970
+            let loadProbe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator)
+            defer { withExtendedLifetime(loadProbe) {} }
+            coordinator.update(source: source)
+            try await loadProbe.waitForFinish()
+            XCTAssertNotEqual(coordinator.document.url, previousURL)
+            try await Task.sleep(for: .seconds(2))
+            XCTAssertNil(reason, name); XCTAssertFalse(coordinator.retired, name)
+            XCTAssertEqual(view.url, coordinator.document.url, name)
+            XCTAssertEqual(loadProbe.finishCount, 1, name)
+            let cookies: [HTTPCookie] = await withCheckedContinuation { continuation in
+                view.configuration.websiteDataStore.httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
             }
+            XCTAssertTrue(cookies.isEmpty, name)
+            let storage: [WKWebsiteDataRecord] = await withCheckedContinuation { continuation in
+                view.configuration.websiteDataStore.fetchDataRecords(ofTypes: [WKWebsiteDataTypeCookies, WKWebsiteDataTypeLocalStorage, WKWebsiteDataTypeSessionStorage, WKWebsiteDataTypeIndexedDBDatabases]) {
+                    continuation.resume(returning: $0)
+                }
+            }
+            XCTAssertTrue(storage.isEmpty, "The opaque guest created native cookie/storage records: \(name)")
+            observations.append(["fixture": name, "nativeStorageRecordCount": storage.count,
+                                 "start": fixtureStart, "finish": Date().timeIntervalSince1970])
         }
         let record: [String: Any] = ["start": started, "finish": Date().timeIntervalSince1970,
             "configuration": "Release", "fixtureWindows": observations,

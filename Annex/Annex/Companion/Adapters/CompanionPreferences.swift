@@ -143,6 +143,7 @@ import UIKit
         collapsedAgentKeys = Set(defaults.stringArray(forKey: Key.collapsedAgents) ?? [])
         expandedFolds = Set(defaults.stringArray(forKey: Key.expandedFolds) ?? [])
         defaults.removeObject(forKey: "companion.startScreen")
+        defaults.removeObject(forKey: "companion.htmlRemoteGrants.v1") // Remote-content permissions that no build could use.
         if defaults.string(forKey: Key.lastTab) == "agents" { defaults.set(lastTab.rawValue, forKey: Key.lastTab) }
     }
 
