@@ -5,13 +5,15 @@ import ClubhouseTransport
 
 /// Reduces the desktop's versioned rich-chat contract into native presentation.
 /// `lastSequence` is session-local; Annex's global websocket sequence never enters it.
-struct CompanionChatProjector {
+nonisolated struct CompanionChatProjector {
     var sessionID: String?
     /// Identifies the current run even when it restarts inside the same session.
     var sessionStartSequence: Int?
     var lastSequence = 0
     private(set) var items: [CompanionTimelineItem] = []
     private var itemIndices: [String: Int] = [:]
+    /// Rows upserted as streaming since the last turn ended, so ending a turn doesn't scan the whole chat.
+    private var streamingItemIDs: Set<String> = []
     var status: CompanionAgentStatus = .idle
     var capabilities: CompanionCapabilities = []
     var model: String?
@@ -54,12 +56,66 @@ struct CompanionChatProjector {
         }
     }
 
+    #if DEBUG
+    /// Lets a test hold one load's replay open. Bound around that load only.
+    @TaskLocal static var replayGate: (@Sendable () async -> Void)?
+    #endif
+
+    /// Replays a whole chat snapshot. A long chat has thousands of events, so this never runs on the main thread.
+    /// The caller adds what only the live connection knows: command ids, host capabilities and buffered events.
+    @concurrent static func replaying(_ snapshot: AnnexJSON) async -> Self {
+        #if DEBUG
+        await replayGate?()
+        #endif
+        var projection = Self()
+        // A dead transcript describes its own queue era; today's host capability cannot govern its fallback.
+        projection.allowsHistoricalQueueInference = snapshot["readOnly"].boolValue
+        projection.sessionID = snapshot["sessionId"]?.string
+        // Queue kind must be known before replaying turn_started from a snapshot tail.
+        if let caps = snapshot["capabilities"], caps != .null { projection.updateCapabilities(caps) }
+        for event in snapshot["events"].arrayValue where projection.sessionID == nil || event["sessionId"]?.string == projection.sessionID { projection.apply(event) }
+        for event in snapshot["pendingPermissions"].arrayValue + snapshot["pendingQuestions"].arrayValue where projection.sessionID == nil || event["sessionId"]?.string == projection.sessionID {
+            projection.apply(event, allowOlderPending: true)
+        }
+        if let caps = snapshot["capabilities"], caps != .null { projection.updateCapabilities(caps) }
+        // The desktop's own fold is authoritative; live events after it fold on top.
+        if let controls = CompanionChatControls(snapshot: snapshot["chatControls"]) { projection.controls = controls }
+        // The desktop's list stands even when the page of events doesn't reach back to commands_available.
+        if case .array? = snapshot["slashCommands"] { projection.slashCommands = CompanionSlashCommand.list(snapshot["slashCommands"]) }
+        projection.applyQueueSnapshot(snapshot)
+        projection.status = status(snapshot["state"]?.string)
+        return projection
+    }
+
+    /// Replays every event loaded so far from a saved session, also off the main thread: each earlier page replays them all.
+    @concurrent static func replayingSaved(_ events: [Int64: AnnexJSON], settlingQueue: Bool) async -> Self {
+        var projection = Self()
+        // Saved sessions may predate queue_state; preserve their original turn-boundary rendering.
+        projection.allowsHistoricalQueueInference = true
+        for (_, event) in events.sorted(by: { $0.key < $1.key }) { projection.apply(event) }
+        // Settle after replay, so turn boundaries and late delivery acknowledgments can still clear a row
+        // before it is marked unknown.
+        if settlingQueue { projection.settleQueuedMessages() }
+        return projection
+    }
+
+    /// Keeps the command ids this phone matched to its own messages, for echoes that don't carry one.
+    mutating func restoreCommandIDs(_ ids: [String: String]) {
+        commandIDsByMessage = ids
+        for (messageID, commandID) in ids {
+            guard let index = itemIndices["message:\(messageID)"], case .message(var message) = items[index],
+                  message.role == .user, message.clientCommandID == nil else { continue }
+            message.clientCommandID = commandID
+            items[index] = .message(message)
+        }
+    }
+
     mutating func apply(_ event: AnnexJSON, allowOlderPending: Bool = false) {
         guard let session = event["sessionId"]?.string,
               let sequence = event["seq"]?.integer, let type = event["type"]?.string else { return }
         if sessionID != session {
             if sessionID != nil { commandIDsByMessage = [:] }
-            sessionID = session; lastSequence = 0; items = []; itemIndices = [:]; capabilities = []; model = nil; turnStartedAt = nil; contextUsage = nil
+            sessionID = session; lastSequence = 0; items = []; itemIndices = [:]; streamingItemIDs = []; capabilities = []; model = nil; turnStartedAt = nil; contextUsage = nil
             self.session = .init()
             queueStateSequence = 0; queuedMessageIDs = []; queueRemovalSupported = false
             queuedContentParts = [:]
@@ -416,6 +472,7 @@ struct CompanionChatProjector {
         upsert(item); return item
     }
     mutating func upsert(_ item: CompanionTimelineItem) {
+        if case .message(let message) = item, message.isStreaming { streamingItemIDs.insert(item.id) }
         if let index = itemIndices[item.id] { items[index] = item }
         else { itemIndices[item.id] = items.count; items.append(item) }
     }
@@ -449,9 +506,12 @@ struct CompanionChatProjector {
         capabilities = []; turnStartedAt = nil; finishStreams()
     }
     private mutating func finishStreams() {
-        for index in items.indices {
-            if case .message(var message) = items[index], message.isStreaming { message.isStreaming = false; items[index] = .message(message) }
+        for id in streamingItemIDs {
+            if let index = itemIndices[id], case .message(var message) = items[index], message.isStreaming {
+                message.isStreaming = false; items[index] = .message(message)
+            }
         }
+        streamingItemIDs = []
     }
     /// The desktop reports chat agents as `running` for their whole session; what they're doing is in
     /// `detailedStatus.state` (`idle`, `working`, `needs_permission`, `tool_error`). Follows the desktop's
@@ -564,7 +624,7 @@ extension Optional where Wrapped == AnnexJSON {
     nonisolated var boolValue: Bool { if case .bool(let value) = self { value } else { false } }
 }
 extension AnnexJSON {
-    var displayText: String {
+    nonisolated var displayText: String {
         if let string { return string }
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         return (try? encoder.encode(self)).flatMap { String(data: $0, encoding: .utf8) } ?? ""

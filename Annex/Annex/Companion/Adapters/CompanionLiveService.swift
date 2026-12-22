@@ -441,32 +441,17 @@ import ClubhouseTransport
             do {
                 let snapshot = try await transport.read(.chat(agentID: target.agentID))
                 guard historyGenerations[target] == generation, projectionOrder[target.hostID]?.token == hostToken else { throw CancellationError() }
-                var projection = CompanionChatProjector()
-                // A dead transcript describes its own queue era; today's host capability cannot govern its fallback.
-                projection.allowsHistoricalQueueInference = snapshot["readOnly"].boolValue
-                projection.sessionID = snapshot["sessionId"]?.string
-                // Queue kind must be known before replaying turn_started from a snapshot tail.
-                if let caps = snapshot["capabilities"], caps != .null { projection.updateCapabilities(caps) }
-                if projection.sessionID == projections[target]?.sessionID {
-                    projection.commandIDsByMessage = projections[target]?.commandIDsByMessage ?? [:]
+                var projection = await CompanionChatProjector.replaying(snapshot)
+                // The replay is a second wait. A newer load, a reconnect or a cancellation during it wins, as during the read;
+                // live events kept going to the buffer.
+                guard historyGenerations[target] == generation, projectionOrder[target.hostID]?.token == hostToken else { throw CancellationError() }
+                try Task.checkCancellation()
+                if snapshot["sessionId"]?.string == projections[target]?.sessionID {
+                    projection.restoreCommandIDs(projections[target]?.commandIDsByMessage ?? [:])
                 }
-                for event in snapshot["events"].arrayValue where projection.sessionID == nil || event["sessionId"]?.string == projection.sessionID { projection.apply(event) }
-                if projection.sessionID == nil { projection.sessionID = snapshot["sessionId"]?.string }
-                for event in snapshot["pendingPermissions"].arrayValue + snapshot["pendingQuestions"].arrayValue where projection.sessionID == nil || event["sessionId"]?.string == projection.sessionID {
-                    projection.apply(event, allowOlderPending: true)
+                if case .object? = snapshot["chatControls"], let previous = projections[target], previous.sessionID == projection.sessionID {
+                    projection.controls.awaitingEfforts = previous.controls.awaitingEfforts && projection.effortsSequence <= previous.effortsSequence
                 }
-                if let caps = snapshot["capabilities"], caps != .null { projection.updateCapabilities(caps) }
-                // The desktop's own fold is authoritative; live events after it fold on top.
-                if var controls = CompanionChatControls(snapshot: snapshot["chatControls"]) {
-                    if let previous = projections[target], previous.sessionID == projection.sessionID {
-                        controls.awaitingEfforts = previous.controls.awaitingEfforts && projection.effortsSequence <= previous.effortsSequence
-                    }
-                    projection.controls = controls
-                }
-                // The desktop's list stands even when the page of events doesn't reach back to commands_available.
-                if case .array? = snapshot["slashCommands"] { projection.slashCommands = CompanionSlashCommand.list(snapshot["slashCommands"]) }
-                projection.applyQueueSnapshot(snapshot)
-                projection.status = CompanionChatProjector.status(snapshot["state"]?.string)
                 let isReadOnly = snapshot["readOnly"].boolValue || snapshot["sessionId"] == .null
                 if isReadOnly {
                     projection.capabilities = snapshot["canStart"].boolValue && capabilities[target.hostID]?.commands.contains("agent.start") == true ? [.chat, .wake] : []
