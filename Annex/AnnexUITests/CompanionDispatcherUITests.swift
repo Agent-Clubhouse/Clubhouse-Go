@@ -222,14 +222,6 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         add(attachment)
     }
 
-    private func visibleText(_ app: XCUIApplication) throws -> [String] {
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = false
-        try VNImageRequestHandler(cgImage: XCTUnwrap(app.screenshot().image.cgImage)).perform([request])
-        return try XCTUnwrap(request.results).compactMap { $0.topCandidates(1).first?.string }
-    }
-
     func testPinnedRowOpensTheDispatchersChatAndSettings() {
         let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-dispatch"])
         XCTAssertTrue(app.navigationBars["Dispatcher"].waitForExistence(timeout: 15), "The fixture restores Dispatch")

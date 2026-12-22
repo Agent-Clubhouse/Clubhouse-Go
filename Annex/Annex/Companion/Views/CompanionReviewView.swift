@@ -69,7 +69,6 @@ struct CompanionReviewView: View {
     @State private var filters: CompanionReviewFilters
     @State private var selection: CompanionTarget?
     @State private var settingsTarget: CompanionTarget?
-    @Environment(\.dismiss) private var dismiss
 
     init(store: CompanionStore, launch: CompanionReviewLaunch, theme: @escaping (CompanionTarget) -> CompanionDesktopTheme,
          onOpen: @escaping (CompanionTarget) -> Void) {
