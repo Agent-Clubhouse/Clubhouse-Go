@@ -211,15 +211,7 @@ enum CompanionMarkdownFileImageDecoder {
     static func decode(_ data: Data) async throws -> UIImage {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let type = CGImageSourceGetType(source) as String?, ["public.png", "public.jpeg", "com.compuserve.gif", "org.webmproject.webp"].contains(type),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? Int,
-              let height = properties[kCGImagePropertyPixelHeight] as? Int,
-              width > 0, height > 0, width <= 64 * 1024 * 1024 / height,
-              let bitmap = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceThumbnailMaxPixelSize: 2048,
-                kCGImageSourceCreateThumbnailWithTransform: true
-              ] as CFDictionary) else { throw CompanionServiceError.unavailable("This image cannot be decoded safely.") }
+              let bitmap = CompanionImageThumbnail.downsampled(source, maxPixelSize: 2048) else { throw CompanionServiceError.unavailable("This image cannot be decoded safely.") }
         if CompanionAnimatedImage.isAnimated(data),
            let animated = await Task.detached(priority: .userInitiated, operation: { CompanionAnimatedImage.decode(data, maxPixelSize: 2048) }).value {
             return animated

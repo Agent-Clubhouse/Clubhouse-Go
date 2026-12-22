@@ -1,15 +1,8 @@
 import SwiftUI
 import ClubhouseTransport
 
-private struct CompanionTelemetryScreenKey: EnvironmentKey {
-    static let defaultValue: AnnexUIAction.Screen? = nil
-}
-
 extension EnvironmentValues {
-    var companionTelemetryScreen: AnnexUIAction.Screen? {
-        get { self[CompanionTelemetryScreenKey.self] }
-        set { self[CompanionTelemetryScreenKey.self] = newValue }
-    }
+    @Entry var companionTelemetryScreen: AnnexUIAction.Screen? = nil
 }
 
 extension View {

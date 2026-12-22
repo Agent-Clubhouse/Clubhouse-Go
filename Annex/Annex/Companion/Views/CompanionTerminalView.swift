@@ -28,15 +28,8 @@ struct CompanionTerminalAction: Equatable {
     }
 }
 
-private struct CompanionTerminalActionKey: EnvironmentKey {
-    static let defaultValue: CompanionTerminalAction? = nil
-}
-
 extension EnvironmentValues {
-    var companionTerminal: CompanionTerminalAction? {
-        get { self[CompanionTerminalActionKey.self] }
-        set { self[CompanionTerminalActionKey.self] = newValue }
-    }
+    @Entry var companionTerminal: CompanionTerminalAction? = nil
 }
 
 /// "Terminal" in a menu: a shell at the project root, or in the agent's worktree. Hidden when the desktop has no terminals.

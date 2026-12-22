@@ -140,7 +140,7 @@ struct CompanionChatControlsBar: View, Equatable {
     }
 
     private var contextValue: String? {
-        contextTokens.map { $0.formatted(.number.notation(.compactName)).lowercased() }
+        contextTokens.map(CompanionContextUsage.tokenLabel)
             ?? contextWindow?.selectedLabel
     }
 

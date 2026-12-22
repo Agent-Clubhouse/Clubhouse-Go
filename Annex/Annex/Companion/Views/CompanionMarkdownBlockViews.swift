@@ -13,15 +13,8 @@ struct CompanionMarkdownBlockPresenter: Equatable {
     }
 }
 
-private struct CompanionMarkdownBlockPresenterKey: EnvironmentKey {
-    static let defaultValue: CompanionMarkdownBlockPresenter? = nil
-}
-
 extension EnvironmentValues {
-    var companionMarkdownBlockPresenter: CompanionMarkdownBlockPresenter? {
-        get { self[CompanionMarkdownBlockPresenterKey.self] }
-        set { self[CompanionMarkdownBlockPresenterKey.self] = newValue }
-    }
+    @Entry var companionMarkdownBlockPresenter: CompanionMarkdownBlockPresenter? = nil
 }
 
 extension View {

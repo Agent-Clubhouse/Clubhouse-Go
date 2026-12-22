@@ -442,6 +442,8 @@ struct CompanionContextUsage: Sendable, Equatable {
     var reportedAt: Date? = nil
     /// Rounded, capped at 100 (`chatUsage`). Nil without a window size.
     var percent: Int? { size > 0 ? min(100, Int((Double(used) / Double(size) * 100).rounded())) : nil }
+    /// A short token count, such as "128k".
+    static func tokenLabel(_ count: Int) -> String { count.formatted(.number.notation(.compactName)).lowercased() }
 }
 
 /// The desktop's `AgentDetailedStatus`: its state (`needs_permission`, `tool_error`…), message, tool and when it began.

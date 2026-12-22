@@ -258,8 +258,8 @@ struct CompanionHandoffsPage: View {
                 if let review = read.page.review {
                     Section("Computer transfer policy") {
                         LabeledContent("Files", value: "Up to \(review.limits.maxFiles)")
-                        LabeledContent("Total", value: ByteCountFormatter.string(fromByteCount: review.limits.totalBytes, countStyle: .file))
-                        LabeledContent("Per file", value: ByteCountFormatter.string(fromByteCount: review.limits.perFileBytes, countStyle: .file))
+                        LabeledContent("Total", value: CompanionContent.byteLabel(review.limits.totalBytes))
+                        LabeledContent("Per file", value: CompanionContent.byteLabel(review.limits.perFileBytes))
                         Text("\(review.secretExceptionCount) saved secret exceptions. Review details on the computer.").foregroundStyle(.secondary)
                     }
                 }

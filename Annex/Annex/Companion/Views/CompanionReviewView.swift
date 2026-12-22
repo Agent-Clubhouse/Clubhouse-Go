@@ -30,16 +30,9 @@ struct CompanionOpenReviewAction: Equatable {
     }
 }
 
-private struct CompanionOpenReviewKey: EnvironmentKey {
-    static let defaultValue: CompanionOpenReviewAction? = nil
-}
-
 extension EnvironmentValues {
     /// Opens Review over the current tab. Nil where Review isn't offered.
-    var companionOpenReview: CompanionOpenReviewAction? {
-        get { self[CompanionOpenReviewKey.self] }
-        set { self[CompanionOpenReviewKey.self] = newValue }
-    }
+    @Entry var companionOpenReview: CompanionOpenReviewAction? = nil
 }
 
 /// The Review button for Home and Needs you.

@@ -60,7 +60,7 @@ struct CompanionFolderList<Destination: View>: View {
 
     static func detail(_ entry: CompanionFolderEntry) -> String {
         switch entry.kind {
-        case .file: entry.size.map { "File · " + ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) } ?? "File"
+        case .file: entry.size.map { "File · " + CompanionContent.byteLabel($0) } ?? "File"
         case .directory: "Folder"
         case .symlink: "Link"
         case .other: "Can't open on the device"
