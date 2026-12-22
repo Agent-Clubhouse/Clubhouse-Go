@@ -909,6 +909,13 @@ import Observation
         return nil
     }
 
+    /// Under memory pressure, frees the fetched images of chats that aren't open: up to 24 of 8 MiB each. An open
+    /// chat's images keep their own bytes, and reopening another chat reads its images again.
+    func purgeRemoteImages() {
+        remoteImages.removeAll()
+        remoteImageOrder.removeAll()
+    }
+
     /// A read from before recovery no longer owns the spinner or the conversation.
     /// Its HTTP completion may arrive later; the generation guard in load rejects it.
     private func retireHistoryLoads(hostID: String, includeStartupReads: Bool) {
