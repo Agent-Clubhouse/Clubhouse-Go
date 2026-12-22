@@ -97,9 +97,11 @@ public actor AnnexTransportRegistry {
     private let clock: AnnexClock
     /// Hosts whose saved record a route update is reading and writing back; other changes to that record wait.
     private var routeUpdates: Set<String> = []
-    /// Network-state saves in progress per host. They always write the latest state, so only other kinds of
-    /// change to the record wait for them.
+    /// Network-state saves in progress per host. Nothing waits for them: forgetting, re-pairing and moving
+    /// interrupt them, and a route update is put off until they end.
     private var networkSaves: [String: Int] = [:]
+    /// The latest routes reported during a network-state save, for the pairing they were reported by.
+    private var deferredRoutes: [String: (incarnation: UUID, reported: [AnnexEndpoint])] = [:]
     private var recordWaiters: [CheckedContinuation<Void, Never>] = []
     private var identities: [String: AnnexClientIdentity] = [:]
     /// Other addresses each desktop answers on, best first; the registration's endpoint is the current one.
@@ -222,7 +224,7 @@ public actor AnnexTransportRegistry {
     /// Writes a pairing and makes it current. Runs with the host reserved in busyHosts.
     private func commit(_ pending: PendingPairing) async throws -> Registration {
         let host = pending.registration.host
-        await waitForRecordWrites(hostID: host.hostID)
+        await waitForRouteUpdate(hostID: host.hostID)
         if pending.persistence == .persistent, let pairings, let record = pending.record {
             try await pairings.save(record)
         } else {
@@ -298,7 +300,7 @@ public actor AnnexTransportRegistry {
         revision = UUID()
         busyHosts.insert(hostID)
         defer { busyHosts.remove(hostID) }
-        await waitForRecordWrites(hostID: hostID)
+        await waitForRouteUpdate(hostID: hostID)
         let host = try TrustedAnnexHost(endpoint: endpoint, verifiedHostID: current.host.hostID, verifiedCertificatePin: current.host.certificatePin)
         // The old address stays known: it is the right one again back at home.
         let others = Self.merge([current.host.endpoint], alternates[hostID] ?? []).filter { !$0.sameAddress(as: endpoint) }
@@ -328,7 +330,11 @@ public actor AnnexTransportRegistry {
     /// re-pairing, moving or a network change either finishes first (and this stops) or runs after the save.
     /// `busyHosts` is not held: it would briefly hide the host, drop its network views and refuse a forget.
     private func learnRoutes(hostID: String, _ reported: [AnnexEndpoint], deferWhenLocked: Bool) async throws {
-        await waitForRecordWrites(hostID: hostID)
+        await waitForRouteUpdate(hostID: hostID)
+        if networkSaves[hostID] != nil {
+            if let registration = registrations[hostID] { deferredRoutes[hostID] = (registration.pairingIncarnation, reported) }
+            return
+        }
         routeUpdates.insert(hostID)
         defer { routeUpdates.remove(hostID); resumeRecordWaiters() }
         guard let registration = registrations[hostID], !busyHosts.contains(hostID) else { return }
@@ -351,19 +357,24 @@ public actor AnnexTransportRegistry {
         guard isCurrent() else { return }
         alternates[hostID] = after
     }
-    /// Changes waiting for another write of the same record; tests wait on it to order a race.
+    /// Changes waiting for a route update of the same record; tests wait on it to order a race.
     var recordWaiterCount: Int { recordWaiters.count }
     private func resumeRecordWaiters() {
         let waiters = recordWaiters
         recordWaiters.removeAll()
         for waiter in waiters { waiter.resume() }
     }
-    /// Before replacing, moving or removing a host's saved record: nothing in progress may write it afterwards.
-    /// Never called while holding a route update or network save, so waits cannot form a cycle.
-    private func waitForRecordWrites(hostID: String) async {
-        while routeUpdates.contains(hostID) || networkSaves[hostID] != nil {
-            await withCheckedContinuation { recordWaiters.append($0) }
-        }
+    /// Other writes and removals of a host's saved record wait for its route update, which loads and saves
+    /// without waiting for anything but the store. They never wait for a network-state save.
+    private func waitForRouteUpdate(hostID: String) async {
+        while routeUpdates.contains(hostID) { await withCheckedContinuation { recordWaiters.append($0) } }
+    }
+    /// The host's last network-state save ended: learn what was reported meanwhile. Best effort, like any
+    /// report; a failure is learned again from the next one.
+    private func learnDeferredRoutes(hostID: String) {
+        guard let deferred = deferredRoutes.removeValue(forKey: hostID),
+              registrations[hostID]?.pairingIncarnation == deferred.incarnation else { return }
+        Task { try? await learnRoutes(hostID: hostID, deferred.reported) }
     }
     /// Loads only already authorized saved pairings; never generates identity or
     /// migrates legacy trust-all credentials. Caller invokes connect explicitly.
@@ -528,6 +539,7 @@ public actor AnnexTransportRegistry {
         if let entry = deferredNetworkSyncs.removeValue(forKey: hostID) { foldOrphanedRemovals(entry.snapshot, from: entry.incarnation) }
         identities.removeValue(forKey: hostID)
         alternates.removeValue(forKey: hostID)
+        deferredRoutes.removeValue(forKey: hostID)
         introductionBackoff.removeValue(forKey: hostID)
     }
 
@@ -602,7 +614,7 @@ extension AnnexTransportRegistry {
     }
     private func removePairing(hostID: String, deferWhenLocked: Bool) async throws {
         guard let pairings else { return }
-        await waitForRecordWrites(hostID: hostID)
+        await waitForRouteUpdate(hostID: hostID)
         do { try await pairings.remove(hostID: hostID) }
         catch AnnexTransportError.persistenceFailed(errSecInteractionNotAllowed) where deferWhenLocked {
             throw LockedPairingStoreError()
@@ -1105,11 +1117,11 @@ extension AnnexTransportRegistry {
     /// Saves only for a desktop no other operation holds, checked before and after loading,
     /// so a concurrent removal or replacement can't have its record written back.
     private func saveNetworkState(for hostID: String, deferWhenLocked: Bool = false) async throws {
-        while routeUpdates.contains(hostID) { await withCheckedContinuation { recordWaiters.append($0) } }
+        await waitForRouteUpdate(hostID: hostID)
         networkSaves[hostID, default: 0] += 1
         defer {
             networkSaves[hostID] = networkSaves[hostID].flatMap { $0 > 1 ? $0 - 1 : nil }
-            resumeRecordWaiters()
+            if networkSaves[hostID] == nil { learnDeferredRoutes(hostID: hostID) }
         }
         let requestedRevision = revision
         guard networkAuthorized(hostID), pairings != nil,

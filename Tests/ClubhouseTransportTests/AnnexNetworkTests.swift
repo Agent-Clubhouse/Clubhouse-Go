@@ -1275,7 +1275,7 @@ private func twoDesktopNetwork(_ store: InvitationStore) async throws -> (AnnexT
     #expect(try await restored.restoreSaved().map(\.host.hostID) == [b.fingerprint])
 }
 
-@Test func networkViewDuringARepairCommitLeavesThatDesktopAlone() async throws {
+@Test(.timeLimit(.minutes(1))) func networkViewDuringARepairCommitLeavesThatDesktopAlone() async throws {
     let store = InvitationStore()
     let (registry, oldIO, a, b) = try await twoDesktopNetwork(store)
     let existing = try #require(await registry.all().first { $0.host.hostID == a.fingerprint })
@@ -1479,20 +1479,40 @@ func aNetworkViewDuringItsOwnHostsRouteUpdateKeepsBothChanges(heldAtLoad: Bool) 
     #expect(await store.record(b.fingerprint) == nil)
 }
 
-@Test func forgettingDuringANetworkSaveLeavesNoSavedRecord() async throws {
+@Test(.timeLimit(.minutes(1))) func forgettingDuringANetworkSaveLeavesNoSavedRecord() async throws {
     let store = InvitationStore()
     let (registry, _, a, b) = try await twoDesktopNetwork(store)
     await store.holdSave(b.fingerprint)
     let ended = removal(try await desktopC.get().fingerprint)
     let saving = Task { try await registry.reconcileNetwork(snapshot([a, b], removals: [ended]), from: a.fingerprint) }
     await store.entered.wait()
-    let forgetting = Task { try await registry.remove(hostID: b.fingerprint) }
-    await waitForRecordWaiter(registry)
-    #expect(try await store.record(b.fingerprint) != nil, "The removal waits for the save in progress")
+    // The removal completes without waiting for the save in progress, which then writes nothing more.
+    try await registry.remove(hostID: b.fingerprint)
+    #expect(try await store.record(b.fingerprint) == nil)
     await store.resume.release()
     _ = try await saving.value
-    try await forgetting.value
     #expect(try await store.record(b.fingerprint) == nil)
+    #expect(await registry.all().map(\.host.hostID) == [a.fingerprint])
+}
+
+@Test(.timeLimit(.minutes(1))) func routesReportedDuringANetworkSaveAreLearnedWhenItEnds() async throws {
+    let store = InvitationStore()
+    let (registry, _, a, b) = try await twoDesktopNetwork(store)
+    await store.holdSave(b.fingerprint)
+    let ended = removal(try await desktopC.get().fingerprint)
+    let saving = Task { try await registry.reconcileNetwork(snapshot([a, b], removals: [ended]), from: a.fingerprint) }
+    await store.entered.wait()
+    // Returns at once: a network view being applied also reports routes and must never wait on its own save.
+    try await registry.learnRoutes(hostID: b.fingerprint, [AnnexEndpoint.advertised(host: learnedRoute, port: 7432)])
+    #expect(await registry.routes(for: b.fingerprint).contains { $0.host == learnedRoute } == false)
+    await store.resume.release()
+    #expect(try await saving.value)
+    while await !registry.routes(for: b.fingerprint).contains(where: { $0.host == learnedRoute }) {
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    let saved = try #require(try await store.record(b.fingerprint))
+    #expect(saved.routes.contains { $0.host == learnedRoute })
+    #expect(saved.network?.removals == [ended])
 }
 
 // MARK: Introductions to a computer that is asleep (#1348)
