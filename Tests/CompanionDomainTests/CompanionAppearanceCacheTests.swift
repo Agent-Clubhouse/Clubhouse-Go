@@ -7,14 +7,16 @@ import Testing
     private func defaults() -> UserDefaults { UserDefaults(suiteName: "appearance-\(UUID())")! }
 
     @Test func coldLaunchRestoresOnlyAppearanceAndSeparatesDesktops() throws {
-        let defaults = self.defaults()
+        let name = "appearance-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
         let cache = CompanionAppearanceCache(defaults: defaults)
         var theme = CompanionDesktopTheme.clubhouse
         theme.name = "Sample blue"; theme.accent = .init(hex: "#2244dd")!
         let icon = CompanionIconReference.inline(host: "sample-a", kind: .agent, id: "agent", data: Data([1, 2, 3]))
         cache.remember(hostID: "sample-a", theme: theme, icons: .init(agents: ["agent": icon]))
         cache.remember(hostID: "sample-b", theme: .clubhouse, icons: .init())
-        let restored = CompanionAppearanceCache(defaults: defaults).read()
+        let restored = CompanionAppearanceCache(defaults: try #require(UserDefaults(suiteName: name))).read()
         #expect(restored["sample-a"]?.theme == theme)
         #expect(restored["sample-a"]?.icons.agents["agent"] == icon)
         #expect(restored["sample-b"]?.icons.agents.isEmpty == true)
@@ -42,15 +44,17 @@ import Testing
         #expect(cache.read().isEmpty)
     }
 
-    @Test func preferencesRestoreThemeBeforeAnyHostReportAndForgetRemovedPairings() {
-        let defaults = self.defaults()
+    @Test func preferencesRestoreThemeBeforeAnyHostReportAndForgetRemovedPairings() throws {
+        let name = "appearance-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
         let cache = CompanionAppearanceCache(defaults: defaults)
         var theme = CompanionDesktopTheme.clubhouse; theme.id = "sample-cached"
         cache.remember(hostID: "sample", theme: theme, icons: .init())
         let preferences = CompanionPreferences(defaults: defaults, systemDeviceName: "Sample phone")
         preferences.lastTab = .dispatcher; preferences.lastDispatcherHostID = "sample"
         #expect(preferences.sharedTheme(hosts: []).id == "sample-cached")
-        let relaunched = CompanionPreferences(defaults: defaults, systemDeviceName: "Sample phone")
+        let relaunched = CompanionPreferences(defaults: try #require(UserDefaults(suiteName: name)), systemDeviceName: "Sample phone")
         #expect(relaunched.sharedTheme(hosts: []).id == "sample-cached")
         relaunched.retainAppearance(on: [])
         #expect(relaunched.cachedAppearances.isEmpty)
@@ -116,7 +120,9 @@ import Testing
     }
 
     @Test func rePairInvalidatesRetainedNavigationAndHydratedServiceBeforeAnyFreshSnapshot() async throws {
-        let defaults = self.defaults()
+        let name = "appearance-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
         let cache = CompanionAppearanceCache(defaults: defaults)
         let hostID = LiveServiceHarness.hostID
         var seed = CompanionPreviewService.hosts(now: .now, dispatcher: true)[0]
@@ -165,7 +171,7 @@ import Testing
         #expect(current.target == desktop.target && current.displayName == desktop.displayName)
         #expect(current.icon == nil && current.color == nil && current.emoji == nil)
         #expect(harness.host?.theme == nil)
-        let fresh = CompanionPreferences(defaults: defaults, systemDeviceName: "Sample phone")
+        let fresh = CompanionPreferences(defaults: try #require(UserDefaults(suiteName: name)), systemDeviceName: "Sample phone")
         #expect(fresh.cachedAppearances[hostID] == nil)
         let reloaded = try #require(fresh.dispatcherDesktops?.first { $0.id == hostID })
         #expect(reloaded.target == desktop.target && reloaded.displayName == desktop.displayName)
@@ -273,8 +279,9 @@ import Testing
         defaults.set(Data(repeating: 0, count: CompanionAppearanceCache.byteLimit + 1), forKey: CompanionAppearanceCache.key)
         #expect(ownCache.storedData == nil && ownCache.read().isEmpty)
         let entry = CompanionHostAppearance(theme: .clubhouse, icons: .init(), updatedAt: .now)
-        defaults.set(try JSONEncoder().encode(Dictionary(uniqueKeysWithValues: (0..<17).map { ("host-\($0)", entry) })), forKey: CompanionAppearanceCache.key)
-        #expect(ownCache.read().isEmpty)
+        let crowded = self.defaults()
+        crowded.set(try JSONEncoder().encode(Dictionary(uniqueKeysWithValues: (0..<17).map { ("host-\($0)", entry) })), forKey: CompanionAppearanceCache.key)
+        #expect(CompanionAppearanceCache(defaults: crowded).read().isEmpty)
         for invalid in ["", String(repeating: "a", count: 257)] { cache.remember(hostID: invalid, theme: .clubhouse, icons: .init()) }
         var theme = CompanionDesktopTheme.clubhouse
         theme.gradient = Array(repeating: .white, count: 17)
@@ -303,7 +310,9 @@ import Testing
     }
 
     @Test func rePairClearsOnlyThatDesktopsAppearanceAndPreservesNavigationIdentity() throws {
-        let defaults = self.defaults()
+        let name = "appearance-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
         let cache = CompanionAppearanceCache(defaults: defaults)
         var first = CompanionPreviewService.hosts(now: .now, dispatcher: true)[0]
         let target = try #require(first.dispatcherAgent?.id)
@@ -329,7 +338,7 @@ import Testing
         #expect(preferences.cachedAppearances[first.id] == nil)
         #expect(preferences.cachedAppearances[other.id] == beforeOther)
         #expect(preferences.dispatcherDesktops?.last == otherDesktop)
-        let relaunched = CompanionPreferences(defaults: defaults, systemDeviceName: "Sample phone")
+        let relaunched = CompanionPreferences(defaults: try #require(UserDefaults(suiteName: name)), systemDeviceName: "Sample phone")
         #expect(relaunched.dispatcherDesktops?.first == cleared)
         #expect(relaunched.dispatcherDesktops?.last == otherDesktop)
         #expect(relaunched.cachedAppearances[first.id] == nil)
@@ -363,5 +372,99 @@ import Testing
         let disabled = CompanionAppearanceCache()
         disabled.remember(hostID: "sample", theme: .clubhouse, icons: .init())
         #expect(disabled.read().isEmpty)
+    }
+
+    @Test func identicalRememberNeitherReadsNorWritesDefaults() throws {
+        let name = "appearance-\(UUID())"
+        let defaults = try #require(CountingDefaults(suiteName: name))
+        let cache = CompanionAppearanceCache(defaults: defaults)
+        let icon = CompanionIconReference.inline(host: "a", kind: .agent, id: "agent", data: Data([1]))
+        let icons = CompanionIconCatalog(agents: ["agent": icon])
+        cache.remember(hostID: "a", theme: .clubhouse, icons: icons)
+        #expect(defaults.reads > 0 && defaults.writes == 1)
+        defaults.reset()
+        cache.remember(hostID: "a", theme: .clubhouse, icons: icons)
+        CompanionAppearanceCache(defaults: defaults).remember(hostID: "a", theme: .clubhouse, icons: icons)
+        #expect(cache.read()["a"]?.icons == icons)
+        #expect(defaults.reads == 0 && defaults.writes == 0)
+
+        // A cold start reads the saved copy once, then repeats of it are just as free.
+        let reopened = try #require(CountingDefaults(suiteName: name))
+        let cold = CompanionAppearanceCache(defaults: reopened)
+        cold.remember(hostID: "a", theme: .clubhouse, icons: icons)
+        #expect(reopened.reads > 0 && reopened.writes == 0)
+        reopened.reset()
+        cold.remember(hostID: "a", theme: .clubhouse, icons: icons)
+        #expect(reopened.reads == 0 && reopened.writes == 0)
+    }
+
+    @Test func forgottenHostsStayForgottenAcrossLaterWritesAndColdStart() throws {
+        let name = "appearance-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defaults.set(Data("broken".utf8), forKey: CompanionAppearanceCache.key)
+        let cache = CompanionAppearanceCache(defaults: defaults)
+        #expect(cache.read().isEmpty)
+        for host in ["a", "b", "c"] { cache.remember(hostID: host, theme: .clubhouse, icons: .init()) }
+        func saved() throws -> Set<String> {
+            let reopened = try #require(UserDefaults(suiteName: name))
+            return Set(CompanionAppearanceCache(defaults: reopened).read().keys)
+        }
+        #expect(try saved() == ["a", "b", "c"])
+        cache.remove(hostID: "a")
+        cache.retain(hostIDs: ["b"])
+        var theme = CompanionDesktopTheme.clubhouse; theme.id = "changed"
+        cache.remember(hostID: "b", theme: theme, icons: .init())
+        #expect(Set(cache.read().keys) == ["b"])
+        #expect(try saved() == ["b"])
+        // A snapshot that arrives after the forget saves that host afresh, as before.
+        cache.remember(hostID: "a", theme: .clubhouse, icons: .init())
+        #expect(Set(cache.read().keys) == ["a", "b"])
+        #expect(try saved() == ["a", "b"])
+    }
+
+    @Test func preferencesRefreshNeverDecodesSavedAppearanceAgain() throws {
+        let defaults = try #require(CountingDefaults(suiteName: "appearance-\(UUID())"))
+        let preferences = CompanionPreferences(defaults: defaults, systemDeviceName: "Sample phone")
+        let cache = preferences.appearanceCache
+        cache.remember(hostID: "a", theme: .clubhouse, icons: .init())
+        defaults.reset()
+        preferences.refreshAppearanceCache()
+        #expect(preferences.cachedAppearances["a"]?.theme == .clubhouse)
+        let revision = cache.revision
+        cache.remember(hostID: "a", theme: .clubhouse, icons: .init())
+        preferences.refreshAppearanceCache()
+        #expect(cache.revision == revision)
+        #expect(defaults.reads == 0 && defaults.writes == 0)
+        preferences.clearAppearance(hostID: "a")
+        #expect(preferences.cachedAppearances.isEmpty)
+        #expect(preferences.clearedAppearanceHostIDs == ["a"])
+        cache.remember(hostID: "a", theme: .clubhouse, icons: .init())
+        preferences.refreshAppearanceCache()
+        #expect(preferences.cachedAppearances["a"] != nil)
+        #expect(preferences.clearedAppearanceHostIDs.isEmpty)
+        #expect(defaults.reads == 0 && defaults.writes == 2)
+    }
+}
+
+/// Counts access to the appearance key only; other preferences are not under test.
+private final class CountingDefaults: UserDefaults, @unchecked Sendable {
+    private(set) var reads = 0
+    private(set) var writes = 0
+    func reset() { reads = 0; writes = 0 }
+    override func object(forKey defaultName: String) -> Any? {
+        if defaultName == "companion.appearance.v1" { reads += 1 }
+        return super.object(forKey: defaultName)
+    }
+    override func data(forKey defaultName: String) -> Data? {
+        if defaultName == "companion.appearance.v1" { reads += 1 }
+        return super.data(forKey: defaultName)
+    }
+    override func set(_ value: Any?, forKey defaultName: String) {
+        if defaultName == "companion.appearance.v1" { writes += 1 }
+        super.set(value, forKey: defaultName)
+    }
+    override func removeObject(forKey defaultName: String) {
+        if defaultName == "companion.appearance.v1" { writes += 1 }
+        super.removeObject(forKey: defaultName)
     }
 }

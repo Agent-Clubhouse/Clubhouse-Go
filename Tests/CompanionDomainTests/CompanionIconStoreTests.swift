@@ -240,7 +240,7 @@ import Testing
         let duplicate = Task { await store.image(for: key(), points: 32) }
         let second = Task { await store.image(for: key("two"), points: 32) }
         let third = Task { await store.image(for: key("three"), points: 32) }
-        try await wait { await fetcher.calls == 2 }
+        try await waitUntil { await fetcher.calls == 2 }
         first.cancel()
         await fetcher.release()
         #expect(await first.value == nil)
@@ -259,11 +259,11 @@ import Testing
         let store = CompanionIconStore(directory: root)
         await store.setFetcher(for: "desktop") { key, _ in try await fetcher.fetchDelayed(version: key.version) }
         let first = Task { await store.image(for: key(), points: 32) }
-        try await wait { await fetcher.calls == 1 }
+        try await waitUntil { await fetcher.calls == 1 }
         first.cancel()
         #expect(await first.value == nil)
         let second = Task { await store.image(for: key("two"), points: 32) }
-        try await wait { await fetcher.calls == 2 }
+        try await waitUntil { await fetcher.calls == 2 }
         await store.remove(host: "desktop")
         await fetcher.release()
         #expect(await second.value == nil)
@@ -308,10 +308,6 @@ import Testing
     }
 
 
-    private func wait(_ condition: () async -> Bool) async throws {
-        for _ in 0..<1000 { if await condition() { return }; try await Task.sleep(for: .milliseconds(2)) }
-        Issue.record("Condition timed out")
-    }
     private final class Clock: @unchecked Sendable {
         private let lock = NSLock(); private var value = Date(timeIntervalSince1970: 0)
         var now: Date { lock.withLock { value } }

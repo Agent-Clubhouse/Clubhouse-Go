@@ -395,14 +395,9 @@ struct AnnexReadRouteRecord: Sendable, Equatable {
         service.remove(hostID: Self.hostID)
     }
 
-    /// Short polling for asynchronous event handling; fails the test after about five seconds.
+
     func waitUntil(_ condition: () async -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
-        for _ in 0..<1000 {
-            if await condition() { return }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        Issue.record("Timed out waiting for fixture condition", sourceLocation: sourceLocation)
-        throw AnnexTransportError.disconnected
+        try await CompanionDomainTests.waitUntil(sourceLocation: sourceLocation, condition)
     }
 
     /// Emits a resync and waits for the catalog refresh it schedules, so new capabilities apply.

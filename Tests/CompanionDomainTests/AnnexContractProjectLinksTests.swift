@@ -45,14 +45,6 @@ import Testing
         #expect(store.projectEntries.allSatisfy { !$0.isLinked })
     }
 
-    private func waitUntil(_ condition: () -> Bool) async throws {
-        for _ in 0..<400 {
-            if condition() { return }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        Issue.record("Timed out waiting for linked-project fixture")
-        throw AnnexTransportError.disconnected
-    }
 }
 
 @Suite @MainActor struct AnnexContractLinkedProjectStateTests {
