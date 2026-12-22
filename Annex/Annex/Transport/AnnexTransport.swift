@@ -1218,6 +1218,8 @@ public actor AnnexTransport: AnnexTransporting {
             return true
         case .finished(let resumption):
             endResumeExchange()
+            // A capability read refused meanwhile withdrew the run this continues.
+            guard exchange.socketSurvived || resumeBase?.capabilities.epoch == resumption.epoch else { throw AnnexTransportError.disconnected }
             finishResume(resumption, cursor: exchange.cursor, generation: current)
             return true
         case .snapshotFollows(let epoch):

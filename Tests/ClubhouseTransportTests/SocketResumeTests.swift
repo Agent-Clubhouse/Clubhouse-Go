@@ -166,7 +166,8 @@ private actor SyncIO: AnnexIO {
         #expect(resumption(seen) == nil)
         #expect(await f.io.query(1) == ["client": "mobile"])
         #expect(await f.io.count("/capabilities") == 2)
-        #expect(await f.io.sockets[0].sent("client:backgrounding").isEmpty && f.io.sockets[0].sent("client:foreground").isEmpty)
+        #expect(await f.io.sockets[0].sent("client:backgrounding").isEmpty)
+        #expect(await f.io.sockets[0].sent("client:foreground").isEmpty)
         await f.transport.disconnect()
     }
 
@@ -202,7 +203,9 @@ private actor SyncIO: AnnexIO {
         #expect(!seen.contains(where: isResync))
         let query = await f.io.query(1)
         #expect(query == ["client": "mobile", "sinceSeq": "100", "epoch": "ep_1", "sessionId": session, "capsHash": "caps-ep_1"])
-        #expect(await f.io.upgrades[1].value(forHTTPHeaderField: "Authorization") == f.io.upgrades[0].value(forHTTPHeaderField: "Authorization"))
+        let upgrades = await f.io.upgrades
+        #expect(upgrades[0].value(forHTTPHeaderField: "Authorization") != nil)
+        #expect(upgrades[1].value(forHTTPHeaderField: "Authorization") == upgrades[0].value(forHTTPHeaderField: "Authorization"))
         #expect(await f.io.requests.count == reads, "No identity, capability or catalog read")
         #expect(await f.io.sockets[1].sent("mobile:replay").isEmpty)
         let live = try await f.through { if case .message = $0 { true } else { false } }
@@ -254,7 +257,8 @@ private actor SyncIO: AnnexIO {
         #expect(resumption(seen) == nil && seen.contains(where: isResync))
         guard case .message(let snapshot)? = seen.last else { return }
         #expect(snapshot.controlEpoch == "ep_2")
-        #expect(await f.io.sockets.count == 2 && f.io.count("/capabilities") == 2)
+        #expect(await f.io.sockets.count == 2)
+        #expect(await f.io.count("/capabilities") == 2)
         await f.transport.disconnect()
     }
 
