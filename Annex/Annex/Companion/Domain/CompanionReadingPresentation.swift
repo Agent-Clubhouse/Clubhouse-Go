@@ -23,46 +23,20 @@ struct CompanionReadingOpening: Equatable, Sendable {
     }
 }
 
-enum CompanionAssistantNavigation {
-    static func targets(in entries: [CompanionTimelineEntry]) -> [String] {
-        var seen: Set<String> = []
-        return entries.compactMap { entry in
+extension CompanionTimelineEntry {
+    /// Whether the transcript has a question or a visible reply from the main agent. Stops at the first one.
+    static func hasReply(in entries: [CompanionTimelineEntry]) -> Bool {
+        entries.contains { entry in
             let message: CompanionMessage
             switch entry {
-            case .row(.item(.question)), .row(.desktopQuestions): return entry.id
+            case .row(.item(.question)), .row(.desktopQuestions): return true
             case .row(.item(.message(let value))), .slice(let value, _): message = value
-            default: return nil
+            default: return false
             }
-            // A long reply has an entry per slice; read its text once, and only as far as its first visible character.
-            guard message.isUserFacingAssistant, case .you = message.display, !seen.contains(message.id),
-                  CompanionMessageRouting.stripTaskMarker(message.text).unicodeScalars
-                    .contains(where: { !CharacterSet.whitespacesAndNewlines.contains($0) }),
-                  seen.insert(message.id).inserted else { return nil }
-            return entry.id
+            guard message.isUserFacingAssistant, case .you = message.display else { return false }
+            return CompanionMessageRouting.stripTaskMarker(message.text).unicodeScalars
+                .contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
         }
-    }
-    static func destination(in targets: [String], frames: [String: ClosedRange<Double>], viewportTop: Double, forward: Bool) -> String? {
-        if forward { return targets.first { (frames[$0]?.lowerBound ?? -.infinity) > viewportTop + 1 } }
-        return targets.last { (frames[$0]?.lowerBound ?? .infinity) < viewportTop - 1 }
-    }
-
-    static func nextDestination(in targets: [String], frames: [String: ClosedRange<Double>], metrics: CompanionScrollMetrics) -> String? {
-        guard !metrics.isAtTrueBottom,
-              let id = destination(in: targets, frames: frames, viewportTop: metrics.normalizedOffset, forward: true),
-              let frame = frames[id] else { return nil }
-        let visibleBottom = metrics.normalizedOffset + max(0, metrics.containerHeight - metrics.topInset - metrics.bottomInset)
-        let destinationOffset = min(max(0, frame.lowerBound), metrics.maximumOffset)
-        guard frame.upperBound > visibleBottom + 1, abs(destinationOffset - metrics.normalizedOffset) > 1 else { return nil }
-        return id
-    }
-
-    static func previous(in targets: [String], before current: String?) -> String? {
-        guard let current, let index = targets.firstIndex(of: current) else { return targets.last }
-        return index > 0 ? targets[index - 1] : nil
-    }
-    static func next(in targets: [String], after current: String?) -> String? {
-        guard let current, let index = targets.firstIndex(of: current) else { return nil }
-        return index + 1 < targets.count ? targets[index + 1] : nil
     }
 }
 #endif
