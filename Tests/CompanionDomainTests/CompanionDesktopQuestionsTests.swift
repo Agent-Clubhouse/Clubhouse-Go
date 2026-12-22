@@ -76,21 +76,9 @@ import Testing
         #expect(CompanionTimelineEntry.jumpTarget(for: "question:later", in: window.entries)?.id == "question:first")
     }
 
-    @Test func desktopOnlyTranscriptKeepsLatestAndEndClearanceInputs() {
-        let single = CompanionTimelineEntry.entries(for: [.item(.question(first))])
-        let grouped = entries([.question(first), .question(later)])
-        let originalStops = CompanionAssistantNavigation.targets(in: single)
-        let groupedStops = CompanionAssistantNavigation.targets(in: grouped)
-        #expect(groupedStops == originalStops)
-        #expect(!groupedStops.isEmpty, "The existing end-clearance predicate sees a real question stop")
-        for follows in [false, true] {
-            for offset in [0.0, 500.0] {
-                let metrics = CompanionScrollMetrics(offset: offset, contentHeight: 1_000, containerHeight: 500, topInset: 0, bottomInset: 0)
-                let latest = CompanionReadingPosition(followsLatest: follows).showsLatestButton(metrics)
-                #expect(latest == (!follows && offset < 500))
-                #expect((!groupedStops.isEmpty || latest) == (!originalStops.isEmpty || latest))
-            }
-        }
+    @Test func desktopOnlyTranscriptKeepsItsEndClearance() {
+        #expect(CompanionTimelineEntry.hasReply(in: CompanionTimelineEntry.entries(for: [.item(.question(first))])))
+        #expect(CompanionTimelineEntry.hasReply(in: entries([.question(first), .question(later)])))
     }
 
     @Test func missingDesktopNameUsesHonestFallback() throws {
