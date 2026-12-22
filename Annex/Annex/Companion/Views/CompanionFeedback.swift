@@ -57,30 +57,30 @@ import ClubhouseTransport
         try? FramebriarSession.adopt(source.instanceID.uuidString.lowercased())
     }
     /// Synchronous bounded memory snapshot, independent of enrollment/access/export at send time.
-    /// Annex owns the closed vocabulary; the SDK independently sanitizes and sizes its wire contract.
+    /// Annex owns the closed vocabulary; the SDK independently sanitizes, sizes and trims its wire contract.
     static func diagnosticsSnapshot(from source: AnnexTelemetry = .shared, now: Date = Date()) -> FeedbackDiagnostics {
-        let captured = AnnexFeedbackDiagnostics.capture(from: source, now: now)
-        let dates = ISO8601DateFormatter()
-        dates.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        switch captured.state {
-        case .none: return .none(reason: captured.reason == .no_provider ? FeedbackDiagnostics.Reason.noProvider : FeedbackDiagnostics.Reason.empty, at: now)
-        case .unavailable, .left_out: return .unavailable(reason: FeedbackDiagnostics.Reason.invalid, at: now)
-        case .attached:
-            guard let start = dates.date(from: captured.windowStart), let end = dates.date(from: captured.windowEnd) else {
-                return .unavailable(reason: FeedbackDiagnostics.Reason.invalid, at: now)
-            }
-            var entries: [FeedbackDiagnostics.Entry] = []
-            for entry in captured.entries {
-                guard let at = dates.date(from: entry.at), let level = FeedbackDiagnostics.Level(rawValue: entry.level.rawValue) else {
-                    return .unavailable(reason: FeedbackDiagnostics.Reason.invalid, at: now)
-                }
-                entries.append(.init(at: at, level: level, ns: entry.ns, event: entry.event, attrs: entry.attrs.mapValues {
-                    switch $0 { case .string(let text): .string(text); case .number(let number): .number(number) }
-                }))
-            }
-            return FeedbackDiagnostics(windowStart: start, windowEnd: end, entries: entries,
-                                       dropped: captured.dropped, droppedAttrs: captured.droppedAttrs)
+        let snapshot = source.snapshot()
+        guard snapshot.enabled else { return .none(at: now) }
+        let start = now.addingTimeInterval(-300)
+        var droppedAttrs = 0
+        let entries = snapshot.records.compactMap { record -> FeedbackDiagnostics.Entry? in
+            // A long operation that finishes now is recent even if it began before this window.
+            let end = record.startedAt.addingTimeInterval(record.durationMs / 1000)
+            guard end >= start, end <= now else { return nil }
+            let fields = AnnexFeedbackDiagnostics.fields(of: record)
+            droppedAttrs += fields.dropped
+            var attrs = fields.numbers.mapValues(FeedbackDiagnostics.Value.number)
+            attrs.merge(fields.identifiers.mapValues(FeedbackDiagnostics.Value.string)) { $1 }
+            attrs["operation"] = .string(record.operation.rawValue)
+            attrs["durationMs"] = .number(record.durationMs)
+            attrs["traceId"] = .string(record.traceID)
+            attrs["spanId"] = .string(record.id)
+            if let failure = fields.failure { attrs["failure"] = .string(failure) }
+            let level: FeedbackDiagnostics.Level = switch fields.failure { case nil: .info; case "cancelled": .debug; default: .error }
+            return .init(at: end, level: level, ns: "annex", event: record.operation.rawValue, attrs: attrs)
         }
+        return FeedbackDiagnostics(windowStart: start, windowEnd: now, entries: entries,
+                                   dropped: snapshot.dropped, droppedAttrs: droppedAttrs)
     }
 
     /// The feedback model with enrollment-gated telemetry. If telemetry can't be configured, feedback still works without it.
