@@ -3364,6 +3364,9 @@ import Observation
             if homeDecisionItems[target] != nil { homeDecisionItems[target] = nil }
         } else if homeDecisionItems[target] != decisions {
             homeDecisionItems[target] = decisions
+        } else if !CompanionConversationState.sameDecisionText(homeDecisionItems[target] ?? [], decisions) {
+            // `@Observable` skips notifications for canonically equal values (Refs #1287).
+            withMutation(keyPath: \.homeDecisionItems) { homeDecisionItems[target] = decisions }
         }
     }
 

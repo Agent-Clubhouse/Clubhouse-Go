@@ -707,16 +707,27 @@ struct CompanionMessage: Identifiable, Sendable, Equatable {
     }
     var images: [CompanionMessageImage] = []
 
-    /// Exact raw UTF-8 comparison of message text and routed parts so canonically equivalent
-    /// but byte-distinct file targets (e.g. NFC vs NFD paths) never compare equal across
-    /// cached/equatable rows (#1229).
+    /// Exact raw UTF-8 comparison of displayed, copied and file-target text so canonically equivalent
+    /// but byte-distinct values (e.g. NFC vs NFD) never compare equal across cached/equatable rows
+    /// (#1229, #1287). Callers pair it with `==`.
     func hasRawEqualFileInputs(to other: Self) -> Bool {
         guard CompanionRawPath.sameUTF8(text, other.text),
-              routed.count == other.routed.count else { return false }
+              CompanionRawPath.sameUTF8(subagentID ?? "", other.subagentID ?? ""),
+              routed.count == other.routed.count,
+              images.count == other.images.count else { return false }
         for (lhs, rhs) in zip(routed, other.routed) {
-            guard CompanionRawPath.sameUTF8(lhs.text, rhs.text) else { return false }
+            guard CompanionRawPath.sameUTF8(lhs.text, rhs.text),
+                  CompanionRawPath.sameUTF8(lhs.sender?.name ?? "", rhs.sender?.name ?? "") else { return false }
         }
-        return true
+        for (lhs, rhs) in zip(images, other.images) {
+            guard CompanionRawPath.sameUTF8(lhs.name ?? "", rhs.name ?? "") else { return false }
+        }
+        switch (delivery, other.delivery) {
+        case (.failed(let lhs), .failed(let rhs)), (.uncertain(let lhs), .uncertain(let rhs)):
+            return CompanionRawPath.sameUTF8(lhs, rhs)
+        default:
+            return true
+        }
     }
 }
 
@@ -799,10 +810,14 @@ struct CompanionTool: Identifiable, Sendable, Equatable {
         guard let kind, kind.isReadOnly else { return false }
         return state != .failed && !awaitsApproval && !hasChanges && images.isEmpty
     }
-    /// Exact raw UTF-8 comparison of fields that can supply raw file targets (`output` and `images`),
-    /// avoiding Swift canonical Unicode equivalence conflating distinct file paths (Refs #1241).
+    /// Exact raw UTF-8 comparison of displayed and copied text and of fields that can supply raw file
+    /// targets (`output` and `images`), avoiding Swift canonical Unicode equivalence (Refs #1241, #1287).
     func hasRawEqualFileInputs(to other: Self) -> Bool {
         guard CompanionRawPath.sameUTF8(output ?? "", other.output ?? ""),
+              CompanionRawPath.sameUTF8(summary, other.summary),
+              CompanionRawPath.sameUTF8(name, other.name),
+              CompanionRawPath.sameUTF8(location ?? "", other.location ?? ""),
+              CompanionRawPath.sameUTF8(subagentID ?? "", other.subagentID ?? ""),
               images.count == other.images.count else { return false }
         for (lhs, rhs) in zip(images, other.images) {
             guard CompanionRawPath.sameUTF8(lhs.id, rhs.id) else { return false }
@@ -842,6 +857,19 @@ struct CompanionApproval: Identifiable, Sendable, Equatable {
     /// The summary line to show below `displayTitle`, or `nil` when it only duplicates the title or raw tool identifier (#1196).
     nonisolated var displaySummary: String? {
         summary != displayTitle && summary != toolName ? summary : nil
+    }
+    /// Exact raw UTF-8 comparison of the request's titles, details and option wording (Refs #1287).
+    func hasRawEqualFileInputs(to other: Self) -> Bool {
+        guard CompanionRawPath.sameUTF8(toolName, other.toolName),
+              CompanionRawPath.sameUTF8(summary, other.summary),
+              CompanionRawPath.sameUTF8(title ?? "", other.title ?? ""),
+              CompanionRawPath.sameUTF8(detail ?? "", other.detail ?? ""),
+              options.count == other.options.count else { return false }
+        for (lhs, rhs) in zip(options, other.options) {
+            guard CompanionRawPath.sameUTF8(lhs.label, rhs.label),
+                  CompanionRawPath.sameUTF8(lhs.scope ?? "", rhs.scope ?? "") else { return false }
+        }
+        return true
     }
 }
 
@@ -928,6 +956,27 @@ enum CompanionTimelineItem: Identifiable, Sendable, Equatable {
         case .question(let value): "question:\(value.id)"
         case .notice(let id, _): "notice:\(id)"
         case .voiceCall(let card): "voice-call:\(card.callID)"
+        }
+    }
+
+    /// Exact raw UTF-8 comparison of an item's displayed text (Refs #1287). Callers pair it with `==`.
+    func hasRawEqualFileInputs(to other: Self) -> Bool {
+        switch (self, other) {
+        case (.message(let a), .message(let b)): return a.hasRawEqualFileInputs(to: b)
+        case (.tool(let a), .tool(let b)): return a.hasRawEqualFileInputs(to: b)
+        case (.approval(let a), .approval(let b)): return a.hasRawEqualFileInputs(to: b)
+        case (.question(let a), .question(let b)):
+            guard a.prompts.count == b.prompts.count else { return false }
+            return zip(a.prompts, b.prompts).allSatisfy { lhs, rhs in
+                CompanionRawPath.sameUTF8(lhs.text, rhs.text) && lhs.options.count == rhs.options.count
+                    && zip(lhs.options, rhs.options).allSatisfy {
+                        CompanionRawPath.sameUTF8($0.label, $1.label) && CompanionRawPath.sameUTF8($0.detail ?? "", $1.detail ?? "")
+                    }
+            }
+        case (.notice(_, let a), .notice(_, let b)): return CompanionRawPath.sameUTF8(a, b)
+        case (.voiceCall(let a), .voiceCall(let b)):
+            return CompanionRawPath.sameUTF8(a.title, b.title) && CompanionRawPath.sameUTF8(a.text, b.text)
+        default: return false
         }
     }
 }

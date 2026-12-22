@@ -242,15 +242,14 @@ enum CompanionTimelineRow: Identifiable, Sendable, Equatable {
     /// Preserves raw UTF-8 file-target distinctions for tools, tool groups, activities, and messages (#1229).
     func hasRawEqualFileInputs(to other: Self) -> Bool {
         switch (self, other) {
-        case (.item(.tool(let a)), .item(.tool(let b))): a.hasRawEqualFileInputs(to: b)
-        case (.item(.message(let a)), .item(.message(let b))): a.hasRawEqualFileInputs(to: b)
+        case (.item(let a), .item(let b)): a.hasRawEqualFileInputs(to: b)
         case (.tools(let a), .tools(let b)):
             a.count == b.count && zip(a, b).allSatisfy { $0.hasRawEqualFileInputs(to: $1) }
         case (.activity(let a), .activity(let b)):
             a.count == b.count && zip(a, b).allSatisfy { $0.hasRawEqualFileInputs(to: $1) }
         case (.routed(let a, let ia), .routed(let b, let ib)):
             ia == ib && a.hasRawEqualFileInputs(to: b)
-        case (.item, .item), (.desktopQuestions, .desktopQuestions):
+        case (.desktopQuestions, .desktopQuestions):
             true
         default: false
         }
