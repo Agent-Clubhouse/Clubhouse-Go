@@ -270,17 +270,47 @@
     "CompanionLifecycle": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Domain/CompanionLifecycle.swift",
-      "reason": "Bool, optional Sendable task handles and transition closure capturing only reviewed ARC-only LiveService in production. Resume/suspension handles own tasks, never UI. Background cancels resume on MainActor during update, not during empty deinit; task closures capture only transition, prior suspension and that suspension's CompanionBackgroundLease by value. The optional background-task provider is, in production, the field-free CompanionUIKitBackgroundTasks struct (tests inject a fake); it owns no UI object, callback or teardown work, and the empty deinit ends no task.",
+      "reason": "Bool, a private state enum, an optional Grace value (UUID, Sendable timer Task handle, optional reviewed ARC-only CompanionBackgroundLease), optional Sendable task handles, a Duration, an AnnexClock value of Sendable closures, the transition closure capturing only reviewed ARC-only LiveService in production, and two optional grace callbacks. No production caller supplies the callbacks yet; whoever adds them must review their captures at the constructor's capture site. Resume/suspension handles own tasks, never UI. Suspension cancels resume on MainActor during update, not during empty deinit. The resume and grace-timer tasks retain the lifecycle itself until they finish (the timer for at most graceDuration), which is a temporary cycle broken by completion and releases only ARC-safe fields; suspension and wake tasks capture only closures, prior tasks and that suspension's lease by value. The lease expiry handler captures the lifecycle weakly. The optional background-task provider is, in production, the field-free CompanionUIKitBackgroundTasks struct (tests inject a fake); it owns no UI object, callback or teardown work, and the empty deinit ends no task.",
       "surface": {
         "bases": [],
-        "nestedValueProperties": {},
+        "nestedValueProperties": {
+          "CompanionLifecycle.Grace": {
+            "id": "UUID",
+            "lease": "CompanionBackgroundLease ?",
+            "timer": "Task < Void , Never >"
+          }
+        },
         "properties": {
           "backgroundTasks": "( any CompanionBackgroundTasking ) ?",
+          "clock": "AnnexClock",
+          "grace": "Grace ?",
+          "graceDuration": "Duration",
+          "onGraceStart": "( @ MainActor ( ) -> Void ) ?",
+          "onWakeFromGrace": "( @ MainActor ( ) async -> Void ) ?",
           "pending": "Task < Void , Never > ?",
           "resume": "Task < Void , Never > ?",
+          "service": "ServiceState",
           "suspension": "Task < Void , Never > ?",
           "transition": "@ MainActor ( Bool ) async -> Void",
           "wantsActive": "Bool"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionSystemNetworkPath": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Views/CompanionSystemNetworkPath.swift",
+      "reason": "Optional NWPathMonitor (a Sendable, thread-safe Network object, not UI), a run UUID, the latest value snapshot and one MainActor callback set by its owner. The monitor's handler captures this object weakly and is delivered on the main queue. No UI object or teardown work: the owner calls stop() to cancel the monitor. No production caller constructs it yet; review the onChange capture where it is assigned.",
+      "surface": {
+        "bases": [
+          "AnnexNetworkPathMonitoring"
+        ],
+        "nestedValueProperties": {},
+        "properties": {
+          "latest": "AnnexNetworkPathSnapshot ?",
+          "monitor": "NWPathMonitor ?",
+          "onChange": "( @ MainActor ( AnnexNetworkPathSnapshot ) -> Void ) ?",
+          "run": "UUID ?"
         },
         "storageMacros": []
       }

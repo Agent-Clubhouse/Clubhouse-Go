@@ -52,6 +52,20 @@ public actor AnnexTransport: AnnexTransporting {
     }
     private struct CommandKey: Hashable { let epoch: String; let id: String }
     private var commands: [CommandKey: CommandRecord] = [:]
+    private var networkPath: AnnexNetworkPathSnapshot?
+    /// Failed attempts since the last healthy connection, for the current `loop`.
+    private var retryAttempt = 0
+    /// What the retry loop is waiting on: its delay, or a usable network. Ending either wakes it.
+    private var retryDelay: Task<Void, Never>?
+    private var pathReturn: AsyncStream<Void>.Continuation?
+    /// This host's identity document was checked over its pinned certificate. The pin is enforced on every TLS
+    /// handshake, and this transport's host and pin never change, so a reconnect needn't read it again.
+    private var verifiedPinnedIdentity = false
+    private struct CachedDocument { let etag: String; let value: AnnexJSON }
+    /// The last answer for each conditional route, sent back as `If-None-Match`. In memory only.
+    private var documents: [[String]: CachedDocument] = [:]
+    private static let documentCapacity = 64
+    private static let capabilitiesPath = ["api", "v1", "mobile", "capabilities"]
 
     public init(host: TrustedAnnexHost, credentials: any AnnexCredentialStore, clientIdentity: AnnexClientIdentity? = nil,
                 io: (any AnnexIO)? = nil, eventCapacity: Int = 256, commandCapacity: Int = 256, backoff: AnnexBackoff = AnnexBackoff(), telemetry: AnnexTelemetry = .shared, clock: AnnexClock = .live) {
@@ -170,6 +184,7 @@ public actor AnnexTransport: AnnexTransporting {
     }
     private func beginConnection() {
         generation = UUID()
+        retryAttempt = 0
         let current = generation
         transition(.connecting)
         loop = Task { [weak self] in await self?.run(generation: current) }
@@ -192,6 +207,8 @@ public actor AnnexTransport: AnnexTransporting {
         let waiting = commandQueue; commandQueue.removeAll()
         for command in waiting { command.turn.resume(throwing: AnnexTransportError.commandNotSent) }
         loop?.cancel(); loop = nil
+        retryDelay = nil; pathReturn = nil // Cancelling the loop ended both waits.
+        forgetDocuments(keepingCapabilities: true)
         let oldSocket = socket; socket = nil
         socketControlEpoch = nil
         fullEventReviews.removeAll()
@@ -260,14 +277,18 @@ public actor AnnexTransport: AnnexTransporting {
     public func read(_ route: AnnexReadRoute) async throws -> AnnexJSON {
         try await readResponse(route, maximumBytes: nil)
     }
+    /// A read the connection itself waits on. A dead route gives up well before the general 30 s request timeout.
+    private func connectRead(_ route: AnnexReadRoute) async throws -> AnnexJSON {
+        try await readResponse(route, maximumBytes: nil, timeout: networkPath?.isConstrained == true ? 15 : 8)
+    }
     public func read(_ route: AnnexReadRoute, maximumBytes: Int) async throws -> AnnexJSON {
         guard case .chatContent = route, maximumBytes > 0 else { throw AnnexTransportError.invalidEndpoint }
         return try await readResponse(route, maximumBytes: maximumBytes)
     }
-    private func readResponse(_ route: AnnexReadRoute, maximumBytes: Int?) async throws -> AnnexJSON {
+    private func readResponse(_ route: AnnexReadRoute, maximumBytes: Int?, timeout: TimeInterval? = nil) async throws -> AnnexJSON {
         let scope = AnnexDetailedPerformanceAdmission.beginNetwork(route.localPerformanceEndpoint)
         do {
-            let value = try await readResponseMeasured(route, maximumBytes: maximumBytes)
+            let value = try await readResponseMeasured(route, maximumBytes: maximumBytes, timeout: timeout)
             AnnexDetailedPerformanceAdmission.finishNetwork(scope, phase: .completed)
             return value
         } catch {
@@ -275,7 +296,7 @@ public actor AnnexTransport: AnnexTransporting {
             throw error
         }
     }
-    private func readResponseMeasured(_ route: AnnexReadRoute, maximumBytes: Int?) async throws -> AnnexJSON {
+    private func readResponseMeasured(_ route: AnnexReadRoute, maximumBytes: Int?, timeout: TimeInterval?) async throws -> AnnexJSON {
         return try await telemetry.measure(route.diagnosticOperation) {
             let requestedGeneration = generation
             let path: [String]; var query: [URLQueryItem] = []; var encodedQuery: String?
@@ -284,7 +305,7 @@ public actor AnnexTransport: AnnexTransporting {
             case .status: path = ["api", "v1", "status"]
             case .projects: path = ["api", "v1", "projects"]
             case .network: path = ["api", "v1", "mobile", "network"]
-            case .capabilities: path = ["api", "v1", "mobile", "capabilities"]
+            case .capabilities: path = Self.capabilitiesPath
             case .chatContent(let agent, let reference, let file):
                 guard (reference != nil) != (file != nil) else { throw AnnexTransportError.invalidEndpoint }
                 path = ["api", "v1", "mobile", "agents", agent, "content"]
@@ -352,9 +373,17 @@ public actor AnnexTransport: AnnexTransporting {
             case .actionHistory(let action): path = try AnnexReadRoute.actionHistoryPath(action)
             case .projectImports: path = ["api", "v1", "mobile", "projects", "imports"]
             }
-            let request = try await authorizedRequest(path: path, query: query, encodedQuery: encodedQuery)
+            var request = try await authorizedRequest(path: path, query: query, encodedQuery: encodedQuery)
             guard generation == requestedGeneration else { throw AnnexTransportError.disconnected }
             try Task.checkCancellation()
+            if let timeout { request.timeoutInterval = timeout }
+            let documentEpoch = capabilities?.epoch
+            // An ETag only means something to the desktop run that issued it. Between connections that run is
+            // unknown, so only the capability document, which names its own run, is conditional then.
+            let isConditional = route.isConditional && (documentEpoch != nil || path == Self.capabilitiesPath)
+            let documentKey = isConditional ? path + query.map { "\($0.name)=\($0.value ?? "")" } : nil
+            let cached = documentKey.flatMap { documents[$0] }
+            if let cached { request.setValue(cached.etag, forHTTPHeaderField: "If-None-Match") }
             if let epoch = route.workflowEpoch, capabilities?.epoch != epoch { throw AnnexTransportError.disconnected }
             let response: AnnexHTTPResponse
             if let maximumBytes { response = try await io.performContent(request, maximumBytes: maximumBytes) }
@@ -371,9 +400,11 @@ public actor AnnexTransport: AnnexTransporting {
             if case .capabilities = route {
                 // Any refused capability document withdraws command authority; never keep a stale epoch.
                 do {
-                    let (value, decoded) = try Self.validatedCapabilities(response)
+                    let (value, decoded) = try Self.validatedCapabilities(response, cached: cached?.value)
+                    if let documentKey { remember(value, from: response, at: documentKey) }
                     commands = commands.filter { $0.key.epoch == decoded.epoch }
                     if let previous = capabilities?.epoch, previous != decoded.epoch { serverClient = response.serverClient }
+                    if capabilities?.epoch != decoded.epoch { forgetDocuments(keepingCapabilities: true) }
                     capabilities = decoded
                     if (socket != nil || socketControlEpoch != nil), socketControlEpoch != decoded.epoch {
                         // Buffered frames still belong to the old binding, even if an epochless snapshot looks current.
@@ -386,16 +417,34 @@ public actor AnnexTransport: AnnexTransporting {
                     return value
                 } catch { capabilities = nil; throw error }
             }
-            guard (200...299).contains(response.status) else { throw AnnexHTTPValidation.error(response) }
-            guard let value = try? JSONDecoder().decode(AnnexJSON.self, from: response.data) else { throw AnnexTransportError.malformedResponse }
+            let sameEpoch = capabilities?.epoch == documentEpoch
+            if response.status == 304, cached != nil, !sameEpoch { throw AnnexTransportError.disconnected }
+            let value = try Self.document(response, cached: cached?.value)
+            if let documentKey, sameEpoch { remember(value, from: response, at: documentKey) }
             return value
 
         }
     }
 
-    private static func validatedCapabilities(_ response: AnnexHTTPResponse) throws -> (AnnexJSON, AnnexCapabilities) {
+    /// The body, or the cached answer the desktop says still stands.
+    private static func document(_ response: AnnexHTTPResponse, cached: AnnexJSON?) throws -> AnnexJSON {
+        if response.status == 304, let cached { return cached }
         guard (200...299).contains(response.status) else { throw AnnexHTTPValidation.error(response) }
         guard let value = try? JSONDecoder().decode(AnnexJSON.self, from: response.data) else { throw AnnexTransportError.malformedResponse }
+        return value
+    }
+    private func remember(_ value: AnnexJSON, from response: AnnexHTTPResponse, at key: [String]) {
+        guard response.status != 304 else { return }
+        guard let etag = response.etag, !etag.isEmpty, etag.utf8.count <= 256 else { documents.removeValue(forKey: key); return }
+        if documents[key] == nil, documents.count >= Self.documentCapacity { forgetDocuments(keepingCapabilities: true) }
+        documents[key] = CachedDocument(etag: etag, value: value)
+    }
+    private func forgetDocuments(keepingCapabilities: Bool) {
+        documents = keepingCapabilities ? documents.filter { $0.key == Self.capabilitiesPath } : [:]
+    }
+
+    private static func validatedCapabilities(_ response: AnnexHTTPResponse, cached: AnnexJSON?) throws -> (AnnexJSON, AnnexCapabilities) {
+        let value = try document(response, cached: cached)
         let decoded = try value.decode(AnnexCapabilities.self)
         guard decoded.version == 1, !decoded.epoch.isEmpty, decoded.controlAuth == "mtls-pinned-client" else {
             throw AnnexTransportError.unsupportedCapability("mobile-control-v1")
@@ -783,7 +832,6 @@ public actor AnnexTransport: AnnexTransporting {
     }
 
     private func run(generation current: UUID) async {
-        var attempt = 0
         var hasConnected = false
         while !Task.isCancelled && current == generation {
             connectedSince = nil
@@ -796,14 +844,18 @@ public actor AnnexTransport: AnnexTransporting {
             defer { diagnostic.end() }
             do {
                 try await AnnexTelemetry.$current.withValue(diagnostic) {
-                // Bind the stored host identity to the pinned endpoint on every connection.
-                let identity = try await read(.identity)
-                guard let publicKey = identity["publicKey"]?.string,
-                      try AnnexPairingIdentity.fingerprint(publicKeyBase64: publicKey) == host.hostID,
-                      identity["fingerprint"]?.string?.lowercased() == host.hostID else { throw AnnexTransportError.identityMismatch }
+                // Bind the stored host identity to the pinned endpoint once. Every later connection is held to
+                // the same certificate, and each snapshot that names its machine must name this one.
+                if !verifiedPinnedIdentity {
+                    let identity = try await connectRead(.identity)
+                    guard let publicKey = identity["publicKey"]?.string,
+                          try AnnexPairingIdentity.fingerprint(publicKeyBase64: publicKey) == host.hostID,
+                          identity["fingerprint"]?.string?.lowercased() == host.hostID else { throw AnnexTransportError.identityMismatch }
+                    verifiedPinnedIdentity = true
+                }
                 connectCapabilities = nil
                 do {
-                    let document = try await read(.capabilities)
+                    let document = try await connectRead(.capabilities)
                     if let epoch = capabilities?.epoch { connectCapabilities = (current, epoch, document) }
                 }
                 catch AnnexTransportError.rejected(status: 404, code: _, message: _) { capabilities = nil }
@@ -838,14 +890,18 @@ public actor AnnexTransport: AnnexTransporting {
                 connectedSince = nil
                 fullEventReviews.removeAll()
                 capabilities = nil
+                forgetDocuments(keepingCapabilities: true)
                 socketControlEpoch = nil
                 let oldSocket = socket; socket = nil; await oldSocket?.close()
                 guard current == generation && !Task.isCancelled else { return }
                 if let terminal = terminalError(error) {
+                    // Trust nothing learned before a refusal: the next connect checks the identity again.
+                    verifiedPinnedIdentity = false; forgetDocuments(keepingCapabilities: false)
                     transition(.failed(terminal)); loop = nil; return
                 }
-                if healthySeconds >= 30 { attempt = 0 }
-                attempt += 1
+                if healthySeconds >= 30 { retryAttempt = 0 }
+                retryAttempt += 1
+                let attempt = retryAttempt
                 let oversized = error as? AnnexTransportError == .responseTooLarge
                 let delay = oversized ? backoff.delayAfterOversizedResponse() : backoff.delay(attempt: attempt)
                 let diagnostic = telemetry.begin(.backoff)
@@ -853,9 +909,62 @@ public actor AnnexTransport: AnnexTransporting {
                 diagnostic.end()
                 transition(oversized ? .retrying(attempt: attempt, delaySeconds: delay, error: .responseTooLarge)
                            : .reconnecting(attempt: attempt, delaySeconds: delay))
-                do { try await clock.sleep(.seconds(delay)) } catch { return }
+                await waitToRetry(after: delay, answersNetworkReturn: !oversized)
             }
         }
+    }
+
+    /// Waits out the retry delay, or an offline phone: no attempt can succeed then, so no timer runs either.
+    /// A returning or different network ends the wait, except the delay after an oversized response, which no network change fixes.
+    private func waitToRetry(after delay: Double, answersNetworkReturn: Bool) async {
+        if !answersNetworkReturn { try? await clock.sleep(.seconds(delay)) }
+        else if networkPath?.isSatisfied != false {
+            let wait = Task { [clock] in _ = try? await clock.sleep(.seconds(delay)) }
+            retryDelay = wait
+            await withTaskCancellationHandler { await wait.value } onCancel: { wait.cancel() }
+        }
+        while !Task.isCancelled, networkPath?.isSatisfied == false {
+            let (returned, continuation) = AsyncStream<Void>.makeStream()
+            pathReturn = continuation
+            for await _ in returned {} // Ends on `finish` or cancellation.
+        }
+    }
+
+    public func updateNetworkPath(_ path: AnnexNetworkPathSnapshot) async {
+        let previous = networkPath
+        networkPath = path
+        guard let previous else {
+            if !path.isSatisfied { retryDelay?.cancel(); retryDelay = nil }
+            return
+        }
+        let returned = path.isSatisfied && !previous.isSatisfied
+        // Another usable network: earlier failures say nothing about it.
+        let moved = path.isSatisfied && (returned || path.interfaceSignature != previous.interfaceSignature)
+        if moved { retryAttempt = 0 }
+        if moved || (previous.isSatisfied && !path.isSatisfied) {
+            // Offline moves the loop from its delay to waiting for a network; a new network tries at once.
+            retryDelay?.cancel(); retryDelay = nil
+        }
+        if returned { pathReturn?.finish(); pathReturn = nil }
+        // The socket may be half-open on an interface that is gone. Ask now, not at the next heartbeat.
+        if moved, state == .connected {
+            Task { [weak self] in _ = await self?.probeLiveness(timeout: .seconds(2)) }
+        }
+    }
+
+    public func probeLiveness(timeout: Duration) async -> Bool {
+        guard state == .connected, let socket else { return false }
+        let current = generation
+        // Not the caller's task: cancelling a ping closes its socket, and a caller that stops caring
+        // about the answer must not cost a healthy connection.
+        let ping = Task { try await socket.ping(timeout: timeout) }
+        do { try await ping.value }
+        catch {
+            // The receive loop fails with it and starts the reconnect.
+            await socket.close()
+            return false
+        }
+        return current == generation && state == .connected
     }
 
     /// Hello/ack is itself capability negotiation. Old hosts ignore unknown

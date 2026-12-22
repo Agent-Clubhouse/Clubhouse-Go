@@ -21,7 +21,13 @@ nonisolated public protocol AnnexWebSocket: Sendable {
     func receive() async throws -> Data
     func send(_ data: Data) async throws
     func ping() async throws
+    /// As `ping()`, failing (and closing the socket) when no pong arrives within `timeout`.
+    func ping(timeout: Duration) async throws
     func close() async
+}
+nonisolated public extension AnnexWebSocket {
+    /// For sockets with one fixed deadline, such as test doubles.
+    func ping(timeout: Duration) async throws { try await ping() }
 }
 
 /// Injection boundary for deterministic protocol tests. Implementations MUST

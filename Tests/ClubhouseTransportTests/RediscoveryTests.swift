@@ -223,7 +223,8 @@ private actor RouteCancellations {
         }
     }
     await clock.waitForSleepers(3) // deadline, grace, unanswered preferred route
-    clock.advance(by: .milliseconds(300))
+    await clock.waitForSleeper(due: .milliseconds(120)) // the default grace
+    clock.advance(by: .milliseconds(120))
     #expect(try await task.value == routes[1])
     #expect(await cancellations.routes == [routes[0]])
     #expect(clock.sleeperCount == 0)
