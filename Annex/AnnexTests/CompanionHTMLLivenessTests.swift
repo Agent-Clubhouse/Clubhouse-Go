@@ -26,7 +26,7 @@ import WebKit
         let unmount = try await mount(view)
         let probe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator)
         defer { release?.resume(); coordinator.retire(); unmount() }
-        coordinator.update(source: "<h1>Delayed setup</h1>", remote: false)
+        coordinator.update(source: "<h1>Delayed setup</h1>")
         await fulfillment(of: [compiling], timeout: 3)
         try await Task.sleep(for: .milliseconds(5300))
         XCTAssertFalse(coordinator.retired, "No page has executed or received a liveness probe during isolation setup (stopReason=\(stopReason ?? "nil"))")
@@ -50,7 +50,7 @@ import WebKit
         let unmount = try await mount(view)
         let probe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator)
         defer { coordinator.retire(); handler.clear(); unmount() }
-        coordinator.update(source: "<h1>Delayed delivery</h1>", remote: false)
+        coordinator.update(source: "<h1>Delayed delivery</h1>")
         await fulfillment(of: [requested], timeout: 5)
         try await Task.sleep(for: .milliseconds(5300))
         XCTAssertFalse(coordinator.retired, "A held native response has not committed any page content (stopReason=\(stopReason ?? "nil"))")
@@ -72,7 +72,7 @@ import WebKit
         let unmount = try await mount(view)
         let probe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator)
         defer { coordinator.retire(); unmount() }
-        coordinator.update(source: "<h1>Responsive idle page</h1>", remote: false)
+        coordinator.update(source: "<h1>Responsive idle page</h1>")
         do {
             try await probe.waitForFinish()
         } catch {
@@ -103,7 +103,7 @@ import WebKit
         let unmount = try await mount(view)
         defer { coordinator.retire(); handler.clear(); unmount(); withExtendedLifetime(view) {} }
         let start = ContinuousClock.now
-        coordinator.update(source: "<h1>Never delivered</h1>", remote: false)
+        coordinator.update(source: "<h1>Never delivered</h1>")
         await fulfillment(of: [stopped], timeout: 17)
         let elapsed = start.duration(to: try XCTUnwrap(stoppedAt))
         XCTAssertGreaterThanOrEqual(elapsed, .milliseconds(14800))
@@ -123,7 +123,7 @@ import WebKit
         let unmount = try await mount(view)
         let probe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator)
         defer { coordinator.retire(); unmount() }
-        coordinator.update(source: "<h1>Committed before the hang</h1>", remote: false)
+        coordinator.update(source: "<h1>Committed before the hang</h1>")
         try await probe.waitForFinish()
         // A native round trip fences didFinish's outstanding isolation check before delaying its next poll.
         _ = try await view.evaluateJavaScript("true")
@@ -166,12 +166,12 @@ import WebKit
         let unmount = try await mount(view)
         let probe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator)
         defer { release?.resume(); coordinator.retire(); unmount() }
-        coordinator.update(source: "<h1>Old committed page</h1>", remote: false)
+        coordinator.update(source: "<h1>Old committed page</h1>")
         try await probe.waitForFinish()
         _ = try await view.evaluateJavaScript("true")
         let start = ContinuousClock.now
         view.evaluateJavaScript("while (true) {}") { _, _ in }
-        coordinator.update(source: "<h1>Replacement still configuring</h1>", remote: false)
+        coordinator.update(source: "<h1>Replacement still configuring</h1>")
         await fulfillment(of: [compiling], timeout: 2)
         await fulfillment(of: [stopped], timeout: 7)
         XCTAssertLessThan(start.duration(to: try XCTUnwrap(stoppedAt)), .milliseconds(5750))
@@ -191,7 +191,7 @@ import WebKit
         let unmount = try await mount(view)
         let probe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator)
         defer { coordinator.retire(); releases.forEach { $0.resume() }; unmount() }
-        coordinator.update(source: "<h1>Committed old page</h1>", remote: false)
+        coordinator.update(source: "<h1>Committed old page</h1>")
         try await probe.waitForFinish()
         _ = try await view.evaluateJavaScript("true")
         let confirmed = await eventually { coordinator.heartbeat != nil }
@@ -204,7 +204,7 @@ import WebKit
         let replacements = Task {
             for index in 1...2 {
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
-                coordinator.update(source: "<h1>Held replacement \(index)</h1>", remote: false)
+                coordinator.update(source: "<h1>Held replacement \(index)</h1>")
                 XCTAssertEqual(coordinator.pendingProbe, original, "Setup must retain the executing document's outstanding probe")
             }
         }
