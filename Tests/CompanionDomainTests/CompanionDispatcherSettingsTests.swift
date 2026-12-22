@@ -67,7 +67,7 @@ import Testing
         service.showsDispatcherSettings = true
         let store = CompanionStore(service: service)
         store.start()
-        try await wait { store.canEditDispatcherSettings(hostID: hostID) }
+        try await waitUntil { store.canEditDispatcherSettings(hostID: hostID) }
         return (store, service)
     }
 
@@ -117,12 +117,12 @@ import Testing
         let store = CompanionStore(service: service)
         store.start()
         defer { store.stop() }
-        try await wait { store.canEditDispatcherSettings(hostID: hostID) }
+        try await waitUntil { store.canEditDispatcherSettings(hostID: hostID) }
         #expect(try await store.loadDispatcherSettings(hostID: hostID).behavior.value == "standard")
 
         var settings = try await store.updateDispatcher(.init(behavior: "thorough", name: "Robin", color: "rose", emoji: .set("🦉")), hostID: hostID)
         #expect(settings.behavior.value == "thorough" && settings.identity.name == "Robin" && settings.identity.color == "rose" && settings.identity.emoji == "🦉")
-        try await wait { store.dispatcherSettings(hostID: hostID)?.identity.name == "Robin" }
+        try await waitUntil { store.dispatcherSettings(hostID: hostID)?.identity.name == "Robin" }
         settings = try await store.updateDispatcher(.init(emoji: .clear, personality: .init(preset: "friendly")), hostID: hostID)
         #expect(settings.identity.emoji == nil && settings.personality?.preset == "friendly" && settings.personality?.text.hasPrefix("Be warm") == true)
         settings = try await store.updateDispatcher(.init(personality: .init(text: "Talk like a ship's captain.")), hostID: hostID)
@@ -152,15 +152,7 @@ import Testing
         #expect(forget.expectedState == "preview-forget-1")
         await store.confirmDispatcherReset(forget)
         #expect(store.notices[.dispatcherReset(hostID: hostID)] == "Its memory was cleared.")
-        try await wait { store.dispatcherSettings(hostID: hostID)?.forgetEverything.expectedState == "preview-forget-1+" }
+        try await waitUntil { store.dispatcherSettings(hostID: hostID)?.forgetEverything.expectedState == "preview-forget-1+" }
     }
 
-    private func wait(_ condition: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
-        for _ in 0..<400 {
-            if condition() { return }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        Issue.record("Timed out", sourceLocation: sourceLocation)
-        throw CancellationError()
-    }
 }

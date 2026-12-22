@@ -134,11 +134,6 @@ private actor ProviderV2Transport: AnnexTransporting {
         let data = try encoder.encode(value)
         print("PROVIDER_V2_BOUNDARY_PROOF " + String(decoding: data, as: UTF8.self))
     }
-    private func wait(_ condition: () async -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
-        for _ in 0..<1000 { if await condition() { return }; try await Task.sleep(for: .milliseconds(5)) }
-        Issue.record("Provider fixture did not reach its expected state", sourceLocation: sourceLocation)
-        throw AnnexTransportError.disconnected
-    }
     /// One original wait budget covers BOTH public connecting delivery and the unchanged ready predicate.
     private func reconnect(_ service: CompanionLiveService, store: CompanionStore, transport: ProviderV2Transport,
                            target: CompanionTarget, sourceLocation: SourceLocation = #_sourceLocation,
@@ -147,13 +142,13 @@ private actor ProviderV2Transport: AnnexTransporting {
         let task = Task { await service.reconnect(hostID: target.hostID) }
         do {
             var observedConnecting = false
-            try await wait({
+            try await waitUntil(sourceLocation: sourceLocation) {
                 if !observedConnecting, store.host(for: target)?.connection == .connecting {
                     observedConnecting = true
                     await transport.releaseConnect(id)
                 }
                 return observedConnecting && ready()
-            }, sourceLocation: sourceLocation)
+            }
             await task.value
         } catch {
             task.cancel()
@@ -177,7 +172,7 @@ private actor ProviderV2Transport: AnnexTransporting {
         store.start()
         await service.register(.init(host: host, alias: "Synthetic", transport: transport))
         let target = CompanionTarget(hostID: host.hostID, projectID: "project", agentID: "durable_term")
-        try await wait { store.host(for: target)?.connection == .connected }
+        try await waitUntil { store.host(for: target)?.connection == .connected }
         return (store, service, io, transport, catalog, target)
     }
 
@@ -387,7 +382,7 @@ private actor ProviderV2Transport: AnnexTransporting {
         await catalog.setRead("capabilities", unsupported); await io.setCapabilities(unsupported)
         // Direct read refresh, no reconnect/resync; review generation must stay the SAME.
         try await service.refreshSleepState(target)
-        try await wait { store.host(for: target)?.providerApplyV2?.managedPlatform?.permitsManaged != true }
+        try await waitUntil { store.host(for: target)?.providerApplyV2?.managedPlatform?.permitsManaged != true }
         #expect(store.host(for: target)?.providerStartV2?.isSupported == true)
         #expect(!flow.canStart && !flow.canApply)
         #expect(!service.providerV2WitnessIsCurrent(originalWitness, starting: false))

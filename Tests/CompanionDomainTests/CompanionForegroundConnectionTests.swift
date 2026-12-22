@@ -48,13 +48,6 @@ private actor ForegroundIO: AnnexIO {
 }
 
 @MainActor @Suite(.serialized) struct CompanionForegroundConnectionTests {
-    private func wait(_ condition: () async -> Bool) async throws {
-        for _ in 0..<1000 {
-            if await condition() { return }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        Issue.record("Timed out waiting for foreground connection"); throw AnnexTransportError.disconnected
-    }
 
     @Test(arguments: [false, true]) func oneForegroundOpensOneSocket(relocate: Bool) async throws {
         let io = ForegroundIO()
@@ -67,7 +60,7 @@ private actor ForegroundIO: AnnexIO {
         let service = CompanionLiveService()
         let store = CompanionStore(service: service); store.start()
         await service.register(.init(host: host, alias: "Fixture", transport: transport))
-        try await wait { store.hosts.first?.connection == .connected }
+        try await waitUntil { store.hosts.first?.connection == .connected }
         await service.suspend()
         let before = await io.paths.count
         var active = transport
@@ -81,7 +74,7 @@ private actor ForegroundIO: AnnexIO {
             }
         }
         await service.resume()
-        try await wait { store.hosts.first?.connection == .connected }
+        try await waitUntil { store.hosts.first?.connection == .connected }
         let paths = Array(await io.paths.dropFirst(before))
         let sockets = await io.sockets
         #expect(sockets.count == 2, "Exactly one initial socket and one foreground socket")

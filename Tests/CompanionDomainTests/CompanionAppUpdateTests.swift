@@ -166,7 +166,7 @@ private actor UpdateDesktop: AnnexTransporting {
         let (service, store, desktop) = try await connect()
         defer { store.stop(); service.remove(hostID: Self.id) }
         try await desktop.checkFrame(0)
-        try await wait { store.hosts.first?.appUpdate?.state == AnnexAppUpdate.State.none }
+        try await waitUntil { store.hosts.first?.appUpdate?.state == AnnexAppUpdate.State.none }
         let none = try #require(store.hosts.first?.appUpdate)
         await desktop.setFailure("update_check_running")
         await store.checkAppUpdate(hostID: Self.id)
@@ -174,7 +174,7 @@ private actor UpdateDesktop: AnnexTransporting {
         await desktop.setFailure(nil)
         let revision = try #require(store.hosts.first?.appUpdateRevision)
         try await desktop.snapshot()
-        try await wait { store.hosts.first?.appUpdateRevision != revision }
+        try await waitUntil { store.hosts.first?.appUpdateRevision != revision }
         #expect(!store.isAlreadyCheckingAppUpdate(hostID: Self.id))
         #expect(store.hosts.first?.appUpdate == none)
         #expect(!store.notices.contains { if case .appUpdateCheck = $0 { true } else { false } })
@@ -261,13 +261,6 @@ private actor UpdateDesktop: AnnexTransporting {
         #expect((h.host?.snapshotTruncationNotice != nil) == (omission == "truncated"))
     }
 
-    private func wait(_ condition: () async -> Bool) async throws {
-        for _ in 0..<400 {
-            if await condition() { return }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        throw AnnexTransportError.disconnected
-    }
     private func connect(iconStore: CompanionIconStore = .shared, supportsCheck: Bool = true) async throws -> (CompanionLiveService, CompanionStore, UpdateDesktop) {
         let desktop = try UpdateDesktop()
         await desktop.setSupportsCheck(supportsCheck)
@@ -278,7 +271,7 @@ private actor UpdateDesktop: AnnexTransporting {
                                        verifiedCertificatePin: AnnexCertificatePin(sha256: String(repeating: "ab", count: 32)))
         await service.register(.init(host: host, alias: "Studio Mac", transport: desktop))
         // Capabilities apply before the catalog refresh finishes; wait for the connection too.
-        try await wait { store.hosts.first?.canUpdateApp == true && store.hosts.first?.appUpdate != nil && store.hosts.first?.connection == .connected }
+        try await waitUntil { store.hosts.first?.canUpdateApp == true && store.hosts.first?.appUpdate != nil && store.hosts.first?.connection == .connected }
         return (service, store, desktop)
     }
 
@@ -288,13 +281,13 @@ private actor UpdateDesktop: AnnexTransporting {
         await desktop.setDispatcherEnabled(false)
         try await desktop.snapshot()
         try await desktop.checkFrame(0)
-        try await wait { store.hosts.first?.appUpdate?.state == AnnexAppUpdate.State.none && store.hosts.first?.dispatcher?.enabled == false }
+        try await waitUntil { store.hosts.first?.appUpdate?.state == AnnexAppUpdate.State.none && store.hosts.first?.dispatcher?.enabled == false }
         await desktop.setCheckResult(try #require(ContractFixtures.json("app-update-check-events.json")["frames"].arrayValue.first?["payload"]))
         await desktop.pauseReceipts()
         let checking = Task { await store.checkAppUpdate(hostID: Self.id) }
-        try await wait { await desktop.receiptIsPaused && store.appUpdateChecksInFlight.contains(Self.id) }
+        try await waitUntil { await desktop.receiptIsPaused && store.appUpdateChecksInFlight.contains(Self.id) }
         for index in 1...4 { try await desktop.checkFrame(index) }
-        try await wait { store.hosts.first?.appUpdate?.downloadProgress == 100 }
+        try await waitUntil { store.hosts.first?.appUpdate?.downloadProgress == 100 }
         #expect(store.appUpdateChecksInFlight.contains(Self.id))
         #expect(store.hosts.first?.grantRequests.isEmpty == true)
         #expect(await desktop.sent.map(\.kind) == [.checkAppUpdate])
@@ -309,14 +302,14 @@ private actor UpdateDesktop: AnnexTransporting {
         let (service, store, desktop) = try await connect()
         defer { store.stop(); service.remove(hostID: Self.id) }
         try await desktop.checkFrame(0)
-        try await wait { store.hosts.first?.appUpdate?.state == AnnexAppUpdate.State.none }
+        try await waitUntil { store.hosts.first?.appUpdate?.state == AnnexAppUpdate.State.none }
         let old = try #require(ContractFixtures.json("app-update-check-events.json")["frames"].arrayValue.first?["payload"])
         await desktop.setCheckResult(old)
         await desktop.setLostReply(true)
         await store.checkAppUpdate(hostID: Self.id)
         #expect(store.notices[.appUpdateCheck(hostID: Self.id)] != nil)
         try await desktop.checkFrame(3)
-        try await wait { store.hosts.first?.appUpdate?.downloadProgress == 50 }
+        try await waitUntil { store.hosts.first?.appUpdate?.downloadProgress == 50 }
         await desktop.setLostReply(false)
         await store.checkAppUpdate(hostID: Self.id)
         let sent = await desktop.sent
@@ -344,7 +337,7 @@ private actor UpdateDesktop: AnnexTransporting {
         await store.checkAppUpdate(hostID: Self.id)
         #expect(await desktop.sent.last?.commandID != sent[0].commandID)
         // Receipt completion queues a host event; the store consumes it in a separate task.
-        try await wait { store.hosts.first?.appUpdate == expected }
+        try await waitUntil { store.hosts.first?.appUpdate == expected }
         #expect(store.hosts.first?.appUpdate == expected)
     }
 
@@ -352,7 +345,7 @@ private actor UpdateDesktop: AnnexTransporting {
         let (service, store, desktop) = try await connect()
         defer { store.stop(); service.remove(hostID: Self.id) }
         try await desktop.checkFrame(0)
-        try await wait { store.hosts.first?.appUpdate?.state == AnnexAppUpdate.State.none }
+        try await waitUntil { store.hosts.first?.appUpdate?.state == AnnexAppUpdate.State.none }
         await desktop.setFailure("update_check_running")
         await store.checkAppUpdate(hostID: Self.id)
         #expect(store.isAlreadyCheckingAppUpdate(hostID: Self.id))
@@ -360,7 +353,7 @@ private actor UpdateDesktop: AnnexTransporting {
         await store.checkAppUpdate(hostID: Self.id)
         #expect(await desktop.sent.count == 1)
         try await desktop.checkFrame(1)
-        try await wait { !store.isAlreadyCheckingAppUpdate(hostID: Self.id) }
+        try await waitUntil { !store.isAlreadyCheckingAppUpdate(hostID: Self.id) }
         for code in ["update_unsupported", "command_conflict"] {
             await desktop.setFailure(code)
             await store.checkAppUpdate(hostID: Self.id)
@@ -397,11 +390,11 @@ private actor UpdateDesktop: AnnexTransporting {
         await store.checkAppUpdate(hostID: Self.id)
         let old = try #require(await desktop.sent.first)
         await service.reconnect(hostID: Self.id)
-        try await wait { store.hosts.first?.connection == .connected }
+        try await waitUntil { store.hosts.first?.connection == .connected }
         #expect(await desktop.sent.count == 1)
         await desktop.restart(version: "1.1.0")
         await service.reconnect(hostID: Self.id)
-        try await wait { store.hosts.first?.connection == .connected && store.hosts.first?.controlEpoch == "new-epoch" }
+        try await waitUntil { store.hosts.first?.connection == .connected && store.hosts.first?.controlEpoch == "new-epoch" }
         #expect(await desktop.sent.count == 1)
         #expect(!store.notices.contains { if case .appUpdateCheck = $0 { true } else { false } })
         await #expect(throws: CompanionServiceError.self) {
@@ -420,7 +413,7 @@ private actor UpdateDesktop: AnnexTransporting {
         for value in (try ContractFixtures.json("app-update-statuses.json")["values"]).arrayValue {
             let expected = try value.decode(AnnexAppUpdate.self)
             try await desktop.change(value)
-            try await wait { store.hosts.first?.appUpdate == expected }
+            try await waitUntil { store.hosts.first?.appUpdate == expected }
             #expect(store.hosts.first?.hasAppUpdateAffordance == (expected.state == .available || expected.state == .downloading || expected.state == .ready))
             #expect(CompanionAppUpdateText.indicator(expected, desktop: "Studio Mac").contains("Studio Mac"))
             if let request = expected.request {
@@ -432,7 +425,7 @@ private actor UpdateDesktop: AnnexTransporting {
 
         }
         try await desktop.change(.object(["state": .string("future")]))
-        try await wait { store.hosts.first?.appUpdateError != nil }
+        try await waitUntil { store.hosts.first?.appUpdateError != nil }
         #expect(store.hosts.first?.appUpdate == nil)
     }
 
@@ -452,7 +445,7 @@ private actor UpdateDesktop: AnnexTransporting {
         // The 512-event flood also exceeds the 256-event queue: staying connected
         // below checks coalescing efficiency independently of host throughput.
         try await desktop.floodProgressWithSnapshots(count: 512)
-        try await wait { store.hosts.first?.appUpdate?.downloadProgress == 99 }
+        try await waitUntil { store.hosts.first?.appUpdate?.downloadProgress == 99 }
         let latest = try #require(store.hosts.first?.appUpdate)
         #expect(CompanionAppUpdateText.status(latest).contains("99%"))
         #expect(store.hosts.first?.connection == .connected, "Coalescing must not overflow the bounded event queue")
@@ -483,7 +476,7 @@ private actor UpdateDesktop: AnnexTransporting {
         let (service, store, desktop) = try await connect()
         defer { store.stop(); service.remove(hostID: Self.id) }
         try await desktop.openApproval()
-        try await wait { store.hosts.first?.grantRequests.count == 1 }
+        try await waitUntil { store.hosts.first?.grantRequests.count == 1 }
         let request = try #require(store.hosts.first?.grantRequests.first)
         #expect(request.update?.workingAgents.first?.name == "planner")
         await store.answer(request, with: .allowOnce)
@@ -504,7 +497,7 @@ private actor UpdateDesktop: AnnexTransporting {
         let (service, store, desktop) = try await connect()
         defer { store.stop(); service.remove(hostID: Self.id) }
         try await desktop.openApproval()
-        try await wait { store.hosts.first?.grantRequests.count == 1 }
+        try await waitUntil { store.hosts.first?.grantRequests.count == 1 }
         let request = try #require(store.hosts.first?.grantRequests.first)
         await desktop.setLostReply(true)
         await #expect(throws: CompanionServiceError.self) {
@@ -513,7 +506,7 @@ private actor UpdateDesktop: AnnexTransporting {
         let reads = await desktop.capabilityReads
         await desktop.restart(version: "1.1.0")
         await service.reconnect(hostID: Self.id)
-        try await wait { store.hosts.first?.controlEpoch == "new-epoch" && store.hosts.first?.appUpdate?.request == nil }
+        try await waitUntil { store.hosts.first?.controlEpoch == "new-epoch" && store.hosts.first?.appUpdate?.request == nil }
         #expect(await desktop.capabilityReads > reads)
         #expect(store.hosts.first?.appUpdateOutcome == "Updated to 1.1.0.")
         #expect(store.hosts.first?.grantRequests.isEmpty == true)
@@ -531,7 +524,7 @@ private actor UpdateDesktop: AnnexTransporting {
         for value in values {
             let update = try value.decode(AnnexAppUpdate.self)
             try await desktop.change(value)
-            try await wait { store.hosts.first?.appUpdate == update }
+            try await waitUntil { store.hosts.first?.appUpdate == update }
             let before = await desktop.sent.count
             await store.requestAppUpdate(hostID: Self.id)
             #expect(await desktop.sent.count == before + (update.canRequest ? 1 : 0))
@@ -544,9 +537,9 @@ private actor UpdateDesktop: AnnexTransporting {
         let values = (try ContractFixtures.json("app-update-statuses.json")["values"]).arrayValue
         // Isolate this refusal from the preceding matrix's asynchronous request/refresh cycles.
         try await desktop.change(values[5])
-        try await wait { store.hosts.first?.appUpdate?.canRequest == true }
+        try await waitUntil { store.hosts.first?.appUpdate?.canRequest == true }
         for code in ["update_approval_capacity"] {
-            try await wait { store.hosts.first?.connection == .connected }
+            try await waitUntil { store.hosts.first?.connection == .connected }
             await desktop.setFailure(code)
             await desktop.pauseCapabilities()
             let before = await desktop.sent.count
@@ -557,9 +550,9 @@ private actor UpdateDesktop: AnnexTransporting {
             })
             #expect(store.notices[.appUpdate(hostID: Self.id)] == recorded["response"]?["body"]?["error"]?["message"]?.string)
             // A refused command reconnects. Observe that new cycle, not the preceding connected snapshot.
-            try await wait { await desktop.capabilitiesArePaused && store.hosts.first?.connection == .synchronizing }
+            try await waitUntil { await desktop.capabilitiesArePaused && store.hosts.first?.connection == .synchronizing }
             await desktop.releaseCapabilities()
-            try await wait { store.hosts.first?.connection == .connected && store.hosts.first?.appUpdate?.canRequest == true }
+            try await waitUntil { store.hosts.first?.connection == .connected && store.hosts.first?.appUpdate?.canRequest == true }
         }
     }
 
@@ -600,12 +593,12 @@ private actor UpdateDesktop: AnnexTransporting {
         let (service, store, desktop) = try await connect()
         defer { store.stop(); service.remove(hostID: Self.id) }
         try await desktop.openApproval()
-        try await wait { store.hosts.first?.grantRequests.count == 1 }
+        try await waitUntil { store.hosts.first?.grantRequests.count == 1 }
         let request = try #require(store.hosts.first?.grantRequests.first)
         try await service.answerGrantRequest(request, answer: .allowOnce, updateMode: .whenIdle, clientCommandID: "approve")
         await desktop.restart(version: "0.0.0-test")
         await service.reconnect(hostID: Self.id)
-        try await wait { store.hosts.first?.appUpdateOutcome != nil }
+        try await waitUntil { store.hosts.first?.appUpdateOutcome != nil }
         #expect(store.hosts.first?.appUpdateOutcome?.contains("unconfirmed") == true)
         #expect(await desktop.sent.count == 1)
     }
@@ -617,7 +610,7 @@ private actor UpdateDesktop: AnnexTransporting {
         let waiting = try #require(statuses.first { $0["request"]?["state"]?.string == "waiting_for_idle" })
         await desktop.setBeforeReceipt(waiting)
         try await service.requestAppUpdate(hostID: Self.id, clientCommandID: "request")
-        try await wait { store.hosts.first?.appUpdate?.request?.state == .waitingForIdle }
+        try await waitUntil { store.hosts.first?.appUpdate?.request?.state == .waitingForIdle }
         #expect(store.hosts.first?.appUpdate?.request?.version == "1.1.0")
     }
 
@@ -625,11 +618,11 @@ private actor UpdateDesktop: AnnexTransporting {
         let (service, store, desktop) = try await connect()
         defer { store.stop(); service.remove(hostID: Self.id) }
         try await desktop.openApproval()
-        try await wait { store.hosts.first?.grantRequests.count == 1 }
+        try await waitUntil { store.hosts.first?.grantRequests.count == 1 }
         let request = try #require(store.hosts.first?.grantRequests.first)
         await desktop.withdrawUpdateCapability()
         await service.reconnect(hostID: Self.id)
-        try await wait { store.hosts.first?.canUpdateApp == false }
+        try await waitUntil { store.hosts.first?.canUpdateApp == false }
         #expect(store.attentionItems().compactMap(\.grantRequest).isEmpty)
         #expect(!store.canAnswer(request))
         await store.answer(request, with: .allowOnce, updateMode: .now)
@@ -644,7 +637,7 @@ private actor UpdateDesktop: AnnexTransporting {
             $0["state"]?.string == "ready" && $0["request"]?["state"]?.string == "cancelled"
         })
         try await desktop.change(ready)
-        try await wait { store.hosts.first?.appUpdate?.canRequest == true }
+        try await waitUntil { store.hosts.first?.appUpdate?.canRequest == true }
         await desktop.setLostReply(true)
         await store.requestAppUpdate(hostID: Self.id)
         await store.requestAppUpdate(hostID: Self.id)
@@ -665,7 +658,7 @@ private actor UpdateDesktop: AnnexTransporting {
             })
         let expected = try value.decode(AnnexAppUpdate.self)
         try await desktop.change(value)
-        try await wait { store.hosts.first?.appUpdate == expected }
+        try await waitUntil { store.hosts.first?.appUpdate == expected }
         let perform: @MainActor () async -> Void = {
             if cancel { await store.cancelAppUpdate(hostID: Self.id) }
             else { await store.requestAppUpdate(hostID: Self.id) }
@@ -675,7 +668,7 @@ private actor UpdateDesktop: AnnexTransporting {
         #expect(store.notices[.appUpdate(hostID: Self.id)] != nil)
         await desktop.pauseReceipts()
         let retry = Task { await perform() }
-        try await wait { await desktop.receiptIsPaused }
+        try await waitUntil { await desktop.receiptIsPaused }
         let prior = store.hosts
         store.shutdown()
         #expect(store.appUpdateInFlight.isEmpty && !store.notices.contains { if case .appUpdate = $0 { true } else { false } })
@@ -701,14 +694,14 @@ private actor UpdateDesktop: AnnexTransporting {
         let (service, store, desktop) = try await connect()
         defer { service.remove(hostID: Self.id) }
         try await desktop.openApproval()
-        try await wait { store.hosts.first?.grantRequests.count == 1 }
+        try await waitUntil { store.hosts.first?.grantRequests.count == 1 }
         let request = try #require(store.hosts.first?.grantRequests.first)
         await desktop.setLostReply(true)
         await store.answer(request, with: .allowOnce, updateMode: .whenIdle)
         #expect(store.notices[.grantAnswer(slot: request.slot)] != nil)
         await desktop.pauseReceipts()
         let retry = Task { await store.answer(request, with: .allowOnce, updateMode: .whenIdle) }
-        try await wait { await desktop.receiptIsPaused }
+        try await waitUntil { await desktop.receiptIsPaused }
         store.shutdown()
         await service.shutdown()
         await desktop.setLostReply(lostReply)
@@ -728,7 +721,7 @@ private actor UpdateDesktop: AnnexTransporting {
         let (service, store, desktop) = try await connect(iconStore: icons)
         defer { store.stop(); service.remove(hostID: Self.id) }
         try await desktop.openApproval()
-        try await wait { store.hosts.first?.grantRequests.count == 1 }
+        try await waitUntil { store.hosts.first?.grantRequests.count == 1 }
         let oldRequest = try #require(store.hosts.first?.grantRequests.first)
         let (entered, enteredContinuation) = AsyncStream<Void>.makeStream()
         let release = DispatchSemaphore(value: 0)
@@ -738,10 +731,10 @@ private actor UpdateDesktop: AnnexTransporting {
         await desktop.restart(version: "1.1.0")
         await desktop.pauseCapabilities()
         await service.reconnect(hostID: Self.id)
-        try await wait { await desktop.capabilitiesArePaused }
+        try await waitUntil { await desktop.capabilitiesArePaused }
         try await Task.sleep(for: .milliseconds(100))
         await desktop.releaseCapabilities()
-        try await wait { store.hosts.first?.controlEpoch == "new-epoch" && store.hosts.first?.connection == .connected }
+        try await waitUntil { store.hosts.first?.controlEpoch == "new-epoch" && store.hosts.first?.connection == .connected }
         #expect(store.hosts.first?.grantRequests.isEmpty == true,
                 "Publishing the new epoch must retire old approvals before awaiting icon work")
         #expect(!store.canAnswer(oldRequest))
@@ -760,7 +753,7 @@ private actor UpdateDesktop: AnnexTransporting {
             })
         let expected = try value.decode(AnnexAppUpdate.self)
         try await desktop.change(value)
-        try await wait { store.hosts.first?.appUpdate == expected }
+        try await waitUntil { store.hosts.first?.appUpdate == expected }
         let perform: @MainActor () async -> Void = {
             if cancel { await store.cancelAppUpdate(hostID: Self.id) }
             else { await store.requestAppUpdate(hostID: Self.id) }
@@ -771,12 +764,12 @@ private actor UpdateDesktop: AnnexTransporting {
         // The unchanged status can still belong to the previous connection.
         await desktop.pauseCapabilities()
         await service.reconnect(hostID: Self.id)
-        try await wait {
+        try await waitUntil {
             let paused = await desktop.capabilitiesArePaused
             return paused && store.hosts.first?.connection == .synchronizing
         }
         await desktop.releaseCapabilities()
-        try await wait { store.hosts.first?.connection == .connected && store.hosts.first?.appUpdate == expected }
+        try await waitUntil { store.hosts.first?.connection == .connected && store.hosts.first?.appUpdate == expected }
         #expect(await desktop.sent.count == 1, "Reconnect never retries an unknown outcome")
         await desktop.setLostReply(false)
         await perform()
@@ -790,11 +783,11 @@ private actor UpdateDesktop: AnnexTransporting {
         #expect(previousAttempt.commandID != recovered[1].commandID, "A completed attempt is not reused")
         await desktop.restart(version: "1.1.0")
         await service.reconnect(hostID: Self.id)
-        try await wait { store.hosts.first?.connection == .connected && store.hosts.first?.controlEpoch == "new-epoch" }
+        try await waitUntil { store.hosts.first?.connection == .connected && store.hosts.first?.controlEpoch == "new-epoch" }
         #expect(await desktop.sent.count == 3, "A new epoch never replays old attempts")
         #expect(store.notices[.appUpdate(hostID: Self.id)] == nil)
         try await desktop.change(value)
-        try await wait { store.hosts.first?.appUpdate == expected }
+        try await waitUntil { store.hosts.first?.appUpdate == expected }
         await perform()
         let currentAttempt = try #require(await desktop.sent.last)
         #expect(await desktop.sent.count == 4)
@@ -811,7 +804,7 @@ private actor UpdateDesktop: AnnexTransporting {
                 $0["state"]?.string == "ready" && $0["request"]?["state"]?.string == "cancelled"
             })
             try await desktop.change(ready)
-            try await wait { store.hosts.first?.appUpdate?.canRequest == true }
+            try await waitUntil { store.hosts.first?.appUpdate?.canRequest == true }
         }
         let perform: @MainActor () async -> Void = {
             if cancel { await store.cancelAppUpdate(hostID: Self.id) }
@@ -823,7 +816,7 @@ private actor UpdateDesktop: AnnexTransporting {
         let originalError = store.notices[.appUpdate(hostID: Self.id)]
         await desktop.pauseCapabilities()
         await service.reconnect(hostID: Self.id)
-        try await wait {
+        try await waitUntil {
             let paused = await desktop.capabilitiesArePaused
             return paused && store.hosts.first?.connection == .synchronizing
         }
@@ -835,7 +828,7 @@ private actor UpdateDesktop: AnnexTransporting {
         #expect(notice.message.contains("Not sent") && notice.message.contains("reconnecting"),
                 "The banner must explain why the queued tap did not send")
         await desktop.releaseCapabilities()
-        try await wait { store.hosts.first?.connection == .connected }
+        try await waitUntil { store.hosts.first?.connection == .connected }
         #expect(store.notices[.appUpdate(hostID: Self.id)] == originalError)
         #expect(store.attentionDecisionNotices == [notice])
         #expect(await desktop.sent.count == 1, "Becoming ready must not replay the blocked retry")
@@ -852,7 +845,7 @@ private actor UpdateDesktop: AnnexTransporting {
         let (service, store, desktop) = try await connect()
         defer { store.stop(); service.remove(hostID: Self.id) }
         try await desktop.openApproval()
-        try await wait { store.hosts.first?.grantRequests.count == 1 }
+        try await waitUntil { store.hosts.first?.grantRequests.count == 1 }
         let request = try #require(store.hosts.first?.grantRequests.first)
         await desktop.setLostReply(true)
         await store.answer(request, with: .allowOnce, updateMode: mode)
@@ -860,7 +853,7 @@ private actor UpdateDesktop: AnnexTransporting {
         let originalError = store.notices[.grantAnswer(slot: request.slot)]
         await desktop.pauseCapabilities()
         await service.reconnect(hostID: Self.id)
-        try await wait {
+        try await waitUntil {
             let paused = await desktop.capabilitiesArePaused
             return paused && store.hosts.first?.connection == .synchronizing
         }
@@ -871,7 +864,7 @@ private actor UpdateDesktop: AnnexTransporting {
         let notice = try #require(store.decisionNotices(for: request).first)
         #expect(notice.message.contains("Not sent") && notice.message.contains(request.agentName))
         await desktop.releaseCapabilities()
-        try await wait { store.hosts.first?.connection == .connected }
+        try await waitUntil { store.hosts.first?.connection == .connected }
         #expect(store.notices[.grantAnswer(slot: request.slot)] == originalError)
         #expect(store.decisionNotices(for: request) == [notice])
         #expect(await desktop.sent.count == 1, "Becoming ready must not answer an approval")
@@ -890,13 +883,13 @@ private actor UpdateDesktop: AnnexTransporting {
             $0["state"]?.string == "ready" && $0["request"]?["state"]?.string == "cancelled"
         })
         try await desktop.change(ready)
-        try await wait { store.hosts.first?.appUpdate?.canRequest == true }
+        try await waitUntil { store.hosts.first?.appUpdate?.canRequest == true }
         await desktop.pauseReceipts()
         let active = Task { await store.requestAppUpdate(hostID: Self.id) }
-        try await wait { await desktop.receiptIsPaused }
+        try await waitUntil { await desktop.receiptIsPaused }
         let pending = try #require(ContractFixtures.json("snapshot-app-update-approval.json")["appUpdate"])
         try await desktop.change(pending)
-        try await wait { store.hosts.first?.appUpdate?.request?.canCancel == true }
+        try await waitUntil { store.hosts.first?.appUpdate?.request?.canCancel == true }
         await store.cancelAppUpdate(hostID: Self.id)
         #expect(store.attentionDecisionNotices.first?.message.contains("in progress") == true)
         await desktop.releaseReceipt()
@@ -914,11 +907,11 @@ private actor UpdateDesktop: AnnexTransporting {
             $0["state"]?.string == "ready" && $0["request"]?["state"]?.string == "cancelled"
         })
         try await desktop.change(ready)
-        try await wait { store.hosts.first?.appUpdate?.canRequest == true }
+        try await waitUntil { store.hosts.first?.appUpdate?.canRequest == true }
         await desktop.pauseReceipts()
         await desktop.setLostReply(true)
         let active = Task { await store.requestAppUpdate(hostID: Self.id) }
-        try await wait { await desktop.receiptIsPaused }
+        try await waitUntil { await desktop.receiptIsPaused }
         store.stop()
         var host = try #require(store.hosts.first)
         host.connection = .synchronizing
@@ -964,7 +957,7 @@ private actor UpdateDesktop: AnnexTransporting {
                 $0["state"]?.string == "ready" && $0["request"]?["state"]?.string == "cancelled"
             })
             try await desktop.change(ready)
-            try await wait { store.hosts.first?.appUpdate?.canRequest == true }
+            try await waitUntil { store.hosts.first?.appUpdate?.canRequest == true }
         }
         store.stop()
         let original = try #require(store.hosts.first)
@@ -999,7 +992,7 @@ private actor UpdateDesktop: AnnexTransporting {
         store.apply(.hosts([original]))
         await desktop.pauseReceipts()
         let active = Task { await perform() }
-        try await wait { await desktop.receiptIsPaused }
+        try await waitUntil { await desktop.receiptIsPaused }
         #expect(store.notices[.appUpdate(hostID: Self.id)] == nil, "An operable tap must not report a guard error")
         #expect(store.attentionDecisionNotices.isEmpty)
         await perform()
@@ -1020,10 +1013,10 @@ private actor UpdateDesktop: AnnexTransporting {
             $0["state"]?.string == "ready" && $0["request"]?["state"]?.string == "cancelled"
         })
         try await desktop.change(ready)
-        try await wait { store.hosts.first?.appUpdate?.canRequest == true }
+        try await waitUntil { store.hosts.first?.appUpdate?.canRequest == true }
         await store.requestAppUpdate(hostID: Self.id)
         try await desktop.change(pending)
-        try await wait { store.hosts.first?.appUpdate?.request?.canCancel == true }
+        try await waitUntil { store.hosts.first?.appUpdate?.request?.canCancel == true }
         await store.cancelAppUpdate(hostID: Self.id)
         await store.cancelAppUpdate(hostID: Self.id)
         let unresolved = await desktop.sent
@@ -1031,7 +1024,7 @@ private actor UpdateDesktop: AnnexTransporting {
         #expect(unresolved[0].commandID != unresolved[1].commandID)
         #expect(unresolved[1] == unresolved[2])
         try await desktop.change(ready)
-        try await wait { store.hosts.first?.appUpdate?.canRequest == true }
+        try await waitUntil { store.hosts.first?.appUpdate?.canRequest == true }
         await store.requestAppUpdate(hostID: Self.id)
         let sent = await desktop.sent
         try #require(sent.count == 4)
@@ -1043,13 +1036,13 @@ private actor UpdateDesktop: AnnexTransporting {
         defer { store.stop(); service.remove(hostID: Self.id) }
         await desktop.omitSnapshotEpoch()
         try await desktop.openApproval()
-        try await wait { store.hosts.first?.grantRequests.count == 1 }
+        try await waitUntil { store.hosts.first?.grantRequests.count == 1 }
         let oldRequest = try #require(store.hosts.first?.grantRequests.first)
         await desktop.restart(version: "1.1.0")
         await service.reconnect(hostID: Self.id)
-        try await wait { store.hosts.first?.controlEpoch == "new-epoch" && store.hosts.first?.connection == .connected }
+        try await waitUntil { store.hosts.first?.controlEpoch == "new-epoch" && store.hosts.first?.connection == .connected }
         try await desktop.openApproval()
-        try await wait { store.hosts.first?.grantRequests.count == 1 }
+        try await waitUntil { store.hosts.first?.grantRequests.count == 1 }
         let currentRequest = try #require(store.hosts.first?.grantRequests.first)
         #expect(oldRequest.id == currentRequest.id)
         #expect(!store.canAnswer(oldRequest) && store.canAnswer(currentRequest))
@@ -1070,13 +1063,13 @@ private actor UpdateDesktop: AnnexTransporting {
         let pending = try #require(values.first { $0["request"]?["state"]?.string == "pending_approval" })
         let cancelled = try #require(values.first { $0["request"]?["state"]?.string == "cancelled" })
         try await desktop.change(ready)
-        try await wait { store.hosts.first?.appUpdate?.canRequest == true }
+        try await waitUntil { store.hosts.first?.appUpdate?.canRequest == true }
         await desktop.setLostReply(true)
         await store.requestAppUpdate(hostID: Self.id)
         try await desktop.change(pending)
-        try await wait { store.hosts.first?.appUpdate?.request?.state == .pendingApproval }
+        try await waitUntil { store.hosts.first?.appUpdate?.request?.state == .pendingApproval }
         try await desktop.change(cancelled)
-        try await wait { store.hosts.first?.appUpdate?.request?.state == .cancelled }
+        try await waitUntil { store.hosts.first?.appUpdate?.request?.state == .cancelled }
         await desktop.setLostReply(false)
         await store.requestAppUpdate(hostID: Self.id)
         let sent = await desktop.sent
@@ -1095,17 +1088,17 @@ private actor UpdateDesktop: AnnexTransporting {
             defer { store.stop(); service.remove(hostID: Self.id) }
             if !cancel {
                 try await desktop.change(ready)
-                try await wait { store.hosts.first?.appUpdate?.canRequest == true }
+                try await waitUntil { store.hosts.first?.appUpdate?.canRequest == true }
             }
             await desktop.setLostReply(true)
             if cancel { await store.cancelAppUpdate(hostID: Self.id) }
             else { await store.requestAppUpdate(hostID: Self.id) }
             #expect(store.notices[.appUpdate(hostID: Self.id)] != nil)
             try await desktop.change(pending)
-            try await wait { store.hosts.first?.appUpdate?.request?.state == .pendingApproval }
+            try await waitUntil { store.hosts.first?.appUpdate?.request?.state == .pendingApproval }
             let expected = try value.decode(AnnexAppUpdate.self)
             try await desktop.change(value)
-            try await wait { store.hosts.first?.appUpdate == expected }
+            try await waitUntil { store.hosts.first?.appUpdate == expected }
             #expect(store.notices[.appUpdate(hostID: Self.id)] == nil, "Authoritative outcomes resolve the lost receipt")
             #expect(await desktop.sent.count == 1, "Reconciliation must never dispatch another command")
             if !cancel {
@@ -1125,7 +1118,7 @@ private actor UpdateDesktop: AnnexTransporting {
             $0["request"]?["state"]?.string == "cancelled"
         })
         try await desktop.change(cancelled)
-        try await wait { store.hosts.first?.appUpdate?.request?.state == .cancelled }
+        try await waitUntil { store.hosts.first?.appUpdate?.request?.state == .cancelled }
         await desktop.setLostReply(true)
         await store.requestAppUpdate(hostID: Self.id)
         // Follow the service's own reports through synchronizing to connected, then wait for the store to show that
@@ -1143,7 +1136,7 @@ private actor UpdateDesktop: AnnexTransporting {
         await service.reconnect(hostID: Self.id)
         let host = try #require(await reconnected.value)
         timeout.cancel()
-        try await wait { store.hosts.first == host }
+        try await waitUntil { store.hosts.first == host }
         #expect(store.notices[.appUpdate(hostID: Self.id)] != nil)
         await desktop.setLostReply(false)
         await store.requestAppUpdate(hostID: Self.id)
@@ -1160,15 +1153,15 @@ private actor UpdateDesktop: AnnexTransporting {
         })
         let version = try #require(ready["availableVersion"]?.string)
         try await desktop.change(ready)
-        try await wait { store.hosts.first?.appUpdate?.canRequest == true }
+        try await waitUntil { store.hosts.first?.appUpdate?.canRequest == true }
         await desktop.setLostReply(true)
         await store.requestAppUpdate(hostID: Self.id)
         try await desktop.change(.object(["state": .string("none"), "currentVersion": .string(version), "downloadProgress": .integer(0)]))
-        try await wait { store.hosts.first?.appUpdate?.currentVersion == version }
+        try await waitUntil { store.hosts.first?.appUpdate?.currentVersion == version }
         #expect(store.notices[.appUpdate(hostID: Self.id)] == nil)
         #expect(await desktop.sent.count == 1)
         try await desktop.change(ready)
-        try await wait { store.hosts.first?.appUpdate?.canRequest == true }
+        try await waitUntil { store.hosts.first?.appUpdate?.canRequest == true }
         await desktop.setLostReply(false)
         await store.requestAppUpdate(hostID: Self.id)
         let sent = await desktop.sent

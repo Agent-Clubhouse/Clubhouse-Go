@@ -202,10 +202,6 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
             guard await iterator.next() != nil else { throw CancellationError() }
         }
     }
-    func wait(_ predicate: () async -> Bool) async throws {
-        for _ in 0..<1000 { if await predicate() { return }; try await Task.sleep(for: .milliseconds(5)) }
-        Issue.record("Recovery condition timed out"); throw AnnexTransportError.disconnected
-    }
     func makeHistoryFresh() async {
         await io.setRead("chat", recoveryHistory(final: true))
         await io.setRead("chatHistory", recoveryHistory(final: true))
@@ -219,10 +215,10 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
         }
         await clock.waitForSleepers(1)
         clock.advance(by: .seconds(delay + 0.001))
-        try await wait { await io.sockets.count == 2 }
+        try await waitUntil { await io.sockets.count == 2 }
         let next = try #require(await io.sockets.last)
         try await next.push([recoverySnapshot(105)])
-        try await wait { host?.connection == .connected && store.conversation(for: target).requiresResync }
+        try await waitUntil { host?.connection == .connected && store.conversation(for: target).requiresResync }
         // This is the full-history load the store requests from its resync flag, as the conversation UI does.
         await store.load(target, force: true)
         return reasons
@@ -311,7 +307,7 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
         let h = try await RecoveryHarness.start()
         let socket = try #require(await h.io.sockets.first)
         try await socket.push([recoverySnapshot(100, fresh: false)])
-        try await h.wait { h.host?.connection == .connected && h.host?.agent(for: h.target) != nil }
+        try await waitUntil { h.host?.connection == .connected && h.host?.agent(for: h.target) != nil }
         try await h.waitForPublishedAgent()
         #expect(h.host?.agent(for: h.target)?.status == .approval,
                 "The barrier must join the actual report, never wait for an idle outcome")
@@ -325,21 +321,21 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
         let h = try await RecoveryHarness.start()
         let socket = try #require(await h.io.sockets.first)
         try await socket.push([recoverySnapshot(100, fresh: false)])
-        try await h.wait { h.host?.connection == .connected }
+        try await waitUntil { h.host?.connection == .connected }
         await h.makeHistoryFresh()
         try await socket.push(recoveryFrames())
-        try await h.wait { h.store.conversation(for: h.target).lastSequence == 12 }
+        try await waitUntil { h.store.conversation(for: h.target).lastSequence == 12 }
         // Catalog change raced the disk reads. The old checkpoint is dropped; the 250 ms follow-up is fresh.
         try await socket.push([recoverySnapshot(100, fresh: false)])
         h.clock.advance(by: .milliseconds(250))
         try await socket.push([recoverySnapshot(105)])
-        try await h.wait { h.host?.projects.first?.agents.contains { $0.id.agentID == "q5" } == true }
+        try await waitUntil { h.host?.projects.first?.agents.contains { $0.id.agentID == "q5" } == true }
         for round in 1...3 {
             let event = recoveryEvent("agent_message_chunk", 12 + Int64(round), ["messageId": .string("stream"), "text": .string("x")])
             try await socket.push([.init(type: "chat:event", payload: .object(["agentId": .string("agent"), "event": event]), seq: 105 + Int64(round), epoch: "epoch"),
                 recoverySnapshot(105 + Int64(round), name: "Round\(round)")])
         }
-        try await h.wait { h.store.conversation(for: h.target).lastSequence == 15 }
+        try await waitUntil { h.store.conversation(for: h.target).lastSequence == 15 }
         // A REST refresh uses the canonical project name; transcript progress proves every wire refresh was accepted.
         #expect(await h.io.sockets.count == 1)
         #expect(await socket.closed == false)
@@ -381,20 +377,16 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
             }
         }
         defer { observer.cancel() }
-        func waitFor(_ predicate: () async -> Bool) async throws {
-            for _ in 0..<1000 { if await predicate() { return }; try await Task.sleep(for: .milliseconds(5)) }
-            Issue.record("Subscribe lifecycle condition timed out"); throw AnnexTransportError.disconnected
-        }
 
         // 1. Register: no spurious `.offline` or `.resyncRequired` before connect; initial load is never deferred.
         store.start()
         await service.register(.init(host: trusted, alias: "Fixture", transport: transport))
-        try await waitFor { await io.sockets.count == 1 }
+        try await waitUntil { await io.sockets.count == 1 }
         await store.load(target)
         #expect(store.conversation(for: target).lastSequence == 7)
         let firstSocket = try #require(await io.sockets.first)
         try await firstSocket.push([recoverySnapshot(100, fresh: false)])
-        try await waitFor { store.hosts.first?.connection == .connected && observedConnections.contains(.connected) }
+        try await waitUntil { store.hosts.first?.connection == .connected && observedConnections.contains(.connected) }
         #expect(!observedConnections.contains(.offline), "register must not emit transient .offline: \(observedConnections)")
         #expect(observedResyncs == 0, "register must not emit spurious .resyncRequired: \(observedResyncs)")
 
@@ -402,10 +394,10 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
         observedConnections.removeAll()
         observedResyncs = 0
         await service.reconnect(hostID: id)
-        try await waitFor { await io.sockets.count == 2 && observedConnections.contains(.connecting) }
+        try await waitUntil { await io.sockets.count == 2 && observedConnections.contains(.connecting) }
         let secondSocket = try #require(await io.sockets.last)
         try await secondSocket.push([recoverySnapshot(105)])
-        try await waitFor {
+        try await waitUntil {
             store.hosts.first?.connection == .connected
                 && store.hosts.first?.projects.first?.agents.contains { $0.id.agentID == "q5" } == true
                 && observedConnections.last == .connected
@@ -417,7 +409,7 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
         observedConnections.removeAll()
         observedResyncs = 0
         await transport.disconnect()
-        try await waitFor { store.hosts.first?.connection == .offline && observedConnections.contains(.offline) && observedResyncs > 0 }
+        try await waitUntil { store.hosts.first?.connection == .offline && observedConnections.contains(.offline) && observedResyncs > 0 }
         #expect(observedConnections.contains(.offline))
         #expect(observedResyncs >= 1)
         store.stop(); service.remove(hostID: id)
@@ -435,7 +427,7 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
         suspendedStore.start()
         await suspendedService.suspend()
         await suspendedService.register(.init(host: suspendedHost, alias: "Suspended", transport: suspendedTransport))
-        try await waitFor { suspendedStore.hosts.first?.connection == .offline }
+        try await waitUntil { suspendedStore.hosts.first?.connection == .offline }
         #expect(await suspendedIO.sockets.isEmpty)
         suspendedStore.stop(); suspendedService.remove(hostID: suspendedID)
     }
@@ -470,7 +462,7 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
         #expect(delays.allSatisfy { (0.25...0.5).contains($0) })
         #expect(failures == attempts.count + 1)
         #expect(reconnectResyncs == attempts.count)
-        try await h.wait { h.host?.connection == .connected && h.store.conversation(for: h.target).requiresResync }
+        try await waitUntil { h.host?.connection == .connected && h.store.conversation(for: h.target).requiresResync }
         await h.store.load(h.target, force: true)
         try await h.assertFinal()
         print("69c626b7e scripted wire, live 147 clock: failures=\(failures), attempts=\(attempts), delays=\(delays), elapsed=\(elapsed), resyncs=\(reconnectResyncs); first good snapshot restores final state with full history load")
@@ -507,7 +499,7 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
         #expect(delays.allSatisfy { (0.25...0.5).contains($0) })
         #expect((attempts.count...(attempts.count + 1)).contains(failures))
         #expect(reconnectResyncs == attempts.count)
-        try await h.wait { h.host?.connection == .connected && h.store.conversation(for: h.target).requiresResync }
+        try await waitUntil { h.host?.connection == .connected && h.store.conversation(for: h.target).requiresResync }
         await h.store.load(h.target, force: true)
         try await h.assertFinal()
         print("5cdd0c62 failed-build scripted wire, live 147 clock: failures=\(failures), attempts=\(attempts), delays=\(delays), elapsed=\(elapsed), resyncs=\(reconnectResyncs); first good snapshot restores final state with full history load")
@@ -521,12 +513,12 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
         let h = try await RecoveryHarness.start()
         let socket = try #require(await h.io.sockets.first)
         try await socket.push([recoverySnapshot(100, fresh: false)])
-        try await h.wait { h.host?.connection == .connected }
+        try await waitUntil { h.host?.connection == .connected }
         await h.makeHistoryFresh()
         try await socket.push(recoveryFrames())
-        try await h.wait { h.store.conversation(for: h.target).lastSequence == 12 }
+        try await waitUntil { h.store.conversation(for: h.target).lastSequence == 12 }
         try await socket.push([recoverySnapshot(105)])
-        try await h.wait { h.host?.helperRequests.isEmpty == true && h.host?.projects.first?.agents.contains { $0.id.agentID == "q5" } == true }
+        try await waitUntil { h.host?.helperRequests.isEmpty == true && h.host?.projects.first?.agents.contains { $0.id.agentID == "q5" } == true }
         // Connected sockets receive the ordinary refresh checkpoint, not their
         // original connect seq. Only first-snapshot waiters use held.cursor.
         let extra = AnnexEnvelope(type: "chat:event", payload: .object(["agentId": .string("agent"), "event": recoveryFinalEvents.last!]), seq: 106, epoch: "epoch")
@@ -544,7 +536,7 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
         #expect(gap == (checkpoint > 105))
         #expect(snapshotSeen == (checkpoint >= 105))
         #expect(replayRecovered == (checkpoint > 105))
-        try await h.wait { h.host?.helperRequests.isEmpty == true }
+        try await waitUntil { h.host?.helperRequests.isEmpty == true }
         try await h.assertFinal()
         #expect(await socket.closed == false)
         #expect(await h.io.sockets.count == 1)
@@ -560,7 +552,7 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
         await h.makeHistoryFresh()
         await socket.setReplay(recoveryFrames())
         try await socket.push(recoveryFrames() + [recoverySnapshot(100), recoveryFrames().last!])
-        try await h.wait { h.store.conversation(for: h.target).lastSequence == 12 && h.host?.helperRequests.isEmpty == true && h.host?.agent(for: h.target)?.status == .idle && h.host?.connection == .connected }
+        try await waitUntil { h.store.conversation(for: h.target).lastSequence == 12 && h.host?.helperRequests.isEmpty == true && h.host?.agent(for: h.target)?.status == .idle && h.host?.connection == .connected }
         try await h.assertFinal()
         try await socket.push([.init(type: "fixture:recovered")])
         var delivered: [Int64] = [], reasons: [AnnexResyncReason] = []
@@ -605,12 +597,12 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
     @Test(.timeLimit(.minutes(2)), arguments: [1_247_805, 26 * 1024 * 1024, 66 * 1024 * 1024])
     func attachedTerminalReopensAndRepeatsOversizedAck(bytes: Int) async throws {
         let h = try await RecoveryHarness.start(terminalAckBytes: bytes)
-        try await h.wait { h.host?.connection == .connected }
+        try await waitUntil { h.host?.connection == .connected }
         let channel = CompanionLiveTerminalChannel(transport: h.transport, scope: .agentPTY(h.target))
         let session = CompanionTerminalSession(scope: .agentPTY(h.target), title: "PTY", channel: channel)
         session.start()
         if bytes < 16 * 1024 * 1024 {
-            try await h.wait { session.state == .running }
+            try await waitUntil { session.state == .running }
             #expect(!session.screen.plainText().isEmpty)
             #expect(await h.io.sockets.count == 1)
         } else {
@@ -619,7 +611,7 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
                 if case .connection(.retrying(_, let delay, .responseTooLarge)) = frame {
                     waits.append(delay)
                     #expect((30...45).contains(delay))
-                    try await h.wait { session.state == .reconnecting }
+                    try await waitUntil { session.state == .reconnecting }
                     if waits.count == 2 { break }
                     await h.clock.waitForSleepers(1)
                     h.clock.advance(by: .seconds(delay))
