@@ -70,6 +70,23 @@ private func presenceJSON(_ state: String = "working", machine: String = "remote
         try await h.waitUntil { h.host?.dispatcherPresence == nil }
     }
 
+    @Test func aReportGivesAnUnreachableComputerItsLastSeenTime() async throws {
+        let h = try await LiveServiceHarness.start { await $0.setFeature("dispatcher", presenceFeature) }
+        defer { h.stop() }
+        let otherID = "fe:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef"
+        let silent = await ScriptedAnnexTransport()
+        await silent.setConnectSilently()
+        let other = try TrustedAnnexHost(endpoint: AnnexEndpoint(host: "127.0.0.1", port: 8444), verifiedHostID: otherID,
+                                         verifiedCertificatePin: AnnexCertificatePin(sha256: String(repeating: "02", count: 32)))
+        await h.service.register(.init(host: other, alias: "Office Mac", transport: silent))
+        defer { h.service.remove(hostID: otherID) }
+        func lastSeen() -> Date? { h.store.hosts.first { $0.id == otherID }?.lastSeen }
+        #expect(lastSeen() == nil)
+        await h.transport.emit(.message(.init(type: "dispatcher:presence", payload: presenceJSON("offline", machine: otherID.uppercased()))))
+        try await h.waitUntil { lastSeen() != nil }
+        #expect(lastSeen() == CompanionLastSeen.date(presence: "2026-11-14T08:00:00.000Z"))
+    }
+
     @Test func unsupportedPresenceIsIgnoredAndAMalformedReportClearsTheOldOne() async throws {
         let h = try await LiveServiceHarness.start { await $0.setFeature("dispatcher", presenceFeature) }
         defer { h.stop() }

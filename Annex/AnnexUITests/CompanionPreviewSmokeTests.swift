@@ -107,9 +107,6 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         XCTAssertFalse(app.buttons["agent-settings-orchestrator"].exists, "A refused stop cannot create an unsafe provider menu")
     }
 
-    /// Synthetic only: main's fail-before uses the same launch and first assertion.
-    /// No real host/configuration/provider or session is started by these receipts.
-
     private func captureProvider(_ app: XCUIApplication, _ name: String) {
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)

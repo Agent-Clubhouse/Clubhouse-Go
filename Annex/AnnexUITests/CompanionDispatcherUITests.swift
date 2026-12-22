@@ -1,5 +1,4 @@
 import XCTest
-import Vision
 
 /// The desktop's Dispatcher (#2533) on the preview desktop (`--companion-preview-dispatcher`): its pinned row above
 /// the projects, its chat with no project actions, its settings, and the task it relayed in River's chat.
