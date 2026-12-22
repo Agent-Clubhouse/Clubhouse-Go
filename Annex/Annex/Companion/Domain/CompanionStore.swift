@@ -2000,6 +2000,23 @@ import Observation
         }
         return try await service.usageSummary(hostID: hostID, days: days, refreshQuota: refreshQuota)
     }
+    func readActionsCatalog(hostID: String) async throws -> CompanionHostRead<CompanionActionsCatalog> {
+        try requireConnected(hostID, to: "read its Actions")
+        return try await service.readActionsCatalog(hostID: hostID)
+    }
+    func readActionHistory(hostID: String, actionID: String) async throws -> CompanionHostRead<CompanionActionHistory> {
+        try requireConnected(hostID, to: "read this action's history")
+        return try await service.readActionHistory(hostID: hostID, actionID: actionID)
+    }
+    func readProjectImports(hostID: String) async throws -> CompanionHostRead<[CompanionProjectImport]> {
+        try requireConnected(hostID, to: "read its repository imports")
+        return try await service.readProjectImports(hostID: hostID)
+    }
+    private func requireConnected(_ hostID: String, to purpose: String) throws {
+        guard hosts.first(where: { $0.id == hostID })?.connection.canOperate == true else {
+            throw CompanionServiceError.unavailable("Connect to this computer to \(purpose).")
+        }
+    }
     func settings(for target: CompanionTarget) async throws -> CompanionAgentSettings {
         guard canEditSettings(target) else { throw CompanionServiceError.unavailable("Update Clubhouse on your computer to change agent settings from your device.") }
         let generation = accessDefaultReadGeneration(hostID: target.hostID)

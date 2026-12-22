@@ -348,6 +348,9 @@ public actor AnnexTransport: AnnexTransporting {
             case .gitDiff(let project, let file, let staged):
                 path = ["api", "v1", "projects", project, "git", "diff"]
                 query = [.init(name: "file", value: file), .init(name: "staged", value: staged ? "true" : "false")]
+            case .actionsCatalog: path = ["api", "v1", "actions", "catalog"]
+            case .actionHistory(let action): path = try AnnexReadRoute.actionHistoryPath(action)
+            case .projectImports: path = ["api", "v1", "mobile", "projects", "imports"]
             }
             let request = try await authorizedRequest(path: path, query: query, encodedQuery: encodedQuery)
             guard generation == requestedGeneration else { throw AnnexTransportError.disconnected }

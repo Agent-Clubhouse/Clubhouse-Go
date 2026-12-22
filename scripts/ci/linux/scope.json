@@ -2,6 +2,7 @@
   "schema": 2,
   "kind": "whole-file Store/projector/value closure; Darwin services stay on Mac",
   "sources": [
+    "Annex/Annex/Companion/Domain/CompanionActionsAndImports.swift",
     "Annex/Annex/Companion/Domain/CompanionAgentBufferPresentation.swift",
     "Annex/Annex/Companion/Domain/CompanionAgentDetails.swift",
     "Annex/Annex/Companion/Domain/CompanionAgentFace.swift",
@@ -90,6 +91,7 @@
     "Annex/Annex/Companion/Domain/CompanionZIPListing.swift"
   ],
   "adapters": [
+    "Annex/Annex/Companion/Adapters/CompanionActionsAndImportsDecoding.swift",
     "Annex/Annex/Companion/Adapters/CompanionAgentSettingsDecoding.swift",
     "Annex/Annex/Companion/Adapters/CompanionAntigravityPreview.swift",
     "Annex/Annex/Companion/Adapters/CompanionArchiveReader.swift",
@@ -108,6 +110,7 @@
     "Annex/Annex/Companion/Adapters/CompanionLocalDrafts.swift",
     "Annex/Annex/Companion/Adapters/CompanionLocalFinished.swift",
     "Annex/Annex/Companion/Adapters/CompanionPreferences.swift",
+    "Annex/Annex/Companion/Adapters/CompanionPreviewActionsAndImportsSamples.swift",
     "Annex/Annex/Companion/Adapters/CompanionPreviewAutoQuotaSamples.swift",
     "Annex/Annex/Companion/Adapters/CompanionPreviewGenericQuotaSamples.swift",
     "Annex/Annex/Companion/Adapters/CompanionPreviewService.swift",
@@ -151,6 +154,7 @@
   ],
   "tests": [
     "Tests/CompanionDomainTests/AnnexContractContextWindowTests.swift",
+    "Tests/CompanionDomainTests/CompanionActionsAndImportsTests.swift",
     "Tests/CompanionDomainTests/CompanionAgentFaceTests.swift",
     "Tests/CompanionDomainTests/CompanionArchiveTests.swift",
     "Tests/CompanionDomainTests/CompanionAttentionAvailabilityTests.swift",

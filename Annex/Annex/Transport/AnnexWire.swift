@@ -141,6 +141,11 @@ nonisolated public enum AnnexReadRoute: Sendable {
     case gitStatus(projectID: String)
     /// One file's text at HEAD (or in the index when `staged`) and in the working tree, for a read-only diff.
     case gitDiff(projectID: String, filePath: String, staged: Bool)
+    /// The computer's Actions, and one action's retained runs. Read-only: the phone has no route that changes either.
+    case actionsCatalog
+    case actionHistory(actionID: String)
+    /// Repository import receipts and their progress. Read-only.
+    case projectImports
 }
 
 /// The voice broker routes on the paired computer. Only SDP travels here; the provider key stays
@@ -324,10 +329,17 @@ nonisolated extension AnnexReadRoute {
         default: nil
         }
     }
+    /// The path components for one action's history; the endpoint percent-encodes each, so an ID with `/`, `?` or `#`
+    /// stays one component. The desktop accepts IDs of 1 to 200 characters.
+    static func actionHistoryPath(_ actionID: String) throws -> [String] {
+        guard !actionID.isEmpty, actionID.utf16.count <= 200 else { throw AnnexTransportError.invalidEndpoint }
+        return ["api", "v1", "actions", "history", actionID]
+    }
     var workflowResponseLimit: Int? {
         switch self {
         case .handoffs, .handoffTargets: 2_097_152
         case .groupRoles, .groupRoleOutcome: 262_144
+        case .actionsCatalog, .actionHistory: 3_145_728
         default: nil
         }
     }
