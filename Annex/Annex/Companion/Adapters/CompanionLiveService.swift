@@ -2176,9 +2176,12 @@ import ClubhouseTransport
                 // Every socket snapshot emits connected, including broadcasts on the same socket.
                 // A reconnect's preceding resync may already be reading (or have read) the catalog.
                 // Neither needs another full pass; catalog-change events still enqueue follow-ups.
-                if hosts[hostID]?.connection == .connected ||
+                // Exception: a connected host with a failed catalog refresh (for example after a manual reconnect
+                // whose invalidateEvents cancelled the retry timer without leaving .connected) still needs a pass (#1349).
+                let staleConnected = hosts[hostID]?.connection == .connected && hosts[hostID]?.catalogRefreshFailed == true
+                if (hosts[hostID]?.connection == .connected && (!staleConnected || refreshTasks[hostID] != nil)) ||
                     (hosts[hostID]?.connection == .synchronizing && refreshTasks[hostID] != nil) { break }
-                beginSynchronizing(hostID: hostID); emitHosts()
+                if !staleConnected { beginSynchronizing(hostID: hostID); emitHosts() }
                 needsCatchUp.insert(hostID)
                 scheduleRefresh(hostID: hostID)
             case .connecting:
