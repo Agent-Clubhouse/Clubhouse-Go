@@ -219,6 +219,8 @@
           "preferences": "CompanionPreferences",
           "reapplyingDeferredNetworkSync": "Bool",
           "rediscovering": "Set < String >",
+          "rediscoverNearby": "Set < String >",
+          "retrySavedRoutes": "Set < String >",
           "registry": "AnnexTransportRegistry",
           "restoredHostIDs": "Set < String > ?",
           "restoreError": "String ?",
@@ -463,10 +465,14 @@
           "catalogRetryTasks": "[ String : Task < Void , Never > ]",
           "catalogRefreshRequired": "Set < String >",
           "completeSnapshotRevision": "[ String : UUID ]",
+          "connectFailoverClock": "AnnexClock",
+          "connectFailoverGrace": "Duration",
+          "connectStallTasks": "[ String : Task < Void , Never > ]",
           "consumedHelperRequests": "Set < String >",
           "dirtyStatusProjects": "[ String : Set < String > ]",
           "dispatcherCatalog": "[ String : AnnexJSON ]",
           "dispatcherEnabled": "[ String : Bool ]",
+          "dispatcherSettingsTasks": "[ String : ( token : UUID , force : Bool , task : Task < Void , Never > ) ]",
           "eventDrainTasks": "[ String : Task < Void , Never > ]",
           "eventGenerations": "[ String : UUID ]",
           "eventTasks": "[ String : Task < Void , Never > ]",
@@ -491,6 +497,8 @@
           "lastCatalogPass": "[ String : ContinuousClock . Instant ]",
           "lifecycleGeneration": "UUID",
           "needsCatchUp": "Set < String >",
+          "networkTasks": "[ String : ( token : UUID , again : Bool , task : Task < Void , Never > ) ]",
+          "onConnectStalled": "( ( String ) -> Void ) ?",
           "onNetwork": "( ( String , AnnexNetworkSnapshot ) async -> Void ) ?",
           "onNetworkRefusal": "( ( String ) async -> Void ) ?",
           "onRoutes": "( ( String , AnnexCapabilities . Routes ) -> Void ) ?",
@@ -2250,6 +2258,14 @@
           }
         }
       ],
+      "callback:onConnectStalled": [
+        {
+          "expression": "service . onConnectStalled = { [ weak self ] hostID in Task { await self ? . rediscover ( hostID : hostID , savedRoutesOnly : true ) } }",
+          "producers": {
+            "self": "CompanionRuntime"
+          }
+        }
+      ],
       "callback:onUnreachable": [
         {
           "expression": "service . onUnreachable = { [ weak self ] hostID in Task { await self ? . rediscover ( hostID : hostID ) } }",
@@ -2260,7 +2276,7 @@
       ],
       "callback:prepareResume": [
         {
-          "expression": "service . prepareResume = { [ weak self ] in await self ? . switchToAnsweringRoutes ( ) ?? [ ] }",
+          "expression": "service . prepareResume = { [ weak self ] in await self ? . connectCommittedRoutes ( ) ?? [ ] }",
           "producers": {
             "self": "CompanionRuntime"
           }

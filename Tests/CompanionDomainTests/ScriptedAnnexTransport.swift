@@ -293,6 +293,18 @@ actor ScriptedAnnexTransport: AnnexTransporting {
         }
     }
 
+    /// Icon bytes by id, served as the desktop does: a matching `If-None-Match` gets a 304 without them.
+    private var icons: [String: Data] = [:]
+    private(set) var iconValidators: [String?] = []
+    func setIcon(_ data: Data, id: String) { icons[id] = data }
+    func icon(kind: String, id: String, version: String, ifNoneMatch: String?) async throws -> AnnexHTTPResponse {
+        iconValidators.append(ifNoneMatch)
+        guard let data = icons[id] else { return .init(status: 404, data: Data()) }
+        let etag = "\"\(version)\""
+        guard ifNoneMatch != etag else { return .init(status: 304, data: Data(), etag: etag) }
+        return .init(status: 200, data: data, contentType: "image/png", etag: etag)
+    }
+
     // MARK: Commands
 
     func execute(_ command: AnnexCommand) async throws -> AnnexCommandReceipt {

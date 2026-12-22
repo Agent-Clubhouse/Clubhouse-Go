@@ -57,7 +57,7 @@ import ClubhouseTransport
     /// `applyCatalog` before falling back to REST `projects` + `agents` (#1210).
     /// Chosen to be well above normal `<5 ms` icon-reference updates and brief event-queue stalls (so normal
     /// connects/reconnects issue zero redundant REST catalog reads) while staying well below connect/test
-    /// timeouts so a stalled icon store or `onNetwork` handler cannot deadlock `.connected`.
+    /// timeouts so a stalled icon store or `network:changed` handler cannot deadlock `.connected`.
     nonisolated static let pendingSnapshotWaitBound: Duration = .milliseconds(500)
     /// Waiters suspended in `refresh(hostID:)` until an in-flight/queued WebSocket snapshot finishes `applyCatalog` (#1210).
     private var snapshotWaiters: [String: [UUID: AsyncStream<Void>.Continuation]] = [:]
@@ -95,6 +95,11 @@ import ClubhouseTransport
     /// At most one helper-routing label read per host, for the revision it began with. Labels fill in later;
     /// neither the connection gate nor the event drain waits for them.
     private var helperLabelTasks: [String: (revision: String?, token: UUID, task: Task<Void, Never>)] = [:]
+    /// At most one membership read and reconcile per host, run after `.connected` is published. A pass that asks while
+    /// one runs gets exactly one more after it, so reconciles for a host stay in order.
+    private var networkTasks: [String: (token: UUID, again: Bool, task: Task<Void, Never>)] = [:]
+    /// At most one event-driven Dispatcher settings read per host. A newer one replaces it and keeps its `force`.
+    private var dispatcherSettingsTasks: [String: (token: UUID, force: Bool, task: Task<Void, Never>)] = [:]
     /// Hosts whose next refresh also reconciles every cached chat status: set on each new connection and
     /// resync, since replay resumes from the snapshot and events missed while away never arrive.
     private var needsCatchUp: Set<String> = []
@@ -218,6 +223,15 @@ import ClubhouseTransport
     private let streamDiagnostics = CompanionStreamDiagnostics()
     private var isSuspended = false
     private var lifecycleGeneration = UUID()
+    /// How long a launch or foreground connection may go unanswered before `onConnectStalled` looks for another route.
+    /// A reachable computer usually answers well within it; a dead route would otherwise wait out a 30 s request.
+    var connectFailoverGrace: Duration = .milliseconds(600)
+    /// Times that wait. Tests drive it rather than sleep.
+    var connectFailoverClock: AnnexClock = .live
+    private var connectStallTasks: [String: Task<Void, Never>] = [:]
+    /// Called once when a host's launch or foreground connection is still unanswered after `connectFailoverGrace`.
+    /// The attempt keeps running: only another saved route that answers should replace it.
+    var onConnectStalled: ((String) -> Void)?
     /// Called when a host stops answering at its saved address while the app is active.
     var onUnreachable: ((String) -> Void)?
     /// Membership arrives only over the host's authenticated transport.
@@ -276,6 +290,7 @@ import ClubhouseTransport
         transportLeases.removeValue(forKey: hostID)?.retire()
         registrationIntents.removeValue(forKey: hostID)
         invalidateEvents(hostID: hostID)
+        stopWatchingForStall(hostID: hostID)
         transports.removeValue(forKey: hostID)
         registeredTransportIDs.removeValue(forKey: hostID)
         voicePairings.removeValue(forKey: hostID)
@@ -327,7 +342,8 @@ import ClubhouseTransport
     }
     /// Addresses a connected desktop reports for itself (home Wi-Fi, Tailscale).
     var onRoutes: ((String, AnnexCapabilities.Routes) -> Void)?
-    /// Runs on resume before reconnecting; returns the hosts it already reconnected on a better route.
+    /// Runs on resume before any host reconnects, so it must not wait on a computer. Returns the hosts it is already
+    /// connecting itself.
     var prepareResume: (() async -> Set<String>)?
 
     func events() -> AsyncStream<CompanionEvent> {
@@ -343,8 +359,9 @@ import ClubhouseTransport
 
     /// The optional barrier is scoped to this call (never retained) so tests can hold initial
     /// registration before icon work without blocking an actor thread or changing platform coverage.
+    /// `watchesForStall` reports this first connection through `onConnectStalled` if its route doesn't answer soon.
     func register(_ registration: AnnexTransportRegistry.Registration, observedBefore snapshot: PairingSnapshot? = nil,
-                  duringPairing: Bool = false, beforeIconWork: (@Sendable () async -> Void)? = nil) async {
+                  duringPairing: Bool = false, watchesForStall: Bool = false, beforeIconWork: (@Sendable () async -> Void)? = nil) async {
         let id = registration.host.hostID
         // A registration read from the registry before a pairing of its host started or ended may be the one that
         // pairing replaced: refuse it, touching nothing, so it can never displace the pairing's registration.
@@ -373,6 +390,7 @@ import ClubhouseTransport
         await iconStore.activate(host: id)
         guard !Task.isCancelled, registrationIntents[id] == intent else { return }
         let transport = CompanionLeasedTransport(registration.transport)
+        // Never conditional: the store fetches only after finding no usable bytes for this version, and a 304 has none.
         await iconStore.setFetcher(for: id) { key, _ in
             let response = try await transport.icon(kind: key.kind.rawValue, id: key.id, version: key.version, ifNoneMatch: nil)
             return .init(status: response.status, contentType: response.contentType ?? "", data: response.data,
@@ -386,6 +404,7 @@ import ClubhouseTransport
         await iconStore.setReferences(iconCatalog[id]?.references ?? [], for: id)
         guard !Task.isCancelled, registrationIntents[id] == intent else { transport.retire(); return }
         invalidateEvents(hostID: id)
+        stopWatchingForStall(hostID: id)
         policyReads = policyReads.filter { $0.key.target.hostID != id }
         quickSpawnReads = quickSpawnReads.filter { $0.key.hostID != id }
         quickSpawnReadGenerations = quickSpawnReadGenerations.filter { $0.key.hostID != id }
@@ -414,6 +433,7 @@ import ClubhouseTransport
             if isSuspended { pauseReconnectPresentation(hostID: id); setUnavailable(.offline, hostID: id); emitHosts() }
             return
         }
+        if watchesForStall { watchForStall(hostID: id) }
         do { try await transport.connect() }
         catch {
             guard !isSuspended, eventGenerations[id] == generation else { return }
@@ -1617,6 +1637,7 @@ import ClubhouseTransport
         quickSpawnReadGenerations = quickSpawnReadGenerations.filter { $0.key.hostID != hostID }
         streamDiagnostics.remove(hostID: hostID)
         invalidateEvents(hostID: hostID)
+        stopWatchingForStall(hostID: hostID)
         transportLeases.removeValue(forKey: hostID)?.retire()
         transports.removeValue(forKey: hostID)
         registeredTransportIDs.removeValue(forKey: hostID)
@@ -1658,6 +1679,7 @@ import ClubhouseTransport
         isSuspended = true
         for (id, transport) in Array(transports) {
             invalidateEvents(hostID: id)
+            stopWatchingForStall(hostID: id)
             clearDispatcherVoiceCallActive(hostID: id)
             pauseReconnectPresentation(hostID: id)
             setUnavailable(.offline, hostID: id)
@@ -1711,11 +1733,13 @@ import ClubhouseTransport
         lifecycleGeneration = generation
         isSuspended = false
         let reconnected = await prepareResume?() ?? []
-        // Computers reconnect side by side: each one's reads and socket don't wait on another's (#1097).
+        // Computers reconnect side by side, each on the route it last used: none waits on another's reads, socket or
+        // route search (#1097). One whose route doesn't answer soon looks for another on its own.
         guard !Task.isCancelled, !isSuspended, lifecycleGeneration == generation else { return }
         let reconnects = transports.keys.filter { !reconnected.contains($0) }.map { id in
             Task { [weak self] in
                 guard let self, !Task.isCancelled, !self.isSuspended, self.lifecycleGeneration == generation else { return }
+                self.watchForStall(hostID: id)
                 await self.reopenConnection(hostID: id)
             }
         }
@@ -1724,6 +1748,26 @@ import ClubhouseTransport
         } onCancel: {
             for reconnect in reconnects { reconnect.cancel() }
         }
+    }
+
+    // MARK: Route failover
+
+    /// Whether this host is still waiting for its route to answer, so moving it to another can't interrupt a
+    /// connection that is up or loading.
+    func awaitsRoute(hostID: String) -> Bool {
+        guard !isSuspended, transports[hostID] != nil, let host = hosts[hostID] else { return false }
+        return host.connection != .synchronizing && !host.connection.canOperate
+    }
+    private func watchForStall(hostID: String) {
+        stopWatchingForStall(hostID: hostID)
+        connectStallTasks[hostID] = connectFailoverClock.after(connectFailoverGrace) { [weak self] in
+            guard let self else { return }
+            self.connectStallTasks.removeValue(forKey: hostID)
+            if self.awaitsRoute(hostID: hostID) { self.onConnectStalled?(hostID) }
+        }
+    }
+    private func stopWatchingForStall(hostID: String) {
+        connectStallTasks.removeValue(forKey: hostID)?.cancel()
     }
 
     private func clearFullReviews(hostID: String) {
@@ -1768,10 +1812,12 @@ import ClubhouseTransport
         signalSnapshotSettled(hostID: hostID)
         cancelRefresh(hostID: hostID)
         cancelHelperLabels(hostID: hostID)
+        dispatcherSettingsTasks.removeValue(forKey: hostID)?.task.cancel()
     }
 
     private func cancelRefresh(hostID: String) {
         refreshTasks.removeValue(forKey: hostID)?.cancel()
+        networkTasks.removeValue(forKey: hostID)?.task.cancel()
         refreshAgain.remove(hostID)
         fullRefreshRequested.remove(hostID)
         catalogRefreshRequired.remove(hostID)
@@ -2024,6 +2070,7 @@ import ClubhouseTransport
               transports[hostID] != nil, overflowRecoveryTasks[hostID] == nil else { return }
         let drain = eventDrainTasks[hostID]
         let refresh = refreshTasks[hostID]
+        let network = networkTasks[hostID]?.task
         eventTasks[hostID]?.cancel()
         pendingEvents.removeValue(forKey: hostID)
         cancelRefresh(hostID: hostID)
@@ -2039,6 +2086,7 @@ import ClubhouseTransport
             // Preserve ordering of in-flight membership/refusal callbacks before the new connection's reads.
             await drain?.value
             await refresh?.value
+            await network?.value
             guard !Task.isCancelled, self?.eventGenerations[hostID] == generation else { return }
             self?.overflowRecoveryTasks.removeValue(forKey: hostID)
             await self?.reopenConnection(hostID: hostID)
@@ -2165,6 +2213,11 @@ import ClubhouseTransport
             let wasConnecting = hosts[hostID]?.connection == .connecting || reconnects[hostID]?.isProbing == true
             let staysOffline = hosts[hostID]?.connection == .offline && reconnects[hostID]?.isSettled == true
             reconnects[hostID]?.isProbing = false
+            switch state {
+            // It answered, or `onUnreachable` takes over (a too-large response is a reachable computer).
+            case .connected, .reconnecting, .failed, .retrying: stopWatchingForStall(hostID: hostID)
+            case .connecting, .disconnected, .suspended: break
+            }
             if state != .connected {
                 streamDiagnostics.disconnect(hostID: hostID)
                 clearFullReviews(hostID: hostID)
@@ -2346,7 +2399,7 @@ import ClubhouseTransport
                 let detailedApplyDuration = performanceFirstSegment + CompanionPerformance.synchronousActivity(.snapshotApply, since: performanceSnapshotResume)
                 if AnnexDiagnosticsCaptureFence.isCurrent(performanceSnapshotFence) { AnnexPerformanceIngress.shared.snapshotApplied(nanoseconds: detailedApplyDuration) }
                 CompanionDetailedPerformance.snapshotApplied(detailedUpdate, nanoseconds: detailedApplyDuration)
-                if dispatcherChanged { await refreshDispatcherSettings(hostID: hostID) }
+                if dispatcherChanged { refreshDispatcherSettings(hostID: hostID) }
             case "project-links:changed":
                 applyProjectLinks(payload, hostID: hostID)
                 emitHosts()
@@ -2431,7 +2484,7 @@ import ClubhouseTransport
                 )
                 if structuralChange {
                     scheduleRefresh(hostID: hostID, requireCatalogRead: true)
-                    await refreshDispatcherSettings(hostID: hostID, force: true)
+                    refreshDispatcherSettings(hostID: hostID, force: true)
                 }
             case "dispatcher:presence":
                 applyDispatcherPresence(payload, hostID: hostID)
@@ -2464,7 +2517,7 @@ import ClubhouseTransport
     }
 
     /// Waits for queued/in-flight WebSocket snapshot work to settle before deciding whether a REST catalog
-    /// read is needed, bounded by `timeout` so a stalled icon store or `onNetwork` callback falls back to
+    /// read is needed, bounded by `timeout` so a stalled icon store or `network:changed` handler falls back to
     /// REST instead of blocking `.connected` indefinitely (#1210).
     private func waitForPendingSnapshot(hostID: String, generation: UUID, timeout: Duration) async {
         guard hasPendingSnapshot(hostID: hostID), eventGenerations[hostID] == generation, !isSuspended else { return }
@@ -2501,6 +2554,7 @@ import ClubhouseTransport
         var refreshToken = hostToken
         let voiceSeqBeforeRead = dispatcherVoiceUpdateSequence[hostID] ?? 0
         let priorEpoch = capabilities[hostID]?.epoch
+        var readsNetwork = false
         do {
             // A connection's first pass reuses the document the connect itself just read (#1097).
             let connectCaps: AnnexJSON?
@@ -2645,19 +2699,8 @@ import ClubhouseTransport
                 hosts[hostID]?.historyReadable = true
                 emitHosts()
             }
-            // The network reconcile follows the capabilities and history gate: the open chat needn't wait on it.
-            // Compared with the token after this pass applied its capabilities, which may have moved the epoch.
-            let networkToken = projectionOrder[hostID]?.token
-            if newCapabilities?.supportsNetwork == true {
-                let raw = try? await transport.read(.network)
-                guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
-                guard projectionOrder[hostID]?.token == networkToken else { fullRefreshRequested.insert(hostID); refreshAgain.insert(hostID); return }
-                if let snapshot = try? raw?.decode(AnnexNetworkSnapshot.self) {
-                    await onNetwork?(hostID, snapshot)
-                    guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
-                    guard projectionOrder[hostID]?.token == networkToken else { fullRefreshRequested.insert(hostID); refreshAgain.insert(hostID); return }
-                }
-            }
+            readsNetwork = newCapabilities?.supportsNetwork == true
+            // The token after this pass applied its capabilities, which may have moved the epoch.
             refreshToken = projectionOrder[hostID]?.token
             // Never mark the host `.connected` before a queued/in-flight WebSocket snapshot finishes
             // `applyCatalog`, so cold-launch preference pruning and notice reconciliation never see an
@@ -2781,6 +2824,35 @@ import ClubhouseTransport
             endReconnectPresentation(hostID: hostID)
         }
         emitHosts()
+        // Membership doesn't depend on the catalog, so a pass that couldn't load one still reconciles it.
+        if readsNetwork { scheduleNetworkRead(hostID: hostID) }
+    }
+
+    /// Reads and reconciles a host's network membership outside the refresh: nothing on screen waits for it.
+    private func scheduleNetworkRead(hostID: String) {
+        guard networkTasks[hostID] == nil else { networkTasks[hostID]?.again = true; return }
+        guard let generation = eventGenerations[hostID], !isSuspended else { return }
+        let id = UUID()
+        let task = Task { [weak self] in
+            while await self?.readNetwork(hostID: hostID, generation: generation, id: id) == true {}
+            if self?.networkTasks[hostID]?.token == id { self?.networkTasks.removeValue(forKey: hostID) }
+        }
+        networkTasks[hostID] = (id, false, task)
+    }
+    /// One read and reconcile. True when another is needed: a refresh asked for one meanwhile, or the desktop's epoch or
+    /// connection moved during the read, which makes the view it returned stale.
+    private func readNetwork(hostID: String, generation: UUID, id: UUID) async -> Bool {
+        func isCurrent() -> Bool {
+            !Task.isCancelled && eventGenerations[hostID] == generation && !isSuspended && networkTasks[hostID]?.token == id
+        }
+        guard isCurrent(), let transport = transports[hostID] else { return false }
+        networkTasks[hostID]?.again = false
+        let token = projectionOrder[hostID]?.token
+        let raw = try? await transport.read(.network)
+        guard isCurrent() else { return false }
+        guard projectionOrder[hostID]?.token == token else { return true }
+        if let snapshot = try? raw?.decode(AnnexNetworkSnapshot.self) { await onNetwork?(hostID, snapshot) }
+        return isCurrent() && networkTasks[hostID]?.again == true
     }
 
     /// Targeted safety refresh for projects whose agents received patched non-lifecycle status events (#1210).
@@ -4064,11 +4136,22 @@ import ClubhouseTransport
         emitHosts()
     }
     /// Keeps read settings current. `force` reads them even if nothing has asked yet, as after `dispatcher:changed`.
-    private func refreshDispatcherSettings(hostID: String, force: Bool = false) async {
+    /// The read runs on its own, so the host's later events never wait behind it.
+    private func refreshDispatcherSettings(hostID: String, force: Bool = false) {
         guard capabilities[hostID]?.supportsDispatcherSettings == true else { return }
+        let superseded = dispatcherSettingsTasks.removeValue(forKey: hostID)
+        superseded?.task.cancel()
         guard hosts[hostID]?.dispatcher?.enabled == true else { rememberDispatcherSettings(nil, hostID: hostID); return }
+        // A forced read that this one replaces hasn't stored anything yet, so its request still stands.
+        let force = force || superseded?.force == true
         guard force || hosts[hostID]?.dispatcherSettings != nil else { return }
-        _ = try? await dispatcherSettings(hostID: hostID)
+        let token = UUID()
+        let task = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            _ = try? await self?.dispatcherSettings(hostID: hostID)
+            if self?.dispatcherSettingsTasks[hostID]?.token == token { self?.dispatcherSettingsTasks.removeValue(forKey: hostID) }
+        }
+        dispatcherSettingsTasks[hostID] = (token, force, task)
     }
     /// The Dispatcher as the desktop last described it: its flags from capabilities and `dispatcher:changed`, its agent
     /// from the snapshot. Nil on desktops without `dispatcher` v1, which leaves everything as before.
