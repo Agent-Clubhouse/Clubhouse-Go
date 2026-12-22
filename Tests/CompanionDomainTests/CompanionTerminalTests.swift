@@ -659,7 +659,7 @@ private let loginURL = "https://claude.example.test/oauth/authorize?code=true&cl
     + "&scope=org%3Acreate_api_key+user%3Aprofile+user%3Ainference&code_challenge=SYNTHCHALLENGE0123456789abcdefghijklmnopqrs"
 private let loginCode = "SYNTH-CODE-1234"
 
-@MainActor private func openProjectShell(_ transport: FakeTerminalTransport) async -> (CompanionTerminalSession, CompanionLiveTerminalChannel) {
+@MainActor private func openProjectShell(_ transport: FakeTerminalTransport) async throws -> (CompanionTerminalSession, CompanionLiveTerminalChannel) {
     let scope = CompanionTerminalScope.project(.init(hostID: "h", projectID: "p"))
     let channel = CompanionLiveTerminalChannel(transport: transport, scope: scope, sessionID: "s1")
     let session = CompanionTerminalSession(scope: scope, title: "Project", channel: channel, cols: 40, rows: 10)
@@ -679,7 +679,7 @@ private func spawns(_ frames: [AnnexTerminalFrame]) -> Int {
 
 @MainActor @Test func theLoginRoundTripThroughTheInAppBrowserKeepsTheSameShell() async throws {
     let transport = FakeTerminalTransport()
-    let (session, _) = await openProjectShell(transport)
+    let (session, _) = try await openProjectShell(transport)
     let link = try #require(session.links.first)
     #expect(session.links.map(\.text) == [loginURL], "The wrapped address comes out exact")
 
@@ -706,7 +706,7 @@ private func spawns(_ frames: [AnnexTerminalFrame]) -> Int {
     // Everything presented can be cleared from outside (the Message Dispatcher App Intent): the page goes with the
     // terminal and never calls back, so the shell must still end.
     let transport = FakeTerminalTransport()
-    let (session, _) = await openProjectShell(transport)
+    let (session, _) = try await openProjectShell(transport)
     let link = try #require(session.links.first)
     session.openInBrowser(link)
     session.close()
@@ -717,7 +717,7 @@ private func spawns(_ frames: [AnnexTerminalFrame]) -> Int {
 
 @MainActor @Test func aDroppedConnectionIsTheOnlyWayToANewShellAndTheScreenSaysSo() async throws {
     let transport = FakeTerminalTransport()
-    let (session, _) = await openProjectShell(transport)
+    let (session, _) = try await openProjectShell(transport)
     // What backgrounding does today: the connection drops (the desktop ends the shell), then comes back.
     await transport.connection(.reconnecting(attempt: 1, delaySeconds: 1))
     try await waitUntil("reconnecting") { session.state == .reconnecting }
@@ -735,7 +735,7 @@ private func spawns(_ frames: [AnnexTerminalFrame]) -> Int {
     session.close()
 }
 
-@MainActor @Test func linksAppearShortlyAfterOutputWithoutAskingForThem() async {
+@MainActor @Test func linksAppearShortlyAfterOutputWithoutAskingForThem() async throws {
     let transport = FakeTerminalTransport()
     let scope = CompanionTerminalScope.project(.init(hostID: "h", projectID: "p"))
     let session = CompanionTerminalSession(scope: scope, title: "P", channel: CompanionLiveTerminalChannel(transport: transport, scope: scope, sessionID: "s1"), cols: 40, rows: 10)
@@ -758,7 +758,7 @@ private func isReattach(_ frame: AnnexTerminalFrame) -> Bool { if case .reattach
 private func isResize(_ frame: AnnexTerminalFrame) -> Bool { if case .resize = frame { true } else { false } }
 
 /// A project shell, opened with ids from `ids`, whose desktop keeps shells through a drop when `reattach`.
-@MainActor private func reattachShell(reattach: Bool?, ids: [String] = ["s2", "s3"]) async -> (CompanionTerminalSession, FakeTerminalTransport) {
+@MainActor private func reattachShell(reattach: Bool?, ids: [String] = ["s2", "s3"]) async throws -> (CompanionTerminalSession, FakeTerminalTransport) {
     let transport = FakeTerminalTransport()
     await transport.setReattach(reattach)
     var remaining = ids
@@ -774,15 +774,15 @@ private func isResize(_ frame: AnnexTerminalFrame) -> Bool { if case .resize = f
     return (session, transport)
 }
 
-@MainActor private func dropAndRestore(_ session: CompanionTerminalSession, _ transport: FakeTerminalTransport) async {
+@MainActor private func dropAndRestore(_ session: CompanionTerminalSession, _ transport: FakeTerminalTransport) async throws {
     await transport.connection(.reconnecting(attempt: 1, delaySeconds: 1))
     try await waitUntil("reconnecting") { session.state == .reconnecting }
     await transport.connection(.connected)
 }
 
-@MainActor @Test func aDroppedConnectionReattachesTheSameShellWithoutANewShellNotice() async {
-    let (session, transport) = await reattachShell(reattach: true)
-    await dropAndRestore(session, transport)
+@MainActor @Test func aDroppedConnectionReattachesTheSameShellWithoutANewShellNotice() async throws {
+    let (session, transport) = try await reattachShell(reattach: true)
+    try await dropAndRestore(session, transport)
     try await waitUntil("the reattach") { await transport.sent.contains(where: isReattach) }
     // Output that raced ahead of the ack: part of it is in the snapshot (seq 12), part is new.
     await transport.push("pty:data", .object(["agentId": .string("s1"), "data": .string("stale"), "outputSeq": .integer(8)]))
@@ -828,8 +828,8 @@ private func isResize(_ frame: AnnexTerminalFrame) -> Bool { if case .resize = f
     (#"{"op":"pty:reattach-shell","sessionId":"s1","message":"synthetic_unknown"}"#, .failed("The computer couldn't reattach this shell: synthetic_unknown")),
 ])
 func aRefusedReattachSaysWhyAndNeverSpawns(payload: String, expected: CompanionTerminalSession.State) async throws {
-    let (session, transport) = await reattachShell(reattach: true)
-    await dropAndRestore(session, transport)
+    let (session, transport) = try await reattachShell(reattach: true)
+    try await dropAndRestore(session, transport)
     try await waitUntil("the reattach") { await transport.sent.contains(where: isReattach) }
     await transport.push("error", try JSONDecoder().decode(AnnexJSON.self, from: Data(payload.utf8)))
     try await waitUntil("the refusal") { session.state != .reconnecting }
@@ -842,9 +842,9 @@ func aRefusedReattachSaysWhyAndNeverSpawns(payload: String, expected: CompanionT
     session.close()
 }
 
-@MainActor @Test func tryAgainAfterTerminalUnavailableReattachesUnderTheSameID() async {
-    let (session, transport) = await reattachShell(reattach: true)
-    await dropAndRestore(session, transport)
+@MainActor @Test func tryAgainAfterTerminalUnavailableReattachesUnderTheSameID() async throws {
+    let (session, transport) = try await reattachShell(reattach: true)
+    try await dropAndRestore(session, transport)
     try await waitUntil("the reattach") { await transport.sent.contains(where: isReattach) }
     await transport.push("error", .object(["op": .string("pty:reattach-shell"), "sessionId": .string("s1"), "code": .string("terminal_unavailable")]))
     try await waitUntil("the failure") { if case .failed = session.state { true } else { false } }
@@ -859,10 +859,10 @@ func aRefusedReattachSaysWhyAndNeverSpawns(payload: String, expected: CompanionT
     session.close()
 }
 
-@MainActor @Test func aNewShellAfterAnExpiredOrExitedShellUsesANewID() async {
+@MainActor @Test func aNewShellAfterAnExpiredOrExitedShellUsesANewID() async throws {
     // Expired while away: the person asks for a new shell.
-    let (session, transport) = await reattachShell(reattach: true)
-    await dropAndRestore(session, transport)
+    let (session, transport) = try await reattachShell(reattach: true)
+    try await dropAndRestore(session, transport)
     try await waitUntil("the reattach") { await transport.sent.contains(where: isReattach) }
     await transport.push("error", .object(["op": .string("pty:reattach-shell"), "sessionId": .string("s1"), "code": .string("session_expired")]))
     try await waitUntil("the failure") { if case .failed = session.state { true } else { false } }
@@ -880,7 +880,7 @@ func aRefusedReattachSaysWhyAndNeverSpawns(payload: String, expected: CompanionT
     try await waitUntil("the close") { await transport.sent.contains(.close(sessionID: "s2")) }
 
     // The shell exited: New shell is also a new id.
-    let (exited, exitedTransport) = await reattachShell(reattach: true)
+    let (exited, exitedTransport) = try await reattachShell(reattach: true)
     await exitedTransport.push("pty:exit", .object(["agentId": .string("s1"), "exitCode": .integer(0)]))
     try await waitUntil("the exit") { exited.state == .exited(code: 0) }
     exited.restart()
@@ -890,7 +890,7 @@ func aRefusedReattachSaysWhyAndNeverSpawns(payload: String, expected: CompanionT
     exited.close()
 }
 
-@MainActor @Test func aSpawnRefusedThenTriedAgainUsesANewID() async {
+@MainActor @Test func aSpawnRefusedThenTriedAgainUsesANewID() async throws {
     let transport = FakeTerminalTransport()
     let scope = CompanionTerminalScope.project(.init(hostID: "h", projectID: "p"))
     let channel = CompanionLiveTerminalChannel(transport: transport, scope: scope, sessionID: "s1", makeSessionID: { "s2" })
@@ -905,10 +905,10 @@ func aRefusedReattachSaysWhyAndNeverSpawns(payload: String, expected: CompanionT
     session.close()
 }
 
-@MainActor @Test func withoutShellReattachADroppedConnectionRespawnsAndSaysSo() async {
+@MainActor @Test func withoutShellReattachADroppedConnectionRespawnsAndSaysSo() async throws {
     // No capability, or one this phone doesn't know (version 2 reads as unsupported): the legacy path.
-    let (session, transport) = await reattachShell(reattach: false)
-    await dropAndRestore(session, transport)
+    let (session, transport) = try await reattachShell(reattach: false)
+    try await dropAndRestore(session, transport)
     try await waitUntil("a second spawn") { await transport.sent.filter(isSpawn).count == 2 }
     await transport.push("pty:spawn-shell:ack", .object(["sessionId": .string("s1"), "cwd": .string("/repo")]))
     try await waitUntil("the new shell") { session.state == .running }
@@ -922,7 +922,7 @@ func aRefusedReattachSaysWhyAndNeverSpawns(payload: String, expected: CompanionT
 }
 
 /// A project shell whose spawn was sent but whose ack never arrived before the connection dropped and came back.
-@MainActor private func unackedSpawn(reattach: Bool?) async -> (CompanionTerminalSession, FakeTerminalTransport) {
+@MainActor private func unackedSpawn(reattach: Bool?) async throws -> (CompanionTerminalSession, FakeTerminalTransport) {
     let transport = FakeTerminalTransport()
     await transport.setReattach(reattach)
     let scope = CompanionTerminalScope.project(.init(hostID: "h", projectID: "p"))
@@ -930,13 +930,13 @@ func aRefusedReattachSaysWhyAndNeverSpawns(payload: String, expected: CompanionT
     let session = CompanionTerminalSession(scope: scope, title: "P", channel: channel, cols: 40, rows: 10)
     session.start()
     try await waitUntil("the spawn") { await transport.sent.contains(where: isSpawn) }
-    await dropAndRestore(session, transport)
+    try await dropAndRestore(session, transport)
     return (session, transport)
 }
 
-@MainActor @Test func aSpawnWhoseAckWasLostIsReattachedNotRespawned() async {
+@MainActor @Test func aSpawnWhoseAckWasLostIsReattachedNotRespawned() async throws {
     // The desktop may have made the shell and lost only the ack; a spawn under the same id would replace it.
-    let (session, transport) = await unackedSpawn(reattach: true)
+    let (session, transport) = try await unackedSpawn(reattach: true)
     try await waitUntil("the reattach") { await transport.sent.contains(where: isReattach) }
     #expect(await transport.sent.filter(isSpawn).count == 1, "No second spawn while a reattach can still find the shell")
     await transport.push("pty:reattach-shell:ack", .object(["sessionId": .string("s1"), "cwd": .string("/repo"), "buffer": .string("river % "), "outputSeq": .integer(8)]))
@@ -951,8 +951,8 @@ func aRefusedReattachSaysWhyAndNeverSpawns(payload: String, expected: CompanionT
 }
 
 @MainActor @Test(arguments: ["session_not_found", "invalid_session_id"])
-func aSpawnThatNeverReachedTheDesktopIsShownAndOnlyNewShellStartsOneUnderANewID(code: String) async {
-    let (session, transport) = await unackedSpawn(reattach: true)
+func aSpawnThatNeverReachedTheDesktopIsShownAndOnlyNewShellStartsOneUnderANewID(code: String) async throws {
+    let (session, transport) = try await unackedSpawn(reattach: true)
     try await waitUntil("the reattach") { await transport.sent.contains(where: isReattach) }
     await transport.push("error", .object(["op": .string("pty:reattach-shell"), "sessionId": .string("s1"), "code": .string(code)]))
     try await waitUntil("the refusal") { if case .failed = session.state { true } else { false } }
@@ -979,8 +979,8 @@ func aSpawnThatNeverReachedTheDesktopIsShownAndOnlyNewShellStartsOneUnderANewID(
 }
 
 @MainActor @Test(arguments: ["session_in_use", "session_expired", "authorization_revoked", "internal_error", "synthetic_unknown"])
-func anotherRefusalOfAnUnackedSpawnsReattachDoesNotSpawn(code: String) async {
-    let (session, transport) = await unackedSpawn(reattach: true)
+func anotherRefusalOfAnUnackedSpawnsReattachDoesNotSpawn(code: String) async throws {
+    let (session, transport) = try await unackedSpawn(reattach: true)
     try await waitUntil("the reattach") { await transport.sent.contains(where: isReattach) }
     await transport.push("error", .object(["op": .string("pty:reattach-shell"), "sessionId": .string("s1"), "code": .string(code)]))
     try await waitUntil("the refusal") { if case .failed = session.state { true } else { false } }
@@ -989,15 +989,15 @@ func anotherRefusalOfAnUnackedSpawnsReattachDoesNotSpawn(code: String) async {
     session.close()
 }
 
-@MainActor @Test func withoutShellReattachAnUnackedSpawnIsRespawnedUnderTheSameID() async {
-    let (session, transport) = await unackedSpawn(reattach: false)
+@MainActor @Test func withoutShellReattachAnUnackedSpawnIsRespawnedUnderTheSameID() async throws {
+    let (session, transport) = try await unackedSpawn(reattach: false)
     try await waitUntil("a second spawn") { await transport.sent.filter(isSpawn).count == 2 }
     #expect(await transport.sent.filter { !isResize($0) } == [.spawnShell(sessionID: "s1", projectID: "p", agentID: nil), .spawnShell(sessionID: "s1", projectID: "p", agentID: nil)])
     #expect(await !transport.sent.contains(where: isReattach))
     session.close()
 }
 
-@MainActor @Test func aFailedSpawnTriedAgainIsNeverReattached() async {
+@MainActor @Test func aFailedSpawnTriedAgainIsNeverReattached() async throws {
     // A refused spawn leaves nothing to reclaim: the next try is a spawn under a new id, even with the capability.
     let transport = FakeTerminalTransport()
     await transport.setReattach(true)
@@ -1019,12 +1019,12 @@ func anotherRefusalOfAnUnackedSpawnsReattachDoesNotSpawn(code: String) async {
 
 private let unreachable = CompanionTerminalSession.State.failed("The computer couldn't reach this shell right now. Try again.")
 
-@MainActor @Test func anUnknownCapabilityWhileConnectedFailsRetriablyAndTryAgainReattaches() async {
+@MainActor @Test func anUnknownCapabilityWhileConnectedFailsRetriablyAndTryAgainReattaches() async throws {
     // The socket stays connected but the capabilities read failed: no connection edge will ever come, so the shell
     // must not sit in "Reconnecting" forever.
-    let (session, transport) = await reattachShell(reattach: true)
+    let (session, transport) = try await reattachShell(reattach: true)
     await transport.setReattach(nil)
-    await dropAndRestore(session, transport)
+    try await dropAndRestore(session, transport)
     try await waitUntil("the retriable failure") { session.state == unreachable }
     try? await Task.sleep(for: .milliseconds(60))
     var sent = await transport.sent
@@ -1046,9 +1046,9 @@ private let unreachable = CompanionTerminalSession.State.failed("The computer co
     session.close()
 }
 
-@MainActor @Test func terminalUnavailableThenAnUnknownCapabilityKeepsTheShellForTheNextTryAgain() async {
-    let (session, transport) = await reattachShell(reattach: true)
-    await dropAndRestore(session, transport)
+@MainActor @Test func terminalUnavailableThenAnUnknownCapabilityKeepsTheShellForTheNextTryAgain() async throws {
+    let (session, transport) = try await reattachShell(reattach: true)
+    try await dropAndRestore(session, transport)
     try await waitUntil("the reattach") { await transport.sent.contains(where: isReattach) }
     await transport.push("error", .object(["op": .string("pty:reattach-shell"), "sessionId": .string("s1"), "code": .string("terminal_unavailable")]))
     try await waitUntil("the failure") { session.state == unreachable }
@@ -1069,8 +1069,8 @@ private let unreachable = CompanionTerminalSession.State.failed("The computer co
     session.close()
 }
 
-@MainActor @Test func anUnackedSpawnWithAnUnknownCapabilityFailsRetriablyThenReattaches() async {
-    let (session, transport) = await unackedSpawn(reattach: nil)
+@MainActor @Test func anUnackedSpawnWithAnUnknownCapabilityFailsRetriablyThenReattaches() async throws {
+    let (session, transport) = try await unackedSpawn(reattach: nil)
     try await waitUntil("the retriable failure") { session.state == unreachable }
     try? await Task.sleep(for: .milliseconds(60))
     #expect(await transport.sent.filter { !isResize($0) } == [.spawnShell(sessionID: "s1", projectID: "p", agentID: nil)], "No second spawn while the capability is unknown")
@@ -1082,10 +1082,10 @@ private let unreachable = CompanionTerminalSession.State.failed("The computer co
     session.close()
 }
 
-@MainActor @Test func aCapabilityLostBetweenTheCheckAndTheSendIsTheSameRetriableFailure() async {
-    let (session, transport) = await reattachShell(reattach: true)
+@MainActor @Test func aCapabilityLostBetweenTheCheckAndTheSendIsTheSameRetriableFailure() async throws {
+    let (session, transport) = try await reattachShell(reattach: true)
     await transport.setFailReattachSend(true)
-    await dropAndRestore(session, transport)
+    try await dropAndRestore(session, transport)
     try await waitUntil("the retriable failure") { session.state == unreachable }
     #expect(session.state != .failed(CompanionTerminalAvailability.updateDesktop), "A flap isn't \"update the desktop\"")
     await transport.setFailReattachSend(false)
@@ -1096,8 +1096,8 @@ private let unreachable = CompanionTerminalSession.State.failed("The computer co
     session.close()
 }
 
-@MainActor @Test func anUnknownCapabilityWhileDisconnectedStaysReconnectingUntilTheNextEdge() async {
-    let (session, transport) = await reattachShell(reattach: true)
+@MainActor @Test func anUnknownCapabilityWhileDisconnectedStaysReconnectingUntilTheNextEdge() async throws {
+    let (session, transport) = try await reattachShell(reattach: true)
     await transport.setReattach(nil)
     // The connection drops, and the person tries again while it is still down: a real edge will come.
     await transport.connection(.reconnecting(attempt: 1, delaySeconds: 1))
@@ -1116,10 +1116,10 @@ private let unreachable = CompanionTerminalSession.State.failed("The computer co
     session.close()
 }
 
-@MainActor @Test func aKnownLegacyDesktopStillRespawnsAfterAnUnknownCapabilitySettles() async {
+@MainActor @Test func aKnownLegacyDesktopStillRespawnsAfterAnUnknownCapabilitySettles() async throws {
     // Unknown first (retriable failure), then known to lack shellReattach: only then the legacy same-id spawn.
-    let (session, transport) = await reattachShell(reattach: nil)
-    await dropAndRestore(session, transport)
+    let (session, transport) = try await reattachShell(reattach: nil)
+    try await dropAndRestore(session, transport)
     try await waitUntil("the retriable failure") { session.state == unreachable }
     #expect(await transport.sent.filter(isSpawn).count == 1)
     await transport.setReattach(false)
@@ -1157,9 +1157,9 @@ func aRefusedInputIsRecognizedByCodeOrMessage(payload: String, isInputRefusal: B
 
 // MARK: busy (desktop #3843: refused before anything is claimed; the shell is still detached)
 
-@MainActor @Test func aBusyDesktopIsRetriableUnderTheSameIDAndNeverSpawns() async {
-    let (session, transport) = await reattachShell(reattach: true)
-    await dropAndRestore(session, transport)
+@MainActor @Test func aBusyDesktopIsRetriableUnderTheSameIDAndNeverSpawns() async throws {
+    let (session, transport) = try await reattachShell(reattach: true)
+    try await dropAndRestore(session, transport)
     try await waitUntil("the reattach") { await transport.sent.contains(where: isReattach) }
     await transport.push("error", .object(["message": .string("busy"), "code": .string("busy"), "op": .string("pty:reattach-shell"), "sessionId": .string("s1")]))
     try await waitUntil("the retriable failure") { session.state == .failed("The computer is busy. Try again in a moment.") }
@@ -1179,8 +1179,8 @@ func aRefusedInputIsRecognizedByCodeOrMessage(payload: String, isInputRefusal: B
     session.close()
 }
 
-@MainActor @Test func aBusyDesktopForAnUnackedSpawnIsAlsoRetriableUnderTheSameID() async {
-    let (session, transport) = await unackedSpawn(reattach: true)
+@MainActor @Test func aBusyDesktopForAnUnackedSpawnIsAlsoRetriableUnderTheSameID() async throws {
+    let (session, transport) = try await unackedSpawn(reattach: true)
     try await waitUntil("the reattach") { await transport.sent.contains(where: isReattach) }
     await transport.push("error", .object(["message": .string("busy"), "code": .string("busy"), "op": .string("pty:reattach-shell"), "sessionId": .string("s1")]))
     try await waitUntil("the retriable failure") { session.state == .failed("The computer is busy. Try again in a moment.") }

@@ -178,7 +178,7 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
         store.start()
         await service.register(.init(host: host, alias: "Fixture", transport: transport))
         let result = Self(io: io, transport: transport, service: service, store: store, target: .init(hostID: id, projectID: "project", agentID: "agent"), clock: clock, monitor: monitor)
-        try await result.wait { await io.sockets.count == 1 }
+        try await waitUntil { await io.sockets.count == 1 }
         try await beforeInitialHistory?(result)
         if terminalAckBytes != nil { try await result.waitForInitialCatalog() }
         await store.load(result.target)
