@@ -933,7 +933,7 @@ private struct CompanionContentPage: View {
                 .frame(maxHeight: content.kind == "audio" ? 160 : .infinity)
                 .accessibilityIdentifier("companion-media-player")
             Text("Playback starts only when you press Play.").font(.caption).foregroundStyle(.secondary)
-        } else {
+        } else if !loading {
             Text("This format cannot be previewed on this device. Open it on your computer.")
         }
     }
