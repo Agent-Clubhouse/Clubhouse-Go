@@ -83,7 +83,7 @@ actor ScriptedAnnexTransport: AnnexTransporting {
     private(set) var agentsReadOrder: [String] = []
     func setAgents(_ value: AnnexJSON, forProject id: String) { projectAgents[id] = value }
     func setAgentsDelay(_ value: Duration, forProject id: String) { projectAgentsDelay[id] = value }
-    func failAgents(_ error: AnnexTransportError, forProject id: String) { projectAgentsError[id] = error }
+    func failAgents(_ error: AnnexTransportError?, forProject id: String) { projectAgentsError[id] = error }
 
     // Commands.
     private var outcomes: [Outcome] = []

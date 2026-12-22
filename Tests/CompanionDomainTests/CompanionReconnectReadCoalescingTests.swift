@@ -1058,6 +1058,7 @@ import Testing
         }, prepare: { service in
             service.statusRefreshInterval = .seconds(30)
             service.statusRefreshClock = .init(now: { base + .seconds(manual.now.timeIntervalSince(origin)) }, timer: manual.clock)
+            service.catalogRetryClock = AnnexManualClock().clock // Part C's failure is not retried on its own
         })
         defer { h.stop() }
 
@@ -1093,29 +1094,28 @@ import Testing
         #expect(await Self.count("projects", in: h.transport) == projectsBeforeDisp + 1,
                 "Dispatcher-only status event must fall back to full REST refresh")
 
-        // Part C: Non-connected status fallback (`.failed` after a failed full refresh) must fall back to a
-        // full REST catalog refresh instead of a targeted dirty-project read, recovering `.connected`.
+        // Part C: After a failed full refresh the host stays `.connected` on its loaded catalog (#1349), and the next
+        // status refresh must be a full REST pass instead of a targeted dirty-project read, clearing the failure.
         await h.transport.failNextRead("projects", .disconnected)
         await h.transport.emit(.message(.init(type: "agent:status", payload: .object([
             "id": .string("disp-1"), "status": .string("running"),
         ]))))
         try await h.waitUntil { manual.sleeperCount == 1 }
         manual.advance(by: .seconds(31))
-        try await h.waitUntil {
-            if case .failed = h.host?.connection { return true }
-            return false
-        }
-        // While non-connected, emit a patched agent status event for proj-2 and advance past statusRefreshInterval.
-        // `triggerStatusRefresh` must see `connection != .connected` and fall back to a full REST pass.
+        try await h.waitUntil { h.host?.catalogRefreshFailed == true }
+        #expect(h.host?.connection == .connected)
+        // Emit a patched agent status event for proj-2 and advance past statusRefreshInterval.
+        // `triggerStatusRefresh` must see the failed refresh and fall back to a full REST pass.
         let projectsBeforeFallback = await Self.count("projects", in: h.transport)
         await h.transport.emit(.message(.init(type: "agent:status", payload: .object([
             "id": .string("agent-2-1"), "status": .string("idle"),
         ]))))
         try await h.waitUntil { manual.sleeperCount == 1 }
         manual.advance(by: .seconds(31))
-        try await h.waitUntil { h.host?.connection == .connected }
+        try await h.waitUntil { h.host?.catalogRefreshFailed == false }
+        #expect(h.host?.connection == .connected)
         #expect(await Self.count("projects", in: h.transport) == projectsBeforeFallback + 1,
-                "Non-connected status fallback must run a full REST catalog refresh and recover .connected")
+                "The status refresh after a failed pass must run a full REST catalog refresh")
     }
 }
 

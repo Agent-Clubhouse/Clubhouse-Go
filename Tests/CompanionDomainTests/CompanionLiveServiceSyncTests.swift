@@ -75,14 +75,15 @@ import Testing
         #expect(await harness.transport.connectCount == 2)
     }
 
-    @Test func aFailedCatalogReadMarksTheHostFailed() async throws {
+    @Test func aFailedCatalogReadKeepsALoadedHostConnected() async throws {
         let harness = try await Harness.start()
         defer { harness.stop() }
         await harness.transport.failProjects(.rejected(status: 500, code: nil))
         await harness.transport.emit(.resyncRequired(.serverRestart))
-        try await harness.waitUntil { harness.host?.connection == .failed("Computer request failed (500).") }
+        try await harness.waitUntil { harness.host?.connection == .connected && harness.host?.catalogRefreshFailed == true }
         await harness.transport.failProjects(nil)
         try await harness.refreshCatalog()
+        #expect(harness.host?.catalogRefreshFailed == false)
     }
 
     @Test func resumeReconnectsHostsNotAlreadyMovedToABetterRoute() async throws {
