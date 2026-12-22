@@ -93,11 +93,12 @@ import AVKit
                                   if target == dispatcherTarget { capturedPresenter = presenter }
                               },
                               mediaProbe: mediaProbe)
-        let (window, controller, close) = try CompanionMediaRouteHarness.host(host, size: churn.size)
+        let (mount, close) = try await CompanionMediaRouteHarness.hostAwaitingAppearance(host, size: churn.size)
         teardown.append(close)
+        let window = try XCTUnwrap(mount.window), controller = try XCTUnwrap(mount.controller)
 
         let mounted = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(10)) { capturedPresenter != nil }
-        XCTAssertTrue(mounted, "Dispatcher chat must mount and publish its content presenter")
+        XCTAssertTrue(mounted, "Dispatcher chat must mount and publish its content presenter (\(mount.diagnostics))")
         let presenter = try XCTUnwrap(capturedPresenter)
         presenter.open(.image("video"))
 
@@ -190,11 +191,12 @@ import AVKit
                                   if target == dispatcherTarget { capturedPresenter = presenter }
                               },
                               mediaProbe: CompanionMediaLoadProbe())
-        let (_, controller, close) = try CompanionMediaRouteHarness.host(host, size: churn.size)
+        let (mount, close) = try await CompanionMediaRouteHarness.hostAwaitingAppearance(host, size: churn.size)
         teardown.append(close)
+        let controller = try XCTUnwrap(mount.controller)
 
         let mounted = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(10)) { capturedPresenter != nil }
-        XCTAssertTrue(mounted)
+        XCTAssertTrue(mounted, "Dispatcher chat must mount and publish its content presenter (\(mount.diagnostics))")
         try XCTUnwrap(capturedPresenter).open(.image("video"))
 
         let presented = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(15)) {

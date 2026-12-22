@@ -74,7 +74,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
 
 @MainActor final class CompanionDispatcherPresentationOwner: NSObject {
     let anchor: UIView = {
-        let view = UIView(frame: .zero)
+        let view = CompanionDispatcherAnchorView(frame: .zero)
         view.isUserInteractionEnabled = false; view.accessibilityElementsHidden = true
         return view
     }()
@@ -88,6 +88,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
     private var commitContent: (@MainActor () -> Void)? = nil
     private var onStop: (@MainActor () -> Void)? = nil
     private var presented = false
+    private var active = true
     private var shown = false
     private var reduceMotion = false
     private var working = false
@@ -112,7 +113,11 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
     private var warmedKey: String?
     private var hasOpened = false
 
-    init(clock: AnnexClock = .live) { self.clock = clock; super.init() }
+    init(clock: AnnexClock = .live) {
+        self.clock = clock
+        super.init()
+        (anchor as? CompanionDispatcherAnchorView)?.owner = self
+    }
 
     nonisolated deinit {
         // Keep UIKit/SwiftUI owners alive until a real MainActor task (#349), never isolated deinit.
@@ -136,7 +141,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         CompanionDispatcherWarmupDiagnostics.record(stage: 0, flags: ["active": active, "presented": presented, "content": warmupContent != nil, "key": warmupKey != nil, "opened": hasOpened, "hasTask": warmup != nil, "sameKey": self.warmupKey == warmupKey, "completed": warmedKey != nil, "canDismiss": canDismiss], clock: self.clock)
         #endif
         self.makeContent = makeContent; self.contentKey = contentKey; self.commitContent = commitContent; self.onStop = onStop
-        self.presented = presented; self.reduceMotion = reduceMotion
+        self.presented = presented; self.reduceMotion = reduceMotion; self.active = active
         self.canDismiss = canDismiss; self.closeRequested = close
         if self.interactionID != interactionID { warmedKey = nil; self.warmupKey = nil }
         if self.interactionID != interactionID || !canDismiss || !active {
@@ -212,6 +217,10 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
             snapToVisibility(presented)
             return
         }
+        scheduleReconcile()
+    }
+
+    private func scheduleReconcile() {
         guard scheduled == nil else { return }
         scheduled = Task { @MainActor [weak self, clock] in
             await Task.yield()
@@ -223,10 +232,16 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
             }
             guard !Task.isCancelled, self?.disposed == false else { return }
             self?.scheduled = nil
-            // A detached scene must not keep waking MainActor. A later update gets a fresh attempt.
+            // A detached scene must not keep waking MainActor. A later attachment or update gets a fresh attempt.
             guard self?.awaitsContainer == false else { return }
             self?.reconcile()
         }
+    }
+
+    /// The anchor can reach a window after the bounded wait gave up, with no further SwiftUI update to retry (#1325).
+    fileprivate func anchorDidAttach() {
+        guard !disposed, active, presented != shown else { return }
+        scheduleReconcile()
     }
 
     private var awaitsContainer: Bool {
@@ -612,6 +627,16 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         }
     }
 
+}
+
+/// Reports window attachment to its owner. Its only pointer is weak.
+private final class CompanionDispatcherAnchorView: UIView {
+    weak var owner: CompanionDispatcherPresentationOwner?
+    nonisolated deinit {}
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { owner?.anchorDidAttach() }
+    }
 }
 
 /// The native recognizer's target/delegate owns no UIKit resource or closure; its only pointer is weak.

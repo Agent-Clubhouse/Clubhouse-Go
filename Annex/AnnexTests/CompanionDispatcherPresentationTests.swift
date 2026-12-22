@@ -115,6 +115,41 @@ import SwiftUI
         XCTAssertNil(released)
     }
 
+    /// #1325: a static host sends no second update, so attachment itself must finish the first presentation.
+    func testAttachmentAfterTheAdmissionWindowPresentsWithoutAnotherUpdate() async throws {
+        let clock = AnnexManualClock()
+        let owner = CompanionDispatcherPresentationOwner(clock: clock.clock)
+        let inactive = CompanionDispatcherPresentationOwner(clock: clock.clock)
+        inactive.update(content: AnyView(Text("Inactive Dispatcher")), presented: true, reduceMotion: true, active: false)
+        owner.update(content: AnyView(Text("Cold Dispatcher")), presented: true, reduceMotion: true)
+        let admission = owner.scheduled
+        let completed = expectation(description: "Bounded container admission finished")
+        let completion = Task { await admission?.value; completed.fulfill() }
+        for _ in 0..<120 {
+            await waitForSleepers(on: clock)
+            clock.advance(by: .milliseconds(16))
+        }
+        await fulfillment(of: [completed], timeout: 5)
+        await completion.value
+        XCTAssertNil(owner.scheduled)
+        XCTAssertNil(owner.hosting)
+
+        let root = UIViewController()
+        let (_, cleanup) = makeTestWindow(root: root)
+        defer { cleanup() }
+        inactive.anchor.frame = root.view.bounds; root.view.addSubview(inactive.anchor)
+        XCTAssertNil(inactive.scheduled, "An inactive scene must not start a presentation on attachment")
+        owner.anchor.frame = root.view.bounds; root.view.addSubview(owner.anchor)
+        await owner.settled()
+        let hosting = try XCTUnwrap(owner.hosting, "Attachment alone must mount the Dispatcher")
+        XCTAssertTrue(hosting.parent === root)
+        XCTAssertFalse(hosting.view.isHidden)
+        XCTAssertNil(inactive.hosting)
+        XCTAssertEqual(clock.sleeperCount, 0)
+        await owner.stop().value
+        await inactive.stop().value
+    }
+
     func testUnattachedAdmissionStopsAt120TicksAndALaterUpdateCanPresent() async throws {
         let clock = AnnexManualClock()
         let owner = CompanionDispatcherPresentationOwner(clock: clock.clock)
