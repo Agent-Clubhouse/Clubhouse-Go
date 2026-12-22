@@ -276,7 +276,11 @@ nonisolated struct CompanionConversations: Sendable {
             isInPlaceStreamingUpdate = false
         }
         value = next
+        // `@Observable` skips notifications for canonically equal values, so a respelled (NFC/NFD)
+        // approval or question is published with an explicit mutation (Refs #1287).
+        let sameDecisionText = Self.sameDecisionText(chrome.decisionItems, nextChrome.decisionItems)
         if chrome != nextChrome { chrome = nextChrome }
+        else if !sameDecisionText { withMutation(keyPath: \.chrome) { chrome = nextChrome } }
         if nextChrome.sessionID != decisionState.sessionID
             || nextChrome.isLoading != decisionState.isLoading
             || nextChrome.requiresResync != decisionState.requiresResync
@@ -285,10 +289,21 @@ nonisolated struct CompanionConversations: Sendable {
             decisionState = .init(sessionID: nextChrome.sessionID, isLoading: nextChrome.isLoading,
                                   requiresResync: nextChrome.requiresResync, error: nextChrome.error,
                                   decisionItems: nextChrome.decisionItems)
+        } else if !sameDecisionText {
+            withMutation(keyPath: \.decisionState) {
+                decisionState = CompanionConversationDecisionState(
+                    sessionID: nextChrome.sessionID, isLoading: nextChrome.isLoading,
+                    requiresResync: nextChrome.requiresResync, error: nextChrome.error,
+                    decisionItems: nextChrome.decisionItems)
+            }
         }
         if latestMessageAt != nextLatest { latestMessageAt = nextLatest }
         revision &+= 1
         if !isInPlaceStreamingUpdate { structuralRevision &+= 1 }
+    }
+
+    nonisolated static func sameDecisionText(_ lhs: [CompanionTimelineItem], _ rhs: [CompanionTimelineItem]) -> Bool {
+        lhs.count == rhs.count && zip(lhs, rhs).allSatisfy { $0.hasRawEqualFileInputs(to: $1) }
     }
 
     nonisolated static func sameUTF8Paths(_ lhs: [String]?, _ rhs: [String]?) -> Bool {
