@@ -205,18 +205,14 @@ private struct CompanionMarkdownFileImage: View {
     }
 }
 
-/// Markdown file images: PNG, JPEG, GIF or WebP only, within the pixel bound. Animated GIFs keep
-/// their frames (#1031) within CompanionAnimatedImage's memory bound, decoded off the main actor.
+/// Markdown file images: PNG, JPEG, GIF or WebP only, decoded off the main actor within `CompanionImageThumbnail`'s bounds.
 enum CompanionMarkdownFileImageDecoder {
     static func decode(_ data: Data) async throws -> UIImage {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let type = CGImageSourceGetType(source) as String?, ["public.png", "public.jpeg", "com.compuserve.gif", "org.webmproject.webp"].contains(type),
-              let bitmap = CompanionImageThumbnail.downsampled(source, maxPixelSize: 2048) else { throw CompanionServiceError.unavailable("This image cannot be decoded safely.") }
-        if CompanionAnimatedImage.isAnimated(data),
-           let animated = await Task.detached(priority: .userInitiated, operation: { CompanionAnimatedImage.decode(data, maxPixelSize: 2048) }).value {
-            return animated
-        }
-        return CompanionAnimatedImage.still(bitmap, from: data)
+              let image = await Task.detached(priority: .userInitiated, operation: { CompanionImageThumbnail.decode(data, maxPixelSize: 2048) }).value
+        else { throw CompanionServiceError.unavailable("This image cannot be decoded safely.") }
+        return image
     }
 }
 

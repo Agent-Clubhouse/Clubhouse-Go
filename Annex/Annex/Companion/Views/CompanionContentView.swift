@@ -1,6 +1,5 @@
 import SwiftUI
 import AVKit
-import ImageIO
 import PDFKit
 import WebKit
 import UniformTypeIdentifiers
@@ -1069,15 +1068,10 @@ private struct CompanionContentPage: View {
             await loaded(value)
             guard !Task.isCancelled, loadID == id else { return }
             if value.kind == "image", value.mimeType != "image/svg+xml", let bytes = value.bytes {
-                guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),
-                      let bitmap = CompanionImageThumbnail.downsampled(source, maxPixelSize: 2048) else { throw CompanionServiceError.unavailable("The image cannot be decoded safely.") }
-                // Animated GIFs keep their frames (#1031), within CompanionAnimatedImage's memory bound, decoded off the main actor.
-                var animated: UIImage?
-                if CompanionAnimatedImage.isAnimated(bytes) {
-                    animated = await Task.detached(priority: .userInitiated) { CompanionAnimatedImage.decode(bytes, maxPixelSize: 2048) }.value
-                }
+                let decoded = await Task.detached(priority: .userInitiated) { CompanionImageThumbnail.decode(bytes, maxPixelSize: 2048) }.value
                 guard !Task.isCancelled, loadID == id else { return }
-                image = animated ?? CompanionAnimatedImage.still(bitmap, from: bytes)
+                guard let decoded else { throw CompanionServiceError.unavailable("The image cannot be decoded safely.") }
+                image = decoded
             } else if value.kind == "pdf" {
                 pdf = try CompanionPDFPreview.document(for: value)
             } else if ["audio", "video"].contains(value.kind) {
