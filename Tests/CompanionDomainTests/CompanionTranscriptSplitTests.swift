@@ -177,17 +177,12 @@ import Testing
         let initial = CompanionMessage(id: "held-startup", role: .assistant, text: "Initial **prefix**.", isStreaming: true)
         let final = CompanionMessage(id: "held-startup", role: .assistant, text: String(repeating: "Final **complete** reply with markdown. ", count: 25), isStreaming: false)
 
-        var parsedBytes = 0
-        let measure: (() -> CompanionTimelineWindow) -> CompanionTimelineWindow = { body in
-            CompanionStreamWork.$record.withValue({ event in
-                if case .parsedBytes(let count) = event { parsedBytes += count }
-            }, operation: body)
-        }
+        let meter = ParsedByteMeter()
 
         // Frame 1: streaming turn engages `activeTurnWindowStartID` while worker has not started yet.
         let frame1Rows = baseRows + [runningTool, .item(.message(initial))]
         let frame1Deferred = intent.beginFrame(scope: scope, receipt: .init())
-        let frame1Window = measure {
+        let frame1Window = meter.measure {
             state.buildWindow(
                 in: frame1Rows, target: target, limit: limit,
                 followLatest: true, bookmarkEntryID: nil, allowsHold: true,
@@ -201,10 +196,10 @@ import Testing
 
         // Frame 2: final non-streaming reply arrives before worker startup/publication while the running
         // tool keeps the turn live (window hold is actively checked).
-        parsedBytes = 0
+        meter.reset()
         let frame2Rows = baseRows + [runningTool, .item(.message(final))]
         let frame2Deferred = intent.beginFrame(scope: scope, receipt: .init())
-        let frame2Window = measure {
+        let frame2Window = meter.measure {
             state.buildWindow(
                 in: frame2Rows, target: target, limit: limit,
                 followLatest: true, bookmarkEntryID: nil, allowsHold: true,
@@ -212,7 +207,7 @@ import Testing
             )
         }
         let finalRequests = intent.endFrame()
-        #expect(parsedBytes == 0, "Held-window entry-cap check must never parse a reserved final message on the UI thread before worker publication")
+        #expect(meter.total == 0, "Held-window entry-cap check must never parse a reserved final message on the UI thread before worker publication")
         #expect(finalRequests.count == 1)
         guard case .slice(_, let pending) = frame2Window.entries.last else {
             Issue.record("Expected pending reserved final slice")
@@ -222,10 +217,10 @@ import Testing
 
         // Frame 3: scrolled-up reader (`followLatest == false`) with no live rows still holds the window
         // start while the final reply awaits worker publication — must also perform 0 UI-thread parses.
-        parsedBytes = 0
+        meter.reset()
         let frame3Rows = baseRows + [.item(.message(final))]
         let frame3Deferred = intent.beginFrame(scope: scope, receipt: .init())
-        let frame3Window = measure {
+        let frame3Window = meter.measure {
             state.buildWindow(
                 in: frame3Rows, target: target, limit: limit,
                 followLatest: false, bookmarkEntryID: nil, allowsHold: true,
@@ -233,7 +228,7 @@ import Testing
             )
         }
         _ = intent.endFrame()
-        #expect(parsedBytes == 0, "Scrolled-up held window must also never parse a reserved final message on the UI thread")
+        #expect(meter.total == 0, "Scrolled-up held window must also never parse a reserved final message on the UI thread")
         guard case .slice(_, let scrolledPending) = frame3Window.entries.last else {
             Issue.record("Expected pending reserved final slice while scrolled up")
             return
@@ -278,11 +273,9 @@ import Testing
 
         let overCapRowsA = rows + (0..<50).map { CompanionTimelineRow.item(.notice(id: "pb-n-\($0)", text: "Notice \($0)")) } + [.item(.message(liveFinal))]
         #expect(overCapRowsA.count < limit + CompanionTranscriptSplitState.maxWindowHoldGrowth, "Precondition: folded row count must stay below cap")
-        var parsedA = 0
+        let meterA = ParsedByteMeter()
         let d1 = intentA.beginFrame(scope: scope, receipt: .init())
-        let windowA = CompanionStreamWork.$record.withValue({ event in
-            if case .parsedBytes(let c) = event { parsedA += c }
-        }) {
+        let windowA = meterA.measure {
             stateA.buildWindow(
                 in: overCapRowsA, target: target, limit: limit,
                 followLatest: false, bookmarkEntryID: heldID, allowsHold: true,
@@ -292,7 +285,7 @@ import Testing
         let requestsA = intentA.endFrame()
         #expect(windowA.entries.contains(where: { $0.id == heldID }), "Paused reader whose bookmark equals heldID must keep the bookmarked row even when multi-slice entries exceed the hold cap")
         #expect(requestsA.count == 1, "Single-pass window must reserve/request the live message at most once")
-        #expect(parsedA == 0, "Reserved final message must not parse on the UI thread")
+        #expect(meterA.total == 0, "Reserved final message must not parse on the UI thread")
 
         // Case B: heldID is EARLIER than bookmarkEntryID (both in settled history), multi-slice rows push
         // heldID past the hold cap -> hold trims away heldID, while bookmarkEntryID stays in the window in 1 pass.
@@ -304,11 +297,9 @@ import Testing
         _ = stateB.buildWindow(in: initialRowsA, target: target, limit: limit, followLatest: true, bookmarkEntryID: nil, allowsHold: true, deferred: dB0, intent: intentB)
         _ = intentB.endFrame()
 
-        var parsedB = 0
+        let meterB = ParsedByteMeter()
         let dB1 = intentB.beginFrame(scope: scope, receipt: .init())
-        let windowB = CompanionStreamWork.$record.withValue({ event in
-            if case .parsedBytes(let c) = event { parsedB += c }
-        }) {
+        let windowB = meterB.measure {
             stateB.buildWindow(
                 in: overCapRowsA, target: target, limit: limit,
                 followLatest: false, bookmarkEntryID: bookmarkRowID, allowsHold: true,
@@ -321,7 +312,7 @@ import Testing
         #expect(!windowB.entries.contains(where: { $0.id == heldID }), "Held prefix earlier than bookmark must trim when over entry cap")
         #expect(windowB.entries.contains(where: { $0.id == bookmarkRowID }), "Paused reader's own bookmark row must remain in the window when an earlier hold trims")
         #expect(requestsB.count == 1, "Single-pass fallbackRetaining trim must never double-request in CompanionStreamRenderIntent")
-        #expect(parsedB == 0, "Reserved final message must not parse on the UI thread")
+        #expect(meterB.total == 0, "Reserved final message must not parse on the UI thread")
     }
 
     /// Guardrail #2: verifies frozen `statRevision` catches up immediately on quiet settle, disconnect,
@@ -354,5 +345,17 @@ import Testing
         state.reset(for: targetB)
         #expect(state.frozenStatRevision == nil)
         #expect(state.frozenStatScope == nil)
+    }
+}
+
+private final class ParsedByteMeter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var bytes = 0
+    var total: Int { lock.withLock { bytes } }
+    func reset() { lock.withLock { bytes = 0 } }
+    func measure<T>(_ body: () throws -> T) rethrows -> T {
+        try CompanionStreamWork.$record.withValue({ event in
+            if case .parsedBytes(let count) = event { self.lock.withLock { self.bytes += count } }
+        }, operation: body)
     }
 }
