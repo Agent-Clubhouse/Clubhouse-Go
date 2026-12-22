@@ -355,10 +355,20 @@ import WebKit
         XCTAssertNotEqual(before, after)
     }
     func testSlowWebKitStartDoesNotConsumeTheRenderBudget() async {
-        // Holds past the whole render budget before the first served check, as a cold launch does.
+        // Withholds the load past the full render budget (4 s) so the served-wait loop actually waits
+        // on launchTimeout, then serves and renders — proving the render timer starts after served.
+        var delayedLoad: Task<Void, Never>?
+        defer { delayedLoad?.cancel() }
         let snapshot = await CompanionHTMLThumbnail.render(path: "cold-" + UUID().uuidString, source: "<p>Cold</p>",
-            dark: false, timeout: 4, launchTimeout: 30, afterAdmission: { _ in
-                try? await Task.sleep(for: .milliseconds(4500))
+            dark: false, timeout: 4, launchTimeout: 30, afterAdmission: { coordinator in
+                let view = coordinator.webView
+                coordinator.webView = nil
+                delayedLoad = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(4500))
+                    guard !Task.isCancelled, !coordinator.retired, let view else { return }
+                    coordinator.webView = view
+                    coordinator.update(source: "<p>Cold served</p>")
+                }
             })
         XCTAssertNotNil(snapshot)
     }
