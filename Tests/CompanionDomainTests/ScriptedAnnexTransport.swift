@@ -64,7 +64,7 @@ actor ScriptedAnnexTransport: AnnexTransporting {
     private var paused: [String: CheckedContinuation<Void, Never>] = [:]
     func pauseNextRead(_ route: String) { pauseNext.insert(route) }
     func isReadPaused(_ route: String) -> Bool { paused[route] != nil }
-    func resumeRead(_ route: String) { pauseNext.remove(route); paused.removeValue(forKey: route)?.resume() }
+    func resumeRead(_ route: String) { paused.removeValue(forKey: route)?.resume() }
     private(set) var readRoutes: [AnnexReadRouteRecord] = []
     /// A fixed latency for every read, to model round trips.
     private var readDelay: Duration = .zero
