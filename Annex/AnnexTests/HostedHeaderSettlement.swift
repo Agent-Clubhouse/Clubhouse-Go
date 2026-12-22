@@ -91,9 +91,9 @@ import UIKit
             let anchors = all(bar).compactMap { $0 as? CompanionToolbarIdentityCenter.Anchor }
                 .filter { $0.window === window && $0.bounds.width > 0 }
                 .sorted { $0.convert($0.bounds, to: bar).minX < $1.convert($1.bounds, to: bar).minX }
-            // Leading reservation, principal title, trailing actions. Never accept the principal as a side.
-            guard anchors.count == 3 else { continue }
-            return Pair(bar: bar, anchors: [anchors[0], anchors[2]])
+            // The leading reservation and the trailing actions.
+            guard anchors.count == 2 else { continue }
+            return Pair(bar: bar, anchors: anchors)
         }
         return nil
     }
