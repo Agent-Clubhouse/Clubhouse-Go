@@ -297,7 +297,7 @@ private func pairedNetwork(joined: Bool = true) async throws -> (AnnexTransportR
     let body = try JSONDecoder().decode(AnnexJSON.self, from: #require(await ioB.requests.first?.httpBody))
     #expect(try body["selfPairing"]?.decode(AnnexNetworkPairing.self) == phonePairing)
     #expect(body["publicKey"] == .string(try await phoneIdentity.get().pairingIdentity.publicKeyBase64))
-    await registry.introduceNetworkMembers()
+    await registry.performNetworkIntroductions()
     let toA = try #require(await ioA.requests.first { $0.httpMethod == "POST" && $0.url?.path.hasSuffix("/members") == true })
     let toB = try #require(await ioB.requests.first { $0.httpMethod == "POST" && $0.url?.path.hasSuffix("/members") == true })
     let expectedClient = AnnexClientInfo.currentHeader()
@@ -991,7 +991,7 @@ func invalidObservationKeyIsSkippedBesideValidRealKeysAndNextSaveCleansIt(shape:
     try await joined.pair(host: host, pin: String(UInt32.random(in: 1...UInt32.max)), alias: "Sample phone", persistence: .persistent, confirmation: decision)
     decision.cancel()
     let beforeOld = await oldIO.requests.count, beforeNew = await newIO.requests.count
-    await joined.introduceNetworkMembers()
+    await joined.performNetworkIntroductions()
     #expect(await oldIO.requests.count == beforeOld)
     #expect(await newIO.requests.count == beforeNew)
     try await joined.cancelInvitationPairing(hostID: host.hostID, confirmation: decision)
@@ -1015,7 +1015,7 @@ func invalidObservationKeyIsSkippedBesideValidRealKeysAndNextSaveCleansIt(shape:
     await #expect(throws: AnnexTransportError.trustRequired) {
         try await registry.pair(host: host, pin: String(UInt32.random(in: 1...UInt32.max)), alias: "Sample phone", persistence: .persistent, confirmation: different)
     }
-    await registry.introduceNetworkMembers()
+    await registry.performNetworkIntroductions()
     #expect(await io.requests.isEmpty)
     #expect(await registry.all().isEmpty)
     #expect(await store.loadAll().isEmpty)
@@ -1102,7 +1102,7 @@ private func decision(_ host: TrustedAnnexHost) -> AnnexPairingConfirmation {
         try await registry.pair(host: host, pin: invitationPIN(), alias: "Sample phone", persistence: .persistent, confirmation: decision(host))
     }
     let beforeOld = await oldIO.requests.count, beforeNew = await newIO.requests.count
-    await registry.introduceNetworkMembers()
+    await registry.performNetworkIntroductions()
     #expect(await oldIO.requests.count == beforeOld)
     #expect(await newIO.requests.count == beforeNew)
     await store.resume.release()
@@ -1122,12 +1122,12 @@ private func decision(_ host: TrustedAnnexHost) -> AnnexPairingConfirmation {
     })
     #expect(try await restored.restoreSaved().count == 1)
     let beforeOld = await oldIO.requests.count, beforeNew = await newIO.requests.count
-    await registry.introduceNetworkMembers()
+    await registry.performNetworkIntroductions()
     #expect(await oldIO.requests.count == beforeOld)
     #expect(await newIO.requests.count == beforeNew)
     try pending.complete(host)
     try await registry.approveInvitationPairing(hostID: host.hostID, confirmation: pending)
-    await registry.introduceNetworkMembers()
+    await registry.performNetworkIntroductions()
     #expect(await oldIO.requests.contains { $0.httpMethod == "POST" && $0.url?.path.hasSuffix("/network/members") == true })
     #expect(await newIO.requests.contains { $0.httpMethod == "POST" && $0.url?.path.hasSuffix("/network/members") == true })
     let approved = try #require(try await store.record(host.hostID))
@@ -1383,4 +1383,195 @@ func leavingTheNetworkWhileAConfirmedPairingIsApprovedLeavesNothingWaiting(heldI
     #expect(await registry.all().contains { $0.transportID == approved.transportID })
     #expect(try await store.record(a.fingerprint)?.invitation?.approved == true)
     #expect(try await store.record(b.fingerprint)?.network == peerBefore.network)
+}
+
+// MARK: Route updates against other changes to the saved record
+
+/// Holds the next `loadAll` or `save` at its store boundary: the load after reading, the save before writing.
+private actor PausingPairingStore: AnnexPairingStore {
+    enum Gate { case load, save }
+    private let base = MemoryAnnexPairingStore()
+    private var held: Gate?
+    let entered = InvitationLatch(), resume = InvitationLatch()
+    func hold(_ gate: Gate) { held = gate }
+    private func pass(_ gate: Gate) async {
+        guard held == gate else { return }
+        held = nil
+        await entered.release(); await resume.wait()
+    }
+    func loadAll() async throws -> [AnnexSavedPairing] { let all = await base.loadAll(); await pass(.load); return all }
+    func save(_ pairing: AnnexSavedPairing) async throws { await pass(.save); await base.save(pairing) }
+    func remove(hostID: String) async throws { await base.remove(hostID: hostID) }
+    func record(_ hostID: String) async -> AnnexSavedPairing? { await base.loadAll().first { $0.host.hostID == hostID } }
+}
+
+private func pausingNetwork() async throws -> (AnnexTransportRegistry, PausingPairingStore, a: AnnexNetworkMember, b: AnnexNetworkMember) {
+    let a = try await member(desktopA.get(), isSelf: true), b = try await member(desktopB.get())
+    let io = try await NetworkIO(desktopA.get())
+    let store = PausingPairingStore()
+    let registry = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: store, pairingIO: { _, _ in io })
+    try await registry.pair(host: a.trustedHost(), pin: "123456", alias: "Phone", clientIdentity: phoneIdentity.get(), persistence: .persistent)
+    try await registry.reconcileNetwork(snapshot([a, b]), from: a.fingerprint)
+    #expect(await store.record(b.fingerprint) != nil)
+    return (registry, store, a, b)
+}
+private let learnedRoute = "learned.tail1234.ts.net"
+
+/// Lets `task` run until it has either finished or is waiting on the held route update.
+private func settle() async { for _ in 0..<200 { await Task.yield() } }
+
+@Test(arguments: [true, false])
+func forgettingDuringARouteUpdateLeavesNoSavedRecord(heldAtLoad: Bool) async throws {
+    let (registry, store, a, b) = try await pausingNetwork()
+    await store.hold(heldAtLoad ? .load : .save)
+    let learning = Task { try await registry.learnRoutes(hostID: b.fingerprint, [AnnexEndpoint.advertised(host: learnedRoute, port: 7432)]) }
+    await store.entered.wait()
+    // Not refused as busy: it completes once the route update has finished.
+    let forgetting = Task { try await registry.remove(hostID: b.fingerprint) }
+    await settle()
+    await store.resume.release()
+    try await learning.value
+    try await forgetting.value
+    #expect(await store.record(b.fingerprint) == nil)
+    #expect(await registry.routes(for: b.fingerprint).isEmpty)
+    #expect(await registry.all().map(\.host.hostID) == [a.fingerprint])
+}
+
+@Test(arguments: [true, false])
+func aNetworkRemovalDuringARouteUpdateIsKept(heldAtLoad: Bool) async throws {
+    let (registry, store, a, b) = try await pausingNetwork()
+    await store.hold(heldAtLoad ? .load : .save)
+    let learning = Task { try await registry.learnRoutes(hostID: b.fingerprint, [AnnexEndpoint.advertised(host: learnedRoute, port: 7432)]) }
+    await store.entered.wait()
+    let removed = removal(b.fingerprint)
+    let revoking = Task { try await registry.reconcileNetwork(snapshot([a], removals: [removed]), from: a.fingerprint) }
+    await settle()
+    await store.resume.release()
+    try await learning.value
+    _ = try await revoking.value
+    #expect(await store.record(b.fingerprint) == nil)
+    #expect(await store.record(a.fingerprint)?.network?.removals == [removed])
+    #expect(await registry.all().map(\.host.hostID) == [a.fingerprint])
+}
+
+@Test(arguments: [true, false])
+func aNetworkViewDuringItsOwnHostsRouteUpdateKeepsBothChanges(heldAtLoad: Bool) async throws {
+    let (registry, store, a, b) = try await pausingNetwork()
+    await store.hold(heldAtLoad ? .load : .save)
+    let learning = Task { try await registry.learnRoutes(hostID: a.fingerprint, [AnnexEndpoint.advertised(host: learnedRoute, port: 7432)]) }
+    await store.entered.wait()
+    // The host stays listed, and its own view is applied rather than dropped.
+    #expect(await registry.all().count == 2)
+    let removed = removal(b.fingerprint)
+    let revoking = Task { try await registry.reconcileNetwork(snapshot([a], removals: [removed]), from: a.fingerprint) }
+    await settle()
+    await store.resume.release()
+    try await learning.value
+    #expect(try await revoking.value)
+    let saved = try #require(await store.record(a.fingerprint))
+    #expect(saved.network?.removals == [removed])
+    #expect(saved.routes.contains { $0.host == learnedRoute })
+    #expect(await registry.routes(for: a.fingerprint).contains { $0.host == learnedRoute })
+    #expect(await store.record(b.fingerprint) == nil)
+}
+
+@Test func forgettingDuringANetworkSaveLeavesNoSavedRecord() async throws {
+    let store = InvitationStore()
+    let (registry, _, a, b) = try await twoDesktopNetwork(store)
+    await store.holdSave(b.fingerprint)
+    let ended = removal(try await desktopC.get().fingerprint)
+    let saving = Task { try await registry.reconcileNetwork(snapshot([a, b], removals: [ended]), from: a.fingerprint) }
+    await store.entered.wait()
+    let forgetting = Task { try await registry.remove(hostID: b.fingerprint) }
+    await settle()
+    #expect(try await store.record(b.fingerprint) != nil, "The removal waits for the save in progress")
+    await store.resume.release()
+    _ = try await saving.value
+    try await forgetting.value
+    #expect(try await store.record(b.fingerprint) == nil)
+}
+
+// MARK: Introductions to a computer that is asleep (#1348)
+
+/// A desktop whose network routes don't answer until it wakes. Pairing works.
+private actor SleepingIO: AnnexIO {
+    private let base: NetworkIO
+    private var asleep = true
+    private var failing = false
+    let asked = InvitationLatch(), awake = InvitationLatch()
+    private(set) var networkRequests: [URLRequest] = []
+    init(_ base: NetworkIO) { self.base = base }
+    func wake() async { asleep = false; failing = false; await awake.release() }
+    /// Unanswered requests end as timeouts instead of waiting.
+    func timeOut() { failing = true }
+    func perform(_ request: URLRequest) async throws -> AnnexHTTPResponse {
+        guard request.url?.path != "/pair" else { return try await base.perform(request) }
+        networkRequests.append(request)
+        if asleep {
+            await asked.release()
+            if failing { throw URLError(.timedOut) }
+            await awake.wait()
+        }
+        return try await base.perform(request)
+    }
+    func openWebSocket(_ request: URLRequest) async throws -> any AnnexWebSocket { throw AnnexTransportError.disconnected }
+}
+
+private func sleepingNewcomer(clock: AnnexClock = .live) async throws -> (AnnexTransportRegistry, MemoryAnnexPairingStore, SleepingIO, a: AnnexNetworkMember, b: AnnexNetworkMember) {
+    let a = try await member(desktopA.get(), isSelf: true), b = try await member(desktopB.get(), isSelf: true)
+    let ioA = try await NetworkIO(desktopA.get()), ioB = try await SleepingIO(NetworkIO(desktopB.get()))
+    let store = MemoryAnnexPairingStore()
+    let registry = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: store, pairingIO: { host, _ -> any AnnexIO in
+        host.hostID == a.fingerprint ? ioA : ioB
+    }, clock: clock)
+    try await registry.pair(host: a.trustedHost(), pin: "123456", alias: "Phone", clientIdentity: phoneIdentity.get(), persistence: .persistent)
+    try await registry.pair(host: b.trustedHost(), pin: "123456", alias: "Phone", persistence: .persistent)
+    return (registry, store, ioB, a, b)
+}
+
+@Test func anIntroductionToASleepingComputerDoesNotHoldTheAwakeComputersCaller() async throws {
+    let (registry, store, sleeping, a, b) = try await sleepingNewcomer()
+    let c = try await member(desktopC.get())
+    let finished = InvitationLatch()
+    await registry.setDeferredNetworkRetryHandler { Task { await finished.release() } }
+    // Both calls the awake computer's refresh and event queue wait on return while the other never answers.
+    #expect(try await registry.reconcileNetwork(snapshot([a]), from: a.fingerprint))
+    await registry.introduceNetworkMembers()
+    await sleeping.asked.wait()
+    // Its next event is applied meanwhile, and repeated reports start no second exchange.
+    #expect(try await registry.reconcileNetwork(snapshot([a, c]), from: a.fingerprint))
+    await registry.introduceNetworkMembers()
+    #expect(await registry.all().contains { $0.host.hostID == c.fingerprint })
+    #expect(await sleeping.networkRequests.count == 1)
+    #expect(await sleeping.networkRequests.first?.timeoutInterval == AnnexTransportRegistry.introductionTimeout)
+    #expect(await store.loadAll().first { $0.host.hostID == b.fingerprint }?.network?.needsIntroduction == true)
+    // Once it answers, the pending introduction completes and the app is asked to sync, once.
+    await sleeping.wake()
+    await finished.wait()
+    #expect(await store.loadAll().first { $0.host.hostID == b.fingerprint }?.network?.needsIntroduction == false)
+    #expect(try await registry.reapplyDeferredNetworkSync())
+    #expect(try await registry.reapplyDeferredNetworkSync() == false)
+}
+
+@Test func anUnansweredIntroductionWaitsBeforeRetryingUntilThatComputerReports() async throws {
+    let clock = AnnexManualClock()
+    let (registry, store, sleeping, a, b) = try await sleepingNewcomer(clock: clock.clock)
+    await sleeping.timeOut()
+    #expect(await registry.performNetworkIntroductions() == false)
+    #expect(await sleeping.networkRequests.count == 1)
+    // The awake computer's refreshes don't ask the sleeping one again until the wait ends.
+    try await registry.reconcileNetwork(snapshot([a]), from: a.fingerprint)
+    await registry.performNetworkIntroductions()
+    #expect(await sleeping.networkRequests.count == 1)
+    clock.advance(by: .seconds(AnnexTransportRegistry.introductionBackoffBase))
+    await registry.performNetworkIntroductions()
+    #expect(await sleeping.networkRequests.count == 2)
+    clock.advance(by: .seconds(AnnexTransportRegistry.introductionBackoffBase))
+    await registry.performNetworkIntroductions()
+    #expect(await sleeping.networkRequests.count == 2, "The wait doubles")
+    // Its own report proves it is reachable: no wait.
+    await sleeping.wake()
+    try await registry.reconcileNetwork(snapshot([b]), from: b.fingerprint)
+    #expect(await registry.performNetworkIntroductions())
+    #expect(await store.loadAll().allSatisfy { $0.network?.needsIntroduction == false })
 }
