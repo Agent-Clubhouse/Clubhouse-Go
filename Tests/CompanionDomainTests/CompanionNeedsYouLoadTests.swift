@@ -56,7 +56,37 @@ import Testing
         for id in ["c", "e", "other"] { service.answer(id) }
 
         #expect(service.reads.map(\.agentID).sorted() == ["a", "b", "c", "e", "other"], "each once, and the card that went is never read")
-        while !service.reads.allSatisfy({ store.conversation(for: $0).isLoaded }) { await Task.yield() }
+        while !Task.isCancelled, !service.reads.allSatisfy({ store.conversation(for: $0).isLoaded }) { await Task.yield() }
+        #expect(service.reads.allSatisfy { store.conversation(for: $0).isLoaded })
         #expect(service.mostAtOnce == ["slow": 2, "fast": 1])
+    }
+
+    /// A dropped connection can leave a read stuck until it times out, long after the computer is back.
+    @Test func readsStuckFromALostConnectionDoNotHoldUpTheReturningComputer() async {
+        let service = HeldHistoryService()
+        let store = CompanionStore(service: service)
+        let items = ["a", "b"].map { item($0) }
+        func report(_ connection: CompanionConnection) {
+            store.apply(.hosts([.init(id: "slow", name: "Slow", endpoint: "", connection: connection,
+                                      projects: [.init(id: "project", name: "Project", agents: items.map(\.agent))])]))
+        }
+        var started = service.started.stream.makeAsyncIterator()
+        report(.connected)
+        store.loadChats(for: items)
+        for _ in items { await started.next() }
+        let stuck = service.replies
+        service.replies = [:]
+
+        report(.offline)
+        store.loadChats(for: [])
+        report(.connected)
+        store.loadChats(for: items)
+        for _ in items { await started.next() }
+        #expect(service.reads.map(\.agentID).sorted() == ["a", "a", "b", "b"], "both chats are read again while the first reads hang")
+
+        for id in ["a", "b"] { service.answer(id) }
+        while !Task.isCancelled, !items.allSatisfy({ store.conversation(for: $0.agent.id).isLoaded }) { await Task.yield() }
+        #expect(items.allSatisfy { store.conversation(for: $0.agent.id).isLoaded })
+        for reply in stuck.values { reply.resume(throwing: CancellationError()) }
     }
 }
