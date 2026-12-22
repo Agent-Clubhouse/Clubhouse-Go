@@ -84,6 +84,7 @@
     "Annex/Annex/Companion/Domain/CompanionTheme.swift",
     "Annex/Annex/Companion/Domain/CompanionTimelineProjection.swift",
     "Annex/Annex/Companion/Domain/CompanionTimestamp.swift",
+    "Annex/Annex/Companion/Domain/CompanionUsageSummary.swift",
     "Annex/Annex/Companion/Domain/CompanionZIPListing.swift"
   ],
   "adapters": [
@@ -110,6 +111,7 @@
     "Annex/Annex/Companion/Adapters/CompanionPreviewService.swift",
     "Annex/Annex/Companion/Adapters/CompanionPreviewTerminal.swift",
     "Annex/Annex/Companion/Adapters/CompanionStreamDiagnostics.swift",
+    "Annex/Annex/Companion/Adapters/CompanionUsageSummaryDecoding.swift",
     "Annex/Annex/Companion/Adapters/CompanionZIPFixtureSample.swift"
   ],
   "transport_sources": [
@@ -194,6 +196,7 @@
     "Tests/CompanionDomainTests/CompanionStructuredPreviewTests.swift",
     "Tests/CompanionDomainTests/CompanionTerminalLinksTests.swift",
     "Tests/CompanionDomainTests/CompanionThemeContrastTests.swift",
+    "Tests/CompanionDomainTests/CompanionUsageSummaryTests.swift",
     "Tests/CompanionDomainTests/CompanionZIPAndMediaTests.swift",
     "Tests/CompanionDomainTests/ContractFixtures.swift",
     "Tests/CompanionDomainTests/ExecutionPolicyContractTests.swift",
