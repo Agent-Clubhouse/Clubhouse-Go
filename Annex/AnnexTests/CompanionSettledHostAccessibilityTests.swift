@@ -96,7 +96,7 @@ import ClubhouseTransport
     // MARK: - 5. VoiceOver Focus Scrolling & Settled Frame-Sink Jumps (In-Window + Off-Window)
 
     /// Rows more than a screen away aren't drawn (`CompanionFarRowDrawing`), but VoiceOver must still be able to reach them.
-    func testRowsFarAboveTheScreenStayAccessible() async throws {
+    func testRowsFarFromTheScreenAreNotDrawnButStayAccessible() async throws {
         let store = CompanionStore(service: CompanionPreviewService())
         let target = CompanionPreviewService.target
         store.apply(.hosts(CompanionPreviewService.hosts(now: .now)))
@@ -118,7 +118,10 @@ import ClubhouseTransport
         }
         try await pump(window, cycles: 35)
         let scrollView = try XCTUnwrap(findScrollView(in: host.view))
-        XCTAssertGreaterThan(scrollView.contentOffset.y, scrollView.bounds.height, "The first row must be more than a screen above")
+        let visibility = try XCTUnwrap(findSettledHostController(in: host)?.hostingController?.rootView.refs.viewportVisibility)
+        let first = visibility.token(for: "message:far-0"), last = visibility.token(for: "message:far-39")
+        XCTAssertTrue(first.isFar, "The first row must be more than a screen above, so its drawing is dropped")
+        XCTAssertFalse(last.isFar)
 
         var pending: [NSObject] = [host.view], visited: Set<ObjectIdentifier> = [], labels: [String] = []
         while let element = pending.popLast() {
@@ -136,6 +139,11 @@ import ClubhouseTransport
         for index in [0, 1, 39] {
             XCTAssertTrue(labels.contains { $0.contains("Far row \(index) starts here") }, "Row \(index) must stay reachable")
         }
+
+        scrollView.setContentOffset(CGPoint(x: 0, y: -scrollView.adjustedContentInset.top), animated: false)
+        try await pump(window, cycles: 10)
+        XCTAssertFalse(first.isFar, "Rows are drawn again once the reader is back")
+        XCTAssertTrue(last.isFar)
     }
 
     func testVoiceOverFocusInSettledScrollsEnclosingScrollViewAndPausesFollowing() async throws {

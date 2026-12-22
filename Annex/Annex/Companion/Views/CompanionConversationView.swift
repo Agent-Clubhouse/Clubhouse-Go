@@ -1044,7 +1044,9 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         }
         .onScrollGeometryChange(for: ScrollGeometry.self, of: { $0 }) { old, new in
             AnnexTelemetry.shared.measurePerformance(.scrollGeometry, messageCount: conversation.items.count) {
-                guard ownsReadingViewport, new.containerSize.height > 0, new.contentSize.height > 0 else { return }
+                // Nothing refreshes the row flags of a transcript that lost the viewport, so draw all of its rows.
+                guard ownsReadingViewport else { return viewportVisibility.reset() }
+                guard new.containerSize.height > 0, new.contentSize.height > 0 else { return }
                 let metrics = Self.metrics(new)
                 let scrolledUp = Self.scrolledUp(from: old, to: new, beforeLast: readingViewport.previousMetrics,
                                                 currentViewport: readingViewport.nativeMetrics)

@@ -346,20 +346,8 @@ import Testing
         #expect(state.frozenStatRevision == nil)
         #expect(state.frozenStatScope == nil)
     }
-}
 
-private final class ParsedByteMeter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var bytes = 0
-    var total: Int { lock.withLock { bytes } }
-    func reset() { lock.withLock { bytes = 0 } }
-    func measure<T>(_ body: () throws -> T) rethrows -> T {
-        try CompanionStreamWork.$record.withValue({ event in
-            if case .parsedBytes(let count) = event { self.lock.withLock { self.bytes += count } }
-        }, operation: body)
-    }
-
-    @Test @MainActor func onlyRowsMoreThanAScreenAwayDropTheirDrawing() {
+    @Test func onlyRowsMoreThanAScreenAwayDropTheirDrawing() {
         let visibility = CompanionTranscriptViewportVisibility()
         let frames = Dictionary(uniqueKeysWithValues: (0..<10).map { ("row-\($0)", Double($0) * 1_000...Double($0) * 1_000 + 900) })
         func far() -> Set<String> { Set(frames.keys.filter { visibility.token(for: $0).isFar }) }
@@ -381,5 +369,17 @@ private final class ParsedByteMeter: @unchecked Sendable {
         #expect(!visibility.token(for: "row-9").isFar)
         visibility.reset()
         #expect(far().isEmpty)
+    }
+}
+
+private final class ParsedByteMeter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var bytes = 0
+    var total: Int { lock.withLock { bytes } }
+    func reset() { lock.withLock { bytes = 0 } }
+    func measure<T>(_ body: () throws -> T) rethrows -> T {
+        try CompanionStreamWork.$record.withValue({ event in
+            if case .parsedBytes(let count) = event { self.lock.withLock { self.bytes += count } }
+        }, operation: body)
     }
 }
