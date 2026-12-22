@@ -1,3 +1,6 @@
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 import Foundation
 
 // Cosmic V2 backdrop-aware multi-colour palette extraction and contrast tuning.
@@ -536,3 +539,28 @@ nonisolated struct CompanionCosmicV2Palette: Equatable, Sendable {
         "\(pictureKey ?? "none")|\(fallbackColor)|\(highContrast ? "hc" : "std")|\(backdropKey)|\(CompanionCosmicV2Contract.version)"
     }
 }
+
+#if canImport(CoreGraphics)
+extension CompanionCosmicV2Palette {
+    /// Downsamples a local image to the 48×48 RGBA8 buffer the palette extractor reads. In memory only.
+    static func paletteSample(_ image: CGImage) -> [UInt8]? {
+        let side = sampleSize
+        var bytes = [UInt8](repeating: 0, count: side * side * 4)
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        let ok: Bool = bytes.withUnsafeMutableBytes { raw in
+            guard let ctx = CGContext(data: raw.baseAddress, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+                                      space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            ctx.interpolationQuality = .medium
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+            return true
+        }
+        guard ok else { return nil }
+        // Un-premultiply so hue/chroma match the straight-alpha reference.
+        for o in stride(from: 0, to: bytes.count, by: 4) {
+            let a = Int(bytes[o + 3]); guard a > 0, a < 255 else { continue }
+            for k in 0..<3 { bytes[o + k] = UInt8(min(255, Int(bytes[o + k]) * 255 / a)) }
+        }
+        return bytes
+    }
+}
+#endif

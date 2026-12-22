@@ -91,7 +91,6 @@
   "CompanionVoiceCallGateTests": 23.0,
   "CompanionVoiceCallKitTests": 21.7,
   "CompanionVoiceCallStageTests": 83.4,
-  "CompanionVoiceIndicatorVisibilityTests": 8.5,
   "CompanionVoiceRepairCancelRuntimeTests": 4.0,
   "CompanionVoiceRepairRuntimeTests": 4.0,
   "CompanionVoiceReturnBarGeometryTests": 141.8,

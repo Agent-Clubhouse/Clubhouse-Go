@@ -810,7 +810,7 @@ nonisolated enum CompanionCosmicV2Renderer {
 
 // MARK: - SwiftUI View
 
-/// Drop-in Cosmic V2 call stage visual exposing the exact same interface as `CompanionVoiceIndicatorView`.
+/// The voice call stage: the Cosmic dust field around the agent picture.
 struct CompanionCosmicV2View: View {
     private struct AvatarTaskID: Equatable {
         let visible: Bool
@@ -838,10 +838,7 @@ struct CompanionCosmicV2View: View {
     @State private var visible = false
     @State private var inViewport = false
 
-    /// Public hosting initializer matching `CompanionVoiceIndicatorView` (`model:` is accepted for drop-in
-    /// interface compatibility and intentionally not stepped by V2).
-    init(voice: CompanionVoiceController, agent: CompanionAgent?, name: String, model: CompanionVoiceIndicatorModel? = nil) {
-        _ = model
+    init(voice: CompanionVoiceController, agent: CompanionAgent?, name: String) {
         self.voice = voice
         self.agent = agent
         self.name = name
@@ -872,7 +869,8 @@ struct CompanionCosmicV2View: View {
 
     private var fallbackColor: String {
         let c = CompanionIdentityColor.agentRGB(agent?.color)
-        return CompanionVoiceRGB(r: c.red, g: c.green, b: c.blue).hex
+        func byte(_ value: Double) -> Int { Int((value * 255).rounded()) }
+        return CompanionCosmicV2RGB(r: byte(c.red), g: byte(c.green), b: byte(c.blue)).hex
     }
 
     private var pictureKey: String? {
@@ -1150,13 +1148,13 @@ struct CompanionCosmicV2View: View {
 
         // Retain an already-loaded local avatar CGImage across contrast/theme changes (no empty-disc flicker).
         if renderState.loadedIcon == icon, let existingCG = renderState.avatarImage {
-            let sample = CompanionVoiceIndicatorRenderer.paletteSample(existingCG)
+            let sample = CompanionCosmicV2Palette.paletteSample(existingCG)
             renderState.completePaletteRead(read, icon: icon, avatarImage: existingCG, sample: sample)
             return
         }
 
         // Local cache only: never starts a network request, never uploads.
-        let image = await CompanionVoiceIndicatorBadgeImage.load(icon: icon, points: 120)
+        let image = await CompanionIconStore.shared.cachedImage(for: icon, points: 120)
         guard !Task.isCancelled, visible, renderState.mounted, renderState.paletteGeneration == read.generation else {
             return
         }
@@ -1166,7 +1164,7 @@ struct CompanionCosmicV2View: View {
             }
             return
         }
-        let sample = CompanionVoiceIndicatorRenderer.paletteSample(image.cgImage)
+        let sample = CompanionCosmicV2Palette.paletteSample(image.cgImage)
         renderState.completePaletteRead(read, icon: icon, avatarImage: image.cgImage, sample: sample)
     }
 }
