@@ -194,7 +194,7 @@ nonisolated extension CompanionManagedHookStatus {
     init(json: AnnexJSON) throws {
         let fields = try HookWire.fields(json, ["pluginId", "constituentKey", "executionPlanDigest", "state", "registration",
                                                 "lastInvocation", "capability", "reason", "reviewId", "expiresAt"])
-        self.init(key: .init(pluginID: try HookWire.identifier(fields["pluginId"]),
+        self.init(key: CompanionManagedHookStatus.Key(pluginID: try HookWire.identifier(fields["pluginId"]),
                              constituentKey: try HookWire.identifier(fields["constituentKey"])),
                   planDigest: try HookWire.planDigest(fields["executionPlanDigest"]),
                   state: try HookWire.one(fields["state"]), registration: try HookWire.one(fields["registration"]),
@@ -232,10 +232,10 @@ nonisolated extension CompanionManagedHookReply {
             try HookWire.check(Set(statuses.map(\.key)).count == statuses.count)
             self = .statuses(statuses)
         } else if let row = fields["status"] {
-            self = .status(try .init(json: row))
+            self = .status(try CompanionManagedHookStatus(json: row))
         } else if let value = fields["inspection"] {
             let inspection = try HookWire.fields(value, ["id", "size", "sha256", "expiresAt"])
-            self = .inspection(.init(id: try HookWire.identifier(inspection["id"]),
+            self = .inspection(CompanionManagedHookInspection(id: try HookWire.identifier(inspection["id"]),
                                      size: try HookWire.integer(inspection["size"], min: 1, max: Int64(CompanionManagedHookLimits.reviewBytes)),
                                      sha256: try HookWire.sha(inspection["sha256"]),
                                      expiresAt: try CompanionManagedHookStatus.date(inspection["expiresAt"])))
@@ -260,7 +260,7 @@ nonisolated extension CompanionManagedHookReply {
         try HookWire.check(complete == (fields["contentProof"] != nil))
         guard let encoded = fields["data"]?.string, encoded.utf8.count <= (CompanionManagedHookLimits.chunkBytes + 2) / 3 * 4,
               let data = Data(base64Encoded: encoded) else { throw CompanionManagedHookError.invalid }
-        return .init(offset: offset, data: data, nextOffset: next, isComplete: complete,
+        return CompanionManagedHookChunk(offset: offset, data: data, nextOffset: next, isComplete: complete,
                      contentProof: complete ? try HookWire.identifier(fields["contentProof"]) : nil)
     }
 }
@@ -284,8 +284,9 @@ nonisolated extension CompanionManagedHookReview {
                   projectedMatcher: try HookWire.nullable(fields["projectedMatcher"]) { try Self.matcher($0) },
                   nativeMapping: try HookWire.nullable(fields["nativeMapping"]) { try HookWire.shown($0) },
                   sourceContract: try HookWire.shown(fields["sourceContract"]), projectedInput: try HookWire.shown(fields["projectedInput"]),
-                  projectedOutput: try HookWire.shown(fields["projectedOutput"]), command: .init(try HookWire.text(fields["command"])),
-                  args: try HookWire.array(fields["args"], max: 128).map { .init(try HookWire.text($0)) }, interpreter: try HookWire.shown(fields["interpreter"]),
+                  projectedOutput: try HookWire.shown(fields["projectedOutput"]), command: CompanionManagedHookText(try HookWire.text(fields["command"])),
+                  args: try HookWire.array(fields["args"], max: 128).map { CompanionManagedHookText(try HookWire.text($0)) },
+                  interpreter: try HookWire.shown(fields["interpreter"]),
                   timeoutSeconds: try HookWire.integer(fields["timeoutSeconds"], min: 1, max: 60),
                   isAsynchronous: try HookWire.bool(fields["asynchronous"]),
                   cwd: try HookWire.choice(fields["cwd"], ["bundle-root", "worktree"]), envNames: try HookWire.shownTexts(fields["envNames"]),
@@ -295,7 +296,7 @@ nonisolated extension CompanionManagedHookReview {
 
     private static func matcher(_ value: AnnexJSON?) throws -> CompanionManagedHookMatcher {
         let fields = try HookWire.fields(value, ["language"], optional: ["dialect", "pattern"])
-        return .init(language: try HookWire.choice(fields["language"], ["all", "exact", "regex"]),
+        return CompanionManagedHookMatcher(language: try HookWire.choice(fields["language"], ["all", "exact", "regex"]),
                      dialect: try fields["dialect"].map { try HookWire.shown($0, max: 128) },
                      pattern: try fields["pattern"].map { try HookWire.shown($0, max: 128) })
     }
@@ -310,7 +311,8 @@ nonisolated extension CompanionManagedHookReview {
         guard let bytes = isText ? Data(source.utf8) : Data(base64Encoded: source) else { throw CompanionManagedHookError.invalid }
         let digest = try HookWire.sha(fields["sha256"])
         guard CompanionManagedHookDigest.sha256(bytes) == digest else { throw CompanionManagedHookError.contentMismatch }
-        return .init(path: path, shownPath: CompanionManagedHookText.inline(path), content: isText ? .text(.init(source)) : .binary, byteCount: bytes.count, sha256: digest,
+        return CompanionManagedHookFile(path: path, shownPath: CompanionManagedHookText.inline(path),
+                     content: isText ? .text(CompanionManagedHookText(source)) : .binary, byteCount: bytes.count, sha256: digest,
                      isExecutable: try HookWire.bool(fields["executable"]))
     }
 }
@@ -341,7 +343,7 @@ nonisolated extension CompanionManagedHookPlan {
         self.init(provider: provider, runtime: runtime, platform: try HookWire.identifier(target["platform"]),
                   previousDigest: try HookWire.nullable(digests["previous"]) { try HookWire.planDigest($0) },
                   proposedDigest: try HookWire.planDigest(digests["proposed"]), isBlocked: isBlocked,
-                  snapshot: .init(String(decoding: try encoder.encode(json), as: UTF8.self)))
+                  snapshot: CompanionManagedHookText(String(decoding: try encoder.encode(json), as: UTF8.self)))
     }
 
     private static func provenance(_ value: AnnexJSON?) throws {
