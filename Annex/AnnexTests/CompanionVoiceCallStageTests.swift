@@ -248,7 +248,7 @@ import Vision
                 ScrollViewReader { proxy in
                     ScrollView {
                         VStack(spacing: 12) {
-                            CompanionVoiceIndicatorView(voice: voice, agent: nil, name: "Navi").companionLayoutProbe("voice-stage")
+                            CompanionCosmicV2View(voice: voice, agent: nil, name: "Navi").companionLayoutProbe("voice-stage")
                             ForEach(voice.lines) { CompanionVoiceTranscriptLine(line: $0, name: "Navi").id($0.id) }
                         }
                     }

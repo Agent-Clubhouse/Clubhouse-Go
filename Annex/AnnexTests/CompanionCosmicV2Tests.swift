@@ -290,13 +290,14 @@ final class CompanionCosmicV2Tests: XCTestCase {
     private struct HostedStageFixture: View {
         let voice: CompanionVoiceController
         let renderState: CompanionCosmicV2RenderState
+        var agent: CompanionAgent? = nil
         @Bindable var controls: HostedControls
 
         var body: some View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack {
-                        CompanionCosmicV2View(voice: voice, agent: nil, name: "Dispatcher", renderState: renderState)
+                        CompanionCosmicV2View(voice: voice, agent: agent, name: "Dispatcher", renderState: renderState)
                             .frame(width: 360, height: 220)
                             .id("indicator")
                         Color.clear.frame(height: 2400)
@@ -386,6 +387,34 @@ final class CompanionCosmicV2Tests: XCTestCase {
         controls.phase = .active
         try await waitUntil { renderState.running && renderState.clock.lastMs != nil }
         XCTAssertLessThan(renderState.clock.realClock - bgClock, 0.14)
+    }
+
+    private actor IconRequests {
+        var count = 0
+        func fetch() -> CompanionIconStore.Response { count += 1; return .init(status: 404, contentType: "", data: Data()) }
+    }
+
+    @MainActor
+    func testMountedStagePictureCacheMissNeverCallsRemoteFetcher() async throws {
+        let host = "voice-stage-fixture-\(UUID())", requests = IconRequests()
+        await CompanionIconStore.shared.setFetcher(for: host) { _, _ in await requests.fetch() }
+        let icon = CompanionIconReference(host: host, kind: .agent, id: "dispatcher", version: "v1")
+        var agent = CompanionAgent(id: .init(hostID: host, projectID: "p", agentID: "dispatcher"), name: "Dispatcher", subtitle: "", status: .idle)
+        agent.icon = icon
+        let voice = makeVoiceController(peer: CompanionMockVoicePeer())
+        let renderState = CompanionCosmicV2RenderState(input: makeInput(.listen))
+        let window = try mountInWindow(HostedStageFixture(voice: voice, renderState: renderState, agent: agent, controls: HostedControls()))
+        defer { window.isHidden = true; window.rootViewController = nil; voice.shutdown() }
+        // `paletteGeneration` advances when the stage starts its picture read.
+        try await waitUntil { renderState.mounted && renderState.paletteKey != nil && renderState.paletteGeneration > 0 }
+        try await Task.sleep(for: .milliseconds(350))
+        let stageRequests = await requests.count
+        XCTAssertEqual(stageRequests, 0, "The stage reads the picture from the local cache only")
+        XCTAssertNil(renderState.avatarImage)
+        _ = await CompanionIconStore.shared.image(for: icon, points: 48)
+        let positiveControl = await requests.count
+        XCTAssertEqual(positiveControl, 1, "The fetcher must be live for the zero-request assertion to be meaningful")
+        await CompanionIconStore.shared.remove(host: host)
     }
 
     @MainActor
