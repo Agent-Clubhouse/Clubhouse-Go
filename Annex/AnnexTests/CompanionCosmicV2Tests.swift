@@ -430,6 +430,44 @@ final class CompanionCosmicV2Tests: XCTestCase {
         func cancel() { pending?.resume(throwing: CancellationError()); pending = nil }
     }
 
+    /// The agent's picture can change mid-call while the old one is still being read.
+    @MainActor
+    func testSlowReadOfTheOldPictureNeverReplacesTheNewOneWhileMounted() throws {
+        let old = CompanionIconReference(host: "h", kind: .agent, id: "a", version: "1")
+        let new = CompanionIconReference(host: "h", kind: .agent, id: "a", version: "2")
+        let oldKey = "h/agent/a@1", newKey = "h/agent/a@2"
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = try XCTUnwrap(CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
+                                              space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let oldImage = try XCTUnwrap(context.makeImage()), newImage = try XCTUnwrap(context.makeImage())
+        let sample = [UInt8](repeating: 255, count: 48 * 48 * 4)
+        let state = CompanionCosmicV2RenderState(input: makeInput(.listen))
+        state.setActivity(mounted: true, inViewport: true, sceneActive: true)
+        state.input.picture = CompanionVoiceIndicatorPicture(cacheKey: oldKey)
+        let oldRead = try XCTUnwrap(state.beginPaletteRead(pictureKey: oldKey))
+
+        // The picture has changed but its read has not begun: the identity alone rejects the old result.
+        state.input.picture = CompanionVoiceIndicatorPicture(cacheKey: newKey)
+        state.completePaletteRead(oldRead, icon: old, avatarImage: oldImage, sample: sample)
+        XCTAssertNil(state.loadedIcon)
+        XCTAssertNil(state.avatarImage)
+
+        let newRead = try XCTUnwrap(state.beginPaletteRead(pictureKey: newKey))
+        state.completePaletteRead(newRead, icon: new, avatarImage: newImage, sample: sample)
+        let paletteKey = try XCTUnwrap(state.paletteKey)
+        XCTAssertEqual(state.loadedIcon, new)
+
+        state.completePaletteRead(oldRead, icon: old, avatarImage: oldImage, sample: sample)
+        XCTAssertEqual(state.loadedIcon, new)
+        XCTAssertTrue(state.avatarImage === newImage)
+        XCTAssertEqual(state.paletteKey, paletteKey)
+
+        // Changed back before the first read lands: same identity again, so only the generation rejects it.
+        state.input.picture = CompanionVoiceIndicatorPicture(cacheKey: oldKey)
+        state.completePaletteRead(oldRead, icon: old, avatarImage: oldImage, sample: sample)
+        XCTAssertEqual(state.loadedIcon, new)
+    }
+
     @MainActor
     func testConnectingPhaseDerivesThinkAndLateUnmountedReadIsIgnored() async throws {
         // Mounted view appearing during .connecting must derive .think immediately (never stuck at .idle).
