@@ -381,6 +381,13 @@ struct CompanionAgentSettingsForm: View {
                         }.accessibilityIdentifier("agent-handoffs")
                     }
                 }
+                if agent?.isQuick == false, !isDispatcher {
+                    Section {
+                        NavigationLink { CompanionManagedHooksView(store: store, target: target) } label: {
+                            Label("Managed hooks", systemImage: "checkmark.shield")
+                        }.accessibilityIdentifier("agent-managed-hooks")
+                    }
+                }
                 if store.canSleep(target) || store.sleepRequests.contains(target) {
                     Section {
                         CompanionSleepControl(store: store, target: target)

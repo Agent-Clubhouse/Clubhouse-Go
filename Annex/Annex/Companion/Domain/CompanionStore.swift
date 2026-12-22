@@ -2140,6 +2140,10 @@ import Observation
         guard !isShutDown else { throw CompanionServiceError.unavailable("This device session has ended.") }
         return try await service.handoffTargets(for: target, responseID: responseID)
     }
+    func managedHooks(_ request: CompanionManagedHookRequest, target: CompanionTarget) async throws -> CompanionManagedHookReply {
+        guard !isShutDown else { throw CompanionServiceError.unavailable("This device session has ended.") }
+        return try await service.managedHooks(request, target: target)
+    }
     func groupRoles(for target: CompanionGroupTarget) async throws -> CompanionGroupRoleRead {
         guard !isShutDown else { throw CompanionServiceError.unavailable("This device session has ended.") }
         return try await service.groupRoles(for: target)

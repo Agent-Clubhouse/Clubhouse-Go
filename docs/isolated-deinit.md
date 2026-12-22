@@ -30,6 +30,8 @@ The latest-desktop cleanup (#813) removes the boolean Access mirrors from value-
 
 #1107 moves delayed main-actor actions onto `AnnexClock.after`. Two reviewed classes each lose one value field (`CompanionStore.draftSaveGeneration`, a counter that task cancellation already covered, and `CompanionDispatcherPresentationOwner.clockIsInjected`, the switch between the two warm-up waits). No class gains a stored field or an owner, and no teardown mode changes.
 
+Managed-hook review adds one value field to `CompanionPreviewService` (**arc_only**): `sampleManagedHooks`, a target-keyed dictionary of the Sendable value struct `CompanionManagedHooksSample` (Strings, Bools, Ints, Data and nested value structs). It holds no callback, task, transport or UI owner. The review UI and inspection state are structs, so no class is added.
+
 Permission-prompt lag fixes update two reviewed classes and add two reviewed owners:
 - `CompanionConversationState` (**arc_only**) adds `decisionState: CompanionConversationDecisionState`, a Sendable value-only projection (`sessionID`, `isLoading`, `requiresResync`, `error`, `decisionItems`, `approvalsByID`) with no closures, tasks or UI owners.
 - `CompanionDispatcherPresentationOwner` (**main_actor_task**) adds two optional `String` keys (`contentKey`, `hostedContentKey`) and three optional `@MainActor` closures (`makeContent`, `commitContent`, `onStop`), all cleared in `stop()` (which invokes `onStop?()` to clear hosted bridge closures) and transferred into the existing MainActor retirement task in `stop()` and `nonisolated deinit`.

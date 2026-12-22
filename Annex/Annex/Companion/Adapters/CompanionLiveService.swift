@@ -3570,6 +3570,18 @@ import ClubhouseTransport
         return (caps, owner, try transport(for: target.hostID))
     }
 
+    func managedHooks(_ request: CompanionManagedHookRequest, target: CompanionTarget) async throws -> CompanionManagedHookReply {
+        guard !isSuspended, hosts[target.hostID]?.connection.canOperate == true, let owner = registeredTransportIDs[target.hostID] else {
+            throw CompanionServiceError.unavailable("Reconnect to this computer to review its hooks.")
+        }
+        let reply = try await CompanionManagedHooksWire.send(request, target: target, over: try transport(for: target.hostID))
+        // A reply from a replaced pairing says nothing about the current one.
+        guard registeredTransportIDs[target.hostID] == owner else {
+            throw request.isDecision ? CompanionManagedHookError.unconfirmed : .stale
+        }
+        return reply
+    }
+
     func handoffs(for target: CompanionTarget, cursor: String?) async throws -> CompanionHandoffListRead {
         let generation = UUID()
         handoffListGenerations[target] = generation
@@ -4174,6 +4186,9 @@ nonisolated final class CompanionLeasedTransport: AnnexTransporting, @unchecked 
     func takeConnectCapabilities() async -> AnnexJSON? { isLive ? await base.takeConnectCapabilities() : nil }
     func supportsShellReattach() async -> Bool? { await base.supportsShellReattach() }
     func voice(_ route: AnnexVoiceRoute, body: Data?) async throws -> AnnexHTTPResponse { try await current().voice(route, body: body) }
+    func managedHooks(projectID: String, agentID: String, body: Data) async throws -> AnnexHTTPResponse {
+        try await current().managedHooks(projectID: projectID, agentID: agentID, body: body)
+    }
     func sendVoiceHeartbeat(sessionID: String, seq: Int, playbackDrained: Bool) async throws {
         try await current().sendVoiceHeartbeat(sessionID: sessionID, seq: seq, playbackDrained: playbackDrained)
     }

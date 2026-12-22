@@ -13,6 +13,11 @@ private actor NetworkServiceTransport: AnnexTransporting {
     var offersNetwork: Bool
     private(set) var networkReads = 0
     private(set) var helperPermissionResponses: [String] = []
+    private(set) var managedHookRequests: [String] = []
+    func managedHooks(projectID: String, agentID: String, body: Data) -> AnnexHTTPResponse {
+        managedHookRequests.append("\(projectID)|\(agentID)|\(String(decoding: body, as: UTF8.self))")
+        return .init(status: 200, data: Data("reply".utf8))
+    }
     let network: AnnexNetworkSnapshot
     init(offersNetwork: Bool, network: AnnexNetworkSnapshot) { self.offersNetwork = offersNetwork; self.network = network }
     func events() -> AsyncThrowingStream<AnnexTransportEvent, Error> {
@@ -497,6 +502,25 @@ extension CompanionNetworkTests {
         }
         let afterRetirement = await base.helperPermissionResponses
         XCTAssertEqual(afterRetirement, forwarded, "Retired permission responses must not reach the transport")
+    }
+
+    func testManagedHooksForwardOnceAndOnlyThroughALiveLease() async throws {
+        let base = NetworkServiceTransport(offersNetwork: false, network: .init(version: 1, joined: true, members: [], removals: []))
+        let lease = CompanionLeasedTransport(base)
+        let response = try await lease.managedHooks(projectID: "project", agentID: "agent", body: Data("body".utf8))
+        XCTAssertEqual(response.data, Data("reply".utf8))
+        let forwarded = await base.managedHookRequests
+        XCTAssertEqual(forwarded, ["project|agent|body"])
+        lease.retire()
+        do {
+            _ = try await lease.managedHooks(projectID: "project", agentID: "agent", body: Data("stale".utf8))
+            XCTFail("A retired lease must refuse managed hook requests")
+        } catch AnnexTransportError.credentialMissing {
+        } catch {
+            XCTFail("Unexpected retired-lease failure: \(error)")
+        }
+        let afterRetirement = await base.managedHookRequests
+        XCTAssertEqual(afterRetirement, forwarded, "Retired hook requests must not reach the transport")
     }
 
     private func cachedHost(id: String = "cached-studio", name: String = "Cached Navi") -> CompanionHost {
