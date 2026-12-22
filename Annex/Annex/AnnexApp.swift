@@ -1,6 +1,5 @@
 import SwiftUI
 import ClubhouseTransport
-import ClubhouseTransport
 
 @main
 struct ClubhouseGoApp: App {
