@@ -83,9 +83,9 @@ import Testing
         let h = try await start(); defer { h.stop() }
         await h.transport.failProjects(.disconnected)
         await h.transport.emit(.resyncRequired(.reconnected))
-        try await h.waitUntil { if case .failed = h.host?.connection { true } else { false } }
+        try await h.waitUntil { h.host?.catalogRefreshFailed == true }
         #expect(h.store.agent(for: dispatcher) != nil && h.store.agent(for: h.target) != nil)
-        #expect(!h.store.canOperate(h.target))
+        #expect(h.host?.connection == .connected, "The socket is live, so commands stay available (#1349)")
     }
 
     @Test(arguments: [AnnexJSON.object([:]), .object(["projects": .array([])]), .object(["projects": .array([.object(["id": .string("project")])]), "agents": .object([:])])])

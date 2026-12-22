@@ -34,10 +34,10 @@ import Testing
     ])], fields: ["state": .string("waiting_permission")])
 
     static func start(snapshot: AnnexJSON = H.chatSnapshot(), agents extra: [String] = []) async throws -> H {
-        try await H.start { transport in
+        try await H.start(configure: { transport in
             await transport.setRead("chat", snapshot)
             await transport.setAgents(.array((["agent"] + extra).map { .object(["id": .string($0), "name": .string($0), "status": .string("idle")]) }))
-        }
+        }, prepare: { $0.catalogRetryClock = AnnexManualClock().clock }) // no catalog retry runs under these tests
     }
     static func selectedAndLoaded(snapshot: AnnexJSON = H.chatSnapshot()) async throws -> H {
         let h = try await start(snapshot: snapshot)
@@ -161,7 +161,7 @@ import Testing
 
     // MARK: A failed catalog refresh on a live connection
 
-    /// A catalog read fails during the refresh, so the host shows `.failed` while its connection is still live.
+    /// A catalog read fails during the refresh. The host keeps its loaded catalog and stays connected (#1349).
     /// The catalog read waits until the reconnect's reload of the selection has finished. Otherwise that reload, retired by
     /// the failure but already issued, can still be on its way to the desktop when a test takes its read baseline: on a
     /// busy runner it reached the fixture after the baseline and was counted as the Refresh's (CI run 46418127821).
@@ -175,7 +175,7 @@ import Testing
             return h.host?.connection == .synchronizing && h.host?.canReadHistory == true && c.isLoaded && !c.isLoading && !c.requiresResync
         }
         await h.transport.resumeRead("projects")
-        try await h.waitUntil { if case .failed = h.host?.connection { true } else { false } }
+        try await h.waitUntil { h.host?.connection == .connected && h.host?.catalogRefreshFailed == true }
         try await h.waitUntil { !h.store.conversation(for: h.target).isLoading }
         return h.host?.connection
     }
@@ -194,10 +194,10 @@ import Testing
             """)
         let c = h.store.conversation(for: h.target)
         #expect(c.isLoaded && !c.isLoading && !c.requiresResync && c.error == nil)
-        #expect(!h.store.canOperate(h.target), "Commands still wait for a connected desktop")
+        #expect(h.store.canOperate(h.target), "The desktop is connected, so commands stay available (#1349)")
     }
 
-    /// The store's side of a reconnect whose catalog refresh fails, applied in one main-actor turn as a loaded runner
+    /// The store's side of a reconnect whose first catalog refresh fails, applied in one main-actor turn as a loaded runner
     /// delivers it: history becomes readable (which starts the selection's reload), then the catalog failure retires that
     /// reload before its task has run. The store stops listening first, so only these reports reach it.
     static func retireTheReconnectReloadBeforeItRuns(_ h: H) throws {
