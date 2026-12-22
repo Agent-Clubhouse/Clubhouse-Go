@@ -7,7 +7,8 @@ struct CompanionLastSeenClock<Content: View>: View {
     @ViewBuilder let content: (Date) -> Content
 
     var body: some View {
-        if isActive { TimelineView(.everyMinute) { content($0.date) } }
+        // The schedule's first date is the start of the current minute, up to 59 s ago: it only prompts the redraw.
+        if isActive { TimelineView(.everyMinute) { content(max($0.date, Date())) } }
         else { content(Date()) }
     }
 }
