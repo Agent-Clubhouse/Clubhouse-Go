@@ -1,6 +1,6 @@
 # Native companion presentation
 
-The companion centers the mobile experience on conversations and agent steering. A host-scoped sidebar groups projects and agents, highlights working agents and requests needing attention, and adapts to a persistent split view on iPad. Each conversation carries its desktop/project context, typed message/tool/approval/question rows, a retained draft, and explicit connection state. Tool output and code are progressively disclosed. Native semantic fonts, selectable text, VoiceOver labels, and keyboard shortcuts are used throughout.
+The companion centers the mobile experience on conversations and agent steering. Home groups projects and agents by desktop and highlights working agents and requests needing attention. iPhone and iPad share the same tabs (Home, Dispatch, Needs you, Search); `.sidebarAdaptable` lets iPad show them as a sidebar. Each conversation carries its desktop/project context, typed message/tool/approval/question rows, a retained draft, and explicit connection state. Tool output and code are progressively disclosed. Native semantic fonts, selectable text, VoiceOver labels, and keyboard shortcuts are used throughout.
 
 ## Boundaries
 
@@ -24,6 +24,12 @@ Local/relative images, SVG (including external SVG references), image inputs and
 placeholders or literal source. Inline/nested images show labeled placeholders. Raw HTML/MDX is never executed;
 JSX components, directives, math and diagrams have no executable renderer. Source remains available for unsupported
 syntax. This policy is file-only; chat rendering and the pinned desktop contract/fixtures are unchanged.
+
+PDF, image and other binary previews hold at most 8 MiB of decoded bytes (`CompanionContent.maximumPreviewBytes`,
+12 MiB encoded on the wire). PDFKit opens the bytes in memory with no document URL, and only for content the desktop
+marks `pdf`, never because of a MIME type. A locked, empty or unreadable PDF shows why it can't open; the phone
+never asks for a PDF password. Save to Files and Share export the original bytes already loaded, under a safe filename and their
+detected type, with no second desktop read. Partial, oversized or metadata-only content cannot be exported.
 
 - `Companion/Domain`: platform-independent presentation values and an Observation store. `CompanionTarget` includes host, project, and agent IDs. `CompanionService` injects history, command dispatch, and events. Domain models do not read credentials or open sockets.
 - `Companion/Views`: SwiftUI shell, timeline, composer, spawn sheet, tool details, approval and structured question cards.
@@ -52,7 +58,7 @@ An accepted authoritative history load or timeline replacement also retires noti
 
 `swift test --filter Companion` runs the 33 presentation tests on macOS without launching a simulator. The root package's `CompanionDomain` target includes `Domain` and `Adapters`, with `Views` excluded. Coverage includes host identity collisions, replay de-duplication, stale history racing live events, uncertain delivery, stable retry IDs, server echo reconciliation, late receipts, expired approval rejection, serialized foreground/background transitions, paginated archives, uncertain spawning and queue state/removal races.
 
-Integration owns simulator/GUI validation. Inspect compact iPhone, iPad split view, accessibility Dynamic Type, light/dark appearance, long code/output, disconnected drafts, and pending approvals/questions. Do not treat preview fixtures as end-to-end proof; the live transport must be exercised against the separately launched isolated desktop.
+Integration owns simulator/GUI validation. Inspect compact iPhone, iPad tabs and sidebar, accessibility Dynamic Type, light/dark appearance, long code/output, disconnected drafts, and pending approvals/questions. Do not treat preview fixtures as end-to-end proof; the live transport must be exercised against the separately launched isolated desktop.
 
 ## Live app composition
 
