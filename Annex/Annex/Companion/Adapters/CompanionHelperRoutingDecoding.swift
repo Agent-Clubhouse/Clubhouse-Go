@@ -29,11 +29,17 @@ extension CompanionHelperRouting {
                 guard let id = value["id"]?.string, !id.isEmpty, id != "default", id != "auto" else { return nil }
                 return .init(id: id, label: value["label"]?.string ?? id, efforts: value["efforts"].arrayValue.compactMap(\.string))
             }
+            // Keeps "default", which `models` drops: a preset can use it.
+            let resolved = (raw["choices"]?["models"].arrayValue ?? []).compactMap { value in
+                value["id"]?.string.flatMap { id in value["resolvedId"]?.string.map { (id, $0) } }
+            }
             var quota = CompanionHelperQuota(json: raw["quota"])
             quota?.projections = CompanionQuotaProjection.map(json: raw["projections"])
             return Provider(autoEligible: raw["autoEligible"].boolValue, autoCandidate: raw["autoCandidate"]?.boolOrNil ?? raw["autoEligible"].boolValue, reason: raw["reason"]?.string,
                             choicesSource: raw["choices"]?["source"]?.string, choicesAsOf: raw["choices"]?["asOf"]?.string,
-                            models: models ?? [], cells: cells, quota: quota)
+                            models: models ?? [], cells: cells, quota: quota,
+                            resolvedModelIDs: Dictionary(resolved, uniquingKeysWith: { first, _ in first }),
+                            enabled: raw["enabled"]?.boolOrNil, available: raw["available"]?.boolOrNil)
         }
         auto = CompanionHelperAuto(json: json["auto"])
         let autoBudget = json["autoBudget"]

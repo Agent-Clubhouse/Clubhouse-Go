@@ -38,6 +38,11 @@ nonisolated struct CompanionHelperRouting: Sendable, Equatable {
         var models: [Model]
         var cells: [String: Cell]
         var quota: CompanionHelperQuota?
+        /// The model each selectable ID runs now, when the CLI reports it. Read only to match benchmarks.
+        var resolvedModelIDs: [String: String] = [:]
+        /// Nil on computers that don't report them.
+        var enabled: Bool? = nil
+        var available: Bool? = nil
     }
     struct Agent: Sendable, Equatable {
         var usable: Bool
