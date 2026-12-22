@@ -19,7 +19,7 @@ import Darwin
         CompanionSceneTestSupport.makeStoreAndPreferences = { (store, preferences) }
         var restoredRegistrations = false
         CompanionSceneTestSupport.restoreRegistrations = { restoredRegistrations = true; return [] }
-        let owner = CompanionStateLifetime { CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false) }
+        let owner = CompanionStateLifetime { CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false, graceDuration: .zero) }
         let runtime = owner.value
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previous = scene.windows.first(where: \.isKeyWindow)
@@ -341,7 +341,7 @@ import Darwin
             owner = CompanionSceneTestSupport.runtimeLifetime
             window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.windows.first { $0.isKeyWindow })
         } else {
-            owner = CompanionStateLifetime { CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false) }
+            owner = CompanionStateLifetime { CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false, graceDuration: .zero) }
             XCTAssertTrue(clients.isEmpty, "A lifetime holder must not eagerly create feedback")
             let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
             window = UIWindow(windowScene: scene)
@@ -448,7 +448,7 @@ import Darwin
             CompanionSceneTestSupport.makeFeedback = nil
             try? FileManager.default.removeItem(at: directory)
         }
-        let runtime = CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false)
+        let runtime = CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false, graceDuration: .zero)
         let telemetry = try XCTUnwrap(runtime.appTelemetry)
         defer { telemetry.stop() }
         XCTAssertFalse(telemetry.isMetricKitStarted, "Synthetic runtime startup must not register with MetricKit")
@@ -482,7 +482,7 @@ import Darwin
         }
         for _ in 0..<5 {
             let previousRelease = feedbackReleases.last
-            let lifetime = CompanionStateLifetime { CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false) }
+            let lifetime = CompanionStateLifetime { CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false, graceDuration: .zero) }
             let runtime = lifetime.value
             runtimes.append(WeakSceneObject(runtime))
             presenters.append(WeakSceneObject(runtime.feedbackPresenter))
@@ -507,7 +507,7 @@ import Darwin
     }
 
     func testRetainedVoicePresentationDoesNotOwnRuntime() throws {
-        var runtime: CompanionRuntime? = CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false)
+        var runtime: CompanionRuntime? = CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false, graceDuration: .zero)
         weak var previousRuntime = runtime
         // Presentation callbacks can outlive a root during SwiftUI teardown; keeping the presentation
         // must not keep the process owner, its feedback presenter, or transport loop alive.
@@ -538,7 +538,7 @@ import Darwin
         var transport: AnnexTransport? = AnnexTransport(host: host, credentials: credentials, io: io, clock: clock.clock)
         weak var previousTransport = transport
         var owner: CompanionStateLifetime<CompanionRuntime>? = CompanionStateLifetime {
-            CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false)
+            CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false, graceDuration: .zero)
         }
         weak var previousRuntime = try XCTUnwrap(owner).value
         window.rootViewController = UIHostingController(rootView: CompanionAppRoot(runtimeLifetime: try XCTUnwrap(owner)).environment(\.scenePhase, .active))
@@ -577,7 +577,7 @@ import Darwin
                 while !releaseRestore { try await Task.sleep(for: .milliseconds(5)) }
                 return [.init(host: host, alias: "Synthetic restored desktop", transport: transport)]
             }
-            let owner = CompanionStateLifetime { CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false) }
+            let owner = CompanionStateLifetime { CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false, graceDuration: .zero) }
             let runtime = owner.value
             if preSuspended { runtime.lifecycle.update(.background); await runtime.lifecycle.settle() }
             let window = UIWindow(windowScene: scene)
@@ -617,7 +617,7 @@ import Darwin
                                        verifiedHostID: Array(repeating: "de", count: 16).joined(separator: ":"),
                                        verifiedCertificatePin: AnnexCertificatePin(sha256: String(repeating: "de", count: 32)))
         let transport = SceneShutdownGateTransport()
-        var runtime: CompanionRuntime? = CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false)
+        var runtime: CompanionRuntime? = CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false, graceDuration: .zero)
         weak var previousRuntime = runtime
         weak var previousService = runtime?.service
         addTeardownBlock {
@@ -668,7 +668,7 @@ import Darwin
             try? FileManager.default.removeItem(at: directory)
         }
         var owner: CompanionStateLifetime<CompanionRuntime>? = CompanionStateLifetime {
-            CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false)
+            CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false, graceDuration: .zero)
         }
         weak var previousRuntime = try XCTUnwrap(owner).value
         weak var previousPresenter = previousRuntime?.feedbackPresenter
@@ -682,7 +682,7 @@ import Darwin
         owner = nil
         try await wait { previousRuntime == nil }
         try await waitAsync { await transport.disconnectCount == 1 }
-        let replacementOwner = CompanionStateLifetime { CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false) }
+        let replacementOwner = CompanionStateLifetime { CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false, graceDuration: .zero) }
         let replacement = replacementOwner.value
         window.rootViewController = UIHostingController(rootView: CompanionAppRoot(runtimeLifetime: replacementOwner).environment(\.scenePhase, .active))
         window.makeKeyAndVisible()
@@ -709,14 +709,14 @@ import Darwin
                                        verifiedCertificatePin: AnnexCertificatePin(sha256: String(repeating: "e0", count: 32)))
         var oldTransport: SceneShutdownGateTransport? = SceneShutdownGateTransport()
         weak var previousTransport = oldTransport
-        var runtime: CompanionRuntime? = CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false)
+        var runtime: CompanionRuntime? = CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false, graceDuration: .zero)
         weak var previousService = runtime?.service
         await runtime?.service.register(.init(host: host, alias: "Old", transport: try XCTUnwrap(oldTransport)))
         runtime = nil
         try await waitAsync { await oldTransport?.disconnectCount == 1 }
         let replacementTransport = SceneShutdownGateTransport()
         await replacementTransport.releaseDisconnect()
-        let replacement = CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false)
+        let replacement = CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false, graceDuration: .zero)
         await replacement.service.register(.init(host: host, alias: "Replacement", transport: replacementTransport))
         await oldTransport?.releaseDisconnect()
         try await wait { previousService == nil }

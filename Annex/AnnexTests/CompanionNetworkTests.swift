@@ -364,7 +364,7 @@ extension CompanionNetworkTests {
         var protectedDataAvailable = true
         let registry = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: pairings, pairingIO: { host, _ in host.hostID == memberA.fingerprint ? ioA : ioB })
         let runtime = CompanionRuntime(registry: registry, persistsDrafts: false, terminationNotifications: notifications,
-                                       isProtectedDataAvailable: { protectedDataAvailable })
+                                       isProtectedDataAvailable: { protectedDataAvailable }, graceDuration: .zero)
         await runtime.start()
         try await runtime.pair(host: memberA.trustedHost(), pin: "123456", name: "Studio", remember: true)
         #expect(await eventually { runtime.store.hosts.count == 2 && runtime.store.hosts.allSatisfy { $0.connection == .connected } })
@@ -433,7 +433,7 @@ extension CompanionNetworkTests {
         var protectedDataAvailable = true
         let registry = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: pairings, pairingIO: { host, _ in host.hostID == memberA.fingerprint ? ioA : ioB })
         let runtime = CompanionRuntime(registry: registry, persistsDrafts: false, terminationNotifications: notifications,
-                                       isProtectedDataAvailable: { protectedDataAvailable })
+                                       isProtectedDataAvailable: { protectedDataAvailable }, graceDuration: .zero)
         await runtime.start()
         try await runtime.pair(host: memberA.trustedHost(), pin: "123456", name: "Studio", remember: true)
         #expect(await eventually { runtime.store.hosts.count == 2 && runtime.store.hosts.allSatisfy { $0.connection == .connected } })
@@ -553,7 +553,7 @@ extension CompanionNetworkTests {
         let io = try NetworkRuntimeIO(desktop: identity, view: .init(version: 1, joined: true, members: [], removals: []), showsDispatcher: true)
         let registry = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: MemoryAnnexPairingStore(),
             pairingIO: { _, _ in io })
-        return (CompanionStateLifetime { CompanionRuntime(registry: registry, persistsDrafts: false) }, try member.trustedHost())
+        return (CompanionStateLifetime { CompanionRuntime(registry: registry, persistsDrafts: false, graceDuration: .zero) }, try member.trustedHost())
     }
 
     private func mount<Content: View>(_ view: Content, cleanup: @escaping @MainActor () async -> Void) throws -> UIWindow {

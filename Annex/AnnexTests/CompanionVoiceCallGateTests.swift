@@ -147,7 +147,7 @@ import AnnexTestSupport
 
     private func runtime(_ availability: CompanionVoiceAvailability, voice: CompanionVoiceController) -> CompanionRuntime {
         CompanionRuntime(registry: AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: MemoryAnnexPairingStore()),
-                         persistsDrafts: false, voice: voice, voiceAvailability: availability)
+                         persistsDrafts: false, voice: voice, voiceAvailability: availability, graceDuration: .zero)
     }
 
     private func mockVoice() -> CompanionVoiceController {

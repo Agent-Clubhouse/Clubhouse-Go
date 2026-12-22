@@ -81,6 +81,8 @@ import ClubhouseTransport
     /// Failed passes in a row, for the next delay. Cleared with the retry.
     private var catalogRetryAttempts: [String: Int] = [:]
     private var trailingStatusRefresh: [String: Task<Void, Never>] = [:]
+    /// In the background grace window a due safety refresh keeps its place in `trailingStatusRefresh` but doesn't run.
+    private var statusRefreshesPaused = false
     /// The last catalog each host applied (projects, agents, quick agents, meta). A status event patches its row here
     /// and re-applies it, so the row comes from the same mapping as a catalog read.
     private var lastCatalog: [String: AnnexJSON] = [:]
@@ -229,6 +231,14 @@ import ClubhouseTransport
     /// Times that wait. Tests drive it rather than sleep.
     var connectFailoverClock: AnnexClock = .live
     private var connectStallTasks: [String: Task<Void, Never>] = [:]
+    /// The phone's latest network path, for computers registered after it was reported.
+    private var networkPath: AnnexNetworkPathSnapshot?
+    /// The last path delivery to each host. Each waits for the one before it, so a host never ends on an older path.
+    private var networkPathDeliveries: [String: Task<Void, Never>] = [:]
+    enum GraceTransition: Sendable { case began, returned }
+    /// The background grace window, with every connection still open: `began` runs before the phase change returns to
+    /// the system, `returned` when the app comes back inside the window, before any connection is probed.
+    var onGraceTransition: ((GraceTransition) -> Void)?
     /// Called once when a host's launch or foreground connection is still unanswered after `connectFailoverGrace`.
     /// The attempt keeps running: only another saved route that answers should replace it.
     var onConnectStalled: ((String) -> Void)?
@@ -413,6 +423,7 @@ import ClubhouseTransport
         transports[id] = transport
         registeredTransportIDs[id] = registration.transportID
         voicePairings[id] = registration
+        if let networkPath { deliver(networkPath, to: transport, hostID: id) }
         let endpoint = registration.host.endpoint
         var host = hosts[id] ?? .init(id: id, name: "", endpoint: "", connection: .connecting, projects: [])
         if hosts[id] == nil, let appearance { host.theme = appearance.theme }
@@ -1642,6 +1653,7 @@ import ClubhouseTransport
         transports.removeValue(forKey: hostID)
         registeredTransportIDs.removeValue(forKey: hostID)
         voicePairings.removeValue(forKey: hostID)
+        networkPathDeliveries.removeValue(forKey: hostID)
         hosts.removeValue(forKey: hostID)
         capabilities.removeValue(forKey: hostID)
         knownCapabilities.remove(hostID)
@@ -1677,6 +1689,7 @@ import ClubhouseTransport
     func suspend() async {
         lifecycleGeneration = UUID()
         isSuspended = true
+        statusRefreshesPaused = false // Disconnecting drops the ones held.
         for (id, transport) in Array(transports) {
             invalidateEvents(hostID: id)
             stopWatchingForStall(hostID: id)
@@ -1698,6 +1711,7 @@ import ClubhouseTransport
         transports.removeAll()
         registeredTransportIDs.removeAll()
         voicePairings.removeAll()
+        networkPathDeliveries.removeAll()
         capabilities.removeAll()
         savedCommands.removeAll()
         policyReads.removeAll(); policyCommandOwners.removeAll()
@@ -1732,6 +1746,7 @@ import ClubhouseTransport
         let generation = UUID()
         lifecycleGeneration = generation
         isSuspended = false
+        resumeStatusRefreshes() // Still paused if leaving cut an earlier resume short.
         let reconnected = await prepareResume?() ?? []
         // Computers reconnect side by side, each on the route it last used: none waits on another's reads, socket or
         // route search (#1097). One whose route doesn't answer soon looks for another on its own.
@@ -1747,6 +1762,53 @@ import ClubhouseTransport
             for reconnect in reconnects { await reconnect.value }
         } onCancel: {
             for reconnect in reconnects { reconnect.cancel() }
+        }
+    }
+
+    // MARK: Background grace window
+
+    /// The app left, but every connection stays open for a short while. Only work that can wait stops.
+    func beginGrace() {
+        statusRefreshesPaused = true
+        for id in Array(trailingStatusRefresh.keys) { armStatusRefresh(hostID: id) }
+        onGraceTransition?(.began)
+    }
+    /// The app came back inside the window. Each connection that was up is asked once whether it still answers, side by
+    /// side; only one that doesn't is replaced. A computer that was already reconnecting carries on by itself.
+    func returnFromGrace() async {
+        guard !Task.isCancelled, !isSuspended else { return }
+        resumeStatusRefreshes()
+        onGraceTransition?(.returned)
+        let probes = transports.keys.filter { !awaitsRoute(hostID: $0) }.map { id in
+            Task { [weak self] in _ = await self?.reconnectIfSilent(hostID: id) }
+        }
+        await withTaskCancellationHandler {
+            for probe in probes { await probe.value }
+        } onCancel: {
+            for probe in probes { probe.cancel() }
+        }
+    }
+    private func reconnectIfSilent(hostID: String) async {
+        guard let transport = transports[hostID], let generation = eventGenerations[hostID] else { return }
+        guard await !transport.probeLiveness(timeout: .seconds(2)) else { return }
+        // Left again, or something newer already replaced this connection.
+        guard !Task.isCancelled, !isSuspended, eventGenerations[hostID] == generation else { return }
+        watchForStall(hostID: hostID)
+        await reopenConnection(hostID: hostID)
+    }
+
+    // MARK: Network path
+
+    /// Tells every computer's connection about the phone's current network path.
+    func updateNetworkPath(_ path: AnnexNetworkPathSnapshot) {
+        networkPath = path
+        for (id, transport) in transports { deliver(path, to: transport, hostID: id) }
+    }
+    private func deliver(_ path: AnnexNetworkPathSnapshot, to transport: any AnnexTransporting, hostID: String) {
+        let previous = networkPathDeliveries[hostID]
+        networkPathDeliveries[hostID] = Task {
+            await previous?.value
+            await transport.updateNetworkPath(path)
         }
     }
 
@@ -1901,6 +1963,20 @@ import ClubhouseTransport
             dirtyStatusProjects[hostID, default: []].formUnion(projectIDs)
         }
         guard trailingStatusRefresh[hostID] == nil else { return }
+        armStatusRefresh(hostID: hostID)
+    }
+    private func resumeStatusRefreshes() {
+        guard statusRefreshesPaused else { return }
+        statusRefreshesPaused = false
+        for id in Array(trailingStatusRefresh.keys) { armStatusRefresh(hostID: id) }
+    }
+    private func armStatusRefresh(hostID: String) {
+        trailingStatusRefresh.removeValue(forKey: hostID)?.cancel()
+        guard !statusRefreshesPaused else {
+            // Holds the place: a pass that covers it removes it like a timer, and the return arms what is left.
+            trailingStatusRefresh[hostID] = Task {}
+            return
+        }
         let now = statusRefreshClock.now() // same clock as lastCatalogPass
         guard let last = lastCatalogPass[hostID], now < last + statusRefreshInterval else {
             triggerStatusRefresh(hostID: hostID)
@@ -4075,6 +4151,8 @@ import ClubhouseTransport
             rememberDispatcherSettings(settings, hostID: hostID)
             return settings
         } catch AnnexTransportError.rejected(404, "dispatcher_off"?, _) {
+            // As above: a superseded read must not clear what a newer one stored.
+            guard !Task.isCancelled, eventGenerations[hostID] == generation else { throw CancellationError() }
             rememberDispatcherSettings(nil, hostID: hostID)
             throw CompanionServiceError.unavailable("The Dispatcher is turned off on the computer. Turn it on first.")
         }
@@ -4390,6 +4468,9 @@ nonisolated final class CompanionLeasedTransport: AnnexTransporting, @unchecked 
     /// A retired lease hands out nothing: a stale pairing's pre-socket capabilities never reach the new one.
     func takeConnectCapabilities() async -> AnnexJSON? { isLive ? await base.takeConnectCapabilities() : nil }
     func supportsShellReattach() async -> Bool? { await base.supportsShellReattach() }
+    func probeLiveness(timeout: Duration) async -> Bool { isLive ? await base.probeLiveness(timeout: timeout) : false }
+    /// A retired lease stays quiet: a network change can start a retry, which sends the old pairing's credential.
+    func updateNetworkPath(_ path: AnnexNetworkPathSnapshot) async { if isLive { await base.updateNetworkPath(path) } }
     func voice(_ route: AnnexVoiceRoute, body: Data?) async throws -> AnnexHTTPResponse { try await current().voice(route, body: body) }
     func managedHooks(projectID: String, agentID: String, body: Data) async throws -> AnnexHTTPResponse {
         try await current().managedHooks(projectID: projectID, agentID: agentID, body: body)

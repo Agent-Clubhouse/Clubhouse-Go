@@ -242,6 +242,44 @@ import Testing
         #expect(h.host?.projects.count == 16, "All 14 untouched projects remain intact")
     }
 
+    @Test func safetyRefreshWaitsOutTheBackgroundGraceWindow() async throws {
+        let catalog = Self.multiProjectCatalog(projectCount: 2, agentsPerProject: 1, status: "running")
+        let manual = AnnexManualClock()
+        let base = ContinuousClock.now, origin = manual.now
+        let h = try await LiveServiceHarness.start(configure: { transport in
+            await transport.setProjects(catalog.projects)
+            for (pid, rows) in catalog.agents { await transport.setAgents(rows, forProject: pid) }
+            await transport.setSnapshotOnConnect { Self.makeSnapshot(catalog.snapshotPayload, lastSeq: 1) }
+        }, prepare: { service in
+            service.statusRefreshInterval = .seconds(30)
+            service.statusRefreshClock = .init(now: { base + .seconds(manual.now.timeIntervalSince(origin)) }, timer: manual.clock)
+        })
+        defer { h.stop() }
+        try await h.waitUntil { h.host?.connection == .connected && h.host?.projects.count == 2 }
+        func finish(_ index: Int) async throws {
+            await h.transport.emit(.message(.init(type: "agent:status", payload: .object([
+                "id": .string("agent-\(index)-1"), "status": .string("idle"),
+            ]))))
+            try await h.waitUntil {
+                h.host?.agent(for: .init(hostID: LiveServiceHarness.hostID, projectID: "proj-\(index)", agentID: "agent-\(index)-1"))?.status == .idle
+            }
+        }
+        let before = await Self.count("agents", in: h.transport)
+        try await finish(1)
+        try await h.waitUntil { manual.sleeperCount == 1 }
+
+        h.service.beginGrace()
+        try await h.waitUntil { manual.sleeperCount == 0 }
+        manual.advance(by: .seconds(31))
+        try await finish(2) // Overdue by now, so in the foreground this would read at once.
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await Self.count("agents", in: h.transport) == before, "Status patches still apply; nothing is polled")
+
+        await h.service.returnFromGrace()
+        try await h.waitUntil { await Self.count("agents", in: h.transport) == before + 2 }
+        #expect(Set(await h.transport.agentsReadOrder.suffix(2)) == ["proj-1", "proj-2"], "Both waiting projects, once each")
+    }
+
     @Test func structuralEventAfterCompleteSnapshotStillRunsRestCatalogRefresh() async throws {
         let catalog = Self.multiProjectCatalog(projectCount: 3, agentsPerProject: 1)
         let h = try await LiveServiceHarness.start(configure: { transport in

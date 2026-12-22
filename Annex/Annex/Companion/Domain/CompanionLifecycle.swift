@@ -17,7 +17,7 @@ import ClubhouseTransport
     nonisolated deinit {}
     enum Phase { case active, inactive, background }
     /// iOS gives about 30 s of background time. This leaves the rest for closing every socket.
-    static let defaultGraceDuration: Duration = .seconds(25)
+    nonisolated static let defaultGraceDuration: Duration = .seconds(25)
     /// What the last transitions left behind. Only `up` can be kept alive, and only `up` can skip a full resume.
     private enum ServiceState { case up, resuming, down }
     private struct Grace { let id: UUID; let timer: Task<Void, Never>; let lease: CompanionBackgroundLease? }
