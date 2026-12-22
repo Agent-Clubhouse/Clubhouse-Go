@@ -838,10 +838,8 @@ struct CompanionCosmicV2View: View {
     @State private var visible = false
     @State private var inViewport = false
 
-    /// Public hosting initializer matching `CompanionVoiceIndicatorView` (`model:` is accepted for drop-in
-    /// interface compatibility and intentionally not stepped by V2).
-    init(voice: CompanionVoiceController, agent: CompanionAgent?, name: String, model: CompanionVoiceIndicatorModel? = nil) {
-        _ = model
+    /// Public hosting initializer matching `CompanionVoiceIndicatorView`.
+    init(voice: CompanionVoiceController, agent: CompanionAgent?, name: String) {
         self.voice = voice
         self.agent = agent
         self.name = name
