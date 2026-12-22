@@ -391,6 +391,11 @@ struct CompanionConversationView: View, Equatable {
             // Not AnnexClock: this measures how late the main actor resumes, and the shared clock's extra hop would count.
             let clock = ContinuousClock()
             while !Task.isCancelled {
+                // Nothing is recorded while capture is off, so only check now and then whether it was turned on.
+                guard AnnexTelemetry.shared.isEnabled else {
+                    do { try await Task.sleep(for: .seconds(5), tolerance: .seconds(5)) } catch { return }
+                    continue
+                }
                 let start = clock.now
                 do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
                 guard !Task.isCancelled, scenePhase == .active else { return }
