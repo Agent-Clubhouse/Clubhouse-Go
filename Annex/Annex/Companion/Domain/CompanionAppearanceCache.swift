@@ -14,7 +14,8 @@ struct CompanionHostAppearance: Codable, Equatable, Sendable {
     static let hostLimit = 16
     static let byteLimit = 512 * 1024
     private let memory: CompanionAppearanceMemory?
-    init(defaults: UserDefaults? = nil) { memory = defaults.map { CompanionAppearanceMemory.shared(for: $0) } }
+    /// Nonisolated because callers build default arguments outside the main actor.
+    nonisolated init(defaults: UserDefaults? = nil) { memory = defaults.map { CompanionAppearanceMemory.shared(for: $0) } }
 
     /// Changes on every save through any cache over the same `UserDefaults` instance, so a holder can tell without
     /// reading.
@@ -96,17 +97,22 @@ struct CompanionHostAppearance: Codable, Equatable, Sendable {
 @MainActor final class CompanionAppearanceMemory {
     // ARC-only teardown; reviewed in docs/isolated-deinit.md.
     nonisolated deinit {}
-    private struct Holder { weak var memory: CompanionAppearanceMemory? }
-    private static var holders: [ObjectIdentifier: Holder] = [:]
+    private nonisolated struct Holder { weak var memory: CompanionAppearanceMemory? }
+    /// Guarded by `lock`, so a cache can be built from any isolation.
+    private nonisolated(unsafe) static var holders: [ObjectIdentifier: Holder] = [:]
+    private nonisolated static let lock = NSLock()
 
-    let defaults: UserDefaults
+    /// Thread-safe and never reassigned; the SDK just does not mark it Sendable.
+    nonisolated(unsafe) let defaults: UserDefaults
     /// Nil until the first read.
     var entries: [String: CompanionHostAppearance]?
     private(set) var revision: Int = 0
 
-    private init(defaults: UserDefaults) { self.defaults = defaults }
+    private nonisolated init(defaults: UserDefaults) { self.defaults = defaults }
 
-    static func shared(for defaults: UserDefaults) -> CompanionAppearanceMemory {
+    nonisolated static func shared(for defaults: UserDefaults) -> CompanionAppearanceMemory {
+        lock.lock()
+        defer { lock.unlock() }
         // A live holder retains its defaults, so its identifier cannot have been reused.
         if let memory = holders[ObjectIdentifier(defaults)]?.memory { return memory }
         holders = holders.filter { $0.value.memory != nil }
