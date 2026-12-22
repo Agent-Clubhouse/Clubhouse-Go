@@ -24,7 +24,7 @@ import SwiftUI
         })
     }
 
-    private func waitForSleepers(on clock: ClubhouseGo.AnnexManualClock, count: Int = 1, timeout: Duration = .seconds(5),
+    private func waitForSleepers(on clock: AnnexManualClock, count: Int = 1, timeout: Duration = .seconds(5),
                                  file: StaticString = #filePath, line: UInt = #line) async {
         let deadline = ContinuousClock.now + timeout
         while clock.sleeperCount < count {
@@ -38,10 +38,10 @@ import SwiftUI
 
     func testLiveAndManualClockPreserveShortSleepDurations() async throws {
         let start = ContinuousClock.now
-        try await ClubhouseGo.AnnexClock.live.sleep(.milliseconds(10))
+        try await AnnexClock.live.sleep(.milliseconds(10))
         XCTAssertLessThan(ContinuousClock.now - start, .seconds(5), "Live clock sleep must preserve short Duration values")
 
-        let manual = ClubhouseGo.AnnexManualClock()
+        let manual = AnnexManualClock()
         let woke = expectation(description: "Manual clock woke after advancing by 16ms")
         let sleeper = Task {
             try await manual.clock.sleep(.milliseconds(16))
@@ -57,7 +57,7 @@ import SwiftUI
     /// receive the exact Duration. A calling-convention mismatch between the field type and the stored closure
     /// once broke both, and Dispatcher admission and warm-up then touched UIKit off the main thread.
     func testClockSleepReturnsMainActorCallersToTheMainThreadWithTheirExactDuration() async throws {
-        let manual = ClubhouseGo.AnnexManualClock()
+        let manual = AnnexManualClock()
         let clock = manual.clock
         let woke = expectation(description: "A 100ms manual sleep woke once the clock reached 100ms")
         let sleeper = Task { @MainActor () -> Bool in
@@ -75,7 +75,7 @@ import SwiftUI
         XCTAssertEqual(manualOnMain, true, "The manual clock must return a MainActor caller to the main thread")
 
         let live = Task { @MainActor () -> Bool in
-            try await ClubhouseGo.AnnexClock.live.sleep(.milliseconds(10))
+            try await AnnexClock.live.sleep(.milliseconds(10))
             return Self.onMainThread()
         }
         let liveOnMain = try await live.value
@@ -85,7 +85,7 @@ import SwiftUI
     private nonisolated static func onMainThread() -> Bool { Thread.isMainThread }
 
     func testFirstPresentationWaitsForAnAttachedContainerWithoutAnotherUpdate() async throws {
-        let clock = ClubhouseGo.AnnexManualClock()
+        let clock = AnnexManualClock()
         let owner = CompanionDispatcherPresentationOwner(clock: clock.clock)
         owner.update(content: AnyView(Text("Cold Dispatcher")), presented: true, reduceMotion: true)
         await waitForSleepers(on: clock)
@@ -102,7 +102,7 @@ import SwiftUI
     }
 
     func testAnUnattachedPresentationCancelsItsWaitAndDoesNotRetainItsOwner() async {
-        let clock = ClubhouseGo.AnnexManualClock()
+        let clock = AnnexManualClock()
         var owner: CompanionDispatcherPresentationOwner? = CompanionDispatcherPresentationOwner(clock: clock.clock)
         weak var released = owner
         owner?.update(content: AnyView(Text("Cold Dispatcher")), presented: true, reduceMotion: false)
@@ -116,7 +116,7 @@ import SwiftUI
     }
 
     func testUnattachedAdmissionStopsAt120TicksAndALaterUpdateCanPresent() async throws {
-        let clock = ClubhouseGo.AnnexManualClock()
+        let clock = AnnexManualClock()
         let owner = CompanionDispatcherPresentationOwner(clock: clock.clock)
         owner.update(content: AnyView(Text("Cold Dispatcher")), presented: true, reduceMotion: true)
         let admission = owner.scheduled
@@ -144,7 +144,7 @@ import SwiftUI
     }
 
     func testDeinitCancelsAnUnattachedAdmissionOnMainActor() async {
-        let clock = ClubhouseGo.AnnexManualClock()
+        let clock = AnnexManualClock()
         var owner: CompanionDispatcherPresentationOwner? = CompanionDispatcherPresentationOwner(clock: clock.clock)
         owner?.update(content: AnyView(Text("Cold Dispatcher")), presented: true, reduceMotion: false)
         await waitForSleepers(on: clock)

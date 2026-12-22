@@ -71,6 +71,10 @@
                 Transport/AnnexDetailedPerformanceLog.swift,
                 Transport/AnnexDiagnosticsExport.swift,
                 Transport/AnnexDiagnosticsBaseStorage.swift,
+                Transport/AnnexDiagnosticsRecordCodec.swift,
+                Transport/AnnexDiagnosticsChunkCodec.swift,
+                Transport/AnnexDiagnosticsExportFileWriter.swift,
+                Transport/AnnexDiagnosticsRouteCategory.swift,
             );
             target = ACF46E212F4A5C73007272FE /* ClubhouseGo */;
         };
