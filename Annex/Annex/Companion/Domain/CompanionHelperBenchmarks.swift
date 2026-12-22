@@ -114,7 +114,7 @@ nonisolated struct CompanionModelIdentity: Sendable, Equatable {
     var embeddedEffort: String?
     /// "opus" alone names a family, not a version, so it never matches one observation.
     var isBareClaudeAlias: Bool {
-        version == nil && (qualifier == nil && (family.hasPrefix("claude-") || Self.claudeFamilies.contains(family)))
+        version == nil && qualifier == nil && (family.hasPrefix("claude-") || Self.claudeFamilies.contains(family))
     }
     var claudeFamily: String { family.hasPrefix("claude-") ? family : "claude-\(family)" }
 
@@ -135,7 +135,7 @@ nonisolated struct CompanionModelIdentity: Sendable, Equatable {
         }
         let remainder = String(id.dropFirst(family.count + 1))
         if let numeric = remainder.wholeMatch(of: #/([0-9]+(?:[-.][0-9]+)*)(?:-(.+))?/#) {
-            version = numeric.1.replacing("-", with: ".")
+            version = String(numeric.1).replacingOccurrences(of: "-", with: ".")
             qualifier = numeric.2.map(String.init)
         } else {
             qualifier = remainder.isEmpty ? nil : remainder
@@ -325,7 +325,8 @@ nonisolated struct CompanionHelperParetoView: Sendable, Equatable {
                               match: dataset.match(provider: id, model: choice?.model, resolvedID: resolved, effort: choice?.effort))
             }
             let offered = provider.models.flatMap { model in
-                (model.efforts.isEmpty ? [nil] : model.efforts.map(Optional.some)).map { effort in
+                let efforts: [String?] = model.efforts.isEmpty ? [nil] : model.efforts
+                return efforts.map { effort in
                     dataset.match(provider: id, model: model.id, resolvedID: provider.resolvedModelIDs[model.id], effort: effort)
                 }
             }
