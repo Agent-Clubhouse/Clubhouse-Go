@@ -302,7 +302,7 @@ nonisolated struct CompanionConversations: Sendable {
         if !isInPlaceStreamingUpdate { structuralRevision &+= 1 }
     }
 
-    nonisolated static func sameDecisionText(_ lhs: [CompanionTimelineItem], _ rhs: [CompanionTimelineItem]) -> Bool {
+    static func sameDecisionText(_ lhs: [CompanionTimelineItem], _ rhs: [CompanionTimelineItem]) -> Bool {
         lhs.count == rhs.count && zip(lhs, rhs).allSatisfy { $0.hasRawEqualFileInputs(to: $1) }
     }
 
