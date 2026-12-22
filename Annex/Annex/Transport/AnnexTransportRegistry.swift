@@ -87,18 +87,34 @@ public actor AnnexTransportRegistry {
     private var activeNetworkSyncs = 0
     private var networkWaiters: [CheckedContinuation<Void, Never>] = []
     private var introducingNetwork = false
+    /// Introductions run in one background task (#1348); a request made while it runs is served by another pass.
+    private var introductionsRequested = false
+    private var introductionTaskRunning = false
+    /// Set when an introduction applied a network view outside its caller, until a re-apply reports it.
+    private var introductionsAppliedViews = false
+    /// Computers that did not complete an introduction, and when to try them again (monotonic seconds).
+    private var introductionBackoff: [String: (failures: Int, retryAt: TimeInterval)] = [:]
+    private let clock: AnnexClock
+    /// Hosts whose saved record a route update is reading and writing back; other changes to that record wait.
+    private var routeUpdates: Set<String> = []
+    /// Network-state saves in progress per host. Nothing waits for them: forgetting, re-pairing and moving
+    /// interrupt them, and a route update is put off until they end.
+    private var networkSaves: [String: Int] = [:]
+    /// The latest routes reported during a network-state save, for the pairing they were reported by.
+    private var deferredRoutes: [String: (incarnation: UUID, reported: [AnnexEndpoint])] = [:]
+    private var recordWaiters: [CheckedContinuation<Void, Never>] = []
     private var identities: [String: AnnexClientIdentity] = [:]
     /// Other addresses each desktop answers on, best first; the registration's endpoint is the current one.
     private var alternates: [String: [AnnexEndpoint]] = [:]
     /// Kept short: enough for home Wi-Fi, Tailscale and a couple of stale names.
     static let maximumRoutes = 6
-    public init(credentials: any AnnexCredentialStore = MemoryAnnexCredentialStore(), pairings: (any AnnexPairingStore)? = nil) { self.credentials = credentials; self.pairings = pairings
+    public init(credentials: any AnnexCredentialStore = MemoryAnnexCredentialStore(), pairings: (any AnnexPairingStore)? = nil) { self.credentials = credentials; self.pairings = pairings; self.clock = .live
         self.pairingIO = { PinnedAnnexIO(host: $0, clientIdentity: $1) }
     }
     // Internal injection for isolated protocol tests; production always uses pinned TLS.
     init(credentials: any AnnexCredentialStore, pairings: (any AnnexPairingStore)?,
-         pairingIO: @escaping @Sendable (TrustedAnnexHost, AnnexClientIdentity) -> any AnnexIO) {
-        self.credentials = credentials; self.pairings = pairings; self.pairingIO = pairingIO
+         pairingIO: @escaping @Sendable (TrustedAnnexHost, AnnexClientIdentity) -> any AnnexIO, clock: AnnexClock = .live) {
+        self.credentials = credentials; self.pairings = pairings; self.pairingIO = pairingIO; self.clock = clock
     }
     public func all() -> [Registration] {
         registrations.values.filter { $0.invitationID == nil || networkAuthorized($0.host.hostID) }.map { value in
@@ -208,6 +224,7 @@ public actor AnnexTransportRegistry {
     /// Writes a pairing and makes it current. Runs with the host reserved in busyHosts.
     private func commit(_ pending: PendingPairing) async throws -> Registration {
         let host = pending.registration.host
+        await waitForRouteUpdate(hostID: host.hostID)
         if pending.persistence == .persistent, let pairings, let record = pending.record {
             try await pairings.save(record)
         } else {
@@ -226,6 +243,7 @@ public actor AnnexTransportRegistry {
         // reader can pair the new network state with the previous registration.
         networkStates[host.hostID] = pending.network
         networkRefusals.remove(host.hostID)
+        introductionBackoff.removeValue(forKey: host.hostID)
         deferredNetworkSyncs.removeValue(forKey: host.hostID)
         // A deliberate re-pair supersedes everything the old pairing deferred, including views
         // still being applied for it.
@@ -282,6 +300,7 @@ public actor AnnexTransportRegistry {
         revision = UUID()
         busyHosts.insert(hostID)
         defer { busyHosts.remove(hostID) }
+        await waitForRouteUpdate(hostID: hostID)
         let host = try TrustedAnnexHost(endpoint: endpoint, verifiedHostID: current.host.hostID, verifiedCertificatePin: current.host.certificatePin)
         // The old address stays known: it is the right one again back at home.
         let others = Self.merge([current.host.endpoint], alternates[hostID] ?? []).filter { !$0.sameAddress(as: endpoint) }
@@ -307,17 +326,55 @@ public actor AnnexTransportRegistry {
     public func learnRoutes(hostID: String, _ reported: [AnnexEndpoint]) async throws {
         try await learnRoutes(hostID: hostID, reported, deferWhenLocked: false)
     }
+    /// Pairing-store persistence: the load and save run as one update of this host's record, so forgetting,
+    /// re-pairing, moving or a network change either finishes first (and this stops) or runs after the save.
+    /// `busyHosts` is not held: it would briefly hide the host, drop its network views and refuse a forget.
     private func learnRoutes(hostID: String, _ reported: [AnnexEndpoint], deferWhenLocked: Bool) async throws {
-        guard let current = registrations[hostID]?.host.endpoint, !busyHosts.contains(hostID) else { return }
+        await waitForRouteUpdate(hostID: hostID)
+        if networkSaves[hostID] != nil {
+            if let registration = registrations[hostID] { deferredRoutes[hostID] = (registration.pairingIncarnation, reported) }
+            return
+        }
+        routeUpdates.insert(hostID)
+        defer { routeUpdates.remove(hostID); resumeRecordWaiters() }
+        guard let registration = registrations[hostID], !busyHosts.contains(hostID) else { return }
+        let current = registration.host.endpoint
         let before = alternates[hostID] ?? []
         let after = Self.merge(reported, before).filter { !$0.sameAddress(as: current) }
         guard !after.elementsEqual(before, by: { $0.sameAddress(as: $1) }) else { return }
-        if pairings != nil, let saved = try await loadAllPairings(deferWhenLocked: deferWhenLocked).first(where: { $0.host.hostID == hostID }),
-           saved.host.endpoint.sameAddress(as: current) {
-            try await savePairing(AnnexSavedPairing(host: saved.host, alias: saved.alias, routes: after, identity: saved.identity, credential: saved.credential, network: saved.network, invitation: saved.invitation), deferWhenLocked: deferWhenLocked)
+        func isCurrent() -> Bool {
+            guard let latest = registrations[hostID] else { return false }
+            return latest.pairingIncarnation == registration.pairingIncarnation && latest.host.endpoint.sameAddress(as: current)
         }
-        guard registrations[hostID]?.host.endpoint.sameAddress(as: current) == true else { return }
+        if pairings != nil {
+            let saved = try await loadAllPairings(deferWhenLocked: deferWhenLocked).first { $0.host.hostID == hostID }
+            // An interrupted update is learned again from the desktop's next report.
+            guard isCurrent(), !busyHosts.contains(hostID) else { return }
+            if let saved, saved.host.endpoint.sameAddress(as: current) {
+                try await savePairing(saved.replacingRoutes(after), deferWhenLocked: deferWhenLocked)
+            }
+        }
+        guard isCurrent() else { return }
         alternates[hostID] = after
+    }
+    /// Changes waiting for a route update of the same record; tests wait on it to order a race.
+    var recordWaiterCount: Int { recordWaiters.count }
+    private func resumeRecordWaiters() {
+        let waiters = recordWaiters
+        recordWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+    }
+    /// Other writes and removals of a host's saved record wait for its route update, which loads and saves
+    /// without waiting for anything but the store. They never wait for a network-state save.
+    private func waitForRouteUpdate(hostID: String) async {
+        while routeUpdates.contains(hostID) { await withCheckedContinuation { recordWaiters.append($0) } }
+    }
+    /// The host's last network-state save ended: learn what was reported meanwhile. Best effort, like any
+    /// report; a failure is learned again from the next one.
+    private func learnDeferredRoutes(hostID: String) {
+        guard let deferred = deferredRoutes.removeValue(forKey: hostID),
+              registrations[hostID]?.pairingIncarnation == deferred.incarnation else { return }
+        Task { try? await learnRoutes(hostID: hostID, deferred.reported) }
     }
     /// Loads only already authorized saved pairings; never generates identity or
     /// migrates legacy trust-all credentials. Caller invokes connect explicitly.
@@ -482,6 +539,8 @@ public actor AnnexTransportRegistry {
         if let entry = deferredNetworkSyncs.removeValue(forKey: hostID) { foldOrphanedRemovals(entry.snapshot, from: entry.incarnation) }
         identities.removeValue(forKey: hostID)
         alternates.removeValue(forKey: hostID)
+        deferredRoutes.removeValue(forKey: hostID)
+        introductionBackoff.removeValue(forKey: hostID)
     }
 
 }
@@ -555,6 +614,7 @@ extension AnnexTransportRegistry {
     }
     private func removePairing(hostID: String, deferWhenLocked: Bool) async throws {
         guard let pairings else { return }
+        await waitForRouteUpdate(hostID: hostID)
         do { try await pairings.remove(hostID: hostID) }
         catch AnnexTransportError.persistenceFailed(errSecInteractionNotAllowed) where deferWhenLocked {
             throw LockedPairingStoreError()
@@ -749,6 +809,8 @@ extension AnnexTransportRegistry {
         guard snapshot.version == 1, snapshot.joined,
               let incarnation = registrations[hostID]?.pairingIncarnation,
               networkStates[hostID] != nil, networkAuthorized(hostID) else { return false }
+        // It answered, so a pending introduction with it is worth trying now.
+        introductionBackoff.removeValue(forKey: hostID)
         networkQueue.append(QueuedNetworkSnapshot(hostID: hostID, snapshot: snapshot, incarnation: incarnation, deferWhenLocked: deferWhenLocked))
         guard !applyingNetwork else { return true }
         applyingNetwork = true
@@ -813,6 +875,7 @@ extension AnnexTransportRegistry {
     /// because its apply was interrupted, or revocations folded from a source that was removed or
     /// replaced meanwhile, are served by another pass in the same call (bounded); anything still
     /// left asks the retry handler. A busy host keeps its entry until its hold clears.
+    /// Also returns `true` once after a background introduction applied a view, so the app syncs its hosts.
     @discardableResult
     public func reapplyDeferredNetworkSync() async throws -> Bool {
         await waitForActiveNetworkSyncs()
@@ -846,6 +909,7 @@ extension AnnexTransportRegistry {
         }
         if let rejected { throw rejected }
         failed = false
+        if introductionsAppliedViews { introductionsAppliedViews = false; processedAny = true }
         return processedAny
     }
     static let maximumDeferredReapplyPasses = 4
@@ -1053,6 +1117,12 @@ extension AnnexTransportRegistry {
     /// Saves only for a desktop no other operation holds, checked before and after loading,
     /// so a concurrent removal or replacement can't have its record written back.
     private func saveNetworkState(for hostID: String, deferWhenLocked: Bool = false) async throws {
+        await waitForRouteUpdate(hostID: hostID)
+        networkSaves[hostID, default: 0] += 1
+        defer {
+            networkSaves[hostID] = networkSaves[hostID].flatMap { $0 > 1 ? $0 - 1 : nil }
+            if networkSaves[hostID] == nil { learnDeferredRoutes(hostID: hostID) }
+        }
         let requestedRevision = revision
         guard networkAuthorized(hostID), pairings != nil,
               let saved = try await loadAllPairings(deferWhenLocked: deferWhenLocked).first(where: { $0.host.hostID == hostID }),
@@ -1156,6 +1226,7 @@ extension AnnexTransportRegistry {
         var path = ["api", "v1", "mobile", "network"]
         if members != nil { path.append("members") }
         var request = URLRequest(url: try registration.host.endpoint.url(path: path))
+        request.timeoutInterval = Self.introductionTimeout
         request.setValue(AnnexClientInfo.currentHeader(), forHTTPHeaderField: AnnexClientInfo.headerName)
         if let members {
             request.httpMethod = "POST"
@@ -1183,17 +1254,64 @@ extension AnnexTransportRegistry {
         return snapshot
     }
 
+    static let introductionTimeout: TimeInterval = 5
+    /// First wait before trying a computer that did not answer again; doubles up to the maximum.
+    static let introductionBackoffBase: TimeInterval = 30
+    static let introductionBackoffMaximum: TimeInterval = 300
+
+    /// Starts any pending introductions and returns without waiting for them (#1348): this is called while a
+    /// computer's events and refresh wait, and the other computer may be asleep. When an introduction applied a
+    /// view, the deferred-sync handler runs and the next `reapplyDeferredNetworkSync` returns `true`.
+    public func introduceNetworkMembers() {
+        guard networkStates.values.contains(where: \.needsIntroduction) else { return }
+        introductionsRequested = true
+        guard !introductionTaskRunning else { return }
+        introductionTaskRunning = true
+        Task {
+            while introductionsRequested {
+                introductionsRequested = false
+                if await performNetworkIntroductions() {
+                    introductionsAppliedViews = true
+                    deferredNetworkRetryHandler?()
+                }
+            }
+            introductionTaskRunning = false
+        }
+    }
+    private func mayIntroduce(_ hostID: String) -> Bool {
+        guard networkAuthorized(hostID) else { return false }
+        return introductionBackoff[hostID].map { clock.monotonicNow() >= $0.retryAt } ?? true
+    }
+    private func delayIntroduction(_ hostID: String) {
+        guard registrations[hostID] != nil else { return }
+        let failures = (introductionBackoff[hostID]?.failures ?? 0) + 1
+        let delay = min(Self.introductionBackoffBase * pow(2, Double(min(failures, 10) - 1)), Self.introductionBackoffMaximum)
+        introductionBackoff[hostID] = (failures, clock.monotonicNow() + delay)
+    }
+
     /// The phone vouches in both directions, preserving every record's pairing
     /// stamp and certPem. Failed/offline exchanges stay pending in the Keychain.
-    public func introduceNetworkMembers() async {
-        guard !introducingNetwork else { return }
+    /// Returns whether any network view was applied. A computer that fails is skipped until its wait ends
+    /// or it reports a view itself.
+    @discardableResult
+    func performNetworkIntroductions() async -> Bool {
+        guard !introducingNetwork else { return false }
         introducingNetwork = true
         defer { introducingNetwork = false }
-        for newcomer in networkStates.keys.sorted() where networkStates[newcomer]?.needsIntroduction == true && networkAuthorized(newcomer) {
-            for existing in networkStates.keys.sorted() where existing != newcomer && networkAuthorized(existing) {
+        var applied = false
+        for newcomer in networkStates.keys.sorted() where networkStates[newcomer]?.needsIntroduction == true {
+            for existing in networkStates.keys.sorted() where existing != newcomer && mayIntroduce(newcomer) && mayIntroduce(existing) {
+                let transports = (registrations[existing]?.transportID, registrations[newcomer]?.transportID)
+                // The computer a failure counts against: the one being asked, else the newcomer.
+                var asking = newcomer
                 do {
-                    guard let old = try await networkRequest(hostID: existing, introduction: [existing, newcomer]), let new = try await networkRequest(hostID: newcomer, introduction: [existing, newcomer]),
-                          let desktop = new.members.first(where: { $0.isSelf == true }) else { continue }
+                    // The newcomer first: waiting for it must not age the existing computer's view.
+                    let new = try await networkRequest(hostID: newcomer, introduction: [existing, newcomer])
+                    asking = existing
+                    let old = try await networkRequest(hostID: existing, introduction: [existing, newcomer])
+                    asking = newcomer
+                    guard let old, let new, let desktop = new.members.first(where: { $0.isSelf == true }) else { continue }
+                    applied = true
                     try await reconcileNetwork(old, from: existing)
                     try await reconcileNetwork(new, from: newcomer)
                     guard networkStates[newcomer] != nil, networkStates[existing] != nil else { break }
@@ -1202,13 +1320,23 @@ extension AnnexTransportRegistry {
                         !journal.contains { $0.fingerprint.lowercased() == member.fingerprint.lowercased() && $0.ends(pairingID: member.pairingId, joinedAt: member.joinedAt) }
                     }
                     _ = try await networkRequest(hostID: newcomer, members: active, introduction: [existing, newcomer])
+                    asking = existing
                     _ = try await networkRequest(hostID: existing, members: [desktop], introduction: [existing, newcomer])
+                    asking = newcomer
                     guard networkStates[newcomer] != nil, networkStates[existing] != nil else { break }
                     networkStates[newcomer]?.needsIntroduction = false
                     try await saveNetworkState(for: newcomer)
                     break
-                } catch { /* Retries on the next authenticated refresh/reconnect. */ }
+                } catch {
+                    // Stays pending; a later refresh or reconnect retries. A local change to either computer
+                    // (moving, re-pairing or removing it) interrupts the exchange without either having failed.
+                    if transports == (registrations[existing]?.transportID, registrations[newcomer]?.transportID),
+                       networkAuthorized(existing), networkAuthorized(newcomer) {
+                        delayIntroduction(asking)
+                    }
+                }
             }
         }
+        return applied
     }
 }

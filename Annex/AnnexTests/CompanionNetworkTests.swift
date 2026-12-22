@@ -161,8 +161,22 @@ private actor NetworkRuntimeIO: AnnexIO {
         return .init(version: view.version, joined: view.joined, members: members, removals: view.removals)
     }
     func change(_ view: AnnexNetworkSnapshot) async throws { self.view = view; try await socket?.push(localized(view)) }
-    func perform(_ request: URLRequest) throws -> AnnexHTTPResponse {
+    /// Introduction requests (client certificate only, no bearer) wait until released, like a computer asleep.
+    private var holdsIntroductions = false
+    private var heldIntroductions: [CheckedContinuation<Void, Never>] = []
+    private(set) var introductionRequests = 0
+    func holdIntroductions() { holdsIntroductions = true }
+    func releaseIntroductions() {
+        holdsIntroductions = false
+        for held in heldIntroductions { held.resume() }
+        heldIntroductions.removeAll()
+    }
+    func perform(_ request: URLRequest) async throws -> AnnexHTTPResponse {
         let path = request.url?.path ?? ""
+        if path.contains("/mobile/network"), request.value(forHTTPHeaderField: "Authorization") == nil {
+            introductionRequests += 1
+            if holdsIntroductions { await withCheckedContinuation { heldIntroductions.append($0) } }
+        }
         let value: AnnexJSON
         if path.hasPrefix("/api/v1/mobile/voice/") {
             voiceRequests.append(.init(method: request.httpMethod ?? "", path: path, authorization: request.value(forHTTPHeaderField: "Authorization")))
@@ -202,6 +216,39 @@ private actor NetworkRuntimeIO: AnnexIO {
 }
 
 extension CompanionNetworkTests {
+    /// #1348: the runtime's own wiring, with the newly paired computer never answering its introduction.
+    @Test func anUnansweredIntroductionHoldsNeitherConnectedNorLaterEvents() async throws {
+        let identities = try (0..<3).map { _ in try AnnexClientIdentity.ephemeral() }
+        let members = try identities.map { identity in
+            AnnexNetworkMember(fingerprint: try identity.fingerprint, publicKey: identity.pairingIdentity.publicKeyBase64, name: "Desktop", icon: "computer", color: "indigo", kind: "desktop", hosts: ["127.0.0.1"], port: 7432,
+                               certFingerprint: identity.certificateFingerprint, certPem: "-----BEGIN CERTIFICATE-----\n" + identity.certificateDER.base64EncodedString() + "\n-----END CERTIFICATE-----\n",
+                               online: true, isSelf: false, joinedAt: "2026-11-08T10:00:00.000Z", pairingId: "desktop")
+        }
+        let ios = try zip(identities, members).map { try NetworkRuntimeIO(desktop: $0, view: .init(version: 1, joined: true, members: [$1], removals: [])) }
+        let byHost = Dictionary(uniqueKeysWithValues: zip(members.map(\.fingerprint), ios))
+        let awake = members[0], sleeping = members[1], third = members[2]
+        let pairings = MemoryAnnexPairingStore()
+        let registry = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: pairings, pairingIO: { host, _ in byHost[host.hostID]! })
+        let runtime = CompanionRuntime(registry: registry, persistsDrafts: false)
+        await runtime.start()
+        try await runtime.pair(host: awake.trustedHost(), pin: "123456", name: "Studio", remember: true)
+        #expect(await eventually { runtime.store.hosts.first { $0.id == awake.fingerprint }?.connection == .connected })
+        await ios[1].holdIntroductions()
+        try await runtime.pair(host: sleeping.trustedHost(), pin: "123456", name: "Laptop", remember: true)
+        // The awake computer reports, which starts the introduction, and then reports a third computer.
+        try await ios[0].change(.init(version: 1, joined: true, members: [awake], removals: []))
+        #expect(await eventually { await ios[1].introductionRequests == 1 })
+        try await ios[0].change(.init(version: 1, joined: true, members: [awake, third], removals: []))
+        #expect(await eventually { runtime.store.hosts.first { $0.id == third.fingerprint }?.connection == .connected })
+        #expect(runtime.store.hosts.first { $0.id == awake.fingerprint }?.connection == .connected)
+        #expect(await pairings.loadAll().first { $0.host.hostID == sleeping.fingerprint }?.network?.needsIntroduction == true)
+        await ios[1].releaseIntroductions()
+        #expect(await eventually { await pairings.loadAll().first { $0.host.hostID == sleeping.fingerprint }?.network?.needsIntroduction == false })
+        await runtime.service.suspend()
+        runtime.store.stop()
+        await registry.disconnectAll()
+    }
+
     @Test func qa341RuntimeKeepsALaterPairingAndRebindsAReplacementTransport() async throws {
         let a = try AnnexClientIdentity.ephemeral(), b = try AnnexClientIdentity.ephemeral()
         func member(_ identity: AnnexClientIdentity, isSelf: Bool) throws -> AnnexNetworkMember {
