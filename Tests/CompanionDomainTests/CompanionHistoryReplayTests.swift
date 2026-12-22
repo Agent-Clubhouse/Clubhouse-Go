@@ -97,6 +97,34 @@ import Testing
         #expect(!h.store.conversation(for: h.target).items.contains { $0.id == "message:unread" })
     }
 
+    @Test func aSendAndAModelChangeDuringTheReplayAreKept() async throws {
+        let h = try await Harness.start(configure: {
+            await $0.addCommands(["chat.setModel"])
+            await $0.setCapability("chatControls", .object(["version": .integer(1)]))
+        })
+        defer { h.stop() }
+        try await h.loadSession()
+        await h.transport.setRead("chat", Harness.chatSnapshot(events: [
+            Harness.chatEvent("s1", sequence: 2, type: "user_message", data: [
+                "messageId": .string("typed"), "content": .array([.object(["type": .string("text"), "text": .string("Hi")])]),
+            ])
+        ], fields: ["chatControls": .object(["model": .string("current")])]))
+        let gate = Gate()
+        let loading = load(h, holding: gate)
+        try await h.waitUntil { await gate.isWaiting }
+        await h.transport.enqueue(.completed(.object(["messageId": .string("typed")])))
+        _ = try await h.service.send(.init(target: h.target, text: "Hi", clientCommandID: "from-phone", isSteering: false))
+        try await h.service.setModel("another", effort: nil, target: h.target, clientCommandID: "model")
+        await gate.open()
+        let history = try await loading.value
+        let commandIDs = history.items.compactMap { if case .message(let message) = $0 { message.clientCommandID } else { nil } }
+        #expect(commandIDs == ["from-phone"])
+        // Once a later event shows, the store has everything the load published before it.
+        await h.transport.emit(liveChat(3, "after", hostSequence: 100))
+        try await h.waitUntil { h.store.conversation(for: h.target).items.contains { $0.id == "message:after" } }
+        #expect(h.store.agent(for: h.target)?.chatControls?.awaitingEfforts == true)
+    }
+
     @Test func aReloadKeepsTheCommandIDsThePhoneMatched() async throws {
         func user(_ sequence: Int64, _ id: String, _ extra: [String: AnnexJSON] = [:]) -> AnnexJSON {
             Harness.chatEvent("s1", sequence: sequence, type: "user_message", data: [

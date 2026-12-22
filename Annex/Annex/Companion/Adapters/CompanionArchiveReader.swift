@@ -18,6 +18,7 @@ import ClubhouseTransport
         self.transport = transport; self.target = target; self.sessionID = sessionID; self.windows = windows
     }
 
+    /// Load one page at a time: each adds to the pages read when it began, so overlapping loads would lose one.
     func load(before: Int64?) async throws -> CompanionArchivePage {
         let snapshot = try await transport.read(.chatHistory(agentID: target.agentID, sessionID: sessionID, beforeSeq: before, limit: 300))
         guard snapshot["sessionId"]?.string == sessionID else {

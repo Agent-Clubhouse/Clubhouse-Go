@@ -235,7 +235,7 @@ nonisolated enum CompanionContentReference: Hashable, Sendable, Identifiable {
         return "Rich previews aren't available from \(hostName). Check Settings > Agents & providers > Rich chat content on your computer, and update Clubhouse if needed."
     }
     /// While rich previews are unavailable, one hint replaces every link, under the latest eligible row.
-    static func hintRowID(in rows: [CompanionTimelineRow], richContentAvailable: Bool) -> String? {
+    @MainActor static func hintRowID(in rows: [CompanionTimelineRow], richContentAvailable: Bool) -> String? {
         guard !richContentAvailable else { return nil }
         return rows.last { !offered(references(in: $0), richContentAvailable: true).isEmpty }?.id
     }
@@ -356,7 +356,7 @@ nonisolated final class CompanionContentReferenceCache: @unchecked Sendable {
 
 /// One chat snapshot's content eligibility hints, for either a current or archived conversation.
 /// The desktop still resolves and authorizes every path, symlinks included, and may refuse it.
-struct CompanionContentRoots: Hashable, Sendable {
+nonisolated struct CompanionContentRoots: Hashable, Sendable {
     var paths: [String] = []
     /// A Windows desktop (`ptyHost.platform == "win32"`): `/` and `\` are both separators and case doesn't matter.
     var windows = false
