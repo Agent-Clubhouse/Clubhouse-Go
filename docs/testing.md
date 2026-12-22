@@ -7,7 +7,7 @@ in the test's own name and comments. The story of an investigation belongs in it
 
 | Tier | Where | What it proves | Needs |
 | --- | --- | --- | --- |
-| Package | `Tests/ClubhouseTransportTests`, `Tests/CompanionDomainTests` | Transport, stores, projections and the desktop contract | macOS |
+| Package | `Tests/ClubhouseTransportTests`, `Tests/CompanionDomainTests` | Transport, stores, projections and the desktop contract | macOS, and Node for the pinned-wire tests |
 | Vendored SDK | `Vendor/Framebriar` | Feedback SDK | macOS |
 | Hosted unit | `Annex/AnnexTests` (bundle `ClubhouseGoTests`) | Real SwiftUI and UIKit views mounted inside the app | Simulator |
 | UI | `Annex/AnnexUITests` (bundle `ClubhouseGoUITests`) | Whole-app journeys on synthetic data | Simulator |
@@ -38,11 +38,15 @@ default MainActor isolation. When you add a transport source file, add its synch
 
 | When | Runs |
 | --- | --- |
-| Every pull request and merge group | Package tests (macOS, plus a portable subset on Linux) and the Debug build |
+| Pull requests and merge groups | Package tests (macOS, plus a portable subset on Linux) and the Debug build |
 | Pull requests that aren't drafts | Also the two hosted unit shards, as advice: `CI result` waits for them, then warns instead of failing. Read a red shard before you approve or merge. |
-| Pushes to `main`, the daily run, manual runs, and `ci:full` | Also UI and iPad tests, the Release build and the coverage ratchet. Hosted tests gate here. |
+| Pushes to `main` | Also a small set of UI tests, iPad tests and the Release build where the change needs them, and the coverage ratchet. Hosted tests gate from here on. |
+| The daily run | Every lane, with the fast UI core and one rotating slice |
+| Manual runs, `ci:full`, and pushes to `main` with several commits | Every lane and every UI test |
 | `Vendor/Framebriar` changes, and the daily and manual runs | Also the vendored SDK tests |
 
+- Pull requests, merge groups and single-commit pushes run only the lanes their files need (`scripts/ci/changes.py`,
+  `scripts/ci/ui_scope.py`). A green push to `main` is therefore not proof that every UI test passed.
 - A merge group plans from the files between the commit it was queued on and its head, and runs nothing beyond that
   fast gate.
 - After adding the `ci:full` label, push a commit or use Re-run all jobs, not Re-run failed jobs.
@@ -81,7 +85,8 @@ refreshes and checks them.
 ## Writing UI tests
 
 UI tests launch the app in DEBUG fixture modes, such as `--companion-preview`, that never restore or contact a real
-paired desktop. The flags are read in `Annex/Annex/AnnexApp.swift` and the preview service.
+paired desktop. Most flags are read in `Annex/Annex/AnnexApp.swift` and the preview service, and some beside the feature
+they set up. Search for the flag to find it.
 
 GitHub's macOS runners can take 15–20 s for each element lookup and 90 s for a launch, and sometimes drop a tap or long
 press. Subclass `ReliableUITestCase` (`Annex/AnnexUITests/UITestSupport.swift`):
@@ -143,7 +148,8 @@ cards only, so it doesn't replace them.
 | --- | --- |
 | [#246](https://github.com/Agent-Clubhouse/Clubhouse-Go/issues/246) | The keyboard sometimes doesn't appear on the Wake sheet. Not reproduced locally. `--companion-preview-wake-focus-diagnostics` with `--companion-preview` records a focus trace. |
 | [#247](https://github.com/Agent-Clubhouse/Clubhouse-Go/issues/247) | A long press on an agent row sometimes opens the chat instead of the menu on iOS 26.5. |
-| [#308](https://github.com/Agent-Clubhouse/Clubhouse-Go/issues/308), [#386](https://github.com/Agent-Clubhouse/Clubhouse-Go/issues/386) | Hosted stalls in the agent-tree and feedback-pinch tests. No cause established. |
+| [#308](https://github.com/Agent-Clubhouse/Clubhouse-Go/issues/308) | The agent-tree test sometimes stalls on hosted runners until its time runs out. No cause established. |
+| [#386](https://github.com/Agent-Clubhouse/Clubhouse-Go/issues/386) | On a hosted runner, a pinch and then swipes had no effect, even after relaunching. No cause established. |
 | [#366](https://github.com/Agent-Clubhouse/Clubhouse-Go/issues/366) | XCTest can't inject a hardware Return on iOS 26.0, so those assertions are strict expected failures. Check a real keyboard by hand. |
 | [#416](https://github.com/Agent-Clubhouse/Clubhouse-Go/issues/416) | A backgrounded phone sometimes keeps its connection for more than 20 s. Keep the 20 s check. |
 | [#483](https://github.com/Agent-Clubhouse/Clubhouse-Go/issues/483) | Accessibility XXXL in landscape is left out of the permission-menu tests. |
@@ -219,8 +225,9 @@ update, update check or restart from a test.
 gh workflow run e2e-nightly.yml --ref <branch> -f desktop_ref=main
 ```
 
-`only_test` takes space-separated method names and `no_retries: true` turns off retries. A failure opens or updates the
-issue "Nightly live E2E failing". Close it once the suite is green again.
+`only_test` takes space-separated method names and `no_retries: true` turns off retries. A failed scheduled run,
+or a failed run on `main`, opens or updates the issue "Nightly live E2E failing". Close it once the suite is green again.
+A manual run on another branch files nothing.
 
 The fixture has its own offline tests:
 
