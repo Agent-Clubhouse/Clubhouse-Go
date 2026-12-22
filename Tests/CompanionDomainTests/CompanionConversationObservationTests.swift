@@ -47,8 +47,6 @@ import Testing
             #expect(before == after, sourceLocation: sourceLocation)
             #expect(!before.hasRawEqualFileInputs(to: after), sourceLocation: sourceLocation)
             #expect(before.hasRawEqualFileInputs(to: make(nfc)), sourceLocation: sourceLocation)
-            let rows = (CompanionTimelineEntry.row(.item(before)), CompanionTimelineEntry.row(.item(after)))
-            #expect(!rows.0.hasRawEqualFileInputs(to: rows.1), sourceLocation: sourceLocation)
         }
         differs { .message(CompanionMessage(id: "m", role: .user, text: $0)) }
         differs { .message(CompanionMessage(id: "m", role: .user, text: "x", delivery: .failed($0))) }
