@@ -3,6 +3,9 @@ import Testing
 @testable import ClubhouseTransport
 @testable import CompanionDomain
 
+/// Later than any run: the fixtures' held start expires 2027-01-16, and these tests answer it on the wall clock (#1280).
+private let unexpired = "2099-01-01T00:00:00.000Z"
+
 /// Locked desktop contract; no provider, account or real Auto start is exercised.
 @MainActor @Suite struct CompanionAutoQuotaTests {
     @Test func autoScopesPreserveEffectiveOutcomeAndDesktopWords() throws {
@@ -103,6 +106,7 @@ import Testing
             let fixture = try ContractFixtures.json("helper-routing-auto.json")
             guard case .object(var held) = try #require(fixture["heldStart"]) else { Issue.record("Missing held start"); return }
             held["requestId"] = item["request"]?["requestId"]
+            held["expiresAt"] = .string(unexpired)
             await h.transport.emit(h.snapshotEvent(["helperRequests": .array([.object(held)])]))
             try await h.waitUntil { h.host?.helperRequests.count == 1 }
             let request = try #require(h.host?.helperRequests.first)
@@ -133,6 +137,7 @@ import Testing
         let fixture = try ContractFixtures.json("helper-routing-auto.json")
         guard case .object(var held) = try #require(fixture["heldStart"]) else { Issue.record("Missing held start"); return }
         held["requestId"] = item["request"]?["requestId"]
+        held["expiresAt"] = .string(unexpired)
         await h.transport.emit(h.snapshotEvent(["helperRequests": .array([.object(held)])]))
         try await h.waitUntil { h.host?.helperRequests.count == 1 }
         let staleHosts = h.store.hosts
@@ -169,6 +174,7 @@ import Testing
         let fixture = try ContractFixtures.json("helper-routing-auto.json")
         guard case .object(var held) = try #require(fixture["heldStart"]) else { Issue.record("Missing held start"); return }
         held["requestId"] = item["request"]?["requestId"]
+        held["expiresAt"] = .string(unexpired)
         await h.transport.emit(h.snapshotEvent(["helperRequests": .array([.object(held)])]))
         try await h.waitUntil { h.host?.helperRequests.count == 1 }
         let request = try #require(h.host?.helperRequests.first)

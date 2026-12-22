@@ -290,6 +290,7 @@ struct CompanionHelperRequest: Identifiable, Sendable, Equatable {
     var slot: String { kind == .dispose ? "dispose:\(hostID):\(helperID ?? id)" : "start:\(hostID):\(id)" }
     /// Identifies this specific request instance on its host (distinct across reissued disposes) (#1237).
     var requestKey: String { "\(hostID):\(id)" }
+    func isExpired(at now: Date) -> Bool { expiresAt.map { $0 <= now } ?? false }
     /// Approving needs a confirmation first: a dispose deletes the helper's folder and branch.
     var approveLabel: String {
         guard kind == .dispose else { return "Approve" }
