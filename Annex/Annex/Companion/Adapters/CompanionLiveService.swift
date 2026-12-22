@@ -1476,7 +1476,9 @@ import ClubhouseTransport
         beginReconnectPresentation(hostID: hostID)
         await reopenConnection(hostID: hostID)
     }
-    /// Replaces the connection without changing how a settled host is shown.
+    /// Replaces the connection without changing how a settled host is shown. Once the old connection is given up the
+    /// replacement always finishes, even if the caller is cancelled (a pull to refresh whose screen closed): stopping
+    /// halfway would leave no event subscription and no retry loop. Suspension and newer connections still end it.
     private func reopenConnection(hostID: String) async {
         let detailedStart = CompanionDetailedPerformance.begin(); CompanionDetailedPerformance.refresh(.reconnect, .started)
         defer { CompanionDetailedPerformance.refresh(.reconnect, .completed, since: detailedStart) }
@@ -1484,10 +1486,14 @@ import ClubhouseTransport
         invalidateEvents(hostID: hostID)
         let generation = UUID()
         eventGenerations[hostID] = generation
+        await Task { await self.replaceConnection(transport, hostID: hostID, generation: generation) }.value
+    }
+    private func replaceConnection(_ transport: any AnnexTransporting, hostID: String, generation: UUID) async {
+        guard !isSuspended, eventGenerations[hostID] == generation else { return }
         await transport.disconnect()
-        guard !Task.isCancelled, !isSuspended, eventGenerations[hostID] == generation else { return }
+        guard !isSuspended, eventGenerations[hostID] == generation else { return }
         guard let subscription = await subscribe(to: transport, hostID: hostID),
-              !Task.isCancelled, !isSuspended, eventGenerations[hostID] == subscription else { return }
+              !isSuspended, eventGenerations[hostID] == subscription else { return }
         do { try await transport.connect() }
         catch {
             guard !isSuspended, eventGenerations[hostID] == subscription else { return }

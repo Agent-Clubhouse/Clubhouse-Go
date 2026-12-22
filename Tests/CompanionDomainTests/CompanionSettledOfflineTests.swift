@@ -182,6 +182,34 @@ import Testing
         #expect(harness.host?.lastSeen == seen, "Failed retries never move last-seen")
     }
 
+    /// Leaving a screen cancels its pull to refresh. The old connection is already gone by then, so stopping halfway
+    /// would leave no subscription and no retry loop.
+    @Test(arguments: ["disconnect", "connect"])
+    func aReconnectWhoseCallerIsCancelledStillFinishes(step: String) async throws {
+        let clock = AnnexManualClock()
+        let harness = try await start(clock)
+        defer { harness.stop() }
+        try await settle(harness)
+        let history = History(harness.service)
+        defer { history.stop() }
+        try await harness.waitUntil { history.states == [.offline] }
+        let connects = await harness.transport.connectCount
+        await harness.transport.pauseNextRead(step)
+        let caller = Task { await harness.service.reconnect(hostID: Harness.hostID) }
+        try await harness.waitUntil { await harness.transport.isReadPaused(step) }
+        caller.cancel()
+        await harness.transport.resumeRead(step)
+        await caller.value
+        #expect(await harness.transport.connectCount == connects + 1)
+        try await harness.waitUntil { harness.host?.connection == .connected }
+        #expect(!history.states.contains { if case .failed = $0 { true } else { false } }, "\(history.states)")
+        // The transport's later reports still arrive, so its own retries keep recovering this computer.
+        await fail(harness, attempt: 1)
+        try await harness.waitUntil { harness.host?.connection == .reconnecting }
+        await harness.transport.emit(.connection(.connected))
+        try await harness.waitUntil { harness.host?.connection == .connected }
+    }
+
     // MARK: Last seen
 
     @Test func lastSeenTextIsCalmWhenUnknownAndNeverInTheFuture() {

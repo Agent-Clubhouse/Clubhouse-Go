@@ -101,7 +101,8 @@ struct CompanionPlanLimitsView: View {
                         }
                     } else if group.canRetryConnection {
                         // Returns once the attempt has started; its brief Connecting state shows in the section.
-                        tasks.addTask { @MainActor in await store.reconnect(hostID: group.id) }
+                        // Its own task: closing this screen cancels the refresh, never a reconnect under way.
+                        tasks.addTask { @MainActor in await Task { await store.reconnect(hostID: group.id) }.value }
                     }
                 }
             }
@@ -398,6 +399,7 @@ struct CompanionAgentPlanLimitsSection: View {
                     Text("This agent’s provider is unknown.").foregroundStyle(.secondary)
                         .accessibilityIdentifier("companion-context-provider-unknown")
                     if group.unavailableText != nil { CompanionPlanLimitsUnavailableText(group: group) }
+                    if group.canRetryConnection { CompanionConnectionRetryButton(store: store, hostID: group.id) }
                 }
             } else {
                 Text("Computer unavailable. Reported values may be out of date.").foregroundStyle(.secondary)
