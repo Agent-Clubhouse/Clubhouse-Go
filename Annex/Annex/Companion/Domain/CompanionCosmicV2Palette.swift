@@ -1,3 +1,6 @@
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 import Foundation
 
 // Cosmic V2 backdrop-aware multi-colour palette extraction and contrast tuning.
