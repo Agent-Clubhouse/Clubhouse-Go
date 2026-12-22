@@ -273,8 +273,9 @@ import Testing
         defaults.set(Data(repeating: 0, count: CompanionAppearanceCache.byteLimit + 1), forKey: CompanionAppearanceCache.key)
         #expect(ownCache.storedData == nil && ownCache.read().isEmpty)
         let entry = CompanionHostAppearance(theme: .clubhouse, icons: .init(), updatedAt: .now)
-        defaults.set(try JSONEncoder().encode(Dictionary(uniqueKeysWithValues: (0..<17).map { ("host-\($0)", entry) })), forKey: CompanionAppearanceCache.key)
-        #expect(ownCache.read().isEmpty)
+        let crowded = self.defaults()
+        crowded.set(try JSONEncoder().encode(Dictionary(uniqueKeysWithValues: (0..<17).map { ("host-\($0)", entry) })), forKey: CompanionAppearanceCache.key)
+        #expect(CompanionAppearanceCache(defaults: crowded).read().isEmpty)
         for invalid in ["", String(repeating: "a", count: 257)] { cache.remember(hostID: invalid, theme: .clubhouse, icons: .init()) }
         var theme = CompanionDesktopTheme.clubhouse
         theme.gradient = Array(repeating: .white, count: 17)
@@ -363,5 +364,99 @@ import Testing
         let disabled = CompanionAppearanceCache()
         disabled.remember(hostID: "sample", theme: .clubhouse, icons: .init())
         #expect(disabled.read().isEmpty)
+    }
+
+    @Test func identicalRememberNeitherReadsNorWritesDefaults() throws {
+        let name = "appearance-\(UUID())"
+        let defaults = try #require(CountingDefaults(suiteName: name))
+        let cache = CompanionAppearanceCache(defaults: defaults)
+        let icon = CompanionIconReference.inline(host: "a", kind: .agent, id: "agent", data: Data([1]))
+        let icons = CompanionIconCatalog(agents: ["agent": icon])
+        cache.remember(hostID: "a", theme: .clubhouse, icons: icons)
+        #expect(defaults.reads > 0 && defaults.writes == 1)
+        defaults.reset()
+        cache.remember(hostID: "a", theme: .clubhouse, icons: icons)
+        CompanionAppearanceCache(defaults: defaults).remember(hostID: "a", theme: .clubhouse, icons: icons)
+        #expect(cache.read()["a"]?.icons == icons)
+        #expect(defaults.reads == 0 && defaults.writes == 0)
+
+        // A cold start reads the saved copy once, then repeats of it are just as free.
+        let reopened = try #require(CountingDefaults(suiteName: name))
+        let cold = CompanionAppearanceCache(defaults: reopened)
+        cold.remember(hostID: "a", theme: .clubhouse, icons: icons)
+        #expect(reopened.reads > 0 && reopened.writes == 0)
+        reopened.reset()
+        cold.remember(hostID: "a", theme: .clubhouse, icons: icons)
+        #expect(reopened.reads == 0 && reopened.writes == 0)
+    }
+
+    @Test func forgottenHostsStayForgottenAcrossLaterWritesAndColdStart() throws {
+        let name = "appearance-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defaults.set(Data("broken".utf8), forKey: CompanionAppearanceCache.key)
+        let cache = CompanionAppearanceCache(defaults: defaults)
+        #expect(cache.read().isEmpty)
+        for host in ["a", "b", "c"] { cache.remember(hostID: host, theme: .clubhouse, icons: .init()) }
+        func saved() throws -> Set<String> {
+            let reopened = try #require(UserDefaults(suiteName: name))
+            return Set(CompanionAppearanceCache(defaults: reopened).read().keys)
+        }
+        #expect(try saved() == ["a", "b", "c"])
+        cache.remove(hostID: "a")
+        cache.retain(hostIDs: ["b"])
+        var theme = CompanionDesktopTheme.clubhouse; theme.id = "changed"
+        cache.remember(hostID: "b", theme: theme, icons: .init())
+        #expect(Set(cache.read().keys) == ["b"])
+        #expect(try saved() == ["b"])
+        // A snapshot that arrives after the forget saves that host afresh, as before.
+        cache.remember(hostID: "a", theme: .clubhouse, icons: .init())
+        #expect(Set(cache.read().keys) == ["a", "b"])
+        #expect(try saved() == ["a", "b"])
+    }
+
+    @Test func preferencesRefreshNeverDecodesSavedAppearanceAgain() throws {
+        let defaults = try #require(CountingDefaults(suiteName: "appearance-\(UUID())"))
+        let preferences = CompanionPreferences(defaults: defaults, systemDeviceName: "Sample phone")
+        let cache = preferences.appearanceCache
+        cache.remember(hostID: "a", theme: .clubhouse, icons: .init())
+        defaults.reset()
+        preferences.refreshAppearanceCache()
+        #expect(preferences.cachedAppearances["a"]?.theme == .clubhouse)
+        let revision = cache.revision
+        cache.remember(hostID: "a", theme: .clubhouse, icons: .init())
+        preferences.refreshAppearanceCache()
+        #expect(cache.revision == revision)
+        #expect(defaults.reads == 0 && defaults.writes == 0)
+        preferences.clearAppearance(hostID: "a")
+        #expect(preferences.cachedAppearances.isEmpty)
+        #expect(preferences.clearedAppearanceHostIDs == ["a"])
+        cache.remember(hostID: "a", theme: .clubhouse, icons: .init())
+        preferences.refreshAppearanceCache()
+        #expect(preferences.cachedAppearances["a"] != nil)
+        #expect(preferences.clearedAppearanceHostIDs.isEmpty)
+        #expect(defaults.reads == 0 && defaults.writes == 2)
+    }
+}
+
+/// Counts access to the appearance key only; other preferences are not under test.
+private final class CountingDefaults: UserDefaults, @unchecked Sendable {
+    private(set) var reads = 0
+    private(set) var writes = 0
+    func reset() { reads = 0; writes = 0 }
+    override func object(forKey defaultName: String) -> Any? {
+        if defaultName == "companion.appearance.v1" { reads += 1 }
+        return super.object(forKey: defaultName)
+    }
+    override func data(forKey defaultName: String) -> Data? {
+        if defaultName == "companion.appearance.v1" { reads += 1 }
+        return super.data(forKey: defaultName)
+    }
+    override func set(_ value: Any?, forKey defaultName: String) {
+        if defaultName == "companion.appearance.v1" { writes += 1 }
+        super.set(value, forKey: defaultName)
+    }
+    override func removeObject(forKey defaultName: String) {
+        if defaultName == "companion.appearance.v1" { writes += 1 }
+        super.removeObject(forKey: defaultName)
     }
 }

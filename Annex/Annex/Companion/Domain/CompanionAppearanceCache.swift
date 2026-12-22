@@ -9,25 +9,38 @@ struct CompanionHostAppearance: Codable, Equatable, Sendable {
 
 /// Small metadata lives in preferences; image bytes remain in the existing validated icon cache.
 /// Disabled unless explicitly injected, so synthetic services never modify real preferences.
-struct CompanionAppearanceCache {
+@MainActor struct CompanionAppearanceCache {
     static let key = "companion.appearance.v1"
     static let hostLimit = 16
     static let byteLimit = 512 * 1024
-    private let defaults: UserDefaults?
-    init(defaults: UserDefaults? = nil) { self.defaults = defaults }
+    private let memory: CompanionAppearanceMemory?
+    init(defaults: UserDefaults? = nil) { memory = defaults.map { CompanionAppearanceMemory.shared(for: $0) } }
 
+    /// Changes on every save through any cache over the same defaults, so a holder can tell without reading.
+    var revision: Int { memory?.revision ?? 0 }
     var storedData: Data? {
-        guard let data = defaults?.data(forKey: Self.key), data.count <= Self.byteLimit else { return nil }
+        guard let data = memory?.defaults.data(forKey: Self.key), data.count <= Self.byteLimit else { return nil }
         return data
     }
+    /// Reads and decodes the saved data once; later calls return the copy in memory.
     func read() -> [String: CompanionHostAppearance] {
+        guard let memory else { return [:] }
+        if let entries = memory.entries { return entries }
+        let entries = decodeStored()
+        memory.entries = entries
+        return entries
+    }
+    private func decodeStored() -> [String: CompanionHostAppearance] {
         guard let data = storedData,
               let entries = try? JSONDecoder().decode([String: CompanionHostAppearance].self, from: data),
               entries.count <= Self.hostLimit else { return [:] }
         return entries.filter { valid($0.value, hostID: $0.key) }
     }
     func remember(hostID: String, theme: CompanionDesktopTheme, icons: CompanionIconCatalog) {
-        guard defaults != nil else { return }
+        guard let memory else { return }
+        // Most snapshots repeat what is already held; skip the sorting and validation too.
+        if icons.projects.count <= 256, icons.agents.count <= 256,
+           let old = memory.entries?[hostID], old.theme == theme, old.icons == icons { return }
         let bounded = CompanionIconCatalog(
             projects: Dictionary(uniqueKeysWithValues: icons.projects.sorted { $0.key < $1.key }.prefix(256).map { ($0.key, $0.value) }),
             agents: Dictionary(uniqueKeysWithValues: icons.agents.sorted { $0.key < $1.key }.prefix(256).map { ($0.key, $0.value) }))
@@ -38,7 +51,7 @@ struct CompanionAppearanceCache {
         entries[hostID] = next
         while !entries.isEmpty {
             if entries.count <= Self.hostLimit, let data = try? JSONEncoder().encode(entries), data.count <= Self.byteLimit {
-                defaults?.set(data, forKey: Self.key); return
+                memory.save(entries, data: data); return
             }
             guard let oldest = entries.min(by: { $0.value.updatedAt < $1.value.updatedAt })?.key else { break }
             entries[oldest] = nil
@@ -47,13 +60,13 @@ struct CompanionAppearanceCache {
     func remove(hostID: String) {
         var entries = read()
         guard entries.removeValue(forKey: hostID) != nil else { return }
-        defaults?.set(try? JSONEncoder().encode(entries), forKey: Self.key)
+        memory?.save(entries, data: try? JSONEncoder().encode(entries))
     }
     func retain(hostIDs: Set<String>) {
         let entries = read()
         let retained = entries.filter { hostIDs.contains($0.key) }
         guard entries != retained else { return }
-        defaults?.set(try? JSONEncoder().encode(retained), forKey: Self.key)
+        memory?.save(retained, data: try? JSONEncoder().encode(retained))
     }
     private func valid(_ entry: CompanionHostAppearance, hostID: String) -> Bool {
         guard !hostID.isEmpty, hostID.utf8.count <= 256, entry.icons.references.count <= 512,
@@ -73,5 +86,36 @@ struct CompanionAppearanceCache {
             return CompanionIconMetadata.types.contains(m.type) && (1...73728).contains(m.bytes)
                 && (1...256).contains(m.width) && (1...256).contains(m.height)
         }
+    }
+}
+
+/// One decoded copy per `UserDefaults` instance, shared by every cache over it. Those caches are the key's only
+/// writers, so after the first read this copy is authoritative and the defaults are only written.
+@MainActor final class CompanionAppearanceMemory {
+    // ARC-only teardown; reviewed in docs/isolated-deinit.md.
+    nonisolated deinit {}
+    private struct Holder { weak var memory: CompanionAppearanceMemory? }
+    private static var holders: [ObjectIdentifier: Holder] = [:]
+
+    let defaults: UserDefaults
+    /// Nil until the first read.
+    var entries: [String: CompanionHostAppearance]?
+    private(set) var revision: Int = 0
+
+    private init(defaults: UserDefaults) { self.defaults = defaults }
+
+    static func shared(for defaults: UserDefaults) -> CompanionAppearanceMemory {
+        // A live holder retains its defaults, so its identifier cannot have been reused.
+        if let memory = holders[ObjectIdentifier(defaults)]?.memory { return memory }
+        holders = holders.filter { $0.value.memory != nil }
+        let memory = CompanionAppearanceMemory(defaults: defaults)
+        holders[ObjectIdentifier(defaults)] = Holder(memory: memory)
+        return memory
+    }
+
+    func save(_ entries: [String: CompanionHostAppearance], data: Data?) {
+        self.entries = entries
+        defaults.set(data, forKey: CompanionAppearanceCache.key)
+        revision += 1
     }
 }
