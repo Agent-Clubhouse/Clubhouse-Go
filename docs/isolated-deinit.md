@@ -501,3 +501,7 @@ Stable per-scope `openURL` environment relay (#1264) adds `CompanionOpenURLRelay
 `UserDefaults` owner, Codable/Sendable appearance values and an Int save revision; its static lookup holds
 instances weakly. It retains no callback, task or UI owner. `CompanionPreferences` replaces its optional
 `Data` comparison copy with that Int revision.
+
+#1114 gives `CompanionStore` one queue per computer for the chats behind Needs you cards. `ChatQueue` is
+`nonisolated` and holds only a list of targets and an Int; Store stays **arc_only** and its constructor captures
+are unchanged.

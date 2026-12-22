@@ -306,6 +306,9 @@ import Observation
         let beganWithOperableConnection: Bool
     }
     @ObservationIgnored private var historyGenerations: [CompanionTarget: HistoryLoadOwner] = [:]
+    /// One computer's Needs you chats still to read, and how many loops are reading them.
+    private nonisolated final class ChatQueue { var waiting: [CompanionTarget] = []; var loops = 0 }
+    @ObservationIgnored private var chatQueues: [String: ChatQueue] = [:]
     /// Desktop ids of uploaded images, by `CompanionMessageImage.id`, so a retry doesn't upload them again.
     @ObservationIgnored private var uploadedAttachmentIDs: [String: String] = [:]
     /// Sessions that refused images (`images_not_supported`), by agent. A new session may take them.
@@ -403,6 +406,7 @@ import Observation
 
     func shutdown() {
         isShutDown = true
+        loadChats(for: [])
         clearFileStatWork()
         stop()
         retiredSleepConfirmations.removeAll()
@@ -922,6 +926,28 @@ import Observation
         guard force || (!conversation(for: target).isLoaded && !conversation(for: target).isLoading) else { return }
         guard !historyReadIsDeferred(target) else { return }
         await finishLoad(target, owner: beginLoad(target))
+    }
+
+    /// Loads the chats behind the Needs you cards. Computers don't wait for each other, and each is asked for at most two
+    /// chats at a time, so an Allow or Deny doesn't queue behind them. A new list replaces the one still waiting, but a
+    /// read in flight always finishes: cancelling it would leave its card empty. A Dispatcher helper has no chat to load.
+    func loadChats(for items: [CompanionAttentionItem]) {
+        let chats = Dictionary(grouping: items.filter { $0.dispatcherHelperPermission == nil }.map(\.agent.id), by: \.hostID)
+        // A computer that left the list may have dropped its connection, with its reads stuck until they time out.
+        // Its queue goes too, so those reads don't count against the computer when it returns.
+        for (hostID, queue) in chatQueues where chats[hostID] == nil { queue.waiting = []; chatQueues[hostID] = nil }
+        for (hostID, waiting) in chats {
+            let queue = chatQueues[hostID] ?? ChatQueue()
+            chatQueues[hostID] = queue
+            queue.waiting = waiting
+            while queue.loops < 2 {
+                queue.loops += 1
+                Task {
+                    while let target = queue.waiting.first { queue.waiting.removeFirst(); await load(target) }
+                    queue.loops -= 1
+                }
+            }
+        }
     }
 
     /// No history read while the desktop is reconnecting, offline or failed: with no live connection it could only wait
