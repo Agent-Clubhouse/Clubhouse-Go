@@ -306,6 +306,9 @@ import Observation
         let beganWithOperableConnection: Bool
     }
     @ObservationIgnored private var historyGenerations: [CompanionTarget: HistoryLoadOwner] = [:]
+    /// Needs you chats still to read, and the loops reading them, by computer.
+    @ObservationIgnored private var waitingChats: [String: [CompanionTarget]] = [:]
+    @ObservationIgnored private var chatLoaders: [String: Int] = [:]
     /// Desktop ids of uploaded images, by `CompanionMessageImage.id`, so a retry doesn't upload them again.
     @ObservationIgnored private var uploadedAttachmentIDs: [String: String] = [:]
     /// Sessions that refused images (`images_not_supported`), by agent. A new session may take them.
@@ -926,11 +929,24 @@ import Observation
         await finishLoad(target, owner: beginLoad(target))
     }
 
-    /// Loads the chats behind the Needs you cards side by side, so one slow computer doesn't hold up the others' cards.
-    /// Each load runs on its own: the list changes whenever a request is answered, and cancelling the reads in flight
-    /// then would leave their cards empty. A Dispatcher helper has no chat to load.
+    /// Loads the chats behind the Needs you cards. Computers don't wait for each other, and each is asked for at most two
+    /// chats at a time, so an Allow or Deny doesn't queue behind them. A new list replaces the one still waiting, but a
+    /// read in flight always finishes: cancelling it would leave its card empty. A Dispatcher helper has no chat to load.
     func loadChats(for items: [CompanionAttentionItem]) {
-        for item in items where item.dispatcherHelperPermission == nil { Task { await load(item.agent.id) } }
+        waitingChats = Dictionary(grouping: items.filter { $0.dispatcherHelperPermission == nil }.map(\.agent.id), by: \.hostID)
+        for hostID in waitingChats.keys {
+            while chatLoaders[hostID, default: 0] < 2 {
+                chatLoaders[hostID, default: 0] += 1
+                Task { await loadWaitingChats(hostID: hostID) }
+            }
+        }
+    }
+    private func loadWaitingChats(hostID: String) async {
+        while let target = waitingChats[hostID]?.first {
+            waitingChats[hostID]?.removeFirst()
+            await load(target)
+        }
+        chatLoaders[hostID, default: 1] -= 1
     }
 
     /// No history read while the desktop is reconnecting, offline or failed: with no live connection it could only wait

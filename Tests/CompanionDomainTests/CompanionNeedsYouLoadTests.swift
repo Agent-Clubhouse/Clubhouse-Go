@@ -6,6 +6,7 @@ import Testing
 @MainActor private final class HeldHistoryService: CompanionService {
     var reads: [CompanionTarget] = []
     var replies: [CompanionTarget: CheckedContinuation<CompanionHistory, Error>] = [:]
+    var mostAtOnce: [String: Int] = [:]
     let started = AsyncStream<Void>.makeStream()
 
     func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
@@ -13,8 +14,13 @@ import Testing
         reads.append(target)
         return try await withCheckedThrowingContinuation { continuation in
             replies[target] = continuation
+            mostAtOnce[target.hostID] = max(mostAtOnce[target.hostID] ?? 0, replies.keys.filter { $0.hostID == target.hostID }.count)
             started.continuation.yield(())
         }
+    }
+    func answer(_ agentID: String) {
+        guard let target = replies.keys.first(where: { $0.agentID == agentID }) else { return }
+        replies.removeValue(forKey: target)?.resume(returning: .init(items: []))
     }
     func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { .init(clientCommandID: request.clientCommandID) }
     func cancel(_ target: CompanionTarget, clientCommandID: String) async throws {}
@@ -23,29 +29,34 @@ import Testing
     func reconnect(hostID: String) async {}
 }
 
-@Suite @MainActor struct CompanionNeedsYouLoadTests {
-    private func item(_ id: String) -> CompanionAttentionItem {
-        .init(agent: .init(id: .init(hostID: "host", projectID: "project", agentID: id), name: id, subtitle: "", status: .approval),
-              hostName: "Mac", projectName: "Project", kind: .unreviewed)
+@Suite(.timeLimit(.minutes(1))) @MainActor struct CompanionNeedsYouLoadTests {
+    private func item(_ id: String, on host: String = "slow") -> CompanionAttentionItem {
+        .init(agent: .init(id: .init(hostID: host, projectID: "project", agentID: id), name: id, subtitle: "", status: .approval),
+              hostName: host, projectName: "Project", kind: .unreviewed)
     }
 
-    @Test func waitingChatsLoadSideBySideAndOnlyOnce() async {
+    @Test func computersLoadSideBySideWithAtMostTwoReadsEach() async {
         let service = HeldHistoryService()
         let store = CompanionStore(service: service)
-        let items = ["a", "b", "c"].map(item)
         var started = service.started.stream.makeAsyncIterator()
 
-        store.loadChats(for: items)
-        for _ in items { await started.next() }
-        #expect(service.reads == items.map(\.agent.id), "every read starts before any has been answered")
+        // Two cards for one agent still make one read.
+        store.loadChats(for: [item("a"), item("a"), item("b"), item("c"), item("d"), item("other", on: "fast")])
+        for _ in 0..<3 { await started.next() }
+        #expect(Set(service.reads.map(\.agentID)) == ["a", "b", "other"], "a slow computer doesn't hold up another's card")
 
-        // The list changed while the reads were in flight: one card went, the others stay as they are.
-        store.loadChats(for: Array(items.dropFirst()) + [item("d")])
+        service.answer("a")
         await started.next()
-        #expect(service.reads.map(\.agentID) == ["a", "b", "c", "d"])
+        #expect(service.reads.last?.agentID == "c", "the next chat starts when a read finishes")
 
-        for reply in service.replies.values { reply.resume(returning: .init(items: [])) }
-        let targets = service.reads
-        while !targets.allSatisfy({ store.conversation(for: $0).isLoaded }) { await Task.yield() }
+        // The list changed: "d" was answered elsewhere and "e" is new. The reads in flight carry on.
+        store.loadChats(for: [item("b"), item("c"), item("e")])
+        service.answer("b")
+        await started.next()
+        for id in ["c", "e", "other"] { service.answer(id) }
+
+        #expect(service.reads.map(\.agentID).sorted() == ["a", "b", "c", "e", "other"], "each once, and the card that went is never read")
+        while !service.reads.allSatisfy({ store.conversation(for: $0).isLoaded }) { await Task.yield() }
+        #expect(service.mostAtOnce == ["slow": 2, "fast": 1])
     }
 }

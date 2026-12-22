@@ -2245,7 +2245,7 @@ private struct CompanionNeedsYouContent: View {
             }
         }
         .task(id: loadIDs) {
-            if !isFrozen { store.loadChats(for: items) }
+            store.loadChats(for: isFrozen ? [] : items)
         }
     }
 
