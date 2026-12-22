@@ -5,6 +5,16 @@ import pathlib
 import subprocess
 
 
+def fingerprint(value):
+    """The hash the policy stores for one reviewed surface."""
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def app_sources(root):
+    root = pathlib.Path(root)
+    return [str(p.relative_to(root)) for p in (root / 'Annex/Annex').rglob('*.swift')]
+
+
 def extract(root, sources):
     root = pathlib.Path(root)
     swift = pathlib.Path(subprocess.check_output(['xcrun', '--find', 'swiftc'], text=True).strip())
@@ -30,7 +40,7 @@ if __name__ == '__main__':
     choice.add_argument('--captures', metavar='SOURCE_PATH')
     args = parser.parse_args()
     root = pathlib.Path(__file__).resolve().parent.parent
-    data = extract(root, [str(p.relative_to(root)) for p in (root / 'Annex/Annex').rglob('*.swift')])
+    data = extract(root, app_sources(root))
     if args.class_name:
         matches = {p: d['classes'][args.class_name] for p, d in data.items() if args.class_name in d['classes']}
         if not matches:

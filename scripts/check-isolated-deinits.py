@@ -1,73 +1,111 @@
 #!/usr/bin/env python3
-"""Check reviewed field-affinity policy against a Debug app's actual deinit symbols.
+"""Check the reviewed deinit policy against the source and a Debug app's deinit symbols.
 
-Field/constructor changes invalidate review fingerprints; new isolated classes require
-classification. Never update the policy merely to suppress a failure: review owned
-fields, callback captures and pointee deinits, then document the decision in the PR.
+usage: check-isolated-deinits.py [ClubhouseGo.debug.dylib]
+
+Without a binary, only the source checks run. The policy keeps a hash of what each class
+owns, so changing a stored property, a base class or a reviewed closure fails here until
+someone has looked at it again. Never copy a new hash in just to pass: review what the
+class owns first and explain it in the PR. See docs/isolated-deinit.md.
 """
 import json
 import pathlib
 import re
 import subprocess
 import sys
-from deinit_surface import extract
 
-root = pathlib.Path(__file__).resolve().parent.parent
-policy_path = 'scripts/isolated-deinit-policy.json'
-policy = json.loads((root / policy_path).read_text())
-binary = pathlib.Path(sys.argv[1])
-symbols = subprocess.check_output(['xcrun', 'nm', '-j', str(binary)], text=True)
-demangled = subprocess.check_output(['xcrun', 'swift-demangle'], input=symbols, text=True)
-isolated = set()
-for line in demangled.splitlines():
-    if line.startswith('ClubhouseGo.') and line.endswith('.__isolated_deallocating_deinit'):
-        name = line.removeprefix('ClubhouseGo.').removesuffix('.__isolated_deallocating_deinit')
-        isolated.add(re.sub(r'\((\w+) in _[0-9A-F]+\)', r'\1', name))
-errors = []
-sources = [str(p.relative_to(root)) for p in (root / 'Annex/Annex').rglob('*.swift')]
-surfaces = extract(root, sources)
-for name in isolated - policy['classes'].keys():
-    errors.append(
-        f'{name}: add this class to {policy_path} and the docs/isolated-deinit.md ownership table. '
-        'Use arc_only only after reviewing stored fields, constructor/callback captures and pointee teardown '
-        'to prove off-main ARC is safe; then add an empty nonisolated deinit. '
-        'Otherwise use main_actor and retain isolated teardown. Record the narrow stored-property/type and capture surfaces only after that review.'
-    )
-for name, entry in policy['classes'].items():
-    mode = entry['policy']
-    if mode not in ('arc_only', 'main_actor_task', 'main_actor', 'generated') or not entry['reason']:
-        errors.append(f'{name}: invalid/missing teardown-affinity rationale')
-    source = entry['source']
-    if mode != 'generated' and not source:
-        errors.append(f'{name}: {policy_path} requires the reviewed class source path for {mode}')
-    if mode in ('arc_only', 'main_actor_task'):
-        actual = surfaces.get(source, {}).get('classes', {}).get(name)
-        if actual is None or entry.get('surface') != actual:
-            errors.append(f'{name}: stored properties/types, base storage, or storage macros changed; review ownership and update only this class surface in {policy_path}')
-        if '<requires explicit type>' in json.dumps(actual):
-            errors.append(f'{name}: add an explicit stored-property type so ownership review does not depend on method implementations')
-    if mode in ('arc_only', 'main_actor_task') and name in isolated:
-        errors.append(f'{name}: {mode} policy requires an explicit nonisolated deinit')
-    if mode == 'main_actor_task':
-        actual_deinits = surfaces.get(source, {}).get('deinits', {}).get(name)
-        if not entry.get('deinit') or actual_deinits != [entry['deinit']]:
-            errors.append(f'{name}: deferred main-actor teardown changed; review retained UI owners and update the deinit policy only after proving destruction stays on MainActor inside a Swift task')
-    if mode in ('main_actor', 'generated') and name not in isolated:
-        errors.append(f'{name}: main-only/generated policy lost its isolated teardown; do not bypass UI field destruction')
-    if mode == 'arc_only' and entry['source']:
-        if 'nonisolated deinit {}' not in (root / entry['source']).read_text():
-            errors.append(f'{name}: missing reviewed empty nonisolated deinit')
-actual_sites = {path: data['captureSites'] for path, data in surfaces.items() if data['captureSites']}
-for path in actual_sites.keys() | policy['captureSites'].keys():
-    actual, expected = actual_sites.get(path, {}), policy['captureSites'].get(path, {})
-    for site in actual.keys() | expected.keys():
-        if site == 'unresolved:contextual-init':
-            errors.append(f'{path}: unresolved contextual .init could construct a reviewed owner; spell out its constructor or provide an unambiguous type context, rather than approving an unresolved capture site')
+from deinit_surface import app_sources, extract, fingerprint
+
+POLICY = 'scripts/isolated-deinit-policy.json'
+MODES = ('arc_only', 'main_actor_task', 'main_actor', 'generated')
+
+
+def changed(label, actual, advice):
+    return (f'{label}\n    {advice}\n    now: {json.dumps(actual, sort_keys=True)}\n'
+            f'    hash once reviewed: {fingerprint(actual)}')
+
+
+def source_errors(policy, surfaces, read):
+    errors = []
+    classes = policy['classes']
+    if list(classes) != sorted(classes, key=str.lower):
+        errors.append(f'{POLICY}: keep the classes in alphabetical order, one per line, so separate changes merge cleanly')
+    for name, entry in classes.items():
+        mode, source = entry['policy'], entry['source']
+        if mode not in MODES or not entry['reason']:
+            errors.append(f'{name}: needs a valid policy and a reason')
+        if mode != 'generated' and not source:
+            errors.append(f'{name}: needs the path of the reviewed source')
+        if mode not in ('arc_only', 'main_actor_task'):
             continue
-        if actual.get(site) != expected.get(site):
-            errors.append(f'{path}: {site} capture/producer site changed; review the captured owners and update this site in {policy_path} captureSites')
-if errors:
-    print('\n'.join(errors), file=sys.stderr)
-    print(f'Review rules: {policy_path}; docs/isolated-deinit.md. Do not waive UI teardown affinity or refresh ownership surfaces without review.', file=sys.stderr)
-    sys.exit(1)
-print(f'Deinit policy: {sum(e["policy"] == "arc_only" for e in policy["classes"].values())} ARC-only protections; {sum(e["policy"] == "main_actor_task" for e in policy["classes"].values())} deferred main-actor protections; {len(isolated)} reviewed isolated paths retained. UI affinity is not waived.')
+        found = surfaces.get(source, {})
+        actual = found.get('classes', {}).get(name)
+        if actual is None:
+            errors.append(f'{name}: not found in {source}')
+        elif entry.get('surface') != fingerprint(actual):
+            errors.append(changed(f'{name}: what it owns changed', actual, 'Check that it can still be released on any thread.'))
+        if '<requires explicit type>' in json.dumps(actual):
+            errors.append(f'{name}: give every stored property an explicit type, so the review does not depend on method bodies')
+        if mode == 'main_actor_task':
+            deinits = found.get('deinits', {}).get(name) or []
+            if len(deinits) != 1 or entry.get('deinit') != fingerprint(deinits):
+                errors.append(changed(f'{name}: its deinit changed', deinits,
+                                      'It needs exactly one deinit, and that must hand every UI owner to a MainActor task.'))
+        elif 'nonisolated deinit {}' not in read(source):
+            errors.append(f'{name}: needs an empty nonisolated deinit')
+    actual_sites = {path: data['captureSites'] for path, data in surfaces.items() if data['captureSites']}
+    for path in sorted(actual_sites.keys() | policy['captureSites'].keys()):
+        actual, expected = actual_sites.get(path, {}), policy['captureSites'].get(path, {})
+        for site in sorted(actual.keys() | expected.keys()):
+            if site == 'unresolved:contextual-init':
+                errors.append(f'{path}: an unresolved .init could construct a reviewed owner. Spell out its type instead of approving it')
+            elif site not in actual:
+                errors.append(f'{path}: {site} is gone, so remove it from the policy')
+            elif fingerprint(actual[site]) != expected.get(site):
+                errors.append(changed(f'{path}: {site} changed', actual[site], 'Check what the closure captures and who made it.'))
+    return errors
+
+
+def isolated_classes(binary):
+    symbols = subprocess.check_output(['xcrun', 'nm', '-j', str(binary)], text=True)
+    demangled = subprocess.check_output(['xcrun', 'swift-demangle'], input=symbols, text=True)
+    isolated = set()
+    for line in demangled.splitlines():
+        if line.startswith('ClubhouseGo.') and line.endswith('.__isolated_deallocating_deinit'):
+            name = line.removeprefix('ClubhouseGo.').removesuffix('.__isolated_deallocating_deinit')
+            isolated.add(re.sub(r'\((\w+) in _[0-9A-F]+\)', r'\1', name))
+    return isolated
+
+
+def binary_errors(policy, isolated):
+    errors = [f'{name}: has an isolated deinit but no entry in {POLICY}. Use arc_only, with an empty nonisolated deinit, only if '
+              'everything it owns can be released on any thread. Otherwise use main_actor, or main_actor_task.'
+              for name in sorted(isolated - policy['classes'].keys())]
+    for name, entry in policy['classes'].items():
+        if entry['policy'] in ('arc_only', 'main_actor_task') and name in isolated:
+            errors.append(f'{name}: {entry["policy"]} needs an explicit nonisolated deinit')
+        if entry['policy'] in ('main_actor', 'generated') and name not in isolated:
+            errors.append(f'{name}: lost its isolated deinit, so its UI state could be released off the main thread')
+    return errors
+
+
+def main(arguments):
+    root = pathlib.Path(__file__).resolve().parent.parent
+    policy = json.loads((root / POLICY).read_text())
+    errors = source_errors(policy, extract(root, app_sources(root)), lambda path: (root / path).read_text())
+    checked = 'source only; pass the built app to check its deinits too'
+    if arguments:
+        isolated = isolated_classes(pathlib.Path(arguments[0]))
+        errors += binary_errors(policy, isolated)
+        checked = f'{len(isolated)} isolated deinits in the app'
+    if errors:
+        print('\n'.join(errors), file=sys.stderr)
+        print('How to review: docs/isolated-deinit.md', file=sys.stderr)
+        return 1
+    modes = [entry['policy'] for entry in policy['classes'].values()]
+    print(f'Deinit policy: {modes.count("arc_only")} ARC-only and {modes.count("main_actor_task")} deferred classes match ({checked}).')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))
