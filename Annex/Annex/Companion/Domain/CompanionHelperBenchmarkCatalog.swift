@@ -1,0 +1,1723 @@
+/// The desktop's `src/shared/data/helper-benchmark-catalog.json`, byte for byte. Replace the whole literal to update it.
+/// It is source rather than a resource so the app, the package and Linux all read the same copy offline.
+nonisolated enum CompanionHelperBenchmarkCatalogSource {
+    static let json = #"""
+{
+  "asOf": "2026-12-21",
+  "benchmarks": [
+    {
+      "attribution": "Cognition (FrontierCode 2.0). Weighted rubric score across 132 tasks; blocking failures score 0.",
+      "costCurrency": "USD",
+      "costDenominator": "attempted benchmark rollout",
+      "costMethodology": "Reported average API rollout cost in USD per task (different harnesses noted per entry; compare cross-harness cautiously)",
+      "entries": [
+        {
+          "aliases": [
+            "gemini-4-carbon-high"
+          ],
+          "canonicalModelId": "gemini-4-carbon",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 5.06,
+          "effort": "high",
+          "harness": "Antigravity CLI",
+          "isDefaultEffort": false,
+          "modelFamily": "gemini",
+          "modelVersion": "4-carbon",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "antigravity-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 42.6,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gemini-4-carbon-low"
+          ],
+          "canonicalModelId": "gemini-4-carbon",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 7.72,
+          "effort": "low",
+          "harness": "Antigravity CLI",
+          "isDefaultEffort": false,
+          "modelFamily": "gemini",
+          "modelVersion": "4-carbon",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "antigravity-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 31.5,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gemini-4-carbon-medium"
+          ],
+          "canonicalModelId": "gemini-4-carbon",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 4.49,
+          "effort": "medium",
+          "harness": "Antigravity CLI",
+          "isDefaultEffort": false,
+          "modelFamily": "gemini",
+          "modelVersion": "4-carbon",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "antigravity-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 40.9,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gemini-4-hydrogen-high"
+          ],
+          "canonicalModelId": "gemini-4-hydrogen",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 2.4,
+          "effort": "high",
+          "harness": "Antigravity CLI",
+          "isDefaultEffort": false,
+          "modelFamily": "gemini",
+          "modelVersion": "4-hydrogen",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "antigravity-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 38.2,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gemini-4-hydrogen-low"
+          ],
+          "canonicalModelId": "gemini-4-hydrogen",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.35,
+          "effort": "low",
+          "harness": "Antigravity CLI",
+          "isDefaultEffort": false,
+          "modelFamily": "gemini",
+          "modelVersion": "4-hydrogen",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "antigravity-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 10.5,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gemini-4-hydrogen-medium"
+          ],
+          "canonicalModelId": "gemini-4-hydrogen",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.9,
+          "effort": "medium",
+          "harness": "Antigravity CLI",
+          "isDefaultEffort": false,
+          "modelFamily": "gemini",
+          "modelVersion": "4-hydrogen",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "antigravity-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 28.2,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gemini-4-hydrogen-xhigh"
+          ],
+          "canonicalModelId": "gemini-4-hydrogen",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 4.95,
+          "effort": "xhigh",
+          "harness": "Antigravity CLI",
+          "isDefaultEffort": false,
+          "modelFamily": "gemini",
+          "modelVersion": "4-hydrogen",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "antigravity-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 38.9,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gemini-4-neon-high"
+          ],
+          "canonicalModelId": "gemini-4-neon",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 4.38,
+          "effort": "high",
+          "harness": "Antigravity CLI",
+          "isDefaultEffort": false,
+          "modelFamily": "gemini",
+          "modelVersion": "4-neon",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "antigravity-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 46.2,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gemini-4-neon-low"
+          ],
+          "canonicalModelId": "gemini-4-neon",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.96,
+          "effort": "low",
+          "harness": "Antigravity CLI",
+          "isDefaultEffort": false,
+          "modelFamily": "gemini",
+          "modelVersion": "4-neon",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "antigravity-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 27.4,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gemini-4-neon-medium"
+          ],
+          "canonicalModelId": "gemini-4-neon",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 2.17,
+          "effort": "medium",
+          "harness": "Antigravity CLI",
+          "isDefaultEffort": false,
+          "modelFamily": "gemini",
+          "modelVersion": "4-neon",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "antigravity-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 38.2,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gemini-4-neon-xhigh"
+          ],
+          "canonicalModelId": "gemini-4-neon",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 7.67,
+          "effort": "xhigh",
+          "harness": "Antigravity CLI",
+          "isDefaultEffort": false,
+          "modelFamily": "gemini",
+          "modelVersion": "4-neon",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "antigravity-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 44.8,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gemini-helium-high"
+          ],
+          "canonicalModelId": "gemini-helium",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 1.11,
+          "effort": "high",
+          "harness": "Antigravity CLI",
+          "isDefaultEffort": false,
+          "modelFamily": "gemini",
+          "modelVersion": "helium",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "antigravity-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 32.9,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gemini-helium-low"
+          ],
+          "canonicalModelId": "gemini-helium",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.27,
+          "effort": "low",
+          "harness": "Antigravity CLI",
+          "isDefaultEffort": false,
+          "modelFamily": "gemini",
+          "modelVersion": "helium",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "antigravity-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 7.9,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gemini-helium-medium"
+          ],
+          "canonicalModelId": "gemini-helium",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.62,
+          "effort": "medium",
+          "harness": "Antigravity CLI",
+          "isDefaultEffort": false,
+          "modelFamily": "gemini",
+          "modelVersion": "helium",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "antigravity-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 22.3,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gemini-helium-xhigh"
+          ],
+          "canonicalModelId": "gemini-helium",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 1.24,
+          "effort": "xhigh",
+          "harness": "Antigravity CLI",
+          "isDefaultEffort": false,
+          "modelFamily": "gemini",
+          "modelVersion": "helium",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "antigravity-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 37,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-fable-5-2",
+            "claude-fable-5.2"
+          ],
+          "canonicalModelId": "claude-fable-5.2",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 8.4,
+          "effort": "high",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-fable",
+          "modelVersion": "5.2",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "claude-code",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 46.2,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-fable-5-2",
+            "claude-fable-5.2"
+          ],
+          "canonicalModelId": "claude-fable-5.2",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 2.62,
+          "effort": "low",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-fable",
+          "modelVersion": "5.2",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "claude-code",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 35.3,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-fable-5-2",
+            "claude-fable-5.2"
+          ],
+          "canonicalModelId": "claude-fable-5.2",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 55.87,
+          "effort": "max",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-fable",
+          "modelVersion": "5.2",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "claude-code",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 48.2,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-fable-5-2",
+            "claude-fable-5.2"
+          ],
+          "canonicalModelId": "claude-fable-5.2",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 3.1,
+          "effort": "medium",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-fable",
+          "modelVersion": "5.2",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "claude-code",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 38.8,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-fable-5-2",
+            "claude-fable-5.2"
+          ],
+          "canonicalModelId": "claude-fable-5.2",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 17.73,
+          "effort": "xhigh",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-fable",
+          "modelVersion": "5.2",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "claude-code",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 50.2,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-haiku-5-5",
+            "claude-haiku-5.5"
+          ],
+          "canonicalModelId": "claude-haiku-5.5",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.14,
+          "effort": "high",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-haiku",
+          "modelVersion": "5.5",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "claude-code",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 19.3,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-haiku-5-5",
+            "claude-haiku-5.5"
+          ],
+          "canonicalModelId": "claude-haiku-5.5",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.07,
+          "effort": "low",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-haiku",
+          "modelVersion": "5.5",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "claude-code",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 10.6,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-haiku-5-5",
+            "claude-haiku-5.5"
+          ],
+          "canonicalModelId": "claude-haiku-5.5",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.37,
+          "effort": "max",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-haiku",
+          "modelVersion": "5.5",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "claude-code",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 28.9,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-haiku-5-5",
+            "claude-haiku-5.5"
+          ],
+          "canonicalModelId": "claude-haiku-5.5",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.1,
+          "effort": "medium",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-haiku",
+          "modelVersion": "5.5",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "claude-code",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 14.1,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-haiku-5-5",
+            "claude-haiku-5.5"
+          ],
+          "canonicalModelId": "claude-haiku-5.5",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.23,
+          "effort": "xhigh",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-haiku",
+          "modelVersion": "5.5",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "claude-code",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 22.9,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-opus-5-5",
+            "claude-opus-5.5"
+          ],
+          "canonicalModelId": "claude-opus-5.5",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 2.42,
+          "effort": "high",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-opus",
+          "modelVersion": "5.5",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "claude-code",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 36.3,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-opus-5-5",
+            "claude-opus-5.5"
+          ],
+          "canonicalModelId": "claude-opus-5.5",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.75,
+          "effort": "low",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-opus",
+          "modelVersion": "5.5",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "claude-code",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 14.8,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-opus-5-5",
+            "claude-opus-5.5"
+          ],
+          "canonicalModelId": "claude-opus-5.5",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 12.82,
+          "effort": "max",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-opus",
+          "modelVersion": "5.5",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "claude-code",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 47.3,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-opus-5-5",
+            "claude-opus-5.5"
+          ],
+          "canonicalModelId": "claude-opus-5.5",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 1.7,
+          "effort": "medium",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-opus",
+          "modelVersion": "5.5",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "claude-code",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 31.4,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-opus-5-5",
+            "claude-opus-5.5"
+          ],
+          "canonicalModelId": "claude-opus-5.5",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 5.18,
+          "effort": "xhigh",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-opus",
+          "modelVersion": "5.5",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "claude-code",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 44.7,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-opus-5-6",
+            "claude-opus-5.6"
+          ],
+          "canonicalModelId": "claude-opus-5.6",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 1.82,
+          "effort": "high",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-opus",
+          "modelVersion": "5.6",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "claude-code",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 55.7,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-opus-5-6",
+            "claude-opus-5.6"
+          ],
+          "canonicalModelId": "claude-opus-5.6",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 1.28,
+          "effort": "low",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-opus",
+          "modelVersion": "5.6",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "claude-code",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 56.2,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-opus-5-6",
+            "claude-opus-5.6"
+          ],
+          "canonicalModelId": "claude-opus-5.6",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 12.68,
+          "effort": "max",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-opus",
+          "modelVersion": "5.6",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "claude-code",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 56,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-opus-5-6",
+            "claude-opus-5.6"
+          ],
+          "canonicalModelId": "claude-opus-5.6",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 1.35,
+          "effort": "medium",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-opus",
+          "modelVersion": "5.6",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "claude-code",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 56,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-opus-5-6",
+            "claude-opus-5.6"
+          ],
+          "canonicalModelId": "claude-opus-5.6",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 3.12,
+          "effort": "xhigh",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-opus",
+          "modelVersion": "5.6",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "claude-code",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 57.6,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-sonnet-5-5",
+            "claude-sonnet-5.5"
+          ],
+          "canonicalModelId": "claude-sonnet-5.5",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 1.07,
+          "effort": "high",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-sonnet",
+          "modelVersion": "5.5",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "claude-code",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 22.9,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-sonnet-5-5",
+            "claude-sonnet-5.5"
+          ],
+          "canonicalModelId": "claude-sonnet-5.5",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.37,
+          "effort": "low",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-sonnet",
+          "modelVersion": "5.5",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "claude-code",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 9.7,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-sonnet-5-5",
+            "claude-sonnet-5.5"
+          ],
+          "canonicalModelId": "claude-sonnet-5.5",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 19.94,
+          "effort": "max",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-sonnet",
+          "modelVersion": "5.5",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "claude-code",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 42.2,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-sonnet-5-5",
+            "claude-sonnet-5.5"
+          ],
+          "canonicalModelId": "claude-sonnet-5.5",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.48,
+          "effort": "medium",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-sonnet",
+          "modelVersion": "5.5",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "claude-code",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 15,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-sonnet-5-5",
+            "claude-sonnet-5.5"
+          ],
+          "canonicalModelId": "claude-sonnet-5.5",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 3.31,
+          "effort": "xhigh",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-sonnet",
+          "modelVersion": "5.5",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "claude-code",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 36.5,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-sonnet-5-6",
+            "claude-sonnet-5.6"
+          ],
+          "canonicalModelId": "claude-sonnet-5.6",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.96,
+          "effort": "high",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-sonnet",
+          "modelVersion": "5.6",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "claude-code",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 49.5,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-sonnet-5-6",
+            "claude-sonnet-5.6"
+          ],
+          "canonicalModelId": "claude-sonnet-5.6",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.48,
+          "effort": "low",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-sonnet",
+          "modelVersion": "5.6",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "claude-code",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 42.1,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-sonnet-5-6",
+            "claude-sonnet-5.6"
+          ],
+          "canonicalModelId": "claude-sonnet-5.6",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 3.79,
+          "effort": "max",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-sonnet",
+          "modelVersion": "5.6",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "claude-code",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 52,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-sonnet-5-6",
+            "claude-sonnet-5.6"
+          ],
+          "canonicalModelId": "claude-sonnet-5.6",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.59,
+          "effort": "medium",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-sonnet",
+          "modelVersion": "5.6",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "claude-code",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 46.6,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-sonnet-5-6",
+            "claude-sonnet-5.6"
+          ],
+          "canonicalModelId": "claude-sonnet-5.6",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 1.61,
+          "effort": "xhigh",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-sonnet",
+          "modelVersion": "5.6",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "claude-code",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 52.1,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gpt-6-luna"
+          ],
+          "canonicalModelId": "gpt-6-luna",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.12,
+          "effort": "high",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6-luna",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "codex-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 16.5,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gpt-6-luna"
+          ],
+          "canonicalModelId": "gpt-6-luna",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.02,
+          "effort": "low",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6-luna",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "codex-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 4,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gpt-6-luna"
+          ],
+          "canonicalModelId": "gpt-6-luna",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.17,
+          "effort": "max",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6-luna",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "codex-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 22.7,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gpt-6-luna"
+          ],
+          "canonicalModelId": "gpt-6-luna",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.09,
+          "effort": "medium",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6-luna",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "codex-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 16.1,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gpt-6-luna"
+          ],
+          "canonicalModelId": "gpt-6-luna",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.13,
+          "effort": "xhigh",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6-luna",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "codex-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 18.4,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gpt-6.1-sol"
+          ],
+          "canonicalModelId": "gpt-6.1-sol",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.65,
+          "effort": "high",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6.1-sol",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "codex-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 35.1,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gpt-6.1-sol"
+          ],
+          "canonicalModelId": "gpt-6.1-sol",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.34,
+          "effort": "low",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6.1-sol",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "codex-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 25.7,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gpt-6.1-sol"
+          ],
+          "canonicalModelId": "gpt-6.1-sol",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 1.03,
+          "effort": "max",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6.1-sol",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "codex-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 39.6,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gpt-6.1-sol"
+          ],
+          "canonicalModelId": "gpt-6.1-sol",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.49,
+          "effort": "medium",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6.1-sol",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "codex-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 30.3,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gpt-6.1-sol"
+          ],
+          "canonicalModelId": "gpt-6.1-sol",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.69,
+          "effort": "xhigh",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6.1-sol",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "codex-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 33,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gpt-6.2-astra"
+          ],
+          "canonicalModelId": "gpt-6.2-astra",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 3.95,
+          "effort": "high",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6.2-astra",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "codex-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 43.6,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gpt-6.2-astra"
+          ],
+          "canonicalModelId": "gpt-6.2-astra",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 1.42,
+          "effort": "low",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6.2-astra",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "codex-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 38.1,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gpt-6.2-astra"
+          ],
+          "canonicalModelId": "gpt-6.2-astra",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 5.97,
+          "effort": "max",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6.2-astra",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "codex-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 44.2,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gpt-6.2-astra"
+          ],
+          "canonicalModelId": "gpt-6.2-astra",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 2.47,
+          "effort": "medium",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6.2-astra",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "codex-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 42.2,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gpt-6.2-astra"
+          ],
+          "canonicalModelId": "gpt-6.2-astra",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 4.29,
+          "effort": "xhigh",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6.2-astra",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "codex-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 44.1,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gpt-6.2-sol"
+          ],
+          "canonicalModelId": "gpt-6.2-sol",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.88,
+          "effort": "high",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6.2-sol",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "codex-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 39.7,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gpt-6.2-sol"
+          ],
+          "canonicalModelId": "gpt-6.2-sol",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.4,
+          "effort": "low",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6.2-sol",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "codex-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 33.1,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gpt-6.2-sol"
+          ],
+          "canonicalModelId": "gpt-6.2-sol",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 1.29,
+          "effort": "max",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6.2-sol",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "codex-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 43.8,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gpt-6.2-sol"
+          ],
+          "canonicalModelId": "gpt-6.2-sol",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.69,
+          "effort": "medium",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6.2-sol",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "codex-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 38.3,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gpt-6.2-sol"
+          ],
+          "canonicalModelId": "gpt-6.2-sol",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.98,
+          "effort": "xhigh",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6.2-sol",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "codex-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 39.8,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gpt-6.3-astra"
+          ],
+          "canonicalModelId": "gpt-6.3-astra",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 2.22,
+          "effort": "high",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6.3-astra",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "codex-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 39.3,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gpt-6.3-astra"
+          ],
+          "canonicalModelId": "gpt-6.3-astra",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.74,
+          "effort": "low",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6.3-astra",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "codex-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 18.3,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gpt-6.3-astra"
+          ],
+          "canonicalModelId": "gpt-6.3-astra",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 4.56,
+          "effort": "max",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6.3-astra",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "codex-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 44.1,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gpt-6.3-astra"
+          ],
+          "canonicalModelId": "gpt-6.3-astra",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 1.34,
+          "effort": "medium",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6.3-astra",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "codex-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 35.3,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gpt-6.3-astra"
+          ],
+          "canonicalModelId": "gpt-6.3-astra",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 2.89,
+          "effort": "xhigh",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6.3-astra",
+          "notes": "FrontierCode 2.0 leaderboard (Cognition), fetched 2026-12-21. Weighted rubric score; blocking failures score 0.",
+          "provider": "codex-cli",
+          "sourceUrl": "https://cognition.com/frontiercode",
+          "successRatePct": 43.9,
+          "uncertaintyPct": null
+        }
+      ],
+      "harnessSummary": "Native coding agent CLI harnesses (Claude Code, Codex, Antigravity CLI); compare cross-harness cautiously",
+      "id": "frontiercode-2.0",
+      "metric": "Rubric score (%)",
+      "metricLabel": "Rubric score",
+      "metricUnit": "percent",
+      "name": "FrontierCode",
+      "snapshotDate": "2026-12-21",
+      "sources": [
+        {
+          "label": "FrontierCode 2.0 Leaderboard (Cognition)",
+          "url": "https://cognition.com/frontiercode"
+        }
+      ],
+      "taskCount": 132,
+      "version": "2.0"
+    },
+    {
+      "attribution": "SWE-bench Official Leaderboard.",
+      "costCurrency": "USD",
+      "costDenominator": "attempted GitHub issue instance",
+      "costMethodology": "API-equivalent average USD per instance under mini-SWE-agent bash-only",
+      "entries": [
+        {
+          "aliases": [
+            "gemini-3-flash-high"
+          ],
+          "canonicalModelId": "gemini-3-flash",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.36,
+          "effort": "high",
+          "harness": "mini-SWE-agent bash-only",
+          "isDefaultEffort": false,
+          "modelFamily": "gemini",
+          "modelVersion": "3-flash",
+          "notes": "Supplied SWE-bench Verified leaderboard snapshot using the mini-SWE-agent bash-only reference harness.",
+          "provider": "antigravity-cli",
+          "sourceUrl": "https://www.swebench.com/",
+          "successRatePct": 75.8,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-opus-4-5"
+          ],
+          "canonicalModelId": "claude-opus-4.5",
+          "costBasis": "estimated-api-equivalent",
+          "costUsdPerTask": 0.65,
+          "effort": "high",
+          "harness": "mini-SWE-agent bash-only",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-opus",
+          "modelVersion": "4.5",
+          "notes": "Supplied SWE-bench Verified leaderboard snapshot using the mini-SWE-agent bash-only reference harness. API-equivalent cost is an estimate.",
+          "provider": "claude-code",
+          "sourceUrl": "https://www.swebench.com/",
+          "successRatePct": 76.8,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "claude-sonnet-4-5"
+          ],
+          "canonicalModelId": "claude-sonnet-4.5",
+          "costBasis": "unavailable",
+          "costUsdPerTask": null,
+          "effort": "high",
+          "harness": "mini-SWE-agent bash-only",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-sonnet",
+          "modelVersion": "4.5",
+          "notes": "Supplied SWE-bench Verified leaderboard snapshot using the mini-SWE-agent bash-only reference harness. API-equivalent cost is unavailable.",
+          "provider": "claude-code",
+          "sourceUrl": "https://www.swebench.com/",
+          "successRatePct": 71.4,
+          "uncertaintyPct": null
+        },
+        {
+          "aliases": [
+            "gpt-5.2"
+          ],
+          "canonicalModelId": "gpt-5.2",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.55,
+          "effort": "high",
+          "harness": "mini-SWE-agent bash-only",
+          "isDefaultEffort": true,
+          "modelFamily": "gpt",
+          "modelVersion": "5.2",
+          "notes": "Supplied SWE-bench Verified leaderboard snapshot using the mini-SWE-agent bash-only reference harness.",
+          "provider": "codex-cli",
+          "sourceUrl": "https://www.swebench.com/",
+          "successRatePct": 72.8,
+          "uncertaintyPct": null
+        }
+      ],
+      "harnessSummary": "Standardized mini-SWE-agent bash-only harness (harness-normalized reference, not native CLI)",
+      "id": "swe-bench-verified-mini",
+      "metric": "Issues resolved (%)",
+      "metricLabel": "Resolved rate",
+      "metricUnit": "percent",
+      "name": "SWE-bench Verified",
+      "snapshotDate": "2026-12-21",
+      "sources": [
+        {
+          "label": "SWE-bench Official Leaderboard",
+          "url": "https://www.swebench.com/"
+        }
+      ],
+      "taskCount": 500,
+      "version": "mini-SWE-agent bash-only"
+    },
+    {
+      "attribution": "Terminal-Bench Leaderboard and Vals AI Benchmark.",
+      "costCurrency": "USD",
+      "costDenominator": "attempted benchmark task",
+      "costMethodology": "API-equivalent approximate USD per attempted task from published leaderboard evaluation run totals (not subscription bills or CLI costHint multipliers)",
+      "entries": [
+        {
+          "aliases": [
+            "gemini-4-carbon-high"
+          ],
+          "canonicalModelId": "gemini-4-carbon",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 4.12,
+          "effort": "high",
+          "harness": "Antigravity CLI",
+          "isDefaultEffort": false,
+          "modelFamily": "gemini",
+          "modelVersion": "4-carbon",
+          "notes": "Terminal-Bench 4.1 leaderboard, fetched 2026-12-21. Cost is the run total divided by 330 trials.",
+          "provider": "antigravity-cli",
+          "sourceUrl": "https://www.tbench.ai/leaderboard",
+          "successRatePct": 64.5,
+          "uncertaintyPct": 3.2
+        },
+        {
+          "aliases": [
+            "gemini-4-hydrogen-high"
+          ],
+          "canonicalModelId": "gemini-4-hydrogen",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 2.38,
+          "effort": "high",
+          "harness": "Antigravity CLI",
+          "isDefaultEffort": false,
+          "modelFamily": "gemini",
+          "modelVersion": "4-hydrogen",
+          "notes": "Terminal-Bench 4.1 leaderboard, fetched 2026-12-21. Cost is the run total divided by 330 trials.",
+          "provider": "antigravity-cli",
+          "sourceUrl": "https://www.tbench.ai/leaderboard",
+          "successRatePct": 56.4,
+          "uncertaintyPct": 3
+        },
+        {
+          "aliases": [
+            "gemini-4-neon-xhigh"
+          ],
+          "canonicalModelId": "gemini-4-neon",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 5.82,
+          "effort": "xhigh",
+          "harness": "Antigravity CLI",
+          "isDefaultEffort": false,
+          "modelFamily": "gemini",
+          "modelVersion": "4-neon",
+          "notes": "Terminal-Bench 4.1 leaderboard, fetched 2026-12-21. Cost is the run total divided by 330 trials.",
+          "provider": "antigravity-cli",
+          "sourceUrl": "https://www.tbench.ai/leaderboard",
+          "successRatePct": 61.2,
+          "uncertaintyPct": 2.8
+        },
+        {
+          "aliases": [
+            "gemini-helium-xhigh"
+          ],
+          "canonicalModelId": "gemini-helium",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 2.25,
+          "effort": "xhigh",
+          "harness": "Antigravity CLI",
+          "isDefaultEffort": false,
+          "modelFamily": "gemini",
+          "modelVersion": "helium",
+          "notes": "Terminal-Bench 4.1 leaderboard, fetched 2026-12-21. Cost is the run total divided by 330 trials.",
+          "provider": "antigravity-cli",
+          "sourceUrl": "https://www.tbench.ai/leaderboard",
+          "successRatePct": 60.6,
+          "uncertaintyPct": 3.4
+        },
+        {
+          "aliases": [
+            "claude-fable-5-2",
+            "claude-fable-5.2"
+          ],
+          "canonicalModelId": "claude-fable-5.2",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 49.98,
+          "effort": "max",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-fable",
+          "modelVersion": "5.2",
+          "notes": "Terminal-Bench 4.1 leaderboard, fetched 2026-12-21. Cost is the run total divided by 330 trials.",
+          "provider": "claude-code",
+          "sourceUrl": "https://www.tbench.ai/leaderboard",
+          "successRatePct": 65.8,
+          "uncertaintyPct": 2.8
+        },
+        {
+          "aliases": [
+            "claude-haiku-5-5",
+            "claude-haiku-5.5"
+          ],
+          "canonicalModelId": "claude-haiku-5.5",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 2.89,
+          "effort": "max",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-haiku",
+          "modelVersion": "5.5",
+          "notes": "Terminal-Bench 4.1 leaderboard, fetched 2026-12-21. Cost is the run total divided by 330 trials.",
+          "provider": "claude-code",
+          "sourceUrl": "https://www.tbench.ai/leaderboard",
+          "successRatePct": 40,
+          "uncertaintyPct": 3.6
+        },
+        {
+          "aliases": [
+            "claude-opus-5-5",
+            "claude-opus-5.5"
+          ],
+          "canonicalModelId": "claude-opus-5.5",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 14.3,
+          "effort": "max",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-opus",
+          "modelVersion": "5.5",
+          "notes": "Terminal-Bench 4.1 leaderboard, fetched 2026-12-21. Cost is the run total divided by 330 trials.",
+          "provider": "claude-code",
+          "sourceUrl": "https://www.tbench.ai/leaderboard",
+          "successRatePct": 65.8,
+          "uncertaintyPct": 3.1
+        },
+        {
+          "aliases": [
+            "claude-sonnet-5-5",
+            "claude-sonnet-5.5"
+          ],
+          "canonicalModelId": "claude-sonnet-5.5",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 22.22,
+          "effort": "max",
+          "harness": "Claude Code",
+          "isDefaultEffort": false,
+          "modelFamily": "claude-sonnet",
+          "modelVersion": "5.5",
+          "notes": "Terminal-Bench 4.1 leaderboard, fetched 2026-12-21. Cost is the run total divided by 330 trials.",
+          "provider": "claude-code",
+          "sourceUrl": "https://www.tbench.ai/leaderboard",
+          "successRatePct": 63.9,
+          "uncertaintyPct": 3
+        },
+        {
+          "aliases": [
+            "gpt-6-luna"
+          ],
+          "canonicalModelId": "gpt-6-luna",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 0.22,
+          "effort": "max",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6-luna",
+          "notes": "Terminal-Bench 4.1 leaderboard, fetched 2026-12-21. Cost is the run total divided by 330 trials.",
+          "provider": "codex-cli",
+          "sourceUrl": "https://www.tbench.ai/leaderboard",
+          "successRatePct": 15.2,
+          "uncertaintyPct": 2.7
+        },
+        {
+          "aliases": [
+            "gpt-6.1-sol"
+          ],
+          "canonicalModelId": "gpt-6.1-sol",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 1.92,
+          "effort": "max",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6.1-sol",
+          "notes": "Terminal-Bench 4.1 leaderboard, fetched 2026-12-21. Cost is the run total divided by 330 trials.",
+          "provider": "codex-cli",
+          "sourceUrl": "https://www.tbench.ai/leaderboard",
+          "successRatePct": 60.9,
+          "uncertaintyPct": 3
+        },
+        {
+          "aliases": [
+            "gpt-6.1-terra"
+          ],
+          "canonicalModelId": "gpt-6.1-terra",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 2.65,
+          "effort": "max",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6.1-terra",
+          "notes": "Terminal-Bench 4.1 leaderboard, fetched 2026-12-21. Cost is the run total divided by 330 trials.",
+          "provider": "codex-cli",
+          "sourceUrl": "https://www.tbench.ai/leaderboard",
+          "successRatePct": 53.3,
+          "uncertaintyPct": 3.1
+        },
+        {
+          "aliases": [
+            "gpt-6.2-astra"
+          ],
+          "canonicalModelId": "gpt-6.2-astra",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 4.27,
+          "effort": "max",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6.2-astra",
+          "notes": "Terminal-Bench 4.1 leaderboard, fetched 2026-12-21. Cost is the run total divided by 330 trials.",
+          "provider": "codex-cli",
+          "sourceUrl": "https://www.tbench.ai/leaderboard",
+          "successRatePct": 62.1,
+          "uncertaintyPct": 2.3
+        },
+        {
+          "aliases": [
+            "gpt-6.2-sol"
+          ],
+          "canonicalModelId": "gpt-6.2-sol",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 1.06,
+          "effort": "max",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6.2-sol",
+          "notes": "Terminal-Bench 4.1 leaderboard, fetched 2026-12-21. Cost is the run total divided by 330 trials.",
+          "provider": "codex-cli",
+          "sourceUrl": "https://www.tbench.ai/leaderboard",
+          "successRatePct": 61.5,
+          "uncertaintyPct": 2.8
+        },
+        {
+          "aliases": [
+            "gpt-6.3-astra"
+          ],
+          "canonicalModelId": "gpt-6.3-astra",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 5.01,
+          "effort": "max",
+          "harness": "OpenAI Codex",
+          "isDefaultEffort": false,
+          "modelFamily": "gpt",
+          "modelVersion": "6.3-astra",
+          "notes": "Terminal-Bench 4.1 leaderboard, fetched 2026-12-21. Cost is the run total divided by 330 trials.",
+          "provider": "codex-cli",
+          "sourceUrl": "https://www.tbench.ai/leaderboard",
+          "successRatePct": 68.2,
+          "uncertaintyPct": 2.1
+        },
+        {
+          "aliases": [
+            "copilot-fusion"
+          ],
+          "canonicalModelId": "copilot-fusion",
+          "costBasis": "measured-api-equivalent",
+          "costUsdPerTask": 6.02,
+          "effort": "max",
+          "harness": "GitHub Copilot",
+          "isDefaultEffort": false,
+          "modelFamily": "copilot",
+          "modelVersion": "fusion",
+          "notes": "Terminal-Bench 4.1 leaderboard, fetched 2026-12-21. Cost is the run total divided by 330 trials.",
+          "provider": "copilot-cli",
+          "sourceUrl": "https://www.tbench.ai/leaderboard",
+          "successRatePct": 71.2,
+          "uncertaintyPct": 2.9
+        }
+      ],
+      "harnessSummary": "Native coding agent CLI harnesses in hardened sandboxed terminal tasks",
+      "id": "terminal-bench-4.1",
+      "metric": "Task resolution rate (%)",
+      "metricLabel": "Resolution rate",
+      "metricUnit": "percent",
+      "name": "Terminal-Bench",
+      "snapshotDate": "2026-12-21",
+      "sources": [
+        {
+          "label": "Terminal-Bench Leaderboard",
+          "url": "https://www.tbench.ai/leaderboard"
+        },
+        {
+          "label": "Vals AI Benchmark",
+          "url": "https://www.vals.ai/"
+        }
+      ],
+      "taskCount": 66,
+      "version": "4.1"
+    }
+  ],
+  "catalogRevision": "2026.12.21-2",
+  "schemaVersion": 1
+}
+
+"""#
+}

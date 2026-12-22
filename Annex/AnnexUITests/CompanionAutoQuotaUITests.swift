@@ -117,6 +117,37 @@ import XCTest
         XCTAssertFalse(missingText.contains("0%") || missingText.contains("100%"), missingText)
     }
 
+    func testSmartRoutingShowsPresetsAndBenchmarkComparison() {
+        for (name, arguments) in [
+            ("light", ["--companion-preview-light"]),
+            ("dark", ["--companion-preview-dark"]),
+            ("ax-xxxl", ["--companion-preview-light", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]),
+        ] {
+            let app = launchApp(["--companion-preview", "--companion-preview-helper-presets"] + arguments, attempts: 1)
+            waitAndTap(app.buttons["Settings"], until: app.buttons["settings-close"])
+            let link = element(app, "settings-helper-presets")
+            XCTAssertTrue(scrollUntilExists(link, in: app) && scrollTo(link, in: app))
+            let easy = element(app, "helper-preset-codex-cli-easy")
+            waitAndTap(link, until: app.navigationBars["Smart routing"])
+            XCTAssertTrue(scrollUntilExists(easy, in: app))
+            XCTAssertTrue(easy.label.contains("gpt-6-luna, low effort"), easy.label)
+            capture(app, "Smart routing presets - \(name) (preview)")
+
+            let summary = element(app, "helper-pareto-summary")
+            XCTAssertTrue(scrollUntilExists(summary, in: app, maxSwipes: 24) && scrollTo(summary, in: app, maxSwipes: 24))
+            XCTAssertTrue(summary.label.contains("Highest rubric score"), summary.label)
+            capture(app, "Smart routing chart - \(name) (preview)")
+            let toggle = element(app, "helper-pareto-data-toggle")
+            XCTAssertTrue(scrollUntilExists(toggle, in: app, maxSwipes: 24) && scrollTo(toggle, in: app, maxSwipes: 24))
+            let row = element(app, "helper-pareto-row-codex-cli|easy")
+            toggle.tap()
+            XCTAssertTrue(scrollUntilExists(row, in: app, maxSwipes: 24) && scrollTo(row, in: app, maxSwipes: 24))
+            XCTAssertTrue(row.label.contains("Rubric score 4%") && row.label.contains("$0.02"), row.label)
+            capture(app, "Smart routing data - \(name) (preview)")
+            app.terminate()
+        }
+    }
+
     func testHelperSettingsAndHeldStartShowTheirOwnRouting() {
         let app = launchApp(["--companion-preview", "--companion-preview-helper-presets"])
         let row = element(app, "agent-preview-studio-juniper")

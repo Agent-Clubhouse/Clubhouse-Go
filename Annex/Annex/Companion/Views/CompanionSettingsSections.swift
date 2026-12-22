@@ -40,6 +40,7 @@ struct CompanionSettingsSections: View {
         }
         Section("Agents") {
             CompanionPlanLimitsLink(store: store, settingsRows: true)
+            CompanionHelperPresetsLink(store: store)
             let hosts = store.hosts.filter { $0.dispatcher != nil }
             ForEach(hosts) { host in
                 CompanionDispatcherSwitch(store: store, hostID: host.id,
