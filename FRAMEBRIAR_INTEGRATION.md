@@ -1,8 +1,8 @@
 # Framebriar integration handoff
 
-The Companion interface uses the complete native SDK from `masra91/framebriar`, commit **`b8f479f3617ffc0cc36124a31b18e1c3ad4e623a`** (framebriar PR #121, on `main` after `v0.10.0`; unreleased, so there is no tag or release manifest), subdirectory `adapters/swift` (tree `d81a90e6bc1b28481429d423f11f088258215f2e`). All 49 upstream files are vendored unchanged, now including the MIT `LICENSE`. `Vendor/Framebriar/SOURCE.json` records the immutable commit and every file’s SHA-256. There are no local SDK patches. The package stays local because the monorepo root is not a Swift package. See [the verification receipt](docs/framebriar/sdk-b8f479f-verification.json).
+The Companion interface uses the complete native SDK from `masra91/framebriar`, commit **`b8f479f3617ffc0cc36124a31b18e1c3ad4e623a`** (framebriar PR #121, on `main` after `v0.10.0`; unreleased, so there is no tag or release manifest), subdirectory `adapters/swift` (tree `d81a90e6bc1b28481429d423f11f088258215f2e`). The manifest, sources, README and MIT `LICENSE` are vendored unchanged; the SDK's own `Tests` and `Harness` are left out. `Vendor/Framebriar/SOURCE.json` records the immutable commit, what was left out and every kept file’s SHA-256. There are no local SDK patches. The package stays local because the monorepo root is not a Swift package. See [the verification receipt](docs/framebriar/sdk-b8f479f-verification.json).
 
-`scripts/verify-framebriar-vendor.sh` checks every vendored file against SOURCE.json and reports changed, missing and added files; CI's Swift packages lane runs it on any change under `Vendor/Framebriar`. To update, re-vendor the whole directory from a tag or full commit SHA: `scripts/verify-framebriar-vendor.sh --refresh <tag-or-commit>` (add `--from <framebriar checkout>` to use a local clone).
+`scripts/verify-framebriar-vendor.sh` checks every vendored file against SOURCE.json and reports changed, missing and added files; CI's Swift packages lane runs it on any change under `Vendor/Framebriar`. To update, refresh from a tag or full commit SHA, which runs the SDK's own tests first: `scripts/verify-framebriar-vendor.sh --refresh <tag-or-commit>` (add `--from <framebriar checkout>` to use a local clone).
 
 ## What changed
 
@@ -52,11 +52,10 @@ Runtime initialization fails closed on storage/Keychain errors. A protected-data
 
 ```sh
 scripts/verify-framebriar-vendor.sh
-swift test --package-path Vendor/Framebriar
 swift test
 ```
 
-The SDK tests use synthetic credentials and inject network/storage/clock. `FramebriarIntegrationTests` (app unit tests) `FramebriarShakeUITests` and `FramebriarShakeDiagnosticsUITests` (app UI tests) run in CI with the rest of the app suites; see `docs/testing.md`. Photo picker/accessibility flows, actual device Keychain/file protection and live enrollment remain device acceptance gates.
+`FramebriarIntegrationTests` (app unit tests) `FramebriarShakeUITests` and `FramebriarShakeDiagnosticsUITests` (app UI tests) run in CI with the rest of the app suites; see `docs/testing.md`. Photo picker/accessibility flows, actual device Keychain/file protection and live enrollment remain device acceptance gates.
 
 ## Shake shortcut
 
