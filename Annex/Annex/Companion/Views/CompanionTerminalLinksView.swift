@@ -8,7 +8,6 @@ import UIKit
 struct CompanionTerminalLinksSheet: View {
     let links: [CompanionTerminalLink]
     let open: (CompanionTerminalLink) -> Void
-    @Environment(\.dismiss) private var dismiss
     @State private var copied: CompanionTerminalLink?
 
     var body: some View {

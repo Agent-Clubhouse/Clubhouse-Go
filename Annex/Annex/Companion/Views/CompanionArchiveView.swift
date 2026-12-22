@@ -6,7 +6,6 @@ struct CompanionArchiveView: View {
     @State private var sessions: [CompanionSessionSummary] = []
     @State private var isLoading = false
     @State private var error: String?
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {

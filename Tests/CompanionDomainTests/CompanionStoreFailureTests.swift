@@ -601,18 +601,18 @@ import Testing
         let service = ScriptedCompanionService()
         let store = makeStore(service, host: host { $0.richContentAvailable = true })
         let local = CompanionMessageImage(id: "l", local: .init(Data([9])))
-        #expect(await store.imageData(local, target: target) == Data([9]))
-        #expect(await store.imageData(.init(id: "none"), target: target) == nil, "No local copy and no media reference")
+        #expect(await store.imageBytes(local, target: target)?.data == Data([9]))
+        #expect(await store.imageBytes(.init(id: "none"), target: target)?.data == nil, "No local copy and no media reference")
         let remote = CompanionMessageImage(id: "r", mediaRef: "ref-0")
-        #expect(await store.imageData(remote, target: target) == Data("image:ref-0".utf8))
-        #expect(await store.imageData(remote, target: target) == Data("image:ref-0".utf8))
+        #expect(await store.imageBytes(remote, target: target)?.data == Data("image:ref-0".utf8))
+        #expect(await store.imageBytes(remote, target: target)?.data == Data("image:ref-0".utf8))
         #expect(service.contentCalls.count == 1, "The second read comes from the cache")
         // Fill the cache past its 24 entries: the oldest is evicted and fetched again.
-        for index in 1...24 { _ = await store.imageData(.init(id: "r\(index)", mediaRef: "ref-\(index)"), target: target) }
+        for index in 1...24 { _ = await store.imageBytes(.init(id: "r\(index)", mediaRef: "ref-\(index)"), target: target) }
         #expect(service.contentCalls.count == 25)
-        _ = await store.imageData(remote, target: target)
+        _ = await store.imageBytes(remote, target: target)
         #expect(service.contentCalls.count == 26)
-        _ = await store.imageData(.init(id: "r24", mediaRef: "ref-24"), target: target)
+        _ = await store.imageBytes(.init(id: "r24", mediaRef: "ref-24"), target: target)
         #expect(service.contentCalls.count == 26, "Recent entries stay cached")
     }
 
@@ -633,17 +633,17 @@ import Testing
         let service = ScriptedCompanionService()
         let store = makeStore(service)
         let remote = CompanionMessageImage(id: "r", mediaRef: "ref")
-        #expect(await store.imageData(remote, target: target) == nil)
+        #expect(await store.imageBytes(remote, target: target)?.data == nil)
         store.apply(.hosts([host { $0.richContentAvailable = true; $0.connection = .offline }]))
-        #expect(await store.imageData(remote, target: target) == nil)
+        #expect(await store.imageBytes(remote, target: target)?.data == nil)
         #expect(service.contentCalls.isEmpty)
         store.apply(.hosts([host { $0.richContentAvailable = true }]))
         service.contentResult = { _ in .init(kind: "file", name: "notes.txt", text: "hi") }
-        #expect(await store.imageData(remote, target: target) == nil)
+        #expect(await store.imageBytes(remote, target: target)?.data == nil)
         service.contentResult = { _ in throw CompanionServiceError.unavailable("Gone") }
-        #expect(await store.imageData(remote, target: target) == nil)
+        #expect(await store.imageBytes(remote, target: target)?.data == nil)
         service.contentResult = { _ in .init(kind: "image", name: "empty") }
-        #expect(await store.imageData(remote, target: target) == nil)
+        #expect(await store.imageBytes(remote, target: target)?.data == nil)
         #expect(service.contentCalls.count == 3)
     }
 

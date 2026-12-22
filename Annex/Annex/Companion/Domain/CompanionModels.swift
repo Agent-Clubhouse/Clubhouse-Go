@@ -17,63 +17,6 @@ struct CompanionProjectTarget: Hashable, Sendable, Identifiable {
     var id: Self { self }
 }
 
-/// One vocabulary for paired desktops and read-only Dispatcher presence. Presentation never grants authority.
-enum CompanionMachineState: Equatable, Sendable {
-    case connected, working, asleep, offline, turnedOff, connecting, reconnecting, unknown
-
-    init(presenceState: String) {
-        switch presenceState {
-        case "online": self = .connected
-        case "working": self = .working
-        case "asleep": self = .asleep
-        case "offline": self = .offline
-        case "off": self = .turnedOff
-        case "connecting": self = .connecting
-        case "reconnecting": self = .reconnecting
-        default: self = .unknown
-        }
-    }
-
-    var label: String {
-        switch self {
-        case .connected: "Connected"
-        case .working: "Working"
-        case .asleep: "Asleep"
-        case .offline: "Offline"
-        case .turnedOff: "Turned off"
-        // A first connection cannot truthfully be called a reconnection.
-        case .connecting: "Connecting"
-        case .reconnecting: "Reconnecting"
-        case .unknown: "Unknown"
-        }
-    }
-
-    var symbol: String? {
-        switch self {
-        case .connected, .connecting, .reconnecting: nil
-        case .working: "gearshape.2"
-        case .asleep: "moon"
-        case .offline: "wifi.slash"
-        case .turnedOff: "power"
-        case .unknown: "questionmark.circle"
-        }
-    }
-
-}
-
-struct CompanionMachineStatePresentation: Equatable, Sendable {
-    static let unreachableFromPhone = "Can't reach from this device"
-    let label: String
-    let symbol: String?
-    let detail: String
-
-    /// Native menu subtitles truncate long or extra lines. Use a short, complete warning there.
-    /// Keep the full wording in `detail` for accessibility and other presentation surfaces.
-    var menuDetail: String {
-        detail.replacingOccurrences(of: Self.unreachableFromPhone, with: "Can't reach")
-    }
-}
-
 enum CompanionConnection: Equatable, Sendable {
     case offline
     case connecting
@@ -83,15 +26,21 @@ enum CompanionConnection: Equatable, Sendable {
     case failed(String)
 
     var canOperate: Bool { self == .connected }
-    var machineState: CompanionMachineState {
+    var label: String {
         switch self {
-        case .offline, .failed: .offline
-        case .connecting: .connecting
-        case .reconnecting, .synchronizing: .reconnecting
-        case .connected: .connected
+        case .offline, .failed: "Offline"
+        // A first connection cannot truthfully be called a reconnection.
+        case .connecting: "Connecting"
+        case .reconnecting, .synchronizing: "Reconnecting"
+        case .connected: "Connected"
         }
     }
-    var label: String { machineState.label }
+    var symbol: String? {
+        switch self {
+        case .offline, .failed: "wifi.slash"
+        case .connecting, .reconnecting, .synchronizing, .connected: nil
+        }
+    }
     /// The state as a sentence about one desktop, such as "Looking for Mac…".
     func sentence(hostName name: String) -> String {
         switch self {
@@ -226,9 +175,6 @@ struct CompanionHost: Identifiable, Sendable, Equatable {
     /// never sorts, pins, idles or spawns like a project.
     var dispatcher: CompanionDispatcher?
     var dispatcherPresence: CompanionDispatcherPresence?
-    /// Local receipt time of the entire report, not the remote's offline-only lastSeen.
-    var dispatcherPresenceReceivedAt: Date?
-    var dispatcherPresenceError: String?
 
     /// The snapshot's chosen chat identity, with settings supplying any later rename.
     var dispatcherAgent: CompanionAgent? {
@@ -260,11 +206,9 @@ struct CompanionHost: Identifiable, Sendable, Equatable {
 /// It shows as a pinned row above the projects while it's on.
 struct CompanionDispatcher: Sendable, Equatable {
     static let name = "Dispatcher"
-    static let controllerName = "Dispatcher controller"
-    nonisolated static func chatDisplayName(_ value: String?, fromPresence: Bool = false) -> String {
+    nonisolated static func chatDisplayName(_ value: String?) -> String {
         let name = value ?? ""
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty || (fromPresence && trimmed == controllerName) ? Self.name : name
+        return name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Self.name : name
     }
     static let defaultProjectID = "__dispatcher__"
     /// The desktop's Settings › Dispatcher notes.
@@ -499,6 +443,8 @@ struct CompanionContextUsage: Sendable, Equatable {
     var reportedAt: Date? = nil
     /// Rounded, capped at 100 (`chatUsage`). Nil without a window size.
     var percent: Int? { size > 0 ? min(100, Int((Double(used) / Double(size) * 100).rounded())) : nil }
+    /// A short token count, such as "128k".
+    static func tokenLabel(_ count: Int) -> String { count.formatted(.number.notation(.compactName)).lowercased() }
 }
 
 /// The desktop's `AgentDetailedStatus`: its state (`needs_permission`, `tool_error`…), message, tool and when it began.

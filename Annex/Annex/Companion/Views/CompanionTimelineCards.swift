@@ -843,7 +843,6 @@ struct CompanionApprovalCard: View, Equatable {
     private var canAllow: Bool { fullEventPresenter?.canApprove(approval) ?? !approval.isIncomplete }
     @State private var fallbackExpansion = CompanionPartExpansion()
     @Environment(\.companionPalette) private var palette
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var detailsExpansion: CompanionPartExpansion { expansion ?? fallbackExpansion }
 

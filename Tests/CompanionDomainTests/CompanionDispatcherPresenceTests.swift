@@ -40,68 +40,62 @@ private func presenceJSON(_ state: String = "working", machine: String = "remote
         #expect(try !AnnexJSON.object(raw).decode(AnnexCapabilities.self).supportsDispatcherPresence)
     }
 
-    @Test func decodeNullableIdentityAndStateWording() throws {
-        let report = try presenceJSON("offline").decode(CompanionDispatcherPresence.self)
-        var remote = try #require(report.remotes.first)
-        let now = try Date.ISO8601FormatStyle().parse("2026-11-14T08:05:00Z")
-        #expect(remote.machineId == "remote" && remote.address == "dispatcher@office")
-        #expect(remote.stateText(now: now).hasPrefix("Offline · last seen "))
-        #expect(remote.detailText(now: now) == remote.stateText(now: now))
-        for (state, word) in [("online", "Connected"), ("working", "Working"), ("asleep", "Asleep"),
-                              ("off", "Turned off"), ("unknown", "Unknown"), ("future", "Unknown")] {
-            remote.state = state
-            #expect(remote.stateText(now: now) == word, "lastSeen must be ignored outside offline")
-        }
-        remote.state = "offline"
-        remote.lastSeen = "not-a-date"
-        #expect(remote.stateText(now: now) == "Offline")
-        for (state, word) in [("active", String?.none), ("paused", "Can't reach from this device"), ("unavailable", "Can't reach from this device")] {
-            remote.link = .init(state: state, reason: "network_paused")
-            #expect(remote.link.text == word)
-        }
-        let nullable: AnnexJSON = .object(["remotes": .array([.object([
-            "machineId": .string("other"), "machineName": .string("Mac"), "address": .null,
-            "dispatcherName": .null, "label": .string("Dispatcher on Mac"), "state": .string("off"),
-            "link": .object(["state": .string("paused"), "reason": .string("network_paused")])
-        ])])])
-        let other = try #require(try nullable.decode(CompanionDispatcherPresence.self).remotes.first)
-        #expect(other.address == nil && other.dispatcherName == nil && other.lastSeen == nil)
-        #expect(other.link.reason == "network_paused")
+    @Test func onlyTheMachineAndItsLastSeenTimeAreRead() throws {
+        let offline = try presenceJSON("offline").decode(CompanionDispatcherPresence.self)
+        #expect(offline.remotes == [.init(machineId: "remote", lastSeen: "2026-11-14T08:00:00.000Z")])
+        let working = try presenceJSON("working").decode(CompanionDispatcherPresence.self)
+        let asleep = try presenceJSON("asleep").decode(CompanionDispatcherPresence.self)
+        #expect(working == asleep, "An agent starting or stopping elsewhere must not redraw this phone")
+        #expect(working.remotes == [.init(machineId: "remote", lastSeen: nil)])
     }
-
 }
 
 @MainActor @Suite(.serialized) struct CompanionDispatcherPresenceLiveTests {
-    @Test func snapshotsAndEventsReplaceTheEntireReportAndRefreshKeepsItsReceiptTime() async throws {
+    @Test func snapshotsAndEventsReplaceTheEntireReport() async throws {
         let h = try await LiveServiceHarness.start { await $0.setFeature("dispatcher", presenceFeature) }
         defer { h.stop() }
         await h.transport.emit(h.snapshotEvent(["dispatcherPresence": presenceJSON()]))
-        try await h.waitUntil { h.host?.dispatcherPresence?.remotes.first?.state == "working" }
-        let received = try #require(h.host?.dispatcherPresenceReceivedAt)
+        try await h.waitUntil { h.host?.dispatcherPresence?.remotes.first?.machineId == "remote" }
         try await h.refreshCatalog()
-        #expect(h.host?.dispatcherPresenceReceivedAt == received, "REST refresh must not make an old observation fresher")
-        await h.transport.emit(.message(.init(type: "dispatcher:presence", payload: presenceJSON("asleep", machine: "replacement"))))
-        try await h.waitUntil { h.host?.dispatcherPresence?.remotes.first?.id == "replacement" }
+        #expect(h.host?.dispatcherPresence?.remotes.first?.machineId == "remote", "A REST refresh keeps the report")
+        await h.transport.emit(.message(.init(type: "dispatcher:presence", payload: presenceJSON("offline", machine: "replacement"))))
+        try await h.waitUntil { h.host?.dispatcherPresence?.remotes.first?.machineId == "replacement" }
         #expect(h.host?.dispatcherPresence?.remotes.count == 1)
-        #expect(h.host?.dispatcherPresence?.remotes.first?.state == "asleep")
+        #expect(h.host?.dispatcherPresence?.remotes.first?.lastSeen == "2026-11-14T08:00:00.000Z")
         await h.transport.emit(.message(.init(type: "dispatcher:presence", payload: .object(["remotes": .array([])]))))
         try await h.waitUntil { h.host?.dispatcherPresence?.remotes.isEmpty == true }
         await h.transport.emit(h.snapshotEvent(["dispatcherPresence": presenceJSON("off")]))
-        try await h.waitUntil { h.host?.dispatcherPresence?.remotes.first?.state == "off" }
+        try await h.waitUntil { h.host?.dispatcherPresence?.remotes.first?.machineId == "remote" }
         await h.transport.emit(h.snapshotEvent([:]))
         try await h.waitUntil { h.host?.dispatcherPresence == nil }
     }
 
-    @Test func unsupportedPresenceIsIgnoredAndMalformedReportsAreExplicit() async throws {
+    @Test func aReportGivesAnUnreachableComputerItsLastSeenTime() async throws {
+        let h = try await LiveServiceHarness.start { await $0.setFeature("dispatcher", presenceFeature) }
+        defer { h.stop() }
+        let otherID = "fe:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef"
+        let silent = await ScriptedAnnexTransport()
+        await silent.setConnectSilently()
+        let other = try TrustedAnnexHost(endpoint: AnnexEndpoint(host: "127.0.0.1", port: 8444), verifiedHostID: otherID,
+                                         verifiedCertificatePin: AnnexCertificatePin(sha256: String(repeating: "02", count: 32)))
+        await h.service.register(.init(host: other, alias: "Office Mac", transport: silent))
+        defer { h.service.remove(hostID: otherID) }
+        func lastSeen() -> Date? { h.store.hosts.first { $0.id == otherID }?.lastSeen }
+        #expect(lastSeen() == nil)
+        await h.transport.emit(.message(.init(type: "dispatcher:presence", payload: presenceJSON("offline", machine: otherID.uppercased()))))
+        try await h.waitUntil { lastSeen() != nil }
+        #expect(lastSeen() == CompanionLastSeen.date(presence: "2026-11-14T08:00:00.000Z"))
+    }
+
+    @Test func unsupportedPresenceIsIgnoredAndAMalformedReportClearsTheOldOne() async throws {
         let h = try await LiveServiceHarness.start { await $0.setFeature("dispatcher", presenceFeature) }
         defer { h.stop() }
         await h.transport.emit(h.snapshotEvent(["dispatcherPresence": presenceJSON()]))
         try await h.waitUntil { h.host?.dispatcherPresence != nil }
         await h.transport.emit(.message(.init(type: "dispatcher:presence", payload: .object(["remotes": .string("bad")]))))
-        try await h.waitUntil { h.host?.dispatcherPresenceError != nil }
-        #expect(h.host?.dispatcherPresence == nil && h.host?.dispatcherPresenceReceivedAt == nil)
+        try await h.waitUntil { h.host?.dispatcherPresence == nil }
         await h.transport.emit(.message(.init(type: "dispatcher:presence", payload: presenceJSON())))
-        try await h.waitUntil { h.host?.dispatcherPresence != nil && h.host?.dispatcherPresenceError == nil }
+        try await h.waitUntil { h.host?.dispatcherPresence != nil }
         await h.transport.setFeature("dispatcher", .null)
         try await h.refreshCatalog()
         #expect(h.host?.dispatcherPresence == nil)

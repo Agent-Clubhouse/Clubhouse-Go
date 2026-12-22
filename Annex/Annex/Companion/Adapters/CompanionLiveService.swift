@@ -2629,8 +2629,6 @@ import ClubhouseTransport
                 if newCapabilities?.supportsDispatcherSettings != true { hosts[hostID]?.dispatcherSettings = nil }
                 if newCapabilities?.supportsDispatcherPresence != true {
                     hosts[hostID]?.dispatcherPresence = nil
-                    hosts[hostID]?.dispatcherPresenceReceivedAt = nil
-                    hosts[hostID]?.dispatcherPresenceError = nil
                 }
                 hosts[hostID]?.terminal = Self.terminalSupport(newCapabilities)
                 if let dispatcher = newCapabilities?.dispatcher, newCapabilities?.supportsDispatcher == true {
@@ -2954,22 +2952,9 @@ import ClubhouseTransport
     private func applyDispatcherPresence(_ value: AnnexJSON?, hostID: String) {
         // The socket's first snapshot can beat the REST capability refresh. This is read-only data.
         guard !knownCapabilities.contains(hostID) || capabilities[hostID]?.supportsDispatcherPresence == true else { return }
-        guard let value else {
-            hosts[hostID]?.dispatcherPresence = nil
-            hosts[hostID]?.dispatcherPresenceReceivedAt = nil
-            hosts[hostID]?.dispatcherPresenceError = nil
-            return
-        }
-        do {
-            hosts[hostID]?.dispatcherPresence = try value.decode(CompanionDispatcherPresence.self)
-            hosts[hostID]?.dispatcherPresenceReceivedAt = Date()
-            hosts[hostID]?.dispatcherPresenceError = nil
-            applyReportedLastSeen(hosts[hostID]?.dispatcherPresence)
-        } catch {
-            hosts[hostID]?.dispatcherPresence = nil
-            hosts[hostID]?.dispatcherPresenceReceivedAt = nil
-            hosts[hostID]?.dispatcherPresenceError = "Dispatcher presence could not be read. Reconnect to refresh it."
-        }
+        let presence = value.flatMap { try? $0.decode(CompanionDispatcherPresence.self) }
+        hosts[hostID]?.dispatcherPresence = presence
+        applyReportedLastSeen(presence)
     }
 
     private func applyProjectLinks(_ payload: AnnexJSON, hostID: String) {

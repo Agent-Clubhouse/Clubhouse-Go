@@ -23,6 +23,5 @@ extension AnnexCapabilities {
         public let quotaStates: [String]?
         public let unknownReasons: [String]?
         public let quotaSources: [String]?
-        public var supportsPresets: Bool { version == 1 && modes.contains("preset") }
     }
 }

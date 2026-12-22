@@ -145,10 +145,6 @@ struct CompanionContentPresenter: Equatable {
     }
 }
 
-private struct CompanionContentPresenterKey: EnvironmentKey {
-    static let defaultValue: CompanionContentPresenter? = nil
-}
-
 /// Root-owned preview request so a sheet opened from Dispatcher chat survives
 /// `CompanionDispatcherPresentation`'s child `UIHostingController.rootView` updates (#1058).
 struct CompanionRootContentPreviewRequest: Identifiable {
@@ -185,10 +181,7 @@ struct CompanionRootContentPreviewAction: Equatable {
 }
 
 extension EnvironmentValues {
-    var companionContentPresenter: CompanionContentPresenter? {
-        get { self[CompanionContentPresenterKey.self] }
-        set { self[CompanionContentPresenterKey.self] = newValue }
-    }
+    @Entry var companionContentPresenter: CompanionContentPresenter? = nil
     /// Presents content previews at the root container instead of inside a child hosting controller (#1058).
     /// Modal sheets and covers clear this to nil so they present previews locally over themselves.
     @Entry var companionRootContentPreview: CompanionRootContentPreviewAction? = nil
@@ -1077,15 +1070,7 @@ private struct CompanionContentPage: View {
             guard !Task.isCancelled, loadID == id else { return }
             if value.kind == "image", value.mimeType != "image/svg+xml", let bytes = value.bytes {
                 guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),
-                      let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-                      let width = properties[kCGImagePropertyPixelWidth] as? Int,
-                      let height = properties[kCGImagePropertyPixelHeight] as? Int,
-                      width > 0, height > 0, width <= 64 * 1024 * 1024 / height,
-                      let bitmap = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                        kCGImageSourceCreateThumbnailFromImageAlways: true,
-                        kCGImageSourceThumbnailMaxPixelSize: 2048,
-                        kCGImageSourceCreateThumbnailWithTransform: true
-                      ] as CFDictionary) else { throw CompanionServiceError.unavailable("The image cannot be decoded safely.") }
+                      let bitmap = CompanionImageThumbnail.downsampled(source, maxPixelSize: 2048) else { throw CompanionServiceError.unavailable("The image cannot be decoded safely.") }
                 // Animated GIFs keep their frames (#1031), within CompanionAnimatedImage's memory bound, decoded off the main actor.
                 var animated: UIImage?
                 if CompanionAnimatedImage.isAnimated(bytes) {
@@ -1145,15 +1130,8 @@ struct CompanionMediaLoadProbe {
     var finished: @MainActor (Outcome) -> Void = { _ in }
 }
 
-private struct CompanionMediaLoadProbeKey: EnvironmentKey {
-    static let defaultValue: CompanionMediaLoadProbe? = nil
-}
-
 extension EnvironmentValues {
-    var companionMediaLoadProbe: CompanionMediaLoadProbe? {
-        get { self[CompanionMediaLoadProbeKey.self] }
-        set { self[CompanionMediaLoadProbeKey.self] = newValue }
-    }
+    @Entry var companionMediaLoadProbe: CompanionMediaLoadProbe? = nil
 }
 
 /// SwiftUI may retain State and defer its deinit after removal. Dismantling this player mount

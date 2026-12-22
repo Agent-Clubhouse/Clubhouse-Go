@@ -50,7 +50,6 @@
     "Annex/Annex/Companion/Domain/CompanionLargeCatalogFixture.swift",
     "Annex/Annex/Companion/Domain/CompanionLastSeen.swift",
     "Annex/Annex/Companion/Domain/CompanionLifecycle.swift",
-    "Annex/Annex/Companion/Domain/CompanionMachinePresentation.swift",
     "Annex/Annex/Companion/Domain/CompanionManagedHooks.swift",
     "Annex/Annex/Companion/Domain/CompanionMessageRouting.swift",
     "Annex/Annex/Companion/Domain/CompanionModels.swift",

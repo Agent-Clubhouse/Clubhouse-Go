@@ -466,11 +466,8 @@ struct CompanionProjectMachineChooser: View {
 }
 
 private func projectMachineDetail(_ host: CompanionHost) -> String {
-    let connection = host.connection
-    if connection == .offline { return host.connectionLabel() }
-    let blocked: Bool
-    if case .failed = connection { blocked = true } else { blocked = false }
-    return connection.presentation(linkBlocked: blocked).detail
+    guard case .failed = host.connection else { return host.connectionLabel() }
+    return "\(host.connection.label)\nCan't reach from this device"
 }
 
 /// A finished run: its mission, when it finished, and how it ended.
