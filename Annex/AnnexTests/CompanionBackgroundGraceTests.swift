@@ -243,6 +243,21 @@ private actor RecordingTransport: AnnexTransporting {
         XCTAssertEqual(count, 2, "Exactly one reconnect")
     }
 
+    func testAComputerWaitingToRetryIsTriedAtOnceOnReturn() async throws {
+        let harness = try await connected()
+        await harness.io.sockets[0].close()
+        try await eventually("a retry delay") { harness.runtime.store.hosts.first?.connection == .reconnecting }
+        harness.runtime.enterBackground()
+        try await Task.sleep(for: .milliseconds(100))
+        let away = await harness.io.sockets.count
+        XCTAssertEqual(away, 1, "Still waiting: the manual clock never moves, so the delay can't run out by itself")
+        harness.runtime.enterForeground()
+        try await eventually("a new connection") { harness.runtime.store.hosts.first?.connection == .connected }
+        await harness.runtime.lifecycle.settle()
+        let count = await harness.io.sockets.count
+        XCTAssertEqual(count, 2, "Exactly one reconnect")
+    }
+
     func testLeavingAgainDuringTheProbeStartsNoReconnect() async throws {
         let harness = try await connected()
         let socket = await harness.io.sockets[0]

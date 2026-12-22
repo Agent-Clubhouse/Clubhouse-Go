@@ -1773,24 +1773,26 @@ import ClubhouseTransport
         for id in Array(trailingStatusRefresh.keys) { armStatusRefresh(hostID: id) }
         onGraceTransition?(.began)
     }
-    /// The app came back inside the window. Each connection that was up is asked once whether it still answers, side by
-    /// side; only one that doesn't is replaced. A computer that was already reconnecting carries on by itself.
+    /// The app came back inside the window. Side by side, each connection that is up is asked once whether it still
+    /// answers and replaced only if it doesn't; a computer that isn't connected is tried again now, as after any return,
+    /// rather than waiting out its retry delay.
     func returnFromGrace() async {
         guard !Task.isCancelled, !isSuspended else { return }
         resumeStatusRefreshes()
         onGraceTransition?(.returned)
-        let probes = transports.keys.filter { !awaitsRoute(hostID: $0) }.map { id in
-            Task { [weak self] in _ = await self?.reconnectIfSilent(hostID: id) }
+        let returns = transports.keys.map { id in
+            Task { [weak self] in _ = await self?.reconnectUnlessAnswering(hostID: id) }
         }
         await withTaskCancellationHandler {
-            for probe in probes { await probe.value }
+            for host in returns { await host.value }
         } onCancel: {
-            for probe in probes { probe.cancel() }
+            for host in returns { host.cancel() }
         }
     }
-    private func reconnectIfSilent(hostID: String) async {
-        guard let transport = transports[hostID], let generation = eventGenerations[hostID] else { return }
-        guard await !transport.probeLiveness(timeout: .seconds(2)) else { return }
+    private func reconnectUnlessAnswering(hostID: String) async {
+        guard let transport = transports[hostID] else { return }
+        let generation = eventGenerations[hostID]
+        if !awaitsRoute(hostID: hostID), await transport.probeLiveness(timeout: .seconds(2)) { return }
         // Left again, or something newer already replaced this connection.
         guard !Task.isCancelled, !isSuspended, eventGenerations[hostID] == generation else { return }
         watchForStall(hostID: hostID)
