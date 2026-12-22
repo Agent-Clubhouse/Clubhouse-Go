@@ -400,8 +400,6 @@ struct CompanionContent: Sendable {
     var permitsScriptedHTML = true
     /// Kind `folder`: the desktop's listing from the chat-link route.
     var folder: CompanionFolderListing?
-    /// Canonical identity returned by the paired desktop's link route, never inferred on the phone.
-    var desktopPath: String?
     /// Present only after a declared ZIP-listing contract is validated.
     var zipListing: CompanionZIPListing?
 

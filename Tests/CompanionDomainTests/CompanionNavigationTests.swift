@@ -359,9 +359,11 @@ import ClubhouseTransport
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
         defaults.set("dispatcher", forKey: "companion.startScreen")
+        defaults.set(Data("[]".utf8), forKey: "companion.htmlRemoteGrants.v1")
         let preferences = CompanionPreferences(defaults: defaults)
         #expect(preferences.lastTab == .home && preferences.dispatcherDesktops == nil)
         #expect(defaults.object(forKey: "companion.startScreen") == nil)
+        #expect(defaults.object(forKey: "companion.htmlRemoteGrants.v1") == nil)
         preferences.dispatcherDesktops = [try #require(CompanionDispatcherDesktop(host: host()))]
         for tab in CompanionTab.allCases {
             preferences.lastTab = tab

@@ -79,10 +79,9 @@ extension CompanionContentReference {
         switch try await resolve(href) {
         case .file(let path, let name, let kind, let size):
             if let maximumFileBytes, let size, size > maximumFileBytes {
-                return .init(kind: kind, name: name, size: size, tooLarge: true, desktopPath: path)
+                return .init(kind: kind, name: name, size: size, tooLarge: true)
             }
             var content = try await load(.file(path))
-            content.desktopPath = path
             if content.size == nil { content.size = size.flatMap { $0 >= 0 ? $0 : nil } }
             return content
         case .directory(let listing): return .init(kind: "folder", name: listing.name, folder: listing)

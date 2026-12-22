@@ -7,12 +7,12 @@ import WebKit
     private var webView: WKWebView?
     private var loadProbe: CompanionHTMLNativeLoadProbe?
     override func tearDown() { coordinator?.retire(); coordinator = nil; webView = nil; loadProbe = nil; super.tearDown() }
-    private func start(_ source: String, remote: Bool = false, stopped: @escaping @MainActor (String) -> Void = { _ in }) -> WKWebView {
+    private func start(_ source: String, stopped: @escaping @MainActor (String) -> Void = { _ in }) -> WKWebView {
         let coordinator = CompanionHTMLSandbox.Coordinator(stopped: stopped)
         let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator)
         self.coordinator = coordinator; webView = view
         loadProbe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator)
-        coordinator.update(source: source, remote: remote)
+        coordinator.update(source: source)
         return view
     }
     private func waitUntil(_ predicate: @escaping @MainActor () async -> Bool, timeout: TimeInterval = 4) async -> Bool {
@@ -24,14 +24,12 @@ import WebKit
         return false
     }
     func testNativeRuleCompilerAcceptsEveryEffectiveConfiguration() async throws {
-        for remote in [false, true] {
-            let identifier = "companion-native-rule-regression-" + UUID().uuidString
-            defer { WKContentRuleListStore.default().removeContentRuleList(forIdentifier: identifier) { _ in } }
-            let url = URL(string: "clubhouse-html-preview://native-rule-test/document")!
-            let list = try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: identifier,
-                encodedContentRuleList: CompanionHTMLPreviewPolicy.rules(remote: remote, documentURL: url))
-            XCTAssertNotNil(list)
-        }
+        let identifier = "companion-native-rule-regression-" + UUID().uuidString
+        defer { WKContentRuleListStore.default().removeContentRuleList(forIdentifier: identifier) { _ in } }
+        let url = URL(string: "clubhouse-html-preview://native-rule-test/document")!
+        let list = try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: identifier,
+            encodedContentRuleList: CompanionHTMLPreviewPolicy.rules(documentURL: url))
+        XCTAssertNotNil(list)
     }
     func testRealRuleCompileFailureRetiresWithoutLoadingAnyDocument() async throws {
         var reason: String?
@@ -43,7 +41,7 @@ import WebKit
         })
         self.coordinator = coordinator
         let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator); self.webView = view
-        coordinator.update(source: "<script>throw new Error('must never load')</script>", remote: true)
+        coordinator.update(source: "<script>throw new Error('must never load')</script>")
         await fulfillment(of: [stopped], timeout: 15)
         XCTAssertTrue(coordinator.retired && reason != nil)
         XCTAssertTrue(reason?.contains("isolation could not be configured") == true)
@@ -138,46 +136,42 @@ import WebKit
     func testBusyLoopRetiresFromNativeWatchdogAndReleasesGuest() async throws {
         // The window below and the stop reason's "5 seconds" both rely on this constant.
         XCTAssertEqual(CompanionHTMLPreviewPolicy.watchdogSeconds, 5)
-        for remote in [false, true] {
-            let stopped = expectation(description: "Native watchdog retires the runaway view, remote=\(remote)")
-            let started = ContinuousClock.now
-            let retiredAt = WatchdogRetireInstant()
-            _ = start(CompanionHTMLTestFixtures.sources["busy-loop.html"]!, remote: remote) { reason in
-                retiredAt.at = retiredAt.at ?? ContinuousClock.now
-                XCTAssertTrue(reason.contains("5 seconds")); self.webView = nil; stopped.fulfill()
-            }
-            let probe = try XCTUnwrap(loadProbe)
-            try await probe.waitForCommit(requireActive: false)
-            await fulfillment(of: [stopped], timeout: 8)
-            // The product's claim: the watchdog armed at native commit retires an unresponsive guest after 5 s.
-            // Setup and WebKit process launch before the commit are not part of it, so they are only logged.
-            let committedAt = try XCTUnwrap(probe.committedAt), retired = try XCTUnwrap(retiredAt.at)
-            let retireSeconds = (retired - committedAt) / .seconds(1)
-            print("HTML_WATCHDOG remote=\(remote) setupMS=\(Int((committedAt - started) / .milliseconds(1))) commitToRetireMS=\(Int(retireSeconds * 1_000))")
-            XCTAssertGreaterThanOrEqual(retireSeconds, 4.9, "The watchdog must not retire a guest before its 5 s response window")
-            XCTAssertLessThan(retireSeconds, 6.5, "The watchdog armed at commit must retire the busy guest promptly after 5 s")
-            XCTAssertTrue(coordinator?.retired == true)
-            XCTAssertNil(coordinator?.document.data)
-            coordinator = nil; webView = nil
+        let stopped = expectation(description: "Native watchdog retires the runaway view")
+        let started = ContinuousClock.now
+        let retiredAt = WatchdogRetireInstant()
+        _ = start(CompanionHTMLTestFixtures.sources["busy-loop.html"]!) { reason in
+            retiredAt.at = retiredAt.at ?? ContinuousClock.now
+            XCTAssertTrue(reason.contains("5 seconds")); self.webView = nil; stopped.fulfill()
         }
+        let probe = try XCTUnwrap(loadProbe)
+        try await probe.waitForCommit(requireActive: false)
+        await fulfillment(of: [stopped], timeout: 8)
+        // The product's claim: the watchdog armed at native commit retires an unresponsive guest after 5 s.
+        // Setup and WebKit process launch before the commit are not part of it, so they are only logged.
+        let committedAt = try XCTUnwrap(probe.committedAt), retired = try XCTUnwrap(retiredAt.at)
+        let retireSeconds = (retired - committedAt) / .seconds(1)
+        print("HTML_WATCHDOG setupMS=\(Int((committedAt - started) / .milliseconds(1))) commitToRetireMS=\(Int(retireSeconds * 1_000))")
+        XCTAssertGreaterThanOrEqual(retireSeconds, 4.9, "The watchdog must not retire a guest before its 5 s response window")
+        XCTAssertLessThan(retireSeconds, 6.5, "The watchdog armed at commit must retire the busy guest promptly after 5 s")
+        XCTAssertTrue(coordinator?.retired == true)
+        XCTAssertNil(coordinator?.document.data)
+        coordinator = nil; webView = nil
     }
 
     func testPublishedNonBudgetHostileFixturesCannotLeaveTheAdmittedDocument() async throws {
         let fixtures = ["escape-origin", "meta-refresh", "base-href", "nested-srcdoc", "data-navigation", "blob-navigation", "form-action", "dns-prefetch", "webrtc", "window-open-top"]
-        for remote in [false, true] {
-            for name in fixtures {
-                coordinator?.retire(); coordinator = nil; webView = nil
-                let source = try XCTUnwrap(CompanionHTMLTestFixtures.sources[name + ".html"])
-                let view = start(source, remote: remote) { reason in XCTFail("\(name), remote=\(remote): \(reason)") }
-                let probe = try XCTUnwrap(loadProbe)
-                try await probe.waitForFinish()
-                XCTAssertTrue(coordinator?.document.served == true, "\(name) never reached the WebKit document handler")
-                try await Task.sleep(for: .milliseconds(600))
-                XCTAssertEqual(view.url, coordinator?.document.url, "\(name) navigated out of its admitted document")
-                XCTAssertFalse(coordinator?.retired == true, "\(name) unexpectedly retired its preview")
-                XCTAssertEqual(probe.finishCount, 1, "\(name) committed a subsequent document")
-                // Native URL/delegate state is checked here. Page data-* markers are never a security assertion.
-            }
+        for name in fixtures {
+            coordinator?.retire(); coordinator = nil; webView = nil
+            let source = try XCTUnwrap(CompanionHTMLTestFixtures.sources[name + ".html"])
+            let view = start(source) { reason in XCTFail("\(name): \(reason)") }
+            let probe = try XCTUnwrap(loadProbe)
+            try await probe.waitForFinish()
+            XCTAssertTrue(coordinator?.document.served == true, "\(name) never reached the WebKit document handler")
+            try await Task.sleep(for: .milliseconds(600))
+            XCTAssertEqual(view.url, coordinator?.document.url, "\(name) navigated out of its admitted document")
+            XCTAssertFalse(coordinator?.retired == true, "\(name) unexpectedly retired its preview")
+            XCTAssertEqual(probe.finishCount, 1, "\(name) committed a subsequent document")
+            // Native URL/delegate state is checked here. Page data-* markers are never a security assertion.
         }
     }
     func testFreshDataStoreAndNativeProcessLossRetainSourceReason() async throws {

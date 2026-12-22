@@ -27,7 +27,7 @@ import WebKit
         window.rootViewController = host; window.makeKeyAndVisible()
         closeWindow = { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
         loadProbe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator)
-        coordinator.update(source: source, remote: false)
+        coordinator.update(source: source)
         try await loadProbe?.waitForFinish()
         return view
     }
