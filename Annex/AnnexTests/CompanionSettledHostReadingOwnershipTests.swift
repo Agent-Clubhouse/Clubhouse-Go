@@ -732,7 +732,7 @@ import ClubhouseTransport
         }
         CompanionReadingRestoreProbe.deliver = { _, _, _, phaseChanged in
             drivePhase = phaseChanged
-            let anchor = findTouchAnchor(in: window)
+            let anchor = self.findTouchAnchor(in: window)
             XCTAssertNotNil(anchor)
             anchor?.touchBegan(at: CGPoint(x: 10, y: 10))
             return false
