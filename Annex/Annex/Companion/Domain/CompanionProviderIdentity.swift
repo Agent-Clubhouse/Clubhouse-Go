@@ -18,7 +18,11 @@ nonisolated enum CompanionProviderIdentity {
 nonisolated enum CompanionSessionHistorySupport: String, Sendable, Equatable { case supported, unsupported }
 
 extension CompanionAgent {
-    var nativeSessionHistoryUnavailable: Bool { sessionHistory == .unsupported }
+    var nativeSessionHistoryUnavailable: Bool {
+        if let sessionHistory { return sessionHistory == .unsupported }
+        // The desktop doesn't send `sessionHistory` for quick agents.
+        return orchestrator == "antigravity-cli"
+    }
     var nativeSessionHistoryMessage: String? {
         guard nativeSessionHistoryUnavailable else { return nil }
         return "Native session history is unavailable for \(CompanionProviderIdentity.label(orchestrator ?? "this provider")). Clubhouse chat records are shown here instead."
