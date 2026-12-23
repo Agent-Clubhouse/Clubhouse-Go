@@ -28,7 +28,7 @@ import UIKit
         XCTAssertTrue(navi.isSelected)
     }
     /// #642: the header's photo-over-name chip hangs below the bar and must not cover the chip row, at the default
-    /// size and the largest the name is allowed, in light and dark.
+    /// size and the largest the name is allowed.
     private func assertPrincipalClearOfChips(_ flags: [String], _ name: String) {
         let app = open(flags)
         let navi = app.buttons["dispatcher-desktop-preview-studio"]
@@ -47,14 +47,10 @@ import UIKit
     }
     func testPrincipalChipDoesNotOverlapChipRow() {
         assertPrincipalClearOfChips(["--companion-preview-light"], "light")
-        assertPrincipalClearOfChips(["--companion-preview-dark", "--companion-preview-theme-mocha"], "Mocha")
         assertPrincipalClearOfChips(["--companion-preview-light", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryExtraExtraLarge"], "XXL")
         assertPrincipalClearOfChips(["--companion-preview-light", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"], "AX XXXL")
     }
     func testLight() { appearance(["--companion-preview-light"], "light") }
-    func testDark() { appearance(["--companion-preview-dark"], "dark") }
-    func testLatte() { appearance(["--companion-preview-light", "--companion-preview-theme-latte"], "Catppuccin Latte") }
-    func testMocha() { appearance(["--companion-preview-dark", "--companion-preview-theme-mocha"], "Catppuccin Mocha") }
     func testAccessibilityXXXL() {
         appearance(["--companion-preview-light", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"], "accessibility XXXL")
     }

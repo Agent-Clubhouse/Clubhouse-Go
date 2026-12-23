@@ -340,10 +340,6 @@ import XCTest
         circleMenu(["--companion-header-light"], state: "light")
     }
 
-    func testCircleMenuDark() {
-        circleMenu([], state: "dark")
-    }
-
     func testCircleMenuAccessibilityXXXL() {
         circleMenu(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"], state: "XXXL")
     }

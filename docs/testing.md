@@ -140,6 +140,11 @@ cards only, so it doesn't replace them.
   the tab bar, and Search.
 - The Home agent menu: Dark at the default size and Light at accessibility XXXL.
 - The combined active list and quiet fold: Dark.
+- Dark, Latte and Mocha for: Dispatcher chips, the Dispatcher chooser at launch, the Latest button, the linked project
+  menu, Settings, and the toolbars. The chat header's gap above the chips in Mocha.
+- Chat controls menu, and Plan limits with and without projections: Dark.
+- The working line through tool changes: Dark at the default size, Light at accessibility XXXL. With an image attached at
+  XXXL: Dark.
 - Routed-message folds: the second part's own fold, scrolling the row away and back, and an expanded row surviving
   navigation. `CompanionRoutedFoldPersistenceTests` covers these at the Store level.
 

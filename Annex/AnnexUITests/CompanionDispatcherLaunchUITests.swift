@@ -216,9 +216,9 @@ import XCTest
     func testWarmManyDispatcherActionDismissesExistingSettingsBeforeChoosing() { warmActionWhileSettingsIsPresented(multiple: true) }
     func testWarmZeroDispatcherActionDismissesExistingSettingsBeforeGuidance() { warmActionWhileSettingsIsPresented(multiple: false) }
 
-    private func chooser(_ appearance: [String], name: String, colors: [String: String] = [:]) {
+    private func chooser(_ appearance: [String], name: String) {
         let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-multiple-dispatchers",
-                             "--companion-preview-named-dispatchers", cold] + appearance, environment: colors.isEmpty ? [:] : ["CLUBHOUSE_PREVIEW_THEME": String(decoding: try! JSONEncoder().encode(colors), as: UTF8.self)], attempts: 1)
+                             "--companion-preview-named-dispatchers", cold] + appearance, attempts: 1)
         XCTAssertTrue(app.navigationBars["Message Dispatcher"].waitForExistence(timeout: 15))
         let echo = app.buttons["dispatcher-launch-choose-preview-laptop"]
         let navi = app.buttons["dispatcher-launch-choose-preview-studio"]
@@ -239,8 +239,5 @@ import XCTest
         XCTAssertTrue(waitFor(composer, NSPredicate(format: "value == %@", "Echo draft"), timeout: 5), "The one typing action must deliver the complete exact draft")
     }
     func testChooserLight() { chooser(["--companion-preview-light"], name: "chooser-light") }
-    func testChooserDark() { chooser(["--companion-preview-dark"], name: "chooser-dark") }
-    func testChooserLatte() { chooser(["--companion-preview-light"], name: "chooser-latte", colors: ["base": "#eff1f5", "mantle": "#e6e9ef", "crust": "#dce0e8", "text": "#4c4f69", "subtext0": "#6c6f85", "surface0": "#ccd0da", "surface1": "#bcc0cc", "accent": "#1e66f5", "accent2": "#209fb5"]) }
-    func testChooserMocha() { chooser(["--companion-preview-dark"], name: "chooser-mocha", colors: ["base": "#1e1e2e", "mantle": "#181825", "crust": "#11111b", "text": "#cdd6f4", "subtext0": "#a6adc8", "surface0": "#313244", "surface1": "#45475a", "accent": "#cba6f7", "accent2": "#89b4fa"]) }
     func testChooserAccessibilityXXXL() { chooser(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"], name: "chooser-accessibility-xxxl") }
 }

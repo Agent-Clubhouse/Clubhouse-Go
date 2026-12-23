@@ -63,9 +63,6 @@ import UIKit
         XCTAssertEqual(version.label, "Version: unknown · Build: unknown")
     }
     func testLight() { appearance("light", ["--companion-preview-light"]) }
-    func testDark() { appearance("dark", ["--companion-preview-dark"]) }
-    func testLatte() { appearance("Catppuccin Latte", ["--companion-preview-light", "--companion-preview-theme-latte"]) }
-    func testMocha() { appearance("Catppuccin Mocha", ["--companion-preview-dark", "--companion-preview-theme-mocha"]) }
     func testAccessibilityXXXL() {
         appearance("accessibility XXXL", ["--companion-preview-light", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
     }

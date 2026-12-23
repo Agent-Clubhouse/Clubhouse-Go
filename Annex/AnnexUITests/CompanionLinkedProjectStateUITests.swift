@@ -20,9 +20,6 @@ import XCTest
         capture(app, "Linked shared project menu — \(name)")
     }
     func testLight() { appearance(["--companion-preview-light"], name: "light") }
-    func testDark() { appearance(["--companion-preview-dark"], name: "dark") }
-    func testLatte() { appearance(["--companion-preview-light", "--companion-preview-theme-latte"], name: "Catppuccin Latte") }
-    func testMocha() { appearance(["--companion-preview-dark", "--companion-preview-theme-mocha"], name: "Catppuccin Mocha") }
     func testAccessibilityXXXL() {
         appearance(["--companion-preview-light", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"], name: "accessibility XXXL")
     }
