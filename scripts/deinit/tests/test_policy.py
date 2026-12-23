@@ -1,8 +1,11 @@
 import importlib.util
 import json
+import os
 import pathlib
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -42,6 +45,14 @@ class PolicyTests(unittest.TestCase):
     def test_a_reviewed_policy_passes(self):
         self.assertEqual(self.errors(), [])
         self.assertEqual(check.binary_errors(self.policy, {'Screen'}), [])
+
+    def test_a_symbol_name_that_is_not_utf8_does_not_stop_the_check(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tool = pathlib.Path(folder, 'xcrun')   # nm prints a raw byte, swift-demangle passes its input on
+            tool.write_text("#!/bin/sh\n[ \"$1\" = nm ] && printf '__TtC\\220Once\\nClubhouseGo.Screen.__isolated_deallocating_deinit\\n' || cat\n")
+            tool.chmod(0o755)
+            with mock.patch.dict(os.environ, {'PATH': f'{folder}:{os.environ["PATH"]}'}):
+                self.assertEqual(check.isolated_classes('app'), {'Screen'})
 
     def test_a_changed_property_fails_and_shows_what_to_review(self):
         now = {'properties': {'flag': 'Bool', 'layer': 'CALayer ?'}}

@@ -67,7 +67,8 @@ def source_errors(policy, surfaces, read):
 
 
 def isolated_classes(binary):
-    symbols = subprocess.check_output(['xcrun', 'nm', '-j', str(binary)], text=True)
+    # A few symbol names hold raw bytes that aren't UTF-8 (#1088). No deinit name does.
+    symbols = subprocess.check_output(['xcrun', 'nm', '-j', str(binary)], text=True, errors='replace')
     demangled = subprocess.check_output(['xcrun', 'swift-demangle'], input=symbols, text=True)
     isolated = set()
     for line in demangled.splitlines():
