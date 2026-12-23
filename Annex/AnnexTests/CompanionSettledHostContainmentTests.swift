@@ -1061,7 +1061,7 @@ import ClubhouseTransport
         XCTAssertNotNil(bookmark.viewport.frames["message:ts-30"])
 
         func findTextView(in view: UIView) -> UITextView? {
-            (view as? UITextView) ?? view.subviews.lazy.compactMap(findTextView(in:)).first
+            (view as? UITextView) ?? view.subviews.firstNonNil(findTextView(in:))
         }
         let editor = try XCTUnwrap(findTextView(in: window))
 

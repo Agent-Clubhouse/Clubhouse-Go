@@ -751,7 +751,7 @@ import ClubhouseTransport
         }
 
         func list(in view: UIView) -> UICollectionView? {
-            (view as? UICollectionView) ?? view.subviews.lazy.compactMap { self.list(in: $0) }.first
+            (view as? UICollectionView) ?? view.subviews.firstNonNil { self.list(in: $0) }
         }
 
         func waitForRenderedText(_ expected: String, excluding excluded: String? = nil) async throws -> String {

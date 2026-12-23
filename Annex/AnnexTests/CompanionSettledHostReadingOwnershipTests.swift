@@ -353,7 +353,7 @@ import ClubhouseTransport
         // User touches and drags down to offset 420 while height lags.
         func findTouchAnchor(in view: UIView) -> CompanionReadingTouchObserver.Anchor? {
             if let anchor = view as? CompanionReadingTouchObserver.Anchor { return anchor }
-            return view.subviews.lazy.compactMap(findTouchAnchor).first
+            return view.subviews.firstNonNil(findTouchAnchor)
         }
         let touchAnchor = try XCTUnwrap(findTouchAnchor(in: window))
         touchAnchor.touchBegan(at: CGPoint(x: touchAnchor.bounds.midX, y: touchAnchor.bounds.midY))
@@ -417,7 +417,7 @@ import ClubhouseTransport
 
         func findTouchAnchor(in view: UIView) -> CompanionReadingTouchObserver.Anchor? {
             if let anchor = view as? CompanionReadingTouchObserver.Anchor { return anchor }
-            return view.subviews.lazy.compactMap(findTouchAnchor).first
+            return view.subviews.firstNonNil(findTouchAnchor)
         }
 
         let bookmark = store.readingBookmark(for: target)

@@ -38,7 +38,7 @@ import os
 
     private func findInput(in view: UIView) -> UIView? {
         if view is UITextField || view is UITextView { return view }
-        return view.subviews.lazy.compactMap { self.findInput(in: $0) }.first
+        return view.subviews.firstNonNil { self.findInput(in: $0) }
     }
 
     func testBlockedStdoutNeverDelaysWakeDiagnosticProducers() async throws {

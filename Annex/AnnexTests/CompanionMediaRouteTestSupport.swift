@@ -92,7 +92,7 @@ import ObjectiveC
     static func displayedAnimationColors(in window: UIWindow, negativeControlHoldImage: Bool = false) async throws -> [Int?] {
         func animation(in view: UIView) -> CompanionAnimatedImageUIView? {
             if let animation = view as? CompanionAnimatedImageUIView { return animation }
-            return view.subviews.lazy.compactMap { animation(in: $0) }.first
+            return view.subviews.firstNonNil { animation(in: $0) }
         }
         let ready = await waitUntil {
             guard let view = animation(in: window) else { return false }

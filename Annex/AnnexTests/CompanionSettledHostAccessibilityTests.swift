@@ -647,7 +647,7 @@ import ClubhouseTransport
         func findSettledVC(_ vc: UIViewController?) -> CompanionSettledHostViewController? {
             guard let vc else { return nil }
             if let settled = vc as? CompanionSettledHostViewController { return settled }
-            return vc.children.lazy.compactMap(findSettledVC).first
+            return vc.children.firstNonNil(findSettledVC)
         }
 
         let bookmark = store.readingBookmark(for: target)
@@ -817,7 +817,7 @@ import ClubhouseTransport
         func findSettledVC(_ vc: UIViewController?) -> CompanionSettledHostViewController? {
             guard let vc else { return nil }
             if let settled = vc as? CompanionSettledHostViewController { return settled }
-            return vc.children.lazy.compactMap(findSettledVC).first
+            return vc.children.firstNonNil(findSettledVC)
         }
 
         let bookmark = store.readingBookmark(for: target)
@@ -939,7 +939,7 @@ import ClubhouseTransport
         func findSettledVC(_ vc: UIViewController?) -> CompanionSettledHostViewController? {
             guard let vc else { return nil }
             if let settled = vc as? CompanionSettledHostViewController { return settled }
-            return vc.children.lazy.compactMap(findSettledVC).first
+            return vc.children.firstNonNil(findSettledVC)
         }
 
         func makeItems(prefix: String) -> [CompanionTimelineItem] {

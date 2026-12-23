@@ -59,7 +59,7 @@ import UIKit
 
     private func transcript(_ view: UIView) -> UIScrollView? {
         if let scroll = view as? UIScrollView, scroll.bounds.width > 300, scroll.contentSize.height > scroll.bounds.height { return scroll }
-        return view.subviews.lazy.compactMap(transcript).first
+        return view.subviews.firstNonNil(transcript)
     }
     /// Keep the window's root stable. Replacing a visible root while NavigationStack is
     /// appearing leaves UIKit transitions in flight and can change its native scroll offset later.

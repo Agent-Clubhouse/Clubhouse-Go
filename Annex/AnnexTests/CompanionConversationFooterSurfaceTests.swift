@@ -30,7 +30,7 @@ import SwiftUI
         controller.view.layoutIfNeeded()
 
         func find(_ view: UIView) -> UITextView? {
-            (view as? UITextView) ?? view.subviews.lazy.compactMap(find).first
+            (view as? UITextView) ?? view.subviews.firstNonNil(find)
         }
         func scrollViews(_ view: UIView) -> [UIScrollView] {
             ((view as? UIScrollView).map { $0 is UITextView ? [] : [$0] } ?? []) + view.subviews.flatMap(scrollViews)

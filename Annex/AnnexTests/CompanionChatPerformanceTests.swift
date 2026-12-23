@@ -35,7 +35,10 @@ import ClubhouseTransport
         XCTAssertEqual(viewport?.messageCount, 128)
         XCTAssertEqual(viewport?.visibleRows, 3)
         XCTAssertEqual(viewport?.laidOutRows, 4)
-        XCTAssertTrue(source.snapshot().records.isEmpty, "Input and geometry must not allocate per-event spans")
+        // Work left over from an earlier test may record its own spans in the shared source.
+        let spans = source.snapshot().records.map(\.operation)
+        XCTAssertTrue(Set(spans).isDisjoint(with: [.composerEditTurnDelay, .typingConversationBody, .chatViewport]),
+                      "Input and geometry must not allocate per-event spans: \(spans)")
     }
 
     func testOneNativeEditCountsOnceEvenWhenSwiftUIRepeatsTheBindingSetter() async throws {
@@ -53,7 +56,7 @@ import ClubhouseTransport
         defer { window.isHidden = true; window.rootViewController = nil; source.setEnabled(false) }
         try await Task.sleep(for: .milliseconds(300))
         func input(in view: UIView) -> UITextView? {
-            (view as? UITextView) ?? view.subviews.lazy.compactMap { input(in: $0) }.first
+            (view as? UITextView) ?? view.subviews.firstNonNil { input(in: $0) }
         }
         let editor = try XCTUnwrap(input(in: window))
         XCTAssertTrue(editor.becomeFirstResponder())

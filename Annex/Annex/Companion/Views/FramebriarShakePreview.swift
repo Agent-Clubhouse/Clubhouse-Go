@@ -197,7 +197,9 @@ struct FramebriarShakePreview: View {
     private func activateMenuWithoutTouch() {
         func find(_ view: UIView) -> UIView? {
             if view.accessibilityIdentifier == "fixture-feedback-menu" { return view }
-            return view.subviews.lazy.compactMap(find).first
+            // Not `lazy.compactMap(find).first`: that runs `find` twice at every level.
+            for child in view.subviews { if let match = find(child) { return match } }
+            return nil
         }
         if let window = CompanionFeedbackPresenter.keyWindow(), let control = find(window) as? UIControl {
             control.sendActions(for: .menuActionTriggered)
