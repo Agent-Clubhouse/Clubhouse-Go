@@ -250,7 +250,7 @@ struct CompanionImageThumbnail: View {
     @Environment(\.companionPalette) private var palette
 
     private nonisolated static func sha256Hex(of data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        SHA256.hash(data: data).lowercaseHex
     }
 
     private nonisolated static func contentCacheKey(pixelSize: Int, byteCount: Int, digestHex: String) -> NSString {

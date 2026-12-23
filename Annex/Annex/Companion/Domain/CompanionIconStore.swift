@@ -7,7 +7,7 @@ import ClubhouseTransport
 #endif
 
 nonisolated extension CompanionIconReference {
-    static func digest(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+    static func digest(_ data: Data) -> String { SHA256.hash(data: data).lowercaseHex }
     static func inline(host: String, kind: Kind, id: String, data: Data) -> Self {
         .init(host: host, kind: kind, id: id, version: digest(data))
     }
