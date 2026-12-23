@@ -71,7 +71,8 @@ import Testing
         // Narrow .tool update scans only the single completed tool, never the 250/1,000 existing completed tools (#1247 + #1241).
         #expect(small.completedToolPathScans == 1)
         #expect(large.completedToolPathScans == 1)
-        // The chat's header summary keeps everything one tool can't change, so no update reads the history again.
+        // The chat's header summary keeps everything one tool can't change. Finding the current tool still looks back
+        // through this turn, which isn't counted here.
         #expect(small.items == 0 && large.items == 0)
     }
 
