@@ -213,7 +213,7 @@ private func savedPairing(_ desktop: Desktop, alias: String = "Saved") async thr
     let saved = MemoryAnnexPairingStore()
     let credentials = MemoryAnnexCredentialStore()
     let existing = try await savedPairing(desktop)
-    try await saved.save(existing)
+    await saved.save(existing)
     let registry = AnnexTransportRegistry(credentials: credentials, pairings: saved, pairingIO: { _, _ in io })
     let restored = try #require(try await registry.restoreSaved().first)
     let decision = AnnexPairingConfirmation(hostID: desktop.host.hostID, certificatePin: desktop.host.certificatePin, routes: [desktop.host.endpoint])

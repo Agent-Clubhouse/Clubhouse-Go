@@ -1,6 +1,5 @@
 import XCTest
 import SwiftUI
-import Vision
 @testable import ClubhouseGo
 
 @MainActor final class CompanionNeedsYouActionsLayoutTests: XCTestCase {
@@ -48,19 +47,13 @@ import Vision
         window.layoutIfNeeded()
         hosting.view.layoutIfNeeded()
 
-        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-        }
+        let image = window.render()
         let attachment = XCTAttachment(image: image)
         attachment.name = attachmentName
         attachment.lifetime = .keepAlways
         add(attachment)
 
-        let cgImage = try XCTUnwrap(image.cgImage)
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        try VNImageRequestHandler(cgImage: cgImage).perform([request])
-        let text = (request.results?.compactMap { $0.topCandidates(1).first?.string } ?? []).joined(separator: " ")
+        let text = try ScreenText.joined(in: image)
         return (fitted, text)
     }
 

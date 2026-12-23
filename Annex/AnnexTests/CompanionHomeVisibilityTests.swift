@@ -1,6 +1,5 @@
 import XCTest
 import SwiftUI
-import Vision
 import ClubhouseTransport
 @testable import ClubhouseGo
 
@@ -353,6 +352,11 @@ import ClubhouseTransport
         XCTAssertEqual(fixture.counts[.layout], fixture.counts[.content])
     }
 
+    /// Vision reads the separator dot as • or ·, and sometimes drops the space beside it.
+    private func spacingDots(_ text: String) -> String {
+        text.replacingOccurrences(of: #"\s*[•·]\s*"#, with: " · ", options: .regularExpression)
+    }
+
     func testVisibleHomeDecisionProjectionStaysFreshWithoutFollowingTranscriptChunks() async throws {
         let fixture = try Fixture()
         defer { fixture.close() }
@@ -372,7 +376,7 @@ import ClubhouseTransport
         assertSeedRetained()
         try await fixture.mount()
         let initialText = try await fixture.waitForRenderedText("Edit", excluding: "Needs permission to use")
-        XCTAssertTrue(initialText.replacingOccurrences(of: "•", with: "·").contains("Needs permission · Edit"), "Home must show the actual pending approval")
+        XCTAssertTrue(spacingDots(initialText).contains("Needs permission · Edit"), "Home must show the actual pending approval")
         assertSeedRetained()
         try await fixture.waitForVisibleWorkToSettle()
         let kinds: Set<CompanionHomeBuildProbe.Kind> = [.owner, .contentInputs, .content, .layout, .header]
@@ -413,7 +417,7 @@ import ClubhouseTransport
         approval.toolName = "Shell"
         fixture.store.apply(.upsert(target, .approval(approval), sequence: nil))
         let changedText = try await fixture.waitForRenderedText("Shell", excluding: "Needs permission to use")
-        XCTAssertTrue(changedText.replacingOccurrences(of: "•", with: "·").contains("Needs permission · Shell"), "Decision metadata must refresh without a host report")
+        XCTAssertTrue(spacingDots(changedText).contains("Needs permission · Shell"), "Decision metadata must refresh without a host report")
         approval.resolution = .denied
         fixture.store.apply(.upsert(target, .approval(approval), sequence: nil))
         let question = CompanionQuestion(id: "home-question", prompts: [.init(id: "prompt", text: "Generated question",
@@ -759,7 +763,9 @@ import ClubhouseTransport
             var text = ""
             var lastImage: UIImage?
             repeat {
-                (text, lastImage) = try renderedFrame()
+                let image = window.render()
+                lastImage = image
+                text = try ScreenText.joined(in: image)
                 if text.contains(expected), excluded.map({ !text.contains($0) }) ?? true { break }
                 try await turn()
                 try await Task.sleep(for: .milliseconds(20)) // Pixel readiness only; never repeats an action.
@@ -779,20 +785,10 @@ import ClubhouseTransport
             return text
         }
 
-        func renderedText() throws -> String { try renderedFrame().0 }
-
-        private func renderedFrame() throws -> (String, UIImage) {
-            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
-            let request = VNRecognizeTextRequest()
-            request.recognitionLevel = .accurate
-            try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([request])
-            let text = (request.results?.compactMap { $0.topCandidates(1).first?.string } ?? []).joined(separator: " ")
-            return (text, image)
-        }
+        func renderedText() throws -> String { try ScreenText.joined(in: window.render()) }
 
         func capture(_ name: String) {
-            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
-            let attachment = XCTAttachment(image: image); attachment.name = name; attachment.lifetime = .keepAlways
+            let attachment = XCTAttachment(image: window.render()); attachment.name = name; attachment.lifetime = .keepAlways
             XCTContext.runActivity(named: name) { $0.add(attachment) }
         }
 
@@ -861,39 +857,37 @@ import ClubhouseTransport
     /// the earlier positive control make the empty-environment case non-vacuous.
     func assertRenderedItems(_ expected: [String], file: StaticString = #filePath, line: UInt = #line) async throws {
         let deadline = Date().addingTimeInterval(5)
-        var text = "", actual: [String] = []
+        var image: UIImage, text = "", actual: [String] = []
         repeat {
             window.layoutIfNeeded()
-            text = try renderedText()
+            image = window.render()
+            text = try renderedText(in: image)
             actual = allItems.filter { text.contains($0) }.sorted {
                 text.range(of: $0)!.lowerBound < text.range(of: $1)!.lowerBound
             }
             if text.contains("Mounted agent menu"), actual == expected { break }
             try await Task.sleep(for: .milliseconds(20))
         } while Date() < deadline
-        capture("Actual menu OCR — " + (expected.isEmpty ? "no inherited actions" : expected.joined(separator: ", ")))
+        attach(image, "Actual menu — " + (expected.isEmpty ? "no inherited actions" : expected.joined(separator: ", ")), text: text)
         XCTAssertTrue(text.contains("Mounted agent menu"), "The hosted surface rendered", file: file, line: line)
         XCTAssertEqual(actual, expected, "The actual menu child renders the full expected labels in order", file: file, line: line)
     }
 
-    private func pixels() -> UIImage {
-        UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+    /// The painted lines from top to bottom.
+    private func renderedText(in image: UIImage) throws -> String {
+        try ScreenText.read(XCTUnwrap(image.cgImage)).sorted { $0.box.midY > $1.box.midY }.map(\.text).joined(separator: "\n")
+    }
+
+    func capture(_ name: String) { attach(window.render(), name) }
+
+    private func attach(_ image: UIImage, _ name: String, text: String? = nil) {
+        let pixels = XCTAttachment(image: image); pixels.name = name; pixels.lifetime = .keepAlways
+        XCTContext.runActivity(named: name) { activity in
+            activity.add(pixels)
+            guard let text else { return }
+            let words = XCTAttachment(string: text); words.name = name + " OCR"; words.lifetime = .keepAlways
+            activity.add(words)
         }
-    }
-
-    private func renderedText() throws -> String {
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        try VNImageRequestHandler(cgImage: XCTUnwrap(pixels().cgImage)).perform([request])
-        let lines = (request.results ?? []).sorted { $0.boundingBox.midY > $1.boundingBox.midY }
-        return lines.compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
-    }
-
-    func capture(_ name: String) {
-        let image = XCTAttachment(image: pixels()); image.name = name; image.lifetime = .keepAlways
-        let text = XCTAttachment(string: (try? renderedText()) ?? "OCR failed"); text.name = name + " OCR"; text.lifetime = .keepAlways
-        XCTContext.runActivity(named: name) { activity in activity.add(image); activity.add(text) }
     }
 
     func close() {

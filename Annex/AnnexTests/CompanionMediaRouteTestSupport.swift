@@ -69,7 +69,7 @@ import ObjectiveC
 
     /// Fixture color index that covers the most sampled grid points of a window snapshot.
     static func dominantFixtureColor(in window: UIWindow) -> Int? {
-        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
+        let image = window.render()
         guard let cg = image.cgImage else { return nil }
         var counts: [Int: Int] = [:]
         let step = max(4, cg.width / 48)

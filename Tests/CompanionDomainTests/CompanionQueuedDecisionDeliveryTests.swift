@@ -645,7 +645,8 @@ import Testing
             let event: AnnexJSON = .object(["agentId": .string(target.agentID), "sessionId": .string(session),
                 "seq": .integer(7), "type": .string("permission_request"),
                 "data": .object(["requestId": .string(fresh.id)])])
-            fresh.eventReference = try #require(CompanionEventReference(event: event))
+            let eventReference = try #require(CompanionEventReference(event: event))
+            fresh.eventReference = eventReference
             let body: AnnexJSON = .object(["version": .integer(1), "agentId": .string(target.agentID),
                 "sessionId": .string(session), "seq": .integer(7), "digest": .string("sha256:" + String(repeating: "a", count: 64)), "event": event])
             service.fullEventValue = try AnnexFullEvent(data: JSONEncoder().encode(body), agentID: target.agentID, sessionID: session, sequence: 7)

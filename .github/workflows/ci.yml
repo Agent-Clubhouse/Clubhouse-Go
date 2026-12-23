@@ -606,7 +606,7 @@ jobs:
           retention-days: 7
 
       # Observation cannot prevent tests/results from running. No OS guard or test-framework task locals.
-      # It watches the runner's iOS runtime, which a pull request can't change, so only runs on main pay for it.
+      # It records how the runner's iOS runtime behaves, not how the change does, so pull requests skip it.
       - name: Observe installed runtime isolated-deinit control
         if: ${{ !cancelled() && matrix.shard == 1 && github.event_name != 'pull_request' }}
         continue-on-error: true
