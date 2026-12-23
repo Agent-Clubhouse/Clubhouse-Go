@@ -435,8 +435,10 @@ extension CompanionNetworkTests {
         let runtime = CompanionRuntime(registry: registry, persistsDrafts: false, terminationNotifications: notifications,
                                        isProtectedDataAvailable: { protectedDataAvailable }, graceDuration: .zero)
         await runtime.start()
+        let deliveries = NetworkDeliveries(runtime.service)
         try await runtime.pair(host: memberA.trustedHost(), pin: "123456", name: "Studio", remember: true)
         #expect(await eventually { runtime.store.hosts.count == 2 && runtime.store.hosts.allSatisfy { $0.connection == .connected } })
+        #expect(await eventually { deliveries.areSettled(for: [memberA.fingerprint, memberB.fingerprint]) })
         #expect(runtime.externalLaunchRestorationReady)
 
         // 1. Unlocked app in the background (policy is locked-only): even -25308 is not deferred silently;
@@ -452,8 +454,11 @@ extension CompanionNetworkTests {
         #expect(runtime.networkError == nil)
         #expect(runtime.externalLaunchRestorationReady)
         await pairings.setFault(nil)
+        deliveries.reset()
         runtime.enterForeground()
         #expect(await eventually { await !registry.hasDeferredNetworkSync() })
+        // The reconnect reads the network again; that must not meet the next step's failure.
+        #expect(await eventually { deliveries.areSettled(for: [memberA.fingerprint, memberB.fingerprint]) })
         #expect(runtime.networkError == nil)
 
         // 2. Non-lock Keychain failure while locked (errSecIO) surfaces immediately in networkError.
@@ -487,6 +492,76 @@ extension CompanionNetworkTests {
         runtime.store.stop()
         await registry.disconnectAll()
     }
+
+    /// The phone locks after a sync arrived but before it is saved: kept for the unlock like one that arrived locked.
+    @Test func lockingWhileANetworkSyncIsSavingDefersItWithoutAnAlert() async throws {
+        let a = try AnnexClientIdentity.ephemeral(), b = try AnnexClientIdentity.ephemeral()
+        func member(_ identity: AnnexClientIdentity, isSelf: Bool) throws -> AnnexNetworkMember {
+            .init(fingerprint: try identity.fingerprint, publicKey: identity.pairingIdentity.publicKeyBase64, name: isSelf ? "Studio" : "Travel", icon: "computer", color: "indigo", kind: "desktop", hosts: ["127.0.0.1"], port: 7432,
+                  certFingerprint: identity.certificateFingerprint, certPem: "-----BEGIN CERTIFICATE-----\n" + identity.certificateDER.base64EncodedString() + "\n-----END CERTIFICATE-----\n",
+                  online: isSelf, isSelf: isSelf, joinedAt: "2026-11-08T10:00:00.000Z", pairingId: "desktop")
+        }
+        let memberA = try member(a, isSelf: true), memberB = try member(b, isSelf: false)
+        let initial = AnnexNetworkSnapshot(version: 1, joined: true, members: [memberA, memberB], removals: [])
+        let ioA = try NetworkRuntimeIO(desktop: a, view: initial), ioB = try NetworkRuntimeIO(desktop: b, view: initial)
+        let pairings = LockablePairingStore()
+        let notifications = NotificationCenter()
+        var protectedDataAvailable = true
+        let registry = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: pairings, pairingIO: { host, _ in host.hostID == memberA.fingerprint ? ioA : ioB })
+        let runtime = CompanionRuntime(registry: registry, persistsDrafts: false, terminationNotifications: notifications,
+                                       isProtectedDataAvailable: { protectedDataAvailable }, graceDuration: .zero)
+        await runtime.start()
+        let deliveries = NetworkDeliveries(runtime.service)
+        try await runtime.pair(host: memberA.trustedHost(), pin: "123456", name: "Studio", remember: true)
+        #expect(await eventually { runtime.store.hosts.count == 2 && runtime.store.hosts.allSatisfy { $0.connection == .connected } })
+        #expect(await eventually { deliveries.areSettled(for: [memberA.fingerprint, memberB.fingerprint]) })
+
+        await pairings.holdNextSave()
+        let removed = AnnexNetworkSnapshot(version: 1, joined: true, members: [memberA], removals: [
+            .init(fingerprint: memberB.fingerprint, removedAt: "2026-11-08T12:00:00.000Z", pairingId: "desktop", joinedAt: memberB.joinedAt)
+        ])
+        let deliver = try #require(runtime.service.onNetwork)
+        let sync = Task { await deliver(memberA.fingerprint, removed) }
+        #expect(await eventually { await pairings.isHoldingSave })
+        protectedDataAvailable = false
+        await pairings.setFault(errSecInteractionNotAllowed)
+        await pairings.releaseSave()
+        await sync.value
+        #expect(runtime.networkError == nil)
+        #expect(runtime.restoreError == nil)
+        #expect(await registry.hasDeferredNetworkSync())
+        #expect(await registry.transport(for: memberB.fingerprint) != nil)
+
+        await pairings.setFault(nil)
+        protectedDataAvailable = true
+        notifications.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+        #expect(await eventually { runtime.store.hosts.map(\.id) == [memberA.fingerprint] })
+        #expect(await registry.transport(for: memberB.fingerprint) == nil)
+        #expect(runtime.networkError == nil)
+
+        await runtime.service.suspend()
+        runtime.store.stop()
+        await registry.disconnectAll()
+    }
+}
+
+/// Counts the network views the runtime has finished applying. Every connect is followed by a read, and a view delivered
+/// while another is being applied is queued: its call returns at once and the first caller gets its error. Tests that
+/// check what one delivery does wait for those reads first.
+@MainActor private final class NetworkDeliveries {
+    private var active = 0
+    private var finished: Set<String> = []
+    init(_ service: CompanionLiveService) {
+        let deliver = service.onNetwork
+        service.onNetwork = { [self] hostID, snapshot in
+            active += 1
+            await deliver?(hostID, snapshot)
+            active -= 1
+            finished.insert(hostID)
+        }
+    }
+    func areSettled(for hostIDs: Set<String>) -> Bool { active == 0 && finished.isSuperset(of: hostIDs) }
+    func reset() { finished = [] }
 }
 
 /// Exercises the actual Runtime pairing completion and mounted AppRoot/Root handoff after a failed restore.
@@ -1194,11 +1269,20 @@ private actor LockablePairingStore: AnnexPairingStore {
     private let base = MemoryAnnexPairingStore()
     private var faultStatus: OSStatus?
     func setFault(_ status: OSStatus?) { faultStatus = status }
+    private var holdsNextSave = false
+    private var heldSave: CheckedContinuation<Void, Never>?
+    var isHoldingSave: Bool { heldSave != nil }
+    /// The next save waits for `releaseSave()`, then meets whatever fault is set by then.
+    func holdNextSave() { holdsNextSave = true }
+    func releaseSave() { heldSave?.resume(); heldSave = nil }
     private func check() throws {
         if let faultStatus { throw AnnexTransportError.persistenceFailed(faultStatus) }
     }
     func loadAll() async throws -> [AnnexSavedPairing] { try check(); return await base.loadAll() }
-    func save(_ pairing: AnnexSavedPairing) async throws { try check(); await base.save(pairing) }
+    func save(_ pairing: AnnexSavedPairing) async throws {
+        if holdsNextSave { holdsNextSave = false; await withCheckedContinuation { heldSave = $0 } }
+        try check(); await base.save(pairing)
+    }
     func remove(hostID: String) async throws { try check(); await base.remove(hostID: hostID) }
 }
 

@@ -505,6 +505,7 @@ import ClubhouseTransport
         await registry.setDeferredNetworkRetryHandler { [weak self] in
             Task { @MainActor [weak self] in self?.scheduleDeferredNetworkReapply() }
         }
+        await registry.setPhoneLockedCheck { [weak self] in await self?.shouldDeferLockedNetworkSync ?? false }
         defer { isRestoring = false }
         // Captured before the registry is read: a re-pair during the restore makes these registrations stale.
         let restoreSnapshot = service.pairingSnapshot()
