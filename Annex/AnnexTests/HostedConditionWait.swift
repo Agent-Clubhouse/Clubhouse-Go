@@ -31,6 +31,18 @@ extension XCTestCase {
         }
     }
 
+    /// `waitForCondition` for a step the rest of the test depends on: also throws, so the test stops there.
+    @MainActor func waitUntilMet(_ description: String = "condition", timeout: TimeInterval = 5,
+                              file: StaticString = #filePath, line: UInt = #line,
+                              _ condition: @MainActor () -> Bool) async throws {
+        var held = false
+        await waitForCondition(timeout: timeout, description, file: file, line: line) {
+            held = held || condition()
+            return held
+        }
+        if !held { throw ConditionNotMet(description: description) }
+    }
+
     @MainActor func waitForConditions(timeout: TimeInterval, file: StaticString = #filePath, line: UInt = #line,
                                       all conditions: [@MainActor () -> Bool]) async {
         var met = Array(repeating: false, count: conditions.count)
@@ -49,6 +61,8 @@ extension XCTestCase {
         }
     }
 }
+
+private struct ConditionNotMet: Error { let description: String }
 
 /// Polls a main-actor condition until it holds, the deadline passes, or the waiting task is cancelled. A one-shot
 /// main-queue timer is rescheduled 10 ms after each check, so a slow check never queues the next one behind it.

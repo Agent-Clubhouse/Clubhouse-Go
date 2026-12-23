@@ -212,7 +212,7 @@ import AVKit
         XCTAssertEqual(created.count, 1, "One protected temporary file while previewing")
         func removalView(in view: UIView) -> CompanionMediaRemovalView? {
             if let removal = view as? CompanionMediaRemovalView { return removal }
-            return view.subviews.lazy.compactMap { removalView(in: $0) }.first
+            return view.subviews.firstNonNil { removalView(in: $0) }
         }
         // Retain the owner through all assertions: its deinit cannot be responsible for cleanup.
         let removal = try XCTUnwrap(removalView(in: window))

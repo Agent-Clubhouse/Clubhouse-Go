@@ -53,7 +53,7 @@ import SwiftUI
             original?.makeKey()
             store.shutdown()
         }
-        try await waitUntil { service.pending.count == 1 }
+        try await waitUntilMet { service.pending.count == 1 }
 
         // Coalesce both catalog updates before SwiftUI redraws. The final host fields are identical,
         // but the admission generation changes and the real sheet must start a fresh read.
@@ -62,31 +62,23 @@ import SwiftUI
         hosts[0].connection = .connected
         store.apply(.hosts(hosts))
         XCTAssertNotEqual(store.createOptionsReadGeneration(for: project), initialGeneration)
-        try await waitUntil { service.pending.count == 2 }
+        try await waitUntilMet { service.pending.count == 2 }
 
         // The service deliberately ignores task cancellation, as a late transport reply can do.
         service.resolve(0, server: "Obsolete defaults")
-        try await waitUntil { service.completedReads == 1 }
+        try await waitUntilMet { service.completedReads == 1 }
         let late = try await renderedText(window, stage: "Late reply rejected")
         XCTAssertTrue(late.contains("Project info"), "Exercise the real presented sheet")
         XCTAssertFalse(late.contains("Obsolete defaults"), "The old generation's reply must never be displayed")
         XCTAssertTrue(late.contains("Reading project defaults"), "Keep the current read pending instead of showing stale values")
 
         service.resolve(1, server: "Current defaults")
-        try await waitUntil { service.completedReads == 2 }
+        try await waitUntilMet { service.completedReads == 2 }
         let fresh = try await renderedText(window, stage: "Fresh reply displayed")
         XCTAssertTrue(fresh.contains("Current defaults"), "A legitimate reply after rotation must still be displayed")
         XCTAssertFalse(fresh.contains("Obsolete defaults"))
         XCTAssertFalse(fresh.contains("Reading project defaults"))
         XCTAssertEqual(service.pending.count, 2, "Rendering a reply must not start a read loop")
-    }
-
-    private func waitUntil(_ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while !condition(), ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        _ = try XCTUnwrap(condition() ? true : nil, "The sheet must advance its real async read path")
     }
 
     private func renderedText(_ window: UIWindow, stage: String) async throws -> String {

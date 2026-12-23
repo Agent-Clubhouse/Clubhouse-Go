@@ -27,7 +27,7 @@ import ClubhouseTransport
     }
 
     private func findInput(in view: UIView) -> UITextView? {
-        (view as? UITextView) ?? view.subviews.lazy.compactMap(findInput(in:)).first
+        (view as? UITextView) ?? view.subviews.firstNonNil(findInput(in:))
     }
 
     private func accessibilityElements(in root: Any) -> [NSObject] {

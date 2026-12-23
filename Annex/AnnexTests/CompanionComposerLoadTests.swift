@@ -65,9 +65,9 @@ import UIKit
             guard let window else { return }
             let scene = window.windowScene
             func responder(in view: UIView) -> UIView? {
-                view.isFirstResponder ? view : view.subviews.lazy.compactMap { responder(in: $0) }.first
+                view.isFirstResponder ? view : view.subviews.firstNonNil { responder(in: $0) }
             }
-            let current = scene?.windows.lazy.compactMap { responder(in: $0) }.first
+            let current = scene?.windows.firstNonNil { responder(in: $0) }
             let elapsed = started.duration(to: .now).components
             let milliseconds = elapsed.seconds * 1_000 + elapsed.attoseconds / 1_000_000_000_000_000
             print("COMPOSER_FOCUS event=\(event) elapsedMs=\(milliseconds) nativeFocused=\(input?.isFirstResponder ?? false) inputInFixture=\(input?.window === window) inputHasSuperview=\(input?.superview != nil) fixtureKey=\(window.isKeyWindow) fixtureHidden=\(window.isHidden) rootMounted=\(window.rootViewController?.viewIfLoaded?.window === window) sceneState=\(scene?.activationState.rawValue ?? -1) applicationState=\(UIApplication.shared.applicationState.rawValue) visibleWindows=\(scene?.windows.filter { !$0.isHidden }.count ?? 0) keyWindows=\(scene?.windows.filter(\.isKeyWindow).count ?? 0) responderIsInput=\(input != nil && current === input) responderClass=\(current.map { String(describing: type(of: $0)) } ?? "none") eventIsFixtureWindow=\(eventIsFixtureWindow)")
@@ -122,7 +122,7 @@ import UIKit
         let controller = UIHostingController(rootView: NavigationStack { CompanionConversationView(store: store, agent: agent) })
         window.rootViewController = controller; window.makeKeyAndVisible()
         try await Task.sleep(for: .milliseconds(400))
-        func find(_ view: UIView) -> UITextView? { (view as? UITextView) ?? view.subviews.lazy.compactMap(find).first }
+        func find(_ view: UIView) -> UITextView? { (view as? UITextView) ?? view.subviews.firstNonNil(find) }
         let input = try XCTUnwrap(find(window))
         diagnostics.input = input
         diagnostics.snapshot("before-native-focus")

@@ -13,7 +13,7 @@ import SwiftUI
     }
 
     private func findInput(_ view: UIView) -> UITextView? {
-        (view as? UITextView) ?? view.subviews.lazy.compactMap(findInput).first
+        (view as? UITextView) ?? view.subviews.firstNonNil(findInput)
     }
 
     private func host(_ draft: String = "Hardware message", status: CompanionAgentStatus = .idle,

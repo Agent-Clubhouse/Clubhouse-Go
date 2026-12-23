@@ -403,17 +403,6 @@ import XCTest
         }
     }
 
-    private func waitUntil(
-        timeoutIterations: Int = 100,
-        _ condition: () -> Bool
-    ) async throws {
-        for _ in 0..<timeoutIterations {
-            if condition() { return }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTFail("Timed out waiting for hosted view condition")
-    }
-
     func testHostedRouteControlExposesSpeakerButtonAndVisibleSystemRoutePicker() async throws {
         let backend = FakeAudioBackend()
         let (controller, _, _) = await makeLiveController(backend: backend)
@@ -434,7 +423,7 @@ import XCTest
         host.view.layoutIfNeeded()
         defer { window.isHidden = true; window.rootViewController = nil }
 
-        try await waitUntil { mountedToggle != nil }
+        try await waitUntilMet { mountedToggle != nil }
 
         // Prove the system AVRoutePickerView is actually mounted, visible (alpha == 1, NOT 0.02), and >= 44x44 pt.
         let picker = try XCTUnwrap(findSubview(ofType: AVRoutePickerView.self, in: host.view))
@@ -455,7 +444,7 @@ import XCTest
         XCTAssertEqual(backend.overrideCalls, [true])
 
         // Wait for SwiftUI to re-render with route == .speaker, then toggle Speaker back OFF via the mounted control.
-        try await waitUntil { probeUpdates > updatesBeforeOn }
+        try await waitUntilMet { probeUpdates > updatesBeforeOn }
         try XCTUnwrap(mountedToggle)()
         XCTAssertEqual(controller.route, .receiver)
         XCTAssertEqual(backend.overrideCalls, [true, false])
@@ -492,7 +481,7 @@ import XCTest
         host.view.layoutIfNeeded()
         defer { window.isHidden = true; window.rootViewController = nil }
 
-        try await waitUntil { mountedToggle != nil }
+        try await waitUntilMet { mountedToggle != nil }
 
         // Prove CompanionVoiceCallView.swift's explicit closure path toggles Speaker ON and OFF end-to-end.
         let updatesBeforeOn = probeUpdates
@@ -500,7 +489,7 @@ import XCTest
         XCTAssertEqual(controller.route, .speaker)
         XCTAssertEqual(backend.overrideCalls, [true])
 
-        try await waitUntil { probeUpdates > updatesBeforeOn }
+        try await waitUntilMet { probeUpdates > updatesBeforeOn }
         try XCTUnwrap(mountedToggle)()
         XCTAssertEqual(controller.route, .receiver)
         XCTAssertEqual(backend.overrideCalls, [true, false])

@@ -369,12 +369,12 @@ import ClubhouseTransport
         func findNavController(_ vc: UIViewController?) -> UINavigationController? {
             guard let vc else { return nil }
             if let nav = vc as? UINavigationController { return nav }
-            return vc.children.lazy.compactMap(findNavController).first
+            return vc.children.firstNonNil(findNavController)
         }
         func findSettledVC(_ vc: UIViewController?) -> CompanionSettledHostViewController? {
             guard let vc else { return nil }
             if let settled = vc as? CompanionSettledHostViewController { return settled }
-            return vc.children.lazy.compactMap(findSettledVC).first
+            return vc.children.firstNonNil(findSettledVC)
         }
         func tapNavigationBarControl(in bar: UINavigationBar, matchingLabel: String? = nil, leadingFallback: Bool = false) -> Bool {
             if let label = matchingLabel {

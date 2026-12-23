@@ -15,7 +15,7 @@ import SwiftUI
         defer { window.isHidden = true; window.rootViewController = nil }
         func findTextView(_ view: UIView) -> UITextView? {
             if let text = view as? UITextView { return text }
-            return view.subviews.lazy.compactMap(findTextView).first
+            return view.subviews.firstNonNil(findTextView)
         }
         for _ in 0..<100 {
             host.view.layoutIfNeeded()
@@ -47,7 +47,7 @@ import SwiftUI
         defer { window.isHidden = true; window.rootViewController = nil }
         func sourceView(_ view: UIView) -> UITextView? {
             if let text = view as? UITextView { return text }
-            return view.subviews.lazy.compactMap(sourceView).first
+            return view.subviews.firstNonNil(sourceView)
         }
         for _ in 0..<100 {
             host.view.layoutIfNeeded()

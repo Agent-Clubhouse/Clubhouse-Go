@@ -688,13 +688,13 @@ import UIKit
 
     private func touchAnchor(_ view: UIView) -> CompanionReadingTouchObserver.Anchor? {
         if let anchor = view as? CompanionReadingTouchObserver.Anchor { return anchor }
-        return view.subviews.lazy.compactMap { touchAnchor($0) }.first
+        return view.subviews.firstNonNil { touchAnchor($0) }
     }
     private func transcript(_ view: UIView) -> UIScrollView? {
         if view.isHidden || view.alpha == 0 { return nil }
         if let scroll = view as? UIScrollView, scroll.bounds.width > 300,
            scroll.contentSize.height > scroll.bounds.height * 2 { return scroll }
-        return view.subviews.lazy.compactMap { transcript($0) }.first
+        return view.subviews.firstNonNil { transcript($0) }
     }
 
     /// Native hosted scroll view, with phases injected through the existing DEBUG hook, not a finger gesture.

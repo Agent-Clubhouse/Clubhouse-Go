@@ -57,7 +57,7 @@ import ClubhouseTransport
         defer { window.isHidden = true; window.rootViewController = nil; source.setEnabled(false) }
         try await Task.sleep(for: .milliseconds(300))
         func input(in view: UIView) -> UITextView? {
-            (view as? UITextView) ?? view.subviews.lazy.compactMap { input(in: $0) }.first
+            (view as? UITextView) ?? view.subviews.firstNonNil { input(in: $0) }
         }
         let editor = try XCTUnwrap(input(in: window))
         XCTAssertTrue(editor.becomeFirstResponder())

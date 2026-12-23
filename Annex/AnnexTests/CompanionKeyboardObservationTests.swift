@@ -393,7 +393,7 @@ import Combine
             XCTFail("Keyboard fixture did not settle")
         }
         func input(in view: UIView) -> UITextView? {
-            (view as? UITextView) ?? view.subviews.lazy.compactMap { input(in: $0) }.first
+            (view as? UITextView) ?? view.subviews.firstNonNil { input(in: $0) }
         }
         func recordPhase(_ phase: String, emptyTray: Bool = true) {
             let converted = keyboardEnd.map { window.screen.coordinateSpace.convert($0, to: window) }
