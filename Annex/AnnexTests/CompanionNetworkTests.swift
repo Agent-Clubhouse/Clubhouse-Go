@@ -46,6 +46,26 @@ private actor NetworkServiceTransport: AnnexTransporting {
     func execute(_ command: AnnexCommand) throws -> AnnexCommandReceipt { throw AnnexTransportError.disconnected }
 }
 
+/// One agent whose chat is live, or saved from a session that has ended.
+private actor ChatControlsTransport: AnnexTransporting {
+    private var live = true
+    func endSession() { live = false }
+    func events() -> AsyncThrowingStream<AnnexTransportEvent, Error> { .init { $0.yield(.connection(.connected)) } }
+    func connect() {}
+    func disconnect() {}
+    func read(_ route: AnnexReadRoute) throws -> AnnexJSON {
+        let json = switch route {
+        case .capabilities: #"{"version":1,"epoch":"e","controlAuth":"mtls-pinned-client","client":{"version":"0.43.0"},"controlAvailable":true,"commands":["chat.send","agent.start"],"idempotency":{"scope":"peer","maxEntries":1,"ttlMs":1}}"#
+        case .projects: #"[{"id":"p","name":"Project"}]"#
+        case .agents: #"[{"id":"a","name":"Agent","kind":"durable","status":"running"}]"#
+        case .chat: #"{"agentId":"a","sessionId":"s","lastSeq":0,"events":[],"readOnly":\#(!live),"canStart":\#(!live),"capabilities":{"slashCommands":true},"chatControls":{"model":"opus"},"slashCommands":[{"name":"review"}]}"#
+        default: throw AnnexTransportError.unsupportedCapability("ChatControlsTransport")
+        }
+        return try JSONDecoder().decode(AnnexJSON.self, from: Data(json.utf8))
+    }
+    func execute(_ command: AnnexCommand) throws -> AnnexCommandReceipt { throw AnnexTransportError.disconnected }
+}
+
 @MainActor @Suite(.serialized) struct CompanionNetworkTests {
     private func view() -> AnnexNetworkSnapshot { .init(version: 1, joined: true, members: [], removals: []) }
     private func registration(_ transport: any AnnexTransporting) throws -> AnnexTransportRegistry.Registration {
@@ -87,6 +107,26 @@ private actor NetworkServiceTransport: AnnexTransporting {
         await transport.emit(.connection(.disconnected))
         #expect(await eventually { store.hosts.first?.connection == .offline })
         #expect(store.hosts.first?.connection.canOperate == false)
+        await service.suspend()
+        store.stop()
+    }
+    @Test func onlyALiveChatOffersTheSlashMenuAndModelControls() async throws {
+        let service = CompanionLiveService()
+        let transport = ChatControlsTransport()
+        let store = CompanionStore(service: service)
+        store.start()
+        let host = try registration(transport)
+        await service.register(host)
+        let target = CompanionTarget(hostID: host.host.hostID, projectID: "p", agentID: "a")
+        #expect(await eventually { store.agent(for: target) != nil })
+        _ = try await service.history(for: target)
+        #expect(await eventually { store.agent(for: target)?.slashCommands?.map(\.name) == ["review"] })
+        #expect(store.agent(for: target)?.chatControls?.model == "opus")
+        await transport.endSession()
+        _ = try await service.history(for: target)
+        #expect(await eventually { store.agent(for: target)?.slashCommands == nil })
+        #expect(store.agent(for: target)?.chatControls == nil)
+        #expect(store.agent(for: target)?.capabilities.contains(.wake) == true, "The saved chat still loaded")
         await service.suspend()
         store.stop()
     }

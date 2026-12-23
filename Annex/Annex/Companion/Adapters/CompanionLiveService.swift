@@ -26,7 +26,7 @@ import ClubhouseTransport
     private var registrationIntents: [String: UUID] = [:]
     private var hosts: [String: CompanionHost] = [:]
     private var capabilities: [String: AnnexCapabilities] = [:]
-    /// A successful read can confirm an older desktop has no mobile capabilities; a failed read cannot.
+    /// Computers whose capabilities have been read since they connected; a failed read adds nothing.
     private var knownCapabilities: Set<String> = []
     private var projections: [CompanionTarget: CompanionChatProjector] = [:]
     private var projectionOrder: [String: CompanionHostProjectionOrder] = [:]
@@ -4619,7 +4619,7 @@ import ClubhouseTransport
         guard case .object = value else { return }
         let enabled = value["enabled"]?.boolOrNil
         let resolved = enabled ?? dispatcherEnabled[hostID] ?? capabilities[hostID]?.dispatcher?.enabled ?? false
-        // Older desktops omit voiceCallActive; default cleanly to false rather than retaining a stale lock.
+        // A missing voiceCallActive means no call, rather than keeping a stale lock.
         dispatcherVoiceCallActive[hostID] = value["voiceCallActive"]?.boolOrNil ?? false
         dispatcherVoiceUpdateSequence[hostID, default: 0] &+= 1
         if !resolved {
@@ -4657,7 +4657,7 @@ import ClubhouseTransport
         dispatcherEnabled[hostID] = enabled
         let idChanged = reportedID != nil && cachedID != nil && reportedID != cachedID
         if !enabled || idChanged { dropDispatcher(hostID: hostID) }
-        // Older desktops omit voiceCallActive; default cleanly to false rather than retaining a stale lock.
+        // A missing voiceCallActive means no call, rather than keeping a stale lock.
         dispatcherVoiceCallActive[hostID] = enabled ? (voiceCallActive ?? false) : false
         dispatcherVoiceUpdateSequence[hostID, default: 0] &+= 1
         if enabled, let agent, agent["id"]?.string?.isEmpty == false {
@@ -4720,8 +4720,7 @@ import ClubhouseTransport
         return result
     }
 
-
-    /// Images need the upload route and `chat.send`; an older desktop advertises neither and gets text only.
+    /// Images need the upload route and `chat.send`; without either, only text can be sent.
     nonisolated static func attachmentLimits(_ capabilities: AnnexCapabilities) -> CompanionAttachmentLimits? {
         guard let value = capabilities.attachments, value.isUsable, capabilities.commands.contains("chat.send") else { return nil }
         return .init(imageTypes: value.imageTypes, maxImageBytes: value.maxImageBytes, maxCount: min(value.maxCount, CompanionImageLimits.maximumPerMessage))

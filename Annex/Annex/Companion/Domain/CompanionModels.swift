@@ -796,7 +796,7 @@ nonisolated struct CompanionApproval: Identifiable, Sendable, Equatable {
 nonisolated struct CompanionApprovalOption: Identifiable, Sendable, Equatable {
     enum Kind: String, Sendable {
         case allowOnce, rejectOnce, cancelTurn
-        /// Lasting changes. Older desktops refuse them from a phone (`persistent_approval_not_supported`).
+        /// Lasting changes.
         case allowSession, allowAlways, rejectAlways, other
     }
     var id: String

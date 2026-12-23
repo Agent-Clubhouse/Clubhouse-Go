@@ -1485,7 +1485,7 @@ import Observation
         return true
     }
 
-    /// Older desktops take one-off decisions only; "Allow always" and the like are chosen there.
+    /// Whether "Allow always" and other lasting answers can be sent from here.
     func canAnswerPersistentApprovals(_ target: CompanionTarget) -> Bool { hostMetadata(for: target)?.canControl == true }
 
     // MARK: Model, effort and permission level (#155)
@@ -1986,7 +1986,7 @@ import Observation
         }
     }
 
-    /// Settings are offered for durable agents on desktops that support them.
+    /// Settings are offered for durable agents on computers this device may control.
     func canEditSettings(_ target: CompanionTarget) -> Bool {
         hostMetadata(for: target)?.canControl == true && agent(for: target).map { !$0.isQuick } == true
     }
@@ -2709,7 +2709,7 @@ import Observation
         return try await service.diff(of: file, in: project)
     }
     /// A project's pins, mark and idle flag when its desktop shares them, with any change still on its way.
-    /// Nil when this phone keeps its own (an older desktop, or one that hasn't moved its pins over yet).
+    /// Nil when this phone keeps its own (the desktop hasn't moved its pins over yet).
     func sharedProjectState(_ project: CompanionProjectTarget) -> CompanionProjectState? {
         let own = rawProjectState(project)
         guard let entry = projectEntry(containing: project), let group = linkedProjectState(entry) else { return own }
