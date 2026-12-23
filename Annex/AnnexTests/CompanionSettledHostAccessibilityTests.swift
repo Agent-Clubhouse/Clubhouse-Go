@@ -9,11 +9,7 @@ import ClubhouseTransport
     func testAccessibilityTraversalKeepsSettledActivityBeforeStreamingTailWithoutHostUpdates() async throws {
         // Hosted XCTest does not load the platform AX adapters automatically. Load the
         // simulator's adapters before mounting this direct root (the UI test covers ScrollView).
-        let simulatorRoot = ProcessInfo.processInfo.environment["SIMULATOR_ROOT"] ?? ""
-        for name in ["UIKit", "SwiftUI"] {
-            let bundle = try XCTUnwrap(Bundle(path: simulatorRoot + "/System/Library/AccessibilityBundles/\(name).axbundle"))
-            XCTAssertTrue(bundle.load())
-        }
+        try loadAccessibilityBundles()
         let store = CompanionStore(service: SettledHostMockService())
         let target = CompanionPreviewService.target
         store.apply(.hosts(CompanionPreviewService.hosts(now: .now)))
@@ -97,6 +93,7 @@ import ClubhouseTransport
 
     /// Rows more than a screen away aren't drawn (`CompanionFarRowDrawing`), but VoiceOver must still be able to reach them.
     func testRowsFarFromTheScreenAreNotDrawnButStayAccessible() async throws {
+        try loadAccessibilityBundles()
         let store = CompanionStore(service: CompanionPreviewService())
         let target = CompanionPreviewService.target
         store.apply(.hosts(CompanionPreviewService.hosts(now: .now)))
@@ -126,10 +123,22 @@ import ClubhouseTransport
         XCTAssertGreaterThan(drawn.near, 0, "Rows on screen are drawn")
         XCTAssertEqual(drawn.far, 0, "Far rows must release their drawing, not only hide it (#1100)")
 
-        var pending: [NSObject] = [host.view], visited: Set<ObjectIdentifier> = [], labels: [String] = []
+        // Row 39 is in the live tail; this walk reaches only the settled rows, with or without the far-row effect.
+        let settled = Set(0..<39)
+        XCTAssertEqual(reachableRows(in: host.view), settled, "VoiceOver must reach every settled row from the bottom")
+
+        scrollView.setContentOffset(CGPoint(x: 0, y: -scrollView.adjustedContentInset.top), animated: false)
+        try await pump(window, cycles: 10)
+        XCTAssertFalse(first.isFar, "Rows are drawn again once the reader is back")
+        XCTAssertTrue(last.isFar)
+        XCTAssertEqual(reachableRows(in: host.view), settled, "VoiceOver must reach every settled row from the top")
+    }
+
+    private func reachableRows(in root: UIView) -> Set<Int> {
+        var pending: [NSObject] = [root], visited: Set<ObjectIdentifier> = [], rows: Set<Int> = []
         while let element = pending.popLast() {
             guard visited.insert(ObjectIdentifier(element)).inserted else { continue }
-            if let label = element.accessibilityLabel { labels.append(label) }
+            if let label = element.accessibilityLabel, label.hasPrefix("Far row "), let row = Int(label.split(separator: " ")[2]) { rows.insert(row) }
             let count = element.accessibilityElementCount()
             if let children = element.accessibilityElements as? [NSObject], !children.isEmpty {
                 pending += children
@@ -139,14 +148,16 @@ import ClubhouseTransport
                 pending += view.subviews
             }
         }
-        for index in [0, 1, 39] {
-            XCTAssertTrue(labels.contains { $0.contains("Far row \(index) starts here") }, "Row \(index) must stay reachable")
-        }
+        return rows
+    }
 
-        scrollView.setContentOffset(CGPoint(x: 0, y: -scrollView.adjustedContentInset.top), animated: false)
-        try await pump(window, cycles: 10)
-        XCTAssertFalse(first.isFar, "Rows are drawn again once the reader is back")
-        XCTAssertTrue(last.isFar)
+    /// SwiftUI builds no accessibility tree in a hosted test until these are loaded.
+    private func loadAccessibilityBundles() throws {
+        let simulatorRoot = ProcessInfo.processInfo.environment["SIMULATOR_ROOT"] ?? ""
+        for name in ["UIKit", "SwiftUI"] {
+            let bundle = try XCTUnwrap(Bundle(path: simulatorRoot + "/System/Library/AccessibilityBundles/\(name).axbundle"))
+            XCTAssertTrue(bundle.load())
+        }
     }
 
     /// Counts the layers that hold drawn content, split by whether they lie more than a screen and a half off screen.
