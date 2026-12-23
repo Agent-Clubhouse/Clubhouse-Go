@@ -342,6 +342,9 @@ enum CompanionTranscriptSplit {
     private var tokens: [String: CompanionEntryVisibilityToken] = [:]
     private var visibleIDs: Set<String> = []
     private var farIDs: Set<String> = []
+    /// Where the transcript is while the bars and the keyboard leave no room to read in. The reading position keeps
+    /// the last metrics that had room, so layouts meanwhile would otherwise judge the rows by an old offset.
+    var coveredMetrics: CompanionScrollMetrics?
 
     func token(for entryID: String) -> CompanionEntryVisibilityToken {
         if let existing = tokens[entryID] { return existing }
@@ -358,6 +361,7 @@ enum CompanionTranscriptSplit {
     /// Returns true if any entry flipped visibility.
     @discardableResult
     func update(frames: [String: ClosedRange<Double>], metrics: CompanionScrollMetrics, margin: Double = 40) -> Bool {
+        let metrics = coveredMetrics ?? metrics
         let screen = metrics.containerHeight
         guard screen > 0, !frames.isEmpty else { return false }
         let visibleTop = metrics.normalizedOffset
@@ -398,6 +402,7 @@ enum CompanionTranscriptSplit {
     }
 
     func reset() {
+        coveredMetrics = nil
         for id in visibleIDs { tokens[id]?.isVisible = false }
         visibleIDs.removeAll()
         for id in farIDs { tokens[id]?.isFar = false }

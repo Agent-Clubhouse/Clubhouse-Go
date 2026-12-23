@@ -327,7 +327,7 @@ import ClubhouseTransport
         let loadedContentHeight = scroll.contentSize.height
         let loadedFetchCount = mock.htmlContentFetchCount
         let settled = try XCTUnwrap(findSettledHostController(in: host))
-        let visibility = try XCTUnwrap(settled.hostingController?.rootView.refs.viewportVisibility)
+        let visibility = try XCTUnwrap(settled.hostingController?.rootView.input.refs.viewportVisibility)
         var hostUpdates = 0
         let oldHostUpdate = CompanionSettledEnvironmentProbe.onHostUpdate
         CompanionSettledEnvironmentProbe.onHostUpdate = { _ in hostUpdates += 1 }
