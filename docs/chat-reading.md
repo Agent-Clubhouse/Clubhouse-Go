@@ -56,15 +56,16 @@ Final Release profiling at `eae2c2e83c8aabc9ebe83e8394b43f9bccaf07e0` (main `68a
 | 1,000 | 366.240 ms | 315.424 ms | 147 → 2 |
 | 5,000 | 187.083 ms | 3.774 ms | 147 → 2 |
 
-These are medians from the existing lag benchmark; [all alternating samples](https://github.com/Agent-Clubhouse/Clubhouse-Go/blob/379ee7aafccdaf3d5ee4894fa88fdda693930a1e/evidence/chat-reading/final-release-profile-samples.json) are recorded on the separate evidence branch. Its first 1,000-item scenario includes cold reply Markdown setup; the 5,000-item scenario follows with those shared caches warm. Timings measure folding plus window preparation, with projector/store timings recorded separately. The `baseline` mode is the pre-reading #215 folding algorithm retained only in the profiling test, so configuration, source head and workload are identical. Neither mode constructs hidden SwiftUI detail; the mobile domain/UI regressions additionally verify closed activity has no Markdown slices, content-link scan or routed content view.
+These are medians from the existing lag benchmark; [all alternating samples](https://github.com/Agent-Clubhouse/Clubhouse-Go/blob/379ee7aafccdaf3d5ee4894fa88fdda693930a1e/evidence/chat-reading/final-release-profile-samples.json) are recorded on the separate evidence branch. Its first 1,000-item scenario includes cold reply Markdown setup; the 5,000-item scenario follows with those shared caches warm. Timings measure folding plus window preparation, with projector/store timings recorded separately. The prior folding was a copy kept in the profiling test at that head, so configuration, source head and workload were identical. Neither mode constructs hidden SwiftUI detail; the mobile domain/UI regressions additionally verify closed activity has no Markdown slices, content-link scan or routed content view.
 
-Reproduce after compiling once:
+Run the same workload on current code:
 
 ```sh
-swift test -c release -j 2 -Xswiftc -DPROFILE_OPTIMIZED --filter CompanionLongChatPerformanceTests
-CLUBHOUSE_PROFILE_LONG_CHAT=1 CLUBHOUSE_PROFILE_FOLD=baseline swift test -c release --skip-build -Xswiftc -DPROFILE_OPTIMIZED --filter CompanionLongChatPerformanceTests
-CLUBHOUSE_PROFILE_LONG_CHAT=1 CLUBHOUSE_PROFILE_FOLD=incremental swift test -c release --skip-build -Xswiftc -DPROFILE_OPTIMIZED --filter CompanionLongChatPerformanceTests
+swift build -c release --build-tests -Xswiftc -enable-testing -Xswiftc -DDEBUG
+CLUBHOUSE_PROFILE_LONG_CHAT=1 swift test -c release --skip-build -Xswiftc -enable-testing -Xswiftc -DDEBUG --filter CompanionLongChatPerformanceTests
 ```
+
+`-DDEBUG` keeps the optimiser on and only brings in the fixtures the package tests share. The test prints a `LONG_CHAT` line for 1,000 and for 5,000 items.
 
 ### Store cost per streamed chunk (#1098)
 
@@ -77,7 +78,7 @@ Same benchmark, same machine, three alternating Release runs of main `2cd347a66`
 | 1,000 | 166.9 ms | 11.2 ms |
 | 5,000 | 815.5 ms | 50.4 ms |
 
-Timeline preparation was not changed and measured 393 to 399 ms per 200 chunks on both. At the time of this measurement the commands below did not compile on main, because other package tests use DEBUG-only fixtures; both sides were built from throwaway checkouts holding only the benchmark test in `Tests/CompanionDomainTests`.
+Timeline preparation was not changed and measured 393 to 399 ms per 200 chunks on both. Both sides were built from throwaway checkouts holding only the benchmark test in `Tests/CompanionDomainTests`.
 
 Optional `permission_request.toolCallId` is preserved as `approval.toolCallID`. Pending, submitting and uncertain approvals keep the linked tool visible/open even when its tool status still says in progress; missing IDs cause no guessed association. Structured terminal exit codes and message/tool subagent IDs are the only other small projector extractions in this change. Projector indexing and publication remain owned by #215.
 
