@@ -27,23 +27,30 @@
 ## 2.0.0-beta.7 — release notes
 
 For the internal TestFlight build tagged `v2.0.0-beta.7`. Needs Clubhouse 0.43 or later on the computer.
+Catching up after a longer break, the quicker cold start, Managed Hooks and usage history charts need
+Clubhouse 0.44.0-beta.3 or later.
 These notes do not authorize an upload, installation, privacy declaration change or feedback send.
 
 ### What's new
 
-- Coming back to the app is much quicker. After a short time away it aims to stay connected; after a
-  longer one it fetches only what changed instead of reloading every chat. A connection that died
-  while you were away is replaced within a few seconds.
-- A cold start shows your computers and active agents first and fills in the rest. A quiet
-  "Updating…" replaces the reconnecting messages where the app is only catching up.
+- Coming back to the app is much quicker. After a short time away it aims to stay connected, and a
+  connection that died while you were away is replaced within a few seconds. With Clubhouse
+  0.44.0-beta.3 or later, a longer break fetches only what changed instead of reloading every chat.
+- With Clubhouse 0.44.0-beta.3 or later, a cold start shows your computers and active agents first and
+  fills in the rest. A quiet "Updating…" replaces the reconnecting messages where the app is only
+  catching up.
 - Clubhouse on your computer must be version 0.43 or later. An older one shows "Needs update" and
   connects by itself once it is updated. Pairing and saved chats are kept.
 - Computers that can't be reached settle into a calm offline state and keep retrying in the background.
 - Long chats, streaming replies, file previews and the terminal do less work, so they scroll and
   redraw more smoothly.
-- Terminal: larger touch targets, text that follows your text size, pinch to zoom, and better VoiceOver.
-- New views: Actions with their history, and Repository Imports status, both read-only. You can
-  review Managed Hooks changes and decide on them from the phone.
+- Terminal: larger touch targets, text that follows your text size, pinch to zoom in agent terminals,
+  and better VoiceOver.
+- Usage: plan limits now count up ("X% used"), with Summary and per-provider tabs. With Clubhouse
+  0.44.0-beta.3 or later there are 15-day usage history charts. Settings → Smart routing charts your
+  presets against benchmark results.
+- New read-only views: Actions with their history, and Repository Imports status. With Clubhouse
+  0.44.0-beta.3 or later you can also review Managed Hooks changes and decide on them from the phone.
 
 ### Known limits
 
@@ -54,9 +61,11 @@ These notes do not authorize an upload, installation, privacy declaration change
   phone keeps the connection in the background is not yet known.
 - If the connection goes silent while the app is open and iOS reports no network change, it can take
   about half a minute to notice (#1425).
-- Right after a cold start, requests from sleeping agents can appear a moment after the rest (#1420).
-- Rotating the phone while following a chat can leave it above the latest message (#1412). Tap Latest.
-- While the app is briefly away, the computer can show "Controlled by" for up to 30 seconds.
+- With Clubhouse 0.44, helper and permission requests from sleeping agents can appear a moment after
+  the rest right after a cold start (#1420).
+- Rotating the phone while following a chat can leave it above the latest message (#1412). Scroll
+  down to the bottom.
+- With Clubhouse 0.44, while the app is briefly away the computer can show "Controlled by" for up to 30 seconds.
 - **31 class teardown paths retain actor isolation** to preserve UI safety and remain exposed if the
   affected runtime/release conditions occur. iOS 26.1–26.4 are untested. Simulator controls reproduce
   the abort on 26.0 and pass on the observed 26.5 compiler/runtime pair; that does not establish a
