@@ -774,7 +774,7 @@
   "CompanionManagedSpawnCapabilityTests/testRetryCannotOutliveProjectSwitchesOrResetTheNewerForm": {"n": 71, "p50": 0.993, "p75": 1.134},
   "CompanionManagedSpawnFormTests/testBlankIsLocalAndResetsTemplateSettings": {"n": 79, "p50": 0.003, "p75": 0.003},
   "CompanionManagedSpawnFormTests/testExplicitRuntimeChoicesWinWhenATemplateIsPickedAfterThem": {"n": 79, "p50": 0.001, "p75": 0.002},
-  "CompanionManagedSpawnFormTests/testManagedDefaultRequiresCapabilityAndDesktopOptions": {"n": 79, "p50": 0.002, "p75": 0.002},
+  "CompanionManagedSpawnFormTests/testManagedDefaultFollowsTheDesktopOptions": {"n": 79, "p50": 0.002, "p75": 0.002},
   "CompanionManagedSpawnFormTests/testManagedNameNeedsFolderValidationEvenAfterPlainWorktreeWasTurnedOff": {"n": 79, "p50": 0.002, "p75": 0.003},
   "CompanionManagedSpawnFormTests/testTemplateFillsProviderAndCustomModelWithoutCreatingAnOverride": {"n": 79, "p50": 0.001, "p75": 0.002},
   "CompanionMarkdownSourceTests/testOpeningSourceNeverInvokesPreviewParser": {"n": 79, "p50": 0.299, "p75": 0.336},
