@@ -18,11 +18,11 @@ private func exited(_ id: String, minutesAgo: Double, from clock: Date = now) ->
     .init(id: .init(hostID: "mac", projectID: "p", agentID: id), name: id, subtitle: "Local \(id)", status: .completed,
           lastActivity: clock.addingTimeInterval(-minutesAgo * 60), isQuick: true, hasExited: true, exitCode: 0)
 }
-private func host(sync: Bool = true, list: [CompanionFinishedRun]? = [], agents: [CompanionAgent] = [],
+private func host(list: [CompanionFinishedRun]? = [], agents: [CompanionAgent] = [],
                   connection: CompanionConnection = .connected) -> CompanionHost {
     var host = CompanionHost(id: "mac", name: "MacBook", endpoint: "", connection: connection,
                              projects: [.init(id: "p", name: "P", agents: agents)])
-    host.canControl = sync
+    host.canControl = true
     host.finishedQuickAgents = list.map { ["p": $0] }
     return host
 }
@@ -70,13 +70,6 @@ struct CompanionFinishedDecodingTests {
     ])
     func summariesReadAsOneLine(markdown: String, text: String) {
         #expect(CompanionFinishedRun.plainText(markdown) == text)
-    }
-
-    @Test func runsSavedBeforeSummariesStillLoad() throws {
-        // A list saved by #165 has no `summary` key.
-        let old = #"{"runs":[{"target":{"hostID":"mac","projectID":"p","agentID":"a"},"name":"a","mission":"m","exitCode":0,"status":"completed","completedAt":0}],"dismissed":[]}"#
-        let runs = try JSONDecoder().decode(CompanionFinishedRuns.self, from: Data(old.utf8))
-        #expect(runs.runs.first?.summary == nil && runs.runs.first?.detail == "Finished")
     }
 }
 
@@ -137,23 +130,13 @@ struct CompanionFinishedMergeTests {
 @Suite @MainActor struct CompanionFinishedSyncStoreTests {
     private func ids(_ store: CompanionStore) -> [String] { store.finished(in: project).map(\.target.agentID) }
 
-    @Test func theDesktopsListReplacesThePhonesOnceShared() {
+    @Test func onlyAgentsTheDesktopStillListsShowBeforeItSendsItsList() {
         let store = CompanionStore(service: FinishedService())
-        // Before the desktop migrates, the phone's own record shows.
-        store.apply(.hosts([host(list: nil, agents: [exited("local", minutesAgo: 2)])]))
-        #expect(ids(store) == ["local"] && !store.sharesFinished(project))
-        // Once shared: the desktop's list, plus what it hasn't listed yet.
+        store.apply(.hosts([host(list: nil, agents: [exited("just", minutesAgo: 2)])]))
+        #expect(ids(store) == ["just"])
         store.apply(.hosts([host(list: [run("desk", minutesAgo: 20)])]))
-        #expect(ids(store) == ["desk"] && store.sharesFinished(project), "The phone's old record of an agent the catalog dropped isn't shown")
-    }
-
-    @Test func aDesktopWithoutTheCapabilityKeepsThePhonesList() async {
-        let service = FinishedService()
-        let store = CompanionStore(service: service)
-        store.apply(.hosts([host(sync: false, list: [run("desk", minutesAgo: 1)], agents: [exited("local", minutesAgo: 2)])]))
-        #expect(ids(store) == ["local"])
-        await store.dismissFinished(.init(hostID: "mac", projectID: "p", agentID: "local"))
-        #expect(service.sent.isEmpty, "A local list never sends commands")
+        #expect(ids(store) == ["desk"], "The phone keeps no record of an agent the desktop dropped")
+        store.apply(.hosts([]))
         #expect(ids(store).isEmpty)
     }
 

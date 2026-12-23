@@ -1,8 +1,8 @@
 import XCTest
 
 @MainActor final class CompanionRemoteWorkflowUITests: ReliableUITestCase {
-    private func desktop(extra: [String] = []) -> XCUIApplication {
-        let app = launchApp(["--companion-preview", "--companion-preview-start-home", "--companion-preview-light", "--companion-preview-remote-workflows"] + extra, attempts: 1)
+    private func desktop(offered: Bool = true, extra: [String] = []) -> XCUIApplication {
+        let app = launchApp(["--companion-preview", "--companion-preview-start-home", "--companion-preview-light"] + (offered ? ["--companion-preview-remote-workflows"] : []) + extra, attempts: 1)
         waitAndTap(app.buttons["Settings"], until: app.buttons["settings-close"])
         waitAndTap(app.buttons["settings-desktop-preview-studio"], until: app.navigationBars["Studio Mac"])
         return app
@@ -11,6 +11,12 @@ import XCTest
         let link = app.buttons["settings-group-projects"]
         XCTAssertTrue(scrollTo(link, in: app, maxSwipes: 10))
         waitAndTap(link, until: app.navigationBars["Group projects"])
+    }
+    func testAbsentDesktopContractsOfferNoGroupControls() {
+        let app = desktop(offered: false)
+        app.swipeUp()
+        XCTAssertFalse(app.buttons["settings-group-projects"].exists)
+        capture(app, "741 before — desktop declares no remote group controls")
     }
     func testCreateDraftDoesNothingUntilHumanSave() {
         let app = desktop(); groups(app)

@@ -142,12 +142,8 @@ struct CompanionHost: Identifiable, Sendable, Equatable {
     var projectStateRevision: UUID?
     /// The desktop's idle window in days, for display. 0 is never.
     var idleDays: Int?
-    /// Pins and idle projects come from the desktop. Otherwise this phone keeps its own.
-    var sharesProjectState: Bool { canControl && projectState != nil }
     /// Each project's "Finished, waiting on you", newest first, from the snapshot. Nil until the desktop sends it (after its one-time migration).
     var finishedQuickAgents: [String: [CompanionFinishedRun]]?
-    /// The finished list comes from the desktop. Otherwise this phone keeps its own.
-    var sharesFinishedQuick: Bool { canControl && finishedQuickAgents != nil }
     /// Project and agent terminals (`terminal` v1). Nil when the desktop has none: every terminal entry point is hidden.
     var terminal: CompanionTerminalSupport?
     /// The desktop's app-wide Dispatcher (`dispatcher` v1). Nil on desktops without one. Kept out of `projects`, so it

@@ -43,7 +43,7 @@ struct CompanionProjectPage: View {
             if let entry {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        CompanionProjectMenuItems(store: store, preferences: preferences, entry: entry,
+                        CompanionProjectMenuItems(store: store, entry: entry,
                                                   canWake: scopedMembers(entry).contains { CompanionProjectMachineAction.wake.isAvailable($0, store: store, terminal: terminal) },
                                                   onWake: { begin(.wake, entry: entry) }, onInfo: { showingInfo = true })
                         if entry.isLinked {
@@ -53,7 +53,7 @@ struct CompanionProjectPage: View {
                                 // Unmigrated hosts keep the existing per-copy state/fallback policy.
                                 ForEach(entry.members) { member in
                                     Menu(entry.label(for: member)) {
-                                        CompanionSingleProjectStateMenuItems(store: store, preferences: preferences,
+                                        CompanionSingleProjectStateMenuItems(store: store,
                                             entry: .init(host: member.host, project: member.project), legacyLinkID: entry.linkID)
                                     }
                                 }
@@ -81,9 +81,7 @@ struct CompanionProjectPage: View {
 
     private func linkedIsIdle(_ entry: CompanionProjectEntry) -> Bool {
         // Use Home's full-group idle policy even when this page filters to one desktop.
-        !CompanionHomeLayout.build([entry], sort: preferences.projectSort, customOrder: preferences.projectOrder,
-            rule: preferences.idleRule, shared: { store.sharedProjectState($0.id) },
-            projectActivity: { store.lastActivity(for: $0) }, agentActivity: store.lastActivity(of:)).idle.isEmpty
+        CompanionHomeLayout.isIdle(entry, shared: store.sharedProjectState)
     }
 
     private func scopedMembers(_ entry: CompanionProjectEntry) -> [CompanionProjectMember] {
@@ -250,7 +248,6 @@ struct CompanionProjectPage: View {
 /// Both owners use CompanionLinkedProjectStateMenuItems for authoritative linked group changes.
 struct CompanionProjectMenuItems: View {
     @Bindable var store: CompanionStore
-    let preferences: CompanionPreferences
     let entry: CompanionProjectEntry
     var canWake: Bool
     var capturedDisplay: CompanionProjectMenuDisplay? = nil
@@ -272,7 +269,7 @@ struct CompanionProjectMenuItems: View {
             onWake()
         }
             .disabled(!canWake).accessibilityIdentifier("project-wake")
-        if !entry.isLinked { CompanionSingleProjectStateMenuItems(store: store, preferences: preferences, entry: entry, capturedDisplay: capturedDisplay) }
+        if !entry.isLinked { CompanionSingleProjectStateMenuItems(store: store, entry: entry, capturedDisplay: capturedDisplay) }
         Button("Project info", systemImage: "info.circle") {
             CompanionUIActions.record(.openProjectInfo, on: screen)
             onInfo()
@@ -333,7 +330,6 @@ struct CompanionLinkedProjectStateMenuItems: View {
 
 struct CompanionSingleProjectStateMenuItems: View {
     @Bindable var store: CompanionStore
-    let preferences: CompanionPreferences
     let entry: CompanionProjectEntry
     var legacyLinkID: String? = nil
     var capturedDisplay: CompanionProjectMenuDisplay? = nil
@@ -349,36 +345,30 @@ struct CompanionSingleProjectStateMenuItems: View {
         let _ = CompanionHomeBuildProbe.count(.projectMenu, when: countsHomeBuilds)
         #endif
         let state = if let capturedDisplay { capturedDisplay.state } else { store.sharedProjectState(entry.id) }
-        let lastActivity = if let capturedDisplay { capturedDisplay.lastActivity } else { store.lastActivity(for: entry.id) }
-        let key = entry.orderKey
-        let pinned = state?.pinned ?? preferences.pinnedProjects.contains(key)
-        let marked = state?.inactive ?? preferences.inactiveProjects.contains(key)
-        let running = entry.project.agents.contains(where: CompanionHomeLayout.isAwake)
-        let activity = [lastActivity, state?.lastActivity ?? preferences.projectActivity[key]].compactMap { $0 }.max()
-        let idle = !pinned && (state.map { $0.idle && !running } ?? preferences.idleRule.isIdle(key, running: running, lastActivity: activity, now: Date()))
+        let pinned = state?.pinned == true
+        // A captured menu keeps its captured state; the agents are the entry's own.
+        let idle = CompanionHomeLayout.isIdle(entry) { _ in state }
         Group {
             Button(pinned ? "Unpin from Home" : "Pin to top of Home", systemImage: pinned ? "pin.slash" : "pin") {
                 CompanionUIActions.record(pinned ? .unpinProject : .pinProject, on: screen)
-                change(local: {
-                    if preferences.pinnedProjects.contains(key) != !pinned { preferences.togglePinned(key) }
-                }, remote: { await store.setProject(entry.id, pinned: !pinned) })
+                change { await store.setProject(entry.id, pinned: !pinned) }
             }
-            if idle || marked {
+            if idle || state?.inactive == true {
                 Button("Mark active", systemImage: "sun.max") {
                     CompanionUIActions.record(.markProjectActive, on: screen)
-                    change(local: { preferences.markActive(key) }, remote: { await store.setProject(entry.id, inactive: false) })
+                    change { await store.setProject(entry.id, inactive: false) }
                 }
             } else if !pinned {
                 Button("Mark inactive", systemImage: "moon.zzz") {
                     CompanionUIActions.record(.markProjectInactive, on: screen)
-                    change(local: { preferences.markInactive(key) }, remote: { await store.setProject(entry.id, inactive: true) })
+                    change { await store.setProject(entry.id, inactive: true) }
                 }
             }
         }
-        .disabled(state != nil && !entry.host.connection.canOperate)
+        .disabled(state == nil || !entry.host.connection.canOperate)
     }
 
-    func change(local: () -> Void, remote: @escaping () async -> Void) {
+    func change(_ send: @escaping () async -> Void) {
         guard let current = store.resolveProjectActionEntry(containing: entry.id,
             expectedLinkID: legacyLinkID ?? entry.linkID) else { return }
         if current.isLinked {
@@ -387,8 +377,7 @@ struct CompanionSingleProjectStateMenuItems: View {
             guard let legacyLinkID, current.linkID == legacyLinkID,
                   store.linkedProjectState(current) == nil else { return }
         }
-        if store.sharedProjectState(entry.id) == nil { local() }
-        else { Task { await remote() } }
+        Task { await send() }
     }
 }
 

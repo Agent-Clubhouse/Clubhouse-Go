@@ -4,7 +4,7 @@ import ClubhouseTransport
 @testable import CompanionDomain
 
 struct CompanionHomeLinkedRowsTests {
-    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private let now = Date(timeIntervalSince1970: 1_700_000_000) // In the past: a run cannot finish after the store's own clock.
 
     private func entries(_ hosts: [CompanionHost]) -> [CompanionProjectEntry] {
         CompanionProjectCatalog(hosts: hosts, links: hosts[0].projectLinks!.projectLinks).entries
@@ -12,7 +12,7 @@ struct CompanionHomeLinkedRowsTests {
 
     private func layout(_ entries: [CompanionProjectEntry], sort: CompanionProjectSort = .recent,
                         hold: CompanionListHold? = nil) -> CompanionHomeLayout {
-        CompanionHomeLayout.build(entries, sort: sort, customOrder: [], rule: .init(), now: now, hold: hold,
+        CompanionHomeLayout.build(entries, sort: sort, customOrder: [], hold: hold,
             projectActivity: { _ in now }, agentActivity: \.lastActivity)
     }
 

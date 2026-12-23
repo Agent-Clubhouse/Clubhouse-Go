@@ -157,16 +157,16 @@ import Testing
         }
         let entries = CompanionProjectCatalog(hosts: hosts, links: [link([(a, "app"), (b, "app")])]).entries
         let group = try #require(entries.first)
-        let layout = CompanionHomeLayout.build(entries, sort: .recent, customOrder: [], rule: .init(),
-                                               shared: { .init(pinned: $0.host.id == self.b, idle: $0.host.id == self.a) },
+        let layout = CompanionHomeLayout.build(entries, sort: .recent, customOrder: [],
+                                               shared: { .init(pinned: $0.hostID == self.b, idle: $0.hostID == self.a) },
                                                projectActivity: { _ in nil }, agentActivity: { _ in nil })
         #expect(layout.projects.count == 1 && layout.projects.first?.isPinned == true)
         #expect(layout.idle.isEmpty)
-        let mixed = CompanionHomeLayout.build(entries, sort: .custom, customOrder: [], rule: .init(),
-                                              shared: { .init(idle: $0.host.id == self.a) },
+        let mixed = CompanionHomeLayout.build(entries, sort: .custom, customOrder: [],
+                                              shared: { .init(idle: $0.hostID == self.a) },
                                               projectActivity: { _ in nil }, agentActivity: { _ in nil })
         #expect(mixed.projects.count == 1 && mixed.idle.isEmpty)
-        let idle = CompanionHomeLayout.build(entries, sort: .custom, customOrder: [], rule: .init(),
+        let idle = CompanionHomeLayout.build(entries, sort: .custom, customOrder: [],
                                              shared: { _ in .init(idle: true) },
                                              projectActivity: { _ in nil }, agentActivity: { _ in nil })
         #expect(idle.projects.isEmpty && idle.idle.count == 1)
