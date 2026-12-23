@@ -775,12 +775,7 @@ import ClubhouseTransport
             attachment.lifetime = .keepAlways
             XCTContext.runActivity(named: "Home bounded OCR readiness") { activity in
                 activity.add(attachment)
-                if let lastImage {
-                    let pixels = XCTAttachment(image: lastImage)
-                    pixels.name = "Exact pixels used for Home OCR readiness"
-                    pixels.lifetime = .keepAlways
-                    activity.add(pixels)
-                }
+                if let lastImage { activity.add(.screenshot(lastImage, named: "Home OCR readiness")) }
             }
             return text
         }
