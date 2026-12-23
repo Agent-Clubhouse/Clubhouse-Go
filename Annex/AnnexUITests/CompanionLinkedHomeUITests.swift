@@ -3,13 +3,6 @@ import XCTest
 @MainActor final class CompanionLinkedHomeUITests: ReliableUITestCase {
     private let base = ["--companion-preview", "--companion-preview-linked-projects", "--companion-preview-linked-home-offline"]
 
-    private func capture(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
-
     private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
         XCTAssertTrue(scrollUntilExists(element, in: app) && scrollTo(element, in: app))
         XCTAssertTrue(element.isHittable)

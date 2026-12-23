@@ -2,9 +2,6 @@ import XCTest
 import UIKit
 
 @MainActor final class CompanionReadingUITests: ReliableUITestCase {
-    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
     private func openRiver(_ app: XCUIApplication) {
         let home = app.buttons.matching(NSPredicate(format: "label == %@", "Home")).firstMatch
         if home.exists && !home.isSelected { home.tap() }
@@ -13,9 +10,6 @@ import UIKit
         waitAndTap(river, until: element(app, "companion-composer"))
     }
     private func marker(_ app: XCUIApplication, _ number: Int) -> XCUIElement { app.staticTexts["Reading marker \(number)."] }
-    private func screenshot(_ app: XCUIApplication, _ name: String) {
-        let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = name; shot.lifetime = .keepAlways; add(shot)
-    }
 
     private func transcriptViewport(_ app: XCUIApplication) -> CGRect {
         // The scroll view's AX bounds can stay unchanged as the landscape keyboard
@@ -89,7 +83,7 @@ import UIKit
             trace.name = "\(context) restoration frame timeline"
             trace.lifetime = .keepAlways
             add(trace)
-            screenshot(app, "\(context) restoration readiness")
+            capture(app, "\(context) restoration readiness")
         }
         while ProcessInfo.processInfo.systemUptime - start < timeout {
             checkTimeLeft("waiting for \(context) reading restoration", file: file, line: line)
@@ -147,7 +141,7 @@ import UIKit
             if target.exists && target.isHittable && target.frame.minY >= viewport.minY && target.frame.minY < viewport.maxY - 40 { return }
             dragTranscript(app, by: viewport.height * (towardEarlier ? 0.65 : -0.65))
         }
-        screenshot(app, "Reading setup did not reveal the entry")
+        capture(app, "Reading setup did not reveal the entry")
         XCTFail("The reading entry must be reachable through transcript gestures")
     }
 
@@ -160,7 +154,7 @@ import UIKit
     private func assertNewestLineVisible(_ app: XCUIApplication, state: String) {
         let end = app.staticTexts["End of the long reply."]
         let viewport = transcriptViewport(app)
-        screenshot(app, state)
+        capture(app, state)
         let hierarchy = XCTAttachment(string: app.debugDescription)
         hierarchy.name = "\(state) hierarchy"; hierarchy.lifetime = .keepAlways; add(hierarchy)
         XCTAssertTrue(end.exists)
@@ -210,7 +204,7 @@ import UIKit
         let distance = anchor.frame.minY - transcriptViewport(app).minY
         XCUIDevice.shared.orientation = .landscapeLeft
         XCTAssertTrue(waitFor(app, NSPredicate { _, _ in app.frame.width > app.frame.height }, timeout: 5))
-        screenshot(app, "Scrolled-up reader after landscape rotation")
+        capture(app, "Scrolled-up reader after landscape rotation")
         XCTAssertTrue(anchor.exists && pixelContains(transcriptViewport(app), anchor.frame))
         XCTAssertEqual(anchor.frame.minY - transcriptViewport(app).minY, distance, accuracy: 4)
         XCTAssertTrue(app.pausedChatNavigation.exists, "Rotation cannot reclaim a reader's viewport")
@@ -297,7 +291,7 @@ import UIKit
             XCTAssertTrue(earlier.isHittable, "Later chunks must not pull the reader back down")
             XCTAssertEqual(earlier.frame.minY, y, accuracy: 1)
             XCTAssertTrue(latest.exists)
-            screenshot(app, "Native top remains with streaming \(streaming)")
+            capture(app, "Native top remains with streaming \(streaming)")
         }
     }
 
@@ -326,7 +320,7 @@ import UIKit
         XCTAssertGreaterThanOrEqual(activity.frame.minY, element(app, "companion-chat-header").frame.maxY)
         XCTAssertLessThanOrEqual(activity.frame.maxY, element(app, "companion-composer").frame.minY)
         XCTAssertFalse(app.pausedChatNavigation.exists, "Growth without scrolling must keep following")
-        screenshot(app, "Streaming continues following with no scroll")
+        capture(app, "Streaming continues following with no scroll")
     }
 
     func testUserPositionedReplyStaysWhileStreaming() {
@@ -346,7 +340,7 @@ import UIKit
         XCTAssertTrue(first.isHittable)
         XCTAssertEqual(first.frame.minY, y, accuracy: 1, "Later chunks cannot undo the reader's position")
         XCTAssertTrue(app.pausedChatNavigation.exists)
-        screenshot(app, "User-positioned reply stays under streaming")
+        capture(app, "User-positioned reply stays under streaming")
     }
 
     func testHistoryPrependStreamingKeyboardAndReturnKeepTheReadingEntry() {
@@ -418,13 +412,13 @@ import UIKit
         let point = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
         point.press(forDuration: 0.05, thenDragTo: point.withOffset(CGVector(dx: 0, dy: 24)), withVelocity: XCUIGestureVelocity(rawValue: 40), thenHoldForDuration: 0.1)
         XCTAssertTrue(latest.waitForExistence(timeout: 5), "A real tiny upscroll pauses following, even near the bottom")
-        screenshot(app, "Latest offered after a slow tiny upscroll")
+        capture(app, "Latest offered after a slow tiny upscroll")
         // A paused reader may remain inside the 16pt near-bottom band. A downward return/bounce must clear it.
         point.press(forDuration: 0.05, thenDragTo: point.withOffset(CGVector(dx: 0, dy: -40)), withVelocity: .slow, thenHoldForDuration: 0.1)
         XCTAssertTrue(waitFor(latest, NSPredicate(format: "exists == false"), timeout: 5), "Returning to bottom clears Latest")
         openSoftwareKeyboard(element(app, "companion-composer"), in: app)
         XCTAssertTrue(waitFor(latest, NSPredicate(format: "exists == false"), timeout: 5), "Keyboard resizing at bottom cannot latch Latest")
-        screenshot(app, "Latest hidden at the actual bottom with keyboard open")
+        capture(app, "Latest hidden at the actual bottom with keyboard open")
     }
 
     func testFailedOutputFoldsButErrorStatusStaysVisible() {
@@ -444,7 +438,7 @@ import UIKit
         toggle.tap()
         XCTAssertFalse(output.exists)
         XCTAssertTrue(status.exists && status.label.contains("Failed"), "The failure remains outside the output fold")
-        screenshot(app, "Failed tool status remains visible with folded output")
+        capture(app, "Failed tool status remains visible with folded output")
     }
 
     func testHelperRepliesAreInlineWhileToolsStayFoldedAndStatusesStayCompact() {
@@ -473,7 +467,7 @@ import UIKit
         XCTAssertFalse(app.buttons["companion-previous-message"].exists)
         XCTAssertFalse(app.buttons["companion-next-message"].exists)
         XCTAssertFalse(app.pausedChatNavigation.exists, "The replacement is hidden at the actual bottom")
-        screenshot(app, "Inline helper reply with compact Clubhouse statuses")
+        capture(app, "Inline helper reply with compact Clubhouse statuses")
     }
 
     func testLatestIsAbsentAtActualBottomWithoutPausingFollowing() {
@@ -486,11 +480,11 @@ import UIKit
         XCTAssertFalse(down.exists, "#447 shows Latest only away from the bottom")
         assertFollowing(app)
         let y = final.frame.minY
-        screenshot(app, "At actual bottom without a floating control")
+        capture(app, "At actual bottom without a floating control")
         RunLoop.current.run(until: Date().addingTimeInterval(2))
         assertFollowing(app)
         XCTAssertEqual(final.frame.minY, y, accuracy: 1)
-        screenshot(app, "At actual bottom remains stationary and following")
+        capture(app, "At actual bottom remains stationary and following")
     }
 
     func testLatestArrivesGeometricallyWithoutAnIncomingUpdate() {
@@ -506,13 +500,13 @@ import UIKit
         XCTAssertTrue(app.pausedChatNavigation.waitForExistence(timeout: 5))
         XCTAssertTrue(waitFor(down, NSPredicate(format: "label == %@", "Latest"), timeout: 5))
         XCTAssertFalse(pixelContains(transcriptViewport(app), final.frame))
-        screenshot(app, "Latest before stationary tap")
+        capture(app, "Latest before stationary tap")
         down.tap()
         XCTAssertTrue(waitFor(final, NSPredicate { _, _ in
             final.exists && self.pixelContains(self.transcriptViewport(app), final.frame)
         }, timeout: 5), "The tap must bring the entire final row into view before any incoming update")
         assertFollowing(app)
-        screenshot(app, "Latest immediate stationary arrival")
+        capture(app, "Latest immediate stationary arrival")
         waitAndTap(app.buttons["header-fixture-menu"], until: app.buttons["header-fixture-append"], attempts: 1)
         app.buttons["header-fixture-append"].tap()
         let incoming = app.staticTexts["Held incoming tail."]
@@ -520,7 +514,7 @@ import UIKit
             incoming.exists && self.pixelContains(self.transcriptViewport(app), incoming.frame)
         }, timeout: 5))
         assertFollowing(app)
-        screenshot(app, "Latest follows explicitly released update")
+        capture(app, "Latest follows explicitly released update")
     }
 
     func testLastReplyLabelMatchesTheActualStationaryAction() {
@@ -537,12 +531,12 @@ import UIKit
         XCTAssertFalse(pixelContains(transcriptViewport(app), final.frame))
         XCTAssertTrue(waitFor(down, NSPredicate(format: "label == %@", "Latest"), timeout: 5),
                       "VoiceOver must announce the same end destination that the tap activates")
-        screenshot(app, "Last reply announces Latest before tap")
+        capture(app, "Last reply announces Latest before tap")
         down.tap()
         XCTAssertTrue(waitFor(final, NSPredicate { _, _ in
             final.exists && self.pixelContains(self.transcriptViewport(app), final.frame)
         }, timeout: 5))
-        screenshot(app, "Last reply Latest action arrives")
+        capture(app, "Last reply Latest action arrives")
     }
 
     func testLatestIsOneCenteredActionAndReachesStreamingTail() {
@@ -557,7 +551,7 @@ import UIKit
         dragTranscript(app, by: transcriptViewport(app).height * 0.65)
         XCTAssertTrue(latest.waitForExistence(timeout: 5))
         XCTAssertEqual(down.label, "Latest")
-        screenshot(app, "Streaming reader has one centered Latest pill")
+        capture(app, "Streaming reader has one centered Latest pill")
         XCTAssertEqual(app.buttons.matching(identifier: "companion-latest").count, 1)
         XCTAssertFalse(app.buttons["companion-previous-message"].exists)
         XCTAssertFalse(app.buttons["companion-next-message"].exists)
@@ -576,7 +570,7 @@ import UIKit
         guard let last = activities.allElementsBoundByIndex.last else { return XCTFail("Streaming needs a final activity row") }
         XCTAssertTrue(pixelContains(viewport, last.frame), "The complete last row stays above the composer while streaming")
         XCTAssertFalse(latest.exists)
-        screenshot(app, "Latest follows the streaming tail")
+        capture(app, "Latest follows the streaming tail")
     }
 
     func testLongPressOnSettledMessageSelectsAndCopiesWhileStreaming() {

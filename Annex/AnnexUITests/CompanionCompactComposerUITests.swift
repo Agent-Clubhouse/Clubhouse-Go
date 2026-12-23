@@ -2,14 +2,7 @@ import XCTest
 
 /// The composer keeps a full-width draft above one action row: Options and Attach on the left, Interrupt beside Send.
 @MainActor final class CompanionCompactComposerUITests: ReliableUITestCase {
-    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
-
-    private func capture(_ app: XCUIApplication, _ state: String) {
-        let shot = XCTAttachment(screenshot: app.screenshot())
-        shot.name = "Compact composer \(state)"; shot.lifetime = .keepAlways; add(shot)
-    }
+    private func captureState(_ app: XCUIApplication, _ state: String) { capture(app, "Compact composer \(state)") }
 
     // MARK: One accessibility snapshot per checked state
 
@@ -76,7 +69,7 @@ import XCTest
     private func assertRow(_ app: XCUIApplication, working: Bool, state: String, editing: Bool = false,
                            dismissButton: Bool = false, reviewButton: Bool = false,
                            file: StaticString = #filePath, line: UInt = #line) throws {
-        capture(app, state)
+        captureState(app, state)
         let layout = try layout(app)
         captureGeometry(layout, state: state)
         if editing { XCTAssertNotNil(layout.keyboardTop, "\(state): keyboard", file: file, line: line) }
@@ -255,7 +248,7 @@ import XCTest
         for label in ["Allow once", "Deny"] {
             let decision = app.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
             XCTAssertTrue(scrollTo(decision, in: app, maxSwipes: 8))
-            capture(app, "approval review \(label), editing \(editing)")
+            captureState(app, "approval review \(label), editing \(editing)")
             XCTAssertTrue(decision.isEnabled && decision.isHittable, label)
             assertMinimumTarget(decision, label)
             if let review = try? layout(app, navigationBar: "Review approval") {
@@ -328,14 +321,14 @@ import XCTest
         let trailing = card.maxX - send.frame.maxX
         XCTAssertGreaterThanOrEqual(leading, 6, "Leading action is inset from the composer card")
         XCTAssertEqual(leading, trailing, accuracy: 1, "Leading action and Send mirror each other's inset")
-        capture(app, "circle \(state)")
+        captureState(app, "circle \(state)")
         waitAndTap(options, until: app.buttons["companion-permissions-menu"], attempts: 1)
         XCTAssertTrue(app.buttons["companion-model-menu"].exists)
         let effort = app.buttons["companion-effort-menu"]
         XCTAssertTrue(effort.exists && effort.isEnabled)
-        capture(app, "native controls menu \(state)")
+        captureState(app, "native controls menu \(state)")
         waitAndTap(effort, until: app.buttons["Low"], attempts: 1)
-        capture(app, "effort choices \(state)")
+        captureState(app, "effort choices \(state)")
         // Choosing effort uses the existing model command; merely opening menus sends nothing.
         let receipt = app.staticTexts["Preview only. This action does not contact a desktop."]
         XCTAssertFalse(receipt.exists)
@@ -444,7 +437,7 @@ import XCTest
             focus(composer, in: app)
             composer.typeText("Keep this direction")
             let state = "forced \(forced)"
-            capture(app, state)
+            captureState(app, state)
             let layout = try layout(app)
             captureGeometry(layout, state: state)
             let keyboardTop = try XCTUnwrap(layout.keyboardTop, "\(state): keyboard")
@@ -547,7 +540,7 @@ import XCTest
         waitAndTap(app.buttons["companion-interrupt"], until: app.buttons["Interrupt turn"], attempts: 1)
         XCTAssertFalse(app.staticTexts["Preview only. This action does not contact a desktop."].exists,
                        "Interrupt only asks; nothing is sent while the confirmation is open")
-        capture(app, "Interrupt confirmation largest \(largestText)")
+        captureState(app, "Interrupt confirmation largest \(largestText)")
         cancelInterruptConfirmation(app)
         XCTAssertEqual(composer.value as? String, direction)
         XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "companion-attachment-thumbnail").count, imageCount)
@@ -603,11 +596,11 @@ import XCTest
             else { XCTAssertGreaterThan(luminance(background), 0.5, "The light theme's field stays light: \(background)") }
         }
         XCTAssertEqual(composer.value as? String ?? "", "", "The empty field shows its prompt")
-        capture(app, "\(mode) mode empty prompt")
+        captureState(app, "\(mode) mode empty prompt")
         assertReadable("prompt")
         focus(composer, in: app)
         composer.typeText("Readable draft WWWWWWWW")
-        capture(app, "\(mode) mode typed draft")
+        captureState(app, "\(mode) mode typed draft")
         assertReadable("typed text")
         guard dark else { return }
         let keyboard = pixels(app, in: app.keyboards.firstMatch.frame).sorted { luminance($0) < luminance($1) }
@@ -682,7 +675,7 @@ import XCTest
         XCTAssertTrue(pixelContains(visibleRegion(initial), review.frame), "Review is first, entirely above the keyboard")
         XCTAssertLessThanOrEqual(review.frame.maxY, region.minY, "Requests precede the composer")
         XCTAssertLessThanOrEqual(pixelAligned(editor.maxY), pixelAligned(send.frame.minY), "The native editor never covers its fixed actions")
-        capture(app, "grant footer minimum floor before scroll")
+        captureState(app, "grant footer minimum floor before scroll")
         captureGeometry(initial, state: "grant footer minimum floor before scroll")
         let requiresScroll = region.maxY > keyboardTop
         print("FLOOR_BRANCH window=\(initial.window) branch=\(requiresScroll ? "scroll" : "fits") composer=\(region) keyboardTop=\(keyboardTop)")
@@ -704,7 +697,7 @@ import XCTest
             XCTAssertTrue(send.isHittable && pixelContains(visibleRegion(scrolled), send.frame), "Below the minimum floor, whole-footer scrolling exposes Send")
             XCTAssertTrue(app.keyboards.firstMatch.exists, "Footer scrolling keeps the keyboard")
             XCTAssertEqual(composer.value as? String, draft, "Footer scrolling keeps the draft")
-            capture(app, "grant footer minimum floor after scroll")
+            captureState(app, "grant footer minimum floor after scroll")
             captureGeometry(scrolled, state: "grant footer minimum floor after scroll")
         } else {
             try assertRow(app, working: true, state: "grant footer minimum floor fits", editing: true, reviewButton: true)
@@ -802,7 +795,7 @@ import XCTest
 
         waitAndTap(app.buttons["companion-interrupt"], until: app.buttons["Interrupt turn"], attempts: 1)
         XCTAssertFalse(app.staticTexts["Preview only. This action does not contact a desktop."].exists)
-        capture(app, "ordinary long draft confirmation")
+        captureState(app, "ordinary long draft confirmation")
         cancelInterruptConfirmation(app)
         XCTAssertEqual(composer.value as? String, draft)
         XCTAssertFalse(app.staticTexts["Preview only. This action does not contact a desktop."].exists)

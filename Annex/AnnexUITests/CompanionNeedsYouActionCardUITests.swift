@@ -1,13 +1,6 @@
 import XCTest
 
 @MainActor final class CompanionNeedsYouActionCardUITests: ReliableUITestCase {
-    private func capture(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
-
     func testActionHeadlineAlignedMetadataAndVisibleReview() {
         let app = launchApp(["--companion-preview"], attempts: 1)
         waitAndTap(app.tabBars.buttons["Needs you"], until: app.staticTexts["Run xcodebuild"], timeout: 15, attempts: 1)

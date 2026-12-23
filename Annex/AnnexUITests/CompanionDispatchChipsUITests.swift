@@ -6,10 +6,6 @@ import UIKit
         launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-dispatch",
             "--companion-preview-multiple-dispatchers", "--companion-preview-named-dispatchers"] + flags, attempts: 1)
     }
-    private func capture(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
-    }
     private func appearance(_ flags: [String], _ name: String) {
         let app = open(flags)
         let navi = app.buttons["dispatcher-desktop-preview-studio"]

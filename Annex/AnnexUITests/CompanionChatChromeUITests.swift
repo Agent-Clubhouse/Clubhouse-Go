@@ -2,10 +2,6 @@ import XCTest
 import UIKit
 
 @MainActor final class CompanionChatChromeUITests: ReliableUITestCase {
-    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
-
     func testDispatcherTranscriptSpaceWithKeyboardDownAndUp() {
         let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-dispatch", "--companion-preview-dispatcher-controls", "--companion-preview-context-window", "--companion-preview-long-reply"])
         let composer = element(app, "companion-composer")

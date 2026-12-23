@@ -7,6 +7,21 @@ extension XCUIApplication {
     }
 }
 
+@MainActor extension XCTestCase {
+    /// The first element of any type with this accessibility identifier.
+    func element(_ app: XCUIApplication, _ identifier: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+    }
+
+    /// Attaches a screenshot of the app and keeps it when the test passes.
+    func capture(_ app: XCUIApplication, _ name: String) {
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = name
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
+}
+
 /// Primitives for hosted macOS runners, where an element lookup can take 15–20 s, a launch 90 s, and a tap or
 /// long-press is sometimes lost. They retry the gesture, never the assertion, and every wait is bounded.
 ///

@@ -2,9 +2,6 @@ import XCTest
 import Vision
 
 @MainActor final class CompanionPinnedDecisionUITests: ReliableUITestCase {
-    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
     private func openRiver(extra: [String] = []) -> XCUIApplication {
         let app = launchApp(["--companion-preview", "--companion-preview-reading", "--companion-preview-stream",
                              "--companion-preview-pinned-decisions", "--companion-preview-follow-trace"] + extra, attempts: 1)
@@ -31,7 +28,7 @@ import Vision
         XCTAssertEqual(summary(app).label, "Run preview build")
         XCTAssertEqual(summary(app).value as? String, "1 of 3 waiting · Bash")
     }
-    private func capture(_ app: XCUIApplication, _ name: String) {
+    private func captureScreen(_ app: XCUIApplication, _ name: String) {
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); shot.name = name; shot.lifetime = .keepAlways; add(shot)
     }
     private func assertVisibleLabel(_ button: XCUIElement, text: String) throws {
@@ -86,7 +83,7 @@ import Vision
         XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "Allow once")).count, 1,
                        "Only the selected pinned request has actionable decisions")
         XCTAssertTrue((app.scrollViews["companion-transcript"].value as? String)?.hasPrefix("Following: 1; pauses: 0") == true)
-        capture(app, "After: approval stays pinned after 30 streaming tool updates")
+        captureScreen(app, "After: approval stays pinned after 30 streaming tool updates")
     }
 
     func testPinnedAnswersSwipesQuestionsAndCloseShareOneDecisionState() {
@@ -129,7 +126,7 @@ import Vision
         XCTAssertTrue(pixelContains(CGRect(x: app.frame.minX, y: top, width: app.frame.width, height: bottom - top), context.frame))
         XCTAssertTrue((app.scrollViews["companion-transcript"].value as? String)?.hasPrefix("Following: 0;") == true)
         assertPinned(app)
-        capture(app, "Show in chat: original request and pinned decisions")
+        captureScreen(app, "Show in chat: original request and pinned decisions")
     }
 
     /// #543: typing first, then a request arrives. Every composer action stays above the keyboard. The tray shows one
@@ -239,7 +236,7 @@ import Vision
         }
         let samples = XCTAttachment(string: zip(states, activity).map { "\($0) | \($1)" }.joined(separator: "\n"))
         samples.name = "Tray state per activity tick"; samples.lifetime = .keepAlways; add(samples)
-        capture(app, "Request arrived while typing")
+        captureScreen(app, "Request arrived while typing")
         XCTAssertEqual(Set(states).count, 1, "The tray must not flip while the activity line ticks: \(states)")
         XCTAssertTrue(app.keyboards.firstMatch.exists, "Arrival keeps editing")
         let keyboardTop = app.keyboards.firstMatch.frame.minY
@@ -280,7 +277,7 @@ import Vision
         try assertVisibleLabel(summary(app), text: "Run preview build")
         try assertVisibleLabel(app.buttons["Deny"], text: "Deny")
         try assertVisibleLabel(app.buttons["Allow once"], text: "Allow once")
-        capture(app, "Roomy expanded tray before keyboard")
+        captureScreen(app, "Roomy expanded tray before keyboard")
         let composer = element(app, "companion-composer")
         composer.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
@@ -315,7 +312,7 @@ import Vision
         }
         XCTAssertEqual(composer.value as? String, "Keep this draft")
         XCTAssertTrue((app.scrollViews["companion-transcript"].value as? String)?.hasPrefix("Following: 1; pauses: 0") == true)
-        capture(app, "Small phone: pending approval above composer and keyboard")
+        captureScreen(app, "Small phone: pending approval above composer and keyboard")
         let close = app.buttons["companion-approval-review-close"]
         waitAndTap(review, until: close, attempts: 1)
         XCTAssertTrue(app.staticTexts["Synthetic request for Run preview build. Full context stays in chat."].exists)
@@ -362,7 +359,7 @@ import Vision
             return found
         }
         let shown = waitFor(transcript, NSPredicate { _, _ in !shownText().isEmpty }, timeout: 10)
-        capture(app, "AX XL landscape: latest rows in the transcript strip")
+        captureScreen(app, "AX XL landscape: latest rows in the transcript strip")
         print("TRANSCRIPT_STRIP frame=\(strip()) shown=\(shownText())")
         XCTAssertTrue(shown, "The latest rows show in the strip \(strip())")
         XCTAssertFalse(app.pausedChatNavigation.exists, "The chat opened at the latest")
@@ -377,11 +374,11 @@ import Vision
         let app = openRiver(extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
         awaitApproval(app)
         assertPinned(app, compact: true)
-        capture(app, "AX5: bounded pending request and composer")
+        captureScreen(app, "AX5: bounded pending request and composer")
         XCUIDevice.shared.orientation = .landscapeLeft
         addTeardownBlock { XCUIDevice.shared.orientation = .portrait }
         XCTAssertTrue(waitFor(app, NSPredicate { _, _ in app.frame.width > app.frame.height }, timeout: 5))
-        capture(app, "AX5 landscape: pending bar and composer containment")
+        captureScreen(app, "AX5 landscape: pending bar and composer containment")
         assertPinned(app, compact: true)
         // Option A preserves Review at AX sizes; full-card decisions are checked below.
         for label in ["Review"] {
@@ -403,7 +400,7 @@ import Vision
             if allow.exists && allow.isHittable && pixelContains(review.frame, allow.frame) { break }
             review.swipeUp(velocity: .slow)
         }
-        capture(app, "AX5 landscape: scrollable approval decisions")
+        captureScreen(app, "AX5 landscape: scrollable approval decisions")
         XCTAssertTrue(allow.isEnabled && allow.isHittable, "The review's decision stays reachable: \(allow.frame), \(review.frame)")
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Synthetic decision:")).firstMatch.exists,
                        "Opening the native menu and Review sends nothing")
@@ -445,7 +442,7 @@ import Vision
         XCTAssertEqual(summary(app).label, "Run preview build")
         XCTAssertEqual(summary(app).value as? String, "1 of 3 waiting · Bash", "Review dismissal also sends nothing")
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Synthetic decision:")).firstMatch.exists)
-        capture(app, "Swipe selection and title jump send no decision")
+        captureScreen(app, "Swipe selection and title jump send no decision")
     }
 
     func testNativeReviewMenuStaysStableAcrossTwoFormerTicksBeforeOneTouch() {
@@ -491,7 +488,7 @@ import Vision
         XCTAssertGreaterThanOrEqual(samples.count, 3)
         let frames = XCTAttachment(string: samples.joined(separator: "\n"))
         frames.name = "Native Review finite unchanged frames across two former ticks"; frames.lifetime = .keepAlways; add(frames)
-        capture(app, "Stable native Review menu before ONE touch")
+        captureScreen(app, "Stable native Review menu before ONE touch")
         XCTAssertEqual(item.frame, initialFrame)
         app.coordinate(withNormalizedOffset: .zero)
             .withOffset(CGVector(dx: initialFrame.midX, dy: initialFrame.midY)).tap()
@@ -568,7 +565,7 @@ import Vision
         }
         XCTAssertFalse(app.buttons["companion-pinned-decision-previous"].exists)
         XCTAssertFalse(app.buttons["companion-pinned-decision-next"].exists)
-        capture(app, "Decision bar — \(name)")
+        captureScreen(app, "Decision bar — \(name)")
     }
 
 }

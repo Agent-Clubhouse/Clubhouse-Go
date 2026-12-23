@@ -1,13 +1,6 @@
 import XCTest
 
 @MainActor final class CompanionHomeDesktopScopeUITests: ReliableUITestCase {
-    private func capture(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
-
     private func select(_ hostID: String, in app: XCUIApplication) {
         let chip = app.buttons["desktop-chip-host-\(hostID)"]
         XCTAssertTrue(chip.waitForExistence(timeout: 10))

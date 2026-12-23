@@ -227,10 +227,6 @@ import XCTest
         return viewport
     }
 
-    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
-
     private func captureFailure(_ app: XCUIApplication, _ name: String, geometry: String) {
         failureCaptured = true
         let record = XCTAttachment(string: geometry.isEmpty ? "(no geometry recorded)" : geometry)

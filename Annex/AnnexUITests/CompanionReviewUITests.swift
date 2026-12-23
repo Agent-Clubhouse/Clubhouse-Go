@@ -55,7 +55,7 @@ final class CompanionReviewUITests: XCTestCase {
         // button: the one on screen. Tapping a neighbour's would scroll the pager to it.
         let allows = app.buttons.matching(NSPredicate(format: "label == %@", "Allow once"))
         XCTAssertTrue(allows.firstMatch.waitForExistence(timeout: 10), "River's chat must carry its approval")
-        attach(app, "Review page: River's chat")
+        capture(app, "Review page: River's chat")
         // With nobody else waiting, a swipe has nowhere to go.
         swipe(app, left: true)
         XCTAssertTrue(waitFor(title, label: "River, 1 of 1"))
@@ -84,7 +84,7 @@ final class CompanionReviewUITests: XCTestCase {
         // Needs you only drops Birch, who is on screen, and lands on River, the only one waiting.
         app.descendants(matching: .any).matching(identifier: "review-filter-needs-you").firstMatch.tap()
         XCTAssertTrue(waitFor(title, label: "River, 1 of 1"), "Needs you only must keep only agents that need you")
-        attach(app, "Review with Needs you only")
+        capture(app, "Review with Needs you only")
     }
 
     /// A deliberate horizontal swipe across the chat's top, clear of the composer and the transcript's wide tables.
@@ -109,10 +109,4 @@ final class CompanionReviewUITests: XCTestCase {
         return XCTWaiter().wait(for: [expectation], timeout: timeout) == .completed
     }
 
-    private func attach(_ app: XCUIApplication, _ name: String) {
-        let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = name
-        screenshot.lifetime = .keepAlways
-        add(screenshot)
-    }
 }

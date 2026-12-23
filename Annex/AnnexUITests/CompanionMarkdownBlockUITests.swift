@@ -53,13 +53,6 @@ final class CompanionMarkdownBlockUITests: ReliableUITestCase {
         XCTAssertGreaterThanOrEqual(element.frame.maxY, sheet.frame.minY, "\(message): it must not scroll past")
     }
 
-    private func attachScreenshot(_ app: XCUIApplication, _ name: String) {
-        let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = name
-        screenshot.lifetime = .keepAlways
-        add(screenshot)
-    }
-
     /// River's reply table and code block sit just above the latest items, past ordinary rows only.
     /// Tap opens the table alone with Copy and Share; long-press offers Open and Copy code for the code block.
     func testTableAndCodeOpenFullScreenWithCopyAndShare() {
@@ -79,7 +72,7 @@ final class CompanionMarkdownBlockUITests: ReliableUITestCase {
         let lastRow = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Row 2. Check: Missed events'")).firstMatch
         XCTAssertTrue(lastRow.waitForExistence(timeout: 5), "VoiceOver reads the full-screen table by row")
         reveal(lastRow, in: sheet, horizontally: false, "The last row must be in view")
-        attachScreenshot(app, "Full-screen table")
+        capture(app, "Full-screen table")
         waitAndTap(done, untilGone: done, "Done must close the table")
 
         let codeCaption = caption("swift", in: app)
@@ -110,7 +103,7 @@ final class CompanionMarkdownBlockUITests: ReliableUITestCase {
         XCTAssertTrue(firstRow.exists, "VoiceOver reads the table by row")
         XCTAssertGreaterThan(firstRow.frame.height, 30, "A wrapped row must be as tall as its text")
         XCTAssertTrue(app.buttons["Show all 14 rows"].exists, "A long table shows its first rows, then Show all")
-        attachScreenshot(app, "Inline long table")
+        capture(app, "Inline long table")
 
         // Tap the table: it opens alone, and its last row and column can be reached.
         waitAndTap(tableCaption, until: done, timeout: 10, "Tapping a table must open it full screen")
@@ -126,7 +119,7 @@ final class CompanionMarkdownBlockUITests: ReliableUITestCase {
         let width = lastRow.frame.width
         sheet.pinch(withScale: 2, velocity: 2)
         XCTAssertGreaterThan(lastRow.frame.width, width * 1.2, "Pinching must zoom the table")
-        attachScreenshot(app, "Full-screen table")
+        capture(app, "Full-screen table")
         waitAndTap(done, untilGone: done, "Done must close the table")
 
         // Long-press the code block, further down: its menu opens it on its own, where the last line can be reached.
@@ -144,7 +137,7 @@ final class CompanionMarkdownBlockUITests: ReliableUITestCase {
         XCTAssertTrue(code.label.hasSuffix("// End of the release checks"), "The whole block opens, through its last line")
         reveal(code, in: sheet, horizontally: false, "The last line must scroll into view")
         reveal(code, in: sheet, horizontally: true, "The longest line must scroll into view")
-        attachScreenshot(app, "Full-screen code")
+        capture(app, "Full-screen code")
         waitAndTap(done, untilGone: done, "Done must close the code")
     }
 }

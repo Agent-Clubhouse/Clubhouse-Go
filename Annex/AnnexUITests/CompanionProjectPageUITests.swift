@@ -1,10 +1,6 @@
 import XCTest
 
 @MainActor final class CompanionProjectPageUITests: ReliableUITestCase {
-    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
-
     private func openProject(linked: Bool) -> XCUIApplication {
         var arguments = ["--companion-preview", "--companion-preview-start-home"]
         if linked { arguments.append("--companion-preview-linked-projects") }
@@ -90,18 +86,13 @@ import XCTest
         XCTAssertEqual(app.buttons.matching(identifier: name).count, 1)
     }
 
-    private func captureState(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
-    }
-
     func testLinkedToolbarUsesSharedPinAndInactiveEvenInASelectedDesktopScope() {
         let app = openLinkedStateProject()
         element(app, "desktop-chip-host-preview-laptop").tap()
         stateMenu(app, showing: "Pin project")
         XCTAssertTrue(app.buttons["Pin project"].isEnabled)
         XCTAssertTrue(app.buttons["Mark inactive"].isEnabled)
-        captureState(app, "Project linked shared-state menu in Laptop scope")
+        capture(app, "Project linked shared-state menu in Laptop scope")
         app.buttons["Pin project"].tap()
         stateMenu(app, showing: "Unpin project")
         XCTAssertFalse(app.buttons["Mark inactive"].exists, "A pinned linked group remains active")
@@ -123,7 +114,7 @@ import XCTest
         XCTAssertTrue(hint.exists)
         XCTAssertFalse(hint.isEnabled)
         XCTAssertFalse(app.buttons["Studio Mac"].exists, "Unavailable shared authority must not fall back to per-copy changes")
-        captureState(app, "Project linked mixed-version shared changes unavailable")
+        capture(app, "Project linked mixed-version shared changes unavailable")
     }
 
     func testLinkedToolbarOldHostsRetainPerCopyStateFallback() {
@@ -146,7 +137,7 @@ import XCTest
         stateMenu(app, showing: "Studio Mac")
         waitAndTap(app.buttons["Studio Mac"], until: app.buttons["Mark inactive"], attempts: 1)
         XCTAssertTrue(app.buttons["Pin to top of Home"].isEnabled)
-        captureState(app, "Project old-host per-copy state fallback")
+        capture(app, "Project old-host per-copy state fallback")
     }
 
 }
