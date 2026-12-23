@@ -352,6 +352,11 @@ import ClubhouseTransport
         XCTAssertEqual(fixture.counts[.layout], fixture.counts[.content])
     }
 
+    /// Vision reads the separator dot as • or ·, and sometimes drops the space beside it.
+    private func spacingDots(_ text: String) -> String {
+        text.replacingOccurrences(of: #"\s*[•·]\s*"#, with: " · ", options: .regularExpression)
+    }
+
     func testVisibleHomeDecisionProjectionStaysFreshWithoutFollowingTranscriptChunks() async throws {
         let fixture = try Fixture()
         defer { fixture.close() }
@@ -371,7 +376,7 @@ import ClubhouseTransport
         assertSeedRetained()
         try await fixture.mount()
         let initialText = try await fixture.waitForRenderedText("Edit", excluding: "Needs permission to use")
-        XCTAssertTrue(initialText.replacingOccurrences(of: "•", with: "·").contains("Needs permission · Edit"), "Home must show the actual pending approval")
+        XCTAssertTrue(spacingDots(initialText).contains("Needs permission · Edit"), "Home must show the actual pending approval")
         assertSeedRetained()
         try await fixture.waitForVisibleWorkToSettle()
         let kinds: Set<CompanionHomeBuildProbe.Kind> = [.owner, .contentInputs, .content, .layout, .header]
@@ -412,7 +417,7 @@ import ClubhouseTransport
         approval.toolName = "Shell"
         fixture.store.apply(.upsert(target, .approval(approval), sequence: nil))
         let changedText = try await fixture.waitForRenderedText("Shell", excluding: "Needs permission to use")
-        XCTAssertTrue(changedText.replacingOccurrences(of: "•", with: "·").contains("Needs permission · Shell"), "Decision metadata must refresh without a host report")
+        XCTAssertTrue(spacingDots(changedText).contains("Needs permission · Shell"), "Decision metadata must refresh without a host report")
         approval.resolution = .denied
         fixture.store.apply(.upsert(target, .approval(approval), sequence: nil))
         let question = CompanionQuestion(id: "home-question", prompts: [.init(id: "prompt", text: "Generated question",
