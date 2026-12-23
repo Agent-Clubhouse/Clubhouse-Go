@@ -35,7 +35,11 @@ import ClubhouseTransport
         XCTAssertEqual(viewport?.messageCount, 128)
         XCTAssertEqual(viewport?.visibleRows, 3)
         XCTAssertEqual(viewport?.laidOutRows, 4)
-        XCTAssertTrue(source.snapshot().records.isEmpty, "Input and geometry must not allocate per-event spans")
+        // The buffer is shared by the whole process, so other live code may add its own spans meanwhile.
+        let measured: Set<AnnexDiagnosticOperation> = [.composerEditTurnDelay, .conversationBody, .typingConversationBody,
+                                                       .chatViewport, .chatDisplayLinkCallbackGap]
+        XCTAssertEqual(source.snapshot().records.map(\.operation).filter(measured.contains), [],
+                       "Input and geometry must not allocate per-event spans")
     }
 
     func testOneNativeEditCountsOnceEvenWhenSwiftUIRepeatsTheBindingSetter() async throws {
