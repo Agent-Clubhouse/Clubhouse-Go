@@ -1022,8 +1022,13 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
             AnnexTelemetry.shared.measurePerformance(.scrollGeometry, messageCount: conversation.items.count) {
                 // Nothing refreshes the row flags of a transcript that lost the viewport, so draw all of its rows.
                 guard ownsReadingViewport else { return viewportVisibility.reset() }
-                guard new.containerSize.height > 0, new.contentSize.height > 0 else { return }
+                guard new.contentSize.height > 0 else { return }
                 let metrics = Self.metrics(new)
+                guard new.containerSize.height > 0 else {
+                    // No room to read in between the bars and the keyboard, but rows still show through them.
+                    viewportVisibility.update(frames: readingViewport.frames, metrics: metrics)
+                    return
+                }
                 let scrolledUp = Self.scrolledUp(from: old, to: new, beforeLast: readingViewport.previousMetrics,
                                                 currentViewport: readingViewport.nativeMetrics)
                 traceUpwardGeometry(from: Self.metrics(old), to: metrics, recognized: scrolledUp)

@@ -143,6 +143,16 @@ import ClubhouseTransport
         rows.forEach { $0.isFar = false }
         try await pump(window, cycles: 10)
         XCTAssertEqual(drawnRows(in: scrollView).near, shown, "Rows no longer far are drawn again while nothing scrolls")
+
+        // A keyboard in landscape can leave no room between the bars. Rows still show through them.
+        host.additionalSafeAreaInsets.bottom = window.bounds.height
+        try await pump(window, cycles: 10)
+        XCTAssertLessThanOrEqual(scrollView.bounds.inset(by: scrollView.adjustedContentInset).height, 0, "The fixture must leave no room")
+        XCTAssertTrue(last.isFar, "Still at the top")
+        scrollView.setContentOffset(CGPoint(x: 0, y: scrollView.contentSize.height - scrollView.bounds.height), animated: false)
+        try await pump(window, cycles: 10)
+        XCTAssertFalse(last.isFar, "Rows behind the bars are drawn after a scroll with no room left")
+        XCTAssertTrue(first.isFar)
     }
 
     private func reachableRows(in root: UIView) -> Set<Int> {
