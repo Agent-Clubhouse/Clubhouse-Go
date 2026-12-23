@@ -11,11 +11,6 @@ import XCTest
         super.tearDown()
     }
 
-    private func screenshot(_ app: XCUIApplication, _ name: String) {
-        let image = XCTAttachment(screenshot: app.screenshot())
-        image.name = name; image.lifetime = .keepAlways; add(image)
-    }
-
     private func nativeAction() {
         XCUIDevice.shared.press(.home)
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
@@ -62,7 +57,7 @@ import XCTest
         while Date() < deadline && !navBar.exists {
             if restoreError.exists {
                 unexpectedRestoreFailure = true
-                screenshot(app, "native-cold-unexpected-restore-error")
+                capture(app, "native-cold-unexpected-restore-error")
                 restoreError.buttons["OK"].tap()
                 XCTAssertTrue(restoreError.waitForNonExistence(timeout: 5))
                 break
@@ -73,7 +68,7 @@ import XCTest
         let guidance = app.descendants(matching: .any).matching(identifier: "dispatcher-launch-unavailable").firstMatch
         XCTAssertTrue(guidance.exists)
         XCTAssertFalse(app.keyboards.firstMatch.exists)
-        screenshot(app, "native-cold-quick-action-no-pairings")
+        capture(app, "native-cold-quick-action-no-pairings")
         let json = try XCTUnwrap(guidance.value as? String, "The actual Runtime must publish status-only probe/restore evidence")
         let data = Data(json.utf8)
         let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.json")
@@ -111,7 +106,7 @@ import XCTest
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15))
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
         XCTAssertEqual(composer.value as? String, "Keep this draft", "Opening never sends or replaces the existing draft")
-        screenshot(app, "native-warm-action-draft-preserved")
+        capture(app, "native-warm-action-draft-preserved")
     }
 
     /// `matching(identifier:)` also resolves labels/values (`IN identifiers`). Across Safari's
@@ -171,14 +166,14 @@ import XCTest
         app.typeText("echo old shell marker\n")
         XCTAssertTrue(waitFor(output, NSPredicate(format: "value CONTAINS %@", "\nold shell marker\n"), timeout: 10))
         openLinkInTheInAppBrowser(app, output, round: "First")
-        screenshot(app, "in-app browser before the outside clear")
+        capture(app, "in-app browser before the outside clear")
 
         nativeAction()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15))
         XCTAssertTrue(app.navigationBars["Message Dispatcher"].waitForExistence(timeout: 15), "The action reaches the dispatcher guidance")
         XCTAssertTrue(nativeElement(app, type: .textView, identifier: "terminal-output").waitForNonExistence(timeout: 10), "The terminal went with the browser")
         XCTAssertFalse(browserBar(app).exists, "The in-app browser is gone")
-        screenshot(app, "after the outside clear")
+        capture(app, "after the outside clear")
         nativeElement(app, type: .button, identifier: "sheet-dismiss").tap()
         XCTAssertTrue(app.navigationBars["Message Dispatcher"].waitForNonExistence(timeout: 10))
 
@@ -188,7 +183,7 @@ import XCTest
         XCTAssertFalse((output.value as? String ?? "").contains("old shell marker"), "The old shell was closed: this is a new one")
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
         openLinkInTheInAppBrowser(app, output, round: "Second")
-        screenshot(app, "in-app browser after the outside clear")
+        capture(app, "in-app browser after the outside clear")
         browserDone(app).tap()
         XCTAssertTrue(output.waitForExistence(timeout: 10), "Done returns to the terminal")
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), "The keyboard comes back with the terminal")
@@ -216,7 +211,7 @@ import XCTest
             XCTAssertTrue(app.buttons["dispatcher-launch-choose-preview-laptop"].isHittable)
             XCTAssertTrue(app.buttons["dispatcher-launch-choose-preview-studio"].isHittable)
         } else { XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "dispatcher-launch-unavailable").firstMatch.exists) }
-        screenshot(app, multiple ? "warm-settings-to-chooser" : "warm-settings-to-guidance")
+        capture(app, multiple ? "warm-settings-to-chooser" : "warm-settings-to-guidance")
     }
     func testWarmManyDispatcherActionDismissesExistingSettingsBeforeChoosing() { warmActionWhileSettingsIsPresented(multiple: true) }
     func testWarmZeroDispatcherActionDismissesExistingSettingsBeforeGuidance() { warmActionWhileSettingsIsPresented(multiple: false) }
@@ -234,7 +229,7 @@ import XCTest
         }
         XCTAssertTrue(echo.label.contains("Echo") && navi.label.contains("Navi"))
         XCTAssertFalse(app.keyboards.firstMatch.exists, "Disambiguation precedes composer focus")
-        screenshot(app, name)
+        capture(app, name)
         echo.tap()
         XCTAssertTrue(app.navigationBars["Echo"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))

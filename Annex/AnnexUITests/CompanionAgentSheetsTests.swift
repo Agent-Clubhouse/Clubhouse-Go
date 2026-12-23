@@ -6,17 +6,6 @@ import XCTest
 final class CompanionAgentSheetsTests: ReliableUITestCase {
     private func launch() -> XCUIApplication { launchApp(["--companion-preview"], attempts: 1) }
 
-    private func element(_ app: XCUIApplication, _ identifier: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: identifier).firstMatch
-    }
-
-    private func screenshot(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
-
     /// Finish the name edit before navigating. The old inline form scrolled past the name;
     /// the workspace page returns to it, and XCTest can hit a picker through the keyboard.
     private func finishNameEditing(_ app: XCUIApplication) {
@@ -45,7 +34,7 @@ final class CompanionAgentSheetsTests: ReliableUITestCase {
         XCTAssertTrue(name.waitForExistence(timeout: 10), "The form loads from the desktop's create options")
         XCTAssertEqual(name.value as? String, "brave-otter", "The name starts as the desktop's suggestion")
         XCTAssertTrue(element(app, "agent-color-indigo").isSelected, "Indigo is the default colour")
-        screenshot(app, "New durable agent")
+        capture(app, "New durable agent")
 
         // A space can't be in a folder or branch name.
         // The value is right aligned; target its trailing text so the space is internal.
@@ -84,7 +73,7 @@ final class CompanionAgentSheetsTests: ReliableUITestCase {
         XCTAssertTrue(worktree.exists, "A git project offers its own worktree")
         XCTAssertEqual(worktree.value as? String, "1", "On by default")
         XCTAssertTrue(app.switches["new-agent-orchestrate"].label.contains("Can start helpers"))
-        screenshot(app, "Workspace and tools")
+        capture(app, "Workspace and tools")
         app.navigationBars["Workspace and tools"].buttons.firstMatch.tap()
         XCTAssertTrue(app.navigationBars["New agent"].waitForExistence(timeout: 5))
         XCTAssertEqual(name.value as? String, randomizedName, "Returning keeps the chosen identity")
@@ -120,7 +109,7 @@ final class CompanionAgentSheetsTests: ReliableUITestCase {
         XCTAssertTrue(app.navigationBars["New agent"].exists, "Cancelling Access keeps the new-agent sheet open")
         XCTAssertTrue(access.exists, "Cancelling Access keeps its picker")
         XCTAssertTrue(access.label.contains("Ask first") || (access.value as? String) == "Ask first", "Cancel keeps the desktop default")
-        screenshot(app, "Access after cancelling Auto")
+        capture(app, "Access after cancelling Auto")
         access.tap()
         let fullAccess = app.buttons["Full access"]
         XCTAssertTrue(fullAccess.waitForExistence(timeout: 5), "The Access menu reopens after cancellation")
@@ -143,7 +132,7 @@ final class CompanionAgentSheetsTests: ReliableUITestCase {
         kind.buttons["Quick"].tap()
         XCTAssertTrue(app.textFields["Agent task"].waitForExistence(timeout: 5) || app.textViews["Agent task"].waitForExistence(timeout: 1))
         XCTAssertTrue(app.staticTexts["Runs one mission, reports back, and finishes."].exists)
-        screenshot(app, "Quick agent shared row style")
+        capture(app, "Quick agent shared row style")
     }
 
     func testWorkspaceAndToolsPreservesChangesWhenReturningToTheForm() {
@@ -243,7 +232,7 @@ final class CompanionAgentSheetsTests: ReliableUITestCase {
         let autoSleep = app.buttons["agent-settings-auto-sleep"]
         XCTAssertTrue(scrollTo(autoSleep, in: app, maxSwipes: 4))
         XCTAssertTrue(autoSleep.isEnabled, "Auto-sleep can change at any time")
-        screenshot(app, "Awake agent settings")
+        capture(app, "Awake agent settings")
 
         // Preview edits fail visibly and put the control back.
         let never = app.buttons["Never"]
@@ -288,7 +277,7 @@ final class CompanionAgentSheetsTests: ReliableUITestCase {
         XCTAssertTrue(scrollTo(model, in: app, maxSwipes: 6))
         XCTAssertTrue(model.isEnabled)
         XCTAssertFalse(element(app, "agent-settings-locked-hint").exists, "Nothing is locked while it sleeps")
-        screenshot(app, "Sleeping agent settings")
+        capture(app, "Sleeping agent settings")
 
         let access = app.buttons["agent-settings-access"]
         scrollTo(access, in: app, maxSwipes: 4)
@@ -300,7 +289,7 @@ final class CompanionAgentSheetsTests: ReliableUITestCase {
         app.buttons["Auto"].tap()
         let confirm = app.buttons["Use Auto"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 5), "Raising Access asks first")
-        screenshot(app, "Saved Access confirmation")
+        capture(app, "Saved Access confirmation")
         confirm.tap()
         scrollUntilExists(element(app, "agent-settings-error"), in: app, up: false, maxSwipes: 4, wait: 0.5)
         XCTAssertTrue(element(app, "agent-settings-error").waitForExistence(timeout: 5))
@@ -342,7 +331,7 @@ final class CompanionAgentSheetsTests: ReliableUITestCase {
         XCTAssertTrue(helpers.exists, "Helpers at once is a stepper")
         let count = "\(helpers.label) \(String(describing: helpers.value))"
         XCTAssertTrue(count.contains("3"), "Juniper may run 3 helpers at once: \(count)")
-        screenshot(app, "Orchestrate section")
+        capture(app, "Orchestrate section")
 
         // Turning it off goes to the desktop; preview refuses visibly and the toggle and pickers come back.
         scrollTo(orchestrate, in: app, up: true, maxSwipes: 3)
@@ -392,7 +381,7 @@ extension CompanionAgentSheetsTests {
         XCTAssertTrue(composer.waitForExistence(timeout: 5)); composer.tap()
         let text = "Review this change in a \(choice.lowercased())."
         composer.typeText(text)
-        screenshot(app, "First message — \(choice)")
+        capture(app, "First message — \(choice)")
         app.buttons["Send message"].tap()
         // A first message uses send(request), carrying wakeChoice to the live adapter.
         // The synthetic send adapter refuses with its message-specific copy.
@@ -400,7 +389,7 @@ extension CompanionAgentSheetsTests {
         XCTAssertTrue(refusal.waitForExistence(timeout: 10))
         XCTAssertTrue(waitFor(composer, NSPredicate(format: "value == %@", text), timeout: 5))
         XCTAssertTrue(picker.buttons[choice].isSelected)
-        screenshot(app, "Refused wake preserves \(choice) and draft")
+        capture(app, "Refused wake preserves \(choice) and draft")
     }
     func testFirstMessageNewSessionKeepsTheDraftOnARefusedWake() { firstMessageChoiceSurvivesARefusedWake("New session") }
     func testFirstMessageResumeKeepsTheDraftOnARefusedWake() { firstMessageChoiceSurvivesARefusedWake("Resume") }

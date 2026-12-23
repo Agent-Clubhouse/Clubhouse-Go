@@ -14,10 +14,6 @@ import XCTest
         XCTAssertTrue(chip.waitForExistence(timeout: 10)); XCTAssertTrue(scrollTo(chip, in: app))
         waitAndTap(chip, until: app.navigationBars[name])
     }
-    private func capture(_ app: XCUIApplication, name: String) {
-        let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = name; screenshot.lifetime = .keepAlways; add(screenshot)
-    }
     /// Also runs on the preceding product head with this sample-only fixture/test overlaid.
     func testSampleFilesBeforeAndAfter() {
         let app = launchFiles()
@@ -25,7 +21,7 @@ import XCTest
             open(name, app: app)
             let ready = name.hasSuffix("json") ? app.scrollViews["companion-json-tree"] : name.hasSuffix("csv") ? app.scrollViews["companion-csv-table"] : app.textViews["companion-file-source"]
             XCTAssertTrue(ready.waitForExistence(timeout: 10))
-            capture(app, name: "Sample desktop file \(name)")
+            capture(app, "Sample desktop file \(name)")
             app.buttons["companion-preview-done"].tap()
         }
     }
@@ -45,7 +41,7 @@ import XCTest
         line.tap(); line.typeText("999")
         app.buttons["companion-source-go"].tap()
         XCTAssertTrue(app.staticTexts["That line is outside this received preview."].exists)
-        capture(app, name: "Exact code Source with out-of-range line notice")
+        capture(app, "Exact code Source with out-of-range line notice")
     }
     func testSyntaxDeadlineKeepsLargeFileReadableAsPlainSource() {
         let app = launchFiles(); open("budget.swift", app: app)
@@ -56,7 +52,7 @@ import XCTest
         XCTAssertTrue(text?.hasPrefix("/* /* /* ") == true)
         XCTAssertFalse(app.buttons["Show Source"].exists, "A highlighting timeout must not become a preview error")
         XCTAssertTrue(app.buttons["companion-source-copy"].exists)
-        capture(app, name: "Budget-limited code remains readable as plain text")
+        capture(app, "Budget-limited code remains readable as plain text")
     }
     func testJSONTreeCollapsesAndPrettyViewKeepsExactSourceSeparate() {
         let app = launchFiles(); open("sample.json", app: app)
@@ -78,7 +74,7 @@ import XCTest
         XCTAssertTrue((source.value as? String ?? "").contains("\n"))
         app.segmentedControls["companion-file-mode"].buttons["Source"].tap()
         XCTAssertEqual(source.value as? String, "{\"name\":\"Café\",\"items\":[1,true,null,{\"nested\":\"value\"}]}")
-        capture(app, name: "JSON exact Source")
+        capture(app, "JSON exact Source")
     }
     func testCSVTableAndPartialJSONSourceFallback() {
         let app = launchFiles(); open("sample.csv", app: app)
@@ -89,7 +85,7 @@ import XCTest
         XCTAssertGreaterThanOrEqual(firstCell.frame.minY - table.frame.minY, -1)
         XCTAssertLessThan(firstCell.frame.minY - table.frame.minY, 24, "Short tables must start at the top of the viewer")
         XCTAssertTrue(app.staticTexts["Row 2, column 2: hello, world"].exists)
-        capture(app, name: "CSV literal table")
+        capture(app, "CSV literal table")
         app.segmentedControls["companion-file-mode"].buttons["Source"].tap()
         XCTAssertEqual(app.textViews["companion-file-source"].value as? String, "name,note\r\nCafé,\"hello, world\"\r\n")
         app.buttons["companion-preview-done"].tap()
@@ -98,6 +94,6 @@ import XCTest
         XCTAssertFalse(app.scrollViews["companion-json-tree"].exists)
         XCTAssertTrue(app.buttons["Copy partial source"].exists)
         XCTAssertEqual(app.textViews["companion-file-source"].value as? String, "{\"prefix\":true}")
-        capture(app, name: "Partial JSON exact Source fallback")
+        capture(app, "Partial JSON exact Source fallback")
     }
 }

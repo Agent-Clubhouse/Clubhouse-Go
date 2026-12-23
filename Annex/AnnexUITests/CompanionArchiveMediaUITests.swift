@@ -13,10 +13,6 @@ import XCTest
         XCTAssertTrue(chip.waitForExistence(timeout: 10)); XCTAssertTrue(scrollIntoClearArea(chip, in: app))
         waitAndTap(chip, until: app.navigationBars[name])
     }
-    private func capture(_ app: XCUIApplication, name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
-    }
     func testZIPNamesStayLiteralAndCannotOpenAndPartialListingIsExplicit() {
         let app = launchFiles()
         let samples: [(String, [String], Bool)] = [
@@ -39,9 +35,9 @@ import XCTest
                 XCTAssertTrue(app.scrollViews["companion-zip-listing"].exists)
             }
             XCTAssertEqual(app.staticTexts["companion-zip-truncated"].exists, partial)
-            capture(app, name: "\(file) literal desktop listing")
+            capture(app, "\(file) literal desktop listing")
             app.segmentedControls["companion-zip-sort"].buttons["Size"].tap()
-            capture(app, name: "\(file) sorted by size")
+            capture(app, "\(file) sorted by size")
             app.buttons["companion-preview-done"].tap()
         }
     }
@@ -53,7 +49,7 @@ import XCTest
             let player = app.descendants(matching: .any).matching(identifier: "companion-media-player").firstMatch
             XCTAssertTrue(player.waitForExistence(timeout: 15), name)
             XCTAssertTrue(app.staticTexts["Playback starts only when you press Play."].exists)
-            capture(app, name: "\(name) deliberate AVKit playback")
+            capture(app, "\(name) deliberate AVKit playback")
             app.buttons["companion-preview-done"].tap()
             XCTAssertTrue(player.waitForNonExistence(timeout: 5))
         }
@@ -65,7 +61,7 @@ import XCTest
             XCTAssertTrue(app.staticTexts["Preview unavailable"].waitForExistence(timeout: 10))
             XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "companion-media-player").firstMatch.exists)
             XCTAssertFalse(app.staticTexts["This format cannot be previewed on this device. Open it on your computer."].exists)
-            capture(app, name: "\(name) explicit playback refusal")
+            capture(app, "\(name) explicit playback refusal")
             waitAndTap(app.buttons["companion-preview-done"], untilGone: app.navigationBars[name])
         }
     }

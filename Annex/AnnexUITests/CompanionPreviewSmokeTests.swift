@@ -95,7 +95,7 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         XCTAssertTrue(settingsDone.exists && settingsDone.isHittable, "Agent settings must remain presented after scrolling")
         XCTAssertTrue(sleep.isHittable, "Sleep must be reachable by a normal settings scroll")
         XCTAssertTrue(pixelContains(form.frame.intersection(app.frame), sleep.frame), "Sleep must be entirely inside the settings viewport")
-        captureProvider(app, "Sleep fully contained after native settings Form scroll")
+        capture(app, "Sleep fully contained after native settings Form scroll")
         waitAndTap(sleep, until: confirmation)
         confirmation.tap()
         XCTAssertTrue(app.staticTexts["Preview only. This action does not contact a desktop."].waitForExistence(timeout: 5))
@@ -105,11 +105,6 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         // Return from the last Sleep section to the earlier Runtime provider row.
         XCTAssertTrue(scrollUntilExists(provider, in: app, up: false))
         XCTAssertFalse(app.buttons["agent-settings-orchestrator"].exists, "A refused stop cannot create an unsafe provider menu")
-    }
-
-    private func captureProvider(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
     }
 
     func testAgentSettingsShowsDispatcherWithOrchestrationOff() {

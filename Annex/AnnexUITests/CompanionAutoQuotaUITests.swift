@@ -2,12 +2,6 @@ import XCTest
 
 /// Preview-only view-only plan limits and historical routing/warnings presentation.
 @MainActor final class CompanionAutoQuotaUITests: ReliableUITestCase {
-    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
-    private func capture(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot()); attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
-    }
     private func descendantText(_ container: XCUIElement) -> String {
         let texts = container.descendants(matching: .any).allElementsBoundByIndex.flatMap { element -> [String] in
             var parts: [String] = []

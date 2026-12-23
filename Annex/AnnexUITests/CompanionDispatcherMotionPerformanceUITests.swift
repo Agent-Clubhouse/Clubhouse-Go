@@ -11,11 +11,6 @@ import XCTest
         if XCUIDevice.shared.orientation != .portrait { XCUIDevice.shared.orientation = .portrait }
     }
 
-    private func capture(_ app: XCUIApplication, _ name: String) {
-        let image = XCTAttachment(screenshot: app.screenshot())
-        image.name = name; image.lifetime = .keepAlways; add(image)
-    }
-
     private func launcher(_ app: XCUIApplication) -> XCUIElement {
         // iOS's native bottom accessory can preserve the label but omit its SwiftUI identifier.
         app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@",

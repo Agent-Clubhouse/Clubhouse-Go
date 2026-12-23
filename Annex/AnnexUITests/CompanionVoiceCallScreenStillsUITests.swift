@@ -5,10 +5,6 @@ import XCTest
 /// phone for the compact still.
 @MainActor
 final class CompanionVoiceCallScreenStillsUITests: ReliableUITestCase {
-    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
-
     private func still(_ variant: String, extra: [String] = [], landscape: Bool = false) {
         let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-dispatch",
                              "--voice-mock", "--voice-mock-accepted", "--voice-mock-stream"] + extra, attempts: 1)

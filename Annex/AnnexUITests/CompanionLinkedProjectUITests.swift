@@ -4,17 +4,6 @@ import XCTest
 final class CompanionLinkedProjectUITests: ReliableUITestCase {
     private let arguments = ["--companion-preview", "--companion-preview-linked-projects", "--companion-preview-start-home"]
 
-    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
-
-    private func screenshot(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
-
     func testHomeAndProjectPageMergeMachinesAndUnlinkSplitsThem() {
         let app = launchApp(arguments, attempts: 1)
         let project = element(app, "open-project-preview-studio-clubhouse")
@@ -27,7 +16,7 @@ final class CompanionLinkedProjectUITests: ReliableUITestCase {
         let laptopRow = element(app, "agent-preview-laptop-river")
         XCTAssertTrue(scrollUntilExists(laptopRow, in: app))
         XCTAssertTrue(laptopRow.label.contains("Travel MacBook"))
-        screenshot(app, "Linked projects on Home")
+        capture(app, "Linked projects on Home")
         XCTAssertTrue(scrollTo(project, in: app, up: false))
         waitAndTap(project, until: element(app, "desktop-chip-all"))
         XCTAssertTrue(element(app, "agent-preview-studio-cedar").exists)
@@ -39,7 +28,7 @@ final class CompanionLinkedProjectUITests: ReliableUITestCase {
         element(app, "desktop-chip-all").tap()
         XCTAssertTrue(element(app, "agent-preview-studio-cedar").waitForExistence(timeout: 5))
         XCTAssertTrue(scrollUntilExists(element(app, "agent-preview-laptop-river"), in: app))
-        screenshot(app, "Linked project page with shared desktop chips")
+        capture(app, "Linked project page with shared desktop chips")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(scrollTo(app.buttons["Settings"], in: app, up: false))
         waitAndTap(app.buttons["Settings"], until: app.buttons["Report projects unlinked"])
@@ -47,7 +36,7 @@ final class CompanionLinkedProjectUITests: ReliableUITestCase {
         app.buttons["settings-close"].tap()
         XCTAssertTrue(scrollUntilExists(project, in: app))
         XCTAssertTrue(scrollUntilExists(secondProject, in: app), "The empty desktop replacement splits both projects")
-        screenshot(app, "Unlinked projects split on Home")
+        capture(app, "Unlinked projects split on Home")
     }
 
     func testSpawningRequiresChoosingTheMachine() {
@@ -67,7 +56,7 @@ final class CompanionLinkedProjectUITests: ReliableUITestCase {
         prompt.tap()
         prompt.typeText("Check the linked project on this machine")
         XCTAssertTrue(app.buttons["Start agent"].isEnabled)
-        screenshot(app, "Spawn requires an explicit machine")
+        capture(app, "Spawn requires an explicit machine")
         app.buttons["Start agent"].tap()
         XCTAssertTrue(app.staticTexts["Preview only. This action does not contact a desktop."].waitForExistence(timeout: 5))
     }
@@ -87,7 +76,7 @@ final class CompanionLinkedProjectUITests: ReliableUITestCase {
         XCTAssertTrue(scrollUntilExists(laptop, in: app))
         XCTAssertTrue(laptop.label.contains("Travel MacBook"), "The connected copy retains its origin without a machine subheader")
         XCTAssertFalse(element(app, "open-project-preview-laptop-notes").exists, "Disconnecting does not unlink the group")
-        screenshot(app, "Linked Home retains offline member without stale agents")
+        capture(app, "Linked Home retains offline member without stale agents")
     }
 
     func testProjectOptionsDisambiguateTwoProjectsOnTheSameMachine() {
@@ -99,7 +88,7 @@ final class CompanionLinkedProjectUITests: ReliableUITestCase {
         XCTAssertTrue(app.buttons["Travel MacBook"].exists)
         app.buttons["Studio Mac · Docs"].tap()
         XCTAssertTrue(app.buttons["Pin project"].waitForExistence(timeout: 5))
-        screenshot(app, "Project options distinguish same-machine members")
+        capture(app, "Project options distinguish same-machine members")
     }
 
     func testNeedsYouUsesOneProjectHeadingWithMachineLabels() {
@@ -110,6 +99,6 @@ final class CompanionLinkedProjectUITests: ReliableUITestCase {
         XCTAssertFalse(element(app, "needs-you-project-preview-laptop-notes").exists)
         XCTAssertTrue(app.staticTexts["Studio Mac"].firstMatch.exists)
         XCTAssertTrue(scrollUntilExists(app.staticTexts["Travel MacBook"].firstMatch, in: app))
-        screenshot(app, "Needs you groups linked projects and labels machines")
+        capture(app, "Needs you groups linked projects and labels machines")
     }
 }

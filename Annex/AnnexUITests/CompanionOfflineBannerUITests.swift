@@ -1,13 +1,6 @@
 import XCTest
 
 @MainActor final class CompanionOfflineBannerUITests: ReliableUITestCase {
-    private func capture(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
-
     private func selectNeedsYou(in app: XCUIApplication) {
         let tab = app.tabBars.buttons["Needs you"]
         // Scrolling at accessibility sizes can minimize the native tab bar. Tapping
