@@ -274,6 +274,7 @@ import Observation
     private var pendingPolicyUpdates: [CompanionTarget: PendingPolicyUpdate] = [:]
     /// Pin and inactive changes sent to a desktop, shown until it confirms them.
     private(set) var pendingProjectStates: [CompanionProjectTarget: CompanionProjectState] = [:]
+    @ObservationIgnored private var projectStateChanges: [CompanionProjectTarget: UUID] = [:]
     private var pendingLinkedProjectStates: [String: CompanionProjectState] = [:]
     private var linkedProjectStateSources: [String: CompanionProjectTarget] = [:]
     /// Finished runs dismissed or cleared on a desktop, hidden until it confirms.
@@ -2812,7 +2813,10 @@ import Observation
         notices[.projectState] = nil
         let snapshotRevision = hosts.first { $0.id == project.hostID }?.projectStateRevision
         pendingProjectStates[project] = change(current)
-        defer { pendingProjectStates[project] = nil }
+        // A later change shows until its own answer; an earlier one's answer must not clear it.
+        let owner = UUID()
+        projectStateChanges[project] = owner
+        defer { if projectStateChanges[project] == owner { projectStateChanges[project] = nil; pendingProjectStates[project] = nil } }
         do {
             let confirmed = try await send(UUID().uuidString)
             if let index = hosts.firstIndex(where: { $0.id == project.hostID && $0.projectStateRevision == snapshotRevision }), hosts[index].projectState != nil {

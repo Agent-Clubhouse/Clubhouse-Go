@@ -170,6 +170,27 @@ struct CompanionSharedLayoutTests {
         #expect(store.notices[.projectState] == nil)
     }
 
+    @Test(arguments: [false, true])
+    func anEarlierAnswerLeavesALaterChangeShowing(firstIsRefused: Bool) async throws {
+        let service = ProjectStateService()
+        service.holds = true
+        let store = store(host(), service: service)
+        if firstIsRefused { service.failure = .rejected("Not now.") }
+        let first = Task { await store.setProject(target("a"), inactive: true) }
+        while service.gate == nil { await Task.yield() }
+        let firstAnswer = try #require(service.gate); service.gate = nil
+        let second = Task { await store.setProject(target("a"), pinned: true) }
+        while service.gate == nil { await Task.yield() }
+        firstAnswer.resume()
+        await first.value
+        #expect(store.sharedProjectState(target("a"))?.pinned == true, "The pin is still on its way")
+        service.failure = nil
+        service.release()
+        await second.value
+        #expect(service.sent == ["inactive:a:true", "pinned:a:true"])
+        #expect(store.pendingProjectStates.isEmpty && store.sharedProjectState(target("a")) == .init(pinned: true))
+    }
+
     @Test func refusalRollsBackAndExplains() async {
         let service = ProjectStateService()
         service.failure = .rejected(CompanionAgentCommandError.message(code: "project_pinned", message: nil) ?? "")
