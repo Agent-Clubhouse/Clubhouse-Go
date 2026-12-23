@@ -45,6 +45,8 @@ def load(d):
                     bad = max([r['t'] for r in cc if not good(r)], default=start); m['chat_ms'] = (next(r['t'] for r in cc if good(r) and r['t'] >= bad) - start) * 1000
                 m['usable_ms'] = max(m['connected_ms'], m['chat_ms'])
             else: m['usable_ms'] = m['connected_ms']
+            if 'mark' in t:      # connected can come before the second snapshot part, with only some agents listed
+                most = max(r['agents'] for r in changes); m['full_ms'] = (next(r['t'] for r in changes if r['conn'] == 'connected' and r['agents'] == most) - start) * 1000
         h = [r for r in wire if r['k'] == 'http' and start <= r['started'] <= end]; ready = start + m['usable_ms'] / 1000
         m['tcp'] = sum(1 for r in prox if r['k'] == 'open' and inside(r)); m['ws'] = sum(1 for r in wire if r['k'] == 'ws-open' and inside(r))
         m['http'] = len(h); m['http_before_usable'] = sum(1 for r in h if r['started'] <= ready); m['n304'] = sum(1 for r in h if r['status'] == 304); m['cond'] = sum(1 for r in h if r['cond'])
@@ -55,6 +57,9 @@ def load(d):
         f = [r for r in wire if r['k'] == 'frame' and inside(r)]; snap = [r for r in f if r['type'].startswith('snapshot')]
         m['snap'] = len(snap); m['snap_wire_KB'] = sum(r['wire'] for r in snap) / 1024; m['snap_raw_KB'] = sum(r['raw'] for r in snap) / 1024; m['frames'] = len(f)
         m['resume_ok'] = sum(1 for r in f if r['type'] == 'resume:ok')
+        for n in '12':      # the two-part snapshot; absent when the trial had none
+            part = [r for r in snap if r['type'] == 'snapshot:tier' + n]
+            if part: m[f'tier{n}_wire_KB'] = sum(r['wire'] for r in part) / 1024; m[f'tier{n}_raw_KB'] = sum(r['raw'] for r in part) / 1024
         if 'left' in t: m['away_down_KB'] = sum(r['n'] for r in prox if r['k'] == 'bytes' and r['dir'] == 'down' and t['left'] <= r['t'] < start) / 1024
         m['routes'] = collections.Counter(r['route'] for r in h); m['types'] = collections.Counter(r['type'] for r in f); out[t['scenario']].append(m)
     return meta, out, app

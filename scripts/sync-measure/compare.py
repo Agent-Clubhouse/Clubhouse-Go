@@ -2,9 +2,9 @@
 Timings use only trials at load 40 or below; bytes and counts use all trials."""
 import collections, json, sys
 from analyze import S, load, pct
-KEYS = [('stayed', 'stayed connected', '%'), ('detect_ms', 'time to detect', 'ms'), ('connected_ms', 'connected', 'ms'), ('usable_ms', 'usable', 'ms'), ('tcp', 'sockets opened', ''), ('http', 'HTTP requests', ''),
+KEYS = [('stayed', 'stayed connected', '%'), ('detect_ms', 'time to detect', 'ms'), ('connected_ms', 'connected', 'ms'), ('usable_ms', 'usable', 'ms'), ('full_ms', 'all agents listed', 'ms'), ('tcp', 'sockets opened', ''), ('http', 'HTTP requests', ''),
         ('http_before_usable', 'HTTP before usable', ''), ('n304', '304 answers', ''), ('down_KB', 'received', 'KB'), ('away_down_KB', 'received while away', 'KB'), ('chat_wire_KB', 'chat on the wire', 'KB'), ('chat_raw_KB', 'chat raw', 'KB'),
-        ('snap_wire_KB', 'snapshot on the wire', 'KB'), ('snap_raw_KB', 'snapshot raw', 'KB'), ('resume_ok', 'resumes accepted', '')]
+        ('snap_wire_KB', 'snapshot on the wire', 'KB'), ('snap_raw_KB', 'snapshot raw', 'KB'), ('tier1_wire_KB', 'first part on the wire', 'KB'), ('tier1_raw_KB', 'first part raw', 'KB'), ('tier2_wire_KB', 'second part on the wire', 'KB'), ('tier2_raw_KB', 'second part raw', 'KB'), ('resume_ok', 'resumes accepted', '')]
 args = sys.argv[1:]; floor = 1.0
 if args[0] == '--min-scale': floor = float(args[1]); args = args[2:]
 data = {}; used, excluded = [], []
@@ -49,4 +49,5 @@ Method notes:
 - Timings use trials at load 40 or below; bytes and counts use every trial that finished.
 - Each ref runs in two parts, split after brief-dead, each starting from a fresh chat history. History grows with every trial, so compare chat sizes across refs, not across scenarios.
 - The app can also learn the desktop's own address, which would skip the measuring proxy. The test desktops refuse such connections in every session used here; the refused attempts are counted per scenario.
+- With B2 the app can show a computer as connected after the first snapshot part, before all agents are listed. For cold launches, 'all agents listed' is the like-for-like time.
 - Simulator only: iOS does not suspend the app here, the delay is simulated, the network change is injected and the agents are synthetic. Snapshots compress far better than real ones; compare raw snapshot size.''')
