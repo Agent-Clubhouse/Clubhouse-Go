@@ -17,7 +17,7 @@ import sys
 import time
 from pathlib import Path
 
-QUIET = 6.0          # seconds without output before a running test counts as stalled
+QUIET = 10.0         # seconds without output before a running test counts as stalled; tests that time 5 s waits stay clear
 PER_TEST = 3         # samples per test, QUIET seconds apart
 PER_RUN = 24         # samples per job; one is about 1 MB at most
 APP = "/ClubhouseGo.app/ClubhouseGo"
