@@ -36,7 +36,7 @@ nonisolated enum CompanionContentReference: Hashable, Sendable, Identifiable {
         guard text.contains(".") || text.contains("/") || text.contains("\\") || text.contains("`") || text.contains("]("),
               let regex = filePattern else { return [] }
         let bounded = String(text.prefix(64 * 1024)) as NSString
-        var seen = Set<String>(); var checked = Set<NSString>(); var result: [Self] = []
+        var seen = Set<String>(); var checked = Set<[UInt8]>(); var result: [Self] = []
         for match in regex.matches(in: bounded as String, range: NSRange(location: 0, length: bounded.length)).prefix(4096) {
             let isLink = match.range(at: 2).location != NSNotFound
             let index = isLink ? 2 : (match.range(at: 1).location != NSNotFound ? 1 : 3)
@@ -47,9 +47,9 @@ nonisolated enum CompanionContentReference: Hashable, Sendable, Identifiable {
                 while value.first == "*" { value.removeFirst() }
                 while let last = value.last, ".,:;!?*".contains(last) { value.removeLast() }
             }
-            // Logs often repeat a path; the same text in the same syntax always gets the same answer. NSString, because
+            // Logs often repeat a path; the same text in the same syntax always gets the same answer. Bytes, because
             // String treats two spellings of an accented letter as equal and the file name pattern doesn't.
-            guard checked.insert(("\(index)" + value) as NSString).inserted else { continue }
+            guard checked.insert(Array("\(index)\(value)".utf8)).inserted else { continue }
             let reference: Self
             if isLink {
                 guard !linkPaths(value).isEmpty else { continue }
