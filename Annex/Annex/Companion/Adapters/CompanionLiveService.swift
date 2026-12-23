@@ -257,6 +257,9 @@ import ClubhouseTransport
     private var networkPath: AnnexNetworkPathSnapshot?
     /// The last path delivery to each host. Each waits for the one before it, so a host never ends on an older path.
     private var networkPathDeliveries: [String: Task<Void, Never>] = [:]
+    /// The last request to each host to hold events while the app is away. A return waits for it: a desktop that heard
+    /// of the return first would go on holding.
+    private var leaseRequests: [String: Task<Void, Never>] = [:]
     enum GraceTransition: Sendable { case began, returned }
     /// The background grace window, with every connection still open: `began` runs before the phase change returns to
     /// the system, `returned` when the app comes back inside the window, before any connection is probed.
@@ -1724,6 +1727,7 @@ import ClubhouseTransport
         registeredTransportIDs.removeValue(forKey: hostID)
         voicePairings.removeValue(forKey: hostID)
         networkPathDeliveries.removeValue(forKey: hostID)
+        leaseRequests.removeValue(forKey: hostID)
         hosts.removeValue(forKey: hostID)
         capabilities.removeValue(forKey: hostID)
         knownCapabilities.remove(hostID)
@@ -1782,6 +1786,7 @@ import ClubhouseTransport
         registeredTransportIDs.removeAll()
         voicePairings.removeAll()
         networkPathDeliveries.removeAll()
+        leaseRequests.removeAll()
         capabilities.removeAll()
         savedCommands.removeAll()
         policyReads.removeAll(); policyCommandOwners.removeAll()
@@ -1839,10 +1844,23 @@ import ClubhouseTransport
 
     // MARK: Background grace window
 
-    /// The app left, but every connection stays open for a short while. Only work that can wait stops.
+    /// The computer's "Controlled by" lock lasts as long as the lease, even after the socket closes, so the lease only
+    /// just outlasts the window.
+    static let graceLease: Duration = CompanionLifecycle.defaultGraceDuration + .seconds(5)
+    /// The app left, but every connection stays open for a short while. Only work that can wait stops. A desktop that
+    /// can (`backgroundLease`) holds its events until the return. A return after `suspend()` still names the last event
+    /// applied, with or without a lease.
     func beginGrace() {
         statusRefreshesPaused = true
         for id in Array(trailingStatusRefresh.keys) { armStatusRefresh(hostID: id) }
+        for (id, transport) in transports {
+            let previous = leaseRequests[id]
+            leaseRequests[id] = Task { [weak self] in
+                await previous?.value
+                guard self?.statusRefreshesPaused == true else { return } // Back, or suspended, already.
+                _ = await transport.beginBackgroundLease(Self.graceLease)
+            }
+        }
         onGraceTransition?(.began)
     }
     /// The app came back inside the window. Side by side, each connected computer is asked once whether it still answers
@@ -1864,6 +1882,10 @@ import ClubhouseTransport
     private func reconnectUnlessAnswering(hostID: String) async {
         guard let transport = transports[hostID] else { return }
         let generation = eventGenerations[hostID]
+        // Whatever the host shows: one still loading may be holding events too.
+        await leaseRequests[hostID]?.value
+        guard !Task.isCancelled, !isSuspended else { return }
+        _ = await transport.resumeForeground()
         switch hosts[hostID]?.connection {
         case .connected: if await transport.probeLiveness(timeout: .seconds(2)) { return }
         case .offline, .failed, .reconnecting: break
@@ -2244,28 +2266,6 @@ import ClubhouseTransport
     }
 
     // MARK: Continuing a connection (`wsResume`, `backgroundLease`)
-
-    /// Asks every connected desktop that can to keep this phone's place while the app is in the background. Returns the
-    /// hosts asked. Their sockets stay open for as long as the system allows.
-    @discardableResult func beginBackgroundLease(_ duration: Duration? = nil) async -> Set<String> {
-        guard !isSuspended else { return [] }
-        return await onEachTransport { await $0.beginBackgroundLease(duration) }
-    }
-    /// The app is back before `suspend()`. Returns the hosts whose socket is still open, each now sending what it held.
-    /// Any other reconnects and continues from the last event applied.
-    @discardableResult func resumeForeground() async -> Set<String> {
-        guard !isSuspended else { return [] }
-        return await onEachTransport { await $0.resumeForeground() }
-    }
-    /// One slow computer doesn't hold up another.
-    private func onEachTransport(_ body: @escaping @Sendable (any AnnexTransporting) async -> Bool) async -> Set<String> {
-        await withTaskGroup(of: (String, Bool).self) { group in
-            for (id, transport) in transports { group.addTask { (id, await body(transport)) } }
-            var hosts: Set<String> = []
-            for await (id, succeeded) in group where succeeded { hosts.insert(id) }
-            return hosts
-        }
-    }
 
     private func noteApplied(_ envelope: AnnexEnvelope, hostID: String, generation: UUID) {
         guard eventGenerations[hostID] == generation, let sequence = envelope.seq else { return }

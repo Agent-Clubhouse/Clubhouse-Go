@@ -26,7 +26,14 @@ private actor GraceSocket: AnnexWebSocket {
         }
         return try await withCheckedThrowingContinuation { pending = $0 }
     }
-    func send(_ data: Data) {}
+    /// `client:` frames sent, in order.
+    private(set) var clientFrames: [String] = []
+    private(set) var leaseMs: Int64?
+    func send(_ data: Data) {
+        guard let frame = try? JSONDecoder().decode(AnnexJSON.self, from: data), let type = frame["type"]?.string, type.hasPrefix("client:") else { return }
+        clientFrames.append(type)
+        leaseMs = frame["payload"]?["leaseMs"]?.integer ?? leaseMs
+    }
     func ping() async throws {
         pings += 1
         if holdsPings { await withCheckedContinuation { heldPing = $0 } }
@@ -43,6 +50,8 @@ private actor GraceIO: AnnexIO {
     private(set) var requests = 0
     private(set) var sockets: [GraceSocket] = []
     private var withholdsSnapshots = false
+    private let offersLease: Bool
+    init(offersLease: Bool) { self.offersLease = offersLease }
     private var holdsCatalog = false
     private var heldCatalog: [CheckedContinuation<Void, Never>] = []
     /// Later sockets open but never send their snapshot, like a large one on a slow link.
@@ -56,9 +65,12 @@ private actor GraceIO: AnnexIO {
             value = try .object(["publicKey": .string(identity.publicKeyBase64),
                                  "fingerprint": .string(AnnexPairingIdentity.fingerprint(publicKeyBase64: identity.publicKeyBase64))])
         case "capabilities":
-            value = .object(["version": .integer(1), "epoch": .string("e"), "controlAuth": .string("mtls-pinned-client"),
-                             "controlAvailable": .bool(true), "commands": .array([]),
-                             "idempotency": .object(["scope": .string("client"), "maxEntries": .integer(16), "ttlMs": .integer(60000)])])
+            var document: [String: AnnexJSON] = [
+                "version": .integer(1), "epoch": .string("e"), "controlAuth": .string("mtls-pinned-client"),
+                "controlAvailable": .bool(true), "commands": .array([]),
+                "idempotency": .object(["scope": .string("client"), "maxEntries": .integer(16), "ttlMs": .integer(60000)])]
+            if offersLease { document["backgroundLease"] = .object(["version": .integer(1)]) }
+            value = .object(document)
         default: value = .array([])
         }
         return try .init(status: 200, data: JSONEncoder().encode(value))
@@ -144,8 +156,8 @@ private actor RecordingTransport: AnnexTransporting {
     }
 
     /// A connected computer, with `clock` driving both the grace window and the transport's timers.
-    private func connected() async throws -> Harness {
-        let io = GraceIO(), clock = AnnexManualClock(), tasks = GraceBackgroundTasks(), log = EventLog()
+    private func connected(offersLease: Bool = false) async throws -> Harness {
+        let io = GraceIO(offersLease: offersLease), clock = AnnexManualClock(), tasks = GraceBackgroundTasks(), log = EventLog()
         let host = try trustedHost(io.identity)
         let credentials = MemoryAnnexCredentialStore()
         await credentials.save(try AnnexCredential(bearerToken: "fixture-only"), for: host.hostID)
@@ -231,11 +243,32 @@ private actor RecordingTransport: AnnexTransporting {
         XCTAssertEqual(pings, 1, "One liveness probe")
         XCTAssertFalse(closed)
         XCTAssertEqual(after, requests, "No reload")
+        let frames = await sockets[0].clientFrames
+        XCTAssertEqual(frames, [], "A desktop without the lease hears nothing of it")
         XCTAssertTrue(harness.log.connections.allSatisfy { $0 == .connected }, "\(harness.log.connections)")
         XCTAssertEqual(harness.log.resyncs, 0)
         XCTAssertEqual(transitions, [.began, .returned])
         XCTAssertTrue(harness.tasks.held.isEmpty)
         XCTAssertEqual(harness.runtime.store.hosts.first?.connection, .connected)
+    }
+
+    func testADesktopWithTheLeaseHearsOfLeavingAndReturning() async throws {
+        let harness = try await connected(offersLease: true)
+        let socket = await harness.io.sockets[0]
+        harness.runtime.enterBackground()
+        try await eventually("the lease request") { await socket.clientFrames == ["client:backgrounding"] }
+        harness.runtime.enterForeground()
+        await harness.runtime.lifecycle.settle()
+        // Away again and straight back: whatever is sent, the return is last.
+        harness.runtime.enterBackground()
+        harness.runtime.enterForeground()
+        await harness.runtime.lifecycle.settle()
+        let frames = await socket.clientFrames, count = await harness.io.sockets.count
+        XCTAssertEqual(frames.prefix(2), ["client:backgrounding", "client:foreground"])
+        XCTAssertEqual(frames.last, "client:foreground")
+        XCTAssertEqual(count, 1, "No reconnect")
+        let leaseMs = await socket.leaseMs
+        XCTAssertEqual(leaseMs, 30_000, "The computer stays locked for as long as this")
     }
 
     func testAFailedProbeAfterTheWindowReconnectsAtOnce() async throws {

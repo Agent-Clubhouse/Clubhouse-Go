@@ -28,6 +28,8 @@ that is never stored. No callback, UI owner, teardown mode or deinit changes.
 Continuing a connection or a chat (`wsResume`, `chatDelta`) adds value state to the reviewed **arc_only**
 `CompanionLiveService`: the last applied event per host, String sets and dictionaries of owed work, and one
 `CompanionChatBase` value per read chat. No callback, Task handle, UI owner, teardown mode or deinit changes.
+`leaseRequests` (`backgroundLease`) adds a host-keyed map of tasks, each capturing the previous handle, a transport lease
+and the service weakly.
 
 Per-host wake reconnects add value state to two reviewed **arc_only** classes. `CompanionLiveService` gains a `Duration`,
 an `AnnexClock` value, and three host-keyed task maps (route-stall timers, membership reads and Dispatcher settings

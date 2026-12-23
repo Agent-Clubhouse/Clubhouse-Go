@@ -405,16 +405,63 @@ import Testing
         #expect(await h.transport.connectCount == 2)
     }
 
-    @Test func theLeaseReachesEveryConnectedDesktop() async throws {
+    @Test func leavingAsksTheDesktopToHoldEventsAndReturningCollectsThem() async throws {
         let h = try await start(); defer { h.stop() }
-        #expect(await h.service.beginBackgroundLease(.seconds(60)) == [H.hostID])
-        #expect(await h.service.resumeForeground() == [H.hostID])
-        #expect(await h.transport.leases == [.seconds(60)])
-        await h.transport.setLeasesSucceed(false)
-        #expect(await h.service.beginBackgroundLease().isEmpty)
-        await h.service.suspend()
-        #expect(await h.service.resumeForeground().isEmpty)
+        await h.transport.setAnswersProbes(true)
+        h.service.beginGrace()
+        try await h.waitUntil { await h.transport.leases.count == 1 }
+        #expect(await h.transport.leases == [.seconds(30)], "The computer stays locked for as long as this")
+        #expect(await h.transport.foregrounds == 0)
+        await h.service.returnFromGrace()
         #expect(await h.transport.foregrounds == 1)
+        #expect(await h.transport.connectCount == 1 && h.host?.connection == .connected)
+    }
+
+    /// Told of the return first, the desktop would go on holding events from an app that is open.
+    @Test func aReturnWaitsForTheRequestToHoldEvents() async throws {
+        let h = try await start(); defer { h.stop() }
+        await h.transport.setAnswersProbes(true)
+        await h.transport.pauseNextRead("lease")
+        h.service.beginGrace()
+        try await h.waitUntil { await h.transport.isReadPaused("lease") }
+        let returning = Task { await h.service.returnFromGrace() }
+        for _ in 0..<200 { await Task.yield() }
+        #expect(await h.transport.foregrounds == 0)
+        await h.transport.resumeRead("lease")
+        await returning.value
+        #expect(await h.transport.foregrounds == 1)
+    }
+
+    /// Connected, but still loading as far as the host shows.
+    @Test func aDesktopStillLoadingIsToldOfTheReturnToo() async throws {
+        let h = try await start(); defer { h.stop() }
+        await h.transport.pauseNextRead("projects")
+        await h.transport.emit(.resyncRequired(.replayGap))
+        try await h.waitUntil { await h.transport.isReadPaused("projects") }
+        #expect(h.host?.connection == .synchronizing)
+        h.service.beginGrace()
+        try await h.waitUntil { await h.transport.leases.count == 1 }
+        await h.service.returnFromGrace()
+        #expect(await h.transport.foregrounds == 1)
+        #expect(await h.transport.connectCount == 1, "Its progress is kept")
+        await h.transport.resumeRead("projects")
+    }
+
+    /// The window ran out, and the socket with it: the new one continues from the last event applied.
+    @Test func aReturnAfterTheWindowContinuesWithoutReading() async throws {
+        let h = try await start(); defer { h.stop() }
+        await h.transport.enqueueRead("chatHistory", Self.answer(1...2, last: 2, delta: false))
+        await h.store.load(h.target, force: true)
+        let before = await reads(h).count
+        h.service.beginGrace()
+        try await h.waitUntil { await h.transport.leases.count == 1 }
+        await h.service.suspend()
+        await h.transport.resumeNextConnect(.init(epoch: "epoch", sinceSequence: 100, lastSequence: 101, events: [Self.live(3, host: 101)]))
+        await h.service.resume()
+        try await h.waitUntil { h.host?.connection == .connected && ids(h.store.conversation(for: h.target).items) == messages(1...3) }
+        #expect(await h.transport.resumePoints == [.init(epoch: "epoch", sequence: 100)])
+        #expect(await h.transport.foregrounds == 0)
+        #expect(await reads(h).count == before)
     }
 
     // MARK: Size
