@@ -5,6 +5,16 @@ import pathlib
 import subprocess
 
 
+def fingerprint(value):
+    """The hash the policy stores for one reviewed surface."""
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def app_sources(root):
+    root = pathlib.Path(root)
+    return [str(p.relative_to(root)) for p in (root / 'Annex/Annex').rglob('*.swift')]
+
+
 def extract(root, sources):
     root = pathlib.Path(root)
     swift = pathlib.Path(subprocess.check_output(['xcrun', '--find', 'swiftc'], text=True).strip())
@@ -30,13 +40,20 @@ if __name__ == '__main__':
     choice.add_argument('--captures', metavar='SOURCE_PATH')
     args = parser.parse_args()
     root = pathlib.Path(__file__).resolve().parent.parent
-    data = extract(root, [str(p.relative_to(root)) for p in (root / 'Annex/Annex').rglob('*.swift')])
+    data = extract(root, app_sources(root))
     if args.class_name:
-        matches = {p: d['classes'][args.class_name] for p, d in data.items() if args.class_name in d['classes']}
+        matches = {}
+        for path, found in data.items():
+            if args.class_name in found['classes']:
+                surface, deinits = found['classes'][args.class_name], found['deinits'].get(args.class_name)
+                matches[path] = {'surface': surface, 'surfaceHash': fingerprint(surface)}
+                if deinits:
+                    matches[path] |= {'deinits': deinits, 'deinitHash': fingerprint(deinits)}
         if not matches:
             parser.error('No class with that qualified name in Annex/Annex')
         print(json.dumps(matches, indent=2))
     else:
         if args.captures not in data:
             parser.error('Expected a Swift source path under Annex/Annex')
-        print(json.dumps(data[args.captures]['captureSites'], indent=2))
+        sites = data[args.captures]['captureSites']
+        print(json.dumps({name: {'calls': calls, 'hash': fingerprint(calls)} for name, calls in sites.items()}, indent=2))
