@@ -793,7 +793,7 @@
     "CompanionStreamingRenderCache": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Domain/CompanionStreamingRenderCache.swift",
-      "reason": "Reviewed replacement for CompanionMessageSlices.Box: NSLock plus String-keyed Entry value storage, String LRU order and Int bounds/costs. Entry owns only source String, Bool/Int options and existing Sendable markdown/slice value graphs (AttributedString, URL/String, arrays and enums). No Markup AST, view, callback, task, service or transport is retained. Every access is locked; empty nonisolated deinit performs no cleanup or actor work. Constructors accept only Int limits. Store conversation values add a String-to-(Int,Int) index and Bool edit fence; these add no reference owner or teardown work. The optional append witness contains UUID/UInt64/Int/Bool values only; replacements reset its generation.",
+      "reason": "Reviewed replacement for CompanionMessageSlices.Box: NSLock plus String-keyed Entry value storage, a UInt64 access clock and Int bounds/costs. Entry owns only source String, Bool/Int options and existing Sendable markdown/slice value graphs (AttributedString, URL/String, arrays and enums). No Markup AST, view, callback, task, service or transport is retained. Every access is locked; empty nonisolated deinit performs no cleanup or actor work. Constructors accept only Int limits. Store conversation values add a String-to-(Int,Int) index and Bool edit fence; these add no reference owner or teardown work. The optional append witness contains UUID/UInt64/Int/Bool values only; replacements reset its generation.",
       "surface": {
         "bases": [
           "@ unchecked Sendable"
@@ -803,6 +803,7 @@
             "budget": "Int ?",
             "cost": "Int",
             "document": "CompanionMarkdownDocument",
+            "lastAccess": "UInt64",
             "referenceDependent": "Bool",
             "revision": "CompanionStreamRevision ?",
             "settled": "[ CompanionMarkdownBlock ]",
@@ -813,11 +814,11 @@
           }
         },
         "properties": {
+          "accessClock": "UInt64",
           "entries": "[ String : Entry ]",
           "lock": "NSLock",
           "maxBytes": "Int",
           "maxEntries": "Int",
-          "order": "[ String ]",
           "retainedBytes": "Int"
         },
         "storageMacros": []
