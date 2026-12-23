@@ -241,23 +241,6 @@ struct CompanionCosmicV2Tests {
         }
     }
 
-    @Test func parseCssColorHandlesAllSupportedFormatsAndRejectsTransparentOrMalformed() {
-        #expect(CompanionCosmicV2RGB.parseCssColor("#0b1a24") == CompanionCosmicV2RGB(r: 11, g: 26, b: 36))
-        #expect(CompanionCosmicV2RGB.parseCssColor("rgb(11, 26, 36)") == CompanionCosmicV2RGB(r: 11, g: 26, b: 36))
-        #expect(CompanionCosmicV2RGB.parseCssColor("rgba(11, 26, 36, 0.8)") == CompanionCosmicV2RGB(r: 11, g: 26, b: 36))
-        #expect(CompanionCosmicV2RGB.parseCssColor("rgb(11 26 36 / 50%)") == CompanionCosmicV2RGB(r: 11, g: 26, b: 36))
-        #expect(CompanionCosmicV2RGB.parseCssColor("11 26 36") == CompanionCosmicV2RGB(r: 11, g: 26, b: 36))
-
-        #expect(CompanionCosmicV2RGB.parseCssColor(nil) == nil)
-        #expect(CompanionCosmicV2RGB.parseCssColor("") == nil)
-        #expect(CompanionCosmicV2RGB.parseCssColor("transparent") == nil)
-        #expect(CompanionCosmicV2RGB.parseCssColor("rgba(11, 26, 36, 0.01)") == nil)
-        #expect(CompanionCosmicV2RGB.parseCssColor("rgb(11 26 36 / 2%)") == nil)
-        #expect(CompanionCosmicV2RGB.parseCssColor("rgb(11, 26)") == nil)
-        #expect(CompanionCosmicV2RGB.parseCssColor("rgb(11, nope, 36)") == nil)
-        #expect(CompanionCosmicV2RGB.parseCssColor("not-a-color") == nil)
-    }
-
     @Test func backdropHueHelpersAndFromColorRespectDarkLightHighContrastAndChromaSeparation() {
         let darkBackdrop = CompanionCosmicV2Backdrop.default
         let lightBackdrop = CompanionCosmicV2Backdrop.from(rgb: CompanionCosmicV2RGB(r: 245, g: 247, b: 250))

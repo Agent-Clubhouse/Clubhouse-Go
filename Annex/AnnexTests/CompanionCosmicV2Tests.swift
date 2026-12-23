@@ -128,12 +128,6 @@ final class CompanionCosmicV2Tests: XCTestCase {
     // MARK: - 3. Palette Parity (Dispatcher Colour, Contrast, Hue Separation & Pixels)
 
     func testPaletteMatchesDesktopGoldenFixtures() {
-        XCTAssertEqual(CompanionCosmicV2RGB.parseCssColor("rgb(11, 26, 36)"), CompanionCosmicV2RGB(r: 11, g: 26, b: 36))
-        XCTAssertEqual(CompanionCosmicV2RGB.parseCssColor("30 30 46"), CompanionCosmicV2RGB(r: 30, g: 30, b: 46))
-        XCTAssertEqual(CompanionCosmicV2RGB.parseCssColor("#0b1a24"), CompanionCosmicV2RGB(r: 11, g: 26, b: 36))
-        XCTAssertNil(CompanionCosmicV2RGB.parseCssColor("rgba(0, 0, 0, 0)"))
-        XCTAssertNil(CompanionCosmicV2RGB.parseCssColor("transparent"))
-
         let auroraNavy = CompanionCosmicV2Backdrop.from(rgb: CompanionCosmicV2RGB(r: 0x0b, g: 0x1a, b: 0x24))
         let auroraTeal = CompanionCosmicV2Backdrop.from(rgb: CompanionCosmicV2RGB(r: 0x0c, g: 0x35, b: 0x30))
         let lightLatte = CompanionCosmicV2Backdrop.from(rgb: CompanionCosmicV2RGB(r: 0xef, g: 0xf1, b: 0xf5))

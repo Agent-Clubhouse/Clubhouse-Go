@@ -364,8 +364,7 @@ nonisolated struct CompanionConversations: Sendable {
             guard case .tool(let tool) = item else { continue }
             if !seenToolIDs.insert(tool.id).inserted { duplicates = true }
             guard tool.state == .completed else {
-                // A later non-completed entry for a duplicate tool ID leaves any earlier completed entry alone,
-                // matching `CompanionHTMLThumbnailState.completedPaths(in:)` semantics.
+                // A later non-completed entry for a duplicate tool ID leaves any earlier completed entry alone.
                 continue
             }
             let firstCompletedForID = seenCompletedToolIDs.insert(tool.id).inserted

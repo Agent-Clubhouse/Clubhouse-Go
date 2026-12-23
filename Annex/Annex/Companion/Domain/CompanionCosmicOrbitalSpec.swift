@@ -45,8 +45,6 @@ nonisolated enum CompanionCosmicOrbitalSpec {
     static let seed: UInt32 = 1208
 
     // MARK: stage
-    static let containmentRx = 0.47
-    static let containmentRy = 0.46
     static let maxReachX = 2.6
     static let edgeFadeBand = 0.24
     static let tierParticlesS = 320

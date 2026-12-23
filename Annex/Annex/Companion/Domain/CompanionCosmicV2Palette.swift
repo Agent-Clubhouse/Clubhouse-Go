@@ -123,46 +123,6 @@ nonisolated struct CompanionCosmicV2RGB: Equatable, Hashable, Sendable {
             b: Int((component(hue - 1.0 / 3.0) * 255.0).rounded())
         )
     }
-
-    /// Parse CSS `rgb()`, `rgba()`, `#rrggbb`, or space-separated `"r g b"`, rejecting transparent (`alpha < 0.05`).
-    static func parseCssColor(_ css: String?) -> CompanionCosmicV2RGB? {
-        guard let css else { return nil }
-        let trimmed = css.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != "transparent" else { return nil }
-
-        if let hex = fromHex(trimmed) { return hex }
-
-        let lower = trimmed.lowercased()
-        if (lower.hasPrefix("rgb(") || lower.hasPrefix("rgba(")), trimmed.hasSuffix(")") {
-            guard let open = trimmed.firstIndex(of: "("), let close = trimmed.lastIndex(of: ")") else { return nil }
-            let inner = String(trimmed[trimmed.index(after: open)..<close]).trimmingCharacters(in: .whitespaces)
-            // Split on commas, slashes, or whitespace while preserving numeric tokens (with optional trailing %).
-            let tokens = inner.split { $0 == "," || $0 == "/" || $0.isWhitespace }.map(String.init)
-            guard tokens.count == 3 || tokens.count == 4 else { return nil }
-            guard let r = Double(tokens[0]), let g = Double(tokens[1]), let b = Double(tokens[2]),
-                  r.isFinite, g.isFinite, b.isFinite else { return nil }
-            if tokens.count == 4 {
-                let rawAlpha = tokens[3]
-                let alpha: Double?
-                if rawAlpha.hasSuffix("%") {
-                    alpha = Double(rawAlpha.dropLast()).map { $0 / 100.0 }
-                } else {
-                    alpha = Double(rawAlpha)
-                }
-                guard let alpha, alpha.isFinite, alpha >= 0.05 else { return nil }
-            }
-            return CompanionCosmicV2RGB(r: Int(r.rounded()), g: Int(g.rounded()), b: Int(b.rounded()))
-        }
-
-        // Space-separated RGB channel triplet (e.g. Clubhouse's --ctp-base: "11 26 36").
-        let parts = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
-        if parts.count == 3,
-           let r = Double(parts[0]), let g = Double(parts[1]), let b = Double(parts[2]),
-           r.isFinite, g.isFinite, b.isFinite {
-            return CompanionCosmicV2RGB(r: Int(r.rounded()), g: Int(g.rounded()), b: Int(b.rounded()))
-        }
-        return nil
-    }
 }
 
 /// Analyzed stage backdrop colour (computed once per measure/theme change, never per frame).

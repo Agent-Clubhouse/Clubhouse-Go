@@ -94,13 +94,4 @@ struct CompanionHTMLThumbnailState {
         order.removeAll { keySet.contains($0) }
         revision += 1
     }
-    static func completedPaths(in items: [CompanionTimelineItem]) -> [String: [String]] {
-        var result: [String: [String]] = [:]
-        for item in items {
-            guard case .tool(let tool) = item else { continue }
-            let paths = CompanionConversationState.completedFilePaths(for: tool)
-            if !paths.isEmpty { result[tool.id] = paths }
-        }
-        return result
-    }
 }

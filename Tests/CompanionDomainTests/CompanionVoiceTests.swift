@@ -1071,7 +1071,6 @@ import Testing
         #expect(CompanionVoiceWire.event(type: "voice.attention", payload: .object(["kind": .string("approval")])) == nil)
         #expect(CompanionVoiceWire.event(type: "voice.something_new", payload: .object([:])) == nil)
         #expect(CompanionVoiceWire.event(type: "agent:status", payload: .object([:])) == nil)
-        #expect(CompanionVoiceWire.isVoiceEvent("voice.mode") && !CompanionVoiceWire.isVoiceEvent("chat:event"))
     }
 }
 

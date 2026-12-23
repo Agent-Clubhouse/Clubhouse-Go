@@ -14,7 +14,6 @@ extension AnnexCapabilities {
         public let autoCandidates: [String]?
         public let lastResortCandidates: [String]?
         public let copilotAuto: Bool?
-        public var presetLevels: [String] { levels ?? difficulties }
         public let reasons: [String]
         public let fallbacks: [String]
         public let cellStates: [String]
