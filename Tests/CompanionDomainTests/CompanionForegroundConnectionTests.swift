@@ -85,7 +85,8 @@ private actor ForegroundIO: AnnexIO {
         #expect(paths.filter { $0.hasSuffix("/capabilities") }.count == 1, "The catalog refresh reuses the connect's own read (#1097)")
         #expect(paths.filter { $0.hasSuffix("/projects") }.count == 0, "The complete WebSocket snapshot satisfies the catalog without REST reads (#1210)")
         #expect(paths.filter { $0.hasSuffix("/agents") }.count == 0)
-        #expect(paths.count == (relocate ? 2 : 1))
+        #expect(paths.filter { $0.hasSuffix("/agents/state") }.count == 1, "What Dispatcher helpers wait for")
+        #expect(paths.count == (relocate ? 3 : 2))
         #expect(await active.takeConnectCapabilities() == nil,
                 "The refresh took the connect's document; a later pass reads its own")
         store.stop(); await service.suspend(); service.remove(hostID: hostID)

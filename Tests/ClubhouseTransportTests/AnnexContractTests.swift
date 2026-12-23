@@ -81,7 +81,6 @@ import Testing
             (body["dispatcher"]?["presence"]?["snapshotField"], "dispatcherPresence"), (body["dispatcher"]?["presence"]?["event"], "dispatcher:presence")
         ]
         for (value, expected) in details { #expect(value == .string(expected)) }
-        #expect(body["agentState"]?["dispatcherHelpers"]?["version"] == .integer(1))
         #expect(body["permissions"]?["persistentApprovals"] == .bool(true) && body["handoffs"]?["enabled"] == .bool(true))
         #expect(Set((body["grantRequests"]?["answers"].list ?? []).compactMap(\.string)) == Set(AnnexCommand.GrantAnswer.allCases.map(\.rawValue)))
     }

@@ -74,7 +74,7 @@ private func presenceJSON(_ state: String = "working", machine: String = "remote
         #expect(lastSeen() == CompanionLastSeen.date(presence: "2026-11-14T08:00:00.000Z"))
     }
 
-    @Test func unsupportedPresenceIsIgnoredAndAMalformedReportClearsTheOldOne() async throws {
+    @Test func presenceWithoutControlIsIgnoredAndAMalformedReportClearsTheOldOne() async throws {
         let h = try await LiveServiceHarness.start { await $0.setFeature("dispatcher", presenceFeature) }
         defer { h.stop() }
         await h.transport.emit(h.snapshotEvent(["dispatcherPresence": presenceJSON()]))
@@ -83,7 +83,7 @@ private func presenceJSON(_ state: String = "working", machine: String = "remote
         try await h.waitUntil { h.host?.dispatcherPresence == nil }
         await h.transport.emit(.message(.init(type: "dispatcher:presence", payload: presenceJSON())))
         try await h.waitUntil { h.host?.dispatcherPresence != nil }
-        await h.transport.setFeature("dispatcher", .null)
+        await h.transport.setControlAvailable(false)
         try await h.refreshCatalog()
         #expect(h.host?.dispatcherPresence == nil)
         await h.transport.emit(.message(.init(type: "dispatcher:presence", payload: presenceJSON("off"))))

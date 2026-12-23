@@ -10,10 +10,8 @@ import XCTest
         ]), isGitRepo: true, suggestedName: "brave-otter", defaultOrchestrator: "codex-cli", defaultModel: "default")
     }
 
-    func testManagedDefaultRequiresCapabilityAndDesktopOptions() {
+    func testManagedDefaultFollowsTheDesktopOptions() {
         var form = CompanionSpawnSheet.DurableForm()
-        form.reset(to: options)
-        XCTAssertFalse(form.managedOn)
         form.reset(to: options)
         XCTAssertTrue(form.managedOn)
         XCTAssertNil(form.managedSelection)

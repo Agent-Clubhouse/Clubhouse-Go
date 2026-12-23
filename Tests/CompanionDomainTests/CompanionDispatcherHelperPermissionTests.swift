@@ -36,11 +36,9 @@ private func state(_ helpers: [AnnexJSON]) -> AnnexJSON {
                                          "pendingPermission": .bool(false), "pendingQuestion": .bool(false)])] + helpers)])
 }
 
-@MainActor private func start(_ value: AnnexJSON, advertisesHelpers: Bool = true) async throws -> LiveServiceHarness {
+@MainActor private func start(_ value: AnnexJSON, controls: Bool = true) async throws -> LiveServiceHarness {
     try await LiveServiceHarness.start(configure: { transport in
-        var feature: [String: AnnexJSON] = ["version": .integer(1)]
-        if advertisesHelpers { feature["dispatcherHelpers"] = .object(["version": .integer(1)]) }
-        await transport.setFeature("agentState", .object(feature))
+        await transport.setControlAvailable(controls)
         await transport.setRead("agentState", value)
     })
 }
@@ -125,8 +123,8 @@ private func state(_ helpers: [AnnexJSON]) -> AnnexJSON {
         #expect(await h.transport.chatReads.isEmpty, "Helpers have no chat to read")
     }
 
-    @Test func withoutTheCapabilityHelperRowsAreIgnoredEntirely() async throws {
-        let h = try await start(state([helperRow("helper-1", requestID: "req-1", title: "Run npm test")]), advertisesHelpers: false)
+    @Test func withoutControlHelperRowsAreIgnoredEntirely() async throws {
+        let h = try await start(state([helperRow("helper-1", requestID: "req-1", title: "Run npm test")]), controls: false)
         defer { h.stop() }
         await h.transport.emit(.message(.init(type: "permission:request", payload: .object(["agentId": .string("helper-1")]))))
         try await h.refreshCatalog()

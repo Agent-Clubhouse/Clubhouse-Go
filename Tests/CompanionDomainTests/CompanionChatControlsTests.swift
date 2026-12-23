@@ -456,13 +456,11 @@ struct CompanionChatControlsPresentationTests {
     }
 }
 
-/// A desktop with or without chat controls, for the live service end to end.
+/// A desktop with chat controls, for the live service end to end.
 private actor ControlsTransport: AnnexTransporting {
-    let modern: Bool
     private var continuation: AsyncThrowingStream<AnnexTransportEvent, Error>.Continuation?
     private(set) var commands: [AnnexJSON] = []
     var receiptResult = #"{"model":"sonnet","effort":null,"changed":true}"#
-    init(modern: Bool) { self.modern = modern }
     func setReceiptResult(_ value: String) { receiptResult = value }
     func events() async -> AsyncThrowingStream<AnnexTransportEvent, Error> {
         let pair = AsyncThrowingStream<AnnexTransportEvent, Error>.makeStream()
@@ -477,16 +475,14 @@ private actor ControlsTransport: AnnexTransporting {
     func read(_ route: AnnexReadRoute) throws -> AnnexJSON {
         switch route {
         case .capabilities:
-            let commands = modern ? #"["chat.send","chat.permission","chat.setModel","chat.setLevel"]"# : #"["chat.send","chat.permission"]"#
-            let extra = modern ? #","chatControls":{"version":1},"permissions":{"version":1,"persistentApprovals":true,"freeAgentMode":true}"# : ""
-            return json(#"{"version":1,"epoch":"epoch","controlAuth":"mtls-pinned-client","client":{"version":"0.43.0"},"controlAvailable":true,"commands":\#(commands),"idempotency":{"scope":"peer-and-epoch","maxEntries":64,"ttlMs":60000}\#(extra)}"#)
+            return json(#"{"version":1,"epoch":"epoch","controlAuth":"mtls-pinned-client","client":{"version":"0.43.0"},"controlAvailable":true,"commands":["chat.send","chat.permission","chat.setModel","chat.setLevel"],"idempotency":{"scope":"peer-and-epoch","maxEntries":64,"ttlMs":60000}}"#)
         case .projects: return json(#"[{"id":"project","name":"Project"}]"#)
         case .agents: return json(#"[{"id":"agent","name":"Agent","status":"running","executionMode":"chat"}]"#)
         case .chat:
             return json(#"""
                 {"sessionId":"s1","state":"idle","capabilities":{"modelSwitch":"live","effortSwitch":"live","liveLevels":["plan","ask"]},
                  "events":[{"sessionId":"s1","seq":1,"type":"session_started","data":{"model":"opus","capabilities":{}}}],
-                 "chatControls":\#(modern ? snapshotControls : "null")}
+                 "chatControls":\#(snapshotControls)}
                 """#)
         default: throw AnnexTransportError.unsupportedCapability("fixture")
         }
@@ -512,17 +508,8 @@ private actor ControlsTransport: AnnexTransporting {
         return (service, store)
     }
 
-    @Test func olderDesktopKeepsTheReadOnlyBehaviour() async throws {
-        let transport = ControlsTransport(modern: false)
-        let (service, store) = try await setup(transport)
-        defer { store.stop(); service.remove(hostID: target.hostID) }
-        try await waitUntil { store.agent(for: target)?.capabilities.contains(.chat) == true }
-        #expect(store.agent(for: target)?.chatControls == nil)
-        #expect(!store.canAnswerPersistentApprovals(target))
-    }
-
     @Test func snapshotEventsAndCommandsWorkEndToEnd() async throws {
-        let transport = ControlsTransport(modern: true)
+        let transport = ControlsTransport()
         let (service, store) = try await setup(transport)
         defer { store.stop(); service.remove(hostID: target.hostID) }
         try await waitUntil { store.agent(for: target)?.chatControls != nil }
@@ -558,7 +545,7 @@ private actor ControlsTransport: AnnexTransporting {
     }
 
     @Test func anEffortOnlyChangeDoesNotWaitForAList() async throws {
-        let transport = ControlsTransport(modern: true)
+        let transport = ControlsTransport()
         await transport.setReceiptResult(#"{"model":"opus","effort":"low","changed":true}"#)
         let (service, store) = try await setup(transport)
         defer { store.stop(); service.remove(hostID: target.hostID) }

@@ -32,13 +32,15 @@ import Testing
         #expect(await harness.transport.executed.count == 1, "Refresh never repeats stop or starts usage")
     }
 
-    @Test func olderDesktopDoesNotOfferOrSendStop() async throws {
+    @Test func withoutControlStopIsNeitherOfferedNorSent() async throws {
         let harness = try await LiveServiceHarness.start { transport in
+            await transport.addCommands(["agent.stop"])
+            await transport.setControlAvailable(false)
             await transport.setAgents(Self.catalog("running"))
         }
         defer { harness.stop() }
         #expect(!harness.store.canSleep(harness.target))
-        do { try await harness.service.sleepAgent(harness.target, clientCommandID: "unsupported"); Issue.record("Unsupported stop must refuse") }
+        do { try await harness.service.sleepAgent(harness.target, clientCommandID: "refused"); Issue.record("A stop without control must refuse") }
         catch {}
         #expect(await harness.transport.executed.isEmpty)
     }
