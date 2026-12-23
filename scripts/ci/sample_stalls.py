@@ -49,9 +49,10 @@ def app_process(processes: list[str]) -> str | None:
 
 
 def stacks_of(app: str) -> str:
-    """One second of the app's stacks, or why there are none. A busy runner can need most of a minute to name them."""
+    """One second of the app's stacks, or why there are none. The stacks are taken at once, but on a busy runner naming
+    them can take minutes. `-mayDie` would name them first, and so show whatever runs a minute later."""
     try:
-        done = subprocess.run(("sample", app, "1", "-mayDie", "-file", "/dev/stdout"), capture_output=True, timeout=60)
+        done = subprocess.run(("sample", app, "1", "-file", "/dev/stdout"), capture_output=True, timeout=180)
     except (OSError, subprocess.TimeoutExpired) as error:
         return f"No stacks.\n{error}"
     if b"Call graph" in done.stdout:
@@ -59,12 +60,21 @@ def stacks_of(app: str) -> str:
     return f"No stacks.\nexit {done.returncode}: {done.stderr.decode(errors='replace').strip()}"
 
 
-def record(test: str, quiet: float, destination: Path) -> None:
+def test_at_end_of(log: Path) -> str | None:
+    with log.open("rb") as file:
+        file.seek(max(0, log.stat().st_size - 200_000))
+        return running_test(file.read().decode(errors="replace"))
+
+
+def record(test: str, quiet: float, log: Path, destination: Path) -> None:
+    began = time.strftime("%H:%M:%S", time.gmtime())
     processes = output_of("ps", "-Awwro", "pid=,%cpu=,time=,command=").splitlines()
     app = app_process(processes)
     busiest = "\n".join(line[:160] for line in processes[:12])
     stacks = stacks_of(app) if app else "The app was not running."
-    destination.write_text(f"{test}\nquiet for {quiet:.0f} s at {time.strftime('%H:%M:%S', time.gmtime())}Z\n\n"
+    # The stacks have their own time below. If another test runs by now, compare it with the log before trusting them.
+    destination.write_text(f"{test}\nquiet for {quiet:.0f} s at {began}Z\n"
+                           f"running when the report was done: {test_at_end_of(log)}\n\n"
                            f"pid, %cpu, cpu time, command\n{busiest}\n\n{stacks}\n")
 
 
@@ -84,14 +94,12 @@ def watch(log: Path, folder: Path) -> None:
         quiet = time.monotonic() - changed
         if quiet < QUIET:
             continue
-        with log.open("rb") as file:
-            file.seek(max(0, size - 200_000))
-            test = running_test(file.read().decode(errors="replace"))
+        test = test_at_end_of(log)
         count = taken.get(test or "", 0)
         if test is None or count >= PER_TEST or quiet < QUIET * (count + 1):
             continue
         taken[test] = count + 1
-        record(test, quiet, folder / f"{test.replace(' ', '.')}-{count + 1}.txt")
+        record(test, quiet, log, folder / f"{test.replace(' ', '.')}-{count + 1}.txt")
 
 
 if __name__ == "__main__":

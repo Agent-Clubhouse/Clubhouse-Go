@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -32,16 +33,33 @@ class SampleStallsTests(unittest.TestCase):
     def test_a_missing_sample_says_why(self):
         stacks = subprocess.CompletedProcess([], 0, b"Call graph:\n  1 main\n", b"")
         refused = subprocess.CompletedProcess([], 255, b"", b"not allowed\n")
-        slow = subprocess.TimeoutExpired("sample", 60)
+        slow = subprocess.TimeoutExpired("sample", 180)
         with mock.patch.object(sample_stalls.subprocess, "run", side_effect=[stacks, refused, slow]):
             self.assertEqual(sample_stalls.stacks_of("12"), "Call graph:\n  1 main\n")
             self.assertIn("exit 255: not allowed", sample_stalls.stacks_of("12"))
-            self.assertIn("timed out after 60 seconds", sample_stalls.stacks_of("12"))
+            self.assertIn("timed out after 180 seconds", sample_stalls.stacks_of("12"))
+
+    def test_a_report_says_when_it_began_and_what_runs_by_its_end(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log, report = Path(folder, "log"), Path(folder, "report.txt")
+            log.write_text(case("ChatTests testStalls", "started"))
+
+            def slow_stacks(app):
+                log.write_text(case("ChatTests testNext", "started"))
+                return "Call graph:"
+
+            with mock.patch.multiple(sample_stalls, output_of=lambda *_: "12 1.0 0:01.00 /x/ClubhouseGo.app/ClubhouseGo",
+                                     stacks_of=slow_stacks), \
+                    mock.patch.object(sample_stalls.time, "gmtime", side_effect=[time.gmtime(0), time.gmtime(60)]):
+                sample_stalls.record("ChatTests testStalls", 10, log, report)
+            lines = report.read_text().splitlines()
+        self.assertEqual(lines[:3], ["ChatTests testStalls", "quiet for 10 s at 00:00:00Z",
+                                     "running when the report was done: ChatTests testNext"])
 
     def test_samples_a_quiet_test_a_bounded_number_of_times(self):
         taken = []
 
-        def finished(test, quiet, destination):
+        def finished(test, quiet, log, destination):
             taken.append(destination.name)
 
         with tempfile.TemporaryDirectory() as folder, \
