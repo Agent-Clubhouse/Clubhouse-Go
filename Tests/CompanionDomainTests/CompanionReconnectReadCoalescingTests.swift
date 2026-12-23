@@ -236,10 +236,11 @@ import Testing
         await h.transport.pauseNextRead("capabilities")
         let forced = Task { try? await h.service.refreshSleepState(.init(hostID: LiveServiceHarness.hostID, projectID: "proj-1", agentID: "agent-1-1")) }
         try await waitUntil { await h.transport.isReadPaused("capabilities") }
+        let before = await Self.count("projects", in: h.transport)
         await h.transport.emit(.message(Self.makeSnapshot(Self.renamed, lastSeq: 1)))
-        try await h.waitUntil { h.host?.projects.first?.name == "Renamed" }
-        try await h.waitUntil { h.host?.projects.first?.name == "Project 1" }
+        try await waitUntil { await Self.count("projects", in: h.transport) > before }
         #expect(await h.transport.isReadPaused("capabilities"), "The forced refresh is still waiting")
+        try await h.waitUntil { h.host?.projects.first?.name == "Project 1" }
         forced.cancel()
         await h.transport.resumeRead("capabilities")
         await forced.value
