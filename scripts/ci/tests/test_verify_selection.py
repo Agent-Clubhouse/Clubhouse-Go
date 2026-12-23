@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[3]
 spec = importlib.util.spec_from_file_location("verify_selection", ROOT / "scripts/ci/verify_selection.py")
@@ -71,6 +72,20 @@ class ExecutionVerificationTests(unittest.TestCase):
                       ("ClubhouseGoTests", "StoreTests", "testStore"): "Passed"}
         self.assertEqual(self.check("-only-testing:ClubhouseGoUITests -skip-testing:ClubhouseGoUITests/X", only_skips),
                          ["ClubhouseGoUITests was selected but executed no test case"])
+
+    def test_each_source_is_cleaned_once_however_many_classes_are_asked_about(self):
+        with mock.patch.object(verify, "code_only", wraps=verify.code_only) as clean:
+            for _ in range(3):
+                self.assertEqual(verify.declared(self.root, "ClubhouseGoUITests", "TerminalUITests"),
+                                 {"testOne": False, "testLive": True})
+                self.assertIsNone(verify.declared(self.root, "ClubhouseGoUITests", "Absent"))
+        self.assertEqual(clean.call_count, 1)
+
+    def test_an_edited_source_is_read_again(self):
+        path = "Annex/AnnexTests/StoreTests.swift"
+        self.assertEqual(verify.declared(self.root, "ClubhouseGoTests", "StoreTests"), {"testStore": False})
+        write(self.root, path, "final class StoreTests: XCTestCase { func testStore() {}; func testMore() {} }\n")
+        self.assertEqual(verify.declared(self.root, "ClubhouseGoTests", "StoreTests"), {"testStore": False, "testMore": False})
 
     def test_method_selectors_and_unknown_classes(self):
         ran = {("ClubhouseGoUITests", "TerminalUITests", "testOne"): "Passed"}

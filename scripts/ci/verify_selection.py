@@ -11,6 +11,7 @@ So a narrowed matrix can't hide a missing class, a missing method or an unintend
 
 Usage: verify_selection.py "<selection flags>" <tests.json from `xcresulttool get test-results tests`> [<source root>]
 """
+import functools
 import json
 from pathlib import Path
 import re
@@ -50,6 +51,18 @@ def code_only(text):
                   lambda m: re.sub(r"[^\n]", " ", m.group(0)), text)
 
 
+@functools.lru_cache(maxsize=None)
+def _code(path, modified, size):
+    """One cleaned copy per version of a file: planning asks about every class, and cleaning each file each time took 90 s."""
+    return code_only(path.read_text(errors="replace"))
+
+
+def code_of(path):
+    """The file's `code_only` text, cleaned again only when the file changes."""
+    stat = path.stat()
+    return _code(path, stat.st_mtime_ns, stat.st_size)
+
+
 def blocks(text, header):
     """Every brace-delimited body whose header matches, in order (a type can have several extensions in one file)."""
     found = []
@@ -81,7 +94,7 @@ def declared(root, bundle, suite):
     spies, hosts), and the file's test methods are not theirs (#975).
     """
     directory = root / SOURCES.get(bundle, "")
-    sources = [code_only(source.read_text(errors="replace")) for source in sorted(directory.glob("*.swift"))]
+    sources = [text for text in map(code_of, sorted(directory.glob("*.swift"))) if suite in text]
     owned = lambda header: [block for text in sources for block in blocks(text, header)]
     classes = owned(rf"\bclass\s+{re.escape(suite)}\s*:[^{{]*\{{")
     if not classes:
