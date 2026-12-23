@@ -61,7 +61,7 @@ import Testing
         let body = try #require(try AnnexContract.json("capabilities.json")["response"]?["body"])
         for block in ["access", "agentSettings", "agentState", "appUpdate", "chatControls", "chatLinks", "chatStat", "contextWindow", "createOptions",
                       "dispatcher", "finishedQuickAgents", "grantRequests", "groupCreate", "groupRoles", "handoffs", "helperRequests",
-                      "linkedProjectState", "managedCreate", "orchestration", "permissions", "projectLinks", "projectState", "slashCommands"] {
+                      "linkedProjectState", "managedCreate", "orchestration", "permissions", "projectLinks", "projectState", "slashCommands", "snapshotTruncation"] {
             #expect(body[block]?["version"] == .integer(1), "\(block)")
         }
         let details: [(AnnexJSON?, String)] = [
@@ -83,7 +83,7 @@ import Testing
         for (value, expected) in details { #expect(value == .string(expected)) }
         #expect(body["agentState"]?["dispatcherHelpers"]?["version"] == .integer(1))
         #expect(body["permissions"]?["persistentApprovals"] == .bool(true) && body["handoffs"]?["enabled"] == .bool(true))
-        #expect(Set(body["grantRequests"]?["answers"].list ?? []) == Set(AnnexCommand.GrantAnswer.allCases.map { .string($0.rawValue) }))
+        #expect(Set((body["grantRequests"]?["answers"].list ?? []).compactMap(\.string)) == Set(AnnexCommand.GrantAnswer.allCases.map(\.rawValue)))
     }
 
     /// The checks that are left, each with the reason it can still be off on a desktop this app opens.

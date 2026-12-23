@@ -13,11 +13,6 @@ import Testing
         #expect(truncation.omitted == ["canvasState", "appCanvasState"])
         #expect(AnnexEnvelope(type: "canvas:state", payload: payload).snapshotTruncated == nil)
         #expect(AnnexEnvelope(type: "snapshot").snapshotTruncated == nil)
-        let capability = try #require(try AnnexContract.json("capabilities.json")["response"]?["body"]).decode(AnnexCapabilities.self)
-        #expect(capability.snapshotTruncation?.version == 1)
-        #expect(capability.snapshotTruncation?.canvasPaths == [
-            "app": "/api/v1/mobile/canvas", "project": "/api/v1/mobile/canvas/{projectId}"
-        ])
     }
 
     @Test func canvasOmissionMarkersDecodeWithoutInventingAnEmptyState() throws {
