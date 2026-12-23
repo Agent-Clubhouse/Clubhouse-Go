@@ -5,6 +5,7 @@ import Testing
 /// A send that stays in flight until the test fails it.
 @MainActor private final class HeldSendService: CompanionService {
     var pending: [CheckedContinuation<CompanionCommandReceipt, Error>] = []
+    var spawnError: CompanionServiceError?
     func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
     func history(for target: CompanionTarget) async throws -> CompanionHistory { CompanionHistory(items: []) }
     func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt {
@@ -12,7 +13,10 @@ import Testing
     }
     func cancel(_ target: CompanionTarget, clientCommandID: String) async throws {}
     func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws {}
-    func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { .init(clientCommandID: request.clientCommandID) }
+    func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt {
+        if let spawnError { throw spawnError }
+        return .init(clientCommandID: request.clientCommandID)
+    }
     func reconnect(hostID: String) async {}
 }
 
@@ -88,6 +92,26 @@ import Testing
         store.flushDrafts()
         #expect(CompanionLocalDrafts(defaults: defaults).load()[target(forgotten)] == "After pairing again")
         #expect(CompanionLocalDrafts(defaults: defaults).load()[target(kept)] == "Draft for \(kept)")
+    }
+
+    @Test func anUnansweredStartGoesWithItsComputerAndNoLongerBlocksTheOthers() async {
+        let service = HeldSendService()
+        let store = CompanionStore(service: service)
+        defer { store.shutdown() }
+        store.apply(.hosts(["mac", "mac-mini"].map { id in var value = host(id); value.canControl = true; return value }))
+        func start(on id: String) async -> Bool {
+            await store.spawn(project: .init(hostID: id, projectID: "project"), prompt: "Task", provider: nil, model: nil)
+        }
+        service.spawnError = .uncertain("Reply lost")
+        #expect(await !start(on: "mac"))
+        service.spawnError = nil
+        store.discardUnsent(hostID: "mac-mini")
+        #expect(store.uncertainSpawnRequest?.prompt == "Task", "Forgetting another computer keeps it")
+        #expect(await !start(on: "mac-mini"))
+
+        store.discardUnsent(hostID: "mac")
+        #expect(store.uncertainSpawnRequest == nil && store.notices[.spawn] == nil)
+        #expect(await start(on: "mac-mini"))
     }
 
     @Test func aComputerThatOnlyDropsOutOfAReportKeepsItsDrafts() {

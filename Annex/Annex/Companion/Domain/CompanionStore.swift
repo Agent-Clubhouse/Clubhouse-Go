@@ -3179,7 +3179,7 @@ import Observation
         notices.removeAll { key, _ in
             switch key {
             case .operation(let target): target.hostID == hostID
-            case .dispatcher(let host), .appUpdate(let host), .appUpdateCheck(let host): host == hostID
+            case .dispatcher(let host), .dispatcherReset(let host), .appUpdate(let host), .appUpdateCheck(let host): host == hostID
             case .helperAnswer(let slot), .grantAnswer(let slot): isThisHost(slot)
             default: false
             }
@@ -3198,6 +3198,9 @@ import Observation
         retiredSleepConfirmations = keeping(retiredSleepConfirmations)
         dispatcherRecoveryPreparing = keeping(dispatcherRecoveryPreparing)
         dispatcherRecoveryUnknown = keeping(dispatcherRecoveryUnknown)
+        // An unanswered start or create holds its prompt, and would block starting one on every other computer.
+        if uncertainSpawnRequest?.project.hostID == hostID { acknowledgeReviewedSpawn() }
+        if uncertainCreateRequest?.project.hostID == hostID { acknowledgeReviewedCreate() }
         // Reviewed requests hold the command they were about.
         fullReviews = keeping(fullReviews)
         fetchedReviews = keeping(fetchedReviews)
