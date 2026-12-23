@@ -10,10 +10,12 @@ import ObjectiveC
     nonisolated deinit {}
     var contents: [String: CompanionContent] = [:]
     private(set) var contentReads = 0
-    /// Holds the next content read until `releaseRead()`, even when its caller is cancelled.
-    var holdsNextRead = false
-    private var heldRead: CheckedContinuation<Void, Never>?
-    func releaseRead() { heldRead?.resume(); heldRead = nil }
+    /// While set, each content read waits for a `releaseRead()`, even when its caller is cancelled.
+    var holdsReads = false
+    private(set) var heldReads: [CheckedContinuation<Void, Never>] = []
+    /// Lets the oldest held read finish.
+    func releaseRead() { if !heldReads.isEmpty { heldReads.removeFirst().resume() } }
+    func releaseAllReads() { while !heldReads.isEmpty { releaseRead() } }
     func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
     func history(for target: CompanionTarget) async throws -> CompanionHistory { .init(items: [], lastSequence: 0) }
     func reconnect(hostID: String) async {}
@@ -26,10 +28,7 @@ import ObjectiveC
     func content(_ reference: CompanionContentReference, target: CompanionTarget) async throws -> CompanionContent {
         contentReads += 1
         guard case .image(let id) = reference, let content = contents[id] else { throw CompanionServiceError.unavailable("Synthetic content missing") }
-        if holdsNextRead {
-            holdsNextRead = false
-            await withCheckedContinuation { heldRead = $0 }
-        }
+        if holdsReads { await withCheckedContinuation { heldReads.append($0) } }
         return content
     }
 }
