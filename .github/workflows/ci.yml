@@ -606,14 +606,15 @@ jobs:
           retention-days: 7
 
       # Observation cannot prevent tests/results from running. No OS guard or test-framework task locals.
+      # It watches the runner's iOS runtime, which a pull request can't change, so only runs on main pay for it.
       - name: Observe installed runtime isolated-deinit control
-        if: ${{ !cancelled() && matrix.shard == 1 }}
+        if: ${{ !cancelled() && matrix.shard == 1 && github.event_name != 'pull_request' }}
         continue-on-error: true
         timeout-minutes: 2
         run: scripts/probe-isolated-deinit-runtime.sh "$SIMULATOR_UDID"
 
       - name: Upload runtime observation
-        if: ${{ always() && matrix.shard == 1 }}
+        if: ${{ always() && matrix.shard == 1 && github.event_name != 'pull_request' }}
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
