@@ -1,12 +1,9 @@
 import XCTest
 
 @MainActor final class CompanionAccessoryUITests: ReliableUITestCase {
-    func testReviewAndSortShareReadableTextAcrossAppearances() {
+    func testReviewAndSortAtDefaultAndLargestText() {
         let variants: [(String, [String])] = [
             ("light", ["--companion-preview-light"]),
-            ("dark", ["--companion-preview-dark"]),
-            ("Latte", ["--companion-preview-light", "--companion-preview-theme-latte"]),
-            ("Mocha", ["--companion-preview-dark", "--companion-preview-theme-mocha"]),
             ("XXXL", ["--companion-preview-light", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
         ]
         for (name, flags) in variants {

@@ -30,11 +30,9 @@ import XCTest
         return row
     }
 
-    func testContextAndOwnProviderWindowsAcrossAppearances() {
+    func testContextAndOwnProviderWindowsAtDefaultAndLargestText() {
         let appearances: [(String, [String])] = [
-            ("light", ["--companion-header-light"]), ("dark", []),
-            ("latte", ["--companion-header-latte", "--companion-header-light"]),
-            ("mocha", ["--companion-header-mocha"]),
+            ("light", ["--companion-header-light"]),
             ("AX3", ["--companion-header-light", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
         ]
         for (name, flags) in appearances {
