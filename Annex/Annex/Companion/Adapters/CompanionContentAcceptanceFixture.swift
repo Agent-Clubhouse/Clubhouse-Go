@@ -97,7 +97,7 @@ import UniformTypeIdentifiers
         return .init(items: [
             .message(.init(id: "content-acceptance", role: .assistant,
                           text: "Synthetic scratch files: `\(homeText)`, `\(temporaryText)`, `\(homePDF)`."))
-        ], contentRoots: .init(paths: ["/Users/river/clubhouse"], anyPath: true))
+        ], contentRoots: .init(anyPath: true))
     }
     /// The desktop's chat-link answers for the links above and the entries of the folders it lists.
     static func resolve(_ href: String) -> CompanionLinkTarget {

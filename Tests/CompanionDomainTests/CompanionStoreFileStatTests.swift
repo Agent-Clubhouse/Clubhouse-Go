@@ -377,7 +377,7 @@ import Testing
         case "epoch":
             var hosts = store.hosts; hosts[0].controlEpoch = "new-epoch"
             store.apply(.hosts(hosts))
-        case "roots": service.roots = .init(paths: ["/different"]); await store.load(target, force: true)
+        case "roots": service.roots = .init(); await store.load(target, force: true)
         default: service.sessionID = "different-session"; await store.load(target, force: true)
         }
         service.reply?.resume(returning: ["late.md"]); service.reply = nil
@@ -396,10 +396,10 @@ import Testing
 
     @Test func archivedScopesAreSeparateAndBounded() async throws {
         let (store, _, target) = await fixture()
-        let first = try #require(store.fileStatScope(for: target, roots: .init(paths: ["/a"]), sessionID: "a"))
+        let first = try #require(store.fileStatScope(for: target, roots: .init(anyPath: true), sessionID: "a"))
         await store.requestFileStats(["sample.md"], in: first)
-        let otherRoots = try #require(store.fileStatScope(for: target, roots: .init(paths: ["/b"]), sessionID: "a"))
-        let otherSession = try #require(store.fileStatScope(for: target, roots: .init(paths: ["/a"]), sessionID: "b"))
+        let otherRoots = try #require(store.fileStatScope(for: target, roots: .init(windows: true, anyPath: true), sessionID: "a"))
+        let otherSession = try #require(store.fileStatScope(for: target, roots: .init(anyPath: true), sessionID: "b"))
         #expect(store.confirmedFilePaths(in: otherRoots).isEmpty)
         #expect(store.confirmedFilePaths(in: otherSession).isEmpty)
         for n in 0..<9 {

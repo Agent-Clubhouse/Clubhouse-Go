@@ -17,7 +17,7 @@ import Testing
         let references = CompanionContentReference.files(in: text)
         #expect(references.count == 1)
         #expect(references.flatMap { $0.statPaths() } == [path])
-        let roots = CompanionContentRoots(paths: ["/Volumes/Sample/Workspace"])
+        let roots = CompanionContentRoots(anyPath: true)
         #expect(CompanionContentReference.offered(references, richContentAvailable: true, roots: roots) == references)
         var cache = CompanionFileStatCache()
         let generation = cache.begin()

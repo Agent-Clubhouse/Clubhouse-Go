@@ -634,8 +634,8 @@ import ClubhouseTransport
         defer { store.stop() }
         let targetA = CompanionTarget(hostID: "host-a", projectID: "proj-0", agentID: "worker-a")
         let targetB = CompanionTarget(hostID: "host-b", projectID: "proj-1", agentID: "worker-b")
-        let unixRoots = CompanionContentRoots(paths: ["/repo"], windows: false)
-        let windowsRoots = CompanionContentRoots(paths: ["C:\\repo"], windows: true)
+        let unixRoots = CompanionContentRoots(anyPath: true)
+        let windowsRoots = CompanionContentRoots(windows: true, anyPath: true)
         let box = ActionBox()
         var externalLog: [(Int, String)] = []
         var previewLog: [(Int, CompanionTarget, CompanionContentRoots?, CompanionContentReference)] = []
@@ -893,8 +893,8 @@ import ClubhouseTransport
         defer { store.stop() }
         let targetA = CompanionTarget(hostID: "host-a", projectID: "proj-a", agentID: "agent-a")
         let targetB = CompanionTarget(hostID: "host-b", projectID: "proj-b", agentID: "agent-b")
-        let rootsA = CompanionContentRoots(paths: ["/repo-a"], windows: false)
-        let rootsB = CompanionContentRoots(paths: ["/repo-b"], windows: false)
+        let rootsA = CompanionContentRoots(windows: true, anyPath: true)
+        let rootsB = CompanionContentRoots(anyPath: true)
         let box = ActionBox()
         var externalURLs: [URL] = []
         var previews: [CompanionRootContentPreviewRequest] = []
@@ -1188,7 +1188,7 @@ import ClubhouseTransport
             relay.update(
                 store: store,
                 archiveRoots: nil,
-                roots: CompanionContentRoots(paths: ["/repo"], windows: false),
+                roots: CompanionContentRoots(anyPath: true),
                 openExternalURL: OpenURLAction { _ in externalHits += 1; return .handled },
                 rootPreview: CompanionRootContentPreviewAction(
                     open: { _ in previewHits += 1 },
@@ -1211,7 +1211,7 @@ import ClubhouseTransport
             relay.update(
                 store: store,
                 archiveRoots: nil,
-                roots: CompanionContentRoots(paths: ["/repo"], windows: false),
+                roots: CompanionContentRoots(anyPath: true),
                 openExternalURL: OpenURLAction { _ in externalHits += 1; return .handled },
                 rootPreview: nil
             )
@@ -1262,7 +1262,7 @@ import ClubhouseTransport
         ], richContentAvailable: true, canControl: true)
         store.apply(.hosts([host]))
 
-        let roots = CompanionContentRoots(paths: ["/repo"], windows: false)
+        let roots = CompanionContentRoots(anyPath: true)
         let scope = CompanionOpenURLRelay.Scope(
             storeIdentity: ObjectIdentifier(store), target: target, archiveSessionID: nil, isArchive: true
         )
@@ -1319,7 +1319,7 @@ import ClubhouseTransport
         retainedRelay.update(
             store: store,
             archiveRoots: nil,
-            roots: CompanionContentRoots(paths: ["/repo"], windows: false),
+            roots: CompanionContentRoots(anyPath: true),
             openExternalURL: OpenURLAction { _ in externalHits += 1; return .handled },
             rootPreview: CompanionRootContentPreviewAction(
                 open: { _ in previewHits += 1 },

@@ -100,7 +100,7 @@ nonisolated enum CompanionContentReference: Hashable, Sendable, Identifiable {
     }
 
     /// A relative-path candidate, resolved by the desktop against the agent's base folder.
-    /// Absolute paths need roots or any-path; home-relative paths need any-path.
+    /// Absolute and home-relative paths need any-path.
     static func isInsideAgentFolders(_ path: String) -> Bool {
         guard let first = path.first, first != "/", first != "\\", first != "~" else { return false }
         let drive = path.prefix(3)
@@ -162,7 +162,7 @@ nonisolated enum CompanionContentReference: Hashable, Sendable, Identifiable {
         }
     }
     /// Without the desktop's Rich chat content setting every fetch fails, so no link is offered.
-    /// Absolute paths need any-path or legacy roots; home-relative paths need any-path.
+    /// Absolute and home-relative paths need any-path.
     static func offered(_ references: [Self], richContentAvailable: Bool, roots: CompanionContentRoots = .init()) -> [Self] {
         richContentAvailable ? references.filter { $0.isOffered(roots: roots) } : []
     }
@@ -172,7 +172,7 @@ nonisolated enum CompanionContentReference: Hashable, Sendable, Identifiable {
         case .link(let href): return Self.linkPaths(href, windows: roots.windows).contains { Self.file($0).isOffered(roots: roots) }
         case .file(let path):
             guard Self.isValidFilePath(path, windows: roots.windows) else { return false }
-            return Self.isInsideAgentFolders(path) || (roots.anyPath && (Self.isAbsolute(path) || Self.isHomeRelative(path))) || roots.covers(path)
+            return Self.isInsideAgentFolders(path) || (roots.anyPath && (Self.isAbsolute(path) || Self.isHomeRelative(path)))
         case .image, .localImage: return true
         }
     }
@@ -381,30 +381,10 @@ extension CompanionContentReference {
 /// One chat snapshot's content eligibility hints, for either a current or archived conversation.
 /// The desktop still resolves and authorizes every path, symlinks included, and may refuse it.
 nonisolated struct CompanionContentRoots: Hashable, Sendable {
-    var paths: [String] = []
-    /// A Windows desktop (`ptyHost.platform == "win32"`): `/` and `\` are both separators and case doesn't matter.
+    /// A Windows desktop (`ptyHost.platform == "win32"`): `/` and `\` are both separators.
     var windows = false
-    /// Only literal `contentAnyPath: true` bypasses legacy root membership, never the other content gates.
+    /// Only literal `contentAnyPath: true` offers absolute and home-relative paths. The desktop leaves it off while Rich chat content is off.
     var anyPath = false
-
-    /// True for a root itself or a path below one, comparing whole segments so `/a/proj` doesn't cover `/a/project`.
-    func covers(_ path: String) -> Bool {
-        guard CompanionContentReference.isAbsolute(path), CompanionContentReference.isValidFilePath(path, windows: windows) else { return false }
-        let path = normalized(path)
-        guard !path.split(separator: separator).contains("..") else { return false }
-        return paths.contains { root in
-            let root = normalized(root)
-            // A bare `/` normalises to "" and covers nothing.
-            return !root.isEmpty && CompanionContentReference.isAbsolute(root + String(separator)) && (path == root || path.hasPrefix(root + String(separator)))
-        }
-    }
-    private var separator: Character { windows ? "\\" : "/" }
-    /// Windows paths use `\` and lower case. Trailing separators go, so `/a/proj/` matches `/a/proj` and `C:\` becomes `c:`.
-    private func normalized(_ path: String) -> String {
-        var value = windows ? path.replacingOccurrences(of: "/", with: "\\").lowercased() : path
-        while value.last == separator { value.removeLast() }
-        return value
-    }
 }
 
 struct CompanionContent: Sendable {

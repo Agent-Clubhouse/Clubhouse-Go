@@ -411,7 +411,7 @@ import ClubhouseTransport
         let relay = CompanionOpenURLRelay(scope: scope)
         let ref = CompanionContentReference.file("/workspace/report.txt")
         let rawKey = CompanionRawPath(ref.id)
-        let roots = CompanionContentRoots(paths: ["/workspace"])
+        let roots = CompanionContentRoots(anyPath: true)
 
         // 1. Start load #1 and wait until it suspends inside `gated.content(...)`.
         relay.startLoadDetails(ref, store: store, archiveRoots: roots, expectedScope: scope)

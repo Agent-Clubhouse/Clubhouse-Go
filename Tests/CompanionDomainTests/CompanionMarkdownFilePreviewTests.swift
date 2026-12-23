@@ -116,7 +116,7 @@ import Testing
         let reference = CompanionContentReference.file("/tmp/notes.md:42")
         #expect(reference.markdownLineTarget?.reference == .file("/tmp/notes.md"))
         #expect(!reference.isOffered(roots: .init()))
-        #expect(reference.isOffered(roots: .init(paths: ["/tmp"])))
+        #expect(reference.isOffered(roots: .init(anyPath: true)))
         #expect(CompanionContentReference.files(in: "`notes.md:42`") == [.file("notes.md:42")])
         for reference: CompanionContentReference in [.link("notes.md#intro"), .file("notes.md:0"), .file("notes.txt:42"),
                                                        .link("notes.md:999999999999999999999999"), .image("notes.md:42"), .localImage("notes.md:42")] {

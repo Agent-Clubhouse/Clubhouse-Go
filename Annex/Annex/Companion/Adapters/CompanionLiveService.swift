@@ -151,7 +151,7 @@ import ClubhouseTransport
     /// Monotonic per-host sequence bumped whenever `dispatcherVoiceCallActive` is updated or cleared,
     /// so an in-flight capabilities read or initial `connectCaps` cannot clobber a newer WebSocket event.
     private var dispatcherVoiceUpdateSequence: [String: UInt64] = [:]
-    /// Hosts whose snapshot says `ptyHost.platform == "win32"`, for matching content roots.
+    /// Hosts whose snapshot says `ptyHost.platform == "win32"`, for reading Windows paths.
     private var windowsHosts: Set<String> = []
     /// Lightweight references from the last complete snapshot; REST catalog refreshes reuse these.
     private var iconCatalog: [String: CompanionIconCatalog] = [:]

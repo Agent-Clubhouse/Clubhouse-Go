@@ -8,17 +8,17 @@ import Testing
     @Test func onlyLiteralTrueEnablesAnyPath() {
         let variants: [AnnexJSON?] = [nil, .bool(false), .null, .string("true"), .integer(1), .array([]), .object([:])]
         for value in variants {
+            // The folder list older phones read never widens what is offered.
             var fields: [String: AnnexJSON] = ["contentRoots": .array([.string("/a/proj")])]
             fields["contentAnyPath"] = value
             let roots = CompanionLiveService.contentRoots(from: .object(fields), windows: false)
             #expect(!roots.anyPath)
-            #expect(CompanionContentReference.file("/a/proj/x.txt").isOffered(roots: roots))
-            #expect(!CompanionContentReference.file("/a/project/x.txt").isOffered(roots: roots))
+            #expect(!CompanionContentReference.file("/a/proj/x.txt").isOffered(roots: roots))
             #expect(!CompanionContentReference.file("/tmp/out.pdf").isOffered(roots: roots))
             #expect(CompanionContentReference.file("../out.txt").isOffered(roots: roots))
         }
         let roots = CompanionLiveService.contentRoots(from: .object(["contentAnyPath": .bool(true)]), windows: false)
-        #expect(roots.anyPath && roots.paths.isEmpty)
+        #expect(roots.anyPath)
         #expect(CompanionContentReference.file("/tmp/out.pdf").isOffered(roots: roots))
         #expect(CompanionContentReference.offered([.file("/tmp/out.pdf")], richContentAvailable: false, roots: roots).isEmpty)
     }
@@ -41,8 +41,6 @@ import Testing
         let text = "`/tmp/a.pdf` `C:\\outside\\a.pdf` `~/a.pdf` [file](file:///tmp/a.pdf) [web](https://example.test/a.pdf)"
         #expect(CompanionContentReference.files(in: text) == [.file("/tmp/a.pdf"), .file("C:\\outside\\a.pdf"), .file("~/a.pdf"), .link("file:///tmp/a.pdf")])
         #expect(CompanionContentReference.file("C:\\outside\\a.pdf").isOffered(roots: .init(windows: true, anyPath: true)))
-        #expect(CompanionContentReference.file("c:/proj/a.txt").isOffered(roots: .init(paths: ["C:\\Proj"], windows: true)))
-        #expect(!CompanionContentReference.file("/A/Proj/a.txt").isOffered(roots: .init(paths: ["/a/proj"])))
     }
 
     @Test func desktopHomeScratchFilesAreDiscoveredButRequireAnyPath() {
@@ -54,7 +52,7 @@ import Testing
             #expect(CompanionContentReference.offered(references, richContentAvailable: true,
                 roots: .init(windows: windows, anyPath: true)) == references)
             #expect(CompanionContentReference.offered(references, richContentAvailable: true,
-                roots: .init(paths: ["/"], windows: windows)).isEmpty)
+                roots: .init(windows: windows)).isEmpty)
             #expect(CompanionContentReference.offered(references, richContentAvailable: false,
                 roots: .init(windows: windows, anyPath: true)).isEmpty)
         }
@@ -144,15 +142,15 @@ import Testing
             await store.load(other)
             await #expect(throws: CompanionServiceError.self) { try await store.content(.file("/tmp/out.pdf"), target: other) }
         }
-        service.policies[target] = .init(paths: ["/a/proj"])
+        service.policies[target] = .init()
         await store.load(target, force: true)
         #expect(!store.contentRoots(for: target).anyPath)
         await #expect(throws: CompanionServiceError.self) { try await store.content(.file("/tmp/out.pdf"), target: target) }
-        _ = try await store.content(.file("/a/proj/x.txt"), target: target)
+        _ = try await store.content(.file("src/x.txt"), target: target)
         service.policies[target] = .init(anyPath: true)
         await store.load(target, force: true)
         _ = try await store.content(.file("/tmp/out.pdf"), target: target)
-        #expect(service.fetched == [.file("/tmp/out.pdf"), .file("/a/proj/x.txt"), .file("/tmp/out.pdf")])
+        #expect(service.fetched == [.file("/tmp/out.pdf"), .file("src/x.txt"), .file("/tmp/out.pdf")])
         store.apply(.hosts([host("other")]))
         #expect(store.contentRoots(for: target) == .init(), "Removing a conversation makes its old hint inactive")
     }
@@ -350,10 +348,10 @@ import Testing
         let archive = try h.store.archive(for: h.target, sessionID: "old")
         #expect(!archive.contentRoots.anyPath)
         let first = LiveServiceHarness.chatSnapshot(session: "old", fields: ["readOnly": .bool(true),
-            "capabilities": .null, "contentAnyPath": .bool(true), "contentRoots": .array([.string("/archive")]), "nextBeforeSeq": .integer(10)])
+            "capabilities": .null, "contentAnyPath": .bool(true), "nextBeforeSeq": .integer(10)])
         await h.transport.setRead("chatHistory", first)
         await archive.loadEarlier()
-        #expect(archive.contentRoots == .init(paths: ["/archive"], anyPath: true))
+        #expect(archive.contentRoots == .init(anyPath: true))
         await h.transport.failRead("chatHistory", .disconnected)
         await archive.loadEarlier()
         #expect(archive.contentRoots.anyPath && archive.nextBeforeSequence == 10 && archive.error != nil)
@@ -375,12 +373,10 @@ import Testing
             await h.store.load(h.target, force: true)
             return h.store.contentRoots(for: h.target).windows
         }
-        await h.transport.setRead("chatHistory", LiveServiceHarness.chatSnapshot(session: "old", fields: [
-            "contentAnyPath": .bool(false), "contentRoots": .array([.string("C:\\Archive")])]))
+        await h.transport.setRead("chatHistory", LiveServiceHarness.chatSnapshot(session: "old", fields: ["contentAnyPath": .bool(false)]))
         let archive = try h.store.archive(for: h.target, sessionID: "old")
         await archive.loadEarlier()
-        #expect(archive.contentRoots == .init(paths: ["C:\\Archive"], windows: true))
-        #expect(CompanionContentReference.file("c:/archive/a.pdf").isOffered(roots: archive.contentRoots))
+        #expect(archive.contentRoots == .init(windows: true))
         #expect(!CompanionContentReference.file("D:\\outside\\a.pdf").isOffered(roots: archive.contentRoots))
         #expect(h.store.contentRoots(for: h.target).anyPath)
     }
