@@ -50,7 +50,7 @@ struct CompanionProjectPage: View {
                             if store.linkedProjectState(entry) != nil {
                                 CompanionLinkedProjectStateMenuItems(store: store, entry: entry, isIdle: linkedIsIdle(entry))
                             } else {
-                                // Unmigrated hosts keep the existing per-copy state/fallback policy.
+                                // Until a computer sends the group's shared state, each copy has its own actions.
                                 ForEach(entry.members) { member in
                                     Menu(entry.label(for: member)) {
                                         CompanionSingleProjectStateMenuItems(store: store,

@@ -50,6 +50,8 @@ import Testing
         defer { h.stop() }
         await h.store.load(h.target, force: true)
         #expect(h.store.canSend(h.target))
+        // The chat's answer sets what the row can do; its session details come in the host update after it.
+        try await h.waitUntil { h.host?.agent(for: h.target)?.session != nil }
         let loaded = h.host?.projects
         try await Self.failRefresh(h, clock)
         #expect(h.host?.connection == .connected && h.host?.projects == loaded)
