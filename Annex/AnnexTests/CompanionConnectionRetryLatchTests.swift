@@ -244,8 +244,8 @@ import UIKit
     private func recognizedText(_ text: String, in image: CGImage, scale: CGFloat, within region: CGRect) throws -> CGRect? {
         let pixels = CGRect(x: region.minX * scale, y: region.minY * scale, width: region.width * scale, height: region.height * scale).integral
         let crop = try XCTUnwrap(image.cropping(to: pixels))
-        guard let box = try ScreenText.observations(in: crop).first(where: { $0.topCandidates(1).first?.string == text })?.boundingBox else { return nil }
-        // Vision boxes are normalized with a bottom-left origin.
+        guard let box = try ScreenText.read(crop).first(where: { $0.text == text })?.box else { return nil }
+        // Fractions of the crop from its bottom left, to points from the window's top left.
         let width = CGFloat(crop.width), height = CGFloat(crop.height)
         return CGRect(x: (pixels.minX + box.minX * width) / scale, y: (pixels.minY + (1 - box.maxY) * height) / scale,
                       width: box.width * width / scale, height: box.height * height / scale)

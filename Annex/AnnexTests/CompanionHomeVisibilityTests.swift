@@ -870,8 +870,7 @@ import ClubhouseTransport
 
     /// The painted lines from top to bottom.
     private func renderedText(in image: UIImage) throws -> String {
-        let lines = try ScreenText.observations(in: XCTUnwrap(image.cgImage)).sorted { $0.boundingBox.midY > $1.boundingBox.midY }
-        return lines.compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+        try ScreenText.read(XCTUnwrap(image.cgImage)).sorted { $0.box.midY > $1.box.midY }.map(\.text).joined(separator: "\n")
     }
 
     func capture(_ name: String) { attach(window.render(), name) }
