@@ -26,7 +26,7 @@ private func transport(_ io: RouteIO) async throws -> AnnexTransport {
 
 private func capabilities(commands: [String], extra: String = "") -> String {
     let list = commands.map { "\"\($0)\"" }.joined(separator: ",")
-    return #"{"version":1,"epoch":"epoch1","controlAuth":"mtls-pinned-client","controlAvailable":true,"commands":[\#(list)],"idempotency":{"scope":"peer-and-epoch","maxEntries":2048,"ttlMs":3600000}\#(extra)}"#
+    return #"{"version":1,"epoch":"epoch1","controlAuth":"mtls-pinned-client","client":{"version":"0.43.0"},"controlAvailable":true,"commands":[\#(list)],"idempotency":{"scope":"peer-and-epoch","maxEntries":2048,"ttlMs":3600000}\#(extra)}"#
 }
 private let durableFeatures = #","createOptions":{"version":1,"path":"/api/v1/mobile/projects/{projectId}/create-options"},"agentSettings":{"version":1,"path":"/api/v1/mobile/agents/{agentId}/settings"}"#
 

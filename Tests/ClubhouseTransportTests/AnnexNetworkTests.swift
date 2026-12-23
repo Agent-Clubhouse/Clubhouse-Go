@@ -57,6 +57,8 @@ private actor NetworkIO: AnnexIO {
             value = .object(fields)
         } else if heldSocket != nil, request.url?.path == "/api/v1/identity" {
             value = .object(["publicKey": .string(desktop.pairingIdentity.publicKeyBase64), "fingerprint": .string(try desktop.fingerprint)])
+        } else if heldSocket != nil, request.url?.path == "/api/v1/mobile/capabilities" {
+            return .init(status: 200, data: Data(#"{"version":1,"epoch":"e","controlAuth":"mtls-pinned-client","client":{"version":"0.43.0"},"controlAvailable":true,"commands":[],"idempotency":{"scope":"peer-and-epoch","maxEntries":1,"ttlMs":1}}"#.utf8))
         } else if request.httpMethod == "POST" {
             value = .object(["added": .array([]), "skipped": .array([])])
         } else if request.url?.path.hasSuffix("/network") == true {
@@ -150,7 +152,7 @@ private func pairedNetwork(joined: Bool = true) async throws -> (AnnexTransportR
     let (memberRegistry, _, _, _) = try await pairedNetwork()
     try await memberRegistry.reconcileNetwork(snapshot([a, b], joined: false), from: a.fingerprint)
     #expect(await memberRegistry.all().count == 1)
-    let caps = try JSONDecoder().decode(AnnexCapabilities.self, from: Data(#"{"version":1,"epoch":"e","controlAuth":"mtls-pinned-client","commands":[],"idempotency":{"scope":"peer-and-epoch","maxEntries":1,"ttlMs":1}}"#.utf8))
+    let caps = try JSONDecoder().decode(AnnexCapabilities.self, from: Data(#"{"version":1,"epoch":"e","controlAuth":"mtls-pinned-client","client":{"version":"0.43.0"},"commands":[],"idempotency":{"scope":"peer-and-epoch","maxEntries":1,"ttlMs":1}}"#.utf8))
     #expect(!caps.supportsNetwork)
 }
 

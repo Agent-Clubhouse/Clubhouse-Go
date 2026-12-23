@@ -43,7 +43,9 @@ private actor HealthIO: AnnexIO {
         requests += 1
         // Any request: once the identity is verified, a reconnect starts with capabilities.
         if timesOut { try await clock.clock.sleep(.seconds(31)); throw URLError(.timedOut) }
-        guard request.url?.path.hasSuffix("identity") == true else { return .init(status: 404, data: Data()) }
+        guard request.url?.path.hasSuffix("identity") == true else {
+            return .init(status: 200, data: Data(#"{"version":1,"epoch":"e","controlAuth":"mtls-pinned-client","client":{"version":"0.43.0"},"controlAvailable":true,"commands":[],"idempotency":{"scope":"peer-and-epoch","maxEntries":1,"ttlMs":1}}"#.utf8))
+        }
         clock.advance(by: identityDelay)
         let fingerprint = try AnnexPairingIdentity.fingerprint(publicKeyBase64: identity.publicKeyBase64)
         let value = AnnexJSON.object(["publicKey": .string(identity.publicKeyBase64), "fingerprint": .string(wrongIdentity ? "wrong" : fingerprint)])

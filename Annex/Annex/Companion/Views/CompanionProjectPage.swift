@@ -468,7 +468,7 @@ struct CompanionProjectMachineChooser: View {
 }
 
 private func projectMachineDetail(_ host: CompanionHost) -> String {
-    guard case .failed = host.connection else { return host.connectionLabel() }
+    guard case .failed = host.connection, host.connection != .desktopTooOld else { return host.connectionLabel() }
     return "\(host.connection.label)\nCan't reach from this device"
 }
 

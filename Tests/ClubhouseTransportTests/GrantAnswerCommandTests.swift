@@ -28,7 +28,7 @@ import Testing
 
     @Test func theCapabilityNeedsTheCommandAndVersionOne() throws {
         func caps(commands: [String], block: AnnexJSON?) throws -> AnnexCapabilities {
-            var body: [String: AnnexJSON] = ["version": .integer(1), "epoch": .string("e"), "controlAuth": .string("mtls-pinned-client"),
+            var body: [String: AnnexJSON] = ["version": .integer(1), "epoch": .string("e"), "controlAuth": .string("mtls-pinned-client"), "client": .object(["version": .string("0.43.0")]),
                                              "commands": .array(commands.map(AnnexJSON.string)),
                                              "idempotency": .object(["scope": .string("peer-and-epoch"), "ttlMs": .integer(1), "maxEntries": .integer(1)])]
             if let block { body["grantRequests"] = block }

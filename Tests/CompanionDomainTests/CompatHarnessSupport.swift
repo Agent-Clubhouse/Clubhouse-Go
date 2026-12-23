@@ -39,6 +39,11 @@ struct CompatHostFixture: Sendable {
         if case .object(let map)? = json["routes"] {
             for (path, value) in map { routes[path] = (Int(value["status"]?.integer ?? 0), value["body"] ?? .null) }
         }
+        // This beta didn't say its version yet; 0.43.0 does, and nothing without one is opened.
+        let capabilities = "/api/v1/mobile/capabilities"
+        guard case .object(var body)? = routes[capabilities]?.1 else { throw CompatError.shape("capabilities") }
+        body["client"] = .object(["version": .string("0.43.0")])
+        routes[capabilities] = (200, .object(body))
         guard case .object(let payload)? = json["snapshot"]?["payload"] else { throw CompatError.shape("snapshot.payload") }
         return CompatHostFixture(fixture: fixture, routes: routes, snapshotPayload: payload, chatFrames: json["chatFrames"].arrayValue,
                                  selectedAgent: json["selectedAgent"]?.string ?? "", expectedReply: json["expectedVisibleReply"]?.string ?? "",

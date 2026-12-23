@@ -75,6 +75,18 @@ import Testing
         #expect(await harness.transport.connectCount == 2)
     }
 
+    @Test func aDesktopThatIsTooOldAsksForAnUpdateWithoutRediscovery() async throws {
+        let calls = Calls()
+        let harness = try await Harness.start(prepare: { service in service.onUnreachable = { calls.hosts.append($0) } })
+        defer { harness.stop() }
+        await harness.transport.emit(.connection(.retrying(attempt: 1, delaySeconds: 30, error: .desktopTooOld)))
+        try await harness.waitUntil { harness.host?.connection == .desktopTooOld }
+        #expect(harness.host?.connection.label == "Needs update")
+        #expect(calls.hosts.isEmpty)
+        await harness.service.reconnect(hostID: Harness.hostID)
+        try await harness.waitUntil { harness.host?.connection == .connected }
+    }
+
     @Test func aFailedCatalogReadKeepsALoadedHostConnected() async throws {
         let harness = try await Harness.start()
         defer { harness.stop() }

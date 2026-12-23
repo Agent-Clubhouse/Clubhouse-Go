@@ -226,7 +226,7 @@ private func host(terminal: CompanionTerminalSupport?, connection: CompanionConn
 
 @Test func liveServiceAdvertisesTerminalsOnlyWithTheCapability() throws {
     func caps(_ block: String) throws -> AnnexCapabilities {
-        try JSONDecoder().decode(AnnexCapabilities.self, from: Data(#"{"version":1,"epoch":"e","controlAuth":"mtls-pinned-client","controlAvailable":true,"commands":[],"idempotency":{"scope":"s","maxEntries":1,"ttlMs":1}\#(block)}"#.utf8))
+        try JSONDecoder().decode(AnnexCapabilities.self, from: Data(#"{"version":1,"epoch":"e","controlAuth":"mtls-pinned-client","client":{"version":"0.43.0"},"controlAvailable":true,"commands":[],"idempotency":{"scope":"s","maxEntries":1,"ttlMs":1}\#(block)}"#.utf8))
     }
     #expect(CompanionLiveService.terminalSupport(try caps("")) == nil)
     #expect(CompanionLiveService.terminalSupport(nil) == nil)

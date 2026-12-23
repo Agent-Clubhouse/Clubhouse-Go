@@ -160,7 +160,7 @@ struct CompanionSlashCommandDecodingTests {
 
 struct CompanionSlashCommandGatingTests {
     private func caps(_ extra: String, commands: String = #""chat.send""#) throws -> AnnexCapabilities {
-        try json(#"{"version":1,"epoch":"e","controlAuth":"mtls-pinned-client","controlAvailable":true,"commands":[\#(commands)],"idempotency":{"scope":"peer-and-epoch","maxEntries":1,"ttlMs":1}\#(extra)}"#)
+        try json(#"{"version":1,"epoch":"e","controlAuth":"mtls-pinned-client","client":{"version":"0.43.0"},"controlAvailable":true,"commands":[\#(commands)],"idempotency":{"scope":"peer-and-epoch","maxEntries":1,"ttlMs":1}\#(extra)}"#)
             .decode(AnnexCapabilities.self)
     }
     private let session: CompanionCapabilities = [.chat, .slashCommands]

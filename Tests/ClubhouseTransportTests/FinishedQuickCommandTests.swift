@@ -15,7 +15,7 @@ private let envelope: Set<String> = ["version", "commandId", "epoch", "type"]
 private func capabilities(commands: [String], feature: String? = #"{"version":1}"#) throws -> AnnexCapabilities {
     let list = commands.map { "\"\($0)\"" }.joined(separator: ",")
     let field = feature.map { #","finishedQuickAgents":\#($0)"# } ?? ""
-    let json = #"{"version":1,"epoch":"e","controlAuth":"mtls-pinned-client","controlAvailable":true,"commands":[\#(list)],"idempotency":{"scope":"peer-and-epoch","maxEntries":2048,"ttlMs":3600000}\#(field)}"#
+    let json = #"{"version":1,"epoch":"e","controlAuth":"mtls-pinned-client","client":{"version":"0.43.0"},"controlAvailable":true,"commands":[\#(list)],"idempotency":{"scope":"peer-and-epoch","maxEntries":2048,"ttlMs":3600000}\#(field)}"#
     return try JSONDecoder().decode(AnnexCapabilities.self, from: Data(json.utf8))
 }
 

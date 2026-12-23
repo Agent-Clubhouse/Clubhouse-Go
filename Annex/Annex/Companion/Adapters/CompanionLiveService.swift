@@ -2613,7 +2613,7 @@ import ClubhouseTransport
             case .retrying(_, _, let error):
                 cancelRefresh(hostID: hostID)
                 endReconnectPresentation(hostID: hostID)
-                setUnavailable(.failed(Self.readableError(error) + (error == .responseTooLarge ? " We'll try again shortly." : "")), hostID: hostID)
+                setUnavailable(error == .desktopTooOld ? .desktopTooOld : .failed(Self.readableError(error) + " We'll try again shortly."), hostID: hostID)
             }
             // A silent attempt that changes nothing on screen reports nothing.
             if !staysOffline || hosts[hostID]?.connection != .offline { emitHosts() }
@@ -4847,6 +4847,7 @@ import ClubhouseTransport
         case .responseTooLarge: return "The computer sent more data than your device can accept."
         case .commandTooLarge: return "This command is too large to send. Nothing was sent."
         case .commandNotSent: return "The computer could not be reached. Nothing was sent. Reconnect and try again."
+        case .desktopTooOld: return "Update Clubhouse on your computer."
         case .unsupportedCapability: return "This action is not supported by the connected computer."
         case .commandOutcomeUnknown: return "Delivery is unknown. Refresh the conversation to check the result."
         case .pairingRevocationOutcomeUnknown: return "The computer may have ended this pairing, but its reply was lost. Access is kept here so you can check computer settings before forgetting this device."

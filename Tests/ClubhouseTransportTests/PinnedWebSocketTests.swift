@@ -439,7 +439,7 @@ private actor HeldReceiptIO: AnnexIO {
     init(pinned: PinnedAnnexIO, host: TrustedAnnexHost) { self.pinned = pinned; self.host = host }
     func perform(_ request: URLRequest) async throws -> AnnexHTTPResponse {
         if request.url?.path.hasSuffix("capabilities") == true {
-            return AnnexHTTPResponse(status: 200, data: Data(#"{"version":1,"epoch":"e","controlAuth":"mtls-pinned-client","controlAvailable":true,"commands":["chat.interrupt"],"idempotency":{"scope":"peer-and-epoch","maxEntries":2048,"ttlMs":3600000}}"#.utf8))
+            return AnnexHTTPResponse(status: 200, data: Data(#"{"version":1,"epoch":"e","controlAuth":"mtls-pinned-client","client":{"version":"0.43.0"},"controlAvailable":true,"commands":["chat.interrupt"],"idempotency":{"scope":"peer-and-epoch","maxEntries":2048,"ttlMs":3600000}}"#.utf8))
         }
         dispatches += 1
         var held = request

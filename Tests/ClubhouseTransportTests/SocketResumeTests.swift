@@ -72,7 +72,7 @@ private actor SyncIO: AnnexIO {
             return try .init(status: 200, data: JSONEncoder().encode(value))
         }
         if path.hasSuffix("/capabilities") {
-            var value: [String: AnnexJSON] = ["version": .integer(1), "epoch": .string(epoch), "controlAuth": .string("mtls-pinned-client"),
+            var value: [String: AnnexJSON] = ["version": .integer(1), "epoch": .string(epoch), "controlAuth": .string("mtls-pinned-client"), "client": .object(["version": .string("0.43.0")]),
                 "controlAvailable": .bool(true), "commands": .array([]),
                 "idempotency": .object(["scope": .string("s"), "maxEntries": .integer(1), "ttlMs": .integer(1)])]
             value.merge(features) { _, new in new }
@@ -181,7 +181,7 @@ private actor SyncIO: AnnexIO {
     }
 
     @Test func capabilitiesDecodeFromTheContractAndDefaultToOff() throws {
-        let base = #""version":1,"epoch":"ep_1","controlAuth":"mtls-pinned-client","controlAvailable":true,"commands":[],"idempotency":{"scope":"s","maxEntries":1,"ttlMs":1}"#
+        let base = #""version":1,"epoch":"ep_1","controlAuth":"mtls-pinned-client","client":{"version":"0.43.0"},"controlAvailable":true,"commands":[],"idempotency":{"scope":"s","maxEntries":1,"ttlMs":1}"#
         func decode(_ extra: String) throws -> AnnexCapabilities { try JSONDecoder().decode(AnnexCapabilities.self, from: Data("{\(base)\(extra)}".utf8)) }
         let old = try decode("")
         #expect(!old.supportsChatDelta && !old.supportsSocketResume && !old.supportsBackgroundLease)

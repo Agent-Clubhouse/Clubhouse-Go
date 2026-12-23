@@ -309,7 +309,7 @@ private actor DurableTransport: AnnexTransporting {
     func read(_ route: AnnexReadRoute) async throws -> AnnexJSON {
         switch route {
         case .capabilities:
-            var caps: [String: AnnexJSON] = ["version": .integer(1), "epoch": .string("epoch"), "controlAuth": .string("mtls-pinned-client"), "controlAvailable": .bool(true),
+            var caps: [String: AnnexJSON] = ["version": .integer(1), "epoch": .string("epoch"), "controlAuth": .string("mtls-pinned-client"), "client": .object(["version": .string("0.43.0")]), "controlAvailable": .bool(true),
                                              "idempotency": .object(["scope": .string("peer-and-epoch"), "maxEntries": .integer(256), "ttlMs": .integer(60000)]),
                                              "commands": .array(commands.map(AnnexJSON.string))]
             if managed { caps["managedCreate"] = .object(["version": .integer(1)]) }

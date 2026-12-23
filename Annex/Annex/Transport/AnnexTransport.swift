@@ -463,7 +463,12 @@ public actor AnnexTransport: AnnexTransporting {
                         await oldSocket?.close()
                     }
                     return .init(value: value, etag: response.etag)
-                } catch { capabilities = nil; resumeBase = nil; throw error }
+                } catch {
+                    capabilities = nil; resumeBase = nil
+                    // Desktops before 0.43 don't have this route at all.
+                    if case AnnexTransportError.rejected(status: 404, code: _, message: _) = error { throw AnnexTransportError.desktopTooOld }
+                    throw error
+                }
             }
             let sameEpoch = capabilities?.epoch == documentEpoch
             if response.status == 304, cached != nil, !sameEpoch { throw AnnexTransportError.disconnected }
@@ -498,6 +503,7 @@ public actor AnnexTransport: AnnexTransporting {
         guard decoded.version == 1, !decoded.epoch.isEmpty, decoded.controlAuth == "mtls-pinned-client" else {
             throw AnnexTransportError.unsupportedCapability("mobile-control-v1")
         }
+        guard decoded.client?.isDesktopTooOld == false else { throw AnnexTransportError.desktopTooOld }
         return (value, decoded)
     }
 
@@ -907,11 +913,8 @@ public actor AnnexTransport: AnnexTransporting {
                 // Until it agrees, `capabilities` stays nil and nothing can be commanded.
                 let offer = resumeBase.flatMap { base in cursor.lastSequence.map { (base: base, since: $0) } }
                 if offer == nil {
-                    do {
-                        let document = try await connectRead(.capabilities)
-                        if let epoch = capabilities?.epoch { connectCapabilities = (current, epoch, document) }
-                    }
-                    catch AnnexTransportError.rejected(status: 404, code: _, message: _) { capabilities = nil }
+                    let document = try await connectRead(.capabilities)
+                    if let epoch = capabilities?.epoch { connectCapabilities = (current, epoch, document) }
                 }
                 let connectingAs = offer?.base.capabilities ?? capabilities
                 let controlEpoch = connectingAs?.epoch
@@ -973,20 +976,20 @@ public actor AnnexTransport: AnnexTransporting {
                 if healthySeconds >= 30 { retryAttempt = 0 }
                 retryAttempt += 1
                 let attempt = retryAttempt
-                let oversized = error as? AnnexTransportError == .responseTooLarge
-                let delay = oversized ? backoff.delayAfterOversizedResponse() : backoff.delay(attempt: attempt)
+                let mustChange = (error as? AnnexTransportError).flatMap { [.responseTooLarge, .desktopTooOld].contains($0) ? $0 : nil }
+                let delay = mustChange == nil ? backoff.delay(attempt: attempt) : backoff.delayUntilDesktopChanges()
                 let diagnostic = telemetry.begin(.backoff)
                 diagnostic.fail(error); diagnostic.number(.attempt, Double(attempt)); diagnostic.number(.backoffMs, delay * 1000)
                 diagnostic.end()
-                transition(oversized ? .retrying(attempt: attempt, delaySeconds: delay, error: .responseTooLarge)
-                           : .reconnecting(attempt: attempt, delaySeconds: delay))
-                await waitToRetry(after: delay, answersNetworkReturn: !oversized)
+                transition(mustChange.map { .retrying(attempt: attempt, delaySeconds: delay, error: $0) }
+                           ?? .reconnecting(attempt: attempt, delaySeconds: delay))
+                await waitToRetry(after: delay, answersNetworkReturn: mustChange == nil)
             }
         }
     }
 
     /// Waits out the retry delay, or an offline phone: no attempt can succeed then, so no timer runs either.
-    /// A returning or different network ends the wait, except the delay after an oversized response, which no network change fixes.
+    /// A returning or different network ends the wait, except when the desktop has to change first, which no network change fixes.
     private func waitToRetry(after delay: Double, answersNetworkReturn: Bool) async {
         if !answersNetworkReturn { try? await clock.sleep(.seconds(delay)) }
         else if networkPath?.isSatisfied != false {
@@ -1288,15 +1291,10 @@ public actor AnnexTransport: AnnexTransporting {
             forgetDocuments(keepingCapabilities: true)
             adoptsControlEpoch = true
             defer { adoptsControlEpoch = false }
-            do {
-                let document = try await connectRead(.capabilities)
-                guard current == generation, let found = capabilities?.epoch else { throw AnnexTransportError.disconnected }
-                guard epoch == nil || epoch == found else { throw AnnexTransportError.disconnected }
-                connectCapabilities = (current, found, document)
-            } catch AnnexTransportError.rejected(status: 404, code: _, message: _) {
-                guard current == generation else { throw AnnexTransportError.disconnected }
-                capabilities = nil; socketControlEpoch = nil
-            }
+            let document = try await connectRead(.capabilities)
+            guard current == generation, let found = capabilities?.epoch else { throw AnnexTransportError.disconnected }
+            guard epoch == nil || epoch == found else { throw AnnexTransportError.disconnected }
+            connectCapabilities = (current, found, document)
             socketUsesIconRefs = socketUsesIconRefs && (capabilities?.iconRefs?.version ?? 0) >= 1
         }
         if announcesReconnect { announcesReconnect = false; emit(.resyncRequired(.reconnected)) }
@@ -1467,9 +1465,8 @@ public actor AnnexTransport: AnnexTransporting {
             terminalSequence = cursor.lastSequence
         } else if let seq = envelope.seq { deliveredSequence = seq }
         emit(.message(envelope))
-        if envelope.isBaseline, requestSnapshotReplay, let seq = cursor.lastSequence {
-            var replay: [String: AnnexJSON] = ["type": .string("replay"), "since": .integer(seq)]
-            if let capabilities { replay["type"] = .string("mobile:replay"); replay["epoch"] = .string(capabilities.epoch) }
+        if envelope.isBaseline, requestSnapshotReplay, let seq = cursor.lastSequence, let epoch = capabilities?.epoch {
+            let replay: [String: AnnexJSON] = ["type": .string("mobile:replay"), "since": .integer(seq), "epoch": .string(epoch)]
             telemetry.record(.replay, event: .replayRequested)
             try await socket.send(JSONEncoder().encode(AnnexJSON.object(replay)))
         }

@@ -184,7 +184,7 @@ private func tailnet() throws -> AnnexEndpoint { try .advertised(host: "100.81.2
 }
 
 @Test func capabilitiesDecodeRoutesAndToleratesTheirAbsence() throws {
-    let base = #"{"version":1,"epoch":"e","controlAuth":"mtls-pinned-client","commands":[],"idempotency":{"scope":"s","maxEntries":1,"ttlMs":1}"#
+    let base = #"{"version":1,"epoch":"e","controlAuth":"mtls-pinned-client","client":{"version":"0.43.0"},"commands":[],"idempotency":{"scope":"s","maxEntries":1,"ttlMs":1}"#
     let with = try JSONDecoder().decode(AnnexCapabilities.self, from: Data((base + #","routes":{"hosts":["192.168.1.26","100.81.200.13"],"port":57696}}"#).utf8))
     #expect(with.routes?.endpoints.map(\.route) == [.localNetwork, .tailscale])
     let without = try JSONDecoder().decode(AnnexCapabilities.self, from: Data((base + "}").utf8))

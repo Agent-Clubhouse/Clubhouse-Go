@@ -86,7 +86,7 @@ private actor LiveTestTransport: AnnexTransporting {
     func read(_ route: AnnexReadRoute) async throws -> AnnexJSON {
         switch route {
         case .capabilities:
-            return .object(["version": .integer(1), "epoch": .string("epoch"), "controlAuth": .string("mtls-pinned-client"),
+            return .object(["version": .integer(1), "epoch": .string("epoch"), "controlAuth": .string("mtls-pinned-client"), "client": .object(["version": .string("0.43.0")]),
                             "controlAvailable": .bool(true), "idempotency": .object(["scope": .string("client"), "maxEntries": .integer(256), "ttlMs": .integer(60000)]),
                             "commands": .array([.string("chat.send"), .string("agent.start")] + (helperRequests ? [.string("helper.approve"), .string("helper.decline")] : [])
                                                + (finishedQuick ? [.string("quick.dismiss"), .string("quick.clear")] : [])),

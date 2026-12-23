@@ -94,7 +94,7 @@ private func samplePNGAttachment(id: String = "img-1") -> CompanionImageAttachme
 
 @Suite struct DispatcherVoiceCallCapabilitiesTests {
     private func decodeCaps(_ extra: String) throws -> AnnexCapabilities {
-        try decodeJSON(#"{"version":1,"epoch":"e","controlAuth":"mtls-pinned-client","commands":["dispatcher.setEnabled"],"idempotency":{"scope":"s","maxEntries":1,"ttlMs":1}\#(extra)}"#)
+        try decodeJSON(#"{"version":1,"epoch":"e","controlAuth":"mtls-pinned-client","client":{"version":"0.43.0"},"commands":["dispatcher.setEnabled"],"idempotency":{"scope":"s","maxEntries":1,"ttlMs":1}\#(extra)}"#)
             .decode(AnnexCapabilities.self)
     }
 

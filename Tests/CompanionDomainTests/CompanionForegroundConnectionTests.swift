@@ -35,7 +35,7 @@ private actor ForegroundIO: AnnexIO {
         if path.hasSuffix("/identity") {
             value = try .object(["publicKey": .string(identity.publicKeyBase64), "fingerprint": .string(AnnexPairingIdentity.fingerprint(publicKeyBase64: identity.publicKeyBase64))])
         } else if path.hasSuffix("/capabilities") {
-            value = .object(["version": .integer(1), "epoch": .string("epoch"), "controlAuth": .string("mtls-pinned-client"), "controlAvailable": .bool(true), "commands": .array([]),
+            value = .object(["version": .integer(1), "epoch": .string("epoch"), "controlAuth": .string("mtls-pinned-client"), "client": .object(["version": .string("0.43.0")]), "controlAvailable": .bool(true), "commands": .array([]),
                              "idempotency": .object(["scope": .string("s"), "maxEntries": .integer(1), "ttlMs": .integer(1)])])
         } else if path.hasSuffix("/projects") {
             value = .array((1...13).map { .object(["id": .string("p\($0)"), "name": .string("Project \($0)")]) })

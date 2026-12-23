@@ -365,7 +365,7 @@ private actor AttachmentTransport: AnnexTransporting {
     func read(_ route: AnnexReadRoute) throws -> AnnexJSON {
         switch route {
         case .capabilities:
-            return .object(["version": .integer(1), "epoch": .string("epoch"), "controlAuth": .string("mtls-pinned-client"), "controlAvailable": .bool(true),
+            return .object(["version": .integer(1), "epoch": .string("epoch"), "controlAuth": .string("mtls-pinned-client"), "client": .object(["version": .string("0.43.0")]), "controlAvailable": .bool(true),
                             "idempotency": .object(["scope": .string("peer-and-epoch"), "maxEntries": .integer(256), "ttlMs": .integer(60000)]),
                             "commands": .array([.string("chat.send")]),
                             "attachments": .object(["version": .integer(1), "imageTypes": .array([.string("image/png"), .string("image/jpeg")]),

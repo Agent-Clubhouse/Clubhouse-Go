@@ -1108,7 +1108,7 @@ private actor WorkspaceSnapshotFixtureTransport: AnnexTransporting {
             return .object([
                 "version": .integer(1),
                 "epoch": .string("epoch-1"),
-                "controlAuth": .string("mtls-pinned-client"),
+                "controlAuth": .string("mtls-pinned-client"), "client": .object(["version": .string("0.43.0")]),
                 "controlAvailable": .bool(true),
                 "idempotency": .object(["scope": .string("client"), "maxEntries": .integer(256), "ttlMs": .integer(60000)]),
                 "commands": .array(["chat.send", "chat.permission", "chat.question", "chat.interrupt", "agent.start"].map(AnnexJSON.string)),

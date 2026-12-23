@@ -7,7 +7,7 @@ import Testing
 // downgrades, malformed receipts and frames, replay gaps, TLS-class errors and the
 // telemetry hello/ack negotiation. No real network, no fixed sleeps.
 
-private let failureCapabilities = #"{"version":1,"epoch":"epoch1","controlAuth":"mtls-pinned-client","controlAvailable":true,"commands":["chat.send","chat.interrupt"],"idempotency":{"scope":"peer-and-epoch","maxEntries":2048,"ttlMs":3600000}}"#
+private let failureCapabilities = #"{"version":1,"epoch":"epoch1","controlAuth":"mtls-pinned-client","client":{"version":"0.43.0"},"controlAvailable":true,"commands":["chat.send","chat.interrupt"],"idempotency":{"scope":"peer-and-epoch","maxEntries":2048,"ttlMs":3600000}}"#
 private func failureHost(_ hostID: String = "01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef") throws -> TrustedAnnexHost {
     try TrustedAnnexHost(endpoint: AnnexEndpoint(host: "127.0.0.1", port: 4321), verifiedHostID: hostID,
                          verifiedCertificatePin: AnnexCertificatePin(sha256: String(repeating: "ab", count: 32)))
@@ -126,7 +126,8 @@ private func queueTransport(_ io: QueueIO, clock: AnnexClock = .live) async thro
         (ok(failureCapabilities.replacingOccurrences(of: "mtls-pinned-client", with: "bearer")), .unsupportedCapability("mobile-control-v1")),
         (ok(failureCapabilities.replacingOccurrences(of: #""version":1"#, with: #""version":2"#)), .unsupportedCapability("mobile-control-v1")),
         (ok("<html>"), .malformedResponse),
-        (ok("{}", status: 404), .rejected(status: 404, code: nil)),
+        (ok("{}", status: 404), .desktopTooOld),
+        (ok("{}", status: 500), .rejected(status: 500, code: nil)),
     ]
     for (refusal, expected) in refusals {
         let io = QueueIO([ok(failureCapabilities), refusal])
@@ -294,7 +295,8 @@ private actor FailureSessionIO: AnnexIO {
     /// Signalled after every change to this IO's or its sockets' observable state.
     nonisolated let changes = StateChanges()
     nonisolated let firstSocketObservation = SocketObservation()
-    private let capabilities: String
+    /// Nil answers 404, as desktops before 0.43 do.
+    private var capabilities: String?
     private var openFailures: [Error]
     private let firstExtra: [String]
     private let firstInitial: [String]?
@@ -305,7 +307,8 @@ private actor FailureSessionIO: AnnexIO {
     private(set) var sockets: [FailureSocket] = []
     private(set) var openAttempts = 0
     private(set) var paths: [String] = []
-    init(capabilities: String = failureCapabilities, openFailures: [Error] = [], firstExtra: [String] = [],
+    func update(capabilities: String?) { self.capabilities = capabilities }
+    init(capabilities: String? = failureCapabilities, openFailures: [Error] = [], firstExtra: [String] = [],
          firstSendFailure: Error? = nil, ack: FailureSocket.Ack = .none, firstInitial: [String]? = nil,
          sessionInitials: [[String]] = [], sessionReceiveFailures: [AnnexTransportError] = []) {
         self.capabilities = capabilities; self.openFailures = openFailures; self.firstExtra = firstExtra
@@ -325,6 +328,7 @@ private actor FailureSessionIO: AnnexIO {
                 "commandId": command["commandId"]!, "status": .string("completed")])
             return try AnnexHTTPResponse(status: 200, data: JSONEncoder().encode(receipt))
         }
+        guard let capabilities else { return AnnexHTTPResponse(status: 404, data: Data()) }
         return AnnexHTTPResponse(status: 200, data: Data(capabilities.utf8))
     }
     func openWebSocket(_ request: URLRequest) throws -> any AnnexWebSocket {
@@ -1000,6 +1004,30 @@ private let snapshotFailure = #"{"type":"error","payload":{"message":"snapshot_f
     await transport.disconnect()
 }
 
+/// Before 0.43 desktops had no capabilities route, and its first betas had no `client`.
+@Test(.timeLimit(.minutes(1)), arguments: [nil, failureCapabilities.replacingOccurrences(of: #","client":{"version":"0.43.0"}"#, with: ""),
+                                           failureCapabilities.replacingOccurrences(of: "0.43.0", with: "0.42.9")])
+func aDesktopBefore043IsNeverOpenedAndConnectsByItselfOnceUpdated(capabilities: String?) async throws {
+    let clock = AnnexManualClock()
+    let io = FailureSessionIO(capabilities: capabilities)
+    let transport = try await liveTransport(io, clock: clock.clock, backoff: AnnexBackoff())
+    let stream = await transport.events()
+    try await transport.connect()
+    let events = try await collect(stream) { if case .connection(.retrying) = $0 { true } else { isFailed($0) || $0 == .connection(.connected) } }
+    guard case .connection(.retrying(1, let delay, .desktopTooOld))? = events.last else {
+        Issue.record("Expected a slow retry, got \(String(describing: events.last))"); await transport.disconnect(); return
+    }
+    #expect((30...45).contains(delay))
+    #expect(await io.openAttempts == 0, "No socket opens to a desktop that is too old")
+    await #expect(throws: AnnexTransportError.self) { try await transport.execute(AnnexCommand(epoch: "epoch1", kind: .send(agentID: "a", sessionID: "s", text: "hi"))) }
+    await io.update(capabilities: failureCapabilities)
+    await clock.waitForSleepers(1)
+    clock.advance(by: .seconds(delay))
+    _ = try await collect(stream) { $0 == .connection(.connected) }
+    #expect(await io.openAttempts == 1)
+    await transport.disconnect()
+}
+
 @Test(.timeLimit(.minutes(1))) func explicitReconnectCancelsAnOversizeWaitAndTriesImmediatelyOnce() async throws {
     let oversized = metadataSnapshot(bytes: 16 * 1024 * 1024 + 1)
     let io = FailureSessionIO(sessionInitials: [[oversized], [oversized]])
@@ -1095,11 +1123,11 @@ func transportEnforcesItsByteLimitBeforeDecodingAndAcceptsTheBoundary(refresh: B
 
 @Test func oversizedResponseBackoffStartsAtTheCeilingAndKeepsJitterBounded() {
     let backoff = AnnexBackoff()
-    #expect(backoff.delayAfterOversizedResponse(randomUnit: 0) == 30)
-    #expect(backoff.delayAfterOversizedResponse(randomUnit: 1) == 45)
-    #expect(backoff.delayAfterOversizedResponse(randomUnit: -1) == 30)
-    #expect(backoff.delayAfterOversizedResponse(randomUnit: 2) == 45)
-    #expect(backoff.delayAfterOversizedResponse(randomUnit: .nan) == 37.5)
+    #expect(backoff.delayUntilDesktopChanges(randomUnit: 0) == 30)
+    #expect(backoff.delayUntilDesktopChanges(randomUnit: 1) == 45)
+    #expect(backoff.delayUntilDesktopChanges(randomUnit: -1) == 30)
+    #expect(backoff.delayUntilDesktopChanges(randomUnit: 2) == 45)
+    #expect(backoff.delayUntilDesktopChanges(randomUnit: .nan) == 37.5)
 }
 
 // A 30-second snapshot_failed grace is startup, not a healthy connection.

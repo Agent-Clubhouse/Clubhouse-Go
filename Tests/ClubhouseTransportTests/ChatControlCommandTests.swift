@@ -14,7 +14,7 @@ private let envelope: Set<String> = ["version", "commandId", "epoch", "type"]
 
 private func caps(commands: [String], extra: String = "") throws -> AnnexCapabilities {
     let list = commands.map { "\"\($0)\"" }.joined(separator: ",")
-    let json = #"{"version":1,"epoch":"epoch1","controlAuth":"mtls-pinned-client","controlAvailable":true,"commands":[\#(list)],"idempotency":{"scope":"peer-and-epoch","maxEntries":2048,"ttlMs":3600000}\#(extra)}"#
+    let json = #"{"version":1,"epoch":"epoch1","controlAuth":"mtls-pinned-client","client":{"version":"0.43.0"},"controlAvailable":true,"commands":[\#(list)],"idempotency":{"scope":"peer-and-epoch","maxEntries":2048,"ttlMs":3600000}\#(extra)}"#
     return try JSONDecoder().decode(AnnexCapabilities.self, from: Data(json.utf8))
 }
 private let allCommands = ["chat.send", "chat.permission", "agent.create", "agent.update", "chat.setModel", "chat.setLevel"]

@@ -8,7 +8,7 @@ import Testing
 private func providerV2Fixtures() throws -> AnnexJSON { try ContractFixtures.json("provider-control-v2.json") }
 private func providerV2Caps(_ epoch: String = "00000000-0000-4000-8000-000000000001") throws -> AnnexJSON {
     let body = try ContractFixtures.body("capabilities.json")
-    let keys = ["version", "controlAuth", "controlAvailable", "commands", "idempotency", "providerControl", "providerControlV2", "providerStartV2", "agentSettings"]
+    let keys = ["version", "client", "controlAuth", "controlAvailable", "commands", "idempotency", "providerControl", "providerControlV2", "providerStartV2", "agentSettings"]
     var fields = Dictionary(uniqueKeysWithValues: keys.compactMap { key in body[key].map { (key, $0) } })
     fields["epoch"] = .string(epoch)
     return .object(fields)

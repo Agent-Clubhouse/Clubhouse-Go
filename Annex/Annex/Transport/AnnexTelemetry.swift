@@ -58,7 +58,7 @@ nonisolated public enum AnnexDiagnosticFailure: String, Codable, CaseIterable, S
             case .identityMismatch: return .identity
             case .credentialMissing, .unauthorized: return .authentication
             case .forbidden: return .forbidden
-            case .unsupportedCapability: return .unsupported
+            case .unsupportedCapability, .desktopTooOld: return .unsupported
             case .malformedResponse: return .malformed
             case .responseTooLarge, .commandTooLarge: return .tooLarge
             case .queueOverflow: return .overflow

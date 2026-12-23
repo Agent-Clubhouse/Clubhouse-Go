@@ -22,7 +22,7 @@ private actor HelperPermissionIO: AnnexIO {
 private let helpersJSON = #""agentState":{"version":1,"dispatcherHelpers":{"version":1}}"#
 private func capabilities(_ extra: String = helpersJSON) -> AnnexHTTPResponse {
     let fields = extra.isEmpty ? "" : "," + extra
-    return AnnexHTTPResponse(status: 200, data: Data(#"{"version":1,"epoch":"epoch1","controlAuth":"mtls-pinned-client","controlAvailable":true,"commands":["chat.permission"],"idempotency":{"scope":"peer-and-epoch","maxEntries":2048,"ttlMs":3600000}\#(fields)}"#.utf8))
+    return AnnexHTTPResponse(status: 200, data: Data(#"{"version":1,"epoch":"epoch1","controlAuth":"mtls-pinned-client","client":{"version":"0.43.0"},"controlAvailable":true,"commands":["chat.permission"],"idempotency":{"scope":"peer-and-epoch","maxEntries":2048,"ttlMs":3600000}\#(fields)}"#.utf8))
 }
 private func json(_ value: String, status: Int = 200) -> AnnexHTTPResponse { AnnexHTTPResponse(status: status, data: Data(value.utf8)) }
 private func makeHelperPermissionTransport(_ io: HelperPermissionIO) async throws -> AnnexTransport {

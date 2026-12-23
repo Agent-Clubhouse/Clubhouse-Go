@@ -44,7 +44,7 @@ private let dispatcherTarget = CompanionTarget(hostID: fixtureHostID, projectID:
 
 @Suite struct DispatcherTransportTests {
     private func caps(_ extra: String) throws -> AnnexCapabilities {
-        try json(#"{"version":1,"epoch":"e","controlAuth":"mtls-pinned-client","commands":["agent.update","dispatcher.setEnabled"],"idempotency":{"scope":"s","maxEntries":1,"ttlMs":1}\#(extra)}"#)
+        try json(#"{"version":1,"epoch":"e","controlAuth":"mtls-pinned-client","client":{"version":"0.43.0"},"commands":["agent.update","dispatcher.setEnabled"],"idempotency":{"scope":"s","maxEntries":1,"ttlMs":1}\#(extra)}"#)
             .decode(AnnexCapabilities.self)
     }
 

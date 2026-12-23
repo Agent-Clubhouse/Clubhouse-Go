@@ -11,7 +11,7 @@ private func decoded(_ kind: AnnexCommand.Kind) throws -> AnnexJSON {
 private func capabilities(commands: [String], projectState: String? = #"{"version":1}"#) throws -> AnnexCapabilities {
     let list = commands.map { "\"\($0)\"" }.joined(separator: ",")
     let feature = projectState.map { #","projectState":\#($0)"# } ?? ""
-    let json = #"{"version":1,"epoch":"e","controlAuth":"mtls-pinned-client","controlAvailable":true,"commands":[\#(list)],"idempotency":{"scope":"peer-and-epoch","maxEntries":2048,"ttlMs":3600000}\#(feature)}"#
+    let json = #"{"version":1,"epoch":"e","controlAuth":"mtls-pinned-client","client":{"version":"0.43.0"},"controlAvailable":true,"commands":[\#(list)],"idempotency":{"scope":"peer-and-epoch","maxEntries":2048,"ttlMs":3600000}\#(feature)}"#
     return try JSONDecoder().decode(AnnexCapabilities.self, from: Data(json.utf8))
 }
 

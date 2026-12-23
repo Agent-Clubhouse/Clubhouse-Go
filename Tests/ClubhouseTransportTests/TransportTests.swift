@@ -123,7 +123,7 @@ private actor StubIO: AnnexIO {
     func last() -> URLRequest? { requests.last }
 }
 private func jsonResponse(_ value: String, status: Int = 200) -> AnnexHTTPResponse { AnnexHTTPResponse(status: status, data: Data(value.utf8)) }
-private let capabilityJSON = #"{"version":1,"epoch":"epoch1","controlAuth":"mtls-pinned-client","controlAvailable":true,"commands":["chat.send","chat.interrupt"],"idempotency":{"scope":"peer-and-epoch","maxEntries":2048,"ttlMs":3600000}}"#
+private let capabilityJSON = #"{"version":1,"epoch":"epoch1","controlAuth":"mtls-pinned-client","client":{"version":"0.43.0"},"controlAvailable":true,"commands":["chat.send","chat.interrupt"],"idempotency":{"scope":"peer-and-epoch","maxEntries":2048,"ttlMs":3600000}}"#
 private func configured(io: StubIO, capacity: Int = 256) async throws -> AnnexTransport {
     let host = try testHost()
     let credentials = MemoryAnnexCredentialStore()

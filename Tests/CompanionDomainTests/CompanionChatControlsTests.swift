@@ -338,7 +338,7 @@ struct CompanionChatControlsPresentationTests {
 struct CompanionChatControlsGatingTests {
     private func caps(_ commands: [String], _ extra: String) throws -> AnnexCapabilities {
         let list = commands.map { "\"\($0)\"" }.joined(separator: ",")
-        return try json(#"{"version":1,"epoch":"e","controlAuth":"mtls-pinned-client","controlAvailable":true,"commands":[\#(list)],"idempotency":{"scope":"peer-and-epoch","maxEntries":1,"ttlMs":1}\#(extra)}"#)
+        return try json(#"{"version":1,"epoch":"e","controlAuth":"mtls-pinned-client","client":{"version":"0.43.0"},"controlAvailable":true,"commands":[\#(list)],"idempotency":{"scope":"peer-and-epoch","maxEntries":1,"ttlMs":1}\#(extra)}"#)
             .decode(AnnexCapabilities.self)
     }
     private let controls = CompanionChatControls(model: "opus", level: .ask, models: [.init(id: "opus", label: "Opus")], efforts: ["low"],
@@ -512,7 +512,7 @@ private actor ControlsTransport: AnnexTransporting {
         case .capabilities:
             let commands = modern ? #"["chat.send","chat.permission","chat.setModel","chat.setLevel"]"# : #"["chat.send","chat.permission"]"#
             let extra = modern ? #","chatControls":{"version":1},"permissions":{"version":1,"persistentApprovals":true,"freeAgentMode":true}"# : ""
-            return json(#"{"version":1,"epoch":"epoch","controlAuth":"mtls-pinned-client","controlAvailable":true,"commands":\#(commands),"idempotency":{"scope":"peer-and-epoch","maxEntries":64,"ttlMs":60000}\#(extra)}"#)
+            return json(#"{"version":1,"epoch":"epoch","controlAuth":"mtls-pinned-client","client":{"version":"0.43.0"},"controlAvailable":true,"commands":\#(commands),"idempotency":{"scope":"peer-and-epoch","maxEntries":64,"ttlMs":60000}\#(extra)}"#)
         case .projects: return json(#"[{"id":"project","name":"Project"}]"#)
         case .agents: return json(#"[{"id":"agent","name":"Agent","status":"running","executionMode":"chat"}]"#)
         case .chat:

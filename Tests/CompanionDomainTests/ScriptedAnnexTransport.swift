@@ -279,7 +279,7 @@ actor ScriptedAnnexTransport: AnnexTransporting {
 
     private var capabilitiesDocument: AnnexJSON {
         var caps: [String: AnnexJSON] = [
-            "version": .integer(1), "epoch": .string(epoch), "controlAuth": .string("mtls-pinned-client"),
+            "version": .integer(1), "epoch": .string(epoch), "controlAuth": .string("mtls-pinned-client"), "client": .object(["version": .string("0.43.0")]),
             "controlAvailable": .bool(controlAvailable),
             "idempotency": .object(["scope": .string("client"), "maxEntries": .integer(256), "ttlMs": .integer(60000)]),
             "commands": .array(commands.map(AnnexJSON.string)),

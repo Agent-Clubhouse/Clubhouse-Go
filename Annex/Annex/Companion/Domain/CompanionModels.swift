@@ -25,9 +25,13 @@ enum CompanionConnection: Equatable, Sendable {
     case connected
     case failed(String)
 
+    /// The computer runs a Clubhouse from before 0.43 (`AnnexTransportError.desktopTooOld`).
+    static let desktopTooOld = Self.failed("Update Clubhouse on this computer to version 0.43 or later. Your device connects by itself after the update.")
+
     var canOperate: Bool { self == .connected }
     var label: String {
         switch self {
+        case .desktopTooOld: "Needs update"
         case .offline, .failed: "Offline"
         // A first connection cannot truthfully be called a reconnection.
         case .connecting: "Connecting"
@@ -48,6 +52,7 @@ enum CompanionConnection: Equatable, Sendable {
         case .connecting, .synchronizing: "Connecting to \(name)…"
         case .reconnecting: "Looking for \(name)…"
         case .connected: "\(name) is connected"
+        case .desktopTooOld: "Update Clubhouse on \(name)"
         case .failed: "\(name) has a connection issue"
         }
     }

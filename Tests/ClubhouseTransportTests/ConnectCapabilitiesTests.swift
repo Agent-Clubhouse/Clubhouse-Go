@@ -41,7 +41,7 @@ private actor ConnectCapabilitiesIO: AnnexIO {
         } else if path.hasSuffix("/capabilities") {
             capabilityReads += 1
             if let holdAfter, capabilityReads > holdAfter { await withCheckedContinuation { held.append($0) } }
-            value = .object(["version": .integer(1), "epoch": .string(epoch), "controlAuth": .string("mtls-pinned-client"),
+            value = .object(["version": .integer(1), "epoch": .string(epoch), "controlAuth": .string("mtls-pinned-client"), "client": .object(["version": .string("0.43.0")]),
                              "controlAvailable": .bool(true), "commands": .array([]),
                              "idempotency": .object(["scope": .string("s"), "maxEntries": .integer(1), "ttlMs": .integer(1)])])
         } else { value = .array([]) }

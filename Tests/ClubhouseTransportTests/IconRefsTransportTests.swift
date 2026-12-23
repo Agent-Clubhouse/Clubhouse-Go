@@ -29,7 +29,7 @@ private actor IconTransportIO: AnnexIO {
             let etag = "\"" + String(repeating: "a", count: 64) + "\""
             return .init(status: request.value(forHTTPHeaderField: "If-None-Match") == etag ? 304 : 200, data: Data(), contentType: "image/png", etag: etag)
         } else {
-            var fields: [String: AnnexJSON] = ["version": .integer(1), "epoch": .string("epoch"), "controlAuth": .string("mtls-pinned-client"), "controlAvailable": .bool(true), "commands": .array([]), "idempotency": .object(["scope": .string("peer"), "maxEntries": .integer(10), "ttlMs": .integer(3600000)])]
+            var fields: [String: AnnexJSON] = ["version": .integer(1), "epoch": .string("epoch"), "controlAuth": .string("mtls-pinned-client"), "client": .object(["version": .string("0.43.0")]), "controlAvailable": .bool(true), "commands": .array([]), "idempotency": .object(["scope": .string("peer"), "maxEntries": .integer(10), "ttlMs": .integer(3600000)])]
             if enabled { fields["iconRefs"] = .object(["version": .integer(1)]) }
             value = .object(fields)
         }
