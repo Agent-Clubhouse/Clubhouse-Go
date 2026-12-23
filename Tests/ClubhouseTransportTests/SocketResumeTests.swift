@@ -47,6 +47,13 @@ private actor SyncIO: AnnexIO {
         "backgroundLease": .object(["version": .integer(1), "defaultLeaseMs": .integer(180_000), "maxLeaseMs": .integer(300_000)]),
         "chatDelta": .object(["version": .integer(1), "supportsNotModified": .bool(true)]),
     ]
+    static let progressive: [String: AnnexJSON] = syncFeatures.merging(["progressiveSnapshot": .object(["version": .integer(1)])]) { _, new in new }
+    static func tier1(_ sequence: Int, id: String = "snap-1", epoch: String = "ep_1") -> String {
+        #"{"type":"snapshot:tier1","payload":{"tier":1,"snapshotId":"\#(id)","epoch":"\#(epoch)","lastSeq":\#(sequence),"protocolVersion":2,"projects":[],"activeAgents":{}}}"#
+    }
+    static func tier2(_ sequence: Int, id: String = "snap-1") -> String {
+        #"{"type":"snapshot:tier2","payload":{"tier":2,"snapshotId":"\#(id)","lastSeq":\#(sequence),"sleepingAgents":{},"plugins":[]}}"#
+    }
     static func snapshot(_ sequence: Int, epoch: String = "ep_1") -> String {
         #"{"type":"snapshot","epoch":"\#(epoch)","payload":{"lastSeq":\#(sequence),"projects":[],"agents":{}}}"#
     }
@@ -115,7 +122,7 @@ private actor SyncIO: AnnexIO {
         /// A first connection with its baseline applied, so the next one can continue.
         mutating func connect() async throws {
             try await transport.connect()
-            _ = try await through { if case .message(let envelope) = $0 { envelope.type == "snapshot" } else { false } }
+            _ = try await through { if case .message(let envelope) = $0 { envelope.isBaseline } else { false } }
         }
         /// The network drops the socket; the transport's own retry opens the next one.
         mutating func drop() async throws {
@@ -357,6 +364,121 @@ private actor SyncIO: AnnexIO {
         try await f.transport.connect(resumingFrom: .init(epoch: "ep_1", sequence: 100))
         #expect(resumption(try await f.connected())?.events.map(\.seq) == [101])
         #expect(await nextFrame() == 103)
+        await f.transport.disconnect()
+    }
+
+    // MARK: Two-tier snapshot
+
+    private func types(_ events: [AnnexTransportEvent]) -> [String] {
+        events.compactMap { if case .message(let envelope) = $0 { envelope.type } else { nil } }
+    }
+    private func isSequence(_ sequence: Int64) -> (AnnexTransportEvent) -> Bool {
+        { if case .message(let envelope) = $0 { envelope.seq == sequence } else { false } }
+    }
+
+    @Test func tier1ConnectsAndOnlyTier2MakesItAPlaceToContinueFrom() async throws {
+        var f = try await Fixture(features: SyncIO.progressive)
+        await f.io.set(openings: [[SyncIO.tier1(100)]])
+        try await f.transport.connect()
+        _ = try await f.connected()
+        let session = await f.session()
+        #expect(await f.io.query(0) == ["client": "mobile", "progressive": "1", "sessionId": session])
+        await f.io.sockets[0].deliver([Self.event(101, replayed: false), SyncIO.tier2(100), Self.event(102, replayed: false)])
+        let seen = try await f.through(isSequence(102))
+        #expect(types(seen) == ["snapshot:tier1", "agent:status", "snapshot:tier2", "agent:status"])
+        for case .message(let envelope) in seen where envelope.type.hasPrefix("snapshot") { #expect(envelope.controlEpoch == "ep_1") }
+        await f.io.set(openings: [[Self.accepted(session, from: 103, to: 103), Self.start(from: 103, to: 103), Self.event(103), Self.end(103)]])
+        try await f.drop()
+        #expect(resumption(try await f.connected())?.events.map(\.seq) == [103])
+        #expect(await f.io.query(1) == ["client": "mobile", "progressive": "1", "sinceSeq": "102", "epoch": "ep_1", "sessionId": session, "capsHash": "caps-ep_1"],
+                "Tier 2 is no step back")
+        await f.transport.disconnect()
+    }
+
+    /// Tier 2 is most of the download, and a pong waits behind it as it does behind a whole snapshot.
+    @Test func aSilentProbeBetweenTheTiersLeavesTheSocketAlone() async throws {
+        var f = try await Fixture(features: SyncIO.progressive)
+        await f.io.set(openings: [[SyncIO.tier1(100)]])
+        try await f.transport.connect()
+        _ = try await f.connected()
+        let socket = await f.io.sockets[0]
+        await socket.goSilent()
+        #expect(await f.transport.probeLiveness(timeout: .seconds(2)))
+        #expect(await socket.closed == false)
+        await socket.deliver([SyncIO.tier2(100)])
+        _ = try await f.through { if case .message(let envelope) = $0 { envelope.type == "snapshot:tier2" } else { false } }
+        // Whole: silence means what it always did.
+        #expect(await f.transport.probeLiveness(timeout: .seconds(2)) == false)
+        #expect(await socket.closed)
+        await f.transport.disconnect()
+    }
+
+    /// Nothing says what Tier 2 would have brought, so the next socket asks for everything again.
+    @Test func aSocketLostBetweenTheTiersStartsOver() async throws {
+        var f = try await Fixture(features: SyncIO.progressive)
+        await f.io.set(openings: [[SyncIO.tier1(100), Self.event(101, replayed: false)], [SyncIO.tier1(101, id: "snap-2"), SyncIO.tier2(100), SyncIO.tier2(101, id: "snap-2")]])
+        try await f.connect()
+        _ = try await f.through(isSequence(101))
+        try await f.drop()
+        let seen = try await f.through { if case .message(let envelope) = $0 { envelope.type == "snapshot:tier2" } else { false } }
+        #expect(await f.io.query(1)["sinceSeq"] == nil)
+        #expect(await f.io.query(1)["progressive"] == "1")
+        #expect(types(seen) == ["snapshot:tier1", "snapshot:tier2"])
+        guard case .message(let tier2)? = seen.last else { return }
+        #expect(tier2.payload?["snapshotId"]?.string == "snap-2", "The lost socket's Tier 2 completes nothing")
+        await f.transport.disconnect()
+    }
+
+    @Test(arguments: [false, true]) func aGapBringsBothTiersOnTheSameSocket(survived: Bool) async throws {
+        var f = try await Fixture(features: SyncIO.progressive)
+        await f.io.set(openings: [[SyncIO.tier1(100), SyncIO.tier2(100)]])
+        try await f.connect()
+        _ = try await f.through { if case .message(let envelope) = $0 { envelope.type == "snapshot:tier2" } else { false } }
+        let frames = [#"{"type":"replay:gap","epoch":"ep_1","reason":"evicted","oldestAvailable":500,"lastSeq":620}"#, SyncIO.tier1(620, id: "snap-2"), SyncIO.tier2(620, id: "snap-2")]
+        if survived {
+            #expect(await f.transport.beginBackgroundLease(nil))
+            #expect(await f.transport.resumeForeground())
+            await f.io.sockets[0].deliver(frames)
+        } else {
+            await f.io.set(openings: [frames])
+            try await f.drop()
+        }
+        let seen = try await f.through { if case .message(let envelope) = $0 { envelope.type == "snapshot:tier2" } else { false } }
+        #expect(types(seen) == ["snapshot:tier1", "snapshot:tier2"] && seen.contains(where: isResync) && resumption(seen) == nil)
+        #expect(await f.io.upgrades.count == (survived ? 1 : 2))
+        await f.transport.disconnect()
+    }
+
+    /// Too large for Tier 1, or a change no patch covers: one whole snapshot, and what was awaited is moot.
+    @Test func aWholeSnapshotReplacesTheTiers() async throws {
+        var f = try await Fixture(features: SyncIO.progressive)
+        await f.io.set(openings: [[SyncIO.tier1(100), SyncIO.snapshot(100), SyncIO.tier2(100), Self.event(101, replayed: false)], []])
+        try await f.transport.connect()
+        #expect(types(try await f.through(isSequence(101))) == ["snapshot:tier1", "snapshot", "agent:status"])
+        try await f.drop()
+        try await eventually("the next socket") { await f.io.upgrades.count == 2 }
+        #expect(await f.io.query(1)["sinceSeq"] == "101")
+        await f.transport.disconnect()
+    }
+
+    @Test func aTier1OfAnotherRunIsNeverApplied() async throws {
+        var f = try await Fixture(features: SyncIO.progressive)
+        await f.io.set(openings: [[SyncIO.tier1(100, epoch: "ep_0")], [SyncIO.tier1(7, id: "snap-2")]])
+        try await f.transport.connect()
+        try await f.retry()
+        let seen = try await f.through { if case .message = $0 { true } else { false } }
+        guard case .message(let tier1)? = seen.last else { return }
+        #expect(tier1.payload?["snapshotId"]?.string == "snap-2")
+        await f.transport.disconnect()
+    }
+
+    /// Not asked for, so whatever sends them isn't speaking this protocol.
+    @Test func tiersNobodyAskedForAreIgnored() async throws {
+        var f = try await Fixture()
+        await f.io.set(openings: [[SyncIO.tier1(500), SyncIO.snapshot(100), SyncIO.tier2(500), Self.event(101, replayed: false)]])
+        try await f.transport.connect()
+        #expect(types(try await f.through(isSequence(101))) == ["snapshot", "agent:status"])
+        #expect(await f.io.query(0)["progressive"] == nil)
         await f.transport.disconnect()
     }
 

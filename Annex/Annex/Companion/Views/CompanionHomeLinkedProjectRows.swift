@@ -32,7 +32,7 @@ struct CompanionHomeLinkedProjectRows: View {
             CompanionAgentTreeQuietFold(projectID: quiet.foldID, tree: group.tree, preferences: preferences,
                 parentLines: parentLines, finishedRuns: quiet.finishedRuns, onDismissFinished: onDismissFinished,
                 onClearFinished: { onClearFinished(quiet.finishedProjects) }, canOpenFinished: canOpenFinished)
-            if group.tree.all.isEmpty && quiet.finishedRuns.isEmpty && group.entry.members.contains(where: { $0.host.connection.canOperate }) {
+            if group.tree.all.isEmpty && quiet.finishedRuns.isEmpty && group.entry.members.contains(where: { $0.host.connection.canOperate && $0.host.hasLoadedCatalog }) {
                 Text("No agents yet").foregroundStyle(Color(palette.secondaryLabel))
                     .listRowBackground(CompanionCardBackground())
             }

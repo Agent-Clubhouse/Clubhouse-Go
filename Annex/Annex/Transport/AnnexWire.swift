@@ -80,9 +80,13 @@ nonisolated public struct AnnexEnvelope: Codable, Sendable, Equatable {
         self.oldestAvailable = oldestAvailable; self.lastSeq = lastSeq; self.fromSeq = fromSeq
         self.toSeq = toSeq; self.count = count; self.epoch = epoch; self.tc = tc
     }
+    /// What a connection's events count from: a whole snapshot, or the first of the two tiers sent in its place.
+    public var isBaseline: Bool { type == "snapshot" || type == Self.tier1Type }
+    /// The two-tier snapshot's frames (`progressiveSnapshot` v1). See AnnexSync.swift.
+    public static let tier1Type = "snapshot:tier1", tier2Type = "snapshot:tier2"
     public var snapshotSequence: Int64? { lastSeq ?? payload?["lastSeq"]?.integer }
     public var snapshotTruncated: AnnexSnapshotTruncation? {
-        guard type == "snapshot", let value = payload?["snapshotTruncated"] else { return nil }
+        guard type == "snapshot" || type == Self.tier2Type, let value = payload?["snapshotTruncated"] else { return nil }
         return try? value.decode(AnnexSnapshotTruncation.self)
     }
     public var replayUpperBound: Int64? { toSeq ?? payload?["toSeq"]?.integer }

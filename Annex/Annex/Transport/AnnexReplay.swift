@@ -37,7 +37,7 @@ nonisolated public struct AnnexReplayCursor: Sendable {
     mutating func rewind(to sequence: Int64) { lastSequence = min(sequence, lastSequence ?? sequence) }
     public enum Decision: Equatable, Sendable { case deliver, duplicate, awaitSnapshot, resync(AnnexResyncReason) }
     public mutating func accept(_ envelope: AnnexEnvelope) -> Decision {
-        if envelope.type == "snapshot" {
+        if envelope.isBaseline {
             guard let sequence = envelope.snapshotSequence, sequence >= 0 else { return .resync(.sequenceGap) }
             if !needsSnapshot, let lastSequence {
                 if let nextEpoch = envelope.epoch, let epoch, nextEpoch != epoch { return .resync(.serverRestart) }
