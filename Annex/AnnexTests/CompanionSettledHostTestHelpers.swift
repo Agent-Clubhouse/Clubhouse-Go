@@ -50,7 +50,8 @@ import ClubhouseTransport
     }
 
     /// Lays `window` out until `condition` holds; false if it doesn't within five seconds.
-    func settles(_ window: UIWindow, _ condition: () -> Bool) async -> Bool {
+    /// Kept from Objective-C, which XCTestCase exposes methods to: its async bridge can't take a non-escaping closure.
+    @nonobjc func settles(_ window: UIWindow, _ condition: () -> Bool) async -> Bool {
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
         while true {
             window.layoutIfNeeded()
