@@ -1021,19 +1021,25 @@ public actor AnnexTransport: AnnexTransporting {
         guard let socket else { return false }
         let current = generation, opened = socketOpens
         // Unset until the first snapshot, and again once the connection ends.
-        let loading = connectedSince == nil
+        let loading = connectedSince == nil, resuming = resumeExchange != nil
         // Not the caller's task: a caller that stops caring about the answer must not cost a healthy connection.
         let ping = Task { try await socket.ping(timeout: timeout) }
         do { try await ping.value }
-        catch let error as URLError where error.code == .timedOut && loading {
-            // The desktop's pong waits behind the snapshot it is sending, and a message can't be seen until all of
-            // it has arrived. A slow download looks silent, so only the heartbeat may give up on this socket.
+        catch let error as URLError where error.code == .timedOut && (loading || isCatchingUp(sinceResuming: resuming)) {
+            // The desktop's pong waits behind the snapshot or replay it is sending, and a message can't be seen until
+            // all of it has arrived. A slow download looks silent, so only the heartbeat may give up on this socket.
         } catch {
             // The receive loop fails with it and starts the reconnect.
             await socket.close()
             return false
         }
         return current == generation && opened == socketOpens && self.socket != nil
+    }
+
+    /// Whether a surviving socket is being sent, or was while it was asked, what `client:foreground` called for. One
+    /// that hasn't answered that either is as silent as any other.
+    private func isCatchingUp(sinceResuming resuming: Bool) -> Bool {
+        awaitingFirstSnapshot || resumeExchange.map(\.isAnswered) ?? resuming
     }
 
     /// Hello/ack is itself capability negotiation. Old hosts ignore unknown

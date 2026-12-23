@@ -21,7 +21,9 @@ private actor SyncSocket: AnnexWebSocket {
     }
     func send(_ data: Data) throws { sent.append(try JSONDecoder().decode(AnnexJSON.self, from: data)) }
     func ping() {}
-    func ping(timeout: Duration) {}
+    private var silent = false
+    func goSilent() { silent = true }
+    func ping(timeout: Duration) throws { if silent { throw URLError(.timedOut) } }
     func close() {
         closed = true
         pending?.resume(throwing: AnnexTransportError.disconnected); pending = nil
@@ -404,6 +406,95 @@ private actor SyncIO: AnnexIO {
         await f.transport.disconnect()
         #expect(await f.transport.resumeForeground() == false)
         #expect(await f.transport.beginBackgroundLease(nil) == false)
+    }
+
+    /// The grace window ran out, so the app closed the socket itself. Within the lease it comes back as the same session.
+    @Test func aReturnAfterSuspendingReattachesTheSameSession() async throws {
+        var f = try await Fixture(); try await f.connect()
+        let session = await f.session()
+        #expect(await f.transport.beginBackgroundLease(nil))
+        await f.transport.disconnect()
+        await f.io.set(openings: [[Self.accepted(session), Self.start()] + (101...104).map { Self.event($0) } + [Self.end(104)]])
+        try await f.transport.connect(resumingFrom: .init(epoch: "ep_1", sequence: 100))
+        #expect(resumption(try await f.connected())?.events.map(\.seq) == [101, 102, 103, 104])
+        let query = await f.io.query(1)
+        #expect(query["sessionId"] == session && query["sinceSeq"] == "100" && query["epoch"] == "ep_1")
+        #expect(await f.io.sockets[1].sent("client:foreground").isEmpty, "The request itself says the app is back")
+        await f.transport.disconnect()
+    }
+
+    // MARK: Probes while catching up
+
+    @Test func aSilentProbeMidReplayLeavesANewSocketAlone() async throws {
+        var f = try await Fixture(); try await f.connect()
+        let session = await f.session()
+        await f.io.set(openings: [[Self.accepted(session), Self.start(), Self.event(101)]])
+        try await f.drop()
+        try await eventually("the partial replay") { await f.io.sockets.count == 2 }
+        await f.clock.waitForSleeper(due: .seconds(30))
+        let socket = await f.io.sockets[1]
+        await socket.goSilent()
+        #expect(await f.transport.probeLiveness(timeout: .seconds(2)))
+        #expect(await socket.closed == false)
+        await socket.deliver([Self.event(102), Self.event(103), Self.event(104), Self.end(104)])
+        #expect(resumption(try await f.connected())?.events.map(\.seq) == [101, 102, 103, 104])
+        // Connected without a snapshot: the exemption is over.
+        #expect(await f.transport.probeLiveness(timeout: .seconds(2)) == false)
+        #expect(await socket.closed)
+        await f.transport.disconnect()
+    }
+
+    @Test func aSilentProbeMidForegroundReplayLeavesTheSocketAlone() async throws {
+        var f = try await Fixture(); try await f.connect()
+        let socket = await f.io.sockets[0]
+        #expect(await f.transport.beginBackgroundLease(nil))
+        #expect(await f.transport.resumeForeground())
+        await socket.deliver([Self.start(), Self.event(101)])
+        await f.clock.waitForSleeper(due: .seconds(30))
+        await socket.goSilent()
+        #expect(await f.transport.probeLiveness(timeout: .seconds(2)))
+        #expect(await socket.closed == false)
+        await socket.deliver([Self.event(102), Self.event(103), Self.event(104), Self.end(104)])
+        let seen = try await f.through { if case .resumed = $0 { true } else { false } }
+        #expect(resumption(seen)?.events.map(\.seq) == [101, 102, 103, 104])
+        #expect(await f.io.upgrades.count == 1)
+        // Caught up: silence means what it always did.
+        #expect(await f.transport.probeLiveness(timeout: .seconds(2)) == false)
+        #expect(await socket.closed)
+        await f.transport.disconnect()
+    }
+
+    @Test func aSilentProbeWhileTheSnapshotReplacesAReplayLeavesTheSocketAlone() async throws {
+        var f = try await Fixture(); try await f.connect()
+        let socket = await f.io.sockets[0]
+        #expect(await f.transport.beginBackgroundLease(nil))
+        #expect(await f.transport.resumeForeground())
+        await socket.deliver([#"{"type":"replay:gap","epoch":"ep_1","reason":"evicted","oldestAvailable":500,"lastSeq":620}"#])
+        _ = try await f.through(isResync)
+        await socket.goSilent()
+        #expect(await f.transport.probeLiveness(timeout: .seconds(2)))
+        #expect(await socket.closed == false)
+        await socket.deliver([SyncIO.snapshot(620)])
+        _ = try await f.through { if case .message(let envelope) = $0 { envelope.type == "snapshot" } else { false } }
+        #expect(await f.io.upgrades.count == 1)
+        await f.transport.disconnect()
+    }
+
+    /// Nothing answers `client:foreground` or the ping: the socket died while the app was away.
+    @Test func aSocketThatAnswersNeitherIsReplacedWithoutLoss() async throws {
+        var f = try await Fixture(); try await f.connect()
+        let session = await f.session(), socket = await f.io.sockets[0]
+        #expect(await f.transport.beginBackgroundLease(nil))
+        #expect(await f.transport.resumeForeground())
+        await f.io.set(openings: [[Self.accepted(session), Self.start()] + (101...104).map { Self.event($0) } + [Self.end(104)]])
+        await socket.goSilent()
+        #expect(await f.transport.probeLiveness(timeout: .seconds(2)) == false)
+        #expect(await socket.closed)
+        try await f.retry()
+        #expect(resumption(try await f.connected())?.events.map(\.seq) == [101, 102, 103, 104])
+        let query = await f.io.query(1)
+        #expect(query["sinceSeq"] == "100" && query["sessionId"] == session)
+        await f.transport.disconnect()
     }
 
     // MARK: Chat reads

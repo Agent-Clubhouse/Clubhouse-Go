@@ -179,10 +179,11 @@ actor ScriptedAnnexTransport: AnnexTransporting {
     }
     private(set) var leases: [Duration?] = []
     private(set) var foregrounds = 0
-    private var leasesSucceed = true
-    func setLeasesSucceed(_ value: Bool) { leasesSucceed = value }
-    func beginBackgroundLease(_ duration: Duration?) async -> Bool { leases.append(duration); return leasesSucceed }
-    func resumeForeground() async -> Bool { foregrounds += 1; return leasesSucceed }
+    private var answersProbes = false
+    func setAnswersProbes(_ value: Bool) { answersProbes = value }
+    func probeLiveness(timeout: Duration) async -> Bool { answersProbes }
+    func beginBackgroundLease(_ duration: Duration?) async -> Bool { leases.append(duration); await holdStep("lease"); return true }
+    func resumeForeground() async -> Bool { foregrounds += 1; return true }
 
     /// Conditional reads: answers queued per route come first, then the route's plain answer with no ETag.
     private var conditional: [String: [AnnexConditionalRead]] = [:]
