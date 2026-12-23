@@ -13,6 +13,13 @@ enum CompanionTerminalMetrics {
     static let minimumCols = 20
     static let minimumRows = 5
 
+    /// How long to wait after a redraw that took `cost`. With a long scrollback one redraw can outlast a frame, so
+    /// drawing gets at most a third of the time and touches the rest. One stall never holds output for longer than
+    /// half a second.
+    static func redrawPause(after cost: Duration) -> Duration {
+        min(.milliseconds(500), max(.seconds(1) / 30 - cost, cost * 2))
+    }
+
     /// `scaled` is `baseSize` at the person's text size. Large text still leaves room for `minimumCols` columns.
     static func shellFontSize(scaled: Double, width: Double, advancePerPoint: Double) -> Double {
         let wanted = clamp(scaled.rounded(), shellRange)

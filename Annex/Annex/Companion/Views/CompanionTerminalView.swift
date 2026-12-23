@@ -457,7 +457,8 @@ final class CompanionTerminalUIView: UIView, UITextViewDelegate, UIGestureRecogn
     let horizontalScroll = UIScrollView()
     private let keyInput: CompanionTerminalKeyInput
     private var renderTask: Task<Void, Never>?
-    private var lastRender = Date.distantPast
+    /// The earliest time for the next redraw. Not a wall-clock time: a clock set back would hold up the output.
+    private var nextRender = ContinuousClock.now
     private var followsOutput = true
     private var measuredSize = CGSize.zero
     private var resizeWork: Task<Void, Never>?
@@ -620,11 +621,11 @@ final class CompanionTerminalUIView: UIView, UITextViewDelegate, UIGestureRecogn
 
     // MARK: Render
 
-    /// Output can arrive hundreds of times a second; the screen redraws at most 30 times.
+    /// Output can arrive hundreds of times a second; the screen redraws at most 30 times, and less often when a
+    /// redraw is slow.
     func setNeedsRender() {
         guard renderTask == nil else { return }
-        let delay = max(0, 1.0 / 30 - Date().timeIntervalSince(lastRender))
-        renderTask = AnnexClock.live.after(.seconds(delay)) { [weak self] in
+        renderTask = AnnexClock.live.after(max(.zero, nextRender - .now)) { [weak self] in
             self?.renderTask = nil
             self?.render()
         }
@@ -634,7 +635,11 @@ final class CompanionTerminalUIView: UIView, UITextViewDelegate, UIGestureRecogn
         scheduleAnnouncement()
         // Redrawing would clear a selection the user is making; it resumes once they're done.
         guard textView.selectedRange.length == 0 else { return }
-        lastRender = Date()
+        let started = ContinuousClock.now
+        defer {
+            let ended = ContinuousClock.now
+            nextRender = ended + CompanionTerminalMetrics.redrawPause(after: ended - started)
+        }
         // A snapshot can bring the desktop's column count after the view was first measured.
         if !session.scope.resizesPTY, session.screen.cols != fittedCols { fit() }
         let text = CompanionTerminalRenderer.attributed(session.screen, colors: colors, fontSize: fontSize,

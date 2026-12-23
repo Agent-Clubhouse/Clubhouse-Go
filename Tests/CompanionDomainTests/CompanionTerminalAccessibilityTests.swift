@@ -4,6 +4,19 @@ import Testing
 
 private let advance = 0.6
 
+@Test func slowTerminalRedrawsLeaveTimeForTouches() {
+    let frame = Duration.seconds(1) / 30
+    // A quick redraw keeps the full 30 a second.
+    for cost in [Duration.zero, .milliseconds(1), .milliseconds(11)] {
+        #expect(cost + CompanionTerminalMetrics.redrawPause(after: cost) == frame)
+    }
+    // A slow one takes at most a third of the time.
+    for cost in [Duration.milliseconds(12), .milliseconds(37), .milliseconds(200)] {
+        #expect(CompanionTerminalMetrics.redrawPause(after: cost) == cost * 2)
+    }
+    #expect(CompanionTerminalMetrics.redrawPause(after: .seconds(5)) == .milliseconds(500))
+}
+
 @Test func shellFontFollowsTextSizeWithinReadableLimits() {
     func size(_ scaled: Double, width: Double = 374) -> Double {
         CompanionTerminalMetrics.shellFontSize(scaled: scaled, width: width, advancePerPoint: advance)
