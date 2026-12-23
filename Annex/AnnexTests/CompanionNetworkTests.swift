@@ -435,8 +435,10 @@ extension CompanionNetworkTests {
         let runtime = CompanionRuntime(registry: registry, persistsDrafts: false, terminationNotifications: notifications,
                                        isProtectedDataAvailable: { protectedDataAvailable }, graceDuration: .zero)
         await runtime.start()
+        let deliveries = NetworkDeliveries(runtime.service)
         try await runtime.pair(host: memberA.trustedHost(), pin: "123456", name: "Studio", remember: true)
         #expect(await eventually { runtime.store.hosts.count == 2 && runtime.store.hosts.allSatisfy { $0.connection == .connected } })
+        #expect(await eventually { deliveries.areSettled(for: [memberA.fingerprint, memberB.fingerprint]) })
         #expect(runtime.externalLaunchRestorationReady)
 
         // 1. Unlocked app in the background (policy is locked-only): even -25308 is not deferred silently;
@@ -452,8 +454,11 @@ extension CompanionNetworkTests {
         #expect(runtime.networkError == nil)
         #expect(runtime.externalLaunchRestorationReady)
         await pairings.setFault(nil)
+        deliveries.reset()
         runtime.enterForeground()
         #expect(await eventually { await !registry.hasDeferredNetworkSync() })
+        // The reconnect reads the network again; that must not meet the next step's failure.
+        #expect(await eventually { deliveries.areSettled(for: [memberA.fingerprint, memberB.fingerprint]) })
         #expect(runtime.networkError == nil)
 
         // 2. Non-lock Keychain failure while locked (errSecIO) surfaces immediately in networkError.
@@ -506,8 +511,10 @@ extension CompanionNetworkTests {
         let runtime = CompanionRuntime(registry: registry, persistsDrafts: false, terminationNotifications: notifications,
                                        isProtectedDataAvailable: { protectedDataAvailable }, graceDuration: .zero)
         await runtime.start()
+        let deliveries = NetworkDeliveries(runtime.service)
         try await runtime.pair(host: memberA.trustedHost(), pin: "123456", name: "Studio", remember: true)
         #expect(await eventually { runtime.store.hosts.count == 2 && runtime.store.hosts.allSatisfy { $0.connection == .connected } })
+        #expect(await eventually { deliveries.areSettled(for: [memberA.fingerprint, memberB.fingerprint]) })
 
         await pairings.holdNextSave()
         let removed = AnnexNetworkSnapshot(version: 1, joined: true, members: [memberA], removals: [
@@ -536,6 +543,25 @@ extension CompanionNetworkTests {
         runtime.store.stop()
         await registry.disconnectAll()
     }
+}
+
+/// Counts the network views the runtime has finished applying. Every connect is followed by a read, and a view delivered
+/// while another is being applied is queued: its call returns at once and the first caller gets its error. Tests that
+/// check what one delivery does wait for those reads first.
+@MainActor private final class NetworkDeliveries {
+    private var active = 0
+    private var finished: Set<String> = []
+    init(_ service: CompanionLiveService) {
+        let deliver = service.onNetwork
+        service.onNetwork = { [self] hostID, snapshot in
+            active += 1
+            await deliver?(hostID, snapshot)
+            active -= 1
+            finished.insert(hostID)
+        }
+    }
+    func areSettled(for hostIDs: Set<String>) -> Bool { active == 0 && finished.isSuperset(of: hostIDs) }
+    func reset() { finished = [] }
 }
 
 /// Exercises the actual Runtime pairing completion and mounted AppRoot/Root handoff after a failed restore.
