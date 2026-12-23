@@ -128,7 +128,7 @@ import ClubhouseTransport
             case 1: reference = .file("replacement.html")
             case 2:
                 presenter.statScope = .init(target: CompanionPreviewService.target, sessionID: "replacement",
-                    roots: .init(), epoch: nil, trust: UUID(), context: .init(sessionID: "replacement"))
+                    rules: .init(), epoch: nil, trust: UUID(), context: .init(sessionID: "replacement"))
             case 3: presenter.htmlRevision += 1
             case 4: presenter.usesScopedHTMLKeyRevisions = true
             case 5:
@@ -614,14 +614,14 @@ import ClubhouseTransport
         struct HostView: View {
             let store: CompanionStore
             let target: CompanionTarget
-            let roots: CompanionContentRoots
+            let rules: CompanionFileLinkRules
             let sessionID: String
             let box: ActionBox
             let onExternal: @MainActor (URL) -> Void
             let onRootPreview: @MainActor (CompanionRootContentPreviewRequest) -> Void
             var body: some View {
                 ProbeView(box: box).equatable()
-                    .companionContentPreviews(store: store, target: target, contentRoots: roots, sessionID: sessionID)
+                    .companionContentPreviews(store: store, target: target, fileLinkRules: rules, sessionID: sessionID)
                     .environment(\.openURL, OpenURLAction { url in onExternal(url); return .handled })
                     .environment(\.companionRootContentPreview, CompanionRootContentPreviewAction(
                         open: onRootPreview,
@@ -634,16 +634,16 @@ import ClubhouseTransport
         defer { store.stop() }
         let targetA = CompanionTarget(hostID: "host-a", projectID: "proj-0", agentID: "worker-a")
         let targetB = CompanionTarget(hostID: "host-b", projectID: "proj-1", agentID: "worker-b")
-        let unixRoots = CompanionContentRoots(anyPath: true)
-        let windowsRoots = CompanionContentRoots(windows: true, anyPath: true)
+        let unixRules = CompanionFileLinkRules(anyPath: true)
+        let windowsRules = CompanionFileLinkRules(windows: true, anyPath: true)
         let box = ActionBox()
         var externalLog: [(Int, String)] = []
-        var previewLog: [(Int, CompanionTarget, CompanionContentRoots?, CompanionContentReference)] = []
+        var previewLog: [(Int, CompanionTarget, CompanionFileLinkRules?, CompanionContentReference)] = []
 
         let controller = UIHostingController(rootView: HostView(
-            store: store, target: targetA, roots: windowsRoots, sessionID: "sess-1", box: box,
+            store: store, target: targetA, rules: windowsRules, sessionID: "sess-1", box: box,
             onExternal: { externalLog.append((0, $0.absoluteString)) },
-            onRootPreview: { previewLog.append((0, $0.target, $0.archiveRoots, $0.reference)) }
+            onRootPreview: { previewLog.append((0, $0.target, $0.archiveLinkRules, $0.reference)) }
         ))
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = controller
@@ -652,17 +652,17 @@ import ClubhouseTransport
         controller.view.layoutIfNeeded()
         try? await Task.sleep(for: .milliseconds(100))
 
-        // Under Windows roots, a file:// URL with percent-encoded backslash (%5C) is rejected as a file link.
+        // Under Windows rules, a file:// URL with percent-encoded backslash (%5C) is rejected as a file link.
         let openURLUnderA = try XCTUnwrap(box.openURL)
         let backslashFileLink = try XCTUnwrap(URL(string: "file:///C:/repo%5Cmain.swift"))
         openURLUnderA(backslashFileLink)
-        XCTAssertTrue(previewLog.isEmpty, "Percent-encoded backslash file URL should be rejected under Windows roots")
+        XCTAssertTrue(previewLog.isEmpty, "Percent-encoded backslash file URL should be rejected under Windows rules")
 
-        // Within the same scope (same store, targetA, sessionID), live roots and handler updates apply to the cached openURL.
+        // Within the same scope (same store, targetA, sessionID), live rules and handler updates apply to the cached openURL.
         controller.rootView = HostView(
-            store: store, target: targetA, roots: unixRoots, sessionID: "sess-1", box: box,
+            store: store, target: targetA, rules: unixRules, sessionID: "sess-1", box: box,
             onExternal: { externalLog.append((1, $0.absoluteString)) },
-            onRootPreview: { previewLog.append((1, $0.target, $0.archiveRoots, $0.reference)) }
+            onRootPreview: { previewLog.append((1, $0.target, $0.archiveLinkRules, $0.reference)) }
         )
         controller.view.layoutIfNeeded()
         try? await Task.sleep(for: .milliseconds(100))
@@ -672,16 +672,16 @@ import ClubhouseTransport
         XCTAssertEqual(previewLog.count, 1)
         XCTAssertEqual(previewLog.first?.0, 1)
         XCTAssertEqual(previewLog.first?.1, targetA)
-        XCTAssertEqual(previewLog.first?.2, unixRoots)
+        XCTAssertEqual(previewLog.first?.2, unixRules)
         XCTAssertEqual(previewLog.first?.3, .link("file:///C:/repo%5Cmain.swift"))
         XCTAssertEqual(externalLog.map(\.0), [1])
         XCTAssertEqual(externalLog.map(\.1), ["https://example.com/live"])
 
         // Switching scope to targetB retires A's relay: an action captured under A must do nothing, while a fresh tap under B works.
         controller.rootView = HostView(
-            store: store, target: targetB, roots: unixRoots, sessionID: "sess-1", box: box,
+            store: store, target: targetB, rules: unixRules, sessionID: "sess-1", box: box,
             onExternal: { externalLog.append((2, $0.absoluteString)) },
-            onRootPreview: { previewLog.append((2, $0.target, $0.archiveRoots, $0.reference)) }
+            onRootPreview: { previewLog.append((2, $0.target, $0.archiveLinkRules, $0.reference)) }
         )
         controller.view.layoutIfNeeded()
         try? await Task.sleep(for: .milliseconds(100))
@@ -697,7 +697,7 @@ import ClubhouseTransport
         XCTAssertEqual(previewLog.count, 2)
         XCTAssertEqual(previewLog.last?.0, 2)
         XCTAssertEqual(previewLog.last?.1, targetB)
-        XCTAssertEqual(previewLog.last?.2, unixRoots)
+        XCTAssertEqual(previewLog.last?.2, unixRules)
         XCTAssertEqual(externalLog.map(\.0), [1, 2])
         XCTAssertEqual(externalLog.map(\.1), ["https://example.com/live", "https://example.com/fresh-from-b"])
 
@@ -873,14 +873,14 @@ import ClubhouseTransport
         struct HostView: View {
             let store: CompanionStore
             let target: CompanionTarget
-            let roots: CompanionContentRoots?
+            let rules: CompanionFileLinkRules?
             let sessionID: String?
             let box: ActionBox
             let onExternal: @MainActor (URL) -> Void
             let onRootPreview: @MainActor (CompanionRootContentPreviewRequest) -> Void
             var body: some View {
                 ProbeView(box: box)
-                    .companionContentPreviews(store: store, target: target, contentRoots: roots, sessionID: sessionID)
+                    .companionContentPreviews(store: store, target: target, fileLinkRules: rules, sessionID: sessionID)
                     .environment(\.openURL, OpenURLAction { url in onExternal(url); return .handled })
                     .environment(\.companionRootContentPreview, CompanionRootContentPreviewAction(
                         open: onRootPreview,
@@ -893,14 +893,14 @@ import ClubhouseTransport
         defer { store.stop() }
         let targetA = CompanionTarget(hostID: "host-a", projectID: "proj-a", agentID: "agent-a")
         let targetB = CompanionTarget(hostID: "host-b", projectID: "proj-b", agentID: "agent-b")
-        let rootsA = CompanionContentRoots(windows: true, anyPath: true)
-        let rootsB = CompanionContentRoots(anyPath: true)
+        let rulesA = CompanionFileLinkRules(windows: true, anyPath: true)
+        let rulesB = CompanionFileLinkRules(anyPath: true)
         let box = ActionBox()
         var externalURLs: [URL] = []
         var previews: [CompanionRootContentPreviewRequest] = []
 
         let controller = UIHostingController(rootView: HostView(
-            store: store, target: targetA, roots: rootsA, sessionID: "sess-a", box: box,
+            store: store, target: targetA, rules: rulesA, sessionID: "sess-a", box: box,
             onExternal: { externalURLs.append($0) },
             onRootPreview: { previews.append($0) }
         ))
@@ -917,14 +917,14 @@ import ClubhouseTransport
 
         // Switch modifier from agent A to agent B.
         controller.rootView = HostView(
-            store: store, target: targetB, roots: rootsB, sessionID: "sess-b", box: box,
+            store: store, target: targetB, rules: rulesB, sessionID: "sess-b", box: box,
             onExternal: { externalURLs.append($0) },
             onRootPreview: { previews.append($0) }
         )
         controller.view.layoutIfNeeded()
         try? await Task.sleep(for: .milliseconds(100))
 
-        // Retained presenter and openURL from A must never resolve against B's roots or scope.
+        // Retained presenter and openURL from A must never resolve against B's rules or scope.
         retainedPresenterA.open(.file("Sources/OnlyInA.swift"))
         var acceptedFileA: Bool?
         retainedOpenURLA(try XCTUnwrap(URL(string: "Sources/OnlyInA.swift"))) { acceptedFileA = $0 }
@@ -946,11 +946,11 @@ import ClubhouseTransport
         try? await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(acceptedFileB, true)
         XCTAssertEqual(previews.map(\.target), [targetB, targetB])
-        XCTAssertEqual(previews.map(\.archiveRoots), [rootsB, rootsB])
+        XCTAssertEqual(previews.map(\.archiveLinkRules), [rulesB, rulesB])
 
         // Switching archive session for the same targetB retires the previous session's actions.
         controller.rootView = HostView(
-            store: store, target: targetB, roots: rootsB, sessionID: "sess-b-2", box: box,
+            store: store, target: targetB, rules: rulesB, sessionID: "sess-b-2", box: box,
             onExternal: { externalURLs.append($0) },
             onRootPreview: { previews.append($0) }
         )
@@ -966,7 +966,7 @@ import ClubhouseTransport
 
         // A -> B -> A: switching back to A creates a fresh A relay; old A must remain retired forever.
         controller.rootView = HostView(
-            store: store, target: targetA, roots: rootsA, sessionID: "sess-a", box: box,
+            store: store, target: targetA, rules: rulesA, sessionID: "sess-a", box: box,
             onExternal: { externalURLs.append($0) },
             onRootPreview: { previews.append($0) }
         )
@@ -990,7 +990,7 @@ import ClubhouseTransport
 
         // live(nil) vs archive(nil) via isArchive must create distinct scopes.
         controller.rootView = HostView(
-            store: store, target: targetA, roots: nil, sessionID: nil, box: box,
+            store: store, target: targetA, rules: nil, sessionID: nil, box: box,
             onExternal: { externalURLs.append($0) },
             onRootPreview: { previews.append($0) }
         )
@@ -1000,7 +1000,7 @@ import ClubhouseTransport
         let livePresenter = try XCTUnwrap(box.presenter)
 
         controller.rootView = HostView(
-            store: store, target: targetA, roots: CompanionContentRoots(), sessionID: nil, box: box,
+            store: store, target: targetA, rules: CompanionFileLinkRules(), sessionID: nil, box: box,
             onExternal: { externalURLs.append($0) },
             onRootPreview: { previews.append($0) }
         )
@@ -1020,7 +1020,7 @@ import ClubhouseTransport
         let store2 = CompanionStore(service: CompanionPreviewService())
         defer { store2.stop() }
         controller.rootView = HostView(
-            store: store2, target: targetA, roots: CompanionContentRoots(), sessionID: nil, box: box,
+            store: store2, target: targetA, rules: CompanionFileLinkRules(), sessionID: nil, box: box,
             onExternal: { externalURLs.append($0) },
             onRootPreview: { previews.append($0) }
         )
@@ -1187,8 +1187,8 @@ import ClubhouseTransport
             let relay = CompanionOpenURLRelay(scope: scope)
             relay.update(
                 store: store,
-                archiveRoots: nil,
-                roots: CompanionContentRoots(anyPath: true),
+                archiveLinkRules: nil,
+                rules: CompanionFileLinkRules(anyPath: true),
                 openExternalURL: OpenURLAction { _ in externalHits += 1; return .handled },
                 rootPreview: CompanionRootContentPreviewAction(
                     open: { _ in previewHits += 1 },
@@ -1210,8 +1210,8 @@ import ClubhouseTransport
             let relay = CompanionOpenURLRelay(scope: scope)
             relay.update(
                 store: store,
-                archiveRoots: nil,
-                roots: CompanionContentRoots(anyPath: true),
+                archiveLinkRules: nil,
+                rules: CompanionFileLinkRules(anyPath: true),
                 openExternalURL: OpenURLAction { _ in externalHits += 1; return .handled },
                 rootPreview: nil
             )
@@ -1262,7 +1262,7 @@ import ClubhouseTransport
         ], richContentAvailable: true, canControl: true)
         store.apply(.hosts([host]))
 
-        let roots = CompanionContentRoots(anyPath: true)
+        let rules = CompanionFileLinkRules(anyPath: true)
         let scope = CompanionOpenURLRelay.Scope(
             storeIdentity: ObjectIdentifier(store), target: target, archiveSessionID: nil, isArchive: true
         )
@@ -1270,8 +1270,8 @@ import ClubhouseTransport
         var capturedRequests: [CompanionRootContentPreviewRequest] = []
         relay.update(
             store: store,
-            archiveRoots: roots,
-            roots: roots,
+            archiveLinkRules: rules,
+            rules: rules,
             openExternalURL: OpenURLAction { _ in .handled },
             rootPreview: CompanionRootContentPreviewAction(
                 open: { capturedRequests.append($0) },
@@ -1282,7 +1282,7 @@ import ClubhouseTransport
         let ref = CompanionContentReference.file("/repo/app.swift")
         let sample = CompanionContent(kind: "text", name: "app.swift", mimeType: "text/plain", size: 12, text: "let x = 1\n")
 
-        // 1. Hold a loaded callback across a detailsEpoch reset (e.g. roots refresh / reconnect).
+        // 1. Hold a loaded callback across a detailsEpoch reset (e.g. rules refresh / reconnect).
         XCTAssertTrue(relay.openPreview(ref, expectedScope: scope))
         let staleAfterReset = try XCTUnwrap(capturedRequests.last)
         relay.invalidateDetails()
@@ -1318,8 +1318,8 @@ import ClubhouseTransport
         let retainedRelay = try XCTUnwrap(relayBox?.relay(for: scope))
         retainedRelay.update(
             store: store,
-            archiveRoots: nil,
-            roots: CompanionContentRoots(anyPath: true),
+            archiveLinkRules: nil,
+            rules: CompanionFileLinkRules(anyPath: true),
             openExternalURL: OpenURLAction { _ in externalHits += 1; return .handled },
             rootPreview: CompanionRootContentPreviewAction(
                 open: { _ in previewHits += 1 },

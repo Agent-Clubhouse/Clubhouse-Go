@@ -105,7 +105,7 @@ import Testing
             if let caps = value["capabilities"], caps != .null { projection.updateCapabilities(caps) }
             if let controls = CompanionChatControls(snapshot: value["chatControls"]) { projection.controls = controls }
             projection.applyQueueSnapshot(value)
-            _ = CompanionLiveService.contentRoots(from: value, windows: false)
+            _ = CompanionFileLinkRules.from(snapshot: value, windows: false)
             _ = CompanionChatProjector.status(value["state"]?.string)
         }
     }

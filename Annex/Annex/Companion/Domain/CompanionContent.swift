@@ -163,16 +163,16 @@ nonisolated enum CompanionContentReference: Hashable, Sendable, Identifiable {
     }
     /// Without the desktop's Rich chat content setting every fetch fails, so no link is offered.
     /// Absolute and home-relative paths need any-path.
-    static func offered(_ references: [Self], richContentAvailable: Bool, roots: CompanionContentRoots = .init()) -> [Self] {
-        richContentAvailable ? references.filter { $0.isOffered(roots: roots) } : []
+    static func offered(_ references: [Self], richContentAvailable: Bool, rules: CompanionFileLinkRules = .init()) -> [Self] {
+        richContentAvailable ? references.filter { $0.isOffered(rules: rules) } : []
     }
-    func isOffered(roots: CompanionContentRoots) -> Bool {
-        if let target = markdownLineTarget { return target.reference.isOffered(roots: roots) }
+    func isOffered(rules: CompanionFileLinkRules) -> Bool {
+        if let target = markdownLineTarget { return target.reference.isOffered(rules: rules) }
         switch self {
-        case .link(let href): return Self.linkPaths(href, windows: roots.windows).contains { Self.file($0).isOffered(roots: roots) }
+        case .link(let href): return Self.linkPaths(href, windows: rules.windows).contains { Self.file($0).isOffered(rules: rules) }
         case .file(let path):
-            guard Self.isValidFilePath(path, windows: roots.windows) else { return false }
-            return Self.isInsideAgentFolders(path) || (roots.anyPath && (Self.isAbsolute(path) || Self.isHomeRelative(path)))
+            guard Self.isValidFilePath(path, windows: rules.windows) else { return false }
+            return Self.isInsideAgentFolders(path) || (rules.anyPath && (Self.isAbsolute(path) || Self.isHomeRelative(path)))
         case .image, .localImage: return true
         }
     }
@@ -380,7 +380,7 @@ extension CompanionContentReference {
 
 /// One chat snapshot's content eligibility hints, for either a current or archived conversation.
 /// The desktop still resolves and authorizes every path, symlinks included, and may refuse it.
-nonisolated struct CompanionContentRoots: Hashable, Sendable {
+nonisolated struct CompanionFileLinkRules: Hashable, Sendable {
     /// A Windows desktop (`ptyHost.platform == "win32"`): `/` and `\` are both separators.
     var windows = false
     /// Only literal `contentAnyPath: true` offers absolute and home-relative paths. The desktop leaves it off while Rich chat content is off.

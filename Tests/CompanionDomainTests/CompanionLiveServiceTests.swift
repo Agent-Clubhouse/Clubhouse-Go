@@ -924,12 +924,12 @@ private actor LiveTestTransport: AnnexTransporting {
             "ptyHost": .object(["platform": .string("win32")])
         ]))))
         // The snapshot frame is handled asynchronously; reload until it has been seen.
-        try await waitUntil { await store.load(target, force: true); return store.contentRoots(for: target).windows }
-        #expect(store.contentRoots(for: target) == .init(windows: true, anyPath: true))
+        try await waitUntil { await store.load(target, force: true); return store.fileLinkRules(for: target).windows }
+        #expect(store.fileLinkRules(for: target) == .init(windows: true, anyPath: true))
         // Rich chat content turned off: relative paths only.
         await transport.setHistory(snapshot("session", text: "Hi"))
         await store.load(target, force: true)
-        #expect(!store.contentRoots(for: target).anyPath)
+        #expect(!store.fileLinkRules(for: target).anyPath)
         store.stop()
     }
 

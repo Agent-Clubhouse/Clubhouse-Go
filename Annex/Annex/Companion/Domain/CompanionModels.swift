@@ -1042,7 +1042,7 @@ struct CompanionHistory: Sendable {
     var lastSequence: Int?
     var sessionID: String?
     /// This chat snapshot's strict `contentAnyPath` hint; conservative defaults on omission.
-    var contentRoots = CompanionContentRoots()
+    var fileLinkRules = CompanionFileLinkRules()
     /// What the agent can do now that its chat is read (such as Wake), as the next hosts update will also say.
     /// The store applies it at once, so an action right after loading doesn't depend on when that update lands.
     var capabilities: CompanionCapabilities?

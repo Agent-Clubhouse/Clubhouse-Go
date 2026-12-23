@@ -17,7 +17,7 @@ import Testing
     func completedWriteRechecksAnEarlierMissingPathOnItsLaterMention(_ toolName: String) async throws {
         let (store, service, target) = await fixture()
         let path = "/Volumes/Sample/Workspace/.clubhouse/agents/Sample-Helper/sample-page.html"
-        service.roots = .init(anyPath: true)
+        service.rules = .init(anyPath: true)
         await store.load(target, force: true)
         let scope = try #require(store.fileStatScope(for: target))
         var write = CompanionTool(id: "write", name: toolName, summary: "Create sample page", output: nil, state: .running,
@@ -360,7 +360,7 @@ import Testing
         store.shutdown()
     }
 
-    @Test(arguments: ["removal", "pairing", "epoch", "roots", "session"])
+    @Test(arguments: ["removal", "pairing", "epoch", "rules", "session"])
     func trustChangesInvalidateConfirmedAndInflightResults(_ change: String) async throws {
         let (store, service, target) = await fixture()
         let old = try #require(store.fileStatScope(for: target))
@@ -377,7 +377,7 @@ import Testing
         case "epoch":
             var hosts = store.hosts; hosts[0].controlEpoch = "new-epoch"
             store.apply(.hosts(hosts))
-        case "roots": service.roots = .init(); await store.load(target, force: true)
+        case "rules": service.rules = .init(); await store.load(target, force: true)
         default: service.sessionID = "different-session"; await store.load(target, force: true)
         }
         service.reply?.resume(returning: ["late.md"]); service.reply = nil
@@ -396,14 +396,14 @@ import Testing
 
     @Test func archivedScopesAreSeparateAndBounded() async throws {
         let (store, _, target) = await fixture()
-        let first = try #require(store.fileStatScope(for: target, roots: .init(anyPath: true), sessionID: "a"))
+        let first = try #require(store.fileStatScope(for: target, rules: .init(anyPath: true), sessionID: "a"))
         await store.requestFileStats(["sample.md"], in: first)
-        let otherRoots = try #require(store.fileStatScope(for: target, roots: .init(windows: true, anyPath: true), sessionID: "a"))
-        let otherSession = try #require(store.fileStatScope(for: target, roots: .init(anyPath: true), sessionID: "b"))
-        #expect(store.confirmedFilePaths(in: otherRoots).isEmpty)
+        let otherRules = try #require(store.fileStatScope(for: target, rules: .init(windows: true, anyPath: true), sessionID: "a"))
+        let otherSession = try #require(store.fileStatScope(for: target, rules: .init(anyPath: true), sessionID: "b"))
+        #expect(store.confirmedFilePaths(in: otherRules).isEmpty)
         #expect(store.confirmedFilePaths(in: otherSession).isEmpty)
         for n in 0..<9 {
-            let scope = try #require(store.fileStatScope(for: target, roots: .init(), sessionID: "archive\(n)"))
+            let scope = try #require(store.fileStatScope(for: target, rules: .init(), sessionID: "archive\(n)"))
             await store.requestFileStats(["sample.md"], in: scope)
         }
         #expect(store.confirmedFilePaths(in: first).isEmpty) // global scope budget is eight
@@ -479,7 +479,7 @@ import Testing
 }
 
 @MainActor private final class StatService: CompanionService {
-    var roots = CompanionContentRoots()
+    var rules = CompanionFileLinkRules()
     var sessionID = "sample-session"
     var items: [CompanionTimelineItem] = []
     var requests: [[String]] = []
@@ -487,7 +487,7 @@ import Testing
     var missingPaths = Set<String>()
     var reply: CheckedContinuation<Set<String>, Never>?
     func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
-    func history(for target: CompanionTarget) async throws -> CompanionHistory { .init(items: items, sessionID: sessionID, contentRoots: roots) }
+    func history(for target: CompanionTarget) async throws -> CompanionHistory { .init(items: items, sessionID: sessionID, fileLinkRules: rules) }
     func statFiles(_ paths: [String], target: CompanionTarget) async throws -> Set<String> {
         requests.append(paths)
         if suspended { return await withCheckedContinuation { reply = $0 } }
