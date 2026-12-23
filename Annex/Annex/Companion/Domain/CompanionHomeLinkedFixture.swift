@@ -35,8 +35,7 @@ enum CompanionHomeLinkedFixture {
             var host = CompanionHost(id: hostID, name: names[index], endpoint: "", connection: index == 3 ? .offline : .connected,
                 projects: [.init(id: "project", name: "Clubhouse", agents: agents)])
             host.hasLoadedCatalog = true
-            host.canSpawn = true
-            host.canLinkProjects = true
+            host.canControl = true
             hosts.append(host)
         }
         let links = AnnexProjectLinks(projectLinks: [.init(id: "combined-home", projects: hosts.map {

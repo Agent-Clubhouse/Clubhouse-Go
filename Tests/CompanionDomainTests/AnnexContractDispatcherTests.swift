@@ -21,7 +21,6 @@ import Testing
 
     @Test func capabilitiesAdvertiseTheDispatcher() throws {
         let caps = try ContractFixtures.body("capabilities.json").decode(AnnexCapabilities.self)
-        #expect(caps.supportsDispatcher && caps.supportsDispatcherToggle)
         #expect(caps.dispatcher?.projectID == CompanionDispatcher.defaultProjectID && caps.dispatcher?.newLayout == true)
         #expect(caps.dispatcher?.enabled == false, "The fixture desktop has it off")
         #expect(try ContractFixtures.json("snapshot.json")["frame"]?["payload"]?["dispatcher"] == .null, "Off: the snapshot's dispatcher is null")

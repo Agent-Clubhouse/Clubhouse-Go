@@ -447,20 +447,4 @@ private func settingsBody(context: AnnexJSON?, model: String = "model-a", provid
         #expect(await harness.transport.executed.allSatisfy { $0.type == "agent.update" })
     }
 
-    @Test func contextWritesRequireAnAdvertisedV1Capability() async throws {
-        let harness = try await start()
-        defer { harness.stop() }
-        #expect(harness.host?.canSetContextWindow == true)
-        for feature in [AnnexJSON.null, .object(["version": .string("1")]), .object(["version": .integer(0)]), .object(["version": .integer(2)])] {
-            await harness.transport.setFeature("contextWindow", feature)
-            try await harness.refreshCatalog()
-            #expect(harness.host?.canSetContextWindow == false)
-            for change in [CompanionSettingsChange(contextWindow: .clear), .init(contextWindow: .set("large"))] {
-                #expect(await serviceErrorKind {
-                    _ = try await harness.service.updateSettings(change, target: harness.target, clientCommandID: "gated")
-                } == .unavailable)
-            }
-        }
-        #expect(await harness.transport.executed.isEmpty)
-    }
 }

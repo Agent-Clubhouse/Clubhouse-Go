@@ -43,15 +43,6 @@ import Testing
 
     // MARK: Decoding
 
-    @Test func capabilitiesGateTheSettingsOnTheRouteAndItsFourCommands() throws {
-        let caps = try ContractFixtures.body("capabilities.json").decode(AnnexCapabilities.self)
-        #expect(caps.supportsDispatcherSettings)
-        #expect(caps.dispatcher?.settings == .init(version: 1, path: "/api/v1/mobile/dispatcher/settings"))
-        var raw = try ContractFixtures.body("capabilities.json")
-        if case .object(var document) = raw { document["commands"] = .array(caps.commands.filter { $0 != "dispatcher.forgetEverything" }.map(AnnexJSON.string)); raw = .object(document) }
-        #expect(try raw.decode(AnnexCapabilities.self).supportsDispatcherSettings == false, "Every command is needed")
-    }
-
     @Test func theRouteDecodesOnAndWithModelsChosenByHand() throws {
         let on = try CompanionDispatcherSettings(json: try ContractFixtures.body("dispatcher-settings.json", "on"))
         #expect(on.agentID == "durable_dispatcher")

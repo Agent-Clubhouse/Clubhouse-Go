@@ -20,7 +20,7 @@ import Testing
             await service.register(.init(host: host, alias: "Desktop \(index)", transport: transport))
             transports.append(transport)
         }
-        try await waitUntil { store.hosts.count == 2 && store.hosts.allSatisfy { $0.connection.canOperate && $0.canLinkProjects } }
+        try await waitUntil { store.hosts.count == 2 && store.hosts.allSatisfy { $0.connection.canOperate && $0.canControl } }
         guard case .object(var snapshot)? = try ContractFixtures.json("snapshot.json")["frame"],
               case .object(var payload)? = snapshot["payload"] else { throw AnnexTransportError.malformedResponse }
         payload["projectLinks"] = fixture["snapshot"]?["projectLinks"]
@@ -50,8 +50,6 @@ import Testing
 @Suite @MainActor struct AnnexContractLinkedProjectStateTests {
     @Test func linkedSnapshotReceiptAndPeerPushDecodeThroughTheLiveService() async throws {
         let fixture = try ContractFixtures.json("linked-project-state.json")
-        let caps = try ContractFixtures.body("capabilities.json").decode(AnnexCapabilities.self)
-        #expect(caps.supportsLinkedProjectState && caps.projectState?.version == 1)
         let original = try #require(CompanionProjectState.map(from: fixture["snapshot"]?["projectState"]))
         #expect(original["proj_docs"]?.linked == true && original["proj_docs"]?.idle == true)
         let receipt = try #require(fixture["pinned"]?["request"]?["body"]).decode(AnnexCommandReceipt.self)
@@ -63,7 +61,7 @@ import Testing
             await transport.setFeature("linkedProjectState", .object(["version": .integer(1)]))
         }
         defer { harness.stop() }
-        #expect(harness.host?.canSyncLinkedProjectState == true)
+        #expect(harness.host?.canControl == true)
         let frame = try #require(fixture["changedOnAnotherComputer"]?["frame"]).decode(AnnexEnvelope.self)
         #expect(frame.type == "snapshot" && frame.seq == nil && frame.replayed == nil)
         // The synthetic transport emits the exact top-level frame, with no REST read or replay path.

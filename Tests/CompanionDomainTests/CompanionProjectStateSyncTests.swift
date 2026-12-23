@@ -41,7 +41,7 @@ private let now = Date(timeIntervalSince1970: 1_800_000_000)
 private func host(sync: Bool = true, state: [String: CompanionProjectState]? = [:], connection: CompanionConnection = .connected) -> CompanionHost {
     var host = CompanionHost(id: "mac", name: "MacBook", endpoint: "", connection: connection,
                              projects: ["a", "b", "c"].map { .init(id: $0, name: $0, agents: []) })
-    host.canSyncProjectState = sync
+    host.canControl = sync
     host.projectState = state
     return host
 }
@@ -198,15 +198,13 @@ struct CompanionSharedLayoutTests {
 
 @MainActor struct CompanionLinkedProjectStateTests {
     private func hosts(firstConnection: CompanionConnection = .connected, secondConnection: CompanionConnection = .connected,
-                       shared: Bool = true, state: CompanionProjectState = .init(linked: true)) -> [CompanionHost] {
+                       state: CompanionProjectState = .init(linked: true)) -> [CompanionHost] {
         let references: [AnnexProjectLinks.Reference] = ["first", "second"].map { .init(machine: $0, projectId: "copy") }
         return [firstConnection, secondConnection].enumerated().map { index, connection in
             var h = CompanionHost(id: index == 0 ? "first" : "second", name: index == 0 ? "Studio" : "Laptop",
                                   endpoint: "", connection: connection, projects: [.init(id: "copy", name: "Project", agents: [])])
-            h.canLinkProjects = true
+            h.canControl = true
             h.projectLinks = .init(projectLinks: [.init(id: "linked-identity", projects: references)])
-            h.canSyncProjectState = true
-            h.canSyncLinkedProjectState = shared
             h.projectState = ["copy": state]
             return h
         }
@@ -231,8 +229,8 @@ struct CompanionSharedLayoutTests {
         // undo that decision by unioning another replica or applying remembered renderer preferences.
     }
 
-    @Test func oldHostsKeepPerCopyValuesAndLocalFallback() {
-        var h = hosts(shared: false)
+    @Test func unlinkedCopiesKeepPerCopyValuesAndLocalFallback() {
+        var h = hosts(state: .init())
         h[1].projectState?["copy"] = .init(pinned: true)
         #expect(layout(store(h)).projects.first?.isPinned == true)
         for i in h.indices { h[i].projectState = nil }
@@ -283,9 +281,9 @@ struct CompanionSharedLayoutTests {
         #expect(store.hosts.allSatisfy { $0.projectState?["copy"]?.lastActivity == now })
     }
 
-    @Test func mixedVersionGroupNeverSendsToTheOnlyConnectedOldHost() async throws {
+    @Test func aGroupNeverSendsToAConnectedCopyThatIsNotLinked() async throws {
         let service = ProjectStateService(); var h = hosts(firstConnection: .offline)
-        h[1].canSyncLinkedProjectState = false; h[1].projectState?["copy"] = .init()
+        h[1].projectState?["copy"] = .init()
         let store = store(h, service: service); let entry = try #require(store.projectEntries.first)
         #expect(store.linkedProjectState(entry) != nil && !store.canChangeLinkedProjectState(entry))
         #expect(store.linkedProjectStateConnectionHint(entry) == "Connect Studio for shared changes.")
@@ -471,7 +469,7 @@ struct CompanionSharedLayoutTests {
         #expect(current.members.first?.host.connection == .offline)
         await store.setLinkedProject(captured, pinned: true)
         #expect(service.targets == [.init(hostID: "synthetic-host-1", projectID: "project-0")])
-        hosts[1].canSyncLinkedProjectState = false
+        hosts[1].canControl = false
         store.apply(.hosts(hosts))
         await store.setLinkedProject(captured, inactive: true)
         #expect(service.targets.count == 1, "A stale enabled menu cannot bypass revoked capability")

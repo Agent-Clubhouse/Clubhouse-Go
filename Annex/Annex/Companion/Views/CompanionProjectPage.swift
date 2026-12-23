@@ -180,7 +180,7 @@ struct CompanionProjectPage: View {
             Label("New agent", systemImage: "plus").frame(maxWidth: .infinity)
         }
         .buttonStyle(.borderedProminent).companionProminentLabel()
-        .disabled(!members.contains { $0.host.connection.canOperate && $0.host.canSpawn })
+        .disabled(!members.contains { $0.host.connection.canOperate && $0.host.canControl })
         .accessibilityIdentifier("project-new-agent")
         if members.contains(where: { terminal?.availability(.project($0.id)).isShown == true }) {
             Button {

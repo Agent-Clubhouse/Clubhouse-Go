@@ -34,13 +34,6 @@ private let quickCommands = ["chat.send", "quick.dismiss", "quick.clear"]
     #expect(keys(value) == envelope.union(["projectId"]))
 }
 
-@Test func finishedQuickAgentsNeedTheFeatureAndBothCommands() throws {
-    #expect(try capabilities(commands: quickCommands).supportsFinishedQuickAgents)
-    #expect(try !capabilities(commands: quickCommands, feature: nil).supportsFinishedQuickAgents, "An older desktop keeps the list on the phone")
-    #expect(try !capabilities(commands: quickCommands, feature: #"{"version":0}"#).supportsFinishedQuickAgents)
-    #expect(try !capabilities(commands: ["chat.send", "quick.dismiss"]).supportsFinishedQuickAgents, "Both commands are needed")
-}
-
 @Test func finishedQuickCommandsAreMeasuredTogether() {
     #expect(AnnexCommand(epoch: "e", kind: .dismissFinishedQuick(projectID: "p", agentID: "a")).diagnosticOperation == .finishedQuick)
     #expect(AnnexCommand(epoch: "e", kind: .clearFinishedQuick(projectID: "p")).diagnosticOperation == .finishedQuick)

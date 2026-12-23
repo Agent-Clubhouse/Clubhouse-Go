@@ -390,24 +390,24 @@ public actor AnnexTransport: AnnexTransporting {
                 if refreshQuota { query.append(.init(name: "refreshQuota", value: "true")) }
             case .dispatcherSettings: path = ["api", "v1", "mobile", "dispatcher", "settings"]
             case .handoffs(let agent, let cursor, let epoch):
-                guard capabilities?.supportsHandoffs == true, capabilities?.epoch == epoch else { throw AnnexTransportError.unsupportedCapability("handoffs") }
+                guard capabilities?.controlAvailable == true, capabilities?.epoch == epoch else { throw AnnexTransportError.unsupportedCapability("handoffs") }
                 path = ["api", "v1", "mobile", "agents", agent, "handoffs"]
                 if let cursor {
                     guard !cursor.isEmpty, cursor.utf16.count <= 4096 else { throw AnnexTransportError.invalidEndpoint }
                     query = [.init(name: "cursor", value: cursor)]
                 }
             case .handoffTargets(let agent, let id, let epoch):
-                guard capabilities?.supportsHandoffs == true, capabilities?.epoch == epoch else { throw AnnexTransportError.unsupportedCapability("handoffs") }
+                guard capabilities?.controlAvailable == true, capabilities?.epoch == epoch else { throw AnnexTransportError.unsupportedCapability("handoffs") }
                 path = ["api", "v1", "mobile", "agents", agent, "handoff-targets"]
                 if let id {
                     guard AnnexHandoffIntent.validID(id) else { throw AnnexTransportError.invalidEndpoint }
                     query = [.init(name: "id", value: id)]
                 }
             case .groupRoles(let group, let epoch):
-                guard capabilities?.supportsGroupRoles == true, capabilities?.epoch == epoch else { throw AnnexTransportError.unsupportedCapability("groupRoles") }
+                guard capabilities?.controlAvailable == true, capabilities?.epoch == epoch else { throw AnnexTransportError.unsupportedCapability("groupRoles") }
                 path = ["api", "v1", "group-projects", group, "roles"]
             case .groupRoleOutcome(let group, let operation, let epoch):
-                guard capabilities?.supportsGroupRoles == true, capabilities?.epoch == epoch else { throw AnnexTransportError.unsupportedCapability("groupRoles") }
+                guard capabilities?.controlAvailable == true, capabilities?.epoch == epoch else { throw AnnexTransportError.unsupportedCapability("groupRoles") }
                 guard AnnexGroupRoleChange.validOperationID(operation) else { throw AnnexTransportError.invalidEndpoint }
                 path = ["api", "v1", "group-projects", group, "roles", "operations", operation]
             case .gitStatus(let project): path = ["api", "v1", "projects", project, "git", "info"]
@@ -510,11 +510,11 @@ public actor AnnexTransport: AnnexTransporting {
     public func submitGroupRole(_ change: AnnexGroupRoleChange, epoch: String) async throws {
         try await telemetry.measure(.command) {
             let requestedGeneration = generation
-            guard capabilities?.supportsGroupRoles == true, capabilities?.epoch == epoch else { throw AnnexTransportError.unsupportedCapability("groupRoles") }
+            guard capabilities?.controlAvailable == true, capabilities?.epoch == epoch else { throw AnnexTransportError.unsupportedCapability("groupRoles") }
             let data = try JSONEncoder().encode(change.json)
             guard data.count <= 4096 else { throw AnnexTransportError.commandTooLarge }
             var request = try await authorizedRequest(path: ["api", "v1", "group-projects", change.groupID, "roles"])
-            guard generation == requestedGeneration, capabilities?.epoch == epoch, capabilities?.supportsGroupRoles == true else { throw AnnexTransportError.disconnected }
+            guard generation == requestedGeneration, capabilities?.epoch == epoch, capabilities?.controlAvailable == true else { throw AnnexTransportError.disconnected }
             try Task.checkCancellation()
             request.httpMethod = "POST"; request.httpBody = data
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -570,9 +570,7 @@ public actor AnnexTransport: AnnexTransporting {
             }
             switch command.kind {
             case .groupCreate:
-                guard capabilities.supportsGroupCreate else { throw AnnexTransportError.unsupportedCapability("groupCreate") }
-            case .handoff:
-                guard capabilities.supportsHandoffs else { throw AnnexTransportError.unsupportedCapability("handoffs") }
+                guard capabilities.supportsCommandReceipts else { throw AnnexTransportError.unsupportedCapability("commandReceipts") }
             case .providerPreviewV2, .providerChangeV2:
                 guard capabilities.supportsProviderApplyV2 else { throw AnnexTransportError.unsupportedCapability("providerControlV2") }
             case .providerStartV2:
@@ -580,9 +578,6 @@ public actor AnnexTransport: AnnexTransporting {
             case .update(let update) where update.sandbox != nil || update.approvalPolicy != nil:
                 guard capabilities.supportsCommandReceipts else { throw AnnexTransportError.unsupportedCapability("commandReceipts") }
             default: break
-            }
-            if case .create(let create) = command.kind, create.isManaged, !capabilities.supportsManagedCreate {
-                throw AnnexTransportError.unsupportedCapability("managedCreate")
             }
             if case .permission(let agent, let session, let request, _, let digest?) = command.kind {
                 guard capabilities.supportsFullEvents, let review = fullEventReviews[digest], review.agent == agent, review.session == session,
@@ -835,7 +830,7 @@ public actor AnnexTransport: AnnexTransporting {
     /// 404 `request_not_found`, 409 `incomplete_representation`; 403 reads as `forbidden`.
     public func respondToHelperPermission(agentID: String, requestID: String, allow: Bool) async throws {
         try await telemetry.measure(.permission) {
-            guard let capabilities, capabilities.controlAvailable == true, capabilities.supportsDispatcherHelpers else {
+            guard let capabilities, capabilities.controlAvailable == true else {
                 throw AnnexTransportError.unsupportedCapability("dispatcherHelpers")
             }
             guard !agentID.isEmpty, !requestID.isEmpty, requestID.utf16.count <= 256 else { throw AnnexTransportError.invalidEndpoint }

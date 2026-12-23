@@ -1,58 +1,5 @@
 import Foundation
 
-nonisolated public struct AnnexHandoffCapability: Decodable, Sendable {
-    public let version: Int
-    public let capability: String
-    public let enabled: Bool
-    public let listPath: String
-    public let targetsPath: String
-    public let commandPath: String
-    public let commands: [String]
-    public let pageSize: Int
-    public let refresh: String
-    public let targetsAdvisory: Bool
-    public var isSupported: Bool {
-        version == 1 && capability == "mobile-handoffs-v1" && enabled &&
-        listPath == "/api/v1/mobile/agents/{agentId}/handoffs" &&
-        targetsPath == "/api/v1/mobile/agents/{agentId}/handoff-targets" &&
-        commandPath == "/api/v1/mobile/commands" && pageSize == 50 && refresh == "poll" && targetsAdvisory &&
-        ["handoff.offer", "handoff.respond", "handoff.cancel"].allSatisfy(commands.contains)
-    }
-}
-
-nonisolated public struct AnnexGroupCreateCapability: Decodable, Sendable {
-    public let version: Int
-    public let capability: String
-    public let command: String
-    public let submitPath: String
-    public let outcomePath: String
-    public let pairedDesktopOnly: Bool
-    public let resultOnGetOnly: Bool
-    public var isSupported: Bool {
-        version == 1 && capability == "human-group-create-v1" && command == "group.create" &&
-        submitPath == "/api/v1/mobile/commands?receiptVersion=1" &&
-        outcomePath == "/api/v1/mobile/command-receipt?epoch={epoch}&commandId={commandId}" &&
-        pairedDesktopOnly && resultOnGetOnly
-    }
-}
-
-nonisolated public struct AnnexGroupRolesCapability: Decodable, Sendable {
-    public let version: Int
-    public let capability: String
-    public let path: String
-    public let outcomePath: String
-    public let methods: [String]
-    public let outcomeMethod: String
-    public let phoneAllowed: Bool
-    public let localDesktopOnly: Bool
-    public var isSupported: Bool {
-        version == 1 && capability == "human-group-roles-v1" && phoneAllowed && localDesktopOnly &&
-        path == "/api/v1/group-projects/{groupProjectId}/roles" &&
-        outcomePath == "/api/v1/group-projects/{groupProjectId}/roles/operations/{operation}" &&
-        Set(methods) == ["GET", "POST"] && outcomeMethod == "GET"
-    }
-}
-
 nonisolated public struct AnnexGroupCreate: Sendable, Equatable {
     public enum Reach: String, Sendable { case local, network }
     public let name: String

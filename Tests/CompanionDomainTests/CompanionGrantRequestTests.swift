@@ -52,7 +52,7 @@ private func ask(_ id: String = "grant_ask", at seconds: TimeInterval = 60) -> C
     let service = GrantService()
     let store = CompanionStore(service: service)
     var host = CompanionHost(id: "mac", name: "MacBook", endpoint: "", connection: connection, projects: [.init(id: "p1", name: "P1", agents: agents)])
-    host.canAnswerGrantRequests = capable
+    host.canControl = capable
     host.grantRequests = requests
     if let dispatcher { host.dispatcher = .init(enabled: true, agent: dispatcher) }
     store.apply(.hosts([host]))
@@ -351,7 +351,7 @@ private func ask(_ id: String = "grant_ask", at seconds: TimeInterval = 60) -> C
         request.update = .init(version: "1.1.0", workingAgents: [])
         let (store, service) = makeStore([request])
         var host = store.hosts[0]
-        host.canUpdateApp = true
+        host.canControl = true
         store.apply(.hosts([host]))
         let chatRow = try #require(store.grantRequests(for: request.agentTarget).first)
         await store.answer(chatRow, with: .allowOnce)
@@ -491,7 +491,7 @@ private final class GrantTransport: AnnexTransporting, @unchecked Sendable {
         let store = CompanionStore(service: service)
         store.start()
         await service.register(.init(host: host, alias: "Studio Mac", transport: transport))
-        try await waitUntil { store.hosts.first?.connection == .connected && store.hosts.first?.canAnswerGrantRequests == true }
+        try await waitUntil { store.hosts.first?.connection == .connected && store.hosts.first?.canControl == true }
         try transport.emit(try snapshot())
         try await waitUntil { store.hosts.first?.grantRequests.count == 2 }
         return (service, store, transport)

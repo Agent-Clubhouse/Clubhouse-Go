@@ -335,39 +335,6 @@ struct CompanionChatControlsPresentationTests {
     }
 }
 
-struct CompanionChatControlsGatingTests {
-    private func caps(_ commands: [String], _ extra: String) throws -> AnnexCapabilities {
-        let list = commands.map { "\"\($0)\"" }.joined(separator: ",")
-        return try json(#"{"version":1,"epoch":"e","controlAuth":"mtls-pinned-client","client":{"version":"0.43.0"},"controlAvailable":true,"commands":[\#(list)],"idempotency":{"scope":"peer-and-epoch","maxEntries":1,"ttlMs":1}\#(extra)}"#)
-            .decode(AnnexCapabilities.self)
-    }
-    private let controls = CompanionChatControls(model: "opus", level: .ask, models: [.init(id: "opus", label: "Opus")], efforts: ["low"],
-                                                 liveLevels: [.plan, .ask, .fullAccess], modelSwitch: .live, effortSwitch: .live)
-
-    @Test func olderDesktopsGetNoControls() throws {
-        let older = try caps(["chat.send", "chat.permission"], "")
-        #expect(CompanionLiveService.chatControls(controls, live: true, capabilities: older) == nil)
-        #expect(CompanionLiveService.chatControls(controls, live: true, capabilities: nil) == nil)
-    }
-
-    @Test func currentDesktopsGetThemWhileTheSessionIsLive() throws {
-        let current = try caps(["chat.send", "chat.setModel", "chat.setLevel"], #","chatControls":{"version":1}"#)
-        #expect(CompanionLiveService.chatControls(controls, live: true, capabilities: current) == controls)
-        #expect(CompanionLiveService.chatControls(controls, live: false, capabilities: current) == nil, "A sleeping agent has none")
-    }
-
-    @Test func eachMenuNeedsItsOwnCommand() throws {
-        let levelOnly = try #require(CompanionLiveService.chatControls(controls, live: true,
-                                     capabilities: try caps(["chat.setLevel"], #","chatControls":{"version":1}"#)))
-        #expect(!levelOnly.showsModelMenu && !levelOnly.showsEffortMenu && levelOnly.canChangeLevel)
-        let modelOnly = try #require(CompanionLiveService.chatControls(controls, live: true,
-                                     capabilities: try caps(["chat.setModel"], #","chatControls":{"version":1}"#)))
-        #expect(modelOnly.showsModelMenu && !modelOnly.canChangeLevel)
-        #expect(modelOnly.levels == [.ask], "The current level still shows")
-    }
-}
-
-
 /// The store's side: what it sends, and what it refuses before sending.
 @MainActor private final class ControlsService: CompanionService {
     var models: [(String, CompanionEffortChoice?)] = []
@@ -402,7 +369,7 @@ struct CompanionChatControlsGatingTests {
         let store = CompanionStore(service: service)
         store.apply(.hosts([.init(id: "h", name: "Desk", endpoint: "d", connection: .connected, projects: [
             .init(id: "p", name: "P", agents: [.init(id: target, name: "A", subtitle: "", status: .idle, capabilities: [.chat, .approve], chatControls: controls)])
-        ], canAnswerPersistentApprovals: persistent)]))
+        ], canControl: persistent)]))
         return store
     }
 

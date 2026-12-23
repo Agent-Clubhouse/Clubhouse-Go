@@ -82,34 +82,6 @@ private let envelope: Set<String> = ["version", "commandId", "epoch", "type"]
     #expect(throws: AnnexTransportError.malformedResponse) { try decoded(.update(.init(agentID: "a", access: ""))) }
 }
 
-@Test func savedAccessCapabilityRequiresVersionOne() throws {
-    for (extra, supported) in [("", false), (#","access":{"version":0}"#, false), (#","access":{"version":1}"#, true)] {
-        let caps = try JSONDecoder().decode(AnnexCapabilities.self, from: Data(capabilities(commands: [], extra: extra).utf8))
-        #expect(caps.supportsAccess == supported)
-    }
-}
-
-
-@Test func durableFeaturesNeedTheCommandAndVersionOne() throws {
-    func caps(_ json: String) throws -> AnnexCapabilities { try JSONDecoder().decode(AnnexCapabilities.self, from: Data(json.utf8)) }
-    let current = try caps(capabilities(commands: ["agent.spawn", "agent.create", "agent.update"], extra: durableFeatures))
-    #expect(current.supportsAgentCreate && current.supportsAgentSettings)
-    #expect(current.createOptions == .init(version: 1, path: "/api/v1/mobile/projects/{projectId}/create-options"))
-
-    let older = try caps(capabilities(commands: ["agent.spawn"]))
-    #expect(!older.supportsAgentCreate && !older.supportsAgentSettings)
-
-    let routesOnly = try caps(capabilities(commands: ["agent.spawn"], extra: durableFeatures))
-    #expect(!routesOnly.supportsAgentCreate && !routesOnly.supportsAgentSettings)
-
-    let commandsOnly = try caps(capabilities(commands: ["agent.create", "agent.update"]))
-    #expect(!commandsOnly.supportsAgentCreate && !commandsOnly.supportsAgentSettings)
-
-    let versionZero = try caps(capabilities(commands: ["agent.create", "agent.update"],
-                                            extra: #","createOptions":{"version":0},"agentSettings":{"version":0}"#))
-    #expect(!versionZero.supportsAgentCreate && !versionZero.supportsAgentSettings)
-}
-
 @Test func createOptionsAndSettingsUseFixedRoutesWithEncodedIDs() async throws {
     let io = RouteIO(["{}", "{}"])
     let transport = try await transport(io)
@@ -175,19 +147,6 @@ private let envelope: Set<String> = ["version", "commandId", "epoch", "type"]
     #expect(try decoded(.create(.init(projectID: "p", name: "n", color: "indigo")))["orchestration"] == nil)
 }
 
-@Test func orchestrationNeedsAgentUpdateAndVersionOne() throws {
-    func caps(_ json: String) throws -> AnnexCapabilities { try JSONDecoder().decode(AnnexCapabilities.self, from: Data(json.utf8)) }
-    let commands = ["agent.create", "agent.update"]
-    #expect(try caps(capabilities(commands: commands, extra: durableFeatures + #","orchestration":{"version":1}"#)).supportsOrchestration)
-    #expect(try !caps(capabilities(commands: commands, extra: durableFeatures)).supportsOrchestration, "A desktop without the block has no orchestration")
-    #expect(try !caps(capabilities(commands: ["agent.spawn"], extra: #","orchestration":{"version":1}"#)).supportsOrchestration, "It needs agent.update")
-    #expect(try !caps(capabilities(commands: commands, extra: #","orchestration":{"version":0}"#)).supportsOrchestration)
-    let malformed = try caps(capabilities(commands: commands, extra: #","orchestration":"yes""#))
-    #expect(!malformed.supportsOrchestration && malformed.orchestration == nil, "A malformed block reads as absent, not a failed document")
-    let future = try caps(capabilities(commands: commands, extra: #","orchestration":{"version":2,"extra":true}"#))
-    #expect(future.supportsOrchestration, "Unknown fields are ignored")
-}
-
 @Test func clearAllSendsNullOnUpdateAndNothingOnCreate() throws {
     let update = try decoded(.update(.init(agentID: "a1", orchestration: .clearAll)))
     #expect(update["orchestration"] == .null)
@@ -207,27 +166,6 @@ private let envelope: Set<String> = ["version", "commandId", "epoch", "type"]
     }
     let plain = try decoded(.create(.init(projectID: "p", name: "n", color: "indigo", useWorktree: false, managedSelection: .plain)))
     #expect(plain["managed"] == .bool(false) && plain["useWorktree"] == .bool(false))
-}
-
-@Test func managedCapabilityIsAdditiveAndRequiresDurableCreation() throws {
-    for (extra, supported) in [("", false), (#","managedCreate":{"version":0}"#, false),
-                               (#","managedCreate":{"version":1}"#, true), (#","managedCreate":"yes""#, false)] {
-        let caps = try JSONDecoder().decode(AnnexCapabilities.self, from: Data(capabilities(commands: ["agent.create"], extra: durableFeatures + extra).utf8))
-        #expect(caps.supportsManagedCreate == supported)
-        #expect(caps.supportsAgentCreate, "Plain creation remains available")
-    }
-    let missingCreate = try JSONDecoder().decode(AnnexCapabilities.self, from: Data(capabilities(commands: [], extra: #","managedCreate":{"version":1}"#).utf8))
-    #expect(!missingCreate.supportsManagedCreate)
-}
-
-@Test func managedCreateIsRefusedLocallyWithoutTheCapability() async throws {
-    let io = RouteIO([capabilities(commands: ["agent.create"], extra: durableFeatures)])
-    let transport = try await transport(io)
-    _ = try await transport.read(.capabilities)
-    await #expect(throws: AnnexTransportError.unsupportedCapability("managedCreate")) {
-        try await transport.execute(AnnexCommand(epoch: "epoch1", kind: .create(.init(projectID: "p", name: "n", color: "indigo", managedSelection: .blank))))
-    }
-    #expect(await io.requests.count == 1)
 }
 
 @Test func allThirtySevenCreateFixtureReceiptsDecode() throws {

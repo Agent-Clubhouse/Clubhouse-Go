@@ -14,26 +14,26 @@ import XCTest
         var form = CompanionSpawnSheet.DurableForm()
         form.reset(to: options)
         XCTAssertFalse(form.managedOn)
-        form.reset(to: options, supportsManaged: true)
+        form.reset(to: options)
         XCTAssertTrue(form.managedOn)
         XCTAssertNil(form.managedSelection)
         form.selectTemplate(.template("lead"))
         form.managedOn = false
-        form.reset(to: options, supportsManaged: true)
+        form.reset(to: options)
         XCTAssertTrue(form.managedOn, "Reopening uses the shipped default, not the previous toggle")
         XCTAssertNil(form.managedSelection, "Every sheet starts with an explicit choice")
         var off = options
         off.managed?.defaultOn = false
-        form.reset(to: off, supportsManaged: true)
+        form.reset(to: off)
         XCTAssertFalse(form.managedOn)
         off.managed = nil
-        form.reset(to: off, supportsManaged: true)
+        form.reset(to: off)
         XCTAssertFalse(form.managedOn)
     }
 
     func testTemplateFillsProviderAndCustomModelWithoutCreatingAnOverride() {
         var form = CompanionSpawnSheet.DurableForm()
-        form.reset(to: options, supportsManaged: true)
+        form.reset(to: options)
         form.selectTemplate(.template("lead"))
         XCTAssertEqual(form.orchestrator, "claude-code")
         XCTAssertEqual(form.model, "custom-lead-model")
@@ -46,7 +46,7 @@ import XCTest
 
     func testExplicitRuntimeChoicesWinWhenATemplateIsPickedAfterThem() {
         var form = CompanionSpawnSheet.DurableForm()
-        form.reset(to: options, supportsManaged: true)
+        form.reset(to: options)
         form.managedOrchestratorOverride = "codex-cli"
         form.managedModelOverride = "default"
         form.selectTemplate(.template("lead"))
@@ -67,7 +67,7 @@ import XCTest
 
     func testBlankIsLocalAndResetsTemplateSettings() {
         var form = CompanionSpawnSheet.DurableForm()
-        form.reset(to: options, supportsManaged: true)
+        form.reset(to: options)
         form.selectTemplate(.template("lead"))
         form.selectTemplate(.blank)
         XCTAssertEqual(form.managedSelection, .blank)
@@ -78,7 +78,7 @@ import XCTest
 
     func testManagedNameNeedsFolderValidationEvenAfterPlainWorktreeWasTurnedOff() {
         var form = CompanionSpawnSheet.DurableForm()
-        form.reset(to: options, supportsManaged: true)
+        form.reset(to: options)
         form.useWorktree = false
         form.name = "two words"
         XCTAssertNotNil(form.nameProblem)
@@ -99,7 +99,7 @@ extension CompanionManagedSpawnFormTests {
                   orchestrator: "claude-code", model: "opus", contextWindow: "300000")
         ]), defaultOrchestrator: "claude-code", defaultModel: "opus")
         var form = CompanionSpawnSheet.DurableForm()
-        form.reset(to: options, supportsManaged: true)
+        form.reset(to: options)
         form.selectTemplate(.template("lead"))
         XCTAssertEqual(form.contextValue, "300000")
         XCTAssertEqual(form.contextChange, .set("300000"))
@@ -109,7 +109,7 @@ extension CompanionManagedSpawnFormTests {
         form.managedContextOverride = .set("1000000")
         form.selectTemplate(.blank)
         XCTAssertEqual(form.contextValue, "1000000", "An explicit Context choice wins over template changes")
-        form.reset(to: options, supportsManaged: true)
+        form.reset(to: options)
         XCTAssertNil(form.contextChange)
     }
 }

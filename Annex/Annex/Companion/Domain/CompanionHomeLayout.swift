@@ -257,7 +257,7 @@ struct CompanionHomeLayout: Sendable, Equatable {
                 .filter { !CompanionFinishedRuns.hasFinished($0) }
             let tree = CompanionAgentTree.build(live, sort: sort, held: hold?.agents[entry.id], lastActivity: agentActivity)
             let running = live.contains(where: isAwake)
-            let capable = entry.members.filter { $0.host.canSyncLinkedProjectState }
+            let capable = entry.members.filter { $0.host.canControl }
             let orderedSources = capable.filter { $0.host.connection.canOperate } + capable.filter { !$0.host.connection.canOperate }
             let linked = entry.isLinked ? orderedSources.compactMap { member -> CompanionProjectState? in
                 let state = shared(.init(host: member.host, project: member.project))

@@ -52,10 +52,10 @@ import Testing
 
     private static let chatLinks: AnnexJSON = .object(["version": .integer(1), "maxEntries": .integer(500),
                                                        "path": .string("/api/v1/mobile/agents/{agentId}/link?href={href}")])
-    private static func harness(chatLinks: Bool = true) async throws -> LiveServiceHarness {
+    private static func harness() async throws -> LiveServiceHarness {
         try await LiveServiceHarness.start {
             await $0.setCapability("richContent", .object(["enabled": .bool(true)]))
-            if chatLinks { await $0.setCapability("chatLinks", Self.chatLinks) }
+            await $0.setCapability("chatLinks", Self.chatLinks)
         }
     }
 
@@ -189,12 +189,14 @@ import Testing
         await #expect(throws: CompanionServiceError.self) { try await h.store.content(.link("a.md"), target: h.target) }
     }
 
-    @Test func aDesktopWithoutChatLinksIsAskedToUpdate() async throws {
-        let h = try await Self.harness(chatLinks: false)
+    @Test func aComputerThatWithdrawsControlOpensNoLinks() async throws {
+        let h = try await Self.harness()
         defer { h.stop() }
-        #expect(h.host?.canResolveLinks == false)
-        do { _ = try await h.store.content(.link("a.md"), target: h.target); Issue.record("Needs chatLinks") }
-        catch { #expect(error.localizedDescription == CompanionContentReference.linksNeedUpdate) }
+        await h.transport.setControlAvailable(false)
+        try await h.refreshCatalog()
+        #expect(h.host?.canControl == false)
+        do { _ = try await h.store.content(.link("a.md"), target: h.target); Issue.record("Needs control") }
+        catch { #expect(error.localizedDescription == CompanionServiceError.noControl.localizedDescription) }
         await #expect(throws: CompanionServiceError.self) { try await h.service.resolveLink("a.md", target: h.target) }
         #expect(await h.transport.readRoutes.filter { ["chatLink", "chatContent"].contains($0.name) }.isEmpty)
     }
@@ -202,7 +204,7 @@ import Testing
     @Test func linksStillNeedTheConversationsOwnHints() async throws {
         let h = try await Self.harness()
         defer { h.stop() }
-        #expect(h.host?.canResolveLinks == true)
+        #expect(h.host?.canControl == true)
         // Absolute and file: links need the snapshot's any-path hint before anything is asked of the desktop.
         await #expect(throws: CompanionServiceError.self) { try await h.store.content(.link("file:///tmp/a.md"), target: h.target) }
         #expect(await h.transport.readRoutes.filter { $0.name == "chatLink" }.isEmpty)

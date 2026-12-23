@@ -225,7 +225,7 @@ import ClubhouseTransport
                 .init(id: .init(hostID: "host-a", projectID: "proj-0", agentID: "worker"), name: "Worker", subtitle: "Agent", status: .working),
                 .init(id: .init(hostID: "host-a", projectID: "proj-0", agentID: "other"), name: "Other", subtitle: "Agent", status: .idle)
             ])
-        ], richContentAvailable: true, canStatFiles: true)
+        ], richContentAvailable: true, canControl: true)
         let target = CompanionTarget(hostID: "host-a", projectID: "proj-0", agentID: "worker")
         store.apply(.hosts([host]))
         let tools: [CompanionTimelineItem] = (0..<60).map { idx in
@@ -528,7 +528,7 @@ import ClubhouseTransport
                 .init(id: .init(hostID: "host-a", projectID: "proj-0", agentID: "worker"), name: "Worker", subtitle: "Agent", status: .working),
                 .init(id: .init(hostID: "host-a", projectID: "proj-0", agentID: "other"), name: "Other", subtitle: "Agent", status: .idle)
             ])
-        ], richContentAvailable: true, canStatFiles: true)
+        ], richContentAvailable: true, canControl: true)
         let target = CompanionTarget(hostID: "host-a", projectID: "proj-0", agentID: "worker")
         store.apply(.hosts([host]))
         let driver = AncestorRebuildDriver()
@@ -1259,7 +1259,7 @@ import ClubhouseTransport
             .init(id: "proj-0", name: "Project 0", agents: [
                 .init(id: target, name: "Worker", subtitle: "Agent", status: .idle)
             ])
-        ], richContentAvailable: true, canStatFiles: true)
+        ], richContentAvailable: true, canControl: true)
         store.apply(.hosts([host]))
 
         let roots = CompanionContentRoots(paths: ["/repo"], windows: false)
@@ -1394,7 +1394,7 @@ import ClubhouseTransport
             .init(id: "proj-0", name: "Project 0", agents: [
                 .init(id: target, name: "Worker", subtitle: "Agent", status: .working)
             ])
-        ], richContentAvailable: true, canStatFiles: true)
+        ], richContentAvailable: true, canControl: true)
         store.apply(.hosts([connectedHost]))
         store.apply(.timeline(target, items: [], sequence: 1, reset: true, sessionID: "sess"))
         let sampleApproval = CompanionApproval(

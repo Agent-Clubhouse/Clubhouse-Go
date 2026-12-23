@@ -108,10 +108,8 @@ private func settingsJSON(orchestration: String?) -> String {
 
 private actor OrchestrationTransport: AnnexTransporting {
     private var continuation: AsyncThrowingStream<AnnexTransportEvent, Error>.Continuation?
-    let orchestration: Bool
     private(set) var executed: [AnnexCommand] = []
     var receipt: AnnexJSON = .null
-    init(orchestration: Bool) { self.orchestration = orchestration }
     func setReceipt(_ value: AnnexJSON) { receipt = value }
     func events() -> AsyncThrowingStream<AnnexTransportEvent, Error> {
         let pair = AsyncThrowingStream<AnnexTransportEvent, Error>.makeStream()
@@ -123,18 +121,16 @@ private actor OrchestrationTransport: AnnexTransporting {
     func read(_ route: AnnexReadRoute) async throws -> AnnexJSON {
         switch route {
         case .capabilities:
-            var caps: [String: AnnexJSON] = ["version": .integer(1), "epoch": .string("epoch"), "controlAuth": .string("mtls-pinned-client"), "client": .object(["version": .string("0.43.0")]), "controlAvailable": .bool(true),
+            let caps: [String: AnnexJSON] = ["version": .integer(1), "epoch": .string("epoch"), "controlAuth": .string("mtls-pinned-client"), "client": .object(["version": .string("0.43.0")]), "controlAvailable": .bool(true),
                                              "idempotency": .object(["scope": .string("peer-and-epoch"), "maxEntries": .integer(256), "ttlMs": .integer(60000)]),
-                                             "commands": .array(["agent.spawn", "agent.start", "agent.create", "agent.update"].map(AnnexJSON.string)),
-                                             "createOptions": .object(["version": .integer(1)]), "agentSettings": .object(["version": .integer(1)])]
-            if orchestration { caps["orchestration"] = .object(["version": .integer(1)]) }
+                                             "commands": .array(["agent.spawn", "agent.start", "agent.create", "agent.update"].map(AnnexJSON.string))]
             return .object(caps)
         case .projects: return .array([.object(["id": .string("p1"), "name": .string("Project")])])
         case .agents:
-            var agent: [String: AnnexJSON] = ["id": .string("durable_1"), "name": .string("planner"), "kind": .string("durable"), "status": .string("sleeping")]
-            if orchestration { agent["orchestration"] = try json(policyJSON) }
+            let agent: [String: AnnexJSON] = ["id": .string("durable_1"), "name": .string("planner"), "kind": .string("durable"), "status": .string("sleeping"),
+                                              "orchestration": try json(policyJSON)]
             return .array([.object(agent)])
-        case .agentSettings: return try json(settingsJSON(orchestration: orchestration ? policyJSON : nil))
+        case .agentSettings: return try json(settingsJSON(orchestration: policyJSON))
         default: throw AnnexTransportError.unsupportedCapability("fixture")
         }
     }
@@ -165,36 +161,15 @@ private actor OrchestrationTransport: AnnexTransporting {
         .object(["version": .integer(1), "commandId": .string("x"), "epoch": .string("epoch"), "status": .string("completed"), "result": result])
     }
 
-    @Test func aDesktopWithTheCapabilityShowsEachAgentsPolicy() async throws {
-        let (_, store) = try await setup(OrchestrationTransport(orchestration: true))
+    @Test func eachAgentShowsItsPolicy() async throws {
+        let (_, store) = try await setup(OrchestrationTransport())
         defer { store.stop() }
-        #expect(store.hosts.first?.canOrchestrate == true)
         #expect(store.agent(for: agent)?.orchestration?.maxHelpers == 3, "The catalog carries the policy")
         #expect(try await store.settings(for: agent).orchestration?.access == "auto")
     }
 
-    @Test func aDesktopWithoutTheCapabilityHidesIt() async throws {
-        let transport = OrchestrationTransport(orchestration: false)
-        let (_, store) = try await setup(transport)
-        defer { store.stop() }
-        #expect(store.hosts.first?.canOrchestrate == false)
-        #expect(store.agent(for: agent)?.orchestration == nil)
-        do {
-            _ = try await store.updateSettings(.init(orchestration: .init(orchestrate: .set(true))), target: agent)
-            Issue.record("Expected the phone to refuse without sending")
-        } catch {
-            guard case CompanionServiceError.unavailable = error else { Issue.record("Expected unavailable, got \(error)"); return }
-        }
-        #expect(await transport.executed.isEmpty)
-
-        await transport.setReceipt(try json(#"{"version":1,"commandId":"c1","epoch":"epoch","status":"completed","result":{"agentId":"durable_1","projectId":"p1"}}"#))
-        #expect(await store.create(.init(project: project, name: "planner", color: "indigo", orchestrate: true, clientCommandID: "c1")))
-        guard case .create(let sent)? = await transport.executed.first?.kind else { Issue.record("Expected agent.create"); return }
-        #expect(sent.orchestration == nil, "Older desktops refuse unknown fields, so it's left out")
-    }
-
     @Test func updateSendsThePatchAndShowsTheSavedPolicy() async throws {
-        let transport = OrchestrationTransport(orchestration: true)
+        let transport = OrchestrationTransport()
         await transport.setReceipt(completed(try json(settingsJSON(orchestration: #"{"orchestrate":true,"control":"hands-off","maxHelpers":4,"maxHelpersCap":8}"#))))
         let (_, store) = try await setup(transport)
         defer { store.stop() }
@@ -205,7 +180,7 @@ private actor OrchestrationTransport: AnnexTransporting {
     }
 
     @Test func createSendsOrchestrateWhenTurnedOn() async throws {
-        let transport = OrchestrationTransport(orchestration: true)
+        let transport = OrchestrationTransport()
         await transport.setReceipt(try json(#"{"version":1,"commandId":"c1","epoch":"epoch","status":"completed","result":{"agentId":"durable_1","projectId":"p1"}}"#))
         let (_, store) = try await setup(transport)
         defer { store.stop() }
@@ -215,7 +190,7 @@ private actor OrchestrationTransport: AnnexTransporting {
     }
 
     @Test func turningOffWithLiveHelpersSaysToUseTheDesktop() async throws {
-        let transport = OrchestrationTransport(orchestration: true)
+        let transport = OrchestrationTransport()
         await transport.setReceipt(try json(#"{"version":1,"epoch":"epoch","status":"rejected","error":{"code":"orchestration_has_helpers","message":"orchestration_has_helpers"}}"#))
         let (_, store) = try await setup(transport)
         defer { store.stop() }

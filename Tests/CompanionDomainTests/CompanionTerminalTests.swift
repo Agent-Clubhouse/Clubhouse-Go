@@ -1087,7 +1087,7 @@ private let unreachable = CompanionTerminalSession.State.failed("The computer co
     await transport.setFailReattachSend(true)
     try await dropAndRestore(session, transport)
     try await waitUntil("the retriable failure") { session.state == unreachable }
-    #expect(session.state != .failed(CompanionTerminalAvailability.updateDesktop), "A flap isn't \"update the desktop\"")
+    #expect(session.state != .failed(CompanionTerminalAvailability.notOffered), "A flap isn't \"update the desktop\"")
     await transport.setFailReattachSend(false)
     session.restart()
     try await waitUntil("the reattach") { await transport.sent.contains(where: isReattach) }

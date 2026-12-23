@@ -157,26 +157,3 @@ struct CompanionSlashCommandDecodingTests {
         #expect(projection.slashCommands.isEmpty)
     }
 }
-
-struct CompanionSlashCommandGatingTests {
-    private func caps(_ extra: String, commands: String = #""chat.send""#) throws -> AnnexCapabilities {
-        try json(#"{"version":1,"epoch":"e","controlAuth":"mtls-pinned-client","client":{"version":"0.43.0"},"controlAvailable":true,"commands":[\#(commands)],"idempotency":{"scope":"peer-and-epoch","maxEntries":1,"ttlMs":1}\#(extra)}"#)
-            .decode(AnnexCapabilities.self)
-    }
-    private let session: CompanionCapabilities = [.chat, .slashCommands]
-
-    @Test func olderDesktopsGetNoMenu() throws {
-        #expect(CompanionLiveService.slashCommands(commands, live: true, session: session, capabilities: try caps("")) == nil)
-        #expect(CompanionLiveService.slashCommands(commands, live: true, session: session, capabilities: nil) == nil)
-        #expect(CompanionLiveService.slashCommands(commands, live: true, session: session,
-                                                   capabilities: try caps(#","slashCommands":{"version":1}"#, commands: "")) == nil, "No chat.send")
-    }
-
-    @Test func currentDesktopsGetTheListWhileALiveSessionReportsCommands() throws {
-        let current = try caps(#","slashCommands":{"version":1,"snapshotField":"slashCommands"}"#)
-        #expect(CompanionLiveService.slashCommands(commands, live: true, session: session, capabilities: current) == commands)
-        #expect(CompanionLiveService.slashCommands([], live: true, session: session, capabilities: current) == [])
-        #expect(CompanionLiveService.slashCommands(commands, live: false, session: session, capabilities: current) == nil, "Asleep")
-        #expect(CompanionLiveService.slashCommands(commands, live: true, session: [.chat], capabilities: current) == nil, "The session has none")
-    }
-}

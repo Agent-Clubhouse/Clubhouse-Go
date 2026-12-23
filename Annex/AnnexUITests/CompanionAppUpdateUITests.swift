@@ -1,12 +1,11 @@
 import XCTest
 
 @MainActor final class CompanionAppUpdateUITests: ReliableUITestCase {
-    private func openUpdate(state: String = "ready", dispatcherOff: Bool = false, supportsCheck: Bool = true, checkRunning: Bool = false,
+    private func openUpdate(state: String = "ready", dispatcherOff: Bool = false, checkRunning: Bool = false,
                             contentSize: String? = nil) -> XCUIApplication {
         let app = launchApp(["--companion-preview", "--companion-preview-app-update"]
             + (contentSize.map { ["-UIPreferredContentSizeCategoryName", $0] } ?? [])
             + (dispatcherOff ? ["--companion-preview-app-update-dispatcher-off"] : [])
-            + (supportsCheck ? [] : ["--companion-preview-app-update-no-check"])
             + (checkRunning ? ["--companion-preview-app-update-check-running"] : []),
             environment: ["COMPANION_PREVIEW_APP_UPDATE_STATE": state])
         waitAndTap(app.tabBars.buttons["Home"], until: app.navigationBars["Clubhouse"])
@@ -175,12 +174,7 @@ import XCTest
         XCTAssertTrue(app.navigationBars["Computer update"].exists)
     }
 
-    func testOlderDesktopHidesCheckAndAlreadyCheckingIsDisabled() {
-        for state in ["none", "available"] {
-            let app = openUpdate(state: state, supportsCheck: false)
-            XCTAssertFalse(app.buttons["app-update-check"].exists)
-            capture(app, "Desktop update - older host \(state)")
-        }
+    func testAlreadyCheckingIsDisabled() {
         let app = openUpdate(state: "none", checkRunning: true)
         waitAndTap(app.buttons["app-update-check"], until: app.buttons["Already checking"])
         XCTAssertFalse(app.buttons["app-update-check"].isEnabled)

@@ -27,12 +27,9 @@ import Testing
                                   projects: [.init(id: "proj-0", name: "App", agents: [openAgent, bystander])],
                                   hasLoadedCatalog: true)
         host0.richContentAvailable = true
-        host0.canStatFiles = true
+        host0.canControl = true
         host0.controlEpoch = "epoch-1"
-        host0.canEditSettings = true
-        host0.canStopAgents = true
-        host0.canAnswerPersistentApprovals = true
-        host0.canAnswerGrantRequests = true
+        host0.canControl = true
 
         let host1 = CompanionHost(id: "host-1", name: "Build Box", endpoint: "", connection: .connected,
                                   projects: [.init(id: "proj-other", name: "Services", agents: otherAgents)],
@@ -230,7 +227,7 @@ import Testing
             dispatcher: .init(enabled: true, agent: dispatcherAgent)
         )
         host.controlEpoch = "epoch-1"
-        host.canAnswerGrantRequests = true
+        host.canControl = true
         host.grantRequests = [workerGrant, dispatcherGrant]
 
         let hosts = [host]
@@ -330,7 +327,7 @@ import Testing
             hasLoadedCatalog: true
         )
         host.controlEpoch = "epoch-1"
-        host.canAnswerGrantRequests = true
+        host.canControl = true
         host.grantRequests = [grantA, grantB]
         var hosts = [host]
         store.apply(.hosts(hosts))
@@ -434,7 +431,7 @@ import Testing
             hasLoadedCatalog: true
         )
         host.controlEpoch = "epoch-1"
-        host.canAnswerHelperRequests = true
+        host.canControl = true
         host.helperRequests = [helper]
         var hosts = [host]
         store.apply(.hosts(hosts))

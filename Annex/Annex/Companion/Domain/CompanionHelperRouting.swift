@@ -103,7 +103,6 @@ nonisolated struct CompanionHelperRequestConsumed: Error, LocalizedError {
 nonisolated enum CompanionGrantRequestError: Error, LocalizedError, Equatable {
     case gone(String)
     case refused(String)
-    static let updateDesktop = "Update Clubhouse on your computer to answer Clubhouse permission requests from your device."
     static let goneMessage = "This request has expired or was already answered."
     var errorDescription: String? { switch self { case .gone(let message), .refused(let message): message } }
     /// The desktop's refusal codes (`docs/mobile-control-v1.md` → grant.answer). Its message is a sentence; these stand in without one.

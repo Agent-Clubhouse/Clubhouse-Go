@@ -42,20 +42,6 @@ import Testing
     #expect(CompanionLiveService.contentErrorMessage(refused, reference: .file("sample.md"), hostName: "Sample computer") != expected)
 }
 
-@Test func sharedStatCapabilityRequiresLatestDeclaredRoute() throws {
-    let capability = try ContractFixtures.body("capabilities.json").decode(AnnexCapabilities.self)
-    #expect(capability.supportsChatStat)
-    guard case .object(let fields) = try ContractFixtures.body("capabilities.json") else { Issue.record("Missing capability fields"); return }
-    let variants: [AnnexJSON?] = [nil,
-        .object(["version": .integer(0), "path": .string("/api/v1/mobile/agents/{agentId}/stat")]),
-        .object(["version": .integer(1), "path": .string("/unknown/stat")])]
-    for feature in variants {
-        var value = fields; value["chatStat"] = feature
-        let decoded = try AnnexJSON.object(value).decode(AnnexCapabilities.self)
-        #expect(!decoded.supportsChatStat)
-    }
-}
-
 @Test func sharedStatFixtureIsMetadataOnlyAndMarksMissingPaths() throws {
     let body = try ContractFixtures.json("chat-stat.json")["found"]?["response"]?["body"]
     #expect(body?["version"]?.int == 1)
@@ -69,15 +55,15 @@ import Testing
     #expect(rows.allSatisfy { $0["bytes"] == nil && $0["text"] == nil })
 }
 
-@Test @MainActor func oldDesktopAndDisabledRichContentNeverStatOrOfferGuessChips() async throws {
+@Test @MainActor func noControlAndDisabledRichContentNeverStatOrOfferGuessChips() async throws {
     let store = CompanionStore(service: CompanionPreviewService())
     let target = CompanionPreviewService.target
     var hosts = CompanionPreviewService.hosts(now: .now)
-    hosts[0].canStatFiles = false
+    hosts[0].canControl = false
     store.apply(.hosts(hosts))
     #expect(try await store.statFiles(["sample.md"], target: target).isEmpty)
     #expect(!CompanionContentReference.file("sample.md").statConfirmed(in: .init()))
-    hosts[0].canStatFiles = true; hosts[0].richContentAvailable = false
+    hosts[0].canControl = true; hosts[0].richContentAvailable = false
     store.apply(.hosts(hosts))
     #expect(try await store.statFiles(["sample.md"], target: target).isEmpty)
     hosts[0].richContentAvailable = true

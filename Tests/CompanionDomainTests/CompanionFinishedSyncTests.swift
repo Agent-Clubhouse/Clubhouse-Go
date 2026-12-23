@@ -22,7 +22,7 @@ private func host(sync: Bool = true, list: [CompanionFinishedRun]? = [], agents:
                   connection: CompanionConnection = .connected) -> CompanionHost {
     var host = CompanionHost(id: "mac", name: "MacBook", endpoint: "", connection: connection,
                              projects: [.init(id: "p", name: "P", agents: agents)])
-    host.canSyncFinishedQuick = sync
+    host.canControl = sync
     host.finishedQuickAgents = list.map { ["p": $0] }
     return host
 }

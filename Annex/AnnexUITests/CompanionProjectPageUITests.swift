@@ -105,8 +105,8 @@ import XCTest
         XCTAssertTrue(app.buttons["Pin project"].isEnabled)
     }
 
-    func testLinkedToolbarMixedVersionDisablesSharedChangesAndShowsConnectionHint() {
-        let app = openLinkedStateProject(["--companion-preview-linked-state-mixed-version"])
+    func testLinkedToolbarUnsharedGroupDisablesSharedChangesAndShowsConnectionHint() {
+        let app = openLinkedStateProject(["--companion-preview-linked-state-unshared"])
         stateMenu(app, showing: "Pin project")
         XCTAssertFalse(app.buttons["Pin project"].isEnabled)
         XCTAssertFalse(app.buttons["Mark inactive"].isEnabled)
@@ -114,7 +114,7 @@ import XCTest
         XCTAssertTrue(hint.exists)
         XCTAssertFalse(hint.isEnabled)
         XCTAssertFalse(app.buttons["Studio Mac"].exists, "Unavailable shared authority must not fall back to per-copy changes")
-        capture(app, "Project linked mixed-version shared changes unavailable")
+        capture(app, "Project linked unshared changes unavailable")
     }
 
     func testLinkedToolbarOldHostsRetainPerCopyStateFallback() {

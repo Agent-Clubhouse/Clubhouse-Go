@@ -6,7 +6,7 @@ struct CompanionAppUpdateCheckAction: View {
     @Bindable var store: CompanionStore
     let host: CompanionHost
     var body: some View {
-        if host.canCheckAppUpdate, let update = host.appUpdate {
+        if host.canControl, let update = host.appUpdate {
             if update.state == .none || update.state == .available {
                 let checking = store.appUpdateChecksInFlight.contains(host.id)
                 let alreadyChecking = store.isAlreadyCheckingAppUpdate(hostID: host.id)
@@ -45,7 +45,7 @@ struct CompanionAppUpdateLink: View {
                 } else { Label(title, systemImage: "arrow.down.circle") }
             }
             .accessibilityIdentifier("app-update-\(host.id)")
-        } else if host.canUpdateApp, let update = host.appUpdate {
+        } else if host.canControl, let update = host.appUpdate {
             VStack(alignment: .leading, spacing: 4) {
                 Text(CompanionAppUpdateText.status(update))
                     .accessibilityIdentifier("app-update-status")
@@ -55,7 +55,7 @@ struct CompanionAppUpdateLink: View {
                 if let reason = update.reason { Text(reason).font(.caption).foregroundStyle(.secondary) }
                 CompanionAppUpdateCheckAction(store: store, host: host)
             }
-        } else if host.canUpdateApp {
+        } else if host.canControl {
             Text(host.appUpdateError ?? "Computer update status is not available yet.")
                 .font(.caption).foregroundStyle(.secondary)
         }
@@ -70,7 +70,7 @@ struct CompanionAppUpdateView: View {
         let notices = store.decisionNotices(hostID: hostID).filter { $0.target == nil }
         List {
             if !notices.isEmpty { CompanionDecisionNoticesView(store: store, notices: notices) }
-            if let host, host.canUpdateApp {
+            if let host, host.canControl {
                 if let update = host.appUpdate {
                     Section {
                         Text(CompanionAppUpdateText.status(update)).font(.headline)
@@ -82,9 +82,6 @@ struct CompanionAppUpdateView: View {
                         }
                         if update.state == .downloading || update.state == .available {
                             Text("Restart will be available when the download finishes.")
-                        }
-                        if update.state == .none {
-                            if !host.canCheckAppUpdate { Text("Check for updates on the computer.") }
                         }
                         CompanionAppUpdateCheckAction(store: store, host: host)
                         if let reason = update.reason { Text(reason) }

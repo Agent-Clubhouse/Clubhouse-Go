@@ -360,7 +360,7 @@ struct CompanionAgentSettingsForm: View {
                 } else {
                     CompanionHostLoadingView("Loading settings…", store: store, hostID: target.hostID).frame(maxWidth: .infinity)
                 }
-                if store.host(for: target)?.canReadHandoffs == true, agent?.isQuick == false {
+                if store.host(for: target)?.canControl == true, agent?.isQuick == false {
                     Section {
                         NavigationLink { CompanionHandoffsPage(store: store, target: target) } label: {
                             Label("Handoffs", systemImage: "arrow.triangle.swap")
@@ -567,7 +567,7 @@ struct CompanionAgentSettingsForm: View {
                 LabeledContent("Runs on (last reported)", value: settings.orchestratorName)
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("agent-settings-orchestrator")
-                Text("Update Clubhouse on your computer to change this provider.")
+                Text("Change this provider on your computer.")
                     .accessibilityIdentifier("agent-settings-provider-unsupported")
             }
             let models = settings.options.models(for: settings.orchestrator.value ?? settings.resolvedOrchestrator, keeping: settings.model.value)
@@ -662,7 +662,7 @@ struct CompanionAgentSettingsForm: View {
     @ViewBuilder private func accessRows(_ settings: CompanionAgentSettings) -> some View {
         let sleeping = settings.sleeping
         if !hides("access", settings) {
-            if let access = settings.access, canSetAccess {
+            if let access = settings.access {
                 if access.editable == .never {
                     LabeledContent("Access", value: "Set by the CLI")
                         .accessibilityIdentifier("agent-settings-access")
@@ -693,7 +693,7 @@ struct CompanionAgentSettingsForm: View {
     @ViewBuilder private func accessFooter(_ settings: CompanionAgentSettings) -> some View {
         if !hides("access", settings) {
             VStack(alignment: .leading, spacing: 4) {
-                if let access = settings.access, canSetAccess {
+                if let access = settings.access {
                     if access.editable == .never { Text(CompanionSavedAccess.unsupported) }
                     else {
                         if let choice = access.choices.first(where: { $0.id == access.value }) { Text(choice.description) }
@@ -708,10 +708,8 @@ struct CompanionAgentSettingsForm: View {
 
     /// Shared by durable agents and the Dispatcher. Choices belong to the returned provider/model settings.
     private func contextWindow(_ context: CompanionContextWindow, sleeping: Bool) -> some View {
-        let canEdit = context.canEdit(sleeping: sleeping) && store.canEditSettings(target)
-            && store.host(for: target)?.canSetContextWindow == true && !saving
-        let canReset = context.canReset(sleeping: sleeping) && store.canEditSettings(target)
-            && store.host(for: target)?.canSetContextWindow == true && !saving
+        let canEdit = context.canEdit(sleeping: sleeping) && store.canEditSettings(target) && !saving
+        let canReset = context.canReset(sleeping: sleeping) && store.canEditSettings(target) && !saving
         return VStack(alignment: .leading, spacing: 6) {
             Picker(selection: Binding<String?>(get: { context.value }, set: {
                 if let change = context.change(to: $0) { save(change) }
@@ -734,9 +732,6 @@ struct CompanionAgentSettingsForm: View {
             if let reason = context.availabilityReason {
                 Text(reason).font(.footnote).foregroundStyle(Color(palette.secondaryLabel))
                     .accessibilityIdentifier("agent-settings-context-window-reason")
-            }
-            if store.host(for: target)?.canSetContextWindow != true {
-                Text("This computer doesn't offer context setting changes from the device.").font(.footnote).foregroundStyle(Color(palette.secondaryLabel))
             }
             if let tokens = context.defaultTokens {
                 Text("Default: \(tokens.formatted()) tokens").font(.footnote).foregroundStyle(Color(palette.secondaryLabel))
@@ -815,8 +810,7 @@ struct CompanionAgentSettingsForm: View {
 
     /// The desktop sends the policy with the settings; older settings routes leave it to the catalog.
     private func orchestration(_ settings: CompanionAgentSettings) -> CompanionOrchestration? {
-        guard store.host(for: target)?.canOrchestrate == true, !isDispatcher else { return nil }
-        return settings.orchestration ?? agent?.orchestration
+        isDispatcher ? nil : settings.orchestration ?? agent?.orchestration
     }
 
     /// The card's notes: what helpers get, what Control means, the cap, and when the tools appear.
@@ -828,8 +822,6 @@ struct CompanionAgentSettingsForm: View {
         if !running { notes.append(CompanionOrchestration.nextStartNote(agentName: name)) }
         return notes.joined(separator: " ")
     }
-
-    private var canSetAccess: Bool { store.host(for: target)?.canSetAccess == true }
 
     func accessNeedsConfirmation(_ level: CompanionPermissionLevel, saved: CompanionSavedAccess) -> Bool {
         level.needsConfirmation(from: agent?.access ?? saved.value)
@@ -1046,7 +1038,7 @@ struct CompanionDispatcherSwitch: View {
                         }
                     }
                     // Turning it off is always allowed; turning it on needs the desktop's layout.
-                    .disabled(switching || !host.connection.canOperate || !dispatcher.canToggle || (!dispatcher.enabled && dispatcher.turnOnBlocker != nil))
+                    .disabled(switching || !host.connection.canOperate || !host.canControl || (!dispatcher.enabled && dispatcher.turnOnBlocker != nil))
                     .accessibilityIdentifier("dispatcher-enabled-\(hostID)")
                 Text(note(dispatcher)).font(.caption).foregroundStyle(Color(palette.secondaryLabel))
                     .fixedSize(horizontal: false, vertical: true)

@@ -20,7 +20,7 @@ import Testing
 
     @Test func openingTheGroupCatalogNeverCreatesAGroup() async throws {
         let h = try await harness(); defer { h.stop() }
-        #expect(h.host?.canCreateGroups == true)
+        #expect(h.host?.canControl == true)
         #expect(await h.transport.executed.isEmpty)
     }
 

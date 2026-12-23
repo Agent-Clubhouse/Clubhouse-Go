@@ -393,7 +393,7 @@ import Observation
                 && store.hostMetadata(for: openTarget)?.connection == .connected
                 && store.hostMetadata(for: openTarget)?.hasLoadedCatalog == true
                 && store.hostMetadata(for: openTarget)?.richContentAvailable == true
-                && store.hostMetadata(for: openTarget)?.canStatFiles == true
+                && store.hostMetadata(for: openTarget)?.canControl == true
         }
         await store.load(openTarget)
         try await waitFor(window: window) {
@@ -705,7 +705,7 @@ import Observation
                 projects: [CompanionProject(id: projectID, name: "Shared Project", agents: [onlineAgent])],
                 hasLoadedCatalog: true
             )
-            onlineHost.canLinkProjects = true
+            onlineHost.canControl = true
             onlineHost.projectLinks = links
 
             var offlineHost = CompanionHost(
@@ -716,7 +716,7 @@ import Observation
                 projects: [CompanionProject(id: projectID, name: "Shared Project", agents: [offlineAgent])],
                 hasLoadedCatalog: true
             )
-            offlineHost.canLinkProjects = true
+            offlineHost.canControl = true
             offlineHost.projectLinks = links
 
             return [onlineHost, offlineHost]

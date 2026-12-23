@@ -26,10 +26,10 @@ private func dispatcherSnapshot(name: String = "Dispatcher", status: String = "r
     return .object(["enabled": .bool(true), "flagOn": .bool(true), "projectId": .string(dispatcherProject), "agent": .object(agent)])
 }
 
-@MainActor private func startWithDispatcher(enabled: Bool = true, toggle: Bool = true) async throws -> LiveServiceHarness {
+@MainActor private func startWithDispatcher(enabled: Bool = true) async throws -> LiveServiceHarness {
     try await LiveServiceHarness.start(configure: { transport in
         await transport.setFeature("dispatcher", dispatcherFeature(enabled: enabled))
-        if toggle { await transport.addCommands(["dispatcher.setEnabled", "agent.update"]) }
+        await transport.addCommands(["dispatcher.setEnabled", "agent.update"])
     })
 }
 
@@ -48,19 +48,17 @@ private let dispatcherTarget = CompanionTarget(hostID: fixtureHostID, projectID:
             .decode(AnnexCapabilities.self)
     }
 
-    @Test func capabilityDecodesAndTheToggleNeedsItsCommand() throws {
+    @Test func capabilityDecodes() throws {
         let on = try caps(#","dispatcher":{"version":1,"enabled":true,"flagOn":true,"newLayout":false,"projectId":"__dispatcher__","snapshotField":"dispatcher"}"#)
-        #expect(on.supportsDispatcher && on.supportsDispatcherToggle)
         #expect(on.dispatcher == .init(enabled: true, newLayout: false, projectID: "__dispatcher__"))
         let missing = try caps("")
-        #expect(missing.dispatcher == nil && !missing.supportsDispatcher && !missing.supportsDispatcherToggle, "An older desktop has no Dispatcher")
+        #expect(missing.dispatcher == nil)
     }
 
     @Test func aMalformedBlockReadsAsOffWithoutFailingTheDocument() throws {
         let odd = try caps(#","dispatcher":{"version":"one","enabled":"yes","projectId":""}"#)
-        #expect(odd.dispatcher?.version == 0 && odd.dispatcher?.enabled == false && odd.dispatcher?.projectID == "__dispatcher__")
+        #expect(odd.dispatcher?.enabled == false && odd.dispatcher?.projectID == "__dispatcher__")
         #expect(odd.dispatcher?.newLayout == true, "A draft that doesn't say is taken as the New layout")
-        #expect(!odd.supportsDispatcher)
         let wrongType = try caps(#","dispatcher":"on""#)
         #expect(wrongType.dispatcher == nil)
     }
@@ -197,9 +195,8 @@ private let dispatcherTarget = CompanionTarget(hostID: fixtureHostID, projectID:
     }
 
     @Test func dispatcherNotesAndTheTurnOnBlocker() {
-        #expect(CompanionDispatcher(enabled: false, newLayout: false, canToggle: true).turnOnBlocker == CompanionDispatcher.layoutOffNote)
-        #expect(CompanionDispatcher(enabled: false, canToggle: false).turnOnBlocker?.contains("Update Clubhouse") == true)
-        #expect(CompanionDispatcher(enabled: false, canToggle: true).turnOnBlocker == nil)
+        #expect(CompanionDispatcher(enabled: false, newLayout: false).turnOnBlocker == CompanionDispatcher.layoutOffNote)
+        #expect(CompanionDispatcher(enabled: false).turnOnBlocker == nil)
         #expect(CompanionDispatcher(enabled: true).isLoading)
         for code in ["dispatcher_off", "dispatcher_locked", "dispatcher_layout_off"] {
             #expect(CompanionAgentCommandError.message(code: code, message: code) != nil, "\(code)")
@@ -218,7 +215,7 @@ private let dispatcherTarget = CompanionTarget(hostID: fixtureHostID, projectID:
         return .init(id: fixtureHostID, name: "Mac", endpoint: "", connection: .connected,
                      projects: [.init(id: "project", name: "Project", agents: [worker])],
                      terminal: .init(projectShell: true, agentShell: true, agentAttach: true),
-                     dispatcher: .init(enabled: enabled, canToggle: true, agent: agent))
+                     dispatcher: .init(enabled: enabled, agent: agent))
     }
 
     @Test func theDispatcherIsAnAgentButNeverAProject() {
@@ -317,7 +314,6 @@ private let dispatcherTarget = CompanionTarget(hostID: fixtureHostID, projectID:
         #expect(agent.isDispatcher && agent.name == "Dispatcher" && agent.orchestration == nil && agent.access == .fullAccess)
         #expect(agent.detail?.message == "Asking River")
         #expect(harness.host?.projects.map(\.id) == ["project"], "Not a project")
-        #expect(harness.host?.dispatcher?.canToggle == true)
 
         // REST refreshes never list it; the snapshot's entry stays.
         try await harness.refreshCatalog()
@@ -423,14 +419,6 @@ private let dispatcherTarget = CompanionTarget(hostID: fixtureHostID, projectID:
         await harness.transport.enqueue(.rejected(code: "dispatcher_layout_off", message: "dispatcher_layout_off"))
         await harness.store.setDispatcher(enabled: false, hostID: LiveServiceHarness.hostID)
         #expect(harness.store.notices[.dispatcher(hostID: LiveServiceHarness.hostID)] == CompanionDispatcher.layoutOffNote)
-    }
-
-
-    @Test func aDesktopWithoutTheCommandCantBeToggledFromThePhone() async throws {
-        let harness = try await startWithDispatcher(enabled: false, toggle: false)
-        defer { harness.stop() }
-        #expect(harness.host?.dispatcher?.canToggle == false)
-        #expect(await serviceErrorKind { try await harness.service.setDispatcher(enabled: true, hostID: LiveServiceHarness.hostID, clientCommandID: "c") } == .unavailable)
     }
 
     @Test func turnedBackOnTheNextSnapshotBringsItsAgent() async throws {

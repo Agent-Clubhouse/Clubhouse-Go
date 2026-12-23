@@ -106,7 +106,7 @@ import Testing
             .init(id: "p", name: "P", agents: ["a", "b"].map {
                 .init(id: .init(hostID: id, projectID: "p", agentID: $0), name: $0, subtitle: "", status: .working)
             })
-        ], richContentAvailable: rich, canResolveLinks: true)
+        ], richContentAvailable: rich, canControl: true)
     }
 
     @Test func homePathUsesOwnSnapshotAndPreservesRawReference() async throws {

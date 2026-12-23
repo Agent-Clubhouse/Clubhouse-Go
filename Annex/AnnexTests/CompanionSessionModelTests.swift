@@ -346,7 +346,7 @@ import SwiftUI
         let store = CompanionStore(service: service)
         let target = CompanionPreviewService.dispatcherTarget
         var hosts = CompanionPreviewService.hosts(now: Date(), dispatcher: true)
-        hosts[0].canEditDispatcherSettings = true
+        hosts[0].canControl = true
         hosts[0].controlEpoch = "epoch-1"
         hosts[0].dispatcherSettings = nil
         store.apply(.hosts(hosts))

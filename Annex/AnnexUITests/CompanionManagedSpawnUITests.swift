@@ -1,9 +1,9 @@
 import XCTest
 
 @MainActor final class CompanionManagedSpawnUITests: ReliableUITestCase {
-    private func open(_ flags: [String] = [], colors: [String: String] = [:], managed: Bool = true) throws -> XCUIApplication {
+    private func open(_ flags: [String] = [], colors: [String: String] = [:]) throws -> XCUIApplication {
         let theme = String(decoding: try JSONEncoder().encode(colors), as: UTF8.self)
-        let arguments = ["--companion-preview", managed ? "--companion-preview-managed-create" : "--companion-preview-managed-options-only"] + flags
+        let arguments = ["--companion-preview", "--companion-preview-managed-create"] + flags
         let app = launchApp(arguments, environment: colors.isEmpty ? [:] : ["CLUBHOUSE_PREVIEW_THEME": theme], attempts: 1)
         XCTAssertTrue(app.navigationBars.buttons["New agent"].waitForExistence(timeout: 15))
         app.navigationBars.buttons["New agent"].tap()
@@ -63,20 +63,6 @@ import XCTest
         XCTAssertTrue(element(app, "new-agent-access").exists)
         XCTAssertTrue(workspace.exists)
         XCTAssertTrue(app.buttons["new-agent-create"].isEnabled)
-    }
-
-    func testAbsentCapabilityHidesManagedRowsEvenWhenOptionsContainTemplates() throws {
-        let app = try open(managed: false)
-        XCTAssertFalse(element(app, "new-agent-managed-unavailable").exists)
-        XCTAssertFalse(app.switches["new-agent-managed"].exists)
-        let workspace = app.buttons["new-agent-workspace-tools"]
-        XCTAssertTrue(scrollTo(workspace, in: app, maxSwipes: 5))
-        XCTAssertTrue(element(app, "new-agent-access").exists)
-        XCTAssertTrue(app.buttons["new-agent-create"].isEnabled)
-        for _ in 0..<3 { app.swipeUp() }
-        XCTAssertFalse(app.buttons["new-agent-template-blank"].exists)
-        XCTAssertFalse(app.buttons["new-agent-template-user-lead"].exists)
-        XCTAssertFalse(app.staticTexts["Your templates"].exists)
     }
 
     private func appearance(_ name: String, flags: [String], colors: [String: String] = [:]) throws {

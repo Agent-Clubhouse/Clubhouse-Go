@@ -85,7 +85,6 @@ struct CompanionHost: Identifiable, Sendable, Equatable {
     /// report while this one is away. Not updated while connected, so it never churns the host's observers.
     var lastSeen: Date?
     var projects: [CompanionProject]
-    var canLinkProjects = false
     var projectLinks: AnnexProjectLinks?
     var projectLinksError: String?
     /// Set only after a complete catalog from this desktop. Unknown agents remain loading until then.
@@ -105,50 +104,26 @@ struct CompanionHost: Identifiable, Sendable, Equatable {
     var snapshotTruncationNotice: String?
     /// Nil when the desktop has not reported a literal rich-content setting. Only true permits reads.
     var richContentAvailable: Bool? = nil
-    /// The desktop says what a chat link names and lists folders (`chatLinks` v1).
-    var canResolveLinks = false
-    var canStatFiles = false
+    /// The desktop lets this device control it. False until this connection's capabilities are read, and after a
+    /// shutdown. `connection.canOperate` still decides whether anything can be sent now.
+    var canControl = false
     var groupProjects: [CompanionGroupProject]?
     var groupProjectsError: String?
-    var canReadHandoffs = false
-    var canCreateGroups = false
-    var canManageGroupRoles = false
-    var canSpawn = false
-    /// The desktop creates durable agents (`agent.create` and create options v1). Older ones offer quick agents only.
-    var canCreateDurable = false
-    var canCreateManaged = false
-    /// The desktop reads and changes durable agents' settings (`agent.update` and agent settings v1).
-    var canEditSettings = false
-    /// Whole-agent stop, distinct from interrupting a chat turn.
-    var canStopAgents = false
     var providerV2Advertised = false
     var providerApplyV2: AnnexProviderApplyV2Capability?
     var providerStartV2: AnnexProviderStartV2Capability?
-    var canRevokeSession = false
-    /// The desktop answers "Allow always" and the other lasting options from a phone (`permissions.persistentApprovals`).
-    var canAnswerPersistentApprovals = false
-    var canSetAccess = false
-    var canSetContextWindow = false
     var helperRouting: AnnexCapabilities.HelperRouting?
-    /// Settings > Dispatcher from the phone: Behavior, models, look, personality, usage and its two resets (`dispatcher.settings` v1).
-    var canEditDispatcherSettings = false
     /// The last Settings > Dispatcher read or result. Re-read on `dispatcher:changed` and when the snapshot's Dispatcher changes; nil while it is off.
     var dispatcherSettings: CompanionDispatcherSettings?
     var helperRoutingRevision: String?
     var helperRoutingLabels: CompanionHelperRouting.Labels = [:]
-    /// The desktop shows and takes agents' orchestration policy (`orchestration` v1).
-    var canOrchestrate = false
     /// The desktop's active theme colors, from its snapshot and `theme:changed`.
     var theme: CompanionDesktopTheme?
     var providers: [CompanionProvider] = []
     /// Image upload limits. Nil when the desktop is too old to take images: messages are text only.
     var attachments: CompanionAttachmentLimits?
-    /// The desktop lists helper starts and disposes waiting on the user, and takes Approve and Decline (helper requests v1).
-    var canAnswerHelperRequests = false
     /// Helper starts and disposes orchestrators asked the user to decide, oldest first, from the desktop's snapshot.
     var helperRequests: [CompanionHelperRequest] = []
-    /// The desktop lists Clubhouse grant requests and takes `grant.answer` (grant requests v1).
-    var canAnswerGrantRequests = false
     /// Clubhouse permission requests waiting on the user, oldest first, from the desktop's snapshot. A Manage devices
     /// call that names this device is never listed: only the desktop or another device can answer it.
     var grantRequests: [CompanionGrantRequest] = []
@@ -156,17 +131,11 @@ struct CompanionHost: Identifiable, Sendable, Equatable {
     /// `agentState.dispatcherHelpers`; empty otherwise. Kept out of `projects`, so helpers never list as agents.
     var dispatcherHelperPermissions: [CompanionDispatcherHelperPermission] = []
     var controlEpoch: String?
-    var canUpdateApp = false
-    var canCheckAppUpdate = false
     var appUpdate: AnnexAppUpdate?
     var appUpdateRevision = UUID()
     var appUpdateEventRevision = UUID()
     var appUpdateError: String?
     var appUpdateOutcome: String?
-    /// The desktop offers `projectState` v1 with `project.setPinned` and `project.setInactive`.
-    var canSyncProjectState = false
-    /// Shared Pin/Inactive commands on a linked copy fan out to the group.
-    var canSyncLinkedProjectState = false
     /// Each project's pins, mark and idle flag from the snapshot. Nil until the desktop sends it (after its one-time migration).
     var projectState: [String: CompanionProjectState]?
     /// Local snapshot identity, never a desktop edit clock or a wire field. Receipts cannot replace a newer snapshot.
@@ -174,13 +143,11 @@ struct CompanionHost: Identifiable, Sendable, Equatable {
     /// The desktop's idle window in days, for display. 0 is never.
     var idleDays: Int?
     /// Pins and idle projects come from the desktop. Otherwise this phone keeps its own.
-    var sharesProjectState: Bool { canSyncProjectState && projectState != nil }
-    /// The desktop offers `finishedQuickAgents` v1 with `quick.dismiss` and `quick.clear`.
-    var canSyncFinishedQuick = false
+    var sharesProjectState: Bool { canControl && projectState != nil }
     /// Each project's "Finished, waiting on you", newest first, from the snapshot. Nil until the desktop sends it (after its one-time migration).
     var finishedQuickAgents: [String: [CompanionFinishedRun]]?
     /// The finished list comes from the desktop. Otherwise this phone keeps its own.
-    var sharesFinishedQuick: Bool { canSyncFinishedQuick && finishedQuickAgents != nil }
+    var sharesFinishedQuick: Bool { canControl && finishedQuickAgents != nil }
     /// Project and agent terminals (`terminal` v1). Nil when the desktop has none: every terminal entry point is hidden.
     var terminal: CompanionTerminalSupport?
     /// The desktop's app-wide Dispatcher (`dispatcher` v1). Nil on desktops without one. Kept out of `projects`, so it
@@ -235,8 +202,6 @@ struct CompanionDispatcher: Sendable, Equatable {
     var newLayout = true
     /// The project id its agent is listed under, as the desktop sends it.
     var projectID = Self.defaultProjectID
-    /// The desktop takes `dispatcher.setEnabled` from this phone.
-    var canToggle = false
     /// True while a live voice call with the Dispatcher (desktop or paired device) is starting or active.
     var voiceCallActive = false
     var isVisible: Bool { enabled }
@@ -249,11 +214,7 @@ struct CompanionDispatcher: Sendable, Equatable {
     /// On, but its agent hasn't arrived yet.
     var isLoading: Bool { enabled && agent == nil }
     /// Why it can't be turned on from here, or nil when it can.
-    var turnOnBlocker: String? {
-        if !newLayout { return Self.layoutOffNote }
-        if !canToggle { return "Update Clubhouse on your computer to turn the Dispatcher on from your device." }
-        return nil
-    }
+    var turnOnBlocker: String? { newLayout ? nil : Self.layoutOffNote }
 }
 
 /// A helper start or dispose an orchestrator asked the user to decide (the snapshot's `helperRequests`).
@@ -1141,6 +1102,8 @@ enum CompanionServiceError: Error, LocalizedError, Sendable {
     case uncertain(String)
     /// The desktop refused the command with `wrong_machine`: the agent is on another machine.
     case wrongMachine(CompanionWrongMachine)
+    /// The connection's capabilities don't let this device control the computer, or haven't arrived.
+    static let noControl = Self.unavailable("Your device can't control this computer right now. Reconnect and try again.")
     var errorDescription: String? {
         switch self {
         case .unavailable(let text), .rejected(let text), .incompleteRepresentation(let text), .voiceCallActive(let text), .uncertain(let text): text
@@ -1317,7 +1280,7 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
     }
 
     func answerDispatcherHelperPermission(_ permission: CompanionDispatcherHelperPermission, allow: Bool) async throws {
-        throw CompanionServiceError.unavailable(CompanionDispatcherHelperPermission.updateDesktop)
+        throw CompanionServiceError.noControl
     }
     func sleepAndWait(_ target: CompanionTarget, clientCommandID: String) async throws { throw CompanionServiceError.unavailable("Update the computer to confirm Sleep.") }
     func providerV2WitnessIsCurrent(_ witness: CompanionProviderV2Preview, starting: Bool) -> Bool { false }
@@ -1342,25 +1305,25 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
     func readActionHistory(hostID: String, actionID: String) async throws -> CompanionHostRead<CompanionActionHistory> { .unavailable(CompanionRemoteCopy.actionsUnavailable) }
     func readProjectImports(hostID: String) async throws -> CompanionHostRead<[CompanionProjectImport]> { .unavailable(CompanionRemoteCopy.importsUnavailable) }
     func setDispatcher(enabled: Bool, hostID: String, clientCommandID: String) async throws {
-        throw CompanionServiceError.unavailable("Update Clubhouse on your computer to turn the Dispatcher on from your device.")
+        throw CompanionServiceError.noControl
     }
     func dispatcherSettings(hostID: String) async throws -> CompanionDispatcherSettings {
-        throw CompanionServiceError.unavailable(CompanionDispatcherSettings.updateDesktop)
+        throw CompanionServiceError.noControl
     }
     func updateDispatcher(_ update: AnnexDispatcherUpdate, hostID: String, clientCommandID: String) async throws -> CompanionDispatcherSettings {
-        throw CompanionServiceError.unavailable(CompanionDispatcherSettings.updateDesktop)
+        throw CompanionServiceError.noControl
     }
     func setDispatcherModels(_ models: AnnexDispatcherModels, hostID: String, clientCommandID: String) async throws -> CompanionDispatcherSettings {
-        throw CompanionServiceError.unavailable(CompanionDispatcherSettings.updateDesktop)
+        throw CompanionServiceError.noControl
     }
     func resetDispatcher(_ prompt: CompanionDispatcherResetPrompt, clientCommandID: String) async throws -> CompanionDispatcherResetOutcome {
-        throw CompanionServiceError.unavailable(CompanionDispatcherSettings.updateDesktop)
+        throw CompanionServiceError.noControl
     }
     func terminal(_ scope: CompanionTerminalScope) throws -> any CompanionTerminalChannel {
-        throw CompanionServiceError.unavailable(CompanionTerminalAvailability.updateDesktop)
+        throw CompanionServiceError.unavailable(CompanionTerminalAvailability.notOffered)
     }
     func upload(_ image: CompanionImageAttachment, target: CompanionTarget) async throws -> String {
-        throw CompanionServiceError.unavailable("This computer can't take images. Update Clubhouse on your computer.")
+        throw CompanionServiceError.unavailable("This computer can't take images.")
     }
     func wake(_ target: CompanionTarget, resume: Bool, clientCommandID: String) async throws {
         throw CompanionServiceError.unavailable("This computer does not support waking this agent.")
@@ -1373,7 +1336,7 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
         throw CompanionServiceError.unavailable("Rich content is unavailable. Enable Rich chat content on your computer and use a compatible Annex version.")
     }
     func resolveLink(_ href: String, target: CompanionTarget) async throws -> CompanionLinkTarget {
-        throw CompanionServiceError.unavailable(CompanionContentReference.linksNeedUpdate)
+        throw CompanionServiceError.noControl
     }
     func removeQueued(_ messageID: String, target: CompanionTarget, clientCommandID: String) async throws -> Bool {
         throw CompanionServiceError.unavailable("This computer does not support removing queued messages.")
@@ -1388,31 +1351,31 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
         throw CompanionServiceError.unavailable("This computer does not support answering questions yet.")
     }
     func createOptions(for project: CompanionProjectTarget) async throws -> CompanionCreateOptions {
-        throw CompanionServiceError.unavailable("Update Clubhouse on your computer to create durable agents from your device.")
+        throw CompanionServiceError.noControl
     }
     func create(_ request: CompanionCreateRequest) async throws -> CompanionCreateReceipt {
-        throw CompanionServiceError.unavailable("Update Clubhouse on your computer to create durable agents from your device.")
+        throw CompanionServiceError.noControl
     }
     func settings(for target: CompanionTarget) async throws -> CompanionAgentSettings {
-        throw CompanionServiceError.unavailable("Update Clubhouse on your computer to change agent settings from your device.")
+        throw CompanionServiceError.noControl
     }
     func checkExecutionPolicyUpdate(target: CompanionTarget, clientCommandID: String) async throws -> CompanionAgentSettings {
         throw CompanionServiceError.uncertain("The policy request is not confirmed. Check the computer before editing it again.")
     }
     func updateSettings(_ change: CompanionSettingsChange, target: CompanionTarget, clientCommandID: String) async throws -> CompanionAgentSettings {
-        throw CompanionServiceError.unavailable("Update Clubhouse on your computer to change agent settings from your device.")
+        throw CompanionServiceError.noControl
     }
     func setModel(_ model: String, effort: CompanionEffortChoice?, target: CompanionTarget, clientCommandID: String) async throws {
-        throw CompanionServiceError.unavailable(CompanionChatControlError.updateDesktop)
+        throw CompanionServiceError.noControl
     }
     func setLevel(_ level: CompanionPermissionLevel, target: CompanionTarget, clientCommandID: String) async throws {
-        throw CompanionServiceError.unavailable(CompanionChatControlError.updateDesktop)
+        throw CompanionServiceError.noControl
     }
     func answerHelperRequest(_ request: CompanionHelperRequest, approve: Bool, force: Bool, clientCommandID: String) async throws {
-        throw CompanionServiceError.unavailable("Update Clubhouse on your computer to answer helper requests from your device.")
+        throw CompanionServiceError.noControl
     }
     func answerGrantRequest(_ request: CompanionGrantRequest, answer: CompanionGrantRequest.Answer, clientCommandID: String) async throws {
-        throw CompanionServiceError.unavailable(CompanionGrantRequestError.updateDesktop)
+        throw CompanionServiceError.noControl
     }
     func answerGrantRequest(_ request: CompanionGrantRequest, answer: CompanionGrantRequest.Answer, updateMode: AnnexUpdateMode?, clientCommandID: String) async throws {
         guard updateMode == nil else { throw CompanionServiceError.unavailable("This service cannot approve computer updates.") }
@@ -1434,15 +1397,15 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
         throw CompanionServiceError.unavailable("This computer can't show its changes.")
     }
     func setProject(_ project: CompanionProjectTarget, pinned: Bool, clientCommandID: String) async throws -> CompanionProjectState {
-        throw CompanionServiceError.unavailable("Update Clubhouse on your computer to share pins with your device.")
+        throw CompanionServiceError.noControl
     }
     func setProject(_ project: CompanionProjectTarget, inactive: Bool, clientCommandID: String) async throws -> CompanionProjectState {
-        throw CompanionServiceError.unavailable("Update Clubhouse on your computer to share pins with your device.")
+        throw CompanionServiceError.noControl
     }
     func dismissFinishedQuick(_ target: CompanionTarget, clientCommandID: String) async throws -> [CompanionFinishedRun] {
-        throw CompanionServiceError.unavailable("Update Clubhouse on your computer to share its finished list with your device.")
+        throw CompanionServiceError.noControl
     }
     func clearFinishedQuick(_ project: CompanionProjectTarget, clientCommandID: String) async throws -> [CompanionFinishedRun] {
-        throw CompanionServiceError.unavailable("Update Clubhouse on your computer to share its finished list with your device.")
+        throw CompanionServiceError.noControl
     }
 }

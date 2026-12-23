@@ -478,10 +478,8 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
     public let controlAuth: String
     public let controlAvailable: Bool?
     public let commands: [String]
-    public struct Events: Decodable, Sendable { public let queueState: String? }
     public let fullEvents: FullEvents?
     public var supportsFullEvents: Bool { fullEvents?.isSupported == true }
-    public let events: Events?
     public struct Idempotency: Decodable, Sendable {
         public let scope: String
         public let maxEntries: Int
@@ -503,14 +501,6 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
         public var endpoints: [AnnexEndpoint] { hosts.compactMap { try? AnnexEndpoint.advertised(host: $0, port: port) } }
     }
     public let routes: Routes?
-    /// A versioned read route the desktop offers, such as create options or agent settings.
-    public struct Feature: Decodable, Sendable, Equatable {
-        public let version: Int
-        public let path: String?
-    }
-    public let managedCreate: Feature?
-    public let createOptions: Feature?
-    public let agentSettings: Feature?
     /// Gate guided controls on this complete capability and the advertised commands.
     public let providerControlV2: AnnexProviderApplyV2Capability?
     public let providerStartV2: AnnexProviderStartV2Capability?
@@ -522,57 +512,6 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
     public var supportsProviderStartV2: Bool {
         providerStartV2?.isSupported == true && commands.contains("agent.start")
     }
-    /// `agentState` with its optional `dispatcherHelpers` block. A block the phone can't read reads as absent.
-    public struct AgentState: Decodable, Sendable, Equatable {
-        public let version: Int
-        public let path: String?
-        /// The read also lists running Dispatcher helpers and their waiting permission requests.
-        public let dispatcherHelpers: Feature?
-        public init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            version = try c.decode(Int.self, forKey: .version)
-            path = (try? c.decodeIfPresent(String.self, forKey: .path)) ?? nil
-            dispatcherHelpers = (try? c.decodeIfPresent(Feature.self, forKey: .dispatcherHelpers)) ?? nil
-        }
-        private enum CodingKeys: String, CodingKey { case version, path, dispatcherHelpers }
-    }
-    /// Every agent's live state in one read (`agentState` v1).
-    public let agentState: AgentState?
-    public var supportsAgentState: Bool { (agentState?.version ?? 0) >= 1 }
-    /// Helper rows are used only when advertised (`agentState.dispatcherHelpers` v1); otherwise they're ignored entirely.
-    public var supportsDispatcherHelpers: Bool { supportsAgentState && (agentState?.dispatcherHelpers?.version ?? 0) >= 1 }
-    /// Project pins, inactive marks and the idle rule, owned by the desktop (`projectState` v1).
-    public let projectState: Feature?
-    /// Linked copies share Pin and Inactive; commands fan out on the desktop.
-    public let linkedProjectState: Feature?
-    public var supportsLinkedProjectState: Bool { supportsProjectState && (linkedProjectState?.version ?? 0) >= 1 }
-    public struct ProjectLinks: Decodable, Sendable {
-        public let version: Int
-        public let snapshotField: String
-        public let event: String
-        public var isSupported: Bool {
-            version >= 1 && snapshotField == "projectLinks" && event == "project-links:changed"
-        }
-    }
-    public let projectLinks: ProjectLinks?
-    public var supportsProjectLinks: Bool { projectLinks?.isSupported == true }
-    /// "Finished, waiting on you", owned by the desktop (`finishedQuickAgents` v1).
-    public let finishedQuickAgents: Feature?
-    /// Durable agents can be created (`agent.create` with create options v1). Older desktops offer quick agents only.
-    public var supportsManagedCreate: Bool { supportsAgentCreate && (managedCreate?.version ?? 0) >= 1 }
-    public var supportsAgentCreate: Bool { commands.contains("agent.create") && (createOptions?.version ?? 0) >= 1 }
-    /// An agent's settings can be read and changed (`agent.update` with agent settings v1).
-    public var supportsAgentSettings: Bool { commands.contains("agent.update") && (agentSettings?.version ?? 0) >= 1 }
-    /// The composer's model, effort and level controls (`chatControls` v1). Absent on older desktops.
-    public let chatControls: Feature?
-    /// The canonical saved Access level, separate from the running chat level.
-    public let access: Feature?
-    public var supportsAccess: Bool { (access?.version ?? 0) >= 1 }
-    public var supportsModelSwitch: Bool { commands.contains("chat.setModel") && (chatControls?.version ?? 0) >= 1 }
-    public var supportsLevelSwitch: Bool { commands.contains("chat.setLevel") && (chatControls?.version ?? 0) >= 1 }
-    /// The composer's `/` menu: the chat snapshot's `slashCommands` and `commands_available` events (`slashCommands` v1).
-    public let slashCommands: Feature?
-    /// What a chat link names, and a folder's listing (`chatLinks` v1).
     public struct RichContent: Decodable, Sendable {
         public let enabled: Bool
         public struct ZIPListing: Decodable, Sendable { public let version: Int; public let caps: AnnexZIPListingCaps }
@@ -580,27 +519,6 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
     }
     public let richContent: RichContent?
     public var supportsZIPListing: Bool { richContent?.enabled == true && richContent?.zipListing?.version == 1 && richContent?.zipListing?.caps.isSupported == true }
-    public let chatLinks: Feature?
-    public let chatStat: Feature?
-    public var supportsChatStat: Bool { (chatStat?.version ?? 0) >= 1 && chatStat?.path == "/api/v1/mobile/agents/{agentId}/stat" }
-    public var supportsChatLinks: Bool { (chatLinks?.version ?? 0) >= 1 }
-    public var supportsSlashCommands: Bool { commands.contains("chat.send") && (slashCommands?.version ?? 0) >= 1 }
-    /// What a paired phone may do with persistent approvals.
-    public struct Permissions: Decodable, Sendable, Equatable {
-        public let version: Int
-        /// `chat.permission` answers `allow_session`, `allow_always` and `reject_always`.
-        public let persistentApprovals: Bool
-        public init(version: Int = 1, persistentApprovals: Bool) {
-            self.version = version; self.persistentApprovals = persistentApprovals
-        }
-        /// A malformed block grants nothing rather than failing the whole capability document.
-        public init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            version = (try? c.decode(Int.self, forKey: .version)) ?? 0
-            persistentApprovals = (try? c.decode(Bool.self, forKey: .persistentApprovals)) ?? false
-        }
-        private enum CodingKeys: String, CodingKey { case version, persistentApprovals }
-    }
     public struct CommandReceipts: Decodable, Sendable {
         public let version: Int
         public let path: String
@@ -612,129 +530,40 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
                 && submitPath == "/api/v1/mobile/commands?receiptVersion=1"
         }
     }
-    public let handoffs: AnnexHandoffCapability?
-    public let groupCreate: AnnexGroupCreateCapability?
-    public let groupRoles: AnnexGroupRolesCapability?
-    public var supportsHandoffs: Bool {
-        controlAvailable == true && handoffs?.isSupported == true &&
-        ["handoff.offer", "handoff.respond", "handoff.cancel"].allSatisfy(commands.contains)
-    }
-    public var supportsGroupCreate: Bool {
-        controlAvailable == true && groupCreate?.isSupported == true && supportsCommandReceipts && commands.contains("group.create")
-    }
-    public var supportsGroupRoles: Bool { controlAvailable == true && groupRoles?.isSupported == true }
     public let commandReceipts: CommandReceipts?
     public var supportsCommandReceipts: Bool { commandReceipts?.isSupported == true }
     public struct IconRefs: Decodable, Sendable { public let version: Int }
     public let iconRefs: IconRefs?
-    public struct SnapshotTruncation: Decodable, Sendable {
-        public let version: Int
-        public let canvasPaths: [String: String]
-    }
-    public let snapshotTruncation: SnapshotTruncation?
-    public let permissions: Permissions?
-    /// Agents' orchestration policy in the catalog and settings, and `orchestration` on `agent.create` and `agent.update` (`orchestration` v1).
-    public let orchestration: Feature?
-    public let contextWindow: Feature?
     public let helperRouting: HelperRouting?
     public var supportsHelperRouting: Bool { helperRouting?.version == 1 }
-    public var supportsContextWindow: Bool { commands.contains("agent.update") && contextWindow?.version == 1 }
-    public var supportsOrchestration: Bool { commands.contains("agent.update") && (orchestration?.version ?? 0) >= 1 }
-    public var supportsPersistentApprovals: Bool { commands.contains("chat.permission") && (permissions?.version ?? 0) >= 1 && permissions?.persistentApprovals == true }
-    /// Helper starts and disposes waiting on the user, in the snapshot's `helperRequests`.
-    public let helperRequests: Feature?
-    /// Helper requests are listed and can be answered (`helper.approve` and `helper.decline` with helper requests v1).
-    public var supportsHelperRequests: Bool {
-        commands.contains("helper.approve") && commands.contains("helper.decline") && (helperRequests?.version ?? 0) >= 1
-    }
-    /// Clubhouse grant requests waiting on the user, in the snapshot's `grantRequests`, with their events.
-    public struct GrantRequests: Decodable, Sendable, Equatable {
-        public let version: Int
-        public let snapshotField: String
-        public let answers: [String]
-        public let commands: [String]
-        public init(version: Int = 1, snapshotField: String = "grantRequests", answers: [String] = AnnexCommand.GrantAnswer.allCases.map(\.rawValue),
-                    commands: [String] = ["grant.answer"]) {
-            self.version = version; self.snapshotField = snapshotField; self.answers = answers; self.commands = commands
-        }
-        /// A malformed block reads as off rather than failing the whole capability document.
-        public init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            version = (try? c.decode(Int.self, forKey: .version)) ?? 0
-            snapshotField = (try? c.decode(String.self, forKey: .snapshotField)) ?? "grantRequests"
-            answers = (try? c.decode([String].self, forKey: .answers)) ?? []
-            commands = (try? c.decode([String].self, forKey: .commands)) ?? []
-        }
-        private enum CodingKeys: String, CodingKey { case version, snapshotField, answers, commands }
-    }
-    public let grantRequests: GrantRequests?
-    public let appUpdate: AnnexAppUpdateCapability?
-    public var supportsAppUpdate: Bool {
-        appUpdate?.isSupported == true && supportsGrantRequests
-            && commands.contains("app.update.request") && commands.contains("app.update.cancel")
-    }
-    public var supportsAppUpdateCheck: Bool {
-        supportsAppUpdate && appUpdate?.commands.contains("app.update.check") == true && commands.contains("app.update.check")
-    }
-    /// Grant requests are listed and can be answered (`grant.answer` with grant requests v1).
-    public var supportsGrantRequests: Bool { commands.contains("grant.answer") && (grantRequests?.version ?? 0) >= 1 }
-    /// Finished quick agents are shared with the desktop. Older desktops leave the list on the phone.
-    public var supportsFinishedQuickAgents: Bool {
-        commands.contains("quick.dismiss") && commands.contains("quick.clear") && (finishedQuickAgents?.version ?? 0) >= 1
-    }
-    /// Pins and inactive marks are shared with the desktop. Older desktops leave them on the phone.
-    public var supportsProjectState: Bool {
-        commands.contains("project.setPinned") && commands.contains("project.setInactive") && (projectState?.version ?? 0) >= 1
-    }
-    /// The desktop's app-wide Dispatcher agent (`dispatcher` v1). Absent on older desktops: no Dispatcher anywhere.
+    /// The desktop's app-wide Dispatcher agent, and whether it's on.
     public struct Dispatcher: Decodable, Sendable, Equatable {
         public static let defaultProjectID = "__dispatcher__"
-        public let version: Int
         /// The desktop reports that the Dispatcher is on.
         public let enabled: Bool
         /// The desktop runs its New layout, which turning the Dispatcher on also needs. Older drafts don't say: assumed on.
         public let newLayout: Bool
         /// The project id its agent is listed under.
         public let projectID: String
-        /// Settings > Dispatcher's route and commands (`settings` v1). Absent on desktops before Clubhouse #3206.
-        public let settings: Feature?
-        public struct Presence: Decodable, Sendable, Equatable {
-            public let version: Int
-            public let snapshotField: String
-            public let event: String
-            public var isSupported: Bool {
-                version == 1 && snapshotField == "dispatcherPresence" && event == "dispatcher:presence"
-            }
-        }
-        public let presence: Presence?
         /// True while a live voice call with the Dispatcher (desktop or paired device) is starting or active (#5929).
-        /// Optional on older desktops; absent or malformed values default to `false`.
+        /// Absent or malformed values default to `false`.
         public let voiceCallActive: Bool
-        public init(version: Int = 1, enabled: Bool, newLayout: Bool = true, projectID: String = Self.defaultProjectID, settings: Feature? = nil, voiceCallActive: Bool = false) {
-            self.version = version; self.enabled = enabled; self.newLayout = newLayout; self.projectID = projectID
-            self.settings = settings
-            self.presence = nil
+        public init(enabled: Bool, newLayout: Bool = true, projectID: String = Self.defaultProjectID, voiceCallActive: Bool = false) {
+            self.enabled = enabled; self.newLayout = newLayout; self.projectID = projectID
             self.voiceCallActive = voiceCallActive
         }
         /// A malformed block reads as off rather than failing the whole capability document.
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            version = (try? c.decode(Int.self, forKey: .version)) ?? 0
             enabled = (try? c.decode(Bool.self, forKey: .enabled)) ?? false
             newLayout = (try? c.decode(Bool.self, forKey: .newLayout)) ?? true
             projectID = (try? c.decode(String.self, forKey: .projectId)).flatMap { $0.isEmpty ? nil : $0 } ?? Self.defaultProjectID
-            settings = (try? c.decodeIfPresent(Feature.self, forKey: .settings)) ?? nil
-            presence = (try? c.decodeIfPresent(Presence.self, forKey: .presence)) ?? nil
             voiceCallActive = (try? c.decode(Bool.self, forKey: .voiceCallActive)) ?? false
         }
-        private enum CodingKeys: String, CodingKey { case version, enabled, newLayout, projectId, settings, presence, voiceCallActive }
+        private enum CodingKeys: String, CodingKey { case enabled, newLayout, projectId, voiceCallActive }
     }
     public let dispatcher: Dispatcher?
-    public var supportsDispatcher: Bool { (dispatcher?.version ?? 0) >= 1 }
-    public var supportsDispatcherPresence: Bool { dispatcher?.presence?.isSupported == true }
-    /// The phone can turn the Dispatcher on and off (`dispatcher.setEnabled`).
-    public var supportsDispatcherToggle: Bool { supportsDispatcher && commands.contains("dispatcher.setEnabled") }
-    /// Image upload limits. Absent on desktops that can't take images: send text only.
+    /// Image upload limits.
     public struct Attachments: Decodable, Sendable, Equatable {
         public static let maximumCount = 10
         public let version: Int
@@ -756,7 +585,7 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
         public var isUsable: Bool { version == 1 && maxImageBytes > 0 && maxCount > 0 && !imageTypes.isEmpty }
     }
     public let attachments: Attachments?
-    /// Project and agent shells and attached agent terminals (`terminal` v1). Absent on older desktops.
+    /// Project and agent shells and attached agent terminals (`terminal` v1).
     public let terminal: Terminal?
     public var supportsTerminal: Bool { controlAvailable == true && terminal?.isUsable == true }
     /// A shell outlives a dropped connection for `graceSeconds` and can be reattached (`shellReattach` v1). Absent on
@@ -786,39 +615,17 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
         client = optional(.client)
         controlAvailable = optional(.controlAvailable)
         fullEvents = optional(.fullEvents)
-        events = optional(.events)
         pairing = optional(.pairing)
         network = optional(.network)
         agentAddress = optional(.agentAddress)
         routes = optional(.routes)
-        managedCreate = optional(.managedCreate)
-        createOptions = optional(.createOptions)
-        agentSettings = optional(.agentSettings)
         providerControlV2 = optional(.providerControlV2)
         providerStartV2 = optional(.providerStartV2)
         providerControlV2Advertised = c.contains(.providerControlV2)
-        agentState = optional(.agentState)
-        projectState = optional(.projectState)
-        linkedProjectState = optional(.linkedProjectState)
-        projectLinks = optional(.projectLinks)
-        finishedQuickAgents = optional(.finishedQuickAgents)
-        chatControls = optional(.chatControls)
-        access = optional(.access)
-        slashCommands = optional(.slashCommands)
-        chatLinks = optional(.chatLinks)
         richContent = optional(.richContent)
-        chatStat = optional(.chatStat)
         iconRefs = optional(.iconRefs)
         commandReceipts = optional(.commandReceipts)
-        handoffs = optional(.handoffs); groupCreate = optional(.groupCreate); groupRoles = optional(.groupRoles)
-        snapshotTruncation = optional(.snapshotTruncation)
-        permissions = optional(.permissions)
-        orchestration = optional(.orchestration)
-        contextWindow = optional(.contextWindow)
         helperRouting = optional(.helperRouting)
-        helperRequests = optional(.helperRequests)
-        grantRequests = optional(.grantRequests)
-        appUpdate = optional(.appUpdate)
         attachments = optional(.attachments)
         terminal = optional(.terminal)
         shellReattach = optional(.shellReattach)
@@ -831,10 +638,9 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
         compression = optional(.compression)
     }
     private enum CodingKeys: String, CodingKey {
-        case version, epoch, controlAuth, controlAvailable, commands, events, fullEvents, pairing, network, agentAddress, idempotency, routes, createOptions, agentSettings, agentState, providerControlV2, providerStartV2
-        case commandReceipts, iconRefs, projectState, finishedQuickAgents, chatControls, access, chatLinks, chatStat, slashCommands, permissions, helperRequests, attachments, terminal, orchestration, contextWindow, dispatcher, helperRouting, shellReattach
-        case handoffs, groupCreate, groupRoles
-        case richContent, client, grantRequests, appUpdate, snapshotTruncation, projectLinks, managedCreate, linkedProjectState
+        case version, epoch, controlAuth, controlAvailable, commands, fullEvents, pairing, network, agentAddress, idempotency, routes
+        case providerControlV2, providerStartV2, commandReceipts, iconRefs, attachments, terminal, dispatcher, helperRouting, shellReattach
+        case richContent, client
         case chatDelta, wsResume, backgroundLease, progressiveSnapshot, conditionalGet, compression
     }
 }

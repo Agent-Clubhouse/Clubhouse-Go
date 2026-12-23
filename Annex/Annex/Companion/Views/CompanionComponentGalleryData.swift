@@ -37,7 +37,7 @@ import ClubhouseTransport
         var hosts = CompanionPreviewService.hosts(now: Date(timeIntervalSince1970: 1_800_000_000), contextWindow: true)
         for h in hosts.indices {
             hosts[h].name = "Sample desktop"
-            hosts[h].canUpdateApp = true
+            hosts[h].canControl = true
             hosts[h].appUpdate = .init(state: .ready, currentVersion: "1.0.0", availableVersion: "1.1.0")
             for p in hosts[h].projects.indices {
                 hosts[h].projects[p].name = "Sample project"

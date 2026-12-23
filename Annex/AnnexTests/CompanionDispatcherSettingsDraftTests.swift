@@ -357,7 +357,7 @@ import SwiftUI
     }
     func publish(to store: CompanionStore) {
         var hosts = CompanionPreviewService.hosts(now: Date(), dispatcher: true)
-        hosts[0].canEditDispatcherSettings = true
+        hosts[0].canControl = true
         hosts[0].dispatcherSettings = current
         store.apply(.hosts(hosts))
     }

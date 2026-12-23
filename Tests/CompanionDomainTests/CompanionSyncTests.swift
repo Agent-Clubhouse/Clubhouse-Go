@@ -239,7 +239,7 @@ import Testing
         try await h.waitUntil { h.host?.connection == .connected }
         await h.transport.addCommands(["agent.spawn"])
         await h.transport.resumeRead("capabilities")
-        try await h.waitUntil { h.host?.canSpawn == true }
+        try await h.waitUntil { h.host?.canControl == true }
         let after = await reads(h).dropFirst(before)
         #expect(Array(after) == ["capabilities"])
     }

@@ -44,7 +44,7 @@ import ClubhouseTransport
     func testPushedHomeRouteFreezesAllRowsDuring100RenderedChunksAndPopKeepsTheSession() async throws {
         let fixture = try Fixture()
         defer { fixture.close() }
-        fixture.hosts[0].canUpdateApp = true
+        fixture.hosts[0].canControl = true
         fixture.hosts[0].appUpdate = .init(state: .ready, currentVersion: "1.0.0", availableVersion: "1.1.0")
         fixture.store.apply(.hosts(fixture.hosts))
         try await fixture.mount()
@@ -137,7 +137,7 @@ import ClubhouseTransport
     func testPushedHomeKeepsLayoutStableAcross100RenderedChunksWithinSnapshotBudgetAndReturnsFresh() async throws {
         let fixture = try Fixture()
         defer { fixture.close() }
-        fixture.hosts[0].canUpdateApp = true
+        fixture.hosts[0].canControl = true
         fixture.hosts[0].appUpdate = .init(state: .ready, currentVersion: "1.0.0", availableVersion: "1.1.0")
         fixture.store.apply(.hosts(fixture.hosts))
         try await fixture.mount()
@@ -224,7 +224,7 @@ import ClubhouseTransport
     func testFrozenMenuActivationRechecksChangedLivePermissionsAndAvailability() async throws {
         let fixture = try Fixture()
         defer { fixture.close() }
-        fixture.hosts[0].canEditSettings = true
+        fixture.hosts[0].canControl = true
         fixture.hosts[0].terminal = .init(projectShell: true, agentShell: true, agentAttach: false)
         fixture.store.apply(.hosts(fixture.hosts))
         try await fixture.mount()
@@ -241,7 +241,7 @@ import ClubhouseTransport
         XCTAssertTrue(settings.canOpen(target))
         let choice = try XCTUnwrap(wake.choices(sleeper).first)
         XCTAssertTrue(terminal.availability(.agentShell(target)).isAvailable)
-        fixture.hosts[0].canEditSettings = false
+        fixture.hosts[0].canControl = false
         fixture.hosts[0].terminal = nil
         fixture.hosts[0].projects[0].agents[0].status = .working
         fixture.store.apply(.hosts(fixture.hosts))
@@ -466,7 +466,7 @@ import ClubhouseTransport
         let labels = ["Wake & Resume", "Start New Session", "Agent details", "Agent settings", "Terminal"]
         try await menu.assertRenderedItems(labels)
         XCTAssertGreaterThan(fixture.counts[.rowMenuNative, default: 0], 0, "The actual native menu-content child ran")
-        fixture.hosts[0].canEditSettings = false
+        fixture.hosts[0].canControl = false
         fixture.hosts[0].terminal = nil
         fixture.hosts[0].projects[0].agents[0].status = .working
         fixture.store.apply(.hosts(fixture.hosts))
@@ -502,7 +502,7 @@ import ClubhouseTransport
         try await menu.assertRenderedItems(["Agent details", "Agent settings", "Terminal"])
         // Pixels prove the offline item remains. Disabled AX/activation is NOT claimed
         // by this hosted harness; the ordinary menu tests retain their existing checks.
-        fixture.hosts[0].canEditSettings = false
+        fixture.hosts[0].canControl = false
         fixture.hosts[0].terminal = nil
         fixture.store.apply(.hosts(fixture.hosts))
         try await fixture.turn()
@@ -591,7 +591,7 @@ import ClubhouseTransport
             for index in hosts.indices {
                 hosts[index].projects = Array(hosts[index].projects.prefix(1))
                 hosts[index].projects[0].agents = Array(hosts[index].projects[0].agents.prefix(3))
-                hosts[index].canEditSettings = true
+                hosts[index].canControl = true
                 hosts[index].terminal = .init(projectShell: true, agentShell: true, agentAttach: false)
                 hosts[index].projects[0].agents[0].hasSession = true
             }

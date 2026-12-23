@@ -57,7 +57,7 @@ enum CompanionTerminalAvailability: Equatable, Sendable {
     case unavailable(String)
     case available
 
-    static let updateDesktop = "Update Clubhouse on your computer to open terminals from your device."
+    static let notOffered = "This computer doesn't offer terminals to your device."
     var isShown: Bool { self != .hidden }
     var isAvailable: Bool { self == .available }
 

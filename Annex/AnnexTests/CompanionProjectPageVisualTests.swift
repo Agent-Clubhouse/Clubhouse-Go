@@ -53,9 +53,8 @@ import ClubhouseTransport
         var hosts = ["first", "second"].map { id in
             var host = CompanionHost(id: id, name: id, endpoint: "", connection: .connected,
                                      projects: [.init(id: "copy", name: "Synthetic project", agents: [])])
-            host.canLinkProjects = true
+            host.canControl = true
             host.projectLinks = .init(projectLinks: transition == .currentSingle ? [] : [.init(id: "original-link", projects: references)])
-            host.canSyncProjectState = shared
             host.projectState = shared ? ["copy": .init()] : nil
             return host
         }
@@ -76,8 +75,7 @@ import ClubhouseTransport
             case .unlink: hosts[index].projectLinks = .init(projectLinks: [])
             case .relink: hosts[index].projectLinks = .init(projectLinks: [.init(id: "replacement-link", projects: references)])
             case .migrate:
-                hosts[index].canSyncProjectState = true
-                hosts[index].canSyncLinkedProjectState = true
+                hosts[index].canControl = true
                 hosts[index].projectState = ["copy": .init(linked: true)]
             case .currentSingle, .currentLegacy: break
             }
@@ -124,7 +122,7 @@ import ClubhouseTransport
             let store = CompanionStore(service: CompanionPreviewService())
             var hosts = CompanionPreviewService.hosts(now: Date())
             let links = CompanionPreviewService.previewProjectLinks
-            for index in hosts.indices { hosts[index].projectLinks = links; hosts[index].canLinkProjects = true }
+            for index in hosts.indices { hosts[index].projectLinks = links; hosts[index].canControl = true }
             hosts[1].connection = .connected
             store.apply(.hosts(hosts))
             let suite = "project-page-visual-\(UUID().uuidString)"
@@ -163,7 +161,7 @@ import ClubhouseTransport
         let links = CompanionPreviewService.previewProjectLinks
         for index in hosts.indices {
             hosts[index].projectLinks = links
-            hosts[index].canLinkProjects = true
+            hosts[index].canControl = true
             hosts[index].connection = .connected
         }
         let studioProject = try XCTUnwrap(hosts[0].projects.firstIndex { $0.id == "clubhouse" })

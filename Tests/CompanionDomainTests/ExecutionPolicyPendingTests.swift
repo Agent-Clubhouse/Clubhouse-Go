@@ -46,7 +46,7 @@ import Testing
         let agent = CompanionAgent(id: target, name: "Policy fixture", subtitle: "", status: .sleeping, isSleepingOnDesktop: true, capabilities: [.wake])
         var host = CompanionHost(id: "host", name: "Sample computer", endpoint: "", connection: .connected,
                                  projects: [.init(id: "project", name: "Project", agents: [agent])])
-        host.canEditSettings = true; host.controlEpoch = "original-epoch"
+        host.canControl = true; host.controlEpoch = "original-epoch"
         store.apply(.hosts([host]))
         return (store, service)
     }

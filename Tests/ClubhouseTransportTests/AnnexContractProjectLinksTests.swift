@@ -3,11 +3,7 @@ import Testing
 @testable import ClubhouseTransport
 
 @Suite struct AnnexContractProjectLinksTests {
-    @Test func additiveCapabilityAndSnapshotDecodeIncludingEmptyAndTruncatedSets() throws {
-        let caps = try #require(AnnexContract.json("capabilities.json")["response"]?["body"]).decode(AnnexCapabilities.self)
-        #expect(caps.version == 1 && caps.supportsProjectLinks)
-        #expect(caps.projectLinks?.snapshotField == "projectLinks")
-        #expect(caps.projectLinks?.event == "project-links:changed")
+    @Test func theSnapshotDecodesIncludingEmptyAndTruncatedSets() throws {
         let snapshot = try #require(AnnexContract.json("snapshot.json")["frame"]?["payload"]).decode(AnnexProjectLinks.self)
         #expect(snapshot.projectLinks.isEmpty && snapshot.projectLinksTruncated == nil)
         let fixture = try AnnexContract.json("project-links.json")
@@ -53,13 +49,4 @@ import Testing
         #expect(manual.projectLinks.first?.id != (try #require(fixture["snapshot"]).decode(AnnexProjectLinks.self).projectLinks.first?.id))
     }
 
-    @Test func absentOrIncompleteCapabilityDoesNotEnableGrouping() throws {
-        var fields = try #require(AnnexContract.json("capabilities.json")["response"]?["body"])
-        guard case .object(var object) = fields else { throw AnnexTransportError.malformedResponse }
-        object.removeValue(forKey: "projectLinks")
-        fields = .object(object)
-        #expect(try !fields.decode(AnnexCapabilities.self).supportsProjectLinks)
-        object["projectLinks"] = .object(["version": .integer(1), "snapshotField": .string("wrong"), "event": .string("project-links:changed")])
-        #expect(try !AnnexJSON.object(object).decode(AnnexCapabilities.self).supportsProjectLinks)
-    }
 }

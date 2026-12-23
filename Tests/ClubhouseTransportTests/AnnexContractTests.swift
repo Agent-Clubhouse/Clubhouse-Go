@@ -46,29 +46,69 @@ import Testing
         let caps = try capabilities()
         #expect(caps.version == 1 && caps.controlAuth == "mtls-pinned-client" && caps.controlAvailable == true)
         #expect(Set(caps.commands) == Set(Self.commandTypes).union(Self.workflowCommandTypes).union(Self.deferredCommandTypes))
-        #expect(caps.supportsDispatcherSettings && caps.dispatcher?.settings?.path == "/api/v1/mobile/dispatcher/settings")
-        #expect(caps.supportsGrantRequests)
-        #expect(caps.supportsHandoffs && caps.supportsGroupCreate && caps.supportsGroupRoles)
-        #expect(caps.grantRequests == .init(version: 1, snapshotField: "grantRequests", answers: ["allow_once", "allow_lasting", "decline"], commands: ["grant.answer"]))
-        #expect(Set(caps.grantRequests?.answers ?? []) == Set(AnnexCommand.GrantAnswer.allCases.map(\.rawValue)))
-        #expect(caps.supportsAgentCreate && caps.supportsAgentSettings && caps.supportsModelSwitch && caps.supportsLevelSwitch)
-        #expect(caps.supportsManagedCreate && caps.managedCreate?.version == 1 && caps.createOptions?.version == 1)
-        #expect(caps.supportsPersistentApprovals && caps.supportsHelperRequests)
-        #expect(caps.supportsFinishedQuickAgents && caps.supportsProjectState && caps.supportsTerminal && caps.supportsAgentState)
-        #expect(caps.supportsLinkedProjectState && caps.linkedProjectState?.version == 1)
-        #expect(caps.supportsSlashCommands && caps.slashCommands?.version == 1)
-        #expect(caps.supportsChatLinks && caps.chatLinks?.version == 1 && caps.chatLinks?.path == "/api/v1/mobile/agents/{agentId}/link?href={href}")
-        #expect(caps.supportsOrchestration && caps.orchestration?.version == 1)
-        #expect(caps.supportsAccess && caps.access?.version == 1)
         #expect(caps.supportsProviderApplyV2 && caps.supportsProviderStartV2)
-        #expect(caps.supportsShellReattach && caps.shellReattach?.graceSeconds == 300)
+        #expect(caps.supportsTerminal && caps.supportsShellReattach && caps.shellReattach?.graceSeconds == 300)
         #expect(caps.attachments == .init(imageTypes: ["image/png", "image/jpeg", "image/gif", "image/webp"], maxImageBytes: 3_932_160, maxCount: 10))
         #expect(caps.terminal == .init(projectShell: true, agentShell: true, agentAttach: true, maxShellsPerConnection: 8, maxInputLength: 65_536))
         #expect(caps.idempotency.maxEntries == 2048 && caps.idempotency.ttlMs == 3_600_000 && caps.idempotency.scope == "peer-and-epoch")
         #expect(caps.pairing?.sessionRevokePath == "/api/v1/mobile/pairing")
         #expect(caps.routes == .init(hosts: ["127.0.0.1"], port: 7432))
-        #expect(caps.createOptions?.path == "/api/v1/mobile/projects/{projectId}/create-options")
-        #expect(caps.agentSettings?.path == "/api/v1/mobile/agents/{agentId}/settings")
+    }
+
+    /// Every desktop this app opens (0.43 or later) offers all of this, so the app doesn't check for it.
+    /// A desktop that drops or renumbers one fails here, when its fixtures are copied in.
+    @Test func everyDesktopThisAppOpensOffersWhatItNoLongerChecks() throws {
+        let body = try #require(try AnnexContract.json("capabilities.json")["response"]?["body"])
+        for block in ["access", "agentSettings", "agentState", "appUpdate", "chatControls", "chatLinks", "chatStat", "contextWindow", "createOptions",
+                      "dispatcher", "finishedQuickAgents", "grantRequests", "groupCreate", "groupRoles", "handoffs", "helperRequests",
+                      "linkedProjectState", "managedCreate", "orchestration", "permissions", "projectLinks", "projectState", "slashCommands"] {
+            #expect(body[block]?["version"] == .integer(1), "\(block)")
+        }
+        let details: [(AnnexJSON?, String)] = [
+            (body["agentSettings"]?["path"], "/api/v1/mobile/agents/{agentId}/settings"),
+            (body["agentState"]?["path"], "/api/v1/mobile/agents/state"),
+            (body["chatLinks"]?["path"], "/api/v1/mobile/agents/{agentId}/link?href={href}"),
+            (body["chatStat"]?["path"], "/api/v1/mobile/agents/{agentId}/stat"),
+            (body["createOptions"]?["path"], "/api/v1/mobile/projects/{projectId}/create-options"),
+            (body["dispatcher"]?["settings"]?["path"], "/api/v1/mobile/dispatcher/settings"),
+            (body["groupRoles"]?["path"], "/api/v1/group-projects/{groupProjectId}/roles"),
+            (body["groupRoles"]?["outcomePath"], "/api/v1/group-projects/{groupProjectId}/roles/operations/{operation}"),
+            (body["handoffs"]?["listPath"], "/api/v1/mobile/agents/{agentId}/handoffs"),
+            (body["handoffs"]?["targetsPath"], "/api/v1/mobile/agents/{agentId}/handoff-targets"),
+            (body["appUpdate"]?["snapshotField"], "appUpdate"), (body["appUpdate"]?["event"], "app_update:changed"),
+            (body["grantRequests"]?["snapshotField"], "grantRequests"), (body["helperRequests"]?["snapshotField"], "helperRequests"),
+            (body["projectLinks"]?["snapshotField"], "projectLinks"), (body["projectLinks"]?["event"], "project-links:changed"),
+            (body["dispatcher"]?["presence"]?["snapshotField"], "dispatcherPresence"), (body["dispatcher"]?["presence"]?["event"], "dispatcher:presence")
+        ]
+        for (value, expected) in details { #expect(value == .string(expected)) }
+        #expect(body["agentState"]?["dispatcherHelpers"]?["version"] == .integer(1))
+        #expect(body["permissions"]?["persistentApprovals"] == .bool(true) && body["handoffs"]?["enabled"] == .bool(true))
+        #expect(Set(body["grantRequests"]?["answers"].list ?? []) == Set(AnnexCommand.GrantAnswer.allCases.map { .string($0.rawValue) }))
+    }
+
+    /// The checks that are left, each with the reason it can still be off on a desktop this app opens.
+    @Test func everyRemainingCapabilityCheckHasAReason() throws {
+        guard case .object(let body)? = try AnnexContract.json("capabilities.json")["response"]?["body"] else { throw AnnexTransportError.malformedResponse }
+        let checks: [(block: String, reason: String, isOn: @Sendable (AnnexCapabilities) -> Bool)] = [
+            ("chatDelta", "newer than 0.43.0", { $0.supportsChatDelta }),
+            ("wsResume", "newer than 0.43.0", { $0.supportsSocketResume }),
+            ("backgroundLease", "newer than 0.43.0", { $0.supportsBackgroundLease }),
+            ("progressiveSnapshot", "newer than 0.43.0", { $0.supportsProgressiveSnapshot }),
+            ("network", "a setting on the desktop", { $0.supportsNetwork }),
+            ("richContent", "a setting on the desktop, with the limits for ZIP listings", { $0.supportsZIPListing }),
+            ("terminal", "what may be opened, and the limits", { $0.supportsTerminal }),
+            ("shellReattach", "how long shells wait", { $0.supportsShellReattach }),
+            ("helperRouting", "the modes and scopes offered now", { $0.supportsHelperRouting }),
+            ("fullEvents", "the size limit; approving needs its exact contract", { $0.supportsFullEvents }),
+            ("agentAddress", "a snapshot must then name its machine", { $0.supportsAgentAddress }),
+            ("commandReceipts", "commands are recovered only under its exact contract", { $0.supportsCommandReceipts }),
+            ("providerControlV2", "provider changes need its exact contract", { $0.supportsProviderApplyV2 }),
+            ("providerStartV2", "provider starts need its exact contract", { $0.supportsProviderStartV2 })
+        ]
+        for check in checks where body[check.block] != nil {
+            var without = body; without[check.block] = nil
+            #expect(try !check.isOn(AnnexJSON.object(without).decode(AnnexCapabilities.self)), "\(check.block): \(check.reason)")
+        }
     }
 
     /// The desktop's field list for every command is what the phone checks its encoder against.

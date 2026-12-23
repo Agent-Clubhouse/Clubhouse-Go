@@ -4,11 +4,11 @@ import SwiftUI
 @testable import ClubhouseGo
 
 @MainActor final class CompanionManagedSpawnCapabilityTests: XCTestCase {
-    func testOpenManagedSheetBlocksCreateWhenCapabilityDisappears() async throws {
+    func testOpenManagedSheetBlocksCreateWhenControlDisappears() async throws {
         try await assertCapabilityLossBlocksCreate(selection: .blank, choice: "Blank")
     }
 
-    func testOpenManagedTemplateSheetBlocksCreateWhenCapabilityDisappears() async throws {
+    func testOpenManagedTemplateSheetBlocksCreateWhenControlDisappears() async throws {
         try await assertCapabilityLossBlocksCreate(selection: .template("helper"), choice: "Template")
     }
 
@@ -28,7 +28,7 @@ import SwiftUI
         let service = ManagedCapabilityService()
         let store = CompanionStore(service: service)
         var host = try XCTUnwrap(CompanionPreviewService.hosts(now: .now).first)
-        host.canCreateManaged = true
+        host.canControl = true
         host.projectLinks = nil
         host.projects = [.init(id: "first", name: "First", agents: []), .init(id: "second", name: "Second", agents: [])]
         store.apply(.hosts([host]))
@@ -100,13 +100,12 @@ import SwiftUI
         let service = ManagedCapabilityService()
         let store = CompanionStore(service: service)
         var hosts = Array(CompanionPreviewService.hosts(now: Date()).prefix(1))
-        hosts[0].canCreateManaged = true
+        hosts[0].canControl = true
         hosts[0].projectLinks = nil
         if switchingProjects {
             var plain = hosts[0]
             plain.id = "plain-host"
             plain.name = "Plain Mac"
-            plain.canCreateManaged = false
             plain.projects = [.init(id: "plain", name: "Plain project", agents: [])]
             hosts.append(plain)
         }
@@ -165,9 +164,11 @@ import SwiftUI
             service.finishPlainRead()
             try await waitUntil { observed?.showsUnavailable == true }
         } else {
-            // Keep the same connected host/project and sheet; only managedCreate is withdrawn.
-            hosts[0].canCreateManaged = false
+            // The same connected host stops taking control from this device: its options are read again and refused.
+            service.failsReads = true
+            hosts[0].canControl = false
             store.apply(.hosts(hosts))
+            try await waitUntil { observed?.optionsFailed == true && observed?.loading == false }
         }
         try await Task.sleep(for: .milliseconds(250))
         scroll(window, toBottom: false)
@@ -176,15 +177,19 @@ import SwiftUI
         let current = try XCTUnwrap(observed)
         XCTAssertTrue(current.createDisabled, "The user's managed choice must never silently turn into a plain create")
         let text = try renderedText(window, choice: choice)
-        XCTAssertTrue(text.contains("no longer offers templates"), "Explain why the open sheet cannot create: \(text)")
-        XCTAssertTrue(text.contains("reopen"), "Give an explicit way to start a new plain flow: \(text)")
+        if switchingProjects {
+            XCTAssertTrue(text.contains("no longer offers templates"), "Explain why the open sheet cannot create: \(text)")
+            XCTAssertTrue(text.contains("reopen"), "Give an explicit way to start a new plain flow: \(text)")
+        } else {
+            XCTAssertTrue(text.contains("Synthetic options failure"), "Explain why the open sheet cannot create: \(text)")
+        }
         // Invoke the exact production action even while its button is disabled.
         // This independently exercises request-construction defense in depth.
         current.create()
         try await Task.sleep(for: .milliseconds(150))
         XCTAssertTrue(service.requests.isEmpty, "No managed or plain command may be sent after capability loss")
         XCTAssertNil(store.uncertainCreateRequest)
-        XCTAssertEqual(service.reads, initialReads + (switchingProjects ? 1 : 0), "Only a project switch starts a new options read after the form settles")
+        XCTAssertEqual(service.reads, initialReads + 1, "One change, one new options read")
         completed = true
     }
 
