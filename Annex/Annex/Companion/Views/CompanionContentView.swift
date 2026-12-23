@@ -1035,8 +1035,9 @@ private struct CompanionContentPage: View {
             // Mounted-player dismantle explicitly clears matching playback; the owner's deinit is a fallback.
             guard player == nil else { return }
             // A read or decode still running ends stale, so the page must be free to load again when it returns.
-            // Without its picture, `content` alone would read as a format this device can't show.
-            if image == nil { content = nil }
+            // What it already set goes too: a picture still being decoded would read as a format this device can't
+            // show. A finished page keeps its content, because a folder's links are what show the page pushed from it.
+            if loading { content = nil }
             loadID = UUID(); loading = false; loadedSource = nil; pdf = nil; clearPlayback()
         }
     }
