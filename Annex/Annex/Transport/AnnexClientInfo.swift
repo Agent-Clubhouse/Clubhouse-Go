@@ -94,9 +94,9 @@ nonisolated public struct AnnexPeerClientInfo: Codable, Sendable, Equatable {
         if let raw = fields["protocol"], !raw.isEmpty, raw.utf8.allSatisfy({ (48...57).contains($0) }), let n = Int(raw) { object["protocol"] = .integer(Int64(n)) }
         return try? AnnexJSON.object(object).decode(Self.self)
     }
-    /// The oldest desktop this app works with. Every one since sends its version and all the features the app relies on.
+    /// The oldest desktop this app works with. It and every later release send their version and all the features the app relies on.
     static let oldestDesktop = (major: 0, minor: 43)
-    /// A missing or unreadable version is an old one: desktops didn't send theirs before 0.43. Its betas count as 0.43.
+    /// A missing or unreadable version is an old one: desktops didn't send theirs before 0.43.0-beta.9. Betas count as their release.
     var isDesktopTooOld: Bool {
         let parts = (version ?? "").split(separator: ".").prefix(2).map { Int($0) ?? -1 }
         guard parts.count == 2, let major = parts.first, let minor = parts.last else { return true }

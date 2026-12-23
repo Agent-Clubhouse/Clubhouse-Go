@@ -295,7 +295,7 @@ private actor FailureSessionIO: AnnexIO {
     /// Signalled after every change to this IO's or its sockets' observable state.
     nonisolated let changes = StateChanges()
     nonisolated let firstSocketObservation = SocketObservation()
-    /// Nil answers 404, as desktops before 0.43 do.
+    /// Nil answers 404, as the oldest desktops do.
     private var capabilities: String?
     private var openFailures: [Error]
     private let firstExtra: [String]
@@ -1004,7 +1004,7 @@ private let snapshotFailure = #"{"type":"error","payload":{"message":"snapshot_f
     await transport.disconnect()
 }
 
-/// Before 0.43 desktops had no capabilities route, and its first betas had no `client`.
+/// The oldest desktops have no capabilities route, and those up to 0.43.0-beta.8 send no `client`.
 @Test(.timeLimit(.minutes(1)), arguments: [nil, failureCapabilities.replacingOccurrences(of: #","client":{"version":"0.43.0"}"#, with: ""),
                                            failureCapabilities.replacingOccurrences(of: "0.43.0", with: "0.42.9")])
 func aDesktopBefore043IsNeverOpenedAndConnectsByItselfOnceUpdated(capabilities: String?) async throws {

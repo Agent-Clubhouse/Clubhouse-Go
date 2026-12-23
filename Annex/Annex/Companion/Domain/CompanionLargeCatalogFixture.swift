@@ -34,7 +34,6 @@ enum CompanionLargeCatalogFixture {
             }
             var host = CompanionHost(id: hostID, name: "Synthetic Desktop \(h)", endpoint: "", connection: .connected, projects: projects)
             host.canControl = true; host.projectLinks = links; host.hasLoadedCatalog = true
-            host.canControl = true
             host.projectState = states
             hosts.append(host)
         }

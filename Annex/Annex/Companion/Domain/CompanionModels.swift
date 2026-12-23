@@ -104,8 +104,9 @@ struct CompanionHost: Identifiable, Sendable, Equatable {
     var snapshotTruncationNotice: String?
     /// Nil when the desktop has not reported a literal rich-content setting. Only true permits reads.
     var richContentAvailable: Bool? = nil
-    /// The desktop lets this device control it. False until this connection's capabilities are read, and after a
-    /// shutdown. `connection.canOperate` still decides whether anything can be sent now.
+    /// The desktop lets this device control it. Set whenever capabilities are read, and kept while disconnected or in
+    /// the background; false before the first read and after a shutdown. `connection.canOperate` still decides whether
+    /// anything can be sent now.
     var canControl = false
     var groupProjects: [CompanionGroupProject]?
     var groupProjectsError: String?
@@ -127,8 +128,7 @@ struct CompanionHost: Identifiable, Sendable, Equatable {
     /// Clubhouse permission requests waiting on the user, oldest first, from the desktop's snapshot. A Manage devices
     /// call that names this device is never listed: only the desktop or another device can answer it.
     var grantRequests: [CompanionGrantRequest] = []
-    /// Dispatcher helpers' waiting permission requests, from `agentState` when the desktop advertises
-    /// `agentState.dispatcherHelpers`; empty otherwise. Kept out of `projects`, so helpers never list as agents.
+    /// Dispatcher helpers' waiting permission requests, from `agentState`. Kept out of `projects`, so helpers never list as agents.
     var dispatcherHelperPermissions: [CompanionDispatcherHelperPermission] = []
     var controlEpoch: String?
     var appUpdate: AnnexAppUpdate?

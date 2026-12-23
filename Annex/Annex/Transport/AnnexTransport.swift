@@ -465,7 +465,7 @@ public actor AnnexTransport: AnnexTransporting {
                     return .init(value: value, etag: response.etag)
                 } catch {
                     capabilities = nil; resumeBase = nil
-                    // Desktops before 0.43 don't have this route at all.
+                    // The oldest desktops don't have this route at all. Later ones before 0.43 answer without a version.
                     if case AnnexTransportError.rejected(status: 404, code: _, message: _) = error { throw AnnexTransportError.desktopTooOld }
                     throw error
                 }
