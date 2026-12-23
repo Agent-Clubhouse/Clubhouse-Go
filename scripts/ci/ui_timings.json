@@ -568,6 +568,7 @@
    "testEnrollmentChangeKeepsNotesAndImageButNewSendUsesOffAndFreshIncidentBytes": [68.0, 49, 61.8, 67.2, 74.5, 0.8],
    "testExcludeEditedScreenshotSendsNoMediaAndReincludeKeepsImage": [64.5, 49, 59.0, 62.7, 71.5, 1.8],
    "testFailedSaveRetryKeepsFlattenedPixelsAndDraftID": [57.0, 50, 49.9, 56.3, 60.3, 0.7],
+   "testLargestTypeAttachmentIsReachableAndOpensEditor": [41.6, 49, 37.4, 40.1, 42.9, 1.5],
    "testMenuCancelReleasesFrozenPixelsWithoutEncoding": [41.5, 49, 38.3, 40.8, 44.7, 0.7],
    "testMenuPreAttachesUnderlyingScreenAndRemovePreventsImageUpload": [66.0, 49, 58.1, 66.0, 76.2, 0.0],
    "testMenuSecureFieldAndCaptureFailureStayTextOnlyWithPhotos": [53.2, 49, 46.1, 51.1, 58.9, 2.1],

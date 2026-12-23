@@ -695,8 +695,8 @@ final class FeedbackDiagnosticsWireUITests: ReliableUITestCase {
         return (image.width, image.height, bytes)
     }
 
-    // Framebriar's own ScreenshotEditorUITests and ComposerUITests cover zoom, clearing edits and the largest text
-    // sizes. These cover what this app uploads.
+    // These cover what this app uploads. Framebriar's UI tests cover zoom, clearing edits and the editor's controls at
+    // large text sizes; its CI doesn't run them, so run its harness when refreshing the vendored copy.
     @MainActor func testEditorUploadsFourInksAndDestructiveOpaqueRedaction() throws {
         let app = launch(image: true)
         settings(app); testDraft(app)
@@ -798,6 +798,41 @@ final class FeedbackDiagnosticsWireUITests: ReliableUITestCase {
         XCTAssertEqual((report["media"] as? [String: Any])?["sha256"] as? String, saves[0]["sha256"])
         _ = try uploadedPixels(snapshot)
         XCTAssertEqual((snapshot["captures"] as? [Any])?.count, 1)
+    }
+
+    @MainActor func testLargestTypeAttachmentIsReachableAndOpensEditor() throws {
+        let app = launchApp(["--framebriar-shake-ui-testing", "--framebriar-wire-ui-testing", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        XCTAssertTrue(app.buttons["fixture-feedback-menu"].waitForExistence(timeout: 10))
+        menu(app)
+        let image = app.descendants(matching: .any)["framebriar-attachment"]
+        let canvas = app.descendants(matching: .any)["framebriar-editor-canvas"]
+        var tapPoint: CGPoint?
+        for _ in 0..<16 {
+            let navigation = app.navigationBars["Send feedback"]
+            guard navigation.exists else { XCTFail("Composer must stay open while revealing its attachment"); return }
+            let top = navigation.frame.maxY + 8
+            // At accessibility sizes the SDK summary is the first form section, not a pinned footer.
+            let bottom = (app.keyboards.firstMatch.exists ? app.keyboards.firstMatch.frame.minY - 44 : app.windows.firstMatch.frame.maxY) - 8
+            let visible = image.exists ? image.frame.intersection(CGRect(x: 0, y: top, width: app.frame.width, height: max(0, bottom - top))) : .null
+            if !visible.isNull, visible.width >= 44, visible.height >= 44 {
+                // The SDK's editable accessibility row spans the cell; tap a visible point in it.
+                tapPoint = CGPoint(x: visible.minX + 40, y: visible.midY)
+                break
+            }
+            let form = app.collectionViews.element(boundBy: app.collectionViews.count - 1)
+            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: form.frame.maxX - 12, dy: (top + bottom) / 2))
+            let delta: CGFloat = image.exists && image.frame.maxY < top + 44 ? 100 : -100
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: delta)))
+        }
+        let point = try XCTUnwrap(tapPoint, "Attachment must be reachable above the summary at largest type")
+        let before = XCTAttachment(screenshot: app.screenshot()); before.name = "largest-type-visible-attachment"; before.lifetime = .keepAlways; add(before)
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: point.x, dy: point.y)).tap()
+        XCTAssertTrue(canvas.waitForExistence(timeout: 10), "Tapping the visible attachment must open the editor at largest type")
+        let after = XCTAttachment(screenshot: app.screenshot()); after.name = "largest-type-editor"; after.lifetime = .keepAlways; add(after)
+        guard canvas.exists else { return }
+        app.buttons["framebriar-editor-cancel"].tap()
+        app.buttons["Cancel"].tap()
+        XCTAssertEqual((try wire(app)["reports"] as? [Any])?.count, 0)
     }
 
     private func canonical(_ value: Any) throws -> Data { try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]) }

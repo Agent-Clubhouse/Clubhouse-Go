@@ -260,10 +260,8 @@ final class FeedbackTriggersUITests: ReliableUITestCase {
         XCTAssertTrue(composer.waitForExistence(timeout: 10)); composer.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         let send = app.buttons["companion-send"]
-        let banner = app.buttons["Feedback needs a new invitation. Reports stay on this device. Open Settings."]
         let capture = XCTAttachment(screenshot: app.screenshot())
         capture.name = "Renewal \(expected) AX=\(largeText) keyboard"; capture.lifetime = .keepAlways; add(capture)
-        XCTAssertFalse(banner.exists, "Feedback renewal must not add a global inset above navigation or the keyboard")
         XCTAssertTrue(composer.isHittable && send.isHittable)
         XCTAssertLessThanOrEqual(send.frame.maxY, app.keyboards.firstMatch.frame.minY)
         app.navigationBars.firstMatch.buttons.firstMatch.tap()

@@ -61,6 +61,7 @@ if [ -n "$REFRESH" ]; then
   git -C "$SRC" archive "$COMMIT" "$SUBDIR" | tar -x -C "$WORK/tree"
   [ -f "$WORK/tree/$SUBDIR/Package.swift" ] || { echo "$REFRESH has no $SUBDIR/Package.swift." >&2; exit 1; }
   swift test --package-path "$WORK/tree/$SUBDIR"
+  echo "Framebriar's UI tests don't run here or in its CI. Run adapters/swift/Harness at $COMMIT: Go relies on them for the screenshot editor."
   rm -rf "$WORK/tree/$SUBDIR/.build" "${OMITTED[@]/#/$WORK/tree/$SUBDIR/}"
   rm -rf "$DEST"
   mkdir -p "$(dirname "$DEST")"
