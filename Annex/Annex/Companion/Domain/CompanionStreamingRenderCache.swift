@@ -69,7 +69,7 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
     }
 
     /// The least recently read entry. Called under `lock`, and only to make room.
-    private func oldest(where isCandidate: (Entry) -> Bool) -> String? {
+    private func oldest(where isCandidate: @escaping (Entry) -> Bool) -> String? {
         entries.lazy.filter { isCandidate($0.value) }.min { $0.value.lastAccess < $1.value.lastAccess }?.key
     }
 
