@@ -9,8 +9,11 @@
 # a file is present that SOURCE.json doesn't list. Untracked files count unless git ignores them, so
 # a stray local copy is caught before it is committed. SOURCE.json itself is not listed.
 #
-# Refresh replaces the whole directory with framebriar's adapters/swift at an immutable ref (never a partial
-# copy), then rewrites SOURCE.json with the commit, optional tag and every file's hash. Without --from it
+# The SDK's own Tests and Harness are not kept: the copy can't change between refreshes, so refresh runs
+# the tests on the new source instead. SOURCE.json names what was left out.
+#
+# Refresh runs the SDK's tests at an immutable ref, replaces the directory with everything else in framebriar's
+# adapters/swift, then rewrites SOURCE.json with the commit, optional tag and every file's hash. Without --from it
 # clones SOURCE.json's repository; set FRAMEBRIAR_REPO to use another URL. It never pushes or tags.
 set -euo pipefail
 
@@ -18,13 +21,14 @@ cd "$(git rev-parse --show-toplevel)"
 
 DEST="Vendor/Framebriar"
 SUBDIR="adapters/swift"
+OMITTED=(Harness Tests)
 REFRESH=""
 FROM=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --refresh) REFRESH="${2:?--refresh needs a tag or full commit SHA}"; shift ;;
     --from) FROM="${2:?--from needs a framebriar checkout}"; shift ;;
-    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -56,13 +60,15 @@ if [ -n "$REFRESH" ]; then
   mkdir -p "$WORK/tree"
   git -C "$SRC" archive "$COMMIT" "$SUBDIR" | tar -x -C "$WORK/tree"
   [ -f "$WORK/tree/$SUBDIR/Package.swift" ] || { echo "$REFRESH has no $SUBDIR/Package.swift." >&2; exit 1; }
+  swift test --package-path "$WORK/tree/$SUBDIR"
+  rm -rf "$WORK/tree/$SUBDIR/.build" "${OMITTED[@]/#/$WORK/tree/$SUBDIR/}"
   rm -rf "$DEST"
   mkdir -p "$(dirname "$DEST")"
   mv "$WORK/tree/$SUBDIR" "$DEST"
-  python3 - "$DEST" "$REPOSITORY" "$COMMIT" "$TAG" "$SUBDIR" <<'PY'
+  python3 - "$DEST" "$REPOSITORY" "$COMMIT" "$TAG" "$SUBDIR" "${OMITTED[@]}" <<'PY'
 import hashlib, json, os, sys
 
-dest, repository, commit, tag, subdir = sys.argv[1:]
+dest, repository, commit, tag, subdir, *omitted = sys.argv[1:]
 files = {}
 for root, dirs, names in os.walk(dest):
     for name in names:
@@ -70,7 +76,7 @@ for root, dirs, names in os.walk(dest):
         rel = os.path.relpath(path, dest)
         if rel != "SOURCE.json":
             files[rel] = hashlib.sha256(open(path, "rb").read()).hexdigest()
-source = {"repository": repository, "commit": commit, "subdirectory": subdir,
+source = {"repository": repository, "commit": commit, "subdirectory": subdir, "omitted": omitted,
           "files": dict(sorted(files.items()))}
 if tag:
     source["tag"] = tag

@@ -80,11 +80,12 @@ private actor ForegroundIO: AnnexIO {
         #expect(sockets.count == 2, "Exactly one initial socket and one foreground socket")
         #expect(await sockets[0].closeCount == 1)
         #expect(await sockets[1].closeCount == 0)
-        #expect(paths.filter { $0.hasSuffix("/identity") }.count == 1)
+        #expect(paths.filter { $0.hasSuffix("/identity") }.count == (relocate ? 1 : 0),
+                "Only a new transport checks the pinned identity; the same one already has")
         #expect(paths.filter { $0.hasSuffix("/capabilities") }.count == 1, "The catalog refresh reuses the connect's own read (#1097)")
         #expect(paths.filter { $0.hasSuffix("/projects") }.count == 0, "The complete WebSocket snapshot satisfies the catalog without REST reads (#1210)")
         #expect(paths.filter { $0.hasSuffix("/agents") }.count == 0)
-        #expect(paths.count == 2)
+        #expect(paths.count == (relocate ? 2 : 1))
         #expect(await active.takeConnectCapabilities() == nil,
                 "The refresh took the connect's document; a later pass reads its own")
         store.stop(); await service.suspend(); service.remove(hostID: hostID)

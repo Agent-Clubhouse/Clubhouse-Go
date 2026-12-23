@@ -27,7 +27,7 @@ The unused beta.7 and disabled-Dispatcher captures were removed by #845.
 
 | Route | Read by | Fields that matter |
 |---|---|---|
-| `GET /api/v1/identity` | transport, on every connection attempt | Synthesized by the harness, not taken from the fixture: `publicKey` and `fingerprint`, which must equal the pinned host id. |
+| `GET /api/v1/identity` | transport, until it succeeds once per transport (one pinned host and certificate); reconnects skip it, and the TLS leaf pin is still enforced on every connection | Synthesized by the harness, not taken from the fixture: `publicKey` and `fingerprint`, which must equal the pinned host id. |
 | `GET /api/v1/mobile/capabilities` | transport (before the socket), then the service's refresh | `version`, `epoch`, `controlAvailable`, `commands[]`, `agentAddress`, `agentState`, `dispatcher{enabled,flagOn,projectId,settings.path}`, `helperRouting`, `iconRefs`, `network`, `routes`, and the rest of the feature blocks. An `epoch` change triggers a resync. |
 | `GET /api/v1/mobile/network` | refresh, when `capabilities.network` is present | Body decoded as `AnnexNetworkSnapshot`. |
 | `GET /api/v1/projects` | refresh (one catalog pass) | An array of `{id, name, ...}`, or `{projects: [...]}`. The harness counts these GETs as catalog passes. |

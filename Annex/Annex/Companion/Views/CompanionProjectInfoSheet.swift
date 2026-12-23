@@ -25,6 +25,7 @@ struct CompanionProjectInfoSheet: View {
                         ForEach(entry.members) { member in
                             CompanionProjectInfoMemberSection(store: store, member: member, title: entry.label(for: member))
                         }
+                        CompanionComputerStatusSections(store: store, members: entry.members)
                         Section {} footer: { Text("Change these project settings on your computer.") }
                     }
                     .companionListStyle()

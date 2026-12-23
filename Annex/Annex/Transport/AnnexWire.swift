@@ -109,6 +109,8 @@ nonisolated public enum AnnexTransportEvent: Sendable, Equatable {
     case connection(AnnexConnectionState)
     case message(AnnexEnvelope)
     case resyncRequired(AnnexResyncReason)
+    /// The connection continued from an earlier one's last event, with everything missed since. No snapshot follows.
+    case resumed(AnnexResumption)
 }
 
 nonisolated public enum AnnexReadRoute: Sendable {
@@ -120,6 +122,8 @@ nonisolated public enum AnnexReadRoute: Sendable {
     case chat(agentID: String)
     case chatSessions(agentID: String)
     case chatHistory(agentID: String, sessionID: String?, beforeSeq: Int64?, limit: Int)
+    /// A chat's events after `afterSeq` (`chatDelta` v1), or its recent ones when the desktop can't continue from there.
+    case chatTail(agentID: String, sessionID: String, afterSeq: Int64, limit: Int)
     case agents(projectID: String)
     /// Every agent's live state in one read (`agentState` v1), for catching up after a reconnect.
     case agentState
@@ -141,6 +145,11 @@ nonisolated public enum AnnexReadRoute: Sendable {
     case gitStatus(projectID: String)
     /// One file's text at HEAD (or in the index when `staged`) and in the working tree, for a read-only diff.
     case gitDiff(projectID: String, filePath: String, staged: Bool)
+    /// The computer's Actions, and one action's retained runs. Read-only: the phone has no route that changes either.
+    case actionsCatalog
+    case actionHistory(actionID: String)
+    /// Repository import receipts and their progress. Read-only.
+    case projectImports
 }
 
 /// The voice broker routes on the paired computer. Only SDP travels here; the provider key stays
@@ -219,8 +228,13 @@ nonisolated public enum AnnexVoiceRoute: Sendable, Equatable {
 nonisolated public protocol AnnexTransporting: Sendable {
     func events() async -> AsyncThrowingStream<AnnexTransportEvent, Error>
     func connect() async throws
+    /// As `connect()`, continuing from the last event the caller applied when the desktop can (`wsResume` v1). Nil, a
+    /// point from another desktop run and an older desktop all start from a snapshot, as `connect()` always does.
+    func connect(resumingFrom point: AnnexResumePoint?) async throws
     func disconnect() async
     func read(_ route: AnnexReadRoute) async throws -> AnnexJSON
+    /// One read sent with the ETag of an answer the caller still holds.
+    func read(_ route: AnnexReadRoute, ifNoneMatch etag: String?) async throws -> AnnexConditionalRead
     /// Content-only response bound, enforced by production IO while streaming, before JSON decoding.
     func read(_ route: AnnexReadRoute, maximumBytes: Int) async throws -> AnnexJSON
     func fullEvent(agentID: String, sessionID: String, sequence: Int64) async throws -> AnnexFullEvent
@@ -247,6 +261,9 @@ nonisolated public protocol AnnexTransporting: Sendable {
     func supportsShellReattach() async -> Bool?
     /// One voice broker request with an opaque JSON body. Returns the raw response, including 4xx, for the caller to map.
     func voice(_ route: AnnexVoiceRoute, body: Data?) async throws -> AnnexHTTPResponse
+    /// One managed-hook review request with an opaque JSON body. Returns the raw response, including 4xx, for the caller
+    /// to map. Sent once: a chunk or content proof can't be replayed.
+    func managedHooks(projectID: String, agentID: String, body: Data) async throws -> AnnexHTTPResponse
     /// One `voice.heartbeat` for a live voice session, over the paired event WebSocket. The host never answers.
     func sendVoiceHeartbeat(sessionID: String, seq: Int, playbackDrained: Bool) async throws
     /// The capability document this connection read just before opening its WebSocket, handed out once per
@@ -255,6 +272,19 @@ nonisolated public protocol AnnexTransporting: Sendable {
     /// Accepted window: a capability change that keeps the epoch, made between that pre-socket read and the first
     /// refresh, is missed by that refresh and shows on the next pass.
     func takeConnectCapabilities() async -> AnnexJSON?
+    /// Whether the open socket still answers, within `timeout`, even before its first snapshot. False when there is none
+    /// or it doesn't answer; one that doesn't answer is closed first, so its reconnect starts at once.
+    /// Silence before the first snapshot counts as alive: the answer may be waiting behind the snapshot's download.
+    func probeLiveness(timeout: Duration) async -> Bool
+    /// The phone's current network path. Offline pauses reconnecting; its return, or a move to another
+    /// interface, acts at once instead of waiting for a retry delay or a missed heartbeat.
+    func updateNetworkPath(_ path: AnnexNetworkPathSnapshot) async
+    /// The app is leaving the screen: asks the desktop to hold this phone's events and keep its session for `duration`
+    /// (the desktop's default when nil), even if the socket drops (`backgroundLease` v1). False when it wasn't asked.
+    @discardableResult func beginBackgroundLease(_ duration: Duration?) async -> Bool
+    /// The app is back and the socket may still be open: asks for the events held meanwhile, which arrive as `resumed`.
+    /// False when there is no open connection to continue; its reconnect catches up instead.
+    @discardableResult func resumeForeground() async -> Bool
 }
 
 nonisolated public extension AnnexTransporting {
@@ -276,6 +306,15 @@ nonisolated public extension AnnexTransporting {
     }
     func desktopClientInfo() async -> AnnexPeerClientInfo? { nil }
     func takeConnectCapabilities() async -> AnnexJSON? { nil }
+    /// Not known to be alive.
+    func probeLiveness(timeout: Duration) async -> Bool { false }
+    func updateNetworkPath(_ path: AnnexNetworkPathSnapshot) async {}
+    func connect(resumingFrom point: AnnexResumePoint?) async throws { try await connect() }
+    func read(_ route: AnnexReadRoute, ifNoneMatch etag: String?) async throws -> AnnexConditionalRead {
+        .init(value: try await read(route), etag: nil)
+    }
+    func beginBackgroundLease(_ duration: Duration?) async -> Bool { false }
+    func resumeForeground() async -> Bool { false }
     func fullEvent(agentID: String, sessionID: String, sequence: Int64) async throws -> AnnexFullEvent { throw AnnexTransportError.unsupportedCapability("fullEvents") }
     func agentBuffer(agentID: String) async throws -> AnnexAgentBuffer { throw AnnexTransportError.unsupportedCapability("agent-buffer") }
     func icon(kind: String, id: String, version: String, ifNoneMatch: String? = nil) async throws -> AnnexHTTPResponse { throw AnnexTransportError.unsupportedCapability("iconRefs") }
@@ -290,6 +329,7 @@ nonisolated public extension AnnexTransporting {
     func sendTerminal(_ frame: AnnexTerminalFrame) async throws { throw AnnexTransportError.unsupportedCapability("terminal") }
     func supportsShellReattach() async -> Bool? { false }
     func voice(_ route: AnnexVoiceRoute, body: Data?) async throws -> AnnexHTTPResponse { throw AnnexTransportError.unsupportedCapability("voice") }
+    func managedHooks(projectID: String, agentID: String, body: Data) async throws -> AnnexHTTPResponse { throw AnnexTransportError.unsupportedCapability("managed-hooks") }
     func sendVoiceHeartbeat(sessionID: String, seq: Int, playbackDrained: Bool) async throws { throw AnnexTransportError.unsupportedCapability("voice") }
     func sendVoiceHeartbeat(sessionID: String, seq: Int) async throws {
         try await sendVoiceHeartbeat(sessionID: sessionID, seq: seq, playbackDrained: false)
@@ -318,16 +358,30 @@ nonisolated enum AnnexVoiceHeartbeat {
 }
 
 nonisolated extension AnnexReadRoute {
+    /// Routes worth asking "has this changed?" about: read again on every reconnect or refresh, and small enough to keep.
+    var isConditional: Bool {
+        switch self {
+        case .capabilities, .network, .projects, .agents, .helperRouting, .agentSettings: true
+        default: false
+        }
+    }
     var workflowEpoch: String? {
         switch self {
         case .handoffs(_, _, let epoch), .handoffTargets(_, _, let epoch), .groupRoles(_, let epoch), .groupRoleOutcome(_, _, let epoch): epoch
         default: nil
         }
     }
+    /// The path components for one action's history; the endpoint percent-encodes each, so an ID with `/`, `?` or `#`
+    /// stays one component. The desktop accepts IDs of 1 to 200 characters.
+    static func actionHistoryPath(_ actionID: String) throws -> [String] {
+        guard !actionID.isEmpty, actionID.utf16.count <= 200 else { throw AnnexTransportError.invalidEndpoint }
+        return ["api", "v1", "actions", "history", actionID]
+    }
     var workflowResponseLimit: Int? {
         switch self {
         case .handoffs, .handoffTargets: 2_097_152
         case .groupRoles, .groupRoleOutcome: 262_144
+        case .actionsCatalog, .actionHistory: 3_145_728
         default: nil
         }
     }

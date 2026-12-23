@@ -11,7 +11,12 @@ import SwiftUI
                      didRead: @MainActor (CompanionContent) -> Void = { _ in },
                      render: @MainActor (String, String, Bool) async -> Data? = {
                          await CompanionHTMLThumbnail.render(path: $0, source: $1, dark: $2)
-                     }) async -> Data? {
+                     },
+                     renderAttempts: Int = 3,
+                     retryDelay: Duration = .milliseconds(500),
+                     retryWindow: Duration = .seconds(20),
+                     foregroundEpoch: @MainActor () -> Int? = { CompanionHTMLThumbnail.idleForegroundEpoch }
+    ) async -> Data? {
         let key = reference.id + ":" + String(dark)
         func revisionMatches() -> Bool {
             if let keyRevision {
@@ -32,7 +37,8 @@ import SwiftUI
         // Polled on ContinuousClock: a released lease has no callback.
         let waitStarted = ContinuousClock.now
         while lease == nil {
-            guard waitStarted.duration(to: .now) < .seconds(20) else { return nil }
+            // Covers a holder's retry window plus one last queued, cold render.
+            guard waitStarted.duration(to: .now) < .seconds(50) else { return nil }
             try? await Task.sleep(for: .milliseconds(50))
             // invalidate() can release every lease and bump the revision before SwiftUI cancels this task.
             guard !Task.isCancelled, isCurrent(), state.wrappedValue.accepts(scope),
@@ -57,13 +63,29 @@ import SwiftUI
             } else if content.truncated || content.tooLarge || !content.permitsScriptedHTML || !CompanionHTMLPreviewPolicy.isHTML(content) {
                 result.status = .rejected
             } else if let source = content.text {
+                // A visible chip's task is not re-run after a timeout, so retry here, a bounded number of
+                // times. Losing the task, the scope, the lease or foreground idleness ends it (#1303).
+                let epoch = foregroundEpoch()
+                func mayRetry() -> Bool {
+                    !Task.isCancelled && isCurrent() && state.wrappedValue.owns(operation) &&
+                        epoch != nil && foregroundEpoch() == epoch
+                }
+                let renderStarted = ContinuousClock.now
+                var attempts = 1
                 result.snapshot = await render(reference.id, source, dark)
+                while result.snapshot == nil, attempts < renderAttempts,
+                      renderStarted.duration(to: .now) < retryWindow, mayRetry() {
+                    do { try await Task.sleep(for: retryDelay) } catch { break }
+                    guard mayRetry() else { break }
+                    attempts += 1
+                    result.snapshot = await render(reference.id, source, dark)
+                }
                 result.status = result.snapshot == nil ? .failed : .rendered
             }
         }
         guard !Task.isCancelled, isCurrent(), state.wrappedValue.owns(operation) else { return nil }
         // Timeout, admission pressure and failed reads are transient. Leave no ready record:
-        // the existing task ends quietly, and a later visibility appearance can request again.
+        // once any render retries are spent the task ends quietly, and a later appearance can request again.
         // Over-cap and rejected sources remain cached to avoid fetching them repeatedly.
         guard result.status != .failed else { return nil }
         state.wrappedValue.finish(operation, result: result)

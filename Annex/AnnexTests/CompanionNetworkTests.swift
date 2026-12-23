@@ -13,6 +13,11 @@ private actor NetworkServiceTransport: AnnexTransporting {
     var offersNetwork: Bool
     private(set) var networkReads = 0
     private(set) var helperPermissionResponses: [String] = []
+    private(set) var managedHookRequests: [String] = []
+    func managedHooks(projectID: String, agentID: String, body: Data) -> AnnexHTTPResponse {
+        managedHookRequests.append("\(projectID)|\(agentID)|\(String(decoding: body, as: UTF8.self))")
+        return .init(status: 200, data: Data("reply".utf8))
+    }
     let network: AnnexNetworkSnapshot
     init(offersNetwork: Bool, network: AnnexNetworkSnapshot) { self.offersNetwork = offersNetwork; self.network = network }
     func events() -> AsyncThrowingStream<AnnexTransportEvent, Error> {
@@ -359,7 +364,7 @@ extension CompanionNetworkTests {
         var protectedDataAvailable = true
         let registry = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: pairings, pairingIO: { host, _ in host.hostID == memberA.fingerprint ? ioA : ioB })
         let runtime = CompanionRuntime(registry: registry, persistsDrafts: false, terminationNotifications: notifications,
-                                       isProtectedDataAvailable: { protectedDataAvailable })
+                                       isProtectedDataAvailable: { protectedDataAvailable }, graceDuration: .zero)
         await runtime.start()
         try await runtime.pair(host: memberA.trustedHost(), pin: "123456", name: "Studio", remember: true)
         #expect(await eventually { runtime.store.hosts.count == 2 && runtime.store.hosts.allSatisfy { $0.connection == .connected } })
@@ -411,20 +416,24 @@ extension CompanionNetworkTests {
     /// Like any visible alert, the network alert fences `externalLaunchRestorationReady` until it is acknowledged (#1154).
     @Test func unlockedAndPersistentNetworkSyncFailuresSurfaceInNetworkErrorOnly() async throws {
         let a = try AnnexClientIdentity.ephemeral(), b = try AnnexClientIdentity.ephemeral()
-        func member(_ identity: AnnexClientIdentity, isSelf: Bool) throws -> AnnexNetworkMember {
-            .init(fingerprint: try identity.fingerprint, publicKey: identity.pairingIdentity.publicKeyBase64, name: isSelf ? "Studio" : "Travel", icon: "computer", color: "indigo", kind: "desktop", hosts: ["127.0.0.1"], port: 7432,
+        func member(_ identity: AnnexClientIdentity, isSelf: Bool, name: String? = nil) throws -> AnnexNetworkMember {
+            .init(fingerprint: try identity.fingerprint, publicKey: identity.pairingIdentity.publicKeyBase64, name: name ?? (isSelf ? "Studio" : "Travel"), icon: "computer", color: "indigo", kind: "desktop", hosts: ["127.0.0.1"], port: 7432,
                   certFingerprint: identity.certificateFingerprint, certPem: "-----BEGIN CERTIFICATE-----\n" + identity.certificateDER.base64EncodedString() + "\n-----END CERTIFICATE-----\n",
                   online: isSelf, isSelf: isSelf, joinedAt: "2026-11-08T10:00:00.000Z", pairingId: "desktop")
         }
         let memberA = try member(a, isSelf: true), memberB = try member(b, isSelf: false)
         let initial = AnnexNetworkSnapshot(version: 1, joined: true, members: [memberA, memberB], removals: [])
+        /// A view that is not saved yet: an unchanged one needs no Keychain access, so it cannot fail (#1350).
+        func renamed(_ name: String) throws -> AnnexNetworkSnapshot {
+            .init(version: 1, joined: true, members: [memberA, try member(b, isSelf: false, name: name)], removals: [])
+        }
         let ioA = try NetworkRuntimeIO(desktop: a, view: initial), ioB = try NetworkRuntimeIO(desktop: b, view: initial)
         let pairings = LockablePairingStore()
         let notifications = NotificationCenter()
         var protectedDataAvailable = true
         let registry = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: pairings, pairingIO: { host, _ in host.hostID == memberA.fingerprint ? ioA : ioB })
         let runtime = CompanionRuntime(registry: registry, persistsDrafts: false, terminationNotifications: notifications,
-                                       isProtectedDataAvailable: { protectedDataAvailable })
+                                       isProtectedDataAvailable: { protectedDataAvailable }, graceDuration: .zero)
         await runtime.start()
         try await runtime.pair(host: memberA.trustedHost(), pin: "123456", name: "Studio", remember: true)
         #expect(await eventually { runtime.store.hosts.count == 2 && runtime.store.hosts.allSatisfy { $0.connection == .connected } })
@@ -434,7 +443,8 @@ extension CompanionNetworkTests {
         //    it surfaces in networkError, never restoreError, and the view is kept for a retry.
         runtime.enterBackground()
         await pairings.setFault(errSecInteractionNotAllowed)
-        await runtime.service.onNetwork?(memberA.fingerprint, initial)
+        let unsaved = try renamed("Travel 1")
+        await runtime.service.onNetwork?(memberA.fingerprint, unsaved)
         #expect(runtime.networkError != nil)
         #expect(runtime.restoreError == nil)
         #expect(!runtime.externalLaunchRestorationReady)
@@ -449,7 +459,7 @@ extension CompanionNetworkTests {
         // 2. Non-lock Keychain failure while locked (errSecIO) surfaces immediately in networkError.
         protectedDataAvailable = false
         await pairings.setFault(errSecIO)
-        try await ioA.change(initial)
+        try await ioA.change(renamed("Travel 2"))
         #expect(await eventually { runtime.networkError != nil })
         #expect(runtime.restoreError == nil)
         runtime.acknowledgeNetworkError()
@@ -457,7 +467,7 @@ extension CompanionNetworkTests {
         // 3. Locked -25308 defers silently; if it STILL fails at unlock it surfaces once and is kept, and the
         //    next foreground applies it.
         await pairings.setFault(errSecInteractionNotAllowed)
-        try await ioA.change(initial)
+        try await ioA.change(renamed("Travel 3"))
         #expect(await eventually { await registry.hasDeferredNetworkSync() })
         try? await Task.sleep(for: .milliseconds(150))
         #expect(runtime.networkError == nil)
@@ -499,6 +509,25 @@ extension CompanionNetworkTests {
         XCTAssertEqual(afterRetirement, forwarded, "Retired permission responses must not reach the transport")
     }
 
+    func testManagedHooksForwardOnceAndOnlyThroughALiveLease() async throws {
+        let base = NetworkServiceTransport(offersNetwork: false, network: .init(version: 1, joined: true, members: [], removals: []))
+        let lease = CompanionLeasedTransport(base)
+        let response = try await lease.managedHooks(projectID: "project", agentID: "agent", body: Data("body".utf8))
+        XCTAssertEqual(response.data, Data("reply".utf8))
+        let forwarded = await base.managedHookRequests
+        XCTAssertEqual(forwarded, ["project|agent|body"])
+        lease.retire()
+        do {
+            _ = try await lease.managedHooks(projectID: "project", agentID: "agent", body: Data("stale".utf8))
+            XCTFail("A retired lease must refuse managed hook requests")
+        } catch AnnexTransportError.credentialMissing {
+        } catch {
+            XCTFail("Unexpected retired-lease failure: \(error)")
+        }
+        let afterRetirement = await base.managedHookRequests
+        XCTAssertEqual(afterRetirement, forwarded, "Retired hook requests must not reach the transport")
+    }
+
     private func cachedHost(id: String = "cached-studio", name: String = "Cached Navi") -> CompanionHost {
         var agent = CompanionAgent(id: .init(hostID: id, projectID: CompanionDispatcher.defaultProjectID, agentID: "dispatcher"),
                                    name: name, subtitle: "", status: .idle)
@@ -524,7 +553,7 @@ extension CompanionNetworkTests {
         let io = try NetworkRuntimeIO(desktop: identity, view: .init(version: 1, joined: true, members: [], removals: []), showsDispatcher: true)
         let registry = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: MemoryAnnexPairingStore(),
             pairingIO: { _, _ in io })
-        return (CompanionStateLifetime { CompanionRuntime(registry: registry, persistsDrafts: false) }, try member.trustedHost())
+        return (CompanionStateLifetime { CompanionRuntime(registry: registry, persistsDrafts: false, graceDuration: .zero) }, try member.trustedHost())
     }
 
     private func mount<Content: View>(_ view: Content, cleanup: @escaping @MainActor () async -> Void) throws -> UIWindow {

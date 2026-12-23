@@ -18,6 +18,43 @@ fails, suspends or is removed; one that outlives the service wakes, finds nil an
 gains the same cache value. The two AppRoot constructor captures change only by passing that cache to
 `CompanionLiveService`. No callback, UI owner, teardown mode or deinit changes.
 
+Catalog refresh resilience (#1349) adds value state to the reviewed **arc_only** `CompanionLiveService`: an
+`AnnexClock` value, a host-keyed `[String: Int]` of failed attempts, and a host-keyed map of `Task<Void, Never>`
+retries. Each retry task captures the service weakly plus a host id and generation UUID, and is cancelled by a
+successful catalog pass, a new synchronizing period, or `cancelRefresh` (disconnect, suspend, re-registration,
+removal); one that outlives the service wakes, finds nil and ends. The nested `AgentsRead` is a Sendable result value
+that is never stored. No callback, UI owner, teardown mode or deinit changes.
+
+Continuing a connection or a chat (`wsResume`, `chatDelta`) adds value state to the reviewed **arc_only**
+`CompanionLiveService`: the last applied event per host, String sets and dictionaries of owed work, and one
+`CompanionChatBase` value per read chat. No callback, Task handle, UI owner, teardown mode or deinit changes.
+`leaseRequests` (`backgroundLease`) adds a host-keyed map of tasks, each capturing the previous handle, a transport lease
+and the service weakly.
+
+Per-host wake reconnects add value state to two reviewed **arc_only** classes. `CompanionLiveService` gains a `Duration`,
+an `AnnexClock` value, and three host-keyed task maps (route-stall timers, membership reads and Dispatcher settings
+reads; the latter two also hold a UUID and a Bool). Each task captures the service weakly plus a host id and UUIDs, and
+is cancelled when that host's connection is replaced, suspended or removed; one that outlives the service finds nil and
+ends. Its new `onConnectStalled` callback is assigned once, in AppRoot, and captures Runtime weakly like `onUnreachable`;
+the surface tool now registers it. `CompanionRuntime` gains two `Set<String>` values, and its `prepareResume` closure calls a
+different method with the same weak capture. No UI owner, teardown mode or deinit changes.
+
+The background grace window adds value state to the reviewed **arc_only** `CompanionLifecycle`: a `Grace` value (UUID,
+timer task, optional reviewed lease), a private state enum, a `Duration`, an `AnnexClock` value and two optional
+callbacks (supplied by AppRoot; see below). The timer and resume tasks retain the lifecycle until they finish;
+nothing they release needs the main thread. `settle()` includes the rest of an open window, so a Runtime torn down
+in the background waits for it before it shuts LiveService down. Teardown mode and the empty deinit are unchanged.
+`CompanionSystemNetworkPath` is new and **arc_only**; see the table.
+
+Wiring that window and the network path into the app changes three reviewed classes. AppRoot's `CompanionLifecycle`
+constructor now also takes the grace duration, a clock, an optional background-task provider and both grace callbacks;
+every closure there captures only LiveService and `CompanionVoiceAvailability`, neither of which refers back to the
+lifecycle. `CompanionRuntime` (**main_actor_task**) owns one `any AnnexNetworkPathMonitoring`; its deferred MainActor task
+captures it and calls `stop()` before any await. `onChange` is assigned once, in `start()`, and captures LiveService
+weakly. `CompanionLiveService` (**arc_only**) adds a Bool, the latest path value, a host-keyed map of delivery tasks (each
+captures the previous handle, a transport lease and a path value, not the service) and `onGraceTransition`, an optional
+callback nothing in production assigns yet; review its capture where it is first assigned. Teardown modes are unchanged.
+
 The app's minimum deployment target remains iOS 26.0. Debug and Release use default MainActor isolation. With local Xcode 26.0.1 / Swift 6.2, compiler SIL proves that this setting synthesizes isolated deinits even for an explicitly `@MainActor` class whose source contains no deinit. Without the setting, the same explicit class has an ordinary deinit. Changing the setting app-wide would change other inferred actor isolation; this patch preserves it.
 
 A standalone UIKit startup app, without XCTest or Swift Testing, reproduces SIGABRT on iOS 26.0 (23A343): main thread, no current Swift task, a private synchronous Int TaskLocal scope, and release of an implicit-deinit actor class. Its crash reports show malloc pointer-not-allocated → TaskLocal::StopLookupScope → swift_task_deinitOnExecutorImpl. State churn and Go telemetry are not prerequisites. Outside the scope, after the scope, in a Swift task, with an unisolated class, or with explicit empty/nonisolated deinit, the controls complete. `simctl launch` can return zero after this abort; probes require a completion marker instead.
@@ -29,6 +66,8 @@ CI run 41437573191, unit job 125261892396, observes **iOS 26.5 (23F77), Swift 6.
 The latest-desktop cleanup (#813) removes the boolean Access mirrors from value-only agent, settings, details, capability and command structs. It also makes historical queue inference an explicit Bool in the existing projector value; live projections never enable it. No reviewed class gains or loses a stored field, callback or owner, so its policy surface and teardown mode stay unchanged. Persisted finished-run names/missions and the historical transcript reducer remain supported.
 
 #1107 moves delayed main-actor actions onto `AnnexClock.after`. Two reviewed classes each lose one value field (`CompanionStore.draftSaveGeneration`, a counter that task cancellation already covered, and `CompanionDispatcherPresentationOwner.clockIsInjected`, the switch between the two warm-up waits). No class gains a stored field or an owner, and no teardown mode changes.
+
+Managed-hook review adds one value field to `CompanionPreviewService` (**arc_only**): `sampleManagedHooks`, a target-keyed dictionary of the Sendable value struct `CompanionManagedHooksSample` (Strings, Bools, Ints, Data and nested value structs). It holds no callback, task, transport or UI owner. The review UI and inspection state are structs, so no class is added.
 
 Permission-prompt lag fixes update two reviewed classes and add two reviewed owners:
 - `CompanionConversationState` (**arc_only**) adds `decisionState: CompanionConversationDecisionState`, a Sendable value-only projection (`sessionID`, `isLoading`, `requiresResync`, `error`, `decisionItems`, `approvalsByID`) with no closures, tasks or UI owners.
@@ -194,7 +233,6 @@ The root-owner replacement regression waits for an actual teardown event before 
 | `CompanionWakeFocusDiagnostics.Observer` | arc_only | Opt-in preview-only NSObject selector target holds Int counters, a ContinuousClock.Instant and the nonisolated Sendable diagnostic writer. The writer owns locked typed values/output state, a thread-safe Dispatch timer/queue and a Sendable descriptor opener; deinit only cancels its timer. No UIKit or main-actor callback ownership. MainActor begin/end register/remove observers; a transient transition completion captures only this UI-free observer. |
 | `CompanionRecoveryFixtureService` | arc_only | DEBUG-only Bool admission fence, target/enum/Int dictionaries and Sendable checked continuations; no callback, UI or transport owner. beginTeardown closes future holds before resuming pending requests; deinit does no work. |
 | `CompanionRecoveryFixtureScene` | arc_only | DEBUG-only synthetic service, a Store constructed with it, and Bool/Bool?/Int/target values. No callback, task storage, UIKit host/window or teardown action. |
-| `CompanionHeaderOverflowMonitor` | arc_only | #554 header overflow diagnostics: a `CompanionHeaderOverflowGate` Bool flag, a Part→Extent dictionary of Doubles and a `Date` sample time. No UI object, callback, task or observer; records through `AnnexTelemetry.shared`, which it does not own. Constructed with no arguments as conversation-view State. The `CompanionToolbarIdentityCenter.Anchor` `observe` callback that feeds it is set and cleared with `correct` (main_actor, unchanged). |
 | `CompanionHeaderReflowRecorder` | main_actor_task | DEBUG-only fixture owner of a CADisplayLink, ARC-only weak-view wrappers, value measurements and Observation storage. Phase completion and fixture disappearance invalidate the link on MainActor. The deinit fallback must not be isolated: iOS 26.0 aborts releasing an isolated-deinit class inside a task-local scope with no current task (#1144). A nonisolated deinit moves only the optional CADisplayLink into a real MainActor Task, which invalidates and releases it there. The task captures no self. Exact fields and deinit body are gated. |
 | `CompanionHeaderReflowRecorder.WeakView` | arc_only | DEBUG-only wrapper stores only a weak UIView pointer, supplied by registration. No owned UI object, callback or teardown; destruction releases only weak storage and cannot destroy the view. |
 | `CompanionHeaderReflowRecorder.DisplayTarget` | arc_only | DEBUG-only NSObject callback target stores only a weak recorder pointer. The recorder owns and invalidates the display link on MainActor; the selector delegates synchronously there. No retained recorder/UI owner, closure capture or deinit cleanup. |
@@ -223,7 +261,8 @@ The root-owner replacement regression waits for an actual teardown event before 
 | `CompanionHelperPresetsScreen` | arc_only | Sendable routing/Auto/quota snapshot, String/Bool, Date, UUID, ContinuousClock.Instant and Observation state; read/write closures are not retained. No UI fields, retained tasks/timers or cleanup resources. |
 | `CompanionIconStore.ImageBox` | arc_only | Immutable Sendable CGImage wrapper, made only by bounded ImageIO decode; no UIKit ownership, callbacks or main-only teardown. |
 | `CompanionImageBytes` | arc_only | Immutable Data bytes, Sendable; no decoded UIImage is stored. |
-| `CompanionLifecycle` | arc_only | Bool, optional Sendable task handles for the latest phase/resume/suspension and transition closure capturing only the reviewed ARC-only LiveService in production. Constructor captures are gated; no UI owner or main-only field destruction. Task closures capture the transition/prior suspension and that suspension's background lease by value, not Lifecycle or UI; background cancels resumes during MainActor update. The optional background-task provider is, in production, the field-free `CompanionUIKitBackgroundTasks` struct. Empty deinit does not cancel tasks, end background tasks, invoke transitions or touch task-locals (#349). |
+| `CompanionLifecycle` | arc_only | Bool, a private state enum, an optional Grace value (UUID, Sendable timer Task handle, optional reviewed ARC-only CompanionBackgroundLease), optional Sendable task handles, a Duration, an AnnexClock value of Sendable closures, the transition closure capturing only the reviewed ARC-only LiveService and CompanionVoiceAvailability in production, and two optional grace callbacks. In production AppRoot supplies both; each captures only the reviewed ARC-only LiveService, which holds no reference back to the lifecycle. Resume/suspension handles own tasks, never UI. Suspension cancels resume on MainActor during update, not during empty deinit. The resume and grace-timer tasks retain the lifecycle itself until they finish (the timer for at most graceDuration), which is a temporary cycle broken by completion and releases only ARC-safe fields; suspension and wake tasks capture only closures, prior tasks and that suspension's lease by value. The lease expiry handler captures the lifecycle weakly. The optional background-task provider is, in production, the field-free CompanionUIKitBackgroundTasks struct (tests inject a fake); it owns no UI object, callback or teardown work, and the empty deinit ends no task. (#349) |
+| `CompanionSystemNetworkPath` | arc_only | Optional NWPathMonitor (a Sendable, thread-safe Network object, not UI), a run UUID, the latest value snapshot and one MainActor callback set by its owner. The monitor's handler captures this object weakly and is delivered on the main queue. No UI object or teardown work: the owner calls stop() to cancel the monitor. CompanionRuntime constructs it, assigns onChange once in start() with LiveService captured weakly, and calls stop() first in its deferred MainActor teardown. |
 | `CompanionLiveService` | arc_only | Transport/value/task state, including a Sendable lifecycle-generation UUID and per-host String-to-UUID registration intent dictionary; intents add no callback/UI owner or teardown work, and are retired during explicit remove/shutdown, not deinit; current Dispatcher enabled state is a String-keyed Bool map, without callbacks or UI owners. The retired MCP-off cache and experimental-flag tuple were removed in #811. All three production callbacks in AppRoot still capture Runtime WEAKLY, not raw UI. V2 attempted/unresolved identifiers and held Apply receipts add only closed Sendable value graphs; no callback/UI/process owner or teardown work. New assignments require capture review.  Also owns value-only host projection ordering: UUID tokens, epoch Strings, Int64 watermarks and per-target String session tombstones; no new reference owner. Status-event patching (#1014) adds value-only catalog caches, patch sequences and throttle times, plus trailing refresh tasks that capture it weakly and are cancelled in cancelRefresh. The safety-refresh clock is a Sendable value (continuous `now` closure plus AnnexClock) with no captures in production and no owner or teardown work. The voice re-pair fence adds a String:Int hold count, String:Registration values (Sendable transports already owned in `transports`, value trust data, a non-UI client identity reference) and onVoicePairingReplaced, set only by Runtime with a weak capture, plus a String:UUID voice epoch map, a String:Int pairing-hold map, a String:Int pairing-generation map and String-keyed CompanionLeasedTransport leases (Sendable wrappers around the same transport actors with a lock-guarded flag). |
 | `CompanionLiveTerminalChannel` | arc_only | Sendable transport/tasks/continuation and text/number state; no UIView, layer or delegate owned. Reviewed shell-reattach additions: resumable, needsNewIdentity, spawnUnacked and reattachingUnopened are Bools, and makeSessionID is a `() -> String` id generator whose production default is a capture-free `UUID().uuidString` (tests pass closures over local Strings). None owns a UI object, task or teardown work. |
 | `CompanionLocalDrafts` | arc_only | Thread-safe Foundation UserDefaults plus fixed snapshot/journal key Strings. Immediate per-target JSON records and snapshot-first journal retirement run on MainActor; no callback, task or UI owner. Empty deinit performs no write. |
@@ -493,3 +532,7 @@ Stable per-scope `openURL` environment relay (#1264) adds `CompanionOpenURLRelay
 `UserDefaults` owner, Codable/Sendable appearance values and an Int save revision; its static lookup holds
 instances weakly. It retains no callback, task or UI owner. `CompanionPreferences` replaces its optional
 `Data` comparison copy with that Int revision.
+
+#1114 gives `CompanionStore` one queue per computer for the chats behind Needs you cards. `ChatQueue` is
+`nonisolated` and holds only a list of targets and an Int; Store stays **arc_only** and its constructor captures
+are unchanged.

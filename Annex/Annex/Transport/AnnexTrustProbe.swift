@@ -38,8 +38,7 @@ nonisolated private final class ProbeDelegate: NSObject, URLSessionTaskDelegate,
     func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge) async -> (URLSession.AuthChallengeDisposition, URLCredential?) { inspect(challenge) }
     private func inspect(_ challenge: URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?) {
         if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-           challenge.protectionSpace.host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]")) == endpoint.host,
-           challenge.protectionSpace.port == Int(endpoint.port),
+           endpoint.matches(challenge.protectionSpace),
            let trust = challenge.protectionSpace.serverTrust,
            let certificates = SecTrustCopyCertificateChain(trust) as? [SecCertificate], let leaf = certificates.first {
             let bytes = SecCertificateCopyData(leaf) as Data

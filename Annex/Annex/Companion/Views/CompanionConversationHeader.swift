@@ -90,9 +90,6 @@ struct CompanionToolbarIdentityCenter: UIViewRepresentable {
     /// Every sample inside the bar. `settled` is false during a navigation transition and shortly after it: such a
     /// frame may move the layout, but must not be remembered (#1126). A settled sample follows.
     let correct: (CGRect, CGFloat, _ settled: Bool) -> Void
-    /// Every settled sample, in or out of the bar, for the #554 overflow check. Not called during a navigation
-    /// transition, when items slide across the bar's edges by design.
-    var observe: ((CGRect, CGFloat) -> Void)? = nil
 
     func makeUIView(context: Context) -> Anchor {
         let view = Anchor()
@@ -103,13 +100,11 @@ struct CompanionToolbarIdentityCenter: UIViewRepresentable {
 
     func updateUIView(_ uiView: Anchor, context: Context) {
         uiView.correct = correct
-        uiView.observe = observe
         uiView.requestSample()
     }
 
     static func dismantleUIView(_ uiView: Anchor, coordinator: ()) {
         uiView.correct = nil
-        uiView.observe = nil
     }
 
     final class Anchor: UIView {
@@ -119,7 +114,6 @@ struct CompanionToolbarIdentityCenter: UIViewRepresentable {
         static var onSample: ((Anchor, UINavigationBar, CGRect, CGFloat, Bool) -> Void)?
         #endif
         var correct: ((CGRect, CGFloat, Bool) -> Void)?
-        var observe: ((CGRect, CGFloat) -> Void)?
         private var sampleQueued = false
         /// Tracks post-mount/post-transition quiet time and frame stability (#1126, #1157).
         private var gate = CompanionHeaderSampleGate()
@@ -151,9 +145,6 @@ struct CompanionToolbarIdentityCenter: UIViewRepresentable {
                     if let bar = view as? UINavigationBar {
                         let frame = convert(bounds, to: bar)
                         let transitioning = (bar.delegate as? UINavigationController)?.transitionCoordinator != nil
-                        if bar.bounds.width > 0, !transitioning {
-                            observe?(frame, bar.bounds.width)
-                        }
                         let decision = gate.evaluate(
                             minX: Double(frame.minX),
                             maxX: Double(frame.maxX),
@@ -183,31 +174,6 @@ struct CompanionToolbarIdentityCenter: UIViewRepresentable {
                 self?.requestSample()
             }
         }
-    }
-}
-
-/// #554: the header's latest item extents, and one `headerOverflow` record per occurrence. A reference holder, so
-/// observing never invalidates the view.
-@MainActor final class CompanionHeaderOverflowMonitor {
-    enum Part { case leading, principal, trailing }
-    private var gate = CompanionHeaderOverflowGate()
-    private var extents: [Part: CompanionHeaderOverflow.Extent] = [:]
-    /// When the side reservations last took a sample inside the bar.
-    private var sampledAt: Date = .distantPast
-
-    // ARC-only teardown; reviewed in docs/isolated-deinit.md.
-    nonisolated deinit {}
-
-    func sampleAccepted(at now: Date = .now) { sampledAt = now }
-
-    func observe(_ part: Part, frame: CGRect, layout: CompanionHeaderOverflow.Layout, working: Bool, keyboardVisible: Bool,
-                 now: Date = .now) {
-        extents[part] = .init(minX: Double(frame.minX), maxX: Double(frame.maxX), barWidth: layout.barWidth)
-        let finding = CompanionHeaderOverflow.detect(layout, leading: extents[.leading], principal: extents[.principal],
-                                                     trailing: extents[.trailing])
-        guard gate.shouldReport(finding), let finding else { return }
-        let age = sampledAt == .distantPast ? 0 : max(0, now.timeIntervalSince(sampledAt) * 1_000)
-        finding.record(layout, sampleAgeMs: age, working: working, keyboardVisible: keyboardVisible)
     }
 }
 
@@ -323,9 +289,6 @@ struct CompanionConversationUsageSheet: View {
 
     private var agent: CompanionAgent? { store.agent(for: target) }
     private var scope: CompanionAgentPlanLimitsScope { .init(target: target, agent: agent) }
-    private func tokens(_ count: Int) -> String {
-        count.formatted(.number.notation(.compactName)).lowercased()
-    }
 
     var body: some View {
         NavigationStack {
@@ -337,7 +300,7 @@ struct CompanionConversationUsageSheet: View {
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 6) {
                             if let usage = agent?.contextUsage {
-                                Text("\(tokens(usage.used)) of \(tokens(usage.size)) tokens")
+                                Text("\(CompanionContextUsage.tokenLabel(usage.used)) of \(CompanionContextUsage.tokenLabel(usage.size)) tokens")
                                     .font(.headline).monospacedDigit()
                                     .accessibilityIdentifier("companion-context-token-count")
                             } else {

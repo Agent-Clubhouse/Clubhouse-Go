@@ -401,6 +401,48 @@ import SwiftUI
         XCTAssertLessThanOrEqual(newest.upperBound, visibleBottom + 2, "Newest slice bottom must stay inside landscape viewport")
     }
 
+    /// NFC and NFD spellings are `==` to Swift, so the section cache and card gates compare bytes (#1287).
+    func testRespelledDisplayTextInvalidatesSectionCacheAndCards() {
+        let target = CompanionTarget(hostID: "host", projectID: "project", agentID: "agent")
+        let state = CompanionTranscriptEntryState(
+            canRetry: false, canRemoveQueued: false, canRespond: true, persistentApprovals: false,
+            hostName: nil, richContentAvailable: true, richContentUnavailableMessage: "", recoveryIsVisible: false)
+        func tool(_ text: String) -> CompanionTool {
+            CompanionTool(id: "tool", name: "Run", summary: text, state: .completed)
+        }
+        func approval(_ text: String) -> CompanionApproval {
+            CompanionApproval(id: "ask", toolName: "Bash", summary: text, title: text, detail: text)
+        }
+        let nfc = "caf\u{00E9}", nfd = "cafe\u{0301}"
+        let items: [(String) -> CompanionTimelineItem] = [
+            { .tool(tool($0)) }, { .approval(approval($0)) },
+            { .message(CompanionMessage(id: "m", role: .user, text: $0)) }
+        ]
+        for make in items {
+            let cache = CompanionTranscriptSectionCache()
+            func update(_ text: String) -> UInt64 {
+                cache.update(entries: [.row(.item(make(text)))], removesLeadingTopPadding: false, hintRowID: nil,
+                             queuePositions: [:], target: target, entryCapabilities: [], entryState: state)
+            }
+            let first = update(nfc)
+            XCTAssertEqual(update(nfc), first)
+            XCTAssertNotEqual(update(nfd), first)
+            guard case .row(.item(let stored))? = cache.rowSnapshots.values.first?.entry else { return XCTFail("Missing row") }
+            XCTAssertTrue(stored.hasRawEqualFileInputs(to: make(nfd)))
+        }
+        let expansion = CompanionPartExpansion()
+        XCTAssertEqual(CompanionToolCard(tool: tool(nfc), expansion: expansion),
+                       CompanionToolCard(tool: tool(nfc), expansion: expansion))
+        XCTAssertNotEqual(CompanionToolCard(tool: tool(nfc), expansion: expansion),
+                          CompanionToolCard(tool: tool(nfd), expansion: expansion))
+        let source = CompanionApprovalCard.ActionSource(storeIdentity: ObjectIdentifier(self), target: target)
+        func card(_ text: String) -> CompanionApprovalCard {
+            CompanionApprovalCard(approval: approval(text), canRespond: true, actionSource: source) { _ in }
+        }
+        XCTAssertEqual(card(nfc), card(nfc))
+        XCTAssertNotEqual(card(nfc), card(nfd))
+    }
+
     /// Regression for #1260 P2: a byte-different NFC -> NFD tool file target must bypass outer
     /// SectionCache, EntryRow, ActivityCard, ToolCard, and chip equality so opening the settled chip
     /// uses the exact new UTF-8 path (covering both activity-folded tool output and standalone tool file images).

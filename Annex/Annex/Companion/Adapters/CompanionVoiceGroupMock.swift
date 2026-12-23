@@ -233,12 +233,6 @@ import ClubhouseTransport
         push()
     }
 
-    func personSays(_ text: String) {
-        entryCount += 1
-        upsert(.init(id: "t\(entryCount)", participantID: nil, speaker: "You", text: text, isFinal: true))
-        push()
-    }
-
     /// The floor holder's turn ends here (the primary's own backstop).
     func floorFreed() { audibleID = nil; push() }
 

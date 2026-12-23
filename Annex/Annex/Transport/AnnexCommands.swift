@@ -482,7 +482,6 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
     public let fullEvents: FullEvents?
     public var supportsFullEvents: Bool { fullEvents?.isSupported == true }
     public let events: Events?
-    public var supportsQueueState: Bool { events?.queueState == "queue_state" }
     public struct Idempotency: Decodable, Sendable {
         public let scope: String
         public let maxEntries: Int
@@ -766,6 +765,14 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
     /// Only the version this phone knows: a higher one may mean different frames, so it takes the legacy path.
     public var supportsShellReattach: Bool { supportsTerminal && shellReattach?.version == 1 && (shellReattach?.graceSeconds ?? 0) > 0 }
 
+    // Cheap catch-up after a break; see AnnexSync.swift.
+    public let chatDelta: ChatDelta?
+    public let wsResume: SocketResume?
+    public let backgroundLease: BackgroundLease?
+    public let progressiveSnapshot: ProgressiveSnapshot?
+    public let conditionalGet: ConditionalGet?
+    public let compression: Compression?
+
     /// The core fields are required. An optional block the phone can't read (the wrong type, a missing version)
     /// reads as absent, so that feature is off, rather than failing the whole document and the host with it.
     public init(from decoder: Decoder) throws {
@@ -816,12 +823,19 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
         terminal = optional(.terminal)
         shellReattach = optional(.shellReattach)
         dispatcher = optional(.dispatcher)
+        chatDelta = optional(.chatDelta)
+        wsResume = optional(.wsResume)
+        backgroundLease = optional(.backgroundLease)
+        progressiveSnapshot = optional(.progressiveSnapshot)
+        conditionalGet = optional(.conditionalGet)
+        compression = optional(.compression)
     }
     private enum CodingKeys: String, CodingKey {
         case version, epoch, controlAuth, controlAvailable, commands, events, fullEvents, pairing, network, agentAddress, idempotency, routes, createOptions, agentSettings, agentState, providerControlV2, providerStartV2
         case commandReceipts, iconRefs, projectState, finishedQuickAgents, chatControls, access, chatLinks, chatStat, slashCommands, permissions, helperRequests, attachments, terminal, orchestration, contextWindow, dispatcher, helperRouting, shellReattach
         case handoffs, groupCreate, groupRoles
         case richContent, client, grantRequests, appUpdate, snapshotTruncation, projectLinks, managedCreate, linkedProjectState
+        case chatDelta, wsResume, backgroundLease, progressiveSnapshot, conditionalGet, compression
     }
 }
 

@@ -6,7 +6,7 @@ import os
 
 /// Launch-to-quiet and scripted-reconnect baselines (#1097): several saved desktops on one simulated network where
 /// every request and route probe takes a fixed time. Counts every read per desktop, and how many desktops were
-/// probing or reading at once. Each run logs `LAUNCH_METRIC` / `RECONNECT_METRIC` and emits a signpost interval
+/// reading at once, and that only a desktop whose saved route doesn't answer has its routes probed. Each run logs `LAUNCH_METRIC` / `RECONNECT_METRIC` and emits a signpost interval
 /// (subsystem `ClubhouseGo.Tests`, category `LaunchMetrics`) for Instruments.
 private actor MetricSocket: AnnexWebSocket {
     private var initial = true
@@ -32,16 +32,22 @@ private actor MetricSocket: AnnexWebSocket {
 private actor MetricNetwork {
     let latency: Duration
     let probeLatency: Duration
-    private let identities: [String: AnnexPairingIdentity]
-    private let pins: [String: AnnexCertificatePin]
+    private var identities: [String: AnnexPairingIdentity]
+    private var pins: [String: AnnexCertificatePin]
     private(set) var reads: [String: [String: Int]] = [:]
     private(set) var lastActivity = ContinuousClock.now
     private var active: [String: Int] = [:]
     var hasActiveRequests: Bool { active.values.contains { $0 > 0 } }
     private(set) var mostDesktopsAtOnce = 0
-    private var probing: Set<String> = []
-    /// Desktops whose saved route was being probed at the same moment: 1 when restore goes one computer at a time.
-    private(set) var mostProbingAtOnce = 0
+    /// Addresses that never answer, like a home address away from home: requests hang until cancelled.
+    private var dead: Set<String> = []
+    func setDead(_ addresses: Set<String>) { dead = addresses }
+    /// A desktop stops answering at one address and answers at another.
+    func move(from old: String, to new: String) {
+        identities[new] = identities.removeValue(forKey: old)
+        pins[new] = pins.removeValue(forKey: old)
+        dead = [old]
+    }
     private var sockets: [MetricSocket] = []
 
     init(latency: Duration, probeLatency: Duration,
@@ -60,13 +66,14 @@ private actor MetricNetwork {
         active[address, default: 1] -= 1
         lastActivity = .now
     }
-    func resetCounts() { reads = [:]; mostDesktopsAtOnce = 0; mostProbingAtOnce = 0 }
+    func resetCounts() { reads = [:]; mostDesktopsAtOnce = 0 }
 
     func perform(address: String, path: String) async throws -> AnnexJSON {
         let kind = path.split(separator: "/").last.map(String.init) ?? path
         begin(address, kind)
-        try? await Task.sleep(for: latency)
         defer { end(address) }
+        if dead.contains(address) { try await Task.sleep(for: .seconds(600)) }
+        try? await Task.sleep(for: latency)
         switch kind {
         case "identity":
             let identity = try XCTUnwrap(identities[address])
@@ -90,13 +97,12 @@ private actor MetricNetwork {
         sockets.append(socket)
         return socket
     }
-    /// The saved route answers with its pin; every other route refuses.
+    /// A desktop's own address answers with its pin, a dead one never does, and any other refuses.
     func probe(_ endpoint: AnnexEndpoint) async throws -> AnnexCertificatePin {
         begin(endpoint.host, "probe")
-        if pins[endpoint.host] != nil { probing.insert(endpoint.host); mostProbingAtOnce = max(mostProbingAtOnce, probing.count) }
-        try? await Task.sleep(for: probeLatency)
-        probing.remove(endpoint.host)
         defer { end(endpoint.host) }
+        if dead.contains(endpoint.host) { try await Task.sleep(for: .seconds(600)) }
+        try? await Task.sleep(for: probeLatency)
         guard let pin = pins[endpoint.host] else { throw AnnexTransportError.disconnected }
         return pin
     }
@@ -122,9 +128,12 @@ private struct MetricIO: AnnexIO {
         let runtime: CompanionRuntime
         let network: MetricNetwork
         let addresses: [String]
+        /// Drives the wait before a silent route is given up on, so a slow runner never starts a probe by itself.
+        let failoverClock: AnnexManualClock
     }
 
-    private func makeFixture() async throws -> Fixture {
+    /// With `movedAway`, the first desktop's saved address is its unreachable one and its real one is the alternate.
+    private func makeFixture(movedAway: Bool = false) async throws -> Fixture {
         var identities: [String: AnnexPairingIdentity] = [:]
         var pins: [String: AnnexCertificatePin] = [:]
         let pairings = MemoryAnnexPairingStore()
@@ -136,32 +145,36 @@ private struct MetricIO: AnnexIO {
             let pin = try AnnexCertificatePin(sha256: String(repeating: String(format: "%02x", 16 + index), count: 32))
             identities[address] = identity; pins[address] = pin; addresses.append(address)
             let hostID = try AnnexPairingIdentity.fingerprint(publicKeyBase64: identity.publicKeyBase64)
-            let host = try TrustedAnnexHost(endpoint: AnnexEndpoint(host: address, port: 8443), verifiedHostID: hostID, verifiedCertificatePin: pin)
-            // A second remembered route (say, Tailscale) that doesn't answer here, so launch and foreground probe routes.
-            await pairings.save(AnnexSavedPairing(host: host, alias: "Desktop \(index)", routes: [try AnnexEndpoint(host: "127.0.0.\(41 + index)", port: 8443)],
+            // Two remembered routes (say, home and Tailscale), so a silent one has somewhere to go.
+            let other = "127.0.0.\(41 + index)", away = movedAway && index == 0
+            let host = try TrustedAnnexHost(endpoint: AnnexEndpoint(host: away ? other : address, port: 8443), verifiedHostID: hostID, verifiedCertificatePin: pin)
+            await pairings.save(AnnexSavedPairing(host: host, alias: "Desktop \(index)", routes: [try AnnexEndpoint(host: away ? address : other, port: 8443)],
                                                   identity: try AnnexClientIdentity.ephemeral(), credential: try AnnexCredential(bearerToken: "fixture-\(index)")))
         }
         let network = MetricNetwork(latency: .milliseconds(25), probeLatency: .milliseconds(150),
                                     identities: identities, pins: pins)
+        if movedAway { await network.setDead(["127.0.0.41"]) }
         let registry = AnnexTransportRegistry(credentials: credentials, pairings: pairings, pairingIO: { _, _ in MetricIO(network: network) })
         CompanionSceneTestSupport.probeRoute = { try await network.probe($0) }
         let runtime = CompanionRuntime(registry: registry, persistsDrafts: false)
+        let failoverClock = AnnexManualClock()
+        runtime.service.connectFailoverClock = failoverClock.clock
         addTeardownBlock { @MainActor in
             CompanionSceneTestSupport.probeRoute = nil
             await runtime.service.shutdown()
             runtime.store.stop()
             await network.closeAll()
         }
-        return .init(runtime: runtime, network: network, addresses: addresses)
+        return .init(runtime: runtime, network: network, addresses: addresses, failoverClock: failoverClock)
     }
 
     /// Wait until every desktop is connected with its catalog loaded and at least the expected reads recorded,
     /// then confirm no further requests arrive during `quiet` so duplicate reads are still caught (#1244).
     /// Returns when the last request ended.
-    private func waitForQuiet(_ fixture: Fixture, probes: Int = 1,
+    private func waitForQuiet(_ fixture: Fixture, identities: Int = 1,
                               quiet: Duration = .milliseconds(200), timeout: Duration = .seconds(15),
                               file: StaticString = #filePath, line: UInt = #line) async throws -> ContinuousClock.Instant {
-        let expected: [String: Int] = ["identity": 1, "capabilities": 1, "ws": 1, "probe": probes]
+        let expected: [String: Int] = ["identity": identities, "capabilities": 1, "ws": 1]
         let deadline = ContinuousClock.now + timeout
         var reachedExpected = false
         while ContinuousClock.now < deadline {
@@ -208,9 +221,10 @@ private struct MetricIO: AnnexIO {
         Int(duration.components.seconds * 1000 + duration.components.attoseconds / 1_000_000_000_000_000)
     }
 
-    /// One connection's reads per desktop: one identity, one capability document, one socket, and
-    /// zero redundant REST project/agent reads when the WebSocket snapshot already carries the catalog (#1220, #1244).
-    private func assertOneConnectionEach(_ fixture: Fixture, probes: Int,
+    /// One connection's reads per desktop: `identities` identity reads (none when the same transport reconnects),
+    /// one capability document, one socket, and zero redundant REST project/agent reads when the WebSocket
+    /// snapshot already carries the catalog (#1220, #1244).
+    private func assertOneConnectionEach(_ fixture: Fixture, identities: Int = 1,
                                          file: StaticString = #filePath, line: UInt = #line) async {
         let hosts = fixture.runtime.store.hosts
         XCTAssertEqual(hosts.count, Self.desktops, "All saved desktops must appear", file: file, line: line)
@@ -220,12 +234,12 @@ private struct MetricIO: AnnexIO {
         let reads = await fixture.network.reads
         for address in fixture.addresses {
             let counts = reads[address] ?? [:]
-            XCTAssertEqual(counts["identity"], 1, "\(address) identity", file: file, line: line)
+            XCTAssertEqual(counts["identity", default: 0], identities, "\(address) identity", file: file, line: line)
             XCTAssertEqual(counts["capabilities"], 1, "\(address) capabilities: the refresh reuses the connect's", file: file, line: line)
             XCTAssertEqual(counts["ws"], 1, "\(address) sockets", file: file, line: line)
             XCTAssertNil(counts["projects"], "\(address) complete snapshot skips redundant REST projects read", file: file, line: line)
             XCTAssertNil(counts["agents"], "\(address) complete snapshot skips redundant REST agents reads", file: file, line: line)
-            XCTAssertEqual(counts["probe"], probes, "\(address) saved-route probes", file: file, line: line)
+            XCTAssertNil(counts["probe"], "\(address) answered, so no throwaway probe", file: file, line: line)
         }
     }
 
@@ -238,10 +252,9 @@ private struct MetricIO: AnnexIO {
         Self.signposter.endInterval("launch-to-quiet", state)
         let elapsed = milliseconds(last - started)
         let together = await fixture.network.mostDesktopsAtOnce
-        let probing = await fixture.network.mostProbingAtOnce
-        print("LAUNCH_METRIC desktops=\(Self.desktops) launch_to_quiet_ms=\(elapsed) most_desktops_at_once=\(together) most_probing_at_once=\(probing)")
-        await assertOneConnectionEach(fixture, probes: 1)
-        XCTAssertEqual(probing, Self.desktops, "Every desktop probes its routes alongside the others")
+        print("LAUNCH_METRIC desktops=\(Self.desktops) launch_to_quiet_ms=\(elapsed) most_desktops_at_once=\(together)")
+        await assertOneConnectionEach(fixture)
+        XCTAssertEqual(together, Self.desktops, "Every desktop connects alongside the others")
     }
 
     func testScriptedReconnectRunsDesktopsInParallelWithOneReadOfEach() async throws {
@@ -253,13 +266,81 @@ private struct MetricIO: AnnexIO {
         let state = Self.signposter.beginInterval("reconnect-to-quiet")
         let started = ContinuousClock.now
         await fixture.runtime.service.resume()
-        let last = try await waitForQuiet(fixture)
+        let last = try await waitForQuiet(fixture, identities: 0)
         Self.signposter.endInterval("reconnect-to-quiet", state)
         let elapsed = milliseconds(last - started)
         let together = await fixture.network.mostDesktopsAtOnce
-        let probing = await fixture.network.mostProbingAtOnce
-        print("RECONNECT_METRIC desktops=\(Self.desktops) reconnect_to_quiet_ms=\(elapsed) most_desktops_at_once=\(together) most_probing_at_once=\(probing)")
-        await assertOneConnectionEach(fixture, probes: 1)
-        XCTAssertEqual(probing, Self.desktops, "Every desktop probes its routes alongside the others")
+        print("RECONNECT_METRIC desktops=\(Self.desktops) reconnect_to_quiet_ms=\(elapsed) most_desktops_at_once=\(together)")
+        await assertOneConnectionEach(fixture, identities: 0)
+        XCTAssertEqual(together, Self.desktops, "Every desktop connects alongside the others")
+    }
+
+    /// Away from home: the saved address hangs. The others connect without waiting for it, and it alone moves to its
+    /// other route once the grace passes, on launch and again after returning to the app.
+    func testOnlyTheDesktopOnADeadRouteProbesAndMoves() async throws {
+        for foreground in [false, true] {
+            let fixture = try await makeFixture(movedAway: !foreground)
+            let service = fixture.runtime.service
+            let moving = fixture.addresses[0], others = Array(fixture.addresses.dropFirst())
+            await fixture.runtime.start()
+            var target = moving
+            if foreground {
+                _ = try await waitForQuiet(fixture)
+                await service.suspend()
+                await fixture.network.resetCounts()
+                // Its address stops answering while the app is away; the other route now reaches it.
+                target = "127.0.0.41"
+                await fixture.network.move(from: moving, to: target)
+                await service.resume()
+            }
+            func host(at address: String) -> CompanionHost? { fixture.runtime.store.hosts.first { $0.endpoint == "\(address):8443" } }
+            let othersConnected = await eventually { others.allSatisfy { host(at: $0)?.connection == .connected } }
+            XCTAssertTrue(othersConnected, "The others don't wait for the silent desktop")
+            XCTAssertNil(host(at: target), "Not moved before the grace")
+            let onlyOneWaits = await eventually { fixture.failoverClock.sleeperCount == 1 }
+            XCTAssertTrue(onlyOneWaits)
+            fixture.failoverClock.advance(by: service.connectFailoverGrace)
+            let moved = await eventually { host(at: target)?.connection == .connected }
+            XCTAssertTrue(moved, "It moves to the route that answers without waiting out the request timeout")
+            let reads = await fixture.network.reads
+            for address in others { XCTAssertNil(reads[address]?["probe"], "\(address) answered, so it is never probed") }
+            XCTAssertEqual(reads[target]?["probe"], 1)
+            XCTAssertEqual(reads[target]?["ws"], 1)
+        }
+    }
+
+    /// The app was left while a route search was still running, and came back on a network where another route works:
+    /// the unfinished search must not swallow the new one.
+    func testAStallDuringAnUnfinishedSearchStillMovesTheDesktop() async throws {
+        let fixture = try await makeFixture(movedAway: true)
+        let service = fixture.runtime.service, address = fixture.addresses[0]
+        await fixture.network.setDead(["127.0.0.41", address])
+        await fixture.runtime.start()
+        let waits = await eventually { fixture.failoverClock.sleeperCount == 1 }
+        XCTAssertTrue(waits)
+        fixture.failoverClock.advance(by: service.connectFailoverGrace)
+        let searching = await eventually { await fixture.network.reads[address]?["probe"] == 1 }
+        XCTAssertTrue(searching)
+        await service.suspend()
+        await fixture.network.setDead(["127.0.0.41"])
+        await service.resume()
+        let waitsAgain = await eventually { fixture.failoverClock.sleeperCount == 1 }
+        XCTAssertTrue(waitsAgain)
+        fixture.failoverClock.advance(by: service.connectFailoverGrace)
+        let moved = await eventually {
+            fixture.runtime.store.hosts.first { $0.endpoint == "\(address):8443" }?.connection == .connected
+        }
+        XCTAssertTrue(moved)
+        let probes = await fixture.network.reads[address]?["probe"]
+        XCTAssertEqual(probes, 2)
+    }
+
+    private func eventually(_ condition: () async -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(15)
+        while ContinuousClock.now < deadline {
+            if await condition() { return true }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return false
     }
 }

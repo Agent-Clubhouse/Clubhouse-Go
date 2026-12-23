@@ -91,15 +91,8 @@ struct CompanionAgentSettingsAction: Equatable {
     }
 }
 
-private struct CompanionAgentSettingsActionKey: EnvironmentKey {
-    static let defaultValue: CompanionAgentSettingsAction? = nil
-}
-
 extension EnvironmentValues {
-    var companionAgentSettings: CompanionAgentSettingsAction? {
-        get { self[CompanionAgentSettingsActionKey.self] }
-        set { self[CompanionAgentSettingsActionKey.self] = newValue }
-    }
+    @Entry var companionAgentSettings: CompanionAgentSettingsAction? = nil
 }
 
 /// Wakes a sleeping durable agent from an agent row's long-press menu.
@@ -129,15 +122,8 @@ struct CompanionAgentWakeAction: Equatable {
     }
 }
 
-private struct CompanionAgentWakeActionKey: EnvironmentKey {
-    static let defaultValue: CompanionAgentWakeAction? = nil
-}
-
 extension EnvironmentValues {
-    var companionAgentWake: CompanionAgentWakeAction? {
-        get { self[CompanionAgentWakeActionKey.self] }
-        set { self[CompanionAgentWakeActionKey.self] = newValue }
-    }
+    @Entry var companionAgentWake: CompanionAgentWakeAction? = nil
 }
 
 /// The long-press menu on an agent row: Wake & Resume and Start New Session for a sleeping agent,
@@ -379,6 +365,13 @@ struct CompanionAgentSettingsForm: View {
                         NavigationLink { CompanionHandoffsPage(store: store, target: target) } label: {
                             Label("Handoffs", systemImage: "arrow.triangle.swap")
                         }.accessibilityIdentifier("agent-handoffs")
+                    }
+                }
+                if agent?.isQuick == false, !isDispatcher {
+                    Section {
+                        NavigationLink { CompanionManagedHooksView(store: store, target: target) } label: {
+                            Label("Managed hooks", systemImage: "checkmark.shield")
+                        }.accessibilityIdentifier("agent-managed-hooks")
                     }
                 }
                 if store.canSleep(target) || store.sleepRequests.contains(target) {
@@ -1010,15 +1003,11 @@ struct CompanionAgentSettingsForm: View {
 private struct CompanionSettingsContextUsage: View {
     let usage: CompanionContextUsage
 
-    private func amount(_ tokens: Int) -> String {
-        tokens.formatted(.number.notation(.compactName)).lowercased()
-    }
-
     var body: some View {
         LabeledContent("Context used") {
             HStack(spacing: 6) {
                 CompanionContextRing(percent: usage.percent).accessibilityHidden(true)
-                Text("\(amount(usage.used)) of \(amount(usage.size))")
+                Text("\(CompanionContextUsage.tokenLabel(usage.used)) of \(CompanionContextUsage.tokenLabel(usage.size))")
                     .monospacedDigit().fixedSize(horizontal: false, vertical: true)
             }
         }

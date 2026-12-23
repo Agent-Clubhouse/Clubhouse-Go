@@ -1,6 +1,6 @@
 import Foundation
 
-enum CompanionAgentStatus: String, Sendable, Codable {
+nonisolated enum CompanionAgentStatus: String, Sendable, Codable {
     case idle, working, approval, waiting, completed, failed, stopped, sleeping, starting
     /// The desktop's status word (`agent-status.tsx` DOT_LABEL), so an agent reads the same on both.
     var label: String { dot.label }
@@ -35,7 +35,7 @@ enum CompanionAgentStatus: String, Sendable, Codable {
 
 /// The desktop's six agent status dots (`AgentDot` in `agent-status.tsx`). `done` is the desktop's `idle`:
 /// an agent between turns.
-enum CompanionStatusDot: String, Sendable, CaseIterable {
+nonisolated enum CompanionStatusDot: String, Sendable, CaseIterable {
     case working, done, needsYou, error, sleeping, starting
     var label: String {
         switch self {

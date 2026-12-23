@@ -26,7 +26,6 @@ private struct HeaderNameRoot: View {
     private struct Header: Equatable {
         var bar: CGFloat
         var leading: CGRect
-        var slot: CGRect
         var trailing: CGRect
         var name: CGRect
         var actions: CGRect
@@ -65,17 +64,17 @@ private struct HeaderNameRoot: View {
             route.path = [1]
 
             let header = try await settledHeader(window)
-            print("HEADER_NAME_WIDTH bar=\(header.bar) name=\(header.name.width) slot=\(header.slot.width) "
+            print("HEADER_NAME_WIDTH bar=\(header.bar) name=\(header.name.width) "
                   + "allowed=\(header.allowed) back=\(header.back.maxX) actions=\(header.actions.minX)")
             XCTAssertEqual(header.bar, width, accuracy: 0.5)
-            XCTAssertEqual(header.slot.width, header.allowed, accuracy: 1,
-                           "\(width): the title keeps a width from the push instead of the settled bar's")
-            // Tail truncation can leave up to about a character of the slot unused.
-            XCTAssertGreaterThanOrEqual(header.name.width, header.allowed - 10, "\(width)")
+            // The name is longer than the slot, so it fills it. Tail truncation can leave about a character unused.
+            XCTAssertGreaterThanOrEqual(header.name.width, header.allowed - 10,
+                                        "\(width): the title keeps a width from the push instead of the settled bar's")
+            XCTAssertLessThanOrEqual(header.name.width, header.allowed + 1, "\(width): the title is wider than its slot")
             XCTAssertEqual(header.name.midX, width / 2, accuracy: 1, "\(width): centred on the screen")
             XCTAssertGreaterThanOrEqual(header.name.minX, header.back.maxX + 4, "\(width): clear of Back")
             XCTAssertLessThanOrEqual(header.name.maxX, header.actions.minX - 4, "\(width): clear of the actions")
-            for frame in [header.back, header.slot, header.trailing] {
+            for frame in [header.back, header.name, header.trailing] {
                 XCTAssertTrue(frame.minX >= -0.5 && frame.maxX <= width + 0.5, "\(width): inside the bar, \(frame)")
             }
         }
@@ -115,8 +114,8 @@ private struct HeaderNameRoot: View {
                 return type.contains("CompanionHeaderReflowProbe") && type.hasSuffix(".Anchor.View")
             }
             let back = frames { String(describing: Swift.type(of: $0)) == "_UIButtonBarButton" }
-            guard anchors.count == 3, probes.count == 2, let back = back.first else { return nil }
-            return Header(bar: bar.bounds.width, leading: anchors[0], slot: anchors[1], trailing: anchors[2],
+            guard anchors.count == 2, probes.count == 2, let back = back.first else { return nil }
+            return Header(bar: bar.bounds.width, leading: anchors[0], trailing: anchors[1],
                           name: probes[0], actions: probes[1], back: back)
         }
         var last: Header?, unchanged = 0

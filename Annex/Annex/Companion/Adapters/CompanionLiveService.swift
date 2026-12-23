@@ -57,7 +57,7 @@ import ClubhouseTransport
     /// `applyCatalog` before falling back to REST `projects` + `agents` (#1210).
     /// Chosen to be well above normal `<5 ms` icon-reference updates and brief event-queue stalls (so normal
     /// connects/reconnects issue zero redundant REST catalog reads) while staying well below connect/test
-    /// timeouts so a stalled icon store or `onNetwork` handler cannot deadlock `.connected`.
+    /// timeouts so a stalled icon store or `network:changed` handler cannot deadlock `.connected`.
     nonisolated static let pendingSnapshotWaitBound: Duration = .milliseconds(500)
     /// Waiters suspended in `refresh(hostID:)` until an in-flight/queued WebSocket snapshot finishes `applyCatalog` (#1210).
     private var snapshotWaiters: [String: [UUID: AsyncStream<Void>.Continuation]] = [:]
@@ -68,11 +68,21 @@ import ClubhouseTransport
     /// them cost one `projects/:id/agents` read per project per pass (#1094). Structural events, connects, resyncs,
     /// overflow recovery and status the cache can't patch still refresh at once.
     var statusRefreshInterval: Duration = .seconds(30)
-    /// The safety cadence's time. Tests drive it rather than wait out real intervals.
+    /// Time for the safety cadence and the pending-snapshot wait. Tests drive it rather than wait out real intervals.
     var statusRefreshClock: CompanionRefreshClock = .live
     /// When each host's last full catalog pass began.
     private var lastCatalogPass: [String: ContinuousClock.Instant] = [:]
+    /// Waits before each retry of a failed catalog refresh; the last one repeats (#1349).
+    nonisolated static let catalogRetryDelays: [Duration] = [.seconds(1), .seconds(3), .seconds(10), .seconds(30)]
+    /// Times those retries. Tests drive it rather than wait.
+    var catalogRetryClock: AnnexClock = .live
+    /// At most one scheduled retry per host. A successful pass or any connection change cancels it.
+    private var catalogRetryTasks: [String: Task<Void, Never>] = [:]
+    /// Failed passes in a row, for the next delay. Cleared with the retry.
+    private var catalogRetryAttempts: [String: Int] = [:]
     private var trailingStatusRefresh: [String: Task<Void, Never>] = [:]
+    /// In the background grace window a due safety refresh keeps its place in `trailingStatusRefresh` but doesn't run.
+    private var statusRefreshesPaused = false
     /// The last catalog each host applied (projects, agents, quick agents, meta). A status event patches its row here
     /// and re-applies it, so the row comes from the same mapping as a catalog read.
     private var lastCatalog: [String: AnnexJSON] = [:]
@@ -87,9 +97,36 @@ import ClubhouseTransport
     /// At most one helper-routing label read per host, for the revision it began with. Labels fill in later;
     /// neither the connection gate nor the event drain waits for them.
     private var helperLabelTasks: [String: (revision: String?, token: UUID, task: Task<Void, Never>)] = [:]
+    /// At most one membership read and reconcile per host, run after `.connected` is published. A pass that asks while
+    /// one runs gets exactly one more after it, so reconciles for a host stay in order.
+    private var networkTasks: [String: (token: UUID, again: Bool, task: Task<Void, Never>)] = [:]
+    /// At most one event-driven Dispatcher settings read per host. A newer one replaces it and keeps its `force`.
+    private var dispatcherSettingsTasks: [String: (token: UUID, force: Bool, task: Task<Void, Never>)] = [:]
     /// Hosts whose next refresh also reconciles every cached chat status: set on each new connection and
     /// resync, since replay resumes from the snapshot and events missed while away never arrive.
     private var needsCatchUp: Set<String> = []
+
+    // Continuing a connection without a snapshot (`wsResume`) and a chat without its history (`chatDelta`).
+
+    /// The last event each host's state includes, and the desktop run it belongs to. Nil while a snapshot is being
+    /// applied, so a connection never continues from a half-applied one.
+    private var appliedPoints: [String: AnnexResumePoint] = [:]
+    /// The latest event applied on arrival rather than queued. It counts once everything queued before it is applied.
+    private var unqueuedSequences: [String: Int64] = [:]
+    /// Hosts subscribed or resynchronized since their last baseline: chat events may have been missed.
+    private var awaitsBaseline: Set<String> = []
+    /// Renewed at each such break, so a history read that spans one knows it.
+    private var chatBreaks: [String: UUID] = [:]
+    private var chatBases: [CompanionTarget: CompanionChatBase] = [:]
+    /// Catalog work a lost connection interrupted. A snapshot makes it moot; a resumed connection still owes it.
+    private var owedCatalogs: Set<String> = []
+    private var owedStatusProjects: [String: Set<String>] = [:]
+    /// Group projects as last shown, put back when the connection resumes: only a snapshot carries them.
+    private var retiredGroupProjects: [String: (groups: [CompanionGroupProject]?, error: String?)] = [:]
+    /// Hosts whose next refresh follows a resume, which left nothing to load before connecting.
+    private var resumedPasses: Set<String> = []
+    /// Hosts that resumed on capabilities the desktop has since changed.
+    private var staleCapabilities: Set<String> = []
     private var subscribers: [UUID: AsyncStream<CompanionEvent>.Continuation] = [:]
     private var buffers: [CompanionTarget: [AnnexJSON]] = [:]
     private var bufferHostSequences: [CompanionTarget: [Int64?]] = [:]
@@ -210,6 +247,26 @@ import ClubhouseTransport
     private let streamDiagnostics = CompanionStreamDiagnostics()
     private var isSuspended = false
     private var lifecycleGeneration = UUID()
+    /// How long a launch or foreground connection may go unanswered before `onConnectStalled` looks for another route.
+    /// A reachable computer usually answers well within it; a dead route would otherwise wait out a 30 s request.
+    var connectFailoverGrace: Duration = .milliseconds(600)
+    /// Times that wait. Tests drive it rather than sleep.
+    var connectFailoverClock: AnnexClock = .live
+    private var connectStallTasks: [String: Task<Void, Never>] = [:]
+    /// The phone's latest network path, for computers registered after it was reported.
+    private var networkPath: AnnexNetworkPathSnapshot?
+    /// The last path delivery to each host. Each waits for the one before it, so a host never ends on an older path.
+    private var networkPathDeliveries: [String: Task<Void, Never>] = [:]
+    /// The last request to each host to hold events while the app is away. A return waits for it: a desktop that heard
+    /// of the return first would go on holding.
+    private var leaseRequests: [String: Task<Void, Never>] = [:]
+    enum GraceTransition: Sendable { case began, returned }
+    /// The background grace window, with every connection still open: `began` runs before the phase change returns to
+    /// the system, `returned` when the app comes back inside the window, before any connection is probed.
+    var onGraceTransition: ((GraceTransition) -> Void)?
+    /// Called once when a host's launch or foreground connection is still unanswered after `connectFailoverGrace`.
+    /// The attempt keeps running: only another saved route that answers should replace it.
+    var onConnectStalled: ((String) -> Void)?
     /// Called when a host stops answering at its saved address while the app is active.
     var onUnreachable: ((String) -> Void)?
     /// Membership arrives only over the host's authenticated transport.
@@ -268,6 +325,7 @@ import ClubhouseTransport
         transportLeases.removeValue(forKey: hostID)?.retire()
         registrationIntents.removeValue(forKey: hostID)
         invalidateEvents(hostID: hostID)
+        stopWatchingForStall(hostID: hostID)
         transports.removeValue(forKey: hostID)
         registeredTransportIDs.removeValue(forKey: hostID)
         voicePairings.removeValue(forKey: hostID)
@@ -319,7 +377,8 @@ import ClubhouseTransport
     }
     /// Addresses a connected desktop reports for itself (home Wi-Fi, Tailscale).
     var onRoutes: ((String, AnnexCapabilities.Routes) -> Void)?
-    /// Runs on resume before reconnecting; returns the hosts it already reconnected on a better route.
+    /// Runs on resume before any host reconnects, so it must not wait on a computer. Returns the hosts it is already
+    /// connecting itself.
     var prepareResume: (() async -> Set<String>)?
 
     func events() -> AsyncStream<CompanionEvent> {
@@ -335,8 +394,9 @@ import ClubhouseTransport
 
     /// The optional barrier is scoped to this call (never retained) so tests can hold initial
     /// registration before icon work without blocking an actor thread or changing platform coverage.
+    /// `watchesForStall` reports this first connection through `onConnectStalled` if its route doesn't answer soon.
     func register(_ registration: AnnexTransportRegistry.Registration, observedBefore snapshot: PairingSnapshot? = nil,
-                  duringPairing: Bool = false, beforeIconWork: (@Sendable () async -> Void)? = nil) async {
+                  duringPairing: Bool = false, watchesForStall: Bool = false, beforeIconWork: (@Sendable () async -> Void)? = nil) async {
         let id = registration.host.hostID
         // A registration read from the registry before a pairing of its host started or ended may be the one that
         // pairing replaced: refuse it, touching nothing, so it can never displace the pairing's registration.
@@ -365,6 +425,7 @@ import ClubhouseTransport
         await iconStore.activate(host: id)
         guard !Task.isCancelled, registrationIntents[id] == intent else { return }
         let transport = CompanionLeasedTransport(registration.transport)
+        // Never conditional: the store fetches only after finding no usable bytes for this version, and a 304 has none.
         await iconStore.setFetcher(for: id) { key, _ in
             let response = try await transport.icon(kind: key.kind.rawValue, id: key.id, version: key.version, ifNoneMatch: nil)
             return .init(status: response.status, contentType: response.contentType ?? "", data: response.data,
@@ -378,6 +439,8 @@ import ClubhouseTransport
         await iconStore.setReferences(iconCatalog[id]?.references ?? [], for: id)
         guard !Task.isCancelled, registrationIntents[id] == intent else { transport.retire(); return }
         invalidateEvents(hostID: id)
+        forgetResumption(hostID: id)
+        stopWatchingForStall(hostID: id)
         policyReads = policyReads.filter { $0.key.target.hostID != id }
         quickSpawnReads = quickSpawnReads.filter { $0.key.hostID != id }
         quickSpawnReadGenerations = quickSpawnReadGenerations.filter { $0.key.hostID != id }
@@ -386,6 +449,7 @@ import ClubhouseTransport
         transports[id] = transport
         registeredTransportIDs[id] = registration.transportID
         voicePairings[id] = registration
+        if let networkPath { deliver(networkPath, to: transport, hostID: id) }
         let endpoint = registration.host.endpoint
         var host = hosts[id] ?? .init(id: id, name: "", endpoint: "", connection: .connecting, projects: [])
         if hosts[id] == nil, let appearance { host.theme = appearance.theme }
@@ -406,6 +470,7 @@ import ClubhouseTransport
             if isSuspended { pauseReconnectPresentation(hostID: id); setUnavailable(.offline, hostID: id); emitHosts() }
             return
         }
+        if watchesForStall { watchForStall(hostID: id) }
         do { try await transport.connect() }
         catch {
             guard !isSuspended, eventGenerations[id] == generation else { return }
@@ -430,41 +495,63 @@ import ClubhouseTransport
                 buffers[target] = []
                 bufferHostSequences[target] = []
             }
+            // Set when the desktop can send only what a chat missed. Without it every read is the whole history, as before.
+            let deltaEpoch = capabilities[target.hostID].flatMap { $0.supportsChatDelta ? $0.epoch : nil }
+            let start = deltaEpoch.flatMap { chatStart(for: target, epoch: $0) }
+            let chatBreak = chatBreaks[target.hostID]
             do {
-                let snapshot = try await transport.read(.chat(agentID: target.agentID))
+                let read: CompanionChatBase.Read = if deltaEpoch == nil {
+                    .page(try await transport.read(.chat(agentID: target.agentID)), etag: nil)
+                } else {
+                    try await CompanionChatBase.read(agentID: target.agentID, from: start, transport: transport)
+                }
                 guard historyGenerations[target] == generation, projectionOrder[target.hostID]?.token == hostToken else { throw CancellationError() }
-                var projection = CompanionChatProjector()
-                // A dead transcript describes its own queue era; today's host capability cannot govern its fallback.
-                projection.allowsHistoricalQueueInference = snapshot["readOnly"].boolValue
-                projection.sessionID = snapshot["sessionId"]?.string
-                // Queue kind must be known before replaying turn_started from a snapshot tail.
-                if let caps = snapshot["capabilities"], caps != .null { projection.updateCapabilities(caps) }
+                // What the desktop says of the chat now; nil when it says nothing changed.
+                let snapshot: AnnexJSON?
+                var etag = start?.base.etag
+                var projection: CompanionChatProjector
+                switch (read, start) {
+                case (.page(let page, let tag), _):
+                    snapshot = page; etag = tag
+                    projection = await CompanionChatProjector.replaying(page)
+                case (.tail(let pages, let tag), let start?):
+                    snapshot = pages.last; etag = tag
+                    projection = await start.transcript.appending(pages)
+                case (.unchanged, let start?):
+                    snapshot = nil
+                    projection = start.transcript
+                case (.tail, nil), (.unchanged, nil): throw AnnexTransportError.malformedResponse
+                }
+                // The replay is a second wait. A newer load, a reconnect or a cancellation during it wins, as during the read;
+                // live events kept going to the buffer.
+                guard historyGenerations[target] == generation, projectionOrder[target.hostID]?.token == hostToken else { throw CancellationError() }
+                try Task.checkCancellation()
                 if projection.sessionID == projections[target]?.sessionID {
-                    projection.commandIDsByMessage = projections[target]?.commandIDsByMessage ?? [:]
+                    projection.restoreCommandIDs(projections[target]?.commandIDsByMessage ?? [:])
                 }
-                for event in snapshot["events"].arrayValue where projection.sessionID == nil || event["sessionId"]?.string == projection.sessionID { projection.apply(event) }
-                if projection.sessionID == nil { projection.sessionID = snapshot["sessionId"]?.string }
-                for event in snapshot["pendingPermissions"].arrayValue + snapshot["pendingQuestions"].arrayValue where projection.sessionID == nil || event["sessionId"]?.string == projection.sessionID {
-                    projection.apply(event, allowOlderPending: true)
+                if case .object? = snapshot?["chatControls"], let previous = projections[target], previous.sessionID == projection.sessionID {
+                    projection.controls.awaitingEfforts = previous.controls.awaitingEfforts && projection.effortsSequence <= previous.effortsSequence
                 }
-                if let caps = snapshot["capabilities"], caps != .null { projection.updateCapabilities(caps) }
-                // The desktop's own fold is authoritative; live events after it fold on top.
-                if var controls = CompanionChatControls(snapshot: snapshot["chatControls"]) {
-                    if let previous = projections[target], previous.sessionID == projection.sessionID {
-                        controls.awaitingEfforts = previous.controls.awaitingEfforts && projection.effortsSequence <= previous.effortsSequence
-                    }
-                    projection.controls = controls
-                }
-                // The desktop's list stands even when the page of events doesn't reach back to commands_available.
-                if case .array? = snapshot["slashCommands"] { projection.slashCommands = CompanionSlashCommand.list(snapshot["slashCommands"]) }
-                projection.applyQueueSnapshot(snapshot)
-                projection.status = CompanionChatProjector.status(snapshot["state"]?.string)
-                let isReadOnly = snapshot["readOnly"].boolValue || snapshot["sessionId"] == .null
-                if isReadOnly {
+                let isReadOnly = snapshot.map { $0["readOnly"].boolValue || $0["sessionId"] == .null } ?? start?.base.isReadOnly ?? false
+                if isReadOnly, let snapshot {
                     projection.capabilities = snapshot["canStart"].boolValue && capabilities[target.hostID]?.commands.contains("agent.start") == true ? [.chat, .wake] : []
                 }
                 guard projectionOrder[target.hostID]?.canInstallHistory(projection.sessionID, target: target, since: chatRevision) != false else {
                     throw CompanionHistoryReadChanged(message: "The conversation changed while loading. Refresh to synchronize its current session.")
+                }
+                let hasEarlierMessages: Bool, contentRoots: CompanionContentRoots
+                if case .page(let page, _) = read {
+                    hasEarlierMessages = page["truncated"].boolValue
+                } else { hasEarlierMessages = start?.base.hasEarlierMessages ?? false }
+                if let snapshot { contentRoots = Self.contentRoots(from: snapshot, windows: windowsHosts.contains(target.hostID)) }
+                else { contentRoots = start?.base.contentRoots ?? .init() }
+                var base: CompanionChatBase?
+                if let deltaEpoch, let session = projection.sessionID, snapshot == nil || snapshot?["epoch"]?.string == deltaEpoch {
+                    base = .init(epoch: deltaEpoch, sessionID: session,
+                                 sequence: max(projection.lastSequence, snapshot?["lastSeq"]?.integer.flatMap(Int.init(exactly:)) ?? start?.base.sequence ?? 0),
+                                 hasEarlierMessages: hasEarlierMessages, contentRoots: contentRoots, isReadOnly: isReadOnly, etag: etag, mark: .init(projection),
+                                 // Events between this answer and the connection's new baseline reached neither.
+                                 beforeBreak: chatBreaks[target.hostID] == chatBreak ? nil : projection)
                 }
                 // A REST page must cover the state already observed when it began;
                 // later buffered deltas cannot repair a missing earlier prefix.
@@ -473,12 +560,13 @@ import ClubhouseTransport
                     if isReadOnly {
                         current.endSession(projection.status)
                         current.capabilities = projection.capabilities
-                    } else if current.sessionStartSequence == nil, let caps = snapshot["capabilities"], caps != .null {
+                    } else if current.sessionStartSequence == nil, let caps = snapshot?["capabilities"], caps != .null {
                         // If we missed this session's start before it entered the catalog,
                         // the read still supplies its capabilities, not older timeline data.
                         current.updateCapabilities(caps)
                     }
                     projection = current
+                    base = chatBases[target]
                 }
                 // Live events received while HTTP was in flight are applied after its snapshot.
                 let buffered = takeBufferedChat(for: target)
@@ -505,17 +593,21 @@ import ClubhouseTransport
                     // roll a newer authoritative snapshot back or fail its load.
                 }
                 if needsRefresh {
+                    breakChat(target)
                     emit(.resyncRequired(hostID: target.hostID))
                     throw CompanionServiceError.unavailable("The conversation changed while loading. Refresh to synchronize its current session.")
                 }
                 if isReadOnly { readOnly.insert(target) } else { readOnly.remove(target) }
                 projectionOrder[target.hostID, default: .init()].installHistory(projection.sessionID, target: target, observedBeforeRead: appliedHostSequence)
                 projections[target] = projection
+                chatBases[target] = base
                 updateAgent(target, projection: projection)
                 emitHosts()
+                // Whether it can be woken isn't part of what the desktop compares.
+                if isReadOnly, snapshot == nil { Task { [weak self] in await self?.refreshWakePermission(for: target) } }
                 if startedDuringRead { scheduleStartModelRefresh(for: target, projection: projection) }
-                return .init(items: projection.items, hasEarlierMessages: snapshot["truncated"].boolValue, lastSequence: projection.lastSequence, sessionID: projection.sessionID,
-                             contentRoots: Self.contentRoots(from: snapshot, windows: windowsHosts.contains(target.hostID)),
+                return .init(items: projection.items, hasEarlierMessages: hasEarlierMessages, lastSequence: projection.lastSequence, sessionID: projection.sessionID,
+                             contentRoots: contentRoots,
                              capabilities: availableCapabilities(projection.capabilities, target: target))
             } catch {
                 guard historyGenerations[target] == generation, projectionOrder[target.hostID]?.token == hostToken else { throw CancellationError() }
@@ -997,6 +1089,25 @@ import ClubhouseTransport
         let summary = try CompanionUsageSummary(json: raw)
         guard summary.days == days else { throw AnnexTransportError.malformedResponse }
         return summary
+    }
+    func readActionsCatalog(hostID: String) async throws -> CompanionHostRead<CompanionActionsCatalog> {
+        try await hostRead(hostID) { try await $0.readActionsCatalog() }
+    }
+    func readActionHistory(hostID: String, actionID: String) async throws -> CompanionHostRead<CompanionActionHistory> {
+        try await hostRead(hostID) { try await $0.readActionHistory(actionID: actionID) }
+    }
+    func readProjectImports(hostID: String) async throws -> CompanionHostRead<[CompanionProjectImport]> {
+        try await hostRead(hostID) { try await $0.readProjectImports() }
+    }
+    /// A reply from an earlier connection is dropped. A refusal is only this read's: it never changes the host's state.
+    private func hostRead<Value: Sendable>(_ hostID: String, _ read: (any AnnexTransporting) async throws -> CompanionHostRead<Value>) async throws -> CompanionHostRead<Value> {
+        let generation = eventGenerations[hostID]
+        do {
+            let result = try await read(transport(for: hostID))
+            try Task.checkCancellation()
+            guard eventGenerations[hostID] == generation else { throw CancellationError() }
+            return result
+        } catch let error as AnnexTransportError { throw CompanionServiceError.unavailable(Self.readableError(error)) }
     }
     private func rememberHelperRouting(_ page: CompanionHelperRouting, hostID: String) {
         guard hosts[hostID] != nil else { return }
@@ -1494,7 +1605,7 @@ import ClubhouseTransport
         guard !isSuspended, eventGenerations[hostID] == generation else { return }
         guard let subscription = await subscribe(to: transport, hostID: hostID),
               !isSuspended, eventGenerations[hostID] == subscription else { return }
-        do { try await transport.connect() }
+        do { try await transport.connect(resumingFrom: appliedPoints[hostID]) }
         catch {
             guard !isSuspended, eventGenerations[hostID] == subscription else { return }
             endReconnectPresentation(hostID: hostID)
@@ -1559,6 +1670,8 @@ import ClubhouseTransport
     /// Invalidate the old subscription before an awaited replacement registration can yield.
     func clearAppearance(hostID: String) {
         invalidateEvents(hostID: hostID)
+        forgetResumption(hostID: hostID)
+        chatBases = chatBases.filter { $0.key.hostID != hostID }
         appearanceCache.remove(hostID: hostID)
         iconCatalog.removeValue(forKey: hostID)
         lastCatalog.removeValue(forKey: hostID)
@@ -1605,10 +1718,16 @@ import ClubhouseTransport
         quickSpawnReadGenerations = quickSpawnReadGenerations.filter { $0.key.hostID != hostID }
         streamDiagnostics.remove(hostID: hostID)
         invalidateEvents(hostID: hostID)
+        forgetResumption(hostID: hostID)
+        chatBases = chatBases.filter { $0.key.hostID != hostID }
+        chatBreaks.removeValue(forKey: hostID)
+        stopWatchingForStall(hostID: hostID)
         transportLeases.removeValue(forKey: hostID)?.retire()
         transports.removeValue(forKey: hostID)
         registeredTransportIDs.removeValue(forKey: hostID)
         voicePairings.removeValue(forKey: hostID)
+        networkPathDeliveries.removeValue(forKey: hostID)
+        leaseRequests.removeValue(forKey: hostID)
         hosts.removeValue(forKey: hostID)
         capabilities.removeValue(forKey: hostID)
         knownCapabilities.remove(hostID)
@@ -1644,8 +1763,10 @@ import ClubhouseTransport
     func suspend() async {
         lifecycleGeneration = UUID()
         isSuspended = true
+        statusRefreshesPaused = false // Disconnecting drops the ones held.
         for (id, transport) in Array(transports) {
             invalidateEvents(hostID: id)
+            stopWatchingForStall(hostID: id)
             clearDispatcherVoiceCallActive(hostID: id)
             pauseReconnectPresentation(hostID: id)
             setUnavailable(.offline, hostID: id)
@@ -1664,6 +1785,8 @@ import ClubhouseTransport
         transports.removeAll()
         registeredTransportIDs.removeAll()
         voicePairings.removeAll()
+        networkPathDeliveries.removeAll()
+        leaseRequests.removeAll()
         capabilities.removeAll()
         savedCommands.removeAll()
         policyReads.removeAll(); policyCommandOwners.removeAll()
@@ -1675,6 +1798,8 @@ import ClubhouseTransport
         updateEpochChanged.removeAll()
         snapshotEpochs.removeAll()
         projectionOrder.removeAll()
+        for id in Array(hosts.keys) { forgetResumption(hostID: id) }
+        chatBases.removeAll()
         appUpdateCheckRevisions.removeAll()
         resolvedGrantRequests.removeAll()
         dispatcherVoiceCallActive.removeAll()
@@ -1698,12 +1823,15 @@ import ClubhouseTransport
         let generation = UUID()
         lifecycleGeneration = generation
         isSuspended = false
+        resumeStatusRefreshes() // Still paused if leaving cut an earlier resume short.
         let reconnected = await prepareResume?() ?? []
-        // Computers reconnect side by side: each one's reads and socket don't wait on another's (#1097).
+        // Computers reconnect side by side, each on the route it last used: none waits on another's reads, socket or
+        // route search (#1097). One whose route doesn't answer soon looks for another on its own.
         guard !Task.isCancelled, !isSuspended, lifecycleGeneration == generation else { return }
         let reconnects = transports.keys.filter { !reconnected.contains($0) }.map { id in
             Task { [weak self] in
                 guard let self, !Task.isCancelled, !self.isSuspended, self.lifecycleGeneration == generation else { return }
+                self.watchForStall(hostID: id)
                 await self.reopenConnection(hostID: id)
             }
         }
@@ -1712,6 +1840,96 @@ import ClubhouseTransport
         } onCancel: {
             for reconnect in reconnects { reconnect.cancel() }
         }
+    }
+
+    // MARK: Background grace window
+
+    /// The computer's "Controlled by" lock lasts as long as the lease, even after the socket closes, so the lease only
+    /// just outlasts the window.
+    static let graceLease: Duration = CompanionLifecycle.defaultGraceDuration + .seconds(5)
+    /// The app left, but every connection stays open for a short while. Only work that can wait stops. A desktop that
+    /// can (`backgroundLease`) holds its events until the return. A return after `suspend()` still names the last event
+    /// applied, with or without a lease.
+    func beginGrace() {
+        statusRefreshesPaused = true
+        for id in Array(trailingStatusRefresh.keys) { armStatusRefresh(hostID: id) }
+        for (id, transport) in transports {
+            let previous = leaseRequests[id]
+            leaseRequests[id] = Task { [weak self] in
+                await previous?.value
+                guard self?.statusRefreshesPaused == true else { return } // Back, or suspended, already.
+                _ = await transport.beginBackgroundLease(Self.graceLease)
+            }
+        }
+        onGraceTransition?(.began)
+    }
+    /// The app came back inside the window. Side by side, each connected computer is asked once whether it still answers
+    /// and reconnected only if it doesn't. One that is offline, failed or waiting to retry is tried again now, as after
+    /// any return. One already connecting or loading is left alone: starting over would only throw its progress away.
+    func returnFromGrace() async {
+        guard !Task.isCancelled, !isSuspended else { return }
+        resumeStatusRefreshes()
+        onGraceTransition?(.returned)
+        let returns = transports.keys.map { id in
+            Task { [weak self] in _ = await self?.reconnectUnlessAnswering(hostID: id) }
+        }
+        await withTaskCancellationHandler {
+            for host in returns { await host.value }
+        } onCancel: {
+            for host in returns { host.cancel() }
+        }
+    }
+    private func reconnectUnlessAnswering(hostID: String) async {
+        guard let transport = transports[hostID] else { return }
+        let generation = eventGenerations[hostID]
+        // Whatever the host shows: one still loading may be holding events too.
+        await leaseRequests[hostID]?.value
+        guard !Task.isCancelled, !isSuspended else { return }
+        _ = await transport.resumeForeground()
+        switch hosts[hostID]?.connection {
+        case .connected: if await transport.probeLiveness(timeout: .seconds(2)) { return }
+        case .offline, .failed, .reconnecting: break
+        case .connecting, .synchronizing, nil: return
+        }
+        // Left again, or something newer already replaced this connection.
+        guard !Task.isCancelled, !isSuspended, eventGenerations[hostID] == generation else { return }
+        watchForStall(hostID: hostID)
+        await reopenConnection(hostID: hostID)
+    }
+
+    // MARK: Network path
+
+    /// Tells every computer's connection about the phone's current network path.
+    func updateNetworkPath(_ path: AnnexNetworkPathSnapshot) {
+        networkPath = path
+        for (id, transport) in transports { deliver(path, to: transport, hostID: id) }
+    }
+    private func deliver(_ path: AnnexNetworkPathSnapshot, to transport: any AnnexTransporting, hostID: String) {
+        let previous = networkPathDeliveries[hostID]
+        networkPathDeliveries[hostID] = Task {
+            await previous?.value
+            await transport.updateNetworkPath(path)
+        }
+    }
+
+    // MARK: Route failover
+
+    /// Whether this host is still waiting for its route to answer, so moving it to another can't interrupt a
+    /// connection that is up or loading.
+    func awaitsRoute(hostID: String) -> Bool {
+        guard !isSuspended, transports[hostID] != nil, let host = hosts[hostID] else { return false }
+        return host.connection != .synchronizing && !host.connection.canOperate
+    }
+    private func watchForStall(hostID: String) {
+        stopWatchingForStall(hostID: hostID)
+        connectStallTasks[hostID] = connectFailoverClock.after(connectFailoverGrace) { [weak self] in
+            guard let self else { return }
+            self.connectStallTasks.removeValue(forKey: hostID)
+            if self.awaitsRoute(hostID: hostID) { self.onConnectStalled?(hostID) }
+        }
+    }
+    private func stopWatchingForStall(hostID: String) {
+        connectStallTasks.removeValue(forKey: hostID)?.cancel()
     }
 
     private func clearFullReviews(hostID: String) {
@@ -1726,6 +1944,8 @@ import ClubhouseTransport
         }
     }
     private func retireProjectionReads(hostID: String) {
+        // Events held for a read that ends here never reach the transcript.
+        for (target, events) in buffers where target.hostID == hostID && !events.isEmpty { breakChat(target) }
         historyGenerations = historyGenerations.filter { $0.key.hostID != hostID }
         buffers = buffers.filter { $0.key.hostID != hostID }
         bufferHostSequences = bufferHostSequences.filter { $0.key.hostID != hostID }
@@ -1736,6 +1956,9 @@ import ClubhouseTransport
     }
     private func invalidateEvents(hostID: String) {
         retireRemoteReads(hostID: hostID)
+        if let host = hosts[hostID], host.groupProjects != nil || host.groupProjectsError != nil {
+            retiredGroupProjects[hostID] = (host.groupProjects, host.groupProjectsError)
+        }
         hosts[hostID]?.groupProjects = nil
         hosts[hostID]?.groupProjectsError = nil
         clearFullReviews(hostID: hostID)
@@ -1747,6 +1970,8 @@ import ClubhouseTransport
         eventDrainTasks.removeValue(forKey: hostID)?.cancel()
         overflowRecoveryTasks.removeValue(forKey: hostID)?.cancel()
         pendingEvents.removeValue(forKey: hostID)
+        // Applied, but maybe ahead of queued events that are now dropped: those and this come again.
+        unqueuedSequences.removeValue(forKey: hostID)
         snapshotWork.removeValue(forKey: hostID)
         pendingCatalogRebuilds.remove(hostID)
         statusPatches.removeValue(forKey: hostID)
@@ -1756,18 +1981,83 @@ import ClubhouseTransport
         signalSnapshotSettled(hostID: hostID)
         cancelRefresh(hostID: hostID)
         cancelHelperLabels(hostID: hostID)
+        dispatcherSettingsTasks.removeValue(forKey: hostID)?.task.cancel()
     }
 
     private func cancelRefresh(hostID: String) {
         refreshTasks.removeValue(forKey: hostID)?.cancel()
+        networkTasks.removeValue(forKey: hostID)?.task.cancel()
         refreshAgain.remove(hostID)
         fullRefreshRequested.remove(hostID)
-        catalogRefreshRequired.remove(hostID)
+        if catalogRefreshRequired.remove(hostID) != nil { owedCatalogs.insert(hostID) }
         refreshIncludesHelperRead.remove(hostID)
-        dirtyStatusProjects.removeValue(forKey: hostID)
+        if let projects = dirtyStatusProjects.removeValue(forKey: hostID) { owedStatusProjects[hostID, default: []].formUnion(projects) }
+        resumedPasses.remove(hostID)
+        staleCapabilities.remove(hostID)
         signalSnapshotSettled(hostID: hostID)
         trailingStatusRefresh.removeValue(forKey: hostID)?.cancel()
         lastCatalogPass.removeValue(forKey: hostID)
+        cancelCatalogRetry(hostID: hostID)
+    }
+
+    // MARK: Failed catalog refresh (#1349)
+
+    /// Rows this pairing can keep showing when a read fails: a complete catalog has loaded, and re-pairing
+    /// (`clearAppearance`) has not dropped it since.
+    private func hasCatalogToKeep(hostID: String) -> Bool {
+        hosts[hostID]?.hasLoadedCatalog == true && lastCatalog[hostID] != nil
+    }
+    /// The desktop refused this pairing rather than failing to answer. The host shows that, whatever is loaded.
+    nonisolated private static func refusesAccess(_ error: any Error) -> Bool {
+        switch error as? AnnexTransportError {
+        case .unauthorized, .forbidden, .identityMismatch, .trustRequired, .credentialMissing, .rejected(status: 401, code: _, message: _): true
+        default: false
+        }
+    }
+    /// A catalog read failed and nothing newer replaced it. The socket is live (losing it cancels the refresh), so a
+    /// connected host with a loaded catalog keeps both, and commands stay available; otherwise the host shows the
+    /// failure. The catalog is read again after a bounded delay, without waiting for a socket event, unless the desktop
+    /// refused this pairing: repeating the read can't change that, so the next event or reconnect reads it instead.
+    private func recordCatalogFailure(_ error: any Error, hostID: String) {
+        guard let host = hosts[hostID] else { return }
+        if !host.connection.canOperate || !hasCatalogToKeep(hostID: hostID) || Self.refusesAccess(error) {
+            hosts[hostID]?.connection = .failed(Self.readableError(error))
+        }
+        hosts[hostID]?.catalogRefreshFailed = true
+        if Self.refusesAccess(error) {
+            cancelCatalogRetry(hostID: hostID)
+            catalogRefreshRequired.insert(hostID)
+            return
+        }
+        scheduleCatalogRetry(hostID: hostID)
+    }
+    private func scheduleCatalogRetry(hostID: String) {
+        guard let generation = eventGenerations[hostID], !isSuspended else { return }
+        // Whatever refreshes next, even a targeted refresh already queued, must be a full pass that reads the catalog
+        // and doesn't count the snapshot from before the failure as current.
+        fullRefreshRequested.insert(hostID)
+        catalogRefreshRequired.insert(hostID)
+        let attempt = catalogRetryAttempts[hostID, default: 0]
+        catalogRetryAttempts[hostID] = attempt + 1
+        catalogRetryTasks.removeValue(forKey: hostID)?.cancel()
+        let delay = Self.catalogRetryDelays[min(attempt, Self.catalogRetryDelays.count - 1)]
+        catalogRetryTasks[hostID] = catalogRetryClock.after(delay) { [weak self] in
+            guard let self, self.eventGenerations[hostID] == generation else { return }
+            self.catalogRetryTasks.removeValue(forKey: hostID)
+            self.scheduleRefresh(hostID: hostID, requireCatalogRead: true)
+        }
+    }
+    private func cancelCatalogRetry(hostID: String) {
+        catalogRetryTasks.removeValue(forKey: hostID)?.cancel()
+        catalogRetryAttempts.removeValue(forKey: hostID)
+    }
+    /// A complete socket snapshot is a successful catalog pass too.
+    private func snapshotRepairedCatalog(hostID: String) {
+        cancelCatalogRetry(hostID: hostID)
+        guard hosts[hostID]?.catalogRefreshFailed == true else { return }
+        if hosts[hostID]?.connection == .connected { hosts[hostID]?.catalogRefreshFailed = false }
+        // Shown as failed since before any catalog loaded: a pass now finds this one and connects.
+        else { scheduleRefresh(hostID: hostID) }
     }
 
     /// The safety refresh after a patched status event (see `statusRefreshInterval`): due one interval after the
@@ -1782,6 +2072,20 @@ import ClubhouseTransport
             dirtyStatusProjects[hostID, default: []].formUnion(projectIDs)
         }
         guard trailingStatusRefresh[hostID] == nil else { return }
+        armStatusRefresh(hostID: hostID)
+    }
+    private func resumeStatusRefreshes() {
+        guard statusRefreshesPaused else { return }
+        statusRefreshesPaused = false
+        for id in Array(trailingStatusRefresh.keys) { armStatusRefresh(hostID: id) }
+    }
+    private func armStatusRefresh(hostID: String) {
+        trailingStatusRefresh.removeValue(forKey: hostID)?.cancel()
+        guard !statusRefreshesPaused else {
+            // Holds the place: a pass that covers it removes it like a timer, and the return arms what is left.
+            trailingStatusRefresh[hostID] = Task {}
+            return
+        }
         let now = statusRefreshClock.now() // same clock as lastCatalogPass
         guard let last = lastCatalogPass[hostID], now < last + statusRefreshInterval else {
             triggerStatusRefresh(hostID: hostID)
@@ -1801,11 +2105,13 @@ import ClubhouseTransport
             && !(dirtyStatusProjects[hostID]?.isEmpty ?? true)
             && lastCatalog[hostID]?["projects"] != nil
             && hosts[hostID]?.connection == .connected
+            && hosts[hostID]?.catalogRefreshFailed != true // a failed refresh still owes a full pass (#1349)
         scheduleRefresh(hostID: hostID, full: !canTarget, requireCatalogRead: !canTarget)
     }
 
     private func subscribe(to transport: any AnnexTransporting, hostID: String) async -> UUID? {
         invalidateEvents(hostID: hostID)
+        awaitsBaseline.insert(hostID)
         let generation = UUID()
         eventGenerations[hostID] = generation
         let stream = await transport.events()
@@ -1866,6 +2172,8 @@ import ClubhouseTransport
             if envelope.type == "snapshot" {
                 let token = projectionOrder[hostID]?.token
                 guard projectionOrder[hostID, default: .init()].admitSnapshot(envelope) else { return }
+                // The desktop counts it as delivered. Until it's applied, there's nowhere to continue from.
+                appliedPoints.removeValue(forKey: hostID)
                 if envelope.payload != nil {
                     // A freshly admitted WebSocket snapshot with a payload supersedes an earlier REST catalog request;
                     // if it turns out to be incomplete, receive("snapshot") schedules a full REST fallback (#1210).
@@ -1885,11 +2193,24 @@ import ClubhouseTransport
                 }
             } else if !projectionOrder[hostID, default: .init()].admitEvent(envelope) { return }
         }
+        var event = event
+        if case .resumed(let resumption) = event {
+            // One event for however much was missed, so a long absence can't overflow this queue. What each needs in
+            // wire order happens here, as for one that arrives alone.
+            if !resumption.socketSurvived { projectionOrder[hostID, default: .init()].rewindEvents(to: resumption.sinceSequence) }
+            let events = resumption.events.filter { projectionOrder[hostID, default: .init()].admitEvent($0) }
+            for envelope in events { applyHeader(envelope, hostID: hostID) }
+            event = .resumed(.init(epoch: resumption.epoch, sinceSequence: resumption.sinceSequence, lastSequence: resumption.lastSequence,
+                                   capabilitiesMatched: resumption.capabilitiesMatched, socketSurvived: resumption.socketSurvived,
+                                   events: events, deliveredSequence: resumption.deliveredSequence, skippedEvents: resumption.skippedEvents))
+        }
         if case .message(let envelope) = event, let payload = envelope.payload {
             switch envelope.type {
             case "app_update:changed":
-                applyAppUpdate(payload, hostID: hostID, isEvent: true)
-                emitHosts()
+                // Progress can flood, so it never waits in the queue or fills it.
+                applyHeader(envelope, hostID: hostID)
+                if let sequence = envelope.seq { unqueuedSequences[hostID] = sequence }
+                if eventDrainTasks[hostID] == nil { noteUnqueued(hostID: hostID) }
                 return
             case "snapshot":
                 // These independent headers stay in wire order, ahead of slow icon/catalog work.
@@ -1904,11 +2225,7 @@ import ClubhouseTransport
                    Self.canCoalesceSnapshots(previous, envelope) {
                     pendingEvents[hostID]?.removeLast()
                 }
-            case "grant_request:opened":
-                if let id = payload["requestId"]?.string { resolvedGrantRequests[hostID]?.remove(id) }
-            case "grant_request:resolved":
-                dropGrantRequests(payload["requestIds"].arrayValue.compactMap(\.string), hostID: hostID)
-            default: break
+            default: applyHeader(envelope, hostID: hostID)
             }
         }
         // Transport emits connected before every snapshot, not just on a new socket.
@@ -1925,10 +2242,130 @@ import ClubhouseTransport
                   let event = self?.pendingEvents[hostID]?.first {
                 self?.pendingEvents[hostID]?.removeFirst()
                 await self?.receive(event, hostID: hostID)
+                if case .message(let envelope) = event { self?.noteApplied(envelope, hostID: hostID, generation: generation) }
             }
             guard self?.eventGenerations[hostID] == generation else { return }
+            self?.noteUnqueued(hostID: hostID)
             self?.eventDrainTasks[hostID] = nil
         }
+    }
+
+    /// Events whose effect mustn't wait behind slow icon or catalog work.
+    private func applyHeader(_ envelope: AnnexEnvelope, hostID: String) {
+        guard let payload = envelope.payload else { return }
+        switch envelope.type {
+        case "app_update:changed":
+            applyAppUpdate(payload, hostID: hostID, isEvent: true)
+            emitHosts()
+        case "grant_request:opened":
+            if let id = payload["requestId"]?.string { resolvedGrantRequests[hostID]?.remove(id) }
+        case "grant_request:resolved":
+            dropGrantRequests(payload["requestIds"].arrayValue.compactMap(\.string), hostID: hostID)
+        default: break
+        }
+    }
+
+    // MARK: Continuing a connection (`wsResume`, `backgroundLease`)
+
+    private func noteApplied(_ envelope: AnnexEnvelope, hostID: String, generation: UUID) {
+        guard eventGenerations[hostID] == generation, let sequence = envelope.seq else { return }
+        advanceApplied(to: sequence, hostID: hostID)
+    }
+    /// Only when nothing that came earlier is still queued.
+    private func noteUnqueued(hostID: String) {
+        if let sequence = unqueuedSequences.removeValue(forKey: hostID) { advanceApplied(to: sequence, hostID: hostID) }
+    }
+    private func advanceApplied(to sequence: Int64, hostID: String) {
+        guard let point = appliedPoints[hostID], sequence > point.sequence else { return }
+        appliedPoints[hostID] = .init(epoch: point.epoch, sequence: sequence)
+    }
+    /// Another pairing, or no pairing: nothing from this one may be continued.
+    private func forgetResumption(hostID: String) {
+        appliedPoints.removeValue(forKey: hostID)
+        owedCatalogs.remove(hostID)
+        owedStatusProjects.removeValue(forKey: hostID)
+        retiredGroupProjects.removeValue(forKey: hostID)
+    }
+    /// A complete catalog was applied, so nothing from before it is owed.
+    private func settleOwedCatalog(hostID: String) {
+        owedCatalogs.remove(hostID)
+        owedStatusProjects.removeValue(forKey: hostID)
+    }
+
+    /// Continues with the state this host already shows, plus what it missed.
+    private func receive(_ resumption: AnnexResumption, hostID: String) async {
+        guard let generation = eventGenerations[hostID] else { return }
+        if !resumption.socketSurvived {
+            // Everything sent before this has been applied, except what arrived while this waited.
+            if let sequence = unqueuedSequences[hostID], sequence <= resumption.sinceSequence { noteUnqueued(hostID: hostID) }
+            // The desktop continued from what was sent. Anything sent but not applied here would be lost for good.
+            guard let point = appliedPoints[hostID], point.epoch == resumption.epoch,
+                  point.sequence >= resumption.deliveredSequence, point.sequence <= resumption.sinceSequence,
+                  hasCatalogToKeep(hostID: hostID) else {
+                appliedPoints.removeValue(forKey: hostID)
+                recoverOverflow(hostID: hostID)
+                return
+            }
+            awaitsBaseline.remove(hostID)
+            stopWatchingForStall(hostID: hostID)
+            reconnects[hostID]?.isProbing = false
+            if let retired = retiredGroupProjects.removeValue(forKey: hostID), hosts[hostID]?.groupProjects == nil {
+                hosts[hostID]?.groupProjects = retired.groups
+                hosts[hostID]?.groupProjectsError = retired.error
+            }
+            if resumption.skippedEvents { rereadChats(hostID: hostID) }
+            let owesCatalog = owedCatalogs.contains(hostID) || hosts[hostID]?.catalogRefreshFailed == true
+            if !owesCatalog, let revision = projectionOrder[hostID]?.snapshotRevision { completeSnapshotRevision[hostID] = revision }
+            // A status shown by its event may not have reached the rows yet.
+            if let catalog = lastCatalog[hostID] { applyCatalog(catalog, hostID: hostID) }
+            lastCatalogPass[hostID] = statusRefreshClock.now()
+            if let projects = owedStatusProjects.removeValue(forKey: hostID) { scheduleStatusRefresh(hostID: hostID, projectIDs: projects) }
+            beginSynchronizing(hostID: hostID)
+            resumedPasses.insert(hostID)
+            if !resumption.capabilitiesMatched { staleCapabilities.insert(hostID) }
+            scheduleRefresh(hostID: hostID, requireCatalogRead: owesCatalog)
+            emitHosts()
+        } else if resumption.skippedEvents {
+            rereadChats(hostID: hostID)
+            beginSynchronizing(hostID: hostID)
+            resumedPasses.insert(hostID)
+            scheduleRefresh(hostID: hostID)
+            emitHosts()
+        }
+        for envelope in resumption.events {
+            await receive(.message(envelope), hostID: hostID)
+            guard !Task.isCancelled, eventGenerations[hostID] == generation else { return }
+            noteApplied(envelope, hostID: hostID, generation: generation)
+        }
+        if appliedPoints[hostID]?.epoch == resumption.epoch { advanceApplied(to: resumption.lastSequence, hostID: hostID) }
+    }
+
+    // MARK: Continuing a chat (`chatDelta`)
+
+    /// The transcript a chat can catch up from, if the desktop run and session that numbered its events still stand.
+    private func chatStart(for target: CompanionTarget, epoch: String) -> (base: CompanionChatBase, transcript: CompanionChatProjector)? {
+        guard let base = chatBases[target], base.epoch == epoch,
+              let transcript = base.beforeBreak ?? projections[target], transcript.sessionID == base.sessionID else { return nil }
+        return (base, transcript)
+    }
+    /// Events of this chat were missed, so whatever follows isn't continuous with what it shows now.
+    private func breakChat(_ target: CompanionTarget) {
+        chatBreaks[target.hostID] = UUID()
+        guard chatBases[target] != nil, chatBases[target]?.beforeBreak == nil else { return }
+        chatBases[target]?.beforeBreak = projections[target]
+    }
+    private func breakChats(hostID: String) {
+        chatBreaks[hostID] = UUID()
+        for target in Array(chatBases.keys) where target.hostID == hostID { breakChat(target) }
+    }
+
+    /// A replay with skips doesn't say whose events are missing, so no chat can continue: each is read whole again, open
+    /// ones as soon as the host is back.
+    private func rereadChats(hostID: String) {
+        chatBreaks[hostID] = UUID()
+        chatBases = chatBases.filter { $0.key.hostID != hostID }
+        clearFullReviews(hostID: hostID)
+        emit(.resyncRequired(hostID: hostID))
     }
 
     private func subscriptionEnded(hostID: String, error: Error) {
@@ -1950,6 +2387,7 @@ import ClubhouseTransport
               transports[hostID] != nil, overflowRecoveryTasks[hostID] == nil else { return }
         let drain = eventDrainTasks[hostID]
         let refresh = refreshTasks[hostID]
+        let network = networkTasks[hostID]?.task
         eventTasks[hostID]?.cancel()
         pendingEvents.removeValue(forKey: hostID)
         cancelRefresh(hostID: hostID)
@@ -1965,6 +2403,7 @@ import ClubhouseTransport
             // Preserve ordering of in-flight membership/refusal callbacks before the new connection's reads.
             await drain?.value
             await refresh?.value
+            await network?.value
             guard !Task.isCancelled, self?.eventGenerations[hostID] == generation else { return }
             self?.overflowRecoveryTasks.removeValue(forKey: hostID)
             await self?.reopenConnection(hostID: hostID)
@@ -2091,6 +2530,11 @@ import ClubhouseTransport
             let wasConnecting = hosts[hostID]?.connection == .connecting || reconnects[hostID]?.isProbing == true
             let staysOffline = hosts[hostID]?.connection == .offline && reconnects[hostID]?.isSettled == true
             reconnects[hostID]?.isProbing = false
+            switch state {
+            // It answered, or `onUnreachable` takes over (a too-large response is a reachable computer).
+            case .connected, .reconnecting, .failed, .retrying: stopWatchingForStall(hostID: hostID)
+            case .connecting, .disconnected, .suspended: break
+            }
             if state != .connected {
                 streamDiagnostics.disconnect(hostID: hostID)
                 clearFullReviews(hostID: hostID)
@@ -2106,9 +2550,12 @@ import ClubhouseTransport
                 // Every socket snapshot emits connected, including broadcasts on the same socket.
                 // A reconnect's preceding resync may already be reading (or have read) the catalog.
                 // Neither needs another full pass; catalog-change events still enqueue follow-ups.
-                if hosts[hostID]?.connection == .connected ||
+                // Exception: a connected host with a failed catalog refresh (for example after a manual reconnect
+                // whose invalidateEvents cancelled the retry timer without leaving .connected) still needs a pass (#1349).
+                let staleConnected = hosts[hostID]?.connection == .connected && hosts[hostID]?.catalogRefreshFailed == true
+                if (hosts[hostID]?.connection == .connected && (!staleConnected || refreshTasks[hostID] != nil)) ||
                     (hosts[hostID]?.connection == .synchronizing && refreshTasks[hostID] != nil) { break }
-                beginSynchronizing(hostID: hostID); emitHosts()
+                if !staleConnected { beginSynchronizing(hostID: hostID); emitHosts() }
                 needsCatchUp.insert(hostID)
                 scheduleRefresh(hostID: hostID)
             case .connecting:
@@ -2155,7 +2602,10 @@ import ClubhouseTransport
             case .reconnecting, .failed: if !isSuspended { onUnreachable?(hostID) }
             default: break
             }
+        case .resumed(let resumption):
+            await receive(resumption, hostID: hostID)
         case .resyncRequired(let reason):
+            awaitsBaseline.insert(hostID)
             retireRemoteReads(hostID: hostID)
             clearFullReviews(hostID: hostID)
             clearDispatcherVoiceCallActive(hostID: hostID)
@@ -2168,6 +2618,8 @@ import ClubhouseTransport
             scheduleRefresh(hostID: hostID, requireCatalogRead: !hasPendingSnapshot(hostID: hostID))
             // Store keeps active conversations blocked until its history is refreshed.
         case .message(let envelope):
+            // The first frame of a connection that didn't resume.
+            if awaitsBaseline.remove(hostID) != nil { breakChats(hostID: hostID) }
             let detailedUpdate = CompanionDetailedPerformance.beginUpdate(envelope,
                 target: envelope.payload?["agentId"]?.string.flatMap { self.target(agentID: $0, hostID: hostID) })
             defer { CompanionDetailedPerformance.endUpdate(detailedUpdate) }
@@ -2234,8 +2686,10 @@ import ClubhouseTransport
                         }
                         catalogRefreshRequired.remove(hostID)
                         dirtyStatusProjects.removeValue(forKey: hostID)
+                        settleOwedCatalog(hostID: hostID)
                         lastCatalogPass[hostID] = statusRefreshClock.now()
                         trailingStatusRefresh.removeValue(forKey: hostID)?.cancel()
+                        snapshotRepairedCatalog(hostID: hostID)
                     } else {
                         completeSnapshotRevision.removeValue(forKey: hostID)
                         scheduleRefresh(hostID: hostID, requireCatalogRead: true)
@@ -2252,6 +2706,9 @@ import ClubhouseTransport
                 hosts[hostID]?.idleDays = Self.idleDays(from: payload["idleDays"])
                 if let theme = Self.theme(from: payload["theme"], terminal: payload["terminalColors"]) { hosts[hostID]?.theme = theme }
                 refreshHelperRoutingLabels(hostID: hostID)
+                if let epoch = envelope.controlEpoch, let sequence = envelope.snapshotSequence, !hasQueuedSnapshot(hostID: hostID) {
+                    appliedPoints[hostID] = .init(epoch: epoch, sequence: sequence)
+                }
                 if let theme = hosts[hostID]?.theme {
                     appearanceCache.remember(hostID: hostID, theme: theme, icons: icons)
                 }
@@ -2268,7 +2725,7 @@ import ClubhouseTransport
                 let detailedApplyDuration = performanceFirstSegment + CompanionPerformance.synchronousActivity(.snapshotApply, since: performanceSnapshotResume)
                 if AnnexDiagnosticsCaptureFence.isCurrent(performanceSnapshotFence) { AnnexPerformanceIngress.shared.snapshotApplied(nanoseconds: detailedApplyDuration) }
                 CompanionDetailedPerformance.snapshotApplied(detailedUpdate, nanoseconds: detailedApplyDuration)
-                if dispatcherChanged { await refreshDispatcherSettings(hostID: hostID) }
+                if dispatcherChanged { refreshDispatcherSettings(hostID: hostID) }
             case "project-links:changed":
                 applyProjectLinks(payload, hostID: hostID)
                 emitHosts()
@@ -2286,7 +2743,11 @@ import ClubhouseTransport
                     emitHosts()
                 }
             case "chat:event":
-                guard let agentID = payload["agentId"]?.string, let event = payload["event"], let target = target(agentID: agentID, hostID: hostID) else { return }
+                guard let agentID = payload["agentId"]?.string, let event = payload["event"] else { return }
+                guard let target = target(agentID: agentID, hostID: hostID) else {
+                    for target in Array(chatBases.keys) where target.hostID == hostID && target.agentID == agentID { breakChat(target) }
+                    return
+                }
                 if buffers[target] == nil {
                     guard projectionOrder[hostID, default: .init()].admitChat(event, target: target, projectedSession: projections[target]?.sessionID, hostSequence: envelope.seq) else { return }
                 } else if projectionOrder[hostID]?.hasKnownSession(for: target, projectedSession: projections[target]?.sessionID) == true
@@ -2304,6 +2765,12 @@ import ClubhouseTransport
                     bufferHostSequences[target, default: []].append(envelope.seq)
                 } else {
                     project(event, target: target, hostSequence: envelope.seq, alreadyAdmitted: true, performanceReceipt: envelope.performanceReceipt)
+                }
+            case "frame:omitted":
+                // Agent text too long for a frame. The chat's next read has it, if it starts from before here.
+                if payload["originalType"]?.string == "chat:event", let agentID = payload["agentId"]?.string {
+                    for target in Array(chatBases.keys) where target.hostID == hostID && target.agentID == agentID { breakChat(target) }
+                    chatBreaks[hostID] = UUID()
                 }
             case "agent:spawned":
                 rememberQuick(payload, hostID: hostID)
@@ -2353,7 +2820,7 @@ import ClubhouseTransport
                 )
                 if structuralChange {
                     scheduleRefresh(hostID: hostID, requireCatalogRead: true)
-                    await refreshDispatcherSettings(hostID: hostID, force: true)
+                    refreshDispatcherSettings(hostID: hostID, force: true)
                 }
             case "dispatcher:presence":
                 applyDispatcherPresence(payload, hostID: hostID)
@@ -2374,7 +2841,10 @@ import ClubhouseTransport
     }
 
     private func hasPendingSnapshot(hostID: String) -> Bool {
-        snapshotWork[hostID] != nil || pendingEvents[hostID]?.contains { event in
+        snapshotWork[hostID] != nil || hasQueuedSnapshot(hostID: hostID)
+    }
+    private func hasQueuedSnapshot(hostID: String) -> Bool {
+        pendingEvents[hostID]?.contains { event in
             if case .message(let envelope) = event { return envelope.type == "snapshot" }
             return false
         } == true
@@ -2386,7 +2856,7 @@ import ClubhouseTransport
     }
 
     /// Waits for queued/in-flight WebSocket snapshot work to settle before deciding whether a REST catalog
-    /// read is needed, bounded by `timeout` so a stalled icon store or `onNetwork` callback falls back to
+    /// read is needed, bounded by `timeout` so a stalled icon store or `network:changed` handler falls back to
     /// REST instead of blocking `.connected` indefinitely (#1210).
     private func waitForPendingSnapshot(hostID: String, generation: UUID, timeout: Duration) async {
         guard hasPendingSnapshot(hostID: hostID), eventGenerations[hostID] == generation, !isSuspended else { return }
@@ -2403,8 +2873,8 @@ import ClubhouseTransport
             snapshotWaiters[hostID]?.removeValue(forKey: id)?.finish()
             return
         }
-        let timer = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: timeout)
+        let timer = Task { @MainActor [weak self, clock = statusRefreshClock.timer] in
+            try? await clock.sleep(timeout)
             self?.snapshotWaiters[hostID]?.removeValue(forKey: id)?.finish()
         }
         defer { timer.cancel() }
@@ -2423,6 +2893,9 @@ import ClubhouseTransport
         var refreshToken = hostToken
         let voiceSeqBeforeRead = dispatcherVoiceUpdateSequence[hostID] ?? 0
         let priorEpoch = capabilities[hostID]?.epoch
+        // A resume leaves nothing to load first: what doesn't come with it is read once connected.
+        let isResumed = resumedPasses.remove(hostID) != nil
+        var readsNetwork = false
         do {
             // A connection's first pass reuses the document the connect itself just read (#1097).
             let connectCaps: AnnexJSON?
@@ -2536,8 +3009,6 @@ import ClubhouseTransport
                 if newCapabilities?.supportsDispatcherSettings != true { hosts[hostID]?.dispatcherSettings = nil }
                 if newCapabilities?.supportsDispatcherPresence != true {
                     hosts[hostID]?.dispatcherPresence = nil
-                    hosts[hostID]?.dispatcherPresenceReceivedAt = nil
-                    hosts[hostID]?.dispatcherPresenceError = nil
                 }
                 hosts[hostID]?.terminal = Self.terminalSupport(newCapabilities)
                 if let dispatcher = newCapabilities?.dispatcher, newCapabilities?.supportsDispatcher == true {
@@ -2563,33 +3034,24 @@ import ClubhouseTransport
                 }
                 if let routes = try? rawCaps?["routes"]?.decode(AnnexCapabilities.Routes.self) { onRoutes?(hostID, routes) }
             }
+            // This pass connects on the document from before the break; another one after it reads the new one.
+            if staleCapabilities.remove(hostID) != nil, connectCaps != nil { scheduleRefresh(hostID: hostID) }
             // Only this pass's own synchronizing period, and only with a fresh mobile capability document.
             if rawCaps != nil, newCapabilities != nil, readToken != nil, historyReadTokens[hostID] == readToken,
                hosts[hostID]?.connection == .synchronizing, hosts[hostID]?.historyReadable == false {
                 hosts[hostID]?.historyReadable = true
                 emitHosts()
             }
-            // The network reconcile follows the capabilities and history gate: the open chat needn't wait on it.
-            // Compared with the token after this pass applied its capabilities, which may have moved the epoch.
-            let networkToken = projectionOrder[hostID]?.token
-            if newCapabilities?.supportsNetwork == true {
-                let raw = try? await transport.read(.network)
-                guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
-                guard projectionOrder[hostID]?.token == networkToken else { fullRefreshRequested.insert(hostID); refreshAgain.insert(hostID); return }
-                if let snapshot = try? raw?.decode(AnnexNetworkSnapshot.self) {
-                    await onNetwork?(hostID, snapshot)
-                    guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
-                    guard projectionOrder[hostID]?.token == networkToken else { fullRefreshRequested.insert(hostID); refreshAgain.insert(hostID); return }
-                }
-            }
+            readsNetwork = newCapabilities?.supportsNetwork == true
+            // The token after this pass applied its capabilities, which may have moved the epoch.
             refreshToken = projectionOrder[hostID]?.token
             // Never mark the host `.connected` before a queued/in-flight WebSocket snapshot finishes
             // `applyCatalog`, so cold-launch preference pruning and notice reconciliation never see an
             // empty catalog (#1210). Also wait on forced reads so pre-command snapshots drain first,
             // bounded by `pendingSnapshotWaitBound` so a stalled icon actor falls back to REST cleanly.
-            let snapshotWaitDeadline = ContinuousClock.now + Self.pendingSnapshotWaitBound
+            let snapshotWaitDeadline = statusRefreshClock.now() + Self.pendingSnapshotWaitBound
             while hasPendingSnapshot(hostID: hostID) {
-                let remaining = snapshotWaitDeadline - ContinuousClock.now
+                let remaining = snapshotWaitDeadline - statusRefreshClock.now()
                 guard remaining > .zero else { break }
                 await waitForPendingSnapshot(hostID: hostID, generation: generation, timeout: remaining)
                 guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
@@ -2608,6 +3070,8 @@ import ClubhouseTransport
                 && snapshotRevision != nil
                 && (completeSnapshotRevision[hostID] == snapshotRevision
                     || restFallbackSnapshotRevision[hostID] == snapshotRevision)
+            // A failure that keeps the loaded catalog. The pass still catches up and connects, then retries the read (#1349).
+            var catalogError: (any Error)?
             if !snapshotCoversCatalog {
                 // Only clear dirty status projects and trailing safety refresh when a full REST pass actually runs.
                 lastCatalogPass[hostID] = statusRefreshClock.now()
@@ -2615,28 +3079,40 @@ import ClubhouseTransport
                 dirtyStatusProjects.removeValue(forKey: hostID)
                 let patchMark = statusPatchSequence
                 AnnexPerformanceIngress.shared.restRefresh()
-                let rawProjects = try await transport.read(.projects)
-                let projects = rawProjects["projects"] ?? rawProjects
-                let agents = try await Self.readAgents(Optional(projects).arrayValue, transport: transport)
-                guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
-                guard projectionOrder[hostID]?.token == refreshToken else { fullRefreshRequested.insert(hostID); refreshAgain.insert(hostID); return }
-                let timedOutPendingSnapshot = hasPendingSnapshot(hostID: hostID) && ContinuousClock.now >= snapshotWaitDeadline
-                if projectionOrder[hostID]?.snapshotRevision == snapshotRevision,
-                   (forceCatalogRead || !hasPendingSnapshot(hostID: hostID) || hosts[hostID]?.hasLoadedCatalog != true || timedOutPendingSnapshot) {
-                    catalogRefreshRequired.remove(hostID)
-                    // Status events that arrived during the read are newer than it; older ones it already reflects.
-                    let newer = (statusPatches[hostID] ?? [:]).filter { $0.value.sequence > patchMark }
-                    statusPatches[hostID] = newer
-                    var catalog: AnnexJSON = .object(["projects": projects, "agents": .object(agents), "quickAgents": quickCatalog[hostID] ?? .object([:])])
-                    for (agentID, patch) in newer.sorted(by: { $0.value.sequence < $1.value.sequence }) {
-                        catalog = Self.patching(catalog, agentID: agentID, fields: patch.fields) ?? catalog
+                do {
+                    let rawProjects = try await transport.read(.projects)
+                    let projects = rawProjects["projects"] ?? rawProjects
+                    let read = try await Self.readAgents(Optional(projects).arrayValue, transport: transport)
+                    guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
+                    guard projectionOrder[hostID]?.token == refreshToken else { fullRefreshRequested.insert(hostID); refreshAgain.insert(hostID); return }
+                    // With no earlier rows to keep, a project that couldn't be read would show as having no agents.
+                    if let error = read.firstFailure, !hasCatalogToKeep(hostID: hostID) { throw error }
+                    let timedOutPendingSnapshot = hasPendingSnapshot(hostID: hostID) && statusRefreshClock.now() >= snapshotWaitDeadline
+                    if projectionOrder[hostID]?.snapshotRevision == snapshotRevision,
+                       (forceCatalogRead || !hasPendingSnapshot(hostID: hostID) || hosts[hostID]?.hasLoadedCatalog != true || timedOutPendingSnapshot) {
+                        catalogRefreshRequired.remove(hostID)
+                        // Status events that arrived during the read are newer than it; older ones it already reflects.
+                        let newer = (statusPatches[hostID] ?? [:]).filter { $0.value.sequence > patchMark }
+                        statusPatches[hostID] = newer
+                        var catalog = Self.catalog(projects: projects, read: read, keeping: lastCatalog[hostID], quickAgents: quickCatalog[hostID])
+                        for (agentID, patch) in newer.sorted(by: { $0.value.sequence < $1.value.sequence }) {
+                            catalog = Self.patching(catalog, agentID: agentID, fields: patch.fields) ?? catalog
+                        }
+                        applyCatalog(catalog, hostID: hostID)
+                        catalogError = read.firstFailure
+                        // Record that a fresher REST catalog already covered this stalled `snapshotRevision` so a
+                        // late-arriving snapshot for the same revision does not regress rows or double-apply (#1210).
+                        if let snapshotRevision, catalogError == nil, hasPendingSnapshot(hostID: hostID) {
+                            restFallbackSnapshotRevision[hostID] = snapshotRevision
+                        }
                     }
-                    applyCatalog(catalog, hostID: hostID)
-                    // Record that a fresher REST catalog already covered this stalled `snapshotRevision` so a
-                    // late-arriving snapshot for the same revision does not regress rows or double-apply (#1210).
-                    if let snapshotRevision, hasPendingSnapshot(hostID: hostID) {
-                        restFallbackSnapshotRevision[hostID] = snapshotRevision
-                    }
+                } catch {
+                    guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
+                    guard projectionOrder[hostID]?.token == refreshToken else { fullRefreshRequested.insert(hostID); refreshAgain.insert(hostID); return }
+                    // A host already shown as failed, such as after a refused pairing, needs a successful read to connect.
+                    if case .failed? = hosts[hostID]?.connection { throw error }
+                    guard hasCatalogToKeep(hostID: hostID), !Self.refusesAccess(error) else { throw error }
+                    catalogError = error
                 }
             }
             let helperReadToken: UUID? = (needsCatchUp.contains(hostID) && newCapabilities?.supportsDispatcherHelpers == true) ? UUID() : nil
@@ -2669,6 +3145,8 @@ import ClubhouseTransport
                         helperPermissionReads[hostID] = nil
                         applyDispatcherHelperPermissions(state, hostID: hostID, emit: false)
                     }
+                } else if isResumed {
+                    scheduleDispatcherHelperPermissionRead(hostID: hostID)
                 } else if !catchUpAttemptedAgentState {
                     if helperReadToken == nil || helperPermissionReads[hostID] == helperReadToken {
                         await readDispatcherHelperPermissions(hostID: hostID)
@@ -2678,6 +3156,7 @@ import ClubhouseTransport
             }
             guard projectionOrder[hostID]?.token == refreshToken else { fullRefreshRequested.insert(hostID); refreshAgain.insert(hostID); return }
             hosts[hostID]?.connection = .connected
+            if let catalogError { recordCatalogFailure(catalogError, hostID: hostID) } else { cancelCatalogRetry(hostID: hostID); settleOwedCatalog(hostID: hostID) }
             endReconnectPresentation(hostID: hostID)
             // Kept for a launch that finds this computer already off, in case nothing gets to stamp the loss.
             lastSeenCache.remember(hostID: hostID, date: reconnectClock.now())
@@ -2685,12 +3164,40 @@ import ClubhouseTransport
         } catch {
             guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
             guard projectionOrder[hostID]?.token == refreshToken else { fullRefreshRequested.insert(hostID); refreshAgain.insert(hostID); return }
-            hosts[hostID]?.connection = .failed(Self.readableError(error))
-            hosts[hostID]?.catalogRefreshFailed = true
+            recordCatalogFailure(error, hostID: hostID)
             // The connection itself is live, so losing it later earns its own brief reconnect.
             endReconnectPresentation(hostID: hostID)
         }
         emitHosts()
+        // Membership doesn't depend on the catalog, so a pass that couldn't load one still reconciles it.
+        if readsNetwork { scheduleNetworkRead(hostID: hostID) }
+    }
+
+    /// Reads and reconciles a host's network membership outside the refresh: nothing on screen waits for it.
+    private func scheduleNetworkRead(hostID: String) {
+        guard networkTasks[hostID] == nil else { networkTasks[hostID]?.again = true; return }
+        guard let generation = eventGenerations[hostID], !isSuspended else { return }
+        let id = UUID()
+        let task = Task { [weak self] in
+            while await self?.readNetwork(hostID: hostID, generation: generation, id: id) == true {}
+            if self?.networkTasks[hostID]?.token == id { self?.networkTasks.removeValue(forKey: hostID) }
+        }
+        networkTasks[hostID] = (id, false, task)
+    }
+    /// One read and reconcile. True when another is needed: a refresh asked for one meanwhile, or the desktop's epoch or
+    /// connection moved during the read, which makes the view it returned stale.
+    private func readNetwork(hostID: String, generation: UUID, id: UUID) async -> Bool {
+        func isCurrent() -> Bool {
+            !Task.isCancelled && eventGenerations[hostID] == generation && !isSuspended && networkTasks[hostID]?.token == id
+        }
+        guard isCurrent(), let transport = transports[hostID] else { return false }
+        networkTasks[hostID]?.again = false
+        let token = projectionOrder[hostID]?.token
+        let raw = try? await transport.read(.network)
+        guard isCurrent() else { return false }
+        guard projectionOrder[hostID]?.token == token else { return true }
+        if let snapshot = try? raw?.decode(AnnexNetworkSnapshot.self) { await onNetwork?(hostID, snapshot) }
+        return isCurrent() && networkTasks[hostID]?.again == true
     }
 
     /// Targeted safety refresh for projects whose agents received patched non-lifecycle status events (#1210).
@@ -2704,10 +3211,17 @@ import ClubhouseTransport
         let patchMark = statusPatchSequence
         do {
             let targetProjects = projectIDs.map { AnnexJSON.object(["id": .string($0)]) }
-            let updatedAgents = try await Self.readAgents(targetProjects, transport: transport)
+            let read = try await Self.readAgents(targetProjects, transport: transport)
             guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
             guard projectionOrder[hostID]?.token == refreshToken else {
                 fullRefreshRequested.insert(hostID)
+                refreshAgain.insert(hostID)
+                return
+            }
+            // A project removed on the desktop since the last full pass falls back to a full catalog refresh.
+            guard read.missing.isEmpty else {
+                fullRefreshRequested.insert(hostID)
+                catalogRefreshRequired.insert(hostID)
                 refreshAgain.insert(hostID)
                 return
             }
@@ -2716,7 +3230,7 @@ import ClubhouseTransport
                   case .object(var catalogObject)? = lastCatalog[hostID] else { return }
             var agentsMap: [String: AnnexJSON] = if case .object(let existing)? = catalogObject["agents"] { existing } else { [:] }
             var refreshedAgentIDs: Set<String> = []
-            for (projectID, rows) in updatedAgents {
+            for (projectID, rows) in read.agents {
                 for oldRow in agentsMap[projectID].arrayValue {
                     if let id = oldRow["id"]?.string { refreshedAgentIDs.insert(id) }
                 }
@@ -2739,45 +3253,57 @@ import ClubhouseTransport
                 catalog = Self.patching(catalog, agentID: agentID, fields: patch.fields) ?? catalog
             }
             applyCatalog(catalog, hostID: hostID)
+            // Projects that couldn't be read keep their rows, and a full pass retries them (#1349).
+            if let error = read.firstFailure { recordCatalogFailure(error, hostID: hostID) }
             emitHosts()
-        } catch is CancellationError {
-        } catch AnnexTransportError.rejected(status: 404, code: _, message: _) {
-            // A project removed on the desktop since the last full pass falls back to a full catalog refresh.
-            guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
-            fullRefreshRequested.insert(hostID)
-            catalogRefreshRequired.insert(hostID)
-            refreshAgain.insert(hostID)
         } catch {
-            guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
+            // Only cancellation ends the read as a whole, except a refusal of this pairing.
+            guard !(error is CancellationError), !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
             guard projectionOrder[hostID]?.token == refreshToken else {
                 fullRefreshRequested.insert(hostID)
                 refreshAgain.insert(hostID)
                 return
             }
-            hosts[hostID]?.connection = .failed(Self.readableError(error))
-            hosts[hostID]?.catalogRefreshFailed = true
+            recordCatalogFailure(error, hostID: hostID)
             emitHosts()
         }
     }
 
     /// Enough concurrent per-project reads to hide round trips without crowding the desktop or the phone's connection pool.
     nonisolated static let agentsReadConcurrency = 4
+    /// One pass over projects' agents. A project is in exactly one of `agents`, `missing` and `failed`.
+    nonisolated struct AgentsRead: Sendable {
+        var agents: [String: AnnexJSON] = [:]
+        /// Answered 404: deleted on the desktop after the project list was read.
+        var missing: Set<String> = []
+        /// Couldn't be read this time.
+        var failed: Set<String> = []
+        /// The first failure in project order.
+        var firstFailure: (any Error)?
+    }
     /// Every project's agents, at most `agentsReadConcurrency` reads at a time. Results merge in project order, so a
-    /// repeated project id resolves exactly as the serial loop did (the later one wins). The first failure throws and
-    /// cancels the rest, as the serial loop's first failure did.
+    /// repeated project id resolves exactly as a serial loop would (the later one wins). One project's failure doesn't
+    /// stop the others (#1349). Cancellation, or a desktop that refuses this pairing, throws and cancels the rest.
     nonisolated static func readAgents(_ projects: [AnnexJSON], transport: any AnnexTransporting,
-                                       limit: Int = agentsReadConcurrency) async throws -> [String: AnnexJSON] {
+                                       limit: Int = agentsReadConcurrency) async throws -> AgentsRead {
         let ids = projects.compactMap { project -> String? in
             guard let id = project["id"]?.string, !id.isEmpty else { return nil }
             return id
         }
-        var results = [AnnexJSON?](repeating: nil, count: ids.count)
-        try await withThrowingTaskGroup(of: (Int, AnnexJSON).self) { group in
+        var results = [Result<AnnexJSON, any Error>?](repeating: nil, count: ids.count)
+        try await withThrowingTaskGroup(of: (Int, Result<AnnexJSON, any Error>).self) { group in
             var next = 0
             func add() {
                 let index = next, id = ids[index]
                 next += 1
-                group.addTask { (index, try await transport.read(.agents(projectID: id))) }
+                group.addTask {
+                    do { return (index, .success(try await transport.read(.agents(projectID: id)))) }
+                    catch {
+                        try Task.checkCancellation()
+                        if error is CancellationError || refusesAccess(error) { throw error }
+                        return (index, .failure(error))
+                    }
+                }
             }
             while next < min(max(1, limit), ids.count) { add() }
             while let (index, result) = try await group.next() {
@@ -2785,39 +3311,52 @@ import ClubhouseTransport
                 if next < ids.count { add() }
             }
         }
-        var agents: [String: AnnexJSON] = [:]
+        var read = AgentsRead()
         for (index, id) in ids.enumerated() {
-            guard let result = results[index] else { continue }
-            agents[id] = result["agents"] ?? result
+            if case .success(let result)? = results[index] { read.agents[id] = result["agents"] ?? result }
         }
-        return agents
+        for (index, id) in ids.enumerated() where read.agents[id] == nil {
+            guard case .failure(let error)? = results[index] else { continue }
+            if case AnnexTransportError.rejected(status: 404, code: _, message: _) = error { read.missing.insert(id); continue }
+            read.failed.insert(id)
+            if read.firstFailure == nil { read.firstFailure = error }
+        }
+        read.failed.subtract(read.missing)
+        return read
+    }
+    /// The catalog a full pass read, without projects deleted meanwhile. A project that couldn't be read keeps its
+    /// `last` rows and their snapshot metadata; with none it stays unlisted, which `applyCatalog` takes as unknown.
+    nonisolated static func catalog(projects: AnnexJSON, read: AgentsRead, keeping last: AnnexJSON?, quickAgents: AnnexJSON?) -> AnnexJSON {
+        var projects = projects, agents = read.agents, meta: [String: AnnexJSON] = [:]
+        if !read.missing.isEmpty, case .array(let values) = projects {
+            projects = .array(values.filter { !read.missing.contains($0["id"]?.string ?? "") })
+        }
+        for id in read.failed {
+            guard let rows = last?["agents"]?[id] else { continue }
+            agents[id] = rows
+            for row in Optional(rows).arrayValue {
+                if let agentID = row["id"]?.string, let entry = last?["agentsMeta"]?[agentID] { meta[agentID] = entry }
+            }
+        }
+        var catalog: [String: AnnexJSON] = ["projects": projects, "agents": .object(agents), "quickAgents": quickAgents ?? .object([:])]
+        if !meta.isEmpty { catalog["agentsMeta"] = .object(meta) }
+        return .object(catalog)
     }
 
     private func beginSynchronizing(hostID: String) {
         hosts[hostID]?.connection = .synchronizing
         hosts[hostID]?.historyReadable = false
         historyReadTokens[hostID] = UUID()
+        // Every caller refreshes under the new synchronizing period.
+        cancelCatalogRetry(hostID: hostID)
     }
 
     private func applyDispatcherPresence(_ value: AnnexJSON?, hostID: String) {
         // The socket's first snapshot can beat the REST capability refresh. This is read-only data.
         guard !knownCapabilities.contains(hostID) || capabilities[hostID]?.supportsDispatcherPresence == true else { return }
-        guard let value else {
-            hosts[hostID]?.dispatcherPresence = nil
-            hosts[hostID]?.dispatcherPresenceReceivedAt = nil
-            hosts[hostID]?.dispatcherPresenceError = nil
-            return
-        }
-        do {
-            hosts[hostID]?.dispatcherPresence = try value.decode(CompanionDispatcherPresence.self)
-            hosts[hostID]?.dispatcherPresenceReceivedAt = Date()
-            hosts[hostID]?.dispatcherPresenceError = nil
-            applyReportedLastSeen(hosts[hostID]?.dispatcherPresence)
-        } catch {
-            hosts[hostID]?.dispatcherPresence = nil
-            hosts[hostID]?.dispatcherPresenceReceivedAt = nil
-            hosts[hostID]?.dispatcherPresenceError = "Dispatcher presence could not be read. Reconnect to refresh it."
-        }
+        let presence = value.flatMap { try? $0.decode(CompanionDispatcherPresence.self) }
+        hosts[hostID]?.dispatcherPresence = presence
+        applyReportedLastSeen(presence)
     }
 
     private func applyProjectLinks(_ payload: AnnexJSON, hostID: String) {
@@ -3570,6 +4109,18 @@ import ClubhouseTransport
         return (caps, owner, try transport(for: target.hostID))
     }
 
+    func managedHooks(_ request: CompanionManagedHookRequest, target: CompanionTarget) async throws -> CompanionManagedHookReply {
+        guard !isSuspended, hosts[target.hostID]?.connection.canOperate == true, let owner = registeredTransportIDs[target.hostID] else {
+            throw CompanionServiceError.unavailable("Reconnect to this computer to review its hooks.")
+        }
+        let reply = try await CompanionManagedHooksWire.send(request, target: target, over: try transport(for: target.hostID))
+        // A reply from a replaced pairing says nothing about the current one.
+        guard registeredTransportIDs[target.hostID] == owner else {
+            throw request.isDecision ? CompanionManagedHookError.unconfirmed : .stale
+        }
+        return reply
+    }
+
     func handoffs(for target: CompanionTarget, cursor: String?) async throws -> CompanionHandoffListRead {
         let generation = UUID()
         handoffListGenerations[target] = generation
@@ -3869,6 +4420,8 @@ import ClubhouseTransport
             rememberDispatcherSettings(settings, hostID: hostID)
             return settings
         } catch AnnexTransportError.rejected(404, "dispatcher_off"?, _) {
+            // As above: a superseded read must not clear what a newer one stored.
+            guard !Task.isCancelled, eventGenerations[hostID] == generation else { throw CancellationError() }
             rememberDispatcherSettings(nil, hostID: hostID)
             throw CompanionServiceError.unavailable("The Dispatcher is turned off on the computer. Turn it on first.")
         }
@@ -3930,11 +4483,22 @@ import ClubhouseTransport
         emitHosts()
     }
     /// Keeps read settings current. `force` reads them even if nothing has asked yet, as after `dispatcher:changed`.
-    private func refreshDispatcherSettings(hostID: String, force: Bool = false) async {
+    /// The read runs on its own, so the host's later events never wait behind it.
+    private func refreshDispatcherSettings(hostID: String, force: Bool = false) {
         guard capabilities[hostID]?.supportsDispatcherSettings == true else { return }
+        let superseded = dispatcherSettingsTasks.removeValue(forKey: hostID)
+        superseded?.task.cancel()
         guard hosts[hostID]?.dispatcher?.enabled == true else { rememberDispatcherSettings(nil, hostID: hostID); return }
+        // A forced read that this one replaces hasn't stored anything yet, so its request still stands.
+        let force = force || superseded?.force == true
         guard force || hosts[hostID]?.dispatcherSettings != nil else { return }
-        _ = try? await dispatcherSettings(hostID: hostID)
+        let token = UUID()
+        let task = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            _ = try? await self?.dispatcherSettings(hostID: hostID)
+            if self?.dispatcherSettingsTasks[hostID]?.token == token { self?.dispatcherSettingsTasks.removeValue(forKey: hostID) }
+        }
+        dispatcherSettingsTasks[hostID] = (token, force, task)
     }
     /// The Dispatcher as the desktop last described it: its flags from capabilities and `dispatcher:changed`, its agent
     /// from the snapshot. Nil on desktops without `dispatcher` v1, which leaves everything as before.
@@ -4038,6 +4602,7 @@ import ClubhouseTransport
         let projectID = hosts[hostID]?.dispatcher?.projectID ?? capabilities[hostID]?.dispatcher?.projectID ?? CompanionDispatcher.defaultProjectID
         for target in Set(projections.keys).union(buffers.keys).union(historyGenerations.keys) where target.hostID == hostID && target.projectID == projectID {
             projections[target] = nil
+            chatBases[target] = nil
             buffers[target] = nil
             bufferHostSequences[target] = nil
             historyGenerations[target] = nil
@@ -4147,8 +4712,12 @@ nonisolated final class CompanionLeasedTransport: AnnexTransporting, @unchecked 
     }
     func events() async -> AsyncThrowingStream<AnnexTransportEvent, Error> { await base.events() }
     func connect() async throws { try await current().connect() }
+    func connect(resumingFrom point: AnnexResumePoint?) async throws { try await current().connect(resumingFrom: point) }
+    func beginBackgroundLease(_ duration: Duration?) async -> Bool { isLive ? await base.beginBackgroundLease(duration) : false }
+    func resumeForeground() async -> Bool { isLive ? await base.resumeForeground() : false }
     func disconnect() async { await base.disconnect() }
     func read(_ route: AnnexReadRoute) async throws -> AnnexJSON { try await current().read(route) }
+    func read(_ route: AnnexReadRoute, ifNoneMatch etag: String?) async throws -> AnnexConditionalRead { try await current().read(route, ifNoneMatch: etag) }
     func read(_ route: AnnexReadRoute, maximumBytes: Int) async throws -> AnnexJSON { try await current().read(route, maximumBytes: maximumBytes) }
     func fullEvent(agentID: String, sessionID: String, sequence: Int64) async throws -> AnnexFullEvent {
         try await current().fullEvent(agentID: agentID, sessionID: sessionID, sequence: sequence)
@@ -4173,13 +4742,19 @@ nonisolated final class CompanionLeasedTransport: AnnexTransporting, @unchecked 
     /// A retired lease hands out nothing: a stale pairing's pre-socket capabilities never reach the new one.
     func takeConnectCapabilities() async -> AnnexJSON? { isLive ? await base.takeConnectCapabilities() : nil }
     func supportsShellReattach() async -> Bool? { await base.supportsShellReattach() }
+    func probeLiveness(timeout: Duration) async -> Bool { isLive ? await base.probeLiveness(timeout: timeout) : false }
+    /// A retired lease stays quiet: a network change can start a retry, which sends the old pairing's credential.
+    func updateNetworkPath(_ path: AnnexNetworkPathSnapshot) async { if isLive { await base.updateNetworkPath(path) } }
     func voice(_ route: AnnexVoiceRoute, body: Data?) async throws -> AnnexHTTPResponse { try await current().voice(route, body: body) }
+    func managedHooks(projectID: String, agentID: String, body: Data) async throws -> AnnexHTTPResponse {
+        try await current().managedHooks(projectID: projectID, agentID: agentID, body: body)
+    }
     func sendVoiceHeartbeat(sessionID: String, seq: Int, playbackDrained: Bool) async throws {
         try await current().sendVoiceHeartbeat(sessionID: sessionID, seq: seq, playbackDrained: playbackDrained)
     }
 }
 
-/// Time for the safety refresh cadence: `now` is continuous, so it counts time the phone slept (AnnexClock's monotonic
+/// Time for the safety refresh cadence and the pending-snapshot wait: `now` is continuous, so it counts time the phone slept (AnnexClock's monotonic
 /// time doesn't), and `timer` waits out the rest of an interval.
 nonisolated struct CompanionRefreshClock: Sendable {
     var now: @Sendable () -> ContinuousClock.Instant

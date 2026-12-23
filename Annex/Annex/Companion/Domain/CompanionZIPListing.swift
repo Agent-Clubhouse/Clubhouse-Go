@@ -15,7 +15,6 @@ nonisolated struct CompanionZIPListing: Sendable {
         var depth: Int { min(8, max(0, name.split(separator: "/", omittingEmptySubsequences: false).count - (isDirectory ? 2 : 1))) }
     }
     static let maximumEntries = 1000
-    static let maximumNameBytes = 1024
     let entries: [Entry]
     let entryCount: Int64
     let truncated: Bool

@@ -37,7 +37,6 @@ struct CompanionConversationView: View, Equatable {
     @State private var headerTrailingInset: CGFloat = 20
     @State private var headerBarWidth: CGFloat = 0
     @State private var headerSpan = CompanionHeaderSpan()
-    @State private var headerOverflowMonitor = CompanionHeaderOverflowMonitor()
     @State private var decisionChatJumps = CompanionDecisionChatJumps()
     // A stable, lazily created bookmark survives retained-tab content unmounts. Input State lives below.
     @State private var composerMemory = CompanionStateLifetime { CompanionComposerMemory() }
@@ -115,24 +114,11 @@ struct CompanionConversationView: View, Equatable {
         #if DEBUG
         if wroteState { CompanionConversationBuildProbe.recordHeaderSideStateWrite?(target) }
         #endif
-        headerOverflowMonitor.sampleAccepted()
     }
 
     func headerPrincipalWidth(_ availableWidth: CGFloat) -> CGFloat {
         max(44, (headerBarWidth > 0 ? headerBarWidth : availableWidth) - 2 * (headerSideSpan + 16))
     }
-
-    /// #554: checks each settled header sample against the bar; one diagnostic record per overflow.
-    private func observeHeader(_ part: CompanionHeaderOverflowMonitor.Part, _ frame: CGRect, barWidth: CGFloat, availableWidth: CGFloat) {
-        let layout = CompanionHeaderOverflow.Layout(
-            barWidth: Double(barWidth), stateBarWidth: Double(headerBarWidth > 0 ? headerBarWidth : availableWidth),
-            leadingOrigin: Double(headerLeadingOrigin), trailingInset: Double(headerTrailingInset),
-            leadingReservation: Double(headerLeadingReservation), principalWidth: Double(headerPrincipalWidth(availableWidth)),
-            trailingReservation: Double(headerTrailingReservation))
-        headerOverflowMonitor.observe(part, frame: frame, layout: layout, working: agent.status == .working,
-                                      keyboardVisible: CompanionKeyboardVisibility.shared.isVisible)
-    }
-
 
     /// The grant footer and composer, with the minimized-call capsule in the same bottom bar (#1041).
     /// The capsule stacks below the footer only when the footer's whole content still fits above it;
@@ -291,8 +277,6 @@ struct CompanionConversationView: View, Equatable {
                             .background {
                                 CompanionToolbarIdentityCenter { frame, width, settled in
                                     recordHeaderSide(frame, barWidth: width, leading: true, settled: settled)
-                                } observe: { frame, width in
-                                    observeHeader(.leading, frame, barWidth: width, availableWidth: available.size.width)
                                 }
                             }
                             .allowsHitTesting(false).accessibilityHidden(true)
@@ -306,12 +290,6 @@ struct CompanionConversationView: View, Equatable {
                                                         detailsLackRoom: headerDetailsLackRoom)
                         // Keep the native 16pt title clearance on both sides of the equal reservations.
                         .modifier(CompanionHeaderPrincipalWidth(maximumWidth: headerPrincipalWidth(available.size.width)))
-                        .background {
-                            CompanionToolbarIdentityCenter(correct: { _, _, _ in }, observe: { frame, width in
-                                observeHeader(.principal, frame, barWidth: width, availableWidth: available.size.width)
-                            })
-                            .allowsHitTesting(false).accessibilityHidden(true)
-                        }
                 }
                 .sharedBackgroundVisibility(.hidden)
                 ToolbarItem(placement: .topBarTrailing) {
@@ -365,8 +343,6 @@ struct CompanionConversationView: View, Equatable {
                     .background {
                         CompanionToolbarIdentityCenter { frame, width, settled in
                             recordHeaderSide(frame, barWidth: width, leading: false, settled: settled)
-                        } observe: { frame, width in
-                            observeHeader(.trailing, frame, barWidth: width, availableWidth: available.size.width)
                         }
                         .allowsHitTesting(false).accessibilityHidden(true)
                     }

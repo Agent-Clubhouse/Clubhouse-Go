@@ -4,7 +4,7 @@ import ClubhouseTransport
 #endif
 
 /// Sample desktop for the welcome screen's "Look around first" demo (and App Review), and the DEBUG preview launch.
-/// Never selected by pairing; commands fail with "Preview only" except explicit
+/// Never selected by pairing; commands fail with "Preview only" except sample hook reviews and explicit
 /// DEBUG in-memory acceptance fixtures. Those never contact or configure a host.
 @MainActor final class CompanionPreviewService: CompanionService {
     #if DEBUG
@@ -50,6 +50,12 @@ import ClubhouseTransport
     // ARC-only teardown; reviewed in docs/isolated-deinit.md.
     nonisolated deinit {}
     private var continuation: AsyncStream<CompanionEvent>.Continuation?
+    /// Sample hook reviews, answered in memory. Nothing is registered or run.
+    private var sampleManagedHooks: [CompanionTarget: CompanionManagedHooksSample] = [:]
+    func managedHooks(_ request: CompanionManagedHookRequest, target: CompanionTarget) async throws -> CompanionManagedHookReply {
+        let response = sampleManagedHooks[target, default: .init()].respond(to: try request.wireBody(), now: Date())
+        return try CompanionManagedHooksWire.decode(response, for: request)
+    }
     /// UI tests stream tool updates into River's conversation (`--companion-preview-stream`).
     private let streamsUpdates: Bool
     static let target = CompanionTarget(hostID: "preview-studio", projectID: "clubhouse", agentID: "river")
@@ -224,28 +230,6 @@ import ClubhouseTransport
                     hosts[index].dispatcher?.agent?.name = "Dispatcher controller"
                 }
             }
-            if ProcessInfo.processInfo.arguments.contains("--companion-preview-dispatcher-presence") {
-                hosts[0].dispatcherPresence = .init(remotes: [
-                    .init(machineId: "preview-laptop", machineName: "Travel MacBook", dispatcherName: "Echo",
-                          label: "Echo on Travel MacBook", state: "working", link: .init(state: "active")),
-                    .init(machineId: "preview-office", machineName: "Office Mac", dispatcherName: "Atlas",
-                          label: "Atlas on Office Mac", state: "offline",
-                          lastSeen: Date().addingTimeInterval(-300).ISO8601Format(), link: .init(state: "unavailable")),
-                    .init(machineId: "preview-mini", machineName: "Mac mini", dispatcherName: "Navi",
-                          label: "Navi on Mac mini", state: "asleep", link: .init(state: "paused")),
-                    .init(machineId: "preview-off", machineName: "Workshop Mac", dispatcherName: nil,
-                          label: "Dispatcher on Workshop Mac", state: "off", link: .init(state: "active"))
-                ])
-                hosts[0].dispatcherPresenceReceivedAt = Date()
-                if ProcessInfo.processInfo.arguments.contains("--companion-preview-controller-presence"),
-                   var presence = hosts[0].dispatcherPresence {
-                    for index in presence.remotes.indices {
-                        presence.remotes[index].dispatcherName = "Dispatcher controller"
-                        presence.remotes[index].label = "Dispatcher controller on \(presence.remotes[index].machineName)"
-                    }
-                    hosts[0].dispatcherPresence = presence
-                }
-            }
             // Synthetic Needs you states; no desktop connection or commands are made by this preview service.
             if ProcessInfo.processInfo.arguments.contains("--companion-preview-needs-you") {
                 let scenario = ProcessInfo.processInfo.environment["COMPANION_NEEDS_YOU_SCENARIO"] ?? "one-offline"
@@ -389,9 +373,7 @@ import ClubhouseTransport
                     hosts[1].projects[0].agents[0].status = .working
                     if ProcessInfo.processInfo.arguments.contains("--companion-preview-linked-home-seen") {
                         hosts[0].dispatcherPresence = .init(remotes: [
-                            .init(machineId: hosts[1].id, machineName: hosts[1].name, label: "", state: "offline",
-                                  lastSeen: Date().addingTimeInterval(-720).ISO8601Format(),
-                                  link: .init(state: "active"))
+                            .init(machineId: hosts[1].id, lastSeen: Date().addingTimeInterval(-720).ISO8601Format())
                         ])
                     }
                 }
@@ -1415,6 +1397,15 @@ import ClubhouseTransport
         #endif
         let page = Self.usagePreviewPage()
         return Self.usageSummarySample(days: days, page: page, now: page.serverTime ?? .now)
+    }
+    func readActionsCatalog(hostID: String) async throws -> CompanionHostRead<CompanionActionsCatalog> {
+        try Self.actionsCatalogSample(hostID: hostID, now: .now)
+    }
+    func readActionHistory(hostID: String, actionID: String) async throws -> CompanionHostRead<CompanionActionHistory> {
+        try Self.actionHistorySample(hostID: hostID, actionID: actionID, now: .now)
+    }
+    func readProjectImports(hostID: String) async throws -> CompanionHostRead<[CompanionProjectImport]> {
+        try Self.projectImportsSample(hostID: hostID, now: .now)
     }
     func settings(for target: CompanionTarget) async throws -> CompanionAgentSettings {
         if target == Self.dispatcherTarget {

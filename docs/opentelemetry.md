@@ -327,15 +327,13 @@ inactive scenes keep the feedback client resumed; true background pauses it. A r
 before actual suspension can wait for foreground. The telemetry marker has its own immediate flush,
 so its timestamp does not prove report delivery. SDK report and access backoffs remain independent.
 
-`AnnexFeedbackDiagnostics` prepares a synchronous, immutable, memory-only diagnostics-v1 value from
-`AnnexTelemetry.snapshot()`, independently of OTLP export. The Go adapter connects it only to the
-explicitly prepared one-report diagnostics test; ordinary reports run no provider.
-It retains the newest 200 completed operations in a five-minute completion-time window and caps the
-entire encoded value at 64 KiB, trimming oldest entries. The provider reports ring/trim losses in
-`dropped` and omitted fields in `droppedAttrs`. `lines` counts entries; `bytes` is the UTF-8 size of
-compact JSON for the entries array. An opt-out value derives from the same frozen snapshot without
-recapture. Disabled/empty/missing/invalid providers have explicit state and closed reason values;
-disconnection alone does not discard failure or backoff entries.
+`CompanionFeedback.diagnosticsSnapshot` builds a synchronous, immutable, memory-only diagnostics-v1 value
+from `AnnexTelemetry.snapshot()`, independently of OTLP export. Only the explicitly prepared one-report
+diagnostics test uses it; ordinary reports run no provider. It takes the operations completed in the last
+five minutes. `AnnexFeedbackDiagnostics` chooses which fields each may carry, and the SDK's
+`FeedbackDiagnostics` checks them again and trims the oldest entries to 500 and 64 KiB. Ring and trim
+losses are counted in `dropped`, omitted fields in `droppedAttrs`. Disabled and empty rings have an
+explicit state; disconnection alone does not discard failure or backoff entries.
 
 Entries use fixed namespace/operation/level values, mapped closed failure classes, non-negative
 allowlisted numbers, valid HTTP status codes, and validated lowercase connection/attempt/trace/span

@@ -25,15 +25,7 @@ struct CompanionContentChipDetails: Equatable {
            bytes.count <= CompanionContent.maximumPreviewBytes {
             thumbnail = await Task.detached(priority: .utility) {
                 guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),
-                      let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-                      let width = properties[kCGImagePropertyPixelWidth] as? Int,
-                      let height = properties[kCGImagePropertyPixelHeight] as? Int,
-                      width > 0, height > 0, width <= 64 * 1024 * 1024 / height,
-                      let bitmap = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                        kCGImageSourceCreateThumbnailFromImageAlways: true,
-                        kCGImageSourceThumbnailMaxPixelSize: 160,
-                        kCGImageSourceCreateThumbnailWithTransform: true
-                      ] as CFDictionary) else { return nil as Data? }
+                      let bitmap = CompanionImageThumbnail.downsampled(source, maxPixelSize: 160) else { return nil as Data? }
                 let data = NSMutableData()
                 guard let destination = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) else { return nil }
                 CGImageDestinationAddImage(destination, bitmap, [kCGImageDestinationLossyCompressionQuality: 0.7] as CFDictionary)

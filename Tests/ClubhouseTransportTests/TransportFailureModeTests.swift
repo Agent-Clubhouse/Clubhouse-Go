@@ -434,8 +434,9 @@ private struct OpaqueFailure: Error {}
     let events = try await collect(stream) { $0 == .connection(.connected) }
     #expect(reconnectAttempts(events) == [1, 2, 3])
     #expect(await io.openAttempts == 4)
-    // Each attempt re-verifies identity and capabilities before opening the socket.
-    #expect(await io.paths.filter { $0.hasSuffix("/identity") }.count == 4)
+    // The pinned identity is checked once; every attempt reads capabilities before opening the socket.
+    #expect(await io.paths.filter { $0.hasSuffix("/identity") }.count == 1)
+    #expect(await io.paths.filter { $0.hasSuffix("/capabilities") }.count == 4)
     await transport.disconnect()
 }
 

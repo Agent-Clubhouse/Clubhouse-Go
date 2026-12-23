@@ -11,15 +11,9 @@ nonisolated public final class AnnexOTLPHTTP: AnnexOTLPTransport, Sendable {
         config.httpShouldSetCookies = false; config.timeoutIntervalForRequest = 10; config.timeoutIntervalForResource = 15
         let session = URLSession(configuration: config, delegate: AnnexOTLPDelegate(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
-        let (bytes, response) = try await session.bytes(for: request)
-        guard let http = response as? HTTPURLResponse else { throw AnnexTransportError.malformedResponse }
+        let (body, http) = try await AnnexBoundedDownload(maximumBytes: 64 * 1024) { (200...299).contains($0.statusCode) }
+            .perform(request, in: session)
         guard (200...299).contains(http.statusCode) else { return .init(status: http.statusCode, retryAfter: Self.retryAfter(http.value(forHTTPHeaderField: "Retry-After"))) }
-        var body = Data()
-        for try await byte in bytes {
-            try Task.checkCancellation()
-            guard body.count < 64 * 1024 else { throw AnnexTransportError.responseTooLarge }
-            body.append(byte)
-        }
         // Partial success is not retried; never retain collector error messages.
         guard !body.isEmpty else { return .init(status: http.statusCode) }
         guard let reply = try? JSONDecoder().decode(AnnexJSON.self, from: body) else { throw AnnexTransportError.malformedResponse }
