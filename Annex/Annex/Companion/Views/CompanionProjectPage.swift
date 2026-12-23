@@ -93,7 +93,7 @@ struct CompanionProjectPage: View {
     private func content(_ entry: CompanionProjectEntry) -> some View {
         let members = scopedMembers(entry)
         // Retained exited runs are historical, and are rendered once in the shared quiet fold.
-        let agents = members.filter { $0.host.connection.canOperate }.flatMap(\.project.agents)
+        let agents = members.filter(\.host.showsCurrentWork).flatMap(\.project.agents)
             .filter { !CompanionFinishedRuns.hasFinished($0) }
         let tree = CompanionAgentTree.build(agents, sort: preferences.projectSort, held: hold, lastActivity: store.lastActivity(of:))
         let sections = CompanionProjectAgentSections(tree: tree)
@@ -128,11 +128,11 @@ struct CompanionProjectPage: View {
                                            onDismissFinished: dismissFinished,
                                            onClearFinished: { clearFinished(members.filter { !store.finished(in: $0.id).isEmpty }.map(\.id)) },
                                            canOpenFinished: { store.agent(for: $0) != nil })
-                if tree.all.isEmpty && runs.isEmpty && members.contains(where: { $0.host.connection.canOperate }) {
+                if tree.all.isEmpty && runs.isEmpty && members.contains(where: { $0.host.connection.canOperate && $0.host.hasLoadedCatalog }) {
                     Text("No agents yet").foregroundStyle(Color(palette.secondaryLabel))
                         .listRowBackground(CompanionCardBackground())
                 }
-                ForEach(members.filter { !$0.host.connection.canOperate }) { member in
+                ForEach(members.filter { !$0.host.showsCurrentWork }) { member in
                     VStack(alignment: .leading, spacing: 6) {
                         Text("\(entry.label(for: member)) · \(projectMachineDetail(member.host))")
                         Button("Retry") {
@@ -143,7 +143,9 @@ struct CompanionProjectPage: View {
                     .listRowBackground(CompanionCardBackground())
                     .accessibilityIdentifier("project-offline-\(member.host.id)-\(member.project.id)")
                 }
-            } header: { Text("Agents") } footer: {
+            } header: {
+                Text(members.contains(where: \.host.isFreshening) ? "Agents · \(CompanionHomeSummary.fresheningLabel)" : "Agents")
+            } footer: {
                 if let error = finishedActionError ?? store.notices[.finished] {
                     CompanionNoticeLabel(error, style: .warning).accessibilityIdentifier("finished-error")
                 }

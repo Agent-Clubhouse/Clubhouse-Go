@@ -8,7 +8,8 @@ struct CompanionConnectionNotice: Equatable, Sendable {
     let retryLabel: String
 
     init(hosts: [CompanionHost], now: Date = Date()) {
-        let unavailable = hosts.filter { !$0.connection.canOperate }
+        // One that is only freshening says so beside its own content.
+        let unavailable = hosts.filter { !$0.showsCurrentWork }
         let recovering = unavailable.filter { $0.connection.isRecovering }
         let idle = unavailable.filter { !$0.connection.isRecovering }
         isInProgress = !recovering.isEmpty

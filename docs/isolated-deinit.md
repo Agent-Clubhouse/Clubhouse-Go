@@ -31,6 +31,12 @@ Continuing a connection or a chat (`wsResume`, `chatDelta`) adds value state to 
 `leaseRequests` (`backgroundLease`) adds a host-keyed map of tasks, each capturing the previous handle, a transport lease
 and the service weakly.
 
+The two-tier snapshot (`progressiveSnapshot`) adds value state to the reviewed **arc_only** `CompanionLiveService`: a
+String set, a `CompanionPendingTier2` per host, `CompanionCatalogPatches` in place of the status patch dictionary, and a
+host-keyed map of `Task<Void, Never>` deadlines. Each deadline captures the service weakly plus a host id, a generation
+UUID and a snapshot id, and is cancelled by Tier 2, a newer baseline, or the end of the connection; one that outlives the
+service wakes, finds nil and ends. No callback, UI owner, teardown mode or deinit changes.
+
 Per-host wake reconnects add value state to two reviewed **arc_only** classes. `CompanionLiveService` gains a `Duration`,
 an `AnnexClock` value, and three host-keyed task maps (route-stall timers, membership reads and Dispatcher settings
 reads; the latter two also hold a UUID and a Bool). Each task captures the service weakly plus a host id and UUIDs, and
