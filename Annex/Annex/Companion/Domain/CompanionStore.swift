@@ -274,7 +274,6 @@ import Observation
     private var pendingPolicyUpdates: [CompanionTarget: PendingPolicyUpdate] = [:]
     /// Pin and inactive changes sent to a desktop, shown until it confirms them.
     private(set) var pendingProjectStates: [CompanionProjectTarget: CompanionProjectState] = [:]
-    @ObservationIgnored private var projectStateChanges: [CompanionProjectTarget: UUID] = [:]
     private var pendingLinkedProjectStates: [String: CompanionProjectState] = [:]
     private var linkedProjectStateSources: [String: CompanionProjectTarget] = [:]
     /// Finished runs dismissed or cleared on a desktop, hidden until it confirms.
@@ -2805,7 +2804,8 @@ import Observation
     }
     private func changeProjectState(_ project: CompanionProjectTarget, to change: (CompanionProjectState) -> CompanionProjectState,
                                     send: (String) async throws -> CompanionProjectState) async {
-        guard let current = sharedProjectState(project) else { return }
+        // One change at a time, as for a linked group: overlapping answers could undo a newer change.
+        guard let current = sharedProjectState(project), pendingProjectStates[project] == nil else { return }
         guard host(for: .init(hostID: project.hostID, projectID: project.projectID, agentID: ""))?.connection.canOperate == true else {
             notices[.projectState] = "Reconnect to your computer to change this project."
             return
@@ -2813,10 +2813,7 @@ import Observation
         notices[.projectState] = nil
         let snapshotRevision = hosts.first { $0.id == project.hostID }?.projectStateRevision
         pendingProjectStates[project] = change(current)
-        // A later change shows until its own answer; an earlier one's answer must not clear it.
-        let owner = UUID()
-        projectStateChanges[project] = owner
-        defer { if projectStateChanges[project] == owner { projectStateChanges[project] = nil; pendingProjectStates[project] = nil } }
+        defer { pendingProjectStates[project] = nil }
         do {
             let confirmed = try await send(UUID().uuidString)
             if let index = hosts.firstIndex(where: { $0.id == project.hostID && $0.projectStateRevision == snapshotRevision }), hosts[index].projectState != nil {

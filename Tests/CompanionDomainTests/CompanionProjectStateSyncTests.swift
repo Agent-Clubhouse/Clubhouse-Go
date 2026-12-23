@@ -170,25 +170,21 @@ struct CompanionSharedLayoutTests {
         #expect(store.notices[.projectState] == nil)
     }
 
-    @Test(arguments: [false, true])
-    func anEarlierAnswerLeavesALaterChangeShowing(firstIsRefused: Bool) async throws {
+    @Test func aSecondChangeWaitsForTheFirstToBeAnswered() async throws {
         let service = ProjectStateService()
         service.holds = true
         let store = store(host(), service: service)
-        if firstIsRefused { service.failure = .rejected("Not now.") }
         let first = Task { await store.setProject(target("a"), inactive: true) }
         while service.gate == nil { await Task.yield() }
-        let firstAnswer = try #require(service.gate); service.gate = nil
-        let second = Task { await store.setProject(target("a"), pinned: true) }
-        while service.gate == nil { await Task.yield() }
-        firstAnswer.resume()
-        await first.value
-        #expect(store.sharedProjectState(target("a"))?.pinned == true, "The pin is still on its way")
-        service.failure = nil
+        await store.setProject(target("a"), pinned: true)
+        #expect(service.sent == ["inactive:a:true"])
+        #expect(store.sharedProjectState(target("a"))?.inactive == true, "The change on its way is still shown")
         service.release()
-        await second.value
-        #expect(service.sent == ["inactive:a:true", "pinned:a:true"])
-        #expect(store.pendingProjectStates.isEmpty && store.sharedProjectState(target("a")) == .init(pinned: true))
+        await first.value
+        service.holds = false
+        await store.setProject(target("a"), pinned: true)
+        #expect(service.sent == ["inactive:a:true", "pinned:a:true"] && store.pendingProjectStates.isEmpty)
+        #expect(store.sharedProjectState(target("a"))?.pinned == true)
     }
 
     @Test func refusalRollsBackAndExplains() async {
