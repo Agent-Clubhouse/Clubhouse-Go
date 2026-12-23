@@ -154,6 +154,11 @@ import Testing
                 "catchUp and dispatcherHelpers reuse a single agentState read on reconnect")
     }
 
+    /// An incomplete snapshot whose one project has a name the reads don't return.
+    private nonisolated static let renamed: AnnexJSON = .object([
+        "projects": .array([.object(["id": .string("proj-1"), "name": .string("Renamed")])]), "agents": .object([:]),
+    ])
+
     @Test func incompleteSnapshotFallsBackToRestCatalogRead() async throws {
         let catalog = Self.multiProjectCatalog(projectCount: 3, agentsPerProject: 1)
         // Missing agents entry for proj-3 makes the snapshot incomplete.
@@ -162,6 +167,7 @@ import Testing
             "agents": .object(["proj-1": catalog.agents["proj-1"]!, "proj-2": catalog.agents["proj-2"]!]),
         ])
         let h = try await LiveServiceHarness.start(configure: { transport in
+            await transport.setProvideConnectCapabilities(true)
             await transport.setProjects(catalog.projects)
             for (pid, rows) in catalog.agents { await transport.setAgents(rows, forProject: pid) }
             await transport.setSnapshotOnConnect {
@@ -174,8 +180,70 @@ import Testing
             h.host?.connection == .connected
                 && h.host?.projects.flatMap(\.agents).contains(where: { $0.id.agentID == "agent-3-1" }) == true
         }
-        #expect(await Self.count("projects", in: h.transport) >= 1)
-        #expect(await Self.count("agents", in: h.transport) >= 3)
+        try await Task.sleep(for: .milliseconds(50))
+        // One pass, on the document the connect read (#1253).
+        #expect(await Self.count("capabilities", in: h.transport) == 0)
+        #expect(await Self.count("projects", in: h.transport) == 1)
+        #expect(await Self.count("agents", in: h.transport) == 3)
+
+        // This snapshot comes while a pass is already reading the catalog, so it needs a pass of its own.
+        await h.transport.pauseNextRead("projects")
+        await h.transport.emit(.message(.init(type: "agent:deleted", payload: .object(["id": .string("gone")]))))
+        try await waitUntil { await h.transport.isReadPaused("projects") }
+        await h.transport.emit(.message(Self.makeSnapshot(Self.renamed, lastSeq: 2)))
+        try await h.waitUntil { h.host?.projects.first?.name == "Renamed" }
+        await h.transport.resumeRead("projects")
+        try await h.waitUntil { h.host?.projects.first?.name == "Project 1" }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await Self.count("projects", in: h.transport) == 3)
+        #expect(await Self.count("agents", in: h.transport) == 9)
+    }
+
+    @Test func incompleteSnapshotIsReadAfterAPassThatEndsEarly() async throws {
+        let catalog = Self.multiProjectCatalog(projectCount: 2, agentsPerProject: 1)
+        let retries = AnnexManualClock()
+        let h = try await LiveServiceHarness.start(configure: { transport in
+            await transport.setProjects(catalog.projects)
+            for (pid, rows) in catalog.agents { await transport.setAgents(rows, forProject: pid) }
+        }, prepare: { $0.catalogRetryClock = retries.clock }) // A retry would read it too, a second later.
+        defer { h.stop() }
+        try await h.waitUntil { h.host?.connection == .connected && h.host?.projects.count == 2 }
+        await h.transport.setEpoch("epoch-2")
+        await h.transport.emit(.message(.init(type: "agent:deleted", payload: .object(["id": .string("gone")]))))
+        try await h.waitUntil { h.host?.controlEpoch == "epoch-2" && h.host?.connection == .connected }
+        let before = await Self.count("projects", in: h.transport)
+
+        // A pass that gets a capabilities document from before the restart stops there.
+        await h.transport.holdNextRead("capabilities", returning: .object(["controlAvailable": .bool(true), "epoch": .string("epoch")]))
+        await h.transport.emit(.message(.init(type: "agent:deleted", payload: .object(["id": .string("gone")]))))
+        try await waitUntil { await h.transport.isReadPaused("capabilities") }
+        await h.transport.emit(.message(Self.makeSnapshot(Self.renamed, lastSeq: 1, epoch: "stream-2", controlEpoch: "epoch-2")))
+        try await h.waitUntil { h.host?.projects.first?.name == "Renamed" }
+        await h.transport.resumeRead("capabilities")
+        try await h.waitUntil { h.host?.projects.first?.name == "Project 1" }
+        #expect(await Self.count("projects", in: h.transport) == before + 1)
+    }
+
+    /// A forced refresh ends with its caller, so it doesn't take on the read.
+    @Test func incompleteSnapshotDuringAForcedRefreshGetsItsOwnPass() async throws {
+        let catalog = Self.multiProjectCatalog(projectCount: 2, agentsPerProject: 1)
+        let h = try await LiveServiceHarness.start(configure: { transport in
+            await transport.setProjects(catalog.projects)
+            for (pid, rows) in catalog.agents { await transport.setAgents(rows, forProject: pid) }
+        })
+        defer { h.stop() }
+        try await h.waitUntil { h.host?.connection == .connected && h.host?.projects.count == 2 }
+        await h.transport.pauseNextRead("capabilities")
+        let forced = Task { try? await h.service.refreshSleepState(.init(hostID: LiveServiceHarness.hostID, projectID: "proj-1", agentID: "agent-1-1")) }
+        try await waitUntil { await h.transport.isReadPaused("capabilities") }
+        let before = await Self.count("projects", in: h.transport)
+        await h.transport.emit(.message(Self.makeSnapshot(Self.renamed, lastSeq: 1)))
+        try await waitUntil { await Self.count("projects", in: h.transport) > before }
+        #expect(await h.transport.isReadPaused("capabilities"), "The forced refresh is still waiting")
+        try await h.waitUntil { h.host?.projects.first?.name == "Project 1" }
+        forced.cancel()
+        await h.transport.resumeRead("capabilities")
+        await forced.value
     }
 
     @Test func statusSafetyRefreshReadsOnlyDirtyProjectsInsteadOfAllProjects() async throws {
@@ -796,8 +864,9 @@ import Testing
                 && h.host?.hasLoadedCatalog == true
                 && h.host?.projects.count == 3
         }
-        #expect(await Self.count("projects", in: h.transport) >= 1, "Nil-payload snapshot must fall back to REST projects")
-        #expect(await Self.count("agents", in: h.transport) >= 3, "Nil-payload snapshot must fall back to REST agents")
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await Self.count("projects", in: h.transport) == 1, "Nil-payload snapshot must fall back to REST projects, once")
+        #expect(await Self.count("agents", in: h.transport) == 3, "Nil-payload snapshot must fall back to REST agents, once")
     }
 
     @Test func directRefreshCallersForceRestCatalogReadAfterCompleteSnapshot() async throws {

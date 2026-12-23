@@ -42,6 +42,8 @@ import ClubhouseTransport
     private var fullRefreshRequested: Set<String> = []
     /// Hosts that require a REST `projects` + `agents` pass even if a WebSocket snapshot was applied earlier (#1210).
     private var catalogRefreshRequired: Set<String> = []
+    /// Computers whose scheduled pass hasn't yet decided whether to read the catalog, and whether a snapshot has asked it to (#1253).
+    private var catalogReadAsked: [String: Bool] = [:]
     /// The `snapshotRevision` for which `receive("snapshot")` applied a complete catalog (#1210).
     private var completeSnapshotRevision: [String: UUID] = [:]
     /// The `snapshotRevision` already covered by a REST fallback after a pending snapshot stalled past
@@ -1950,6 +1952,7 @@ import ClubhouseTransport
         refreshTasks.removeValue(forKey: hostID)?.cancel()
         networkTasks.removeValue(forKey: hostID)?.task.cancel()
         refreshAgain.remove(hostID)
+        catalogReadAsked.removeValue(forKey: hostID)
         fullRefreshRequested.remove(hostID)
         if catalogRefreshRequired.remove(hostID) != nil { owedCatalogs.insert(hostID) }
         // Tier 2 comes on the socket its Tier 1 came on, or not at all, so nothing waits for it past this one.
@@ -2148,7 +2151,7 @@ import ClubhouseTransport
                 } else {
                     // A payload-less snapshot cannot populate the catalog; force a REST fallback (#1210).
                     completeSnapshotRevision.removeValue(forKey: hostID)
-                    scheduleRefresh(hostID: hostID, requireCatalogRead: true)
+                    readCatalogAfterSnapshot(hostID: hostID)
                 }
                 if token != projectionOrder[hostID]?.token {
                     clearFullReviews(hostID: hostID)
@@ -2407,6 +2410,14 @@ import ClubhouseTransport
         }
     }
 
+    /// The snapshot didn't bring a whole catalog. A pass that hasn't yet decided whether to read one can still do it,
+    /// so only a later one needs another pass (#1253).
+    private func readCatalogAfterSnapshot(hostID: String) {
+        guard catalogReadAsked[hostID] != nil else { return scheduleRefresh(hostID: hostID, requireCatalogRead: true) }
+        catalogReadAsked[hostID] = true
+        catalogRefreshRequired.insert(hostID)
+    }
+
     /// Nothing is read or sent for control before this connection's capabilities say this device may.
     private func requireControl(_ hostID: String) throws -> AnnexCapabilities {
         guard let capabilities = capabilities[hostID] else { throw CompanionServiceError.noControl }
@@ -2607,7 +2618,7 @@ import ClubhouseTransport
             guard let payload = envelope.payload else {
                 if envelope.isBaseline {
                     completeSnapshotRevision.removeValue(forKey: hostID)
-                    scheduleRefresh(hostID: hostID, requireCatalogRead: true)
+                    readCatalogAfterSnapshot(hostID: hostID)
                     signalSnapshotSettled(hostID: hostID)
                 }
                 return
@@ -2694,7 +2705,7 @@ import ClubhouseTransport
                         snapshotRepairedCatalog(hostID: hostID)
                     } else {
                         completeSnapshotRevision.removeValue(forKey: hostID)
-                        scheduleRefresh(hostID: hostID, requireCatalogRead: true)
+                        readCatalogAfterSnapshot(hostID: hostID)
                     }
                 }
                 // Only the WebSocket snapshot lists helper requests; a REST refresh keeps the last list.
@@ -2999,7 +3010,15 @@ import ClubhouseTransport
         guard let transport = transports[hostID], let generation = eventGenerations[hostID], !isSuspended else { return }
         if forceCatalogRead { catalogRefreshRequired.insert(hostID) }
         refreshIncludesHelperRead.insert(hostID)
-        defer { refreshIncludesHelperRead.remove(hostID) }
+        // Only a scheduled pass takes on a snapshot's read. A forced one ends with its caller, who may be cancelled.
+        if !forceCatalogRead { catalogReadAsked[hostID] = catalogReadAsked[hostID] ?? false }
+        defer {
+            refreshIncludesHelperRead.remove(hostID)
+            // This pass ended before it could do the read it was asked for.
+            if !forceCatalogRead, catalogReadAsked.removeValue(forKey: hostID) == true {
+                scheduleRefresh(hostID: hostID, requireCatalogRead: true)
+            }
+        }
         let readToken = historyReadTokens[hostID]
         let hostToken = projectionOrder[hostID]?.token
         var refreshToken = hostToken
@@ -3146,6 +3165,7 @@ import ClubhouseTransport
                     return
                 }
             }
+            if !forceCatalogRead { catalogReadAsked.removeValue(forKey: hostID) }
             let snapshotRevision = projectionOrder[hostID]?.snapshotRevision
             // Only skip REST `projects` + `agents` once a complete WebSocket snapshot (or prior REST fallback)
             // has already covered this exact `snapshotRevision` and no caller/event requires a REST pass (#1210).
