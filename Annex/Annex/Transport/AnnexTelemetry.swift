@@ -484,7 +484,7 @@ nonisolated extension AnnexReadRoute {
         case .projects, .projectImports: .projects
         case .capabilities, .network: .capabilities
         case .agents, .agentState: .agents
-        case .chat, .chatHistory: .history
+        case .chat, .chatHistory, .chatTail: .history
         case .chatSessions, .sessions, .transcript: .archive
         case .chatContent, .chatLink, .chatStat: .media
         case .createOptions: .agentOptions

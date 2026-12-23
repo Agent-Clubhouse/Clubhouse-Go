@@ -24,6 +24,7 @@
                 Transport/AnnexEndpointModels.swift,
                 Transport/AnnexNetworkModels.swift,
                 Transport/AnnexNetworkPath.swift,
+                Transport/AnnexSync.swift,
                 Transport/AnnexHTTPValidation.swift,
                 Transport/AnnexClientInfoLock.swift,
                 Transport/AnnexClock.swift,

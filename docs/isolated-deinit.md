@@ -25,6 +25,10 @@ successful catalog pass, a new synchronizing period, or `cancelRefresh` (disconn
 removal); one that outlives the service wakes, finds nil and ends. The nested `AgentsRead` is a Sendable result value
 that is never stored. No callback, UI owner, teardown mode or deinit changes.
 
+Continuing a connection or a chat (`wsResume`, `chatDelta`) adds value state to the reviewed **arc_only**
+`CompanionLiveService`: the last applied event per host, String sets and dictionaries of owed work, and one
+`CompanionChatBase` value per read chat. No callback, Task handle, UI owner, teardown mode or deinit changes.
+
 Per-host wake reconnects add value state to two reviewed **arc_only** classes. `CompanionLiveService` gains a `Duration`,
 an `AnnexClock` value, and three host-keyed task maps (route-stall timers, membership reads and Dispatcher settings
 reads; the latter two also hold a UUID and a Bool). Each task captures the service weakly plus a host id and UUIDs, and
