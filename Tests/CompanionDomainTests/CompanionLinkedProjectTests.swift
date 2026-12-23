@@ -60,7 +60,7 @@ import Testing
     @Test func unlinkAndMembershipReplacementSplitCleanlyAndTruncationLeavesOmittedProjectsUnlinked() {
         let store = CompanionStore(service: CompanionPreviewService())
         var hosts = [host(a), host(b), host("third")]
-        hosts[0].canLinkProjects = true
+        hosts[0].canControl = true
         hosts[0].projectLinks = .init(projectLinks: [link([(a, "app"), (b, "app")])], projectLinksTruncated: true)
         store.apply(.hosts(hosts))
         #expect(store.projectEntries.count == 2)
@@ -84,7 +84,7 @@ import Testing
         var hosts = [host(a), host(b), host("third")]
         let leader = CompanionProjectTarget(hostID: b, projectID: "app")
         let copy = CompanionProjectTarget(hostID: a, projectID: "app")
-        hosts[0].canLinkProjects = true
+        hosts[0].canControl = true
         // The first desktop in the catalog is the second member in link order.
         hosts[0].projectLinks = .init(projectLinks: [link([(b, "app"), (a, "app")], name: "Together")])
         store.apply(.hosts(hosts))
@@ -119,7 +119,7 @@ import Testing
     @Test func usesOneCapableConnectedReplicaNeverAUnionAndFailsOverWithoutResurrectingRemovedLinks() {
         let store = CompanionStore(service: CompanionPreviewService())
         var hosts = [host(a), host(b)]
-        for index in hosts.indices { hosts[index].canLinkProjects = true }
+        for index in hosts.indices { hosts[index].canControl = true }
         hosts[0].projectLinks = .init(projectLinks: [])
         hosts[1].projectLinks = .init(projectLinks: [link([(a, "app"), (b, "app")])])
         store.apply(.hosts(hosts))
@@ -134,10 +134,10 @@ import Testing
         hosts[1].projectLinks = .init(projectLinks: [])
         store.apply(.hosts(hosts))
         #expect(store.projectEntries.count == 2, "A later event from the current source replaces, not unions")
-        hosts[1].canLinkProjects = false
-        hosts[0].canLinkProjects = false
+        hosts[1].canControl = false
+        hosts[0].canControl = false
         store.apply(.hosts(hosts))
-        #expect(store.projectEntries.count == 2, "Older desktops cannot supply linking information")
+        #expect(store.projectEntries.count == 2, "A computer this device can't control supplies no linking information")
     }
 
     @Test func malformedOverlappingGroupsNeverDuplicateOrTransitivelyMergeProjects() {
@@ -192,7 +192,7 @@ import Testing
         ])])])
         await harness.transport.emit(harness.snapshotEvent(["projectLinks": linked, "projectLinksTruncated": .bool(true)]))
         try await harness.waitUntil { harness.host?.projectLinks?.projectLinks.count == 1 }
-        #expect(harness.host?.canLinkProjects == true)
+        #expect(harness.host?.canControl == true)
         #expect(harness.host?.projectLinks?.projectLinksTruncated == true)
         await harness.transport.emit(.message(.init(type: "project-links:changed", payload: .object(["projectLinks": .array([])]), seq: 101, replayed: true)))
         try await harness.waitUntil { harness.host?.projectLinks?.projectLinks.isEmpty == true }

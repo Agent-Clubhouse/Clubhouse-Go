@@ -393,7 +393,7 @@ import Observation
                 && store.hostMetadata(for: openTarget)?.connection == .connected
                 && store.hostMetadata(for: openTarget)?.hasLoadedCatalog == true
                 && store.hostMetadata(for: openTarget)?.richContentAvailable == true
-                && store.hostMetadata(for: openTarget)?.canStatFiles == true
+                && store.hostMetadata(for: openTarget)?.canControl == true
         }
         await store.load(openTarget)
         try await window.wait {
@@ -705,7 +705,7 @@ import Observation
                 projects: [CompanionProject(id: projectID, name: "Shared Project", agents: [onlineAgent])],
                 hasLoadedCatalog: true
             )
-            onlineHost.canLinkProjects = true
+            onlineHost.canControl = true
             onlineHost.projectLinks = links
 
             var offlineHost = CompanionHost(
@@ -716,7 +716,7 @@ import Observation
                 projects: [CompanionProject(id: projectID, name: "Shared Project", agents: [offlineAgent])],
                 hasLoadedCatalog: true
             )
-            offlineHost.canLinkProjects = true
+            offlineHost.canControl = true
             offlineHost.projectLinks = links
 
             return [onlineHost, offlineHost]
@@ -1084,7 +1084,7 @@ private actor WorkspaceSnapshotFixtureTransport: AnnexTransporting {
             return .object([
                 "version": .integer(1),
                 "epoch": .string("epoch-1"),
-                "controlAuth": .string("mtls-pinned-client"),
+                "controlAuth": .string("mtls-pinned-client"), "client": .object(["version": .string("0.43.0")]),
                 "controlAvailable": .bool(true),
                 "idempotency": .object(["scope": .string("client"), "maxEntries": .integer(256), "ttlMs": .integer(60000)]),
                 "commands": .array(["chat.send", "chat.permission", "chat.question", "chat.interrupt", "agent.start"].map(AnnexJSON.string)),

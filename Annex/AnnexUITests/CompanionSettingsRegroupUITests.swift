@@ -17,7 +17,7 @@ import UIKit
         XCTAssertFalse(app.switches["Shake to open feedback"].exists, "Shortcuts belong on Feedback options")
         capture(app, "451 Settings top - \(name)")
         waitAndTap(desktop, until: app.navigationBars["Studio Mac"])
-        XCTAssertTrue(app.staticTexts["Verified computer identity"].exists)
+        XCTAssertTrue(scrollUntilExists(app.staticTexts["Verified computer identity"], in: app))
         if name == "accessibility XXXL" { capture(app, "451 Desktop identity - \(name)") }
         let retry = app.buttons["desktop-connection-retry"]
         XCTAssertTrue(scrollTo(retry, in: app, maxSwipes: 10))

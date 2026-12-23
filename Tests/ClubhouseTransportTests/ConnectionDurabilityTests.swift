@@ -83,7 +83,7 @@ private actor DurableIO: AnnexIO {
             value = try .object(["publicKey": .string(identity.publicKeyBase64),
                 "fingerprint": .string(wrongIdentity ? "wrong" : AnnexPairingIdentity.fingerprint(publicKeyBase64: identity.publicKeyBase64))])
         } else if path.hasSuffix("/capabilities") {
-            value = .object(["version": .integer(1), "epoch": .string(epoch), "controlAuth": .string("mtls-pinned-client"),
+            value = .object(["version": .integer(1), "epoch": .string(epoch), "controlAuth": .string("mtls-pinned-client"), "client": .object(["version": .string("0.43.0")]),
                              "controlAvailable": .bool(true), "commands": .array([]),
                              "idempotency": .object(["scope": .string("s"), "maxEntries": .integer(1), "ttlMs": .integer(1)])])
         } else { value = .object(["path": .string(path), "read": .integer(Int64(count(path)))]) }

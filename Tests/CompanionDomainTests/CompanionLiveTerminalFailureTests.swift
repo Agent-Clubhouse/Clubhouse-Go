@@ -44,7 +44,7 @@ private actor FailingTerminalTransport: AnnexTransporting {
     }
 
     @Test(arguments: [
-        (AnnexTransportError.unsupportedCapability("terminal"), CompanionTerminalChannelEvent.failed(CompanionTerminalAvailability.updateDesktop)),
+        (AnnexTransportError.unsupportedCapability("terminal"), CompanionTerminalChannelEvent.failed(CompanionTerminalAvailability.notOffered)),
         (.disconnected, .connectionLost),
         (.rateLimited(code: nil, retryAfterSeconds: nil), .failed("The computer is busy. Try again in a moment.")),
     ])

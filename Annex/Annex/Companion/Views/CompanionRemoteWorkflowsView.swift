@@ -26,7 +26,7 @@ struct CompanionGroupProjectsPage: View {
     var body: some View {
         List {
             if let host {
-                if host.canCreateGroups {
+                if host.canControl {
                     Section {
                         NavigationLink { CompanionGroupCreateForm(store: store, hostID: hostID) } label: {
                             Label("Create group project", systemImage: "plus")
@@ -36,7 +36,7 @@ struct CompanionGroupProjectsPage: View {
                 if let groups = host.groupProjects {
                     Section("On this computer") {
                         ForEach(groups) { group in
-                            if host.canManageGroupRoles, group.isNativeHost {
+                            if host.canControl, group.isNativeHost {
                                 NavigationLink { CompanionGroupRolesForm(store: store, target: .init(hostID: hostID, groupID: group.id)) } label: {
                                     Text(group.name)
                                 }.accessibilityIdentifier("remote-group-\(group.id)")
@@ -121,7 +121,7 @@ private struct CompanionGroupCreateForm: View {
                         } catch { self.error = error.localizedDescription }
                     }
                 }
-                .disabled(!valid || pending || created != nil || host?.canCreateGroups != true || host?.connection.canOperate != true)
+                .disabled(!valid || pending || created != nil || host?.canControl != true || host?.connection.canOperate != true)
                 .accessibilityIdentifier("remote-group-save")
                 if let error { Text(error).foregroundStyle(.red) }
             } footer: { Text("Creates on this paired computer. Membership and computer grants are checked there.") }
@@ -148,7 +148,7 @@ private struct CompanionGroupRolesForm: View {
     private var host: CompanionHost? { store.hosts.first { $0.id == target.hostID } }
     private var scope: CompanionRemoteWorkflow { .groupRole(target) }
     private var pending: Bool { store.hasPendingRemoteWorkflow(scope) }
-    private var writable: Bool { host?.canManageGroupRoles == true && host?.groupProjects?.contains(where: { $0.id == target.groupID && $0.isNativeHost }) == true }
+    private var writable: Bool { host?.canControl == true && host?.groupProjects?.contains(where: { $0.id == target.groupID && $0.isNativeHost }) == true }
     private var agents: [(id: String, name: String)] {
         var values: [String: String] = [:]
         for agent in host?.allAgents ?? [] where !agent.isQuick { values[agent.id.agentID] = agent.name }
@@ -186,7 +186,7 @@ private struct CompanionGroupRolesForm: View {
                             catch { self.error = error.localizedDescription }
                         }
                     }
-                    .disabled(pending || loading || agentID.isEmpty || mode == originalMode || host?.canManageGroupRoles != true || host?.connection.canOperate != true)
+                    .disabled(pending || loading || agentID.isEmpty || mode == originalMode || host?.canControl != true || host?.connection.canOperate != true)
                     .accessibilityIdentifier("remote-role-save")
                 } header: { Text("Human role change") } footer: {
                     Text("The computer checks group membership and current grants when you Save. Ask saves an Ask mode and answers no approval. A departed holder can only have a role removed.")
@@ -251,7 +251,7 @@ struct CompanionHandoffsPage: View {
             if let checked { CompanionHandoffResultSection(result: checked) }
             Section {
                 NavigationLink { CompanionHandoffOfferForm(store: store, target: target) } label: { Label("Offer a handoff", systemImage: "arrow.up.right") }
-                    .disabled(store.hasPendingRemoteWorkflow(scope) || store.host(for: target)?.canReadHandoffs != true)
+                    .disabled(store.hasPendingRemoteWorkflow(scope) || store.host(for: target)?.canControl != true)
                     .accessibilityIdentifier("remote-handoff-offer")
             }
             if let read {
@@ -365,7 +365,7 @@ private struct CompanionHandoffOfferForm: View {
                         } catch { self.error = error.localizedDescription }
                     }
                 }
-                .disabled(store.host(for: target)?.canReadHandoffs != true || store.host(for: target)?.connection.canOperate != true || destination.isEmpty || task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || brief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.hasPendingRemoteWorkflow(scope) || choices == nil)
+                .disabled(store.host(for: target)?.canControl != true || store.host(for: target)?.connection.canOperate != true || destination.isEmpty || task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || brief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.hasPendingRemoteWorkflow(scope) || choices == nil)
                 .accessibilityIdentifier("remote-handoff-save")
                 if let error { Text(error).foregroundStyle(.red) }
                 Button("Reload destinations", systemImage: "arrow.clockwise") { Task { await loadChoices() } }
@@ -452,7 +452,7 @@ private struct CompanionHandoffDetail: View {
                             catch { self.error = error.localizedDescription }
                         }
                     }
-                    .disabled(store.host(for: target)?.canReadHandoffs != true || store.host(for: target)?.connection.canOperate != true || store.hasPendingRemoteWorkflow(scope) || (row.direction == .incoming && accept && (agentID.isEmpty || agentID == "new_helper" && projectID.isEmpty)))
+                    .disabled(store.host(for: target)?.canControl != true || store.host(for: target)?.connection.canOperate != true || store.hasPendingRemoteWorkflow(scope) || (row.direction == .incoming && accept && (agentID.isEmpty || agentID == "new_helper" && projectID.isEmpty)))
                 }.disabled(store.hasPendingRemoteWorkflow(scope))
             }
             if let result { CompanionHandoffResultSection(result: result) }

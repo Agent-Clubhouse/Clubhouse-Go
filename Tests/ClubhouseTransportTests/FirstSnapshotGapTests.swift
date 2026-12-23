@@ -14,7 +14,6 @@ private struct SnapshotRaceSession: Sendable {
     var omitReplayStart = false
     var omitReplayEnd = false
     var epoch = "race"
-    var capabilitiesMissing = false
 }
 
 private actor SnapshotRaceSocket: AnnexWebSocket {
@@ -85,8 +84,7 @@ private actor SnapshotRaceIO: AnnexIO {
                                 "fingerprint": .string(AnnexPairingIdentity.fingerprint(publicKeyBase64: identity.publicKeyBase64))])
         } else {
             let session = sessions[min(sockets.count, sessions.count - 1)]
-            if session.capabilitiesMissing { return AnnexHTTPResponse(status: 404, data: Data()) }
-            body = .object(["version": .integer(1), "epoch": .string(session.epoch), "controlAuth": .string("mtls-pinned-client"),
+            body = .object(["version": .integer(1), "epoch": .string(session.epoch), "controlAuth": .string("mtls-pinned-client"), "client": .object(["version": .string("0.43.0")]),
                 "controlAvailable": .bool(true), "commands": .array([]),
                 "idempotency": .object(["scope": .string("peer-and-epoch"), "maxEntries": .integer(2048), "ttlMs": .integer(3600000)])])
         }
@@ -404,15 +402,4 @@ func heldEventsAfterSnapshotFailureRecoverOnTheProposedRetrySchedule(recoveredAt
     #expect(result.resyncs.filter { $0 == .serverRestart }.count == 1, "The authoritative snapshot decides restart once")
     #expect(!result.resyncs.contains(.sequenceGap))
     #expect(await io.sockets.count == 2)
-}
-
-@Test(.timeLimit(.minutes(1))) func missingCapabilitiesRetainsLegacyReplayAndRecoversPreSnapshotFrames() async throws {
-    let busy = (101...103).map { AnnexEnvelope(type: "chat:event", seq: Int64($0)) }
-    let replay = (101...103).map { AnnexEnvelope(type: "chat:event", seq: Int64($0), replayed: true) }
-    let io = SnapshotRaceIO([.init(initial: Array(busy.prefix(2)) + [AnnexEnvelope(type: "snapshot", lastSeq: 100), busy[2]], replay: replay, capabilitiesMissing: true)], clock: AnnexManualClock())
-    let result = try await observe(io)
-    #expect(result.attempts.isEmpty)
-    #expect(result.messages.compactMap(\.seq) == [101, 102, 103])
-    let socket = try #require(await io.sockets.first)
-    #expect(await socket.replayRequests == [.object(["type": .string("replay"), "since": .integer(100)])])
 }

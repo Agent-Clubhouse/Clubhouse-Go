@@ -42,7 +42,7 @@ private func dispose(_ id: String = "hdispose_1", at seconds: TimeInterval = 60,
     let service = HelperService()
     let store = CompanionStore(service: service, clock: clock.clock)
     var host = CompanionHost(id: "mac", name: "MacBook", endpoint: "", connection: connection, projects: [.init(id: "p1", name: "P1", agents: agents)])
-    host.canAnswerHelperRequests = capable
+    host.canControl = capable
     host.helperRequests = requests
     store.apply(.hosts([host]))
     return (store, service)

@@ -135,7 +135,7 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         XCTAssertFalse(app.buttons["agent-settings-orchestrator"].exists, "Old hosts must not offer generic cross-provider writes")
         let unsupported = app.staticTexts["agent-settings-provider-unsupported"]
         XCTAssertTrue(scrollTo(unsupported, in: app))
-        XCTAssertEqual(unsupported.label, "Update Clubhouse on your computer to change this provider.")
+        XCTAssertEqual(unsupported.label, "Change this provider on your computer.")
         let model = app.buttons["agent-settings-model"]
         XCTAssertTrue(scrollTo(model, in: app))
         XCTAssertTrue(model.isEnabled, "Unrelated supported settings remain editable for this sleeping agent")

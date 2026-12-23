@@ -95,7 +95,7 @@ import ClubhouseTransport
         let service = TestCompanionService()
         let store = makeStore(service: service)
         var desktop = host(id: target.hostID)
-        desktop.canStopAgents = true; desktop.canEditSettings = true
+        desktop.canControl = true
         desktop.projects[0].agents[0].isSleepingOnDesktop = false
         store.apply(.hosts([desktop]))
         store.drafts[target] = "Keep this draft"
@@ -132,7 +132,7 @@ import ClubhouseTransport
         defer { store.shutdown() }
         var desktop = host(id: target.hostID)
         desktop.controlEpoch = "epoch"
-        desktop.canStopAgents = true
+        desktop.canControl = true
         desktop.projects[0].agents[0].status = .idle
         desktop.projects[0].agents[0].isSleepingOnDesktop = false
         store.apply(.hosts([desktop]))
@@ -161,7 +161,7 @@ import ClubhouseTransport
         service.sleepError = uncertain ? .uncertain("Reply lost") : .rejected("Sleep refused")
         let store = makeStore(service: service)
         var desktop = host(id: target.hostID)
-        desktop.canStopAgents = true
+        desktop.canControl = true
         desktop.projects[0].agents[0].isSleepingOnDesktop = false
         store.apply(.hosts([desktop]))
         await store.sleepAgent(target)
@@ -175,7 +175,7 @@ import ClubhouseTransport
         let store = makeStore(service: service)
         #expect(!store.canSleep(target))
         var desktop = host(id: target.hostID)
-        desktop.canStopAgents = true
+        desktop.canControl = true
         store.apply(.hosts([desktop]))
         #expect(!store.canSleep(target), "Unknown lifecycle is not permission to stop")
         desktop.projects[0].agents[0].isSleepingOnDesktop = false
@@ -241,7 +241,7 @@ import ClubhouseTransport
         let service = TestCompanionService()
         let store = CompanionStore(service: service)
         var stale = host(id: "host-a")
-        stale.hasLoadedCatalog = true; stale.canSpawn = true; stale.canCreateDurable = true
+        stale.hasLoadedCatalog = true; stale.canControl = true
         store.apply(.hosts([stale]))
         let new = CompanionTarget(hostID: "host-a", projectID: "project", agentID: "new-agent")
         service.createdTarget = new
@@ -263,7 +263,7 @@ import ClubhouseTransport
     @Test(arguments: [false, true]) func staleCatalogKeepsNewAgentChatAndInFlightCommand(isQuick: Bool) async {
         let service = TestCompanionService()
         let store = CompanionStore(service: service)
-        var stale = host(id: "host-a"); stale.hasLoadedCatalog = true; stale.canSpawn = true; stale.canCreateDurable = true
+        var stale = host(id: "host-a"); stale.hasLoadedCatalog = true; stale.canControl = true
         store.apply(.hosts([stale]))
         let new = CompanionTarget(hostID: "host-a", projectID: "project", agentID: "new-agent")
         service.createdTarget = new
@@ -496,7 +496,7 @@ import ClubhouseTransport
         #expect(!unsupported)
         #expect(service.spawnCount == 0)
         var value = host(id: "host-a")
-        value.canSpawn = true
+        value.canControl = true
         store.apply(.hosts([value]))
         let supported = await store.spawn(project: project, prompt: "Task", provider: nil, model: nil)
         #expect(supported)
@@ -729,7 +729,7 @@ import ClubhouseTransport
     @Test func uncertainSpawnCannotCreateAnotherTaskOnRetry() async {
         let service = TestCompanionService()
         let store = makeStore(service: service)
-        var value = host(id: "host-a"); value.canSpawn = true
+        var value = host(id: "host-a"); value.canControl = true
         store.apply(.hosts([value]))
         let project = CompanionProjectTarget(hostID: "host-a", projectID: "project")
         service.spawnResult = .uncertain

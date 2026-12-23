@@ -31,7 +31,7 @@ private struct Desktop {
     }
 }
 
-private let revocableCapabilities = Data(#"{"version":1,"epoch":"epoch1","controlAuth":"mtls-pinned-client","controlAvailable":true,"commands":[],"pairing":{"sessionRevokePath":"/api/v1/mobile/pairing"},"idempotency":{"scope":"peer-and-epoch","maxEntries":2048,"ttlMs":3600000}}"#.utf8)
+private let revocableCapabilities = Data(#"{"version":1,"epoch":"epoch1","controlAuth":"mtls-pinned-client","client":{"version":"0.43.0"},"controlAvailable":true,"commands":[],"pairing":{"sessionRevokePath":"/api/v1/mobile/pairing"},"idempotency":{"scope":"peer-and-epoch","maxEntries":2048,"ttlMs":3600000}}"#.utf8)
 
 /// Answers pairing, capabilities and the revocation DELETE; pairing may be held open to make the host busy.
 private actor RegistryIO: AnnexIO {

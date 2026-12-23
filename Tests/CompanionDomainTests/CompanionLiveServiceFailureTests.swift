@@ -119,9 +119,9 @@ import Testing
         defer { harness.stop() }
         try await harness.loadSession()
         #expect(await serviceErrorText { try await harness.service.cancel(harness.target, clientCommandID: "c") }
-                == "This computer does not support mobile control. Update Clubhouse on your computer and reconnect.")
+                == CompanionServiceError.noControl.localizedDescription)
         #expect(await harness.transport.executed.isEmpty)
-        #expect(harness.host?.canSpawn == false)
+        #expect(harness.host?.canControl == false)
     }
 
     @Test func aSentMessageIsMatchedToTheDesktopsCopy() async throws {
@@ -152,7 +152,7 @@ import Testing
     @Test func aSpawnedQuickAgentIsListedBeforeTheDesktopCatalogHasIt() async throws {
         let harness = try await Harness.start { await $0.addCommands(["agent.spawn"]) }
         defer { harness.stop() }
-        #expect(harness.host?.canSpawn == true)
+        #expect(harness.host?.canControl == true)
         await harness.transport.enqueue(.completed(.object(["id": .string("q9"), "name": .string("brave-otter"), "state": .string("running")])))
         let receipt = try await harness.service.spawn(.init(project: harness.project, prompt: "Fix the build", provider: "claude-code",
                                                             model: "opus", clientCommandID: "spawn-1"))
@@ -178,41 +178,34 @@ import Testing
 
     // MARK: Capability downgrades
 
-    @Test func featuresTheDesktopNoLongerOffersAreRefusedLocally() async throws {
+    @Test func withdrawnControlIsRefusedLocally() async throws {
         let harness = try await Harness.start { transport in
             await transport.addCommands(["project.setPinned", "project.setInactive", "quick.dismiss", "quick.clear",
                                          "helper.approve", "helper.decline", "agent.update", "agent.create"])
-            await transport.setFeature("projectState", .object(["version": .integer(1)]))
-            await transport.setFeature("finishedQuickAgents", .object(["version": .integer(1)]))
-            await transport.setFeature("helperRequests", .object(["version": .integer(1)]))
-            await transport.setFeature("agentSettings", .object(["version": .integer(1)]))
-            await transport.setFeature("createOptions", .object(["version": .integer(1)]))
         }
         defer { harness.stop() }
-        #expect(harness.host?.canSyncProjectState == true && harness.host?.canSyncFinishedQuick == true)
-        #expect(harness.host?.canAnswerHelperRequests == true && harness.host?.canEditSettings == true && harness.host?.canCreateDurable == true)
+        #expect(harness.host?.canControl == true)
 
-        // The desktop is downgraded (or its features switched off) and the next catalog refresh sees it.
-        await harness.transport.setCommands(["chat.send", "agent.start"])
+        // The computer stops taking control from this device, and the next catalog refresh sees it.
+        await harness.transport.setControlAvailable(false)
         try await harness.refreshCatalog()
-        #expect(harness.host?.canSyncProjectState == false && harness.host?.canSyncFinishedQuick == false)
-        #expect(harness.host?.canAnswerHelperRequests == false && harness.host?.canEditSettings == false && harness.host?.canCreateDurable == false)
+        #expect(harness.host?.canControl == false)
 
         let service = harness.service, target = harness.target, project = harness.project
         #expect(await serviceErrorText { _ = try await service.setProject(project, pinned: true, clientCommandID: "1") }
-                == "Update Clubhouse on your computer to share pins with your device.")
+                == CompanionServiceError.noControl.localizedDescription)
         #expect(await serviceErrorText { _ = try await service.clearFinishedQuick(project, clientCommandID: "2") }
-                == "Update Clubhouse on your computer to share its finished list with your device.")
+                == CompanionServiceError.noControl.localizedDescription)
         let request = CompanionHelperRequest(id: "h1", hostID: Harness.hostID, projectID: "project", kind: .start, requesterID: "agent",
                                              requesterName: "Agent", helperID: nil, helperName: "helper", requestedAt: nil, expiresAt: nil,
                                              summary: "Start", task: nil, dispose: nil)
         #expect(await serviceErrorText { try await service.answerHelperRequest(request, approve: true, force: false, clientCommandID: "3") }
-                == "Update Clubhouse on your computer to answer helper requests from your device.")
+                == CompanionServiceError.noControl.localizedDescription)
         #expect(await serviceErrorKind { _ = try await service.settings(for: target) } == .unavailable)
         #expect(await serviceErrorKind { _ = try await service.createOptions(for: project) } == .unavailable)
         let image = CompanionImageAttachment(bytes: .init(Data([1, 2, 3])), mimeType: "image/png", width: 1, height: 1)
         #expect(await serviceErrorText { _ = try await service.upload(image, target: target) }
-                == "This computer can't take images. Update Clubhouse on your computer.")
+                == "This computer can't take images.")
         #expect(await harness.transport.executed.isEmpty)
     }
 
@@ -342,7 +335,7 @@ import Testing
             _ = try harness.service.terminal(.agentPTY(harness.target))
             Issue.record("An agent terminal the desktop doesn't offer opened")
         } catch let error as CompanionServiceError {
-            #expect(error.errorDescription == CompanionTerminalAvailability.updateDesktop)
+            #expect(error.errorDescription == CompanionTerminalAvailability.notOffered)
         }
     }
 }

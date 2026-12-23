@@ -1042,7 +1042,7 @@ struct CompanionHomeView: View {
             }
             .labelStyle(.iconOnly).buttonStyle(.glassProminent).buttonBorderShape(.circle)
             .companionProminentLabel()
-            .disabled(!isVisible || isPushed || !scopedHosts.contains { $0.connection.canOperate && $0.canSpawn && !$0.projects.isEmpty })
+            .disabled(!isVisible || isPushed || !scopedHosts.contains { $0.connection.canOperate && $0.canControl && !$0.projects.isEmpty })
             .keyboardShortcut("n", modifiers: .command)
         }
     }
@@ -1090,7 +1090,7 @@ struct CompanionHomeView: View {
             } else {
                 // Notices get their own section and the card ground, so they're a rounded card like their
                 // neighbours. Sharing the summary/chip rows' section made them middle rows with square corners.
-                let linkErrorHosts = scopedHosts.filter { $0.canLinkProjects && $0.projectLinksError != nil }
+                let linkErrorHosts = scopedHosts.filter { $0.canControl && $0.projectLinksError != nil }
                 let updateHosts = scopedHosts.filter(\.hasAppUpdateAffordance)
                 if !linkErrorHosts.isEmpty || !updateHosts.isEmpty {
                     Section {

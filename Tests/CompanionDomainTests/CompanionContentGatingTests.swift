@@ -94,12 +94,12 @@ private let mediaRef = String(repeating: "b", count: 64) + ".png"
 
 @Suite @MainActor struct CompanionContentStoreTests {
     private let target = CompanionTarget(hostID: "studio", projectID: "p", agentID: "a")
-    private func store(rich: Bool, connection: CompanionConnection = .connected, canResolveLinks: Bool = true) -> (CompanionStore, ContentService) {
+    private func store(rich: Bool, connection: CompanionConnection = .connected, canControl: Bool = true) -> (CompanionStore, ContentService) {
         let service = ContentService()
         let store = CompanionStore(service: service)
         store.apply(.hosts([.init(id: "studio", name: "Studio Mac", endpoint: "studio.local", connection: connection, projects: [
             .init(id: "p", name: "P", agents: [.init(id: target, name: "A", subtitle: "", status: .working)])
-        ], richContentAvailable: rich, canResolveLinks: canResolveLinks)]))
+        ], richContentAvailable: rich, canControl: canControl)]))
         return (store, service)
     }
     private func message(_ body: () async throws -> Void) async -> String? {
@@ -107,7 +107,7 @@ private let mediaRef = String(repeating: "b", count: 64) + ".png"
     }
 
     @Test func thumbnailMetadataRefusalDoesNotFetchButAnOrdinaryTapStillDoes() async throws {
-        let (store, service) = store(rich: true, canResolveLinks: true)
+        let (store, service) = store(rich: true, canControl: true)
         service.resolvedSize = 768 * 1024
         let thumbnail = try await store.content(.file("large.html"), target: target, maximumFileBytes: 512 * 1024)
         #expect(thumbnail.tooLarge && thumbnail.text == nil)
@@ -117,7 +117,7 @@ private let mediaRef = String(repeating: "b", count: 64) + ".png"
     }
     @Test func unknownSizeThumbnailUsesBoundedServiceAndUnsupportedResolverNeverFetches() async throws {
         for resolves in [false, true] {
-            let (store, service) = store(rich: true, canResolveLinks: resolves)
+            let (store, service) = store(rich: true, canControl: resolves)
             if resolves {
                 _ = try await store.content(.file("small.html"), target: target, maximumFileBytes: 512 * 1024)
                 #expect(service.boundedLimits == [512 * 1024])
@@ -152,7 +152,7 @@ private let mediaRef = String(repeating: "b", count: 64) + ".png"
 
     @Test func deniedLocalLinksExplainTheRefusalWithoutResolvingOrReading() async {
         for rich in [false, true] {
-            let (store, service) = store(rich: rich, canResolveLinks: true)
+            let (store, service) = store(rich: rich, canControl: true)
             let roots = CompanionContentRoots(anyPath: !rich)
             let error = await message {
                 _ = try await store.content(.link("/outside-secret.md"), target: target, contentRoots: roots)
@@ -169,10 +169,10 @@ private let mediaRef = String(repeating: "b", count: 64) + ".png"
         #expect(service.fetched.isEmpty)
     }
 
-    @Test func missingLinkResolutionNeverFallsBackToAContentRead() async {
-        let (store, service) = store(rich: true, canResolveLinks: false)
+    @Test func withoutControlLinksNeverFallBackToAContentRead() async {
+        let (store, service) = store(rich: true, canControl: false)
         let error = await message { _ = try await store.content(.file("src/a.swift"), target: target) }
-        #expect(error == CompanionContentReference.linksNeedUpdate)
+        #expect(error == CompanionServiceError.noControl.localizedDescription)
         #expect(service.resolved.isEmpty && service.fetched.isEmpty)
     }
 

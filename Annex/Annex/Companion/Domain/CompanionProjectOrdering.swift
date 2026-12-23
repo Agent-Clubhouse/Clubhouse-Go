@@ -24,7 +24,7 @@ struct CompanionProjectEntry: Identifiable, Sendable, Equatable {
     }
     var isLinked: Bool { linkedMembers.count > 1 }
     var machineNames: String { members.map(\.host.name).joined(separator: " · ") }
-    var canSpawn: Bool { members.contains { $0.host.connection.canOperate && $0.host.canSpawn } }
+    var canSpawn: Bool { members.contains { $0.host.connection.canOperate && $0.host.canControl } }
     func label(for member: CompanionProjectMember) -> String {
         members.filter { $0.host.id == member.host.id }.count > 1 ? "\(member.host.name) · \(member.project.name)" : member.host.name
     }

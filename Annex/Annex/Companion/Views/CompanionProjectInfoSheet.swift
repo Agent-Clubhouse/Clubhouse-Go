@@ -63,7 +63,7 @@ private struct CompanionProjectInfoMemberSection: View {
 
     private var context: CompanionProjectInfoReadContext {
         .init(project: member.id, endpoint: member.host.endpoint, epoch: member.host.controlEpoch,
-              generation: store.createOptionsReadGeneration(for: member.id), canRead: member.host.connection.canOperate && member.host.canCreateDurable, attempt: attempt)
+              generation: store.createOptionsReadGeneration(for: member.id), canRead: member.host.connection.canOperate && member.host.canControl, attempt: attempt)
     }
 
     var body: some View {
@@ -130,7 +130,7 @@ struct CompanionProjectInfoRows: View {
                 Button("Try again", action: retry)
             } else if !member.host.connection.canOperate {
                 Text("Connect to this computer to read its project defaults.").foregroundStyle(Color(palette.secondaryLabel))
-            } else if !member.host.canCreateDurable {
+            } else if !member.host.canControl {
                 Text("This computer doesn't offer project defaults to the device.").foregroundStyle(Color(palette.secondaryLabel))
             } else if (member.project.path?.isEmpty ?? true), defaults?.access == nil, defaults?.mcpServers == nil {
                 Text("No project details were supplied by this computer.").foregroundStyle(Color(palette.secondaryLabel))

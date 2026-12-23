@@ -283,21 +283,10 @@ private func settingsJSON(sleeping: Bool, state: String? = nil, idle: String = "
 
 private actor DurableTransport: AnnexTransporting {
     private var continuation: AsyncThrowingStream<AnnexTransportEvent, Error>.Continuation?
-    let commands: [String]
-    let durable: Bool
-    let access: Bool
-    let managed: Bool
-    let context: Bool
+    let commands = ["agent.spawn", "agent.start", "agent.create", "agent.update"]
     private(set) var executed: [AnnexCommand] = []
     private(set) var reads: [String] = []
     var receipt: AnnexJSON = .null
-    init(durable: Bool, access: Bool = false, managed: Bool = false, context: Bool = false) {
-        self.managed = managed
-        self.context = context
-        self.durable = durable
-        self.access = access
-        commands = durable ? ["agent.spawn", "agent.start", "agent.create", "agent.update"] : ["agent.spawn", "agent.start"]
-    }
     func setReceipt(_ value: AnnexJSON) { receipt = value }
     func events() -> AsyncThrowingStream<AnnexTransportEvent, Error> {
         let pair = AsyncThrowingStream<AnnexTransportEvent, Error>.makeStream()
@@ -309,16 +298,9 @@ private actor DurableTransport: AnnexTransporting {
     func read(_ route: AnnexReadRoute) async throws -> AnnexJSON {
         switch route {
         case .capabilities:
-            var caps: [String: AnnexJSON] = ["version": .integer(1), "epoch": .string("epoch"), "controlAuth": .string("mtls-pinned-client"), "controlAvailable": .bool(true),
+            let caps: [String: AnnexJSON] = ["version": .integer(1), "epoch": .string("epoch"), "controlAuth": .string("mtls-pinned-client"), "client": .object(["version": .string("0.43.0")]), "controlAvailable": .bool(true),
                                              "idempotency": .object(["scope": .string("peer-and-epoch"), "maxEntries": .integer(256), "ttlMs": .integer(60000)]),
                                              "commands": .array(commands.map(AnnexJSON.string))]
-            if managed { caps["managedCreate"] = .object(["version": .integer(1)]) }
-            if context { caps["contextWindow"] = .object(["version": .integer(1)]) }
-            if access { caps["access"] = .object(["version": .integer(1)]) }
-            if durable {
-                caps["createOptions"] = .object(["version": .integer(1), "path": .string("/api/v1/mobile/projects/{projectId}/create-options")])
-                caps["agentSettings"] = .object(["version": .integer(1), "path": .string("/api/v1/mobile/agents/{agentId}/settings")])
-            }
             return .object(caps)
         case .projects: return .array([.object(["id": .string("p1"), "name": .string("Project")])])
         case .agents:
@@ -351,23 +333,11 @@ private actor DurableTransport: AnnexTransporting {
         return (service, store)
     }
 
-    @Test func olderDesktopsOfferQuickAgentsOnly() async throws {
-        let (service, store) = try await setup(DurableTransport(durable: false))
-        defer { store.stop() }
-        let host = try #require(store.hosts.first)
-        #expect(host.canSpawn && !host.canCreateDurable && !host.canEditSettings)
-        #expect(!store.canEditSettings(agent))
-        await #expect(throws: CompanionServiceError.self) { try await service.createOptions(for: project) }
-        let created = await store.create(.init(project: project, name: "brave-otter", color: "indigo", clientCommandID: "c1"))
-        #expect(!created)
-    }
-
-    @Test func currentDesktopsOfferDurableCreateAndSettings() async throws {
-        let transport = DurableTransport(durable: true)
+    @Test func durableAgentsCanBeCreatedAndTheirSettingsRead() async throws {
+        let transport = DurableTransport()
         let (service, store) = try await setup(transport)
         defer { store.stop() }
-        let host = try #require(store.hosts.first)
-        #expect(host.canCreateDurable && host.canEditSettings)
+        #expect(store.hosts.first?.canControl == true)
         #expect(store.agent(for: agent)?.isQuick == false && store.canEditSettings(agent))
         let options = try await service.createOptions(for: project)
         #expect(options.suggestedName == "brave-otter")
@@ -376,24 +346,11 @@ private actor DurableTransport: AnnexTransporting {
         #expect(await transport.reads == ["options:p1", "settings:durable_1"])
     }
 
-    @Test func managedCreationIsGatedWithoutChangingPlainCreation() async throws {
-        let transport = DurableTransport(durable: true)
-        let (service, store) = try await setup(transport)
-        defer { store.stop() }
-        #expect(store.hosts.first?.canCreateManaged == false)
-        let request = CompanionCreateRequest(project: project, name: "brave-otter", color: "indigo", managedSelection: .blank, clientCommandID: "m1")
-        #expect(await store.create(request) == false)
-        await #expect(throws: CompanionServiceError.self) { try await service.create(request) }
-        #expect(await transport.executed.isEmpty)
-        #expect(store.hosts.first?.canCreateDurable == true)
-    }
-
     @Test func managedCreateUsesSleepingReceiptAndOmitsPlainFields() async throws {
-        let transport = DurableTransport(durable: true, managed: true)
+        let transport = DurableTransport()
         await transport.setReceipt(try json(#"{"version":1,"commandId":"m1","epoch":"epoch","status":"completed","result":{"agentId":"durable_1","projectId":"p1","name":"brave-otter","branch":null,"worktreePath":null,"state":"sleeping","legacyDefaults":"not_copied"}}"#))
         let (_, store) = try await setup(transport)
         defer { store.stop() }
-        #expect(store.hosts.first?.canCreateManaged == true)
         let request = CompanionCreateRequest(project: project, name: "brave-otter", color: "indigo", access: .auto,
                                              useWorktree: false, mcpIDs: [], orchestrate: false, managedSelection: .template("user-lead"), clientCommandID: "m1")
         #expect(await store.create(request))
@@ -407,7 +364,7 @@ private actor DurableTransport: AnnexTransporting {
     }
 
     @Test func createOpensTheNewAgent() async throws {
-        let transport = DurableTransport(durable: true)
+        let transport = DurableTransport()
         await transport.setReceipt(try json(#"{"version":1,"commandId":"c1","epoch":"epoch","status":"completed","result":{"agentId":"durable_1","projectId":"p1","name":"brave-otter","branch":"brave-otter/standby","worktreePath":"/w","state":"creating"}}"#))
         let (_, store) = try await setup(transport)
         defer { store.stop() }
@@ -420,12 +377,11 @@ private actor DurableTransport: AnnexTransporting {
         #expect(sent == AnnexAgentCreate(projectID: "p1", name: "brave-otter", color: "teal", orchestrator: "claude-code", useWorktree: true, mcpIDs: ["ado"]))
     }
 
-    @Test func accessCapabilitySendsExactCreateAndNeverFallsBackToTheBoolean() async throws {
-        let transport = DurableTransport(durable: true, access: true)
+    @Test func accessSendsExactCreateAndNeverFallsBackToTheBoolean() async throws {
+        let transport = DurableTransport()
         await transport.setReceipt(try json(#"{"version":1,"commandId":"c1","epoch":"epoch","status":"completed","result":{"agentId":"durable_1","projectId":"p1","state":"creating"}}"#))
         let (service, store) = try await setup(transport)
         defer { store.stop(); service.remove(hostID: hostID) }
-        #expect(store.hosts.first?.canSetAccess == true)
         let request = CompanionCreateRequest(project: project, name: "brave-otter", color: "teal",
                                              access: .fullAccess, clientCommandID: "c1")
         #expect(await store.create(request))
@@ -435,34 +391,20 @@ private actor DurableTransport: AnnexTransporting {
         #expect(await transport.executed.count == 1)
     }
 
-    @Test func savedAccessNeedsTheCapabilityAndUpdateSendsOnlyItsExactLevel() async throws {
-        for enabled in [false, true] {
-            let transport = DurableTransport(durable: true, access: enabled)
-            let result = try json(settingsJSON(sleeping: true, options: false))
-            await transport.setReceipt(.object(["version": .integer(1), "commandId": .string("c1"), "epoch": .string("epoch"),
-                                               "status": .string("completed"), "result": result]))
-            let (service, store) = try await setup(transport)
-            defer { store.stop(); service.remove(hostID: hostID) }
-            if enabled {
-                _ = try await service.updateSettings(.init(access: .auto), target: agent, clientCommandID: "c1")
-                let command = try #require(await transport.executed.first)
-                guard case .update(let sent) = command.kind else { Issue.record("Expected update"); return }
-                #expect(sent.access == "auto")
-            } else {
-                await #expect(throws: CompanionServiceError.self) {
-                    try await service.updateSettings(.init(access: .auto), target: agent, clientCommandID: "c1")
-                }
-                await #expect(throws: CompanionServiceError.self) {
-                    try await service.create(.init(project: project, name: "n", color: "teal", access: .auto, clientCommandID: "c1"))
-                }
-                #expect(await transport.executed.isEmpty)
-            }
-        }
+    @Test func updateSendsOnlyTheExactAccessLevel() async throws {
+        let transport = DurableTransport()
+        await transport.setReceipt(.object(["version": .integer(1), "commandId": .string("c1"), "epoch": .string("epoch"),
+                                           "status": .string("completed"), "result": try json(settingsJSON(sleeping: true, options: false))]))
+        let (service, store) = try await setup(transport)
+        defer { store.stop(); service.remove(hostID: hostID) }
+        _ = try await service.updateSettings(.init(access: .auto), target: agent, clientCommandID: "c1")
+        let command = try #require(await transport.executed.first)
+        guard case .update(let sent) = command.kind else { Issue.record("Expected update"); return }
+        #expect(sent.access == "auto")
     }
 
-
     @Test func createRefusesAnInvalidWorktreeNameWithoutSending() async throws {
-        let transport = DurableTransport(durable: true)
+        let transport = DurableTransport()
         let (_, store) = try await setup(transport)
         defer { store.stop() }
         #expect(!(await store.create(.init(project: project, name: "brave otter", color: "indigo", useWorktree: true, clientCommandID: "c1"))))
@@ -470,7 +412,7 @@ private actor DurableTransport: AnnexTransporting {
     }
 
     @Test func refusedCreateShowsTheDesktopsReason() async throws {
-        let transport = DurableTransport(durable: true)
+        let transport = DurableTransport()
         await transport.setReceipt(try json(#"{"version":1,"commandId":"c1","epoch":"epoch","status":"rejected","error":{"code":"create_refused","message":"Branch brave-otter/standby already exists"}}"#))
         let (_, store) = try await setup(transport)
         defer { store.stop() }
@@ -480,7 +422,7 @@ private actor DurableTransport: AnnexTransporting {
     }
 
     @Test func updateSendsOnlyTheChangeAndReturnsSavedSettings() async throws {
-        let transport = DurableTransport(durable: true)
+        let transport = DurableTransport()
         let result = try json(settingsJSON(sleeping: true, idle: "60", options: false))
         await transport.setReceipt(.object(["version": .integer(1), "commandId": .string("x"), "epoch": .string("epoch"), "status": .string("completed"), "result": result]))
         let (_, store) = try await setup(transport)
@@ -493,7 +435,7 @@ private actor DurableTransport: AnnexTransporting {
     }
 
     @Test func runningAgentRefusalSaysToSleepIt() async throws {
-        let transport = DurableTransport(durable: true)
+        let transport = DurableTransport()
         await transport.setReceipt(try json(#"{"version":1,"epoch":"epoch","status":"rejected","error":{"code":"agent_running","message":"Sleep the agent to change these"}}"#))
         let (_, store) = try await setup(transport)
         defer { store.stop() }
@@ -547,23 +489,16 @@ private actor DurableTransport: AnnexTransporting {
 
 
 extension CompanionDurableAgentLiveTests {
-    @Test func managedCreationContextRequiresDeclaredCapabilityAndRetainsSavedEvidence() async throws {
-        for supported in [false, true] {
-            let transport = DurableTransport(durable: true, managed: true, context: supported)
-            let (service, store) = try await setup(transport)
-            defer { store.stop() }
-            await transport.setReceipt(try json(#"{"version":1,"commandId":"context-create","epoch":"epoch","status":"completed","result":{"agentId":"durable_1","projectId":"p1","state":"sleeping","contextWindow":{"savedDesired":"300000","launchRequested":null,"runtimeEffectiveTokens":null,"activation":"not_confirmed"}}}"#))
-            let request = CompanionCreateRequest(project: project, name: "brave-otter", color: "indigo", managedSelection: .blank,
-                contextWindow: .set("300000"), contextWindowChoice: .init(id: "300000", label: "300K"), clientCommandID: "context-create")
-            if supported {
-                #expect(await store.create(request))
-                #expect(store.justCreatedContext?.savedLabel == "300K")
-                let sent = try #require(await transport.executed.last)
-                #expect(try JSONDecoder().decode(AnnexJSON.self, from: sent.encoded())["contextWindow"] == .string("300000"))
-            } else {
-                await #expect(throws: CompanionServiceError.self) { try await service.create(request) }
-                #expect(await transport.executed.isEmpty)
-            }
-        }
+    @Test func managedCreationContextRetainsSavedEvidence() async throws {
+        let transport = DurableTransport()
+        let (_, store) = try await setup(transport)
+        defer { store.stop() }
+        await transport.setReceipt(try json(#"{"version":1,"commandId":"context-create","epoch":"epoch","status":"completed","result":{"agentId":"durable_1","projectId":"p1","state":"sleeping","contextWindow":{"savedDesired":"300000","launchRequested":null,"runtimeEffectiveTokens":null,"activation":"not_confirmed"}}}"#))
+        let request = CompanionCreateRequest(project: project, name: "brave-otter", color: "indigo", managedSelection: .blank,
+            contextWindow: .set("300000"), contextWindowChoice: .init(id: "300000", label: "300K"), clientCommandID: "context-create")
+        #expect(await store.create(request))
+        #expect(store.justCreatedContext?.savedLabel == "300K")
+        let sent = try #require(await transport.executed.last)
+        #expect(try JSONDecoder().decode(AnnexJSON.self, from: sent.encoded())["contextWindow"] == .string("300000"))
     }
 }

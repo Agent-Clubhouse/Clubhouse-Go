@@ -84,7 +84,7 @@ import Testing
             .init(id: "p", name: "Proj", agents: [
                 .init(id: .init(hostID: "h", projectID: "p", agentID: "a"), name: "Worker", subtitle: "Agent", status: .working)
             ])
-        ], richContentAvailable: true, canStatFiles: true)
+        ], richContentAvailable: true, canControl: true)
         let target = CompanionTarget(hostID: "h", projectID: "p", agentID: "a")
         store.apply(.hosts([host]))
         store.apply(.timeline(target, items: [], sequence: 1, reset: true, sessionID: "sess"))

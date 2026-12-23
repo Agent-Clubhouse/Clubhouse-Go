@@ -523,10 +523,10 @@ extension CompanionStore {
 
     /// A desktop's waiting grant requests, when it can take answers: unexpired ones whose agent is listed.
     func grantRequests(on host: CompanionHost, now: Date = Date()) -> [CompanionGrantRequest] {
-        guard host.canAnswerGrantRequests else { return [] }
+        guard host.canControl else { return [] }
         let listed = Set(host.allAgents.map(\.id))
         return host.grantRequests.filter {
-            listed.contains($0.agentTarget) && !$0.isExpired(at: now) && (!$0.isAppUpdate || host.canUpdateApp)
+            listed.contains($0.agentTarget) && !$0.isExpired(at: now)
         }
     }
 
@@ -540,7 +540,7 @@ extension CompanionStore {
 
     /// A desktop's waiting helper requests, when it can take answers: unexpired ones whose agent is listed.
     func helperRequests(on host: CompanionHost, now: Date = Date()) -> [CompanionHelperRequest] {
-        guard host.canAnswerHelperRequests else { return [] }
+        guard host.canControl else { return [] }
         let listed = Set(host.allAgents.map(\.id))
         return host.helperRequests.filter { request in
             listed.contains(request.agentTarget) && !request.isExpired(at: now)

@@ -191,7 +191,7 @@ import Testing
 
     private func reads(_ h: H) async -> [String] { await h.transport.readRoutes.map(\.name) }
 
-    @Test func aResumedConnectionReadsNothingAndKeepsWhatItShowed() async throws {
+    @Test func aResumedConnectionReadsOnlyHelperRequestsAndKeepsWhatItShowed() async throws {
         let h = try await start(); defer { h.stop() }
         await h.transport.enqueueRead("chatHistory", Self.answer(1...2, last: 2, delta: false))
         await h.store.load(h.target, force: true)
@@ -205,7 +205,8 @@ import Testing
         await h.service.reconnect(hostID: H.hostID)
         try await h.waitUntil { h.host?.connection == .connected && ids(h.store.conversation(for: h.target).items).count == 303 }
         #expect(await h.transport.resumePoints == [.init(epoch: "epoch", sequence: 101)])
-        #expect(await reads(h).count == before, "No capabilities, projects, agents or chat")
+        try await h.waitUntil { await reads(h).count > before }
+        #expect(Array(await reads(h).dropFirst(before)) == ["agentState"], "Only what Dispatcher helpers wait for: no capabilities, projects, agents or chat")
         #expect(h.host?.groupProjects != nil)
         // The next one continues from the end of this.
         await h.transport.resumeNextConnect(.init(epoch: "epoch", sinceSequence: 401, lastSequence: 401))
@@ -239,9 +240,9 @@ import Testing
         try await h.waitUntil { h.host?.connection == .connected }
         await h.transport.addCommands(["agent.spawn"])
         await h.transport.resumeRead("capabilities")
-        try await h.waitUntil { h.host?.canSpawn == true }
+        try await h.waitUntil { h.host?.canControl == true }
         let after = await reads(h).dropFirst(before)
-        #expect(Array(after) == ["capabilities"])
+        #expect(after.filter { $0 != "agentState" } == ["capabilities"])
     }
 
     /// An agent worked (3–10), stopped and woke (11) while the phone was away. The desktop forgets a stopped agent's events,
@@ -288,7 +289,7 @@ import Testing
         }
         #expect(ids(h.store.conversation(for: h.target).items) == messages(1...2))
         let after = await reads(h).dropFirst(before)
-        #expect(Array(after) == ["chatHistory"])
+        #expect(after.filter { $0 != "agentState" } == ["chatHistory"])
         #expect(await chatRoutes(h).last?.limit == 100)
     }
 
@@ -448,7 +449,7 @@ import Testing
     }
 
     /// The window ran out, and the socket with it: the new one continues from the last event applied.
-    @Test func aReturnAfterTheWindowContinuesWithoutReading() async throws {
+    @Test func aReturnAfterTheWindowContinuesWithoutReadingTheCatalogOrChat() async throws {
         let h = try await start(); defer { h.stop() }
         await h.transport.enqueueRead("chatHistory", Self.answer(1...2, last: 2, delta: false))
         await h.store.load(h.target, force: true)
@@ -461,7 +462,8 @@ import Testing
         try await h.waitUntil { h.host?.connection == .connected && ids(h.store.conversation(for: h.target).items) == messages(1...3) }
         #expect(await h.transport.resumePoints == [.init(epoch: "epoch", sequence: 100)])
         #expect(await h.transport.foregrounds == 0)
-        #expect(await reads(h).count == before)
+        try await h.waitUntil { await reads(h).count > before }
+        #expect(Array(await reads(h).dropFirst(before)) == ["agentState"])
     }
 
     // MARK: Size

@@ -357,7 +357,7 @@ import SwiftUI
     }
     func publish(to store: CompanionStore) {
         var hosts = CompanionPreviewService.hosts(now: Date(), dispatcher: true)
-        hosts[0].canEditDispatcherSettings = true
+        hosts[0].canControl = true
         hosts[0].dispatcherSettings = current
         store.apply(.hosts(hosts))
     }
@@ -389,7 +389,7 @@ private actor DispatcherDraftReceiptTransport: AnnexTransporting {
         switch route {
         case .capabilities:
             return .object([
-                "version": .integer(1), "epoch": .string("epoch"), "controlAuth": .string("mtls-pinned-client"),
+                "version": .integer(1), "epoch": .string("epoch"), "controlAuth": .string("mtls-pinned-client"), "client": .object(["version": .string("0.43.0")]),
                 "controlAvailable": .bool(true),
                 "commands": .array(["dispatcher.update", "dispatcher.setModels", "dispatcher.clearChat", "dispatcher.forgetEverything"].map(AnnexJSON.string)),
                 "idempotency": .object(["scope": .string("client"), "maxEntries": .integer(256), "ttlMs": .integer(60000)]),

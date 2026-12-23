@@ -22,22 +22,9 @@ private func presenceJSON(_ state: String = "working", machine: String = "remote
 @Suite struct CompanionDispatcherPresenceTests {
     @Test func pinnedCapabilityAndEmptySnapshotDecodeWithoutAddingCommands() throws {
         let caps = try ContractFixtures.body("capabilities.json").decode(AnnexCapabilities.self)
-        #expect(caps.supportsDispatcherPresence)
-        #expect(caps.dispatcher?.presence?.snapshotField == "dispatcherPresence")
-        #expect(caps.dispatcher?.presence?.event == "dispatcher:presence")
         let snapshot = try #require(try ContractFixtures.json("snapshot.json")["frame"]?["payload"])
         #expect(try snapshot["dispatcherPresence"]?.decode(CompanionDispatcherPresence.self).remotes.isEmpty == true)
         #expect(!caps.commands.contains("dispatcher.presence"))
-        guard case .object(var feature) = presenceFeature,
-              case .object(var raw) = try ContractFixtures.body("capabilities.json") else {
-            Issue.record("Expected object fixtures")
-            return
-        }
-        feature["presence"] = .object(["version": .integer(2), "snapshotField": .string("dispatcherPresence"), "event": .string("dispatcher:presence")])
-        raw["dispatcher"] = .object(feature)
-        #expect(try !AnnexJSON.object(raw).decode(AnnexCapabilities.self).supportsDispatcherPresence)
-        raw["dispatcher"] = .null
-        #expect(try !AnnexJSON.object(raw).decode(AnnexCapabilities.self).supportsDispatcherPresence)
     }
 
     @Test func onlyTheMachineAndItsLastSeenTimeAreRead() throws {
@@ -87,7 +74,7 @@ private func presenceJSON(_ state: String = "working", machine: String = "remote
         #expect(lastSeen() == CompanionLastSeen.date(presence: "2026-11-14T08:00:00.000Z"))
     }
 
-    @Test func unsupportedPresenceIsIgnoredAndAMalformedReportClearsTheOldOne() async throws {
+    @Test func presenceWithoutControlIsIgnoredAndAMalformedReportClearsTheOldOne() async throws {
         let h = try await LiveServiceHarness.start { await $0.setFeature("dispatcher", presenceFeature) }
         defer { h.stop() }
         await h.transport.emit(h.snapshotEvent(["dispatcherPresence": presenceJSON()]))
@@ -96,7 +83,7 @@ private func presenceJSON(_ state: String = "working", machine: String = "remote
         try await h.waitUntil { h.host?.dispatcherPresence == nil }
         await h.transport.emit(.message(.init(type: "dispatcher:presence", payload: presenceJSON())))
         try await h.waitUntil { h.host?.dispatcherPresence != nil }
-        await h.transport.setFeature("dispatcher", .null)
+        await h.transport.setControlAvailable(false)
         try await h.refreshCatalog()
         #expect(h.host?.dispatcherPresence == nil)
         await h.transport.emit(.message(.init(type: "dispatcher:presence", payload: presenceJSON("off"))))

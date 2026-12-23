@@ -35,8 +35,8 @@ import XCTest
         XCTAssertFalse(app.buttons["Mark inactive"].exists, "Pinned is never inactive")
         capture(app, "Linked group pinned through connected Laptop, Studio offline")
     }
-    func testMixedVersionGroupShowsDisabledSharedControlsAndExplains() {
-        let app = open(["--companion-preview-linked-state-mixed-version"])
+    func testUnsharedGroupShowsDisabledSharedControlsAndExplains() {
+        let app = open(["--companion-preview-linked-state-unshared"])
         openMenu(app, showing: app.buttons["Pin project"])
         XCTAssertFalse(app.buttons["Pin project"].isEnabled)
         XCTAssertFalse(app.buttons["Mark inactive"].isEnabled)

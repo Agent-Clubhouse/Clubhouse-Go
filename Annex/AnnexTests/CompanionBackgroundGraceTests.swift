@@ -66,7 +66,7 @@ private actor GraceIO: AnnexIO {
                                  "fingerprint": .string(AnnexPairingIdentity.fingerprint(publicKeyBase64: identity.publicKeyBase64))])
         case "capabilities":
             var document: [String: AnnexJSON] = [
-                "version": .integer(1), "epoch": .string("e"), "controlAuth": .string("mtls-pinned-client"),
+                "version": .integer(1), "epoch": .string("e"), "controlAuth": .string("mtls-pinned-client"), "client": .object(["version": .string("0.43.0")]),
                 "controlAvailable": .bool(true), "commands": .array([]),
                 "idempotency": .object(["scope": .string("client"), "maxEntries": .integer(16), "ttlMs": .integer(60000)])]
             if offersLease { document["backgroundLease"] = .object(["version": .integer(1)]) }

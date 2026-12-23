@@ -503,7 +503,7 @@ import Testing
         try await retain("coverage/disconnected-dispatcher", h)
     }
 
-    @Test func revokedSettingsCapabilityCannotReuseAPreviouslyValidReset() async throws {
+    @Test func revokedControlCannotReuseAPreviouslyValidReset() async throws {
         let h = try await start(.v2); defer { h.stop() }
         await h.store.askDispatcherReset(.clearChat, hostID: target.hostID)
         let held = try #require(h.store.dispatcherResetPrompt)
@@ -511,18 +511,15 @@ import Testing
         _ = try await h.service.updateDispatcher(.init(behavior: "light"), hostID: target.hostID, clientCommandID: "capable-before-revocation")
         let sent = await h.transport.executed.map(\.commandID)
         #expect(sent.count == 1)
-        guard case .object(var feature)? = try ContractFixtures.body("capabilities.json")["dispatcher"] else { throw CancellationError() }
-        feature["enabled"] = .bool(true); feature["flagOn"] = .bool(true)
-        feature.removeValue(forKey: "settings")
-        await h.transport.setFeature("dispatcher", .object(feature))
+        await h.transport.setControlAvailable(false)
         try await h.refreshCatalog()
-        #expect(h.host?.canEditDispatcherSettings == false)
-        #expect(await serviceErrorText { _ = try await h.service.dispatcherSettings(hostID: target.hostID) } == CompanionDispatcherSettings.updateDesktop)
-        #expect(await serviceErrorText { _ = try await h.service.updateDispatcher(.init(behavior: "thorough"), hostID: target.hostID, clientCommandID: "blocked-update") } == CompanionDispatcherSettings.updateDesktop)
-        #expect(await serviceErrorText { _ = try await h.service.setDispatcherModels(.byHand(true), hostID: target.hostID, clientCommandID: "blocked-models") } == CompanionDispatcherSettings.updateDesktop)
-        #expect(await serviceErrorText { _ = try await h.service.resetDispatcher(held, clientCommandID: "blocked-reset") } == CompanionDispatcherSettings.updateDesktop)
+        #expect(h.host?.canControl == false)
+        #expect(await serviceErrorText { _ = try await h.service.dispatcherSettings(hostID: target.hostID) } == CompanionServiceError.noControl.localizedDescription)
+        #expect(await serviceErrorText { _ = try await h.service.updateDispatcher(.init(behavior: "thorough"), hostID: target.hostID, clientCommandID: "blocked-update") } == CompanionServiceError.noControl.localizedDescription)
+        #expect(await serviceErrorText { _ = try await h.service.setDispatcherModels(.byHand(true), hostID: target.hostID, clientCommandID: "blocked-models") } == CompanionServiceError.noControl.localizedDescription)
+        #expect(await serviceErrorText { _ = try await h.service.resetDispatcher(held, clientCommandID: "blocked-reset") } == CompanionServiceError.noControl.localizedDescription)
         await h.store.confirmDispatcherReset(held)
-        #expect(h.store.notices[.dispatcherReset(hostID: target.hostID)] == CompanionDispatcherSettings.updateDesktop)
+        #expect(h.store.notices[.dispatcherReset(hostID: target.hostID)] == CompanionDispatcherSettings.unavailable)
         #expect(!h.store.dispatcherResetting.contains(target.hostID) && !h.store.pendingCommands.contains(target))
         #expect(await h.transport.executed.map(\.commandID) == sent)
         try await retain("coverage/revoked-settings-capability", h)

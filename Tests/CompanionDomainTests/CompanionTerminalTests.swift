@@ -226,7 +226,7 @@ private func host(terminal: CompanionTerminalSupport?, connection: CompanionConn
 
 @Test func liveServiceAdvertisesTerminalsOnlyWithTheCapability() throws {
     func caps(_ block: String) throws -> AnnexCapabilities {
-        try JSONDecoder().decode(AnnexCapabilities.self, from: Data(#"{"version":1,"epoch":"e","controlAuth":"mtls-pinned-client","controlAvailable":true,"commands":[],"idempotency":{"scope":"s","maxEntries":1,"ttlMs":1}\#(block)}"#.utf8))
+        try JSONDecoder().decode(AnnexCapabilities.self, from: Data(#"{"version":1,"epoch":"e","controlAuth":"mtls-pinned-client","client":{"version":"0.43.0"},"controlAvailable":true,"commands":[],"idempotency":{"scope":"s","maxEntries":1,"ttlMs":1}\#(block)}"#.utf8))
     }
     #expect(CompanionLiveService.terminalSupport(try caps("")) == nil)
     #expect(CompanionLiveService.terminalSupport(nil) == nil)
@@ -1087,7 +1087,7 @@ private let unreachable = CompanionTerminalSession.State.failed("The computer co
     await transport.setFailReattachSend(true)
     try await dropAndRestore(session, transport)
     try await waitUntil("the retriable failure") { session.state == unreachable }
-    #expect(session.state != .failed(CompanionTerminalAvailability.updateDesktop), "A flap isn't \"update the desktop\"")
+    #expect(session.state != .failed(CompanionTerminalAvailability.notOffered), "A flap isn't \"update the desktop\"")
     await transport.setFailReattachSend(false)
     session.restart()
     try await waitUntil("the reattach") { await transport.sent.contains(where: isReattach) }

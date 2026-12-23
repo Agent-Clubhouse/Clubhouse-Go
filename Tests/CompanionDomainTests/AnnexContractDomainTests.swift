@@ -154,9 +154,7 @@ final class ContractTransport: AnnexTransporting, @unchecked Sendable {
         #expect(app.agents.first { $0.id.agentID == "durable_term" }?.runsInTerminal == true)
 
         // Capability-gated features, from the desktop's capabilities.
-        #expect(host.canSpawn && host.canCreateDurable && host.canEditSettings && host.canAnswerHelperRequests)
-        #expect(host.canSyncProjectState && host.canSyncFinishedQuick && host.canRevokeSession && host.canAnswerPersistentApprovals)
-        #expect(host.richContentAvailable == true && host.attachments?.maxCount == 10 && host.terminal != nil && host.canOrchestrate)
+        #expect(host.richContentAvailable == true && host.attachments?.maxCount == 10 && host.terminal != nil && host.canControl)
 
         // Helper requests, both kinds.
         #expect(host.helperRequests.map(\.kind) == [.start, .dispose])

@@ -12,16 +12,9 @@ nonisolated struct CompanionHostMetadata: Equatable, Sendable {
     var hasLoadedCatalog: Bool
     var theme: CompanionDesktopTheme?
     var richContentAvailable: Bool?
-    var canStatFiles: Bool
+    var canControl: Bool
     var contentPermissionScope: String?
     var attachments: CompanionAttachmentLimits?
-    var canAnswerPersistentApprovals: Bool
-    var canEditSettings: Bool
-    var canEditDispatcherSettings: Bool
-    var canStopAgents: Bool
-    var canSetContextWindow: Bool
-    var canUpdateApp: Bool
-    var canAnswerGrantRequests: Bool
     var terminal: CompanionTerminalSupport?
     var dispatcherProjectID: String?
     var dispatcherAgentID: CompanionTarget?
@@ -38,16 +31,9 @@ nonisolated struct CompanionHostMetadata: Equatable, Sendable {
         hasLoadedCatalog = host.hasLoadedCatalog
         theme = host.theme
         richContentAvailable = host.richContentAvailable
-        canStatFiles = host.canStatFiles
+        canControl = host.canControl
         contentPermissionScope = host.contentPermissionScope
         attachments = host.attachments
-        canAnswerPersistentApprovals = host.canAnswerPersistentApprovals
-        canEditSettings = host.canEditSettings
-        canEditDispatcherSettings = host.canEditDispatcherSettings
-        canStopAgents = host.canStopAgents
-        canSetContextWindow = host.canSetContextWindow
-        canUpdateApp = host.canUpdateApp
-        canAnswerGrantRequests = host.canAnswerGrantRequests
         terminal = host.terminal
         dispatcherProjectID = host.dispatcher?.projectID
         dispatcherAgentID = host.dispatcher?.agent?.id
@@ -223,7 +209,7 @@ private nonisolated struct CompanionSenderDirectoryFingerprint: Equatable, Senda
     }
 
     private static func makeRawGrantRequests(target: CompanionTarget, host: CompanionHost?, agentPresent: Bool) -> [CompanionGrantRequest] {
-        guard let host, host.connection.canOperate, host.canAnswerGrantRequests, agentPresent else { return [] }
-        return host.grantRequests.filter { $0.agentTarget == target && (!$0.isAppUpdate || host.canUpdateApp) }
+        guard let host, host.connection.canOperate, host.canControl, agentPresent else { return [] }
+        return host.grantRequests.filter { $0.agentTarget == target }
     }
 }

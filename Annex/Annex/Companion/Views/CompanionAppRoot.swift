@@ -1078,7 +1078,7 @@ struct CompanionDesktopConnectionActions: View {
             } label: {
                 CompanionSettingsRowLabel("Retry", symbol: "arrow.clockwise", tone: .accent)
             }.accessibilityIdentifier("desktop-connection-retry")
-            if isSessionOnly, host.canRevokeSession {
+            if isSessionOnly, host.canControl {
                 Button(role: .destructive) {
                     CompanionUIActions.record(.revokeSession, on: .desktopSettings)
                     endSession()

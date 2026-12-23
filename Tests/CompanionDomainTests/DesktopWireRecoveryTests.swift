@@ -59,7 +59,7 @@ private actor RecoveryIO: AnnexIO {
     func setRead(_ name: String, _ value: AnnexJSON) { reads[name] = value }
     func setCapability(_ name: String, _ value: AnnexJSON) { extraCapabilities[name] = value }
     private var capabilities: AnnexJSON {
-        var fields: [String: AnnexJSON] = ["version": .integer(1), "epoch": .string("epoch"), "controlAuth": .string("mtls-pinned-client"), "controlAvailable": .bool(true), "commands": .array([]), "idempotency": .object(["scope": .string("peer-and-epoch"), "maxEntries": .integer(2048), "ttlMs": .integer(3600000)])]
+        var fields: [String: AnnexJSON] = ["version": .integer(1), "epoch": .string("epoch"), "controlAuth": .string("mtls-pinned-client"), "client": .object(["version": .string("0.43.0")]), "controlAvailable": .bool(true), "commands": .array([]), "idempotency": .object(["scope": .string("peer-and-epoch"), "maxEntries": .integer(2048), "ttlMs": .integer(3600000)])]
         fields.merge(extraCapabilities) { _, new in new }
         return .object(fields)
     }

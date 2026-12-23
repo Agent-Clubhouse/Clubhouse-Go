@@ -29,26 +29,6 @@ import Testing
         #expect(update.request?.version == review.version && review.workingAgents.map(\.name) == ["planner"])
     }
 
-    @Test func theFeatureNeedsTheCapabilityAndCommandsNotJustSnapshotData() throws {
-        let body = try #require(AnnexContract.json("capabilities.json")["response"]?["body"])
-        #expect(try body.decode(AnnexCapabilities.self).supportsAppUpdate)
-        #expect(try body.decode(AnnexCapabilities.self).supportsAppUpdateCheck)
-        guard case .object(var fields) = body else { return }
-        fields["appUpdate"] = nil
-        #expect(try !AnnexJSON.object(fields).decode(AnnexCapabilities.self).supportsAppUpdate)
-        fields["appUpdate"] = .object(["version": .string("1")])
-        #expect(try !AnnexJSON.object(fields).decode(AnnexCapabilities.self).supportsAppUpdate)
-        fields["appUpdate"] = body["appUpdate"]
-        if case .object(var update)? = fields["appUpdate"] {
-            update["commands"] = .array([.string("app.update.request"), .string("app.update.cancel")])
-            fields["appUpdate"] = .object(update)
-            #expect(try AnnexJSON.object(fields).decode(AnnexCapabilities.self).supportsAppUpdate)
-            #expect(try !AnnexJSON.object(fields).decode(AnnexCapabilities.self).supportsAppUpdateCheck)
-        }
-        fields["commands"] = .array([.string("grant.answer")])
-        #expect(try !AnnexJSON.object(fields).decode(AnnexCapabilities.self).supportsAppUpdate)
-    }
-
     @Test func everyUpdateCommandAndRefusalPassesThroughTheRealTransport() async throws {
         let caps = try #require(AnnexContract.json("capabilities.json")["response"])
         var codes: Set<String> = []

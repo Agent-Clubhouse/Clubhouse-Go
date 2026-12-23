@@ -48,11 +48,11 @@ import ClubhouseTransport
         await menu.setPinned(true)
         XCTAssertEqual(service.targets, [.init(hostID: "synthetic-host-1", projectID: "project-0")], "The captured menu resolves the current connected receiver")
 
-        hosts[1].canSyncLinkedProjectState = false
+        hosts[1].canControl = false
         store.apply(.hosts(hosts))
         await menu.setInactive(true)
         XCTAssertEqual(service.targets.count, 1, "A captured enabled menu cannot bypass revoked capability")
-        hosts[1].canSyncLinkedProjectState = true
+        hosts[1].canControl = true
         hosts[1].projectState?["project-0"]?.linked = false
         store.apply(.hosts(hosts))
         await menu.setPinned(false)

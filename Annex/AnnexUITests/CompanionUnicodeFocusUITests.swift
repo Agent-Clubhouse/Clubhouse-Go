@@ -288,14 +288,18 @@ import XCTest
         XCTAssertTrue(name.waitForNonExistence(timeout: 5))
     }
 
-    func testQuickAgentAutofocusReactivationRotationAndSubmitPreserveUnicodeBytes() {
-        let app = launchApp(["--companion-preview", "--companion-preview-unicode-focus", "--companion-preview-unicode-quick"],
+    func testQuickAgentReactivationRotationAndSubmitPreserveUnicodeBytes() {
+        let app = launchApp(["--companion-preview", "--companion-preview-unicode-focus"],
             environment: ["COMPANION_UNICODE_EXPECTED": Self.draft + "q"], attempts: 1)
         let newAgent = app.navigationBars.buttons["New agent"]
         XCTAssertTrue(newAgent.waitForExistence(timeout: 10))
         newAgent.tap()
+        let kind = app.segmentedControls["new-agent-kind"]
+        XCTAssertTrue(kind.waitForExistence(timeout: 10))
+        kind.buttons["Quick"].tap()
         let prompt = app.descendants(matching: .any).matching(identifier: "Agent task").firstMatch
         XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+        prompt.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         prompt.typeText(Self.draft)
         requireBytes(prompt, Self.draft)

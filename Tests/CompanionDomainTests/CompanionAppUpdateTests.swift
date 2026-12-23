@@ -9,8 +9,7 @@ private actor UpdateDesktop: AnnexTransporting {
     var lostReply = false
     var receiptFailure: String?
     var beforeReceipt: AnnexJSON?
-    var supportsUpdate = true
-    var supportsCheck = true
+    var controlAvailable = true
     var dispatcherEnabled = true
     var checkResult: AnnexJSON?
     var sent: [AnnexCommand] = []
@@ -44,11 +43,7 @@ private actor UpdateDesktop: AnnexTransporting {
             capabilityReads += 1
             guard case .object(var value) = try ContractFixtures.body("capabilities.json") else { throw AnnexTransportError.malformedResponse }
             value["epoch"] = .string(epoch)
-            if !supportsUpdate { value["appUpdate"] = nil }
-            if !supportsCheck, case .object(var feature)? = value["appUpdate"] {
-                feature["commands"] = .array([.string("app.update.request"), .string("app.update.cancel")])
-                value["appUpdate"] = .object(feature)
-            }
+            value["controlAvailable"] = .bool(controlAvailable)
             return .object(value)
         case .projects: return .array([])
         default: throw AnnexTransportError.unsupportedCapability("fixture")
@@ -96,7 +91,6 @@ private actor UpdateDesktop: AnnexTransporting {
         }
     }
     func setLostReply(_ value: Bool) { lostReply = value }
-    func setSupportsCheck(_ value: Bool) { supportsCheck = value }
     func setDispatcherEnabled(_ value: Bool) { dispatcherEnabled = value }
     func setCheckResult(_ value: AnnexJSON) { checkResult = value }
     func checkFrame(_ index: Int) throws {
@@ -118,7 +112,7 @@ private actor UpdateDesktop: AnnexTransporting {
     func omitSnapshotEpoch() { includesSnapshotEpoch = false }
     func setFailure(_ value: String?) { receiptFailure = value }
     func setBeforeReceipt(_ value: AnnexJSON) { beforeReceipt = value }
-    func withdrawUpdateCapability() { supportsUpdate = false }
+    func withdrawControl() { controlAvailable = false }
     func restart(version: String) {
         epoch = "new-epoch"
         latestSeq = 0
@@ -261,9 +255,8 @@ private actor UpdateDesktop: AnnexTransporting {
         #expect((h.host?.snapshotTruncationNotice != nil) == (omission == "truncated"))
     }
 
-    private func connect(iconStore: CompanionIconStore = .shared, supportsCheck: Bool = true) async throws -> (CompanionLiveService, CompanionStore, UpdateDesktop) {
+    private func connect(iconStore: CompanionIconStore = .shared) async throws -> (CompanionLiveService, CompanionStore, UpdateDesktop) {
         let desktop = try UpdateDesktop()
-        await desktop.setSupportsCheck(supportsCheck)
         let service = CompanionLiveService(iconStore: iconStore)
         let store = CompanionStore(service: service)
         store.start()
@@ -271,7 +264,7 @@ private actor UpdateDesktop: AnnexTransporting {
                                        verifiedCertificatePin: AnnexCertificatePin(sha256: String(repeating: "ab", count: 32)))
         await service.register(.init(host: host, alias: "Studio Mac", transport: desktop))
         // Capabilities apply before the catalog refresh finishes; wait for the connection too.
-        try await waitUntil { store.hosts.first?.canUpdateApp == true && store.hosts.first?.appUpdate != nil && store.hosts.first?.connection == .connected }
+        try await waitUntil { store.hosts.first?.canControl == true && store.hosts.first?.appUpdate != nil && store.hosts.first?.connection == .connected }
         return (service, store, desktop)
     }
 
@@ -370,19 +363,6 @@ private actor UpdateDesktop: AnnexTransporting {
         #expect(await desktop.sent.count == 3)
     }
 
-    @Test func anOlderDesktopCannotCheckAndShutdownDisablesTheCheckCapability() async throws {
-        let (service, store, desktop) = try await connect(supportsCheck: false)
-        defer { service.remove(hostID: Self.id) }
-        #expect(store.hosts.first?.canUpdateApp == true && store.hosts.first?.canCheckAppUpdate == false)
-        await store.checkAppUpdate(hostID: Self.id)
-        // Observe the synchronous refusal before another actor hop admits host publications.
-        #expect(store.notices[.appUpdateCheck(hostID: Self.id)]?.contains("cannot check") == true)
-        #expect(await desktop.sent.isEmpty)
-        store.shutdown()
-        #expect(store.hosts.first?.canCheckAppUpdate == false)
-        #expect(!store.notices.contains { if case .appUpdateCheck = $0 { true } else { false } } && store.appUpdateChecksInFlight.isEmpty)
-    }
-
     @Test func checkDoesNotReplayAfterReconnectAndANewEpochRetiresItsLostReply() async throws {
         let (service, store, desktop) = try await connect()
         defer { store.stop(); service.remove(hostID: Self.id) }
@@ -457,7 +437,7 @@ private actor UpdateDesktop: AnnexTransporting {
 
     @Test func inlineApprovalCorrelatesRequestVersionAndEpochInsteadOfSelectingAnUnrelatedGrant() throws {
         var host = CompanionHost(id: "desktop", name: "Desktop", endpoint: "local", connection: .connected, projects: [])
-        host.canUpdateApp = true
+        host.canControl = true
         host.controlEpoch = "epoch"
         host.appUpdate = try #require(ContractFixtures.json("snapshot-app-update-approval.json")["appUpdate"]).decode(AnnexAppUpdate.self)
         let rows = try #require(ContractFixtures.json("snapshot-app-update-approval.json")["grantRequest"])
@@ -562,7 +542,7 @@ private actor UpdateDesktop: AnnexTransporting {
         var events = service.events().makeAsyncIterator()
         guard case .hosts(let initial) = await events.next() else { Issue.record("Missing preview hosts"); return }
         let host = try #require(initial.first)
-        #expect(host.canUpdateApp && host.appUpdate?.canRequest == true)
+        #expect(host.canControl && host.appUpdate?.canRequest == true)
         try await service.requestAppUpdate(hostID: host.id, clientCommandID: "preview-request")
         guard case .hosts(let pending) = await events.next() else { Issue.record("Missing preview approval"); return }
         let request = try #require(pending.first?.grantRequests.first)
@@ -614,15 +594,15 @@ private actor UpdateDesktop: AnnexTransporting {
         #expect(store.hosts.first?.appUpdate?.request?.version == "1.1.0")
     }
 
-    @Test func withdrawingTheCapabilityHidesUpdateApprovalsAndBlocksCommands() async throws {
+    @Test func withdrawingControlHidesUpdateApprovalsAndBlocksCommands() async throws {
         let (service, store, desktop) = try await connect()
         defer { store.stop(); service.remove(hostID: Self.id) }
         try await desktop.openApproval()
         try await waitUntil { store.hosts.first?.grantRequests.count == 1 }
         let request = try #require(store.hosts.first?.grantRequests.first)
-        await desktop.withdrawUpdateCapability()
+        await desktop.withdrawControl()
         await service.reconnect(hostID: Self.id)
-        try await waitUntil { store.hosts.first?.canUpdateApp == false }
+        try await waitUntil { store.hosts.first?.canControl == false }
         #expect(store.attentionItems().compactMap(\.grantRequest).isEmpty)
         #expect(!store.canAnswer(request))
         await store.answer(request, with: .allowOnce, updateMode: .now)
@@ -686,7 +666,6 @@ private actor UpdateDesktop: AnnexTransporting {
         var events = service.events().makeAsyncIterator()
         guard case .hosts(let stopped) = await events.next() else { Issue.record("Missing shutdown hosts"); return }
         #expect(stopped.first?.appUpdate == nil && stopped.first?.controlEpoch == nil)
-        #expect(stopped.first?.canUpdateApp == false)
     }
 
     @Test(arguments: [false, true])
@@ -977,11 +956,11 @@ private actor UpdateDesktop: AnnexTransporting {
             for notice in store.attentionDecisionNotices { store.dismissDecisionNotice(notice) }
         }
         var host = original
-        host.canUpdateApp = false
+        host.canControl = false
         store.apply(.hosts([host]))
         await perform()
         let capabilityNotice = try #require(store.attentionDecisionNotices.first)
-        host.canUpdateApp = true
+        host.canControl = true
         host.appUpdate = nil
         store.apply(.hosts([host]))
         await perform()

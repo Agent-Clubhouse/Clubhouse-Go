@@ -86,7 +86,7 @@ private actor LiveTestTransport: AnnexTransporting {
     func read(_ route: AnnexReadRoute) async throws -> AnnexJSON {
         switch route {
         case .capabilities:
-            return .object(["version": .integer(1), "epoch": .string("epoch"), "controlAuth": .string("mtls-pinned-client"),
+            return .object(["version": .integer(1), "epoch": .string("epoch"), "controlAuth": .string("mtls-pinned-client"), "client": .object(["version": .string("0.43.0")]),
                             "controlAvailable": .bool(true), "idempotency": .object(["scope": .string("client"), "maxEntries": .integer(256), "ttlMs": .integer(60000)]),
                             "commands": .array([.string("chat.send"), .string("agent.start")] + (helperRequests ? [.string("helper.approve"), .string("helper.decline")] : [])
                                                + (finishedQuick ? [.string("quick.dismiss"), .string("quick.clear")] : [])),
@@ -220,7 +220,7 @@ private actor LiveTestTransport: AnnexTransporting {
         }
         // Not migrated yet: the field is absent, so the phone keeps its own list.
         await transport.emit(snapshot(nil))
-        try await waitUntil { store.hosts.first?.canSyncFinishedQuick == true && store.hosts.first?.projects.isEmpty == false }
+        try await waitUntil { store.hosts.first?.canControl == true && store.hosts.first?.projects.isEmpty == false }
         #expect(!store.sharesFinished(project))
 
         await transport.emit(snapshot([entry("q2", at: 1_800_000_060_000), entry("q1", at: 1_800_000_000_000)]))
@@ -241,7 +241,7 @@ private actor LiveTestTransport: AnnexTransporting {
         let (service, store) = try await setup(transport)
         defer { store.stop(); service.remove(hostID: target.hostID) }
         try await waitUntil { store.hosts.first?.connection == .connected }
-        #expect(store.hosts.first?.canAnswerHelperRequests == true)
+        #expect(store.hosts.first?.canControl == true)
         let request: AnnexJSON = .object(["requestId": .string("hdispose_1"), "kind": .string("dispose"), "projectId": .string("project"),
             "requester": .object(["agentId": .string("agent"), "name": .string("Agent")]), "helper": .object(["agentId": .string("agent"), "name": .string("Agent")]),
             "requestedAt": .string("2026-10-26T10:00:00.000Z"), "summary": .string("Agent asked to dispose this helper. 1 uncommitted file."),

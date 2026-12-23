@@ -1,8 +1,7 @@
 import SwiftUI
 
-/// The desktop's New agent page: Durable (the default where the desktop supports it) or Quick.
+/// The desktop's New agent page: Durable (the default) or Quick.
 /// Quick is task first: what the agent should do, with project, desktop and options as chips under it.
-/// Older desktops can only start quick agents, so the sheet is "New quick agent" there.
 struct CompanionSpawnSheet: View {
     enum Kind: Hashable { case durable, quick }
     @Bindable var store: CompanionStore
@@ -29,7 +28,6 @@ struct CompanionSpawnSheet: View {
     @State private var kind: Kind = .durable
     @State private var durable = DurableForm()
     @State private var optionsRetry = 0
-    @FocusState private var promptFocused: Bool
 
     #if DEBUG
     /// Hosted tests drive the mounted sheet without depending on SwiftUI's private AX tree.
@@ -67,10 +65,10 @@ struct CompanionSpawnSheet: View {
             formContent
             .companionBackground()
             .tint(Color(palette.tint))
-            .navigationTitle(supportsDurable ? "New agent" : "New quick agent")
+            .navigationTitle("New agent")
             .navigationBarTitleDisplayMode(.inline)
             .companionSheetChrome(kind: .editing, dismissDisabled: store.spawnInProgress || store.createInProgress,
-                                  confirm: effectiveKind == .durable ? .init(title: "Create", enabled: !createDisabled,
+                                  confirm: kind == .durable ? .init(title: "Create", enabled: !createDisabled,
                                       busy: store.createInProgress, busyLabel: "Creating agent", identifier: "new-agent-create", hint: createAccessibilityHint, commandReturn: true,
                                       action: createDurableAgent) : nil)
             .interactiveDismissDisabled(store.spawnInProgress || store.createInProgress || !prompt.isEmpty)
@@ -106,10 +104,8 @@ struct CompanionSpawnSheet: View {
             selectEntry(initialProject)
             if store.uncertainSpawnRequest == nil { store.dismissNotice(.spawn) }
             if store.uncertainCreateRequest == nil { store.dismissNotice(.create) }
-            kind = supportsDurable ? .durable : .quick
-            promptFocused = kind == .quick
         }
-        .task(id: OptionsReadID(project: durableProject, retry: optionsRetry)) { [project = durableProject] in
+        .task(id: OptionsReadID(project: project, canControl: selectedHost?.canControl == true, retry: optionsRetry)) { [project] in
             await loadOptions(for: project)
         }
         .onChange(of: store.projectEntries) { reconcileSelection($1) }
@@ -125,7 +121,7 @@ struct CompanionSpawnSheet: View {
                 Section("Computer") { machinePicker }
             }
             .scrollContentBackground(.hidden)
-        } else if effectiveKind == .durable { durableForm } else { quickForm }
+        } else if kind == .durable { durableForm } else { quickForm }
     }
 
     private func reconcileSelection(_ entries: [CompanionProjectEntry]) {
@@ -152,9 +148,9 @@ struct CompanionSpawnSheet: View {
     private var quickForm: some View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    if supportsDurable { kindPicker }
+                    kindPicker
                     TextField("What should this agent accomplish?", text: $prompt, axis: .vertical)
-                        .lineLimit(6...12).font(.title3).focused($promptFocused).accessibilityLabel("Agent task")
+                        .lineLimit(6...12).font(.title3).accessibilityLabel("Agent task")
                         .padding(16)
                         .background(Color(palette.card), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
                     chips
@@ -284,7 +280,7 @@ struct CompanionSpawnSheet: View {
             ForEach(selectedEntry?.members ?? []) { member in
                 Text((selectedEntry?.label(for: member) ?? member.host.name) + (member.host.connection.canOperate ? "" : " · Offline"))
                     .tag(Optional(member.id))
-                    .disabled(!member.host.connection.canOperate || !member.host.canSpawn)
+                    .disabled(!member.host.connection.canOperate || !member.host.canControl)
             }
         }
         .accessibilityIdentifier("spawn-machine-picker")
@@ -316,7 +312,7 @@ struct CompanionSpawnSheet: View {
             .frame(maxWidth: .infinity)
         }
         .buttonStyle(.glassProminent).companionProminentLabel().controlSize(.large)
-        .disabled(invalidQuickSelection || store.spawnInProgress || store.uncertainSpawnRequest != nil || selectedHost?.connection.canOperate != true || selectedHost?.canSpawn != true || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        .disabled(invalidQuickSelection || store.spawnInProgress || store.uncertainSpawnRequest != nil || selectedHost?.connection.canOperate != true || selectedHost?.canControl != true || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         .keyboardShortcut(.return, modifiers: .command)
     }
 
@@ -360,9 +356,9 @@ struct CompanionSpawnSheet: View {
         /// Off leaves it to the default, so only on is sent.
         var orchestrate = false
 
-        mutating func reset(to options: CompanionCreateOptions, supportsManaged: Bool = false) {
+        mutating func reset(to options: CompanionCreateOptions) {
             self.options = options
-            managedOn = supportsManaged && options.managed?.defaultOn == true
+            managedOn = options.managed?.defaultOn == true
             managedSelection = nil
             managedOrchestratorOverride = nil
             managedModelOverride = nil
@@ -414,35 +410,30 @@ struct CompanionSpawnSheet: View {
         }
     }
 
-    private var supportsDurable: Bool {
-        selectedHost?.canCreateDurable ?? (selectedEntry?.members.contains { $0.host.canCreateDurable } == true)
-    }
-    private var effectiveKind: Kind { supportsDurable ? kind : .quick }
-    /// The project to read create options for, while the durable form is offered.
-    private var durableProject: CompanionProjectTarget? { supportsDurable ? project : nil }
 
     private struct OptionsReadID: Equatable {
         let project: CompanionProjectTarget?
+        let canControl: Bool
         let retry: Int
     }
 
     private func loadOptions(for project: CompanionProjectTarget?) async {
-        guard !Task.isCancelled, durableProject == project else { return }
+        guard !Task.isCancelled, self.project == project else { return }
         guard let project else { durable = DurableForm(); return }
         let hadManagedIntent = durable.managedOn
         durable.loading = true
         durable.options = nil
         durable.error = nil
         defer {
-            if !Task.isCancelled, durableProject == project { durable.loading = false }
+            if !Task.isCancelled, self.project == project { durable.loading = false }
         }
         do {
             let options = try await store.createOptions(for: project)
-            guard !Task.isCancelled, durableProject == project else { return }
-            durable.reset(to: options, supportsManaged: selectedHost?.canCreateManaged == true)
+            guard !Task.isCancelled, self.project == project else { return }
+            durable.reset(to: options)
             if hadManagedIntent && !offersManaged { durable.managedOn = true }
         } catch {
-            guard !Task.isCancelled, durableProject == project else { return }
+            guard !Task.isCancelled, self.project == project else { return }
             durable.options = nil
             durable.error = error.localizedDescription
         }
@@ -608,7 +599,7 @@ struct CompanionSpawnSheet: View {
                 ForEach(models) { Text($0.label).tag($0.id) }
             }
             .accessibilityIdentifier("new-agent-model")
-            if isManaged, selectedHost?.canSetContextWindow == true, let context = durable.contextOptions {
+            if isManaged, let context = durable.contextOptions {
                 if context.configurable {
                     choiceMenu("Context", value: context.choices.first { $0.id == durable.contextValue }?.label
                                ?? durable.contextValue.map { "\($0) (not available)" } ?? context.displayDefaultLabel,
@@ -633,16 +624,14 @@ struct CompanionSpawnSheet: View {
         } else {
             Section {
                 accessPicker(options)
-                if options.isGitRepo || offersOrchestration || !options.mcpCatalog.isEmpty {
-                    NavigationLink {
-                        workspaceAndTools(options)
-                    } label: {
-                        LabeledContent("Workspace and tools", value: workspaceSummary(options))
-                    }
-                    .accessibilityIdentifier("new-agent-workspace-tools")
+                NavigationLink {
+                    workspaceAndTools(options)
+                } label: {
+                    LabeledContent("Workspace and tools", value: workspaceSummary(options))
                 }
+                .accessibilityIdentifier("new-agent-workspace-tools")
             } footer: {
-                if selectedHost?.canSetAccess == true, options.options.orchestrator(durable.orchestrator)?.permissions == true {
+                if options.options.orchestrator(durable.orchestrator)?.permissions == true {
                     let selected = durable.access ?? options.defaultAccess
                     if let choice = options.options.accessLevels.first(where: { $0.id == selected }) { Text(choice.description) }
                 }
@@ -663,32 +652,28 @@ struct CompanionSpawnSheet: View {
     }
 
     @ViewBuilder private func accessPicker(_ options: CompanionCreateOptions) -> some View {
-        if selectedHost?.canSetAccess == true {
-            if options.options.orchestrator(durable.orchestrator)?.permissions == true {
-                let current = durable.access ?? options.defaultAccess
-                choiceMenu("Access", value: current.map { level in
-                    options.options.accessLevels.first { $0.id == level }?.label ?? level.label
-                } ?? "Computer default", selection: Binding(get: { durable.access ?? options.defaultAccess }, set: { level in
-                    let current = durable.access ?? options.defaultAccess ?? .ask
-                    if let level, level.needsConfirmation(from: current) {
-                        pendingAccess = level
-                        confirmAccess = true
-                    } else { durable.access = level }
-                })) {
-                    if !options.accessChoices(for: durable.orchestrator).contains(where: { $0.id == current }) {
-                        Text(current.map { "\($0.label) (not available for this CLI)" } ?? "Computer default")
-                            .tag(current).disabled(true)
-                    }
-                    ForEach(options.accessChoices(for: durable.orchestrator)) { choice in
-                        Text(choice.label).tag(Optional(choice.id))
-                    }
+        if options.options.orchestrator(durable.orchestrator)?.permissions == true {
+            let current = durable.access ?? options.defaultAccess
+            choiceMenu("Access", value: current.map { level in
+                options.options.accessLevels.first { $0.id == level }?.label ?? level.label
+            } ?? "Computer default", selection: Binding(get: { durable.access ?? options.defaultAccess }, set: { level in
+                let current = durable.access ?? options.defaultAccess ?? .ask
+                if let level, level.needsConfirmation(from: current) {
+                    pendingAccess = level
+                    confirmAccess = true
+                } else { durable.access = level }
+            })) {
+                if !options.accessChoices(for: durable.orchestrator).contains(where: { $0.id == current }) {
+                    Text(current.map { "\($0.label) (not available for this CLI)" } ?? "Computer default")
+                        .tag(current).disabled(true)
                 }
-                .accessibilityIdentifier("new-agent-access")
-            } else {
-                LabeledContent("Access", value: "Set by the CLI").accessibilityIdentifier("new-agent-access")
+                ForEach(options.accessChoices(for: durable.orchestrator)) { choice in
+                    Text(choice.label).tag(Optional(choice.id))
+                }
             }
+            .accessibilityIdentifier("new-agent-access")
         } else {
-            LabeledContent("Access", value: "Computer default").accessibilityIdentifier("new-agent-access")
+            LabeledContent("Access", value: "Set by the CLI").accessibilityIdentifier("new-agent-access")
         }
     }
 
@@ -710,13 +695,11 @@ struct CompanionSpawnSheet: View {
                          : "Works in the project folder, on whatever branch is checked out there.")
                 }
             }
-            if offersOrchestration {
-                Section {
-                    Toggle("Can start helpers", isOn: $durable.orchestrate)
-                        .accessibilityIdentifier("new-agent-orchestrate")
-                } footer: {
-                    Text("Gives the agent tools to start, message and dispose of helper agents. Change how in its settings.")
-                }
+            Section {
+                Toggle("Can start helpers", isOn: $durable.orchestrate)
+                    .accessibilityIdentifier("new-agent-orchestrate")
+            } footer: {
+                Text("Gives the agent tools to start, message and dispose of helper agents. Change how in its settings.")
             }
             if !options.mcpCatalog.isEmpty {
                 Section("MCP servers") {
@@ -740,9 +723,9 @@ struct CompanionSpawnSheet: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private var offersManaged: Bool { selectedHost?.canCreateManaged == true && durable.options?.managed != nil }
+    private var offersManaged: Bool { durable.options?.managed != nil }
     private var isManaged: Bool { offersManaged && durable.managedOn }
-    // Preserve the open form's intent if a desktop withdraws support; a fresh old-host form is plain.
+    // Preserve the open form's intent if a reload no longer offers templates.
     private var managedUnavailable: Bool { durable.managedOn && !offersManaged }
     private var showsManagedUnavailable: Bool { managedUnavailable && !durable.loading && durable.options != nil }
     private var managedUnavailableMessage: String {
@@ -800,7 +783,7 @@ struct CompanionSpawnSheet: View {
     private var createDisabled: Bool {
         managedUnavailable || store.createInProgress || store.uncertainCreateRequest != nil || selectedHost?.connection.canOperate != true
             || durable.options == nil || durable.nameProblem != nil || (isManaged && durable.managedSelection == nil)
-            || (isManaged && selectedHost?.canSetContextWindow == true && durable.invalidContext)
+            || (isManaged && durable.invalidContext)
     }
 
     private var createAccessibilityHint: String {
@@ -814,12 +797,12 @@ struct CompanionSpawnSheet: View {
             project: project, name: durable.trimmedName, color: durable.color,
             orchestrator: isManaged ? durable.managedOrchestratorOverride : nonempty(durable.orchestrator),
             model: isManaged ? durable.managedModelOverride : (durable.model == "default" ? nil : durable.model),
-            access: !isManaged && selectedHost?.canSetAccess == true && options.options.orchestrator(durable.orchestrator)?.permissions == true ? durable.access : nil,
+            access: !isManaged && options.options.orchestrator(durable.orchestrator)?.permissions == true ? durable.access : nil,
             useWorktree: !isManaged && options.isGitRepo ? durable.useWorktree : nil,
             mcpIDs: isManaged || options.mcpCatalog.isEmpty ? nil : options.mcpCatalog.map(\.id).filter(durable.mcpIDs.contains),
-            orchestrate: !isManaged && offersOrchestration && durable.orchestrate ? true : nil,
+            orchestrate: !isManaged && durable.orchestrate ? true : nil,
             managedSelection: isManaged ? durable.managedSelection : nil,
-            contextWindow: isManaged && selectedHost?.canSetContextWindow == true ? durable.contextChange : nil,
+            contextWindow: isManaged ? durable.contextChange : nil,
             contextWindowChoice: durable.contextOptions?.choices.first { $0.id == durable.contextValue },
             clientCommandID: UUID().uuidString)
         Task { if await store.create(request) { dismiss() } }
@@ -839,8 +822,6 @@ struct CompanionSpawnSheet: View {
         }
     }
 
-    /// The desktop takes an orchestration policy (`orchestration` v1).
-    private var offersOrchestration: Bool { selectedHost?.canOrchestrate == true }
     private var selectedHost: CompanionHost? { store.hosts.first { $0.id == project?.hostID } }
     private var selectedProjectName: String {
         selectedEntry?.project.name ?? "Choose a project"

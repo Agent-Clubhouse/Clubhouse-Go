@@ -79,7 +79,7 @@ private actor LifecycleIO: AnnexIO {
         if path.hasSuffix("/identity") {
             value = try .object(["publicKey": .string(identity.publicKeyBase64), "fingerprint": .string(AnnexPairingIdentity.fingerprint(publicKeyBase64: identity.publicKeyBase64))])
         } else if path.hasSuffix("/capabilities") {
-            value = .object(["version": .integer(1), "epoch": .string("epoch"), "controlAuth": .string("mtls-pinned-client"), "controlAvailable": .bool(true), "commands": .array([]),
+            value = .object(["version": .integer(1), "epoch": .string("epoch"), "controlAuth": .string("mtls-pinned-client"), "client": .object(["version": .string("0.43.0")]), "controlAvailable": .bool(true), "commands": .array([]),
                              "idempotency": .object(["scope": .string("s"), "maxEntries": .integer(1), "ttlMs": .integer(1)])])
         } else { value = .array([]) }
         return try AnnexHTTPResponse(status: 200, data: JSONEncoder().encode(value))

@@ -26,7 +26,7 @@ import ClubhouseTransport
     private var registrationIntents: [String: UUID] = [:]
     private var hosts: [String: CompanionHost] = [:]
     private var capabilities: [String: AnnexCapabilities] = [:]
-    /// A successful read can confirm an older desktop has no mobile capabilities; a failed read cannot.
+    /// Computers whose capabilities have been read since they connected; a failed read adds nothing.
     private var knownCapabilities: Set<String> = []
     private var projections: [CompanionTarget: CompanionChatProjector] = [:]
     private var projectionOrder: [String: CompanionHostProjectionOrder] = [:]
@@ -715,7 +715,7 @@ import ClubhouseTransport
     func upload(_ image: CompanionImageAttachment, target: CompanionTarget) async throws -> String {
         return try await AnnexTelemetry.shared.measure(.upload) {
             guard capabilities[target.hostID]?.attachments?.isUsable == true else {
-                throw CompanionServiceError.unavailable("This computer can't take images. Update Clubhouse on your computer.")
+                throw CompanionServiceError.unavailable("This computer can't take images.")
             }
             do {
                 return try await transport(for: target.hostID).upload(agentID: target.agentID, data: image.bytes.data, mimeType: image.mimeType).attachmentId
@@ -757,8 +757,7 @@ import ClubhouseTransport
     }
 
     func statFiles(_ paths: [String], target: CompanionTarget) async throws -> Set<String> {
-        guard capabilities[target.hostID]?.supportsChatStat == true,
-              hosts[target.hostID]?.richContentAvailable == true else { return [] }
+        guard capabilities[target.hostID] != nil, hosts[target.hostID]?.richContentAvailable == true else { return [] }
         let value = try await transport(for: target.hostID).read(.chatStat(agentID: target.agentID, paths: paths))
         return try CompanionFileStatResponse.confirmed(value, requested: paths)
     }
@@ -801,7 +800,7 @@ import ClubhouseTransport
                 throw CompanionServiceError.unavailable(CompanionContentReference.richContentUnavailableMessage(
                     hostName: hostName, enabled: hosts[target.hostID]?.richContentAvailable))
             }
-            guard capabilities[target.hostID]?.supportsChatLinks == true else { throw CompanionServiceError.unavailable(CompanionContentReference.linksNeedUpdate) }
+            _ = try requireControl(target.hostID)
             do {
                 let value = try await transport(for: target.hostID).read(.chatLink(agentID: target.agentID, href: href))
                 return try CompanionLinkTarget(json: value, windows: windowsHosts.contains(target.hostID))
@@ -907,7 +906,6 @@ import ClubhouseTransport
         return receipt.result?["removed"].arrayValue.contains(.string(messageID)) == true
     }
     func setModel(_ model: String, effort: CompanionEffortChoice?, target: CompanionTarget, clientCommandID: String) async throws {
-        guard capabilities[target.hostID]?.supportsModelSwitch == true else { throw CompanionServiceError.unavailable(CompanionChatControlError.updateDesktop) }
         let session = try session(for: target)
         let before = projections[target]?.effortsSequence ?? 0
         let switching = projections[target]?.controls.model != model
@@ -924,7 +922,6 @@ import ClubhouseTransport
         if let projection = projections[target] { updateAgent(target, projection: projection); emitHosts() }
     }
     func setLevel(_ level: CompanionPermissionLevel, target: CompanionTarget, clientCommandID: String) async throws {
-        guard capabilities[target.hostID]?.supportsLevelSwitch == true else { throw CompanionServiceError.unavailable(CompanionChatControlError.updateDesktop) }
         _ = try await execute(.setLevel(agentID: target.agentID, sessionID: try session(for: target), level: level.rawValue), id: clientCommandID, hostID: target.hostID)
     }
     func fullEvent(_ reference: CompanionEventReference, target: CompanionTarget) async throws -> AnnexFullEvent {
@@ -1027,13 +1024,12 @@ import ClubhouseTransport
         let generation = UUID()
         quickSpawnReadGenerations[project] = generation
         quickSpawnReads[project] = nil
-        guard capabilities[project.hostID]?.supportsAgentCreate == true else { throw CompanionServiceError.unavailable("Update Clubhouse on your computer to create durable agents from your device.") }
+        let epoch = try requireControl(project.hostID).epoch
         let owner = registeredTransportIDs[project.hostID]
-        let epoch = capabilities[project.hostID]?.epoch
         do {
             let options = try CompanionCreateOptions(json: try await transport(for: project.hostID).read(.createOptions(projectID: project.projectID)))
             guard quickSpawnReadGenerations[project] == generation,
-                  let owner, let epoch, owner == registeredTransportIDs[project.hostID], epoch == capabilities[project.hostID]?.epoch else {
+                  let owner, owner == registeredTransportIDs[project.hostID], epoch == capabilities[project.hostID]?.epoch else {
                 throw CompanionServiceError.unavailable("The computer connection changed. Reload new agent options.")
             }
             quickSpawnReads[project] = QuickSpawnRead(options: options, epoch: epoch, transportID: owner)
@@ -1045,23 +1041,10 @@ import ClubhouseTransport
     /// Plain creation can return while its worktree is still being made. Managed creation returns sleeping;
     /// starting the agent is a separate command.
     func create(_ request: CompanionCreateRequest) async throws -> CompanionCreateReceipt {
-        guard capabilities[request.project.hostID]?.supportsAgentCreate == true else { throw CompanionServiceError.unavailable("Update Clubhouse on your computer to create durable agents from your device.") }
-        if request.managedSelection != nil, capabilities[request.project.hostID]?.supportsManagedCreate != true {
-            throw CompanionServiceError.unavailable("Update Clubhouse on your computer to create managed agents from your device.")
+        guard request.contextWindow == nil || request.managedSelection != nil else {
+            throw CompanionServiceError.rejected(CompanionAgentCommandError.message(code: "managed_required", message: nil)!)
         }
-        if request.managedSelection == nil, request.access != nil, capabilities[request.project.hostID]?.supportsAccess != true {
-            throw CompanionServiceError.unavailable("Update Clubhouse on your computer to change saved Access from your device.")
-        }
-        if request.contextWindow != nil {
-            guard request.managedSelection != nil else {
-                throw CompanionServiceError.rejected(CompanionAgentCommandError.message(code: "managed_required", message: nil)!)
-            }
-            guard capabilities[request.project.hostID]?.contextWindow?.version == 1 else {
-                throw CompanionServiceError.rejected("This computer does not offer Context at managed creation.")
-            }
-        }
-        let orchestration = capabilities[request.project.hostID]?.supportsOrchestration == true
-            ? request.orchestrate.map { AnnexOrchestrationPatch(orchestrate: .set($0)) } : nil
+        let orchestration = request.orchestrate.map { AnnexOrchestrationPatch(orchestrate: .set($0)) }
         let managedSelection: AnnexAgentCreate.ManagedSelection? = request.managedSelection.map {
             switch $0 { case .blank: .blank; case .template(let id): .template(id) }
         }
@@ -1148,7 +1131,7 @@ import ClubhouseTransport
         helperLabelTasks.removeValue(forKey: hostID)?.task.cancel()
     }
     func settings(for target: CompanionTarget) async throws -> CompanionAgentSettings {
-        guard capabilities[target.hostID]?.supportsAgentSettings == true else { throw CompanionServiceError.unavailable("Update Clubhouse on your computer to change agent settings from your device.") }
+        _ = try requireControl(target.hostID)
         let owner = registeredTransportIDs[target.hostID]
         do {
             var settings = try CompanionAgentSettings(json: try await transport(for: target.hostID).read(.agentSettings(agentID: target.agentID)))
@@ -1168,7 +1151,7 @@ import ClubhouseTransport
         catch { throw CompanionServiceError.unavailable(Self.agentReadError(error)) }
     }
     func updateSettings(_ change: CompanionSettingsChange, target: CompanionTarget, clientCommandID: String) async throws -> CompanionAgentSettings {
-        guard capabilities[target.hostID]?.supportsAgentSettings == true else { throw CompanionServiceError.unavailable("Update Clubhouse on your computer to change agent settings from your device.") }
+        _ = try requireControl(target.hostID)
         guard !change.isEmpty else { throw CompanionServiceError.rejected("Nothing to change.") }
         let policyChange = change.sandbox != nil || change.approvalPolicy != nil
         if policyChange {
@@ -1202,15 +1185,6 @@ import ClubhouseTransport
         }
         if change.orchestration?.autoHelpers != nil, (capabilities[target.hostID]?.helperRouting?.modes.contains("auto") != true || capabilities[target.hostID]?.helperRouting?.scopes.contains("agent") != true) {
             throw CompanionServiceError.unavailable("This computer does not offer Auto provider.")
-        }
-        if change.contextWindow != nil, capabilities[target.hostID]?.supportsContextWindow != true {
-            throw CompanionServiceError.unavailable("This computer doesn't offer context setting changes from the device.")
-        }
-        if change.access != nil, capabilities[target.hostID]?.supportsAccess != true {
-            throw CompanionServiceError.unavailable("Update Clubhouse on your computer to change saved Access from your device.")
-        }
-        if change.orchestration?.isEmpty == false, capabilities[target.hostID]?.supportsOrchestration != true {
-            throw CompanionServiceError.unavailable("Update Clubhouse on your computer to change orchestration from your device.")
         }
         if policyChange {
             let key = CompanionCommandKey(hostID: target.hostID, commandID: clientCommandID)
@@ -1262,9 +1236,6 @@ import ClubhouseTransport
     }
 
     func answerHelperRequest(_ request: CompanionHelperRequest, approve: Bool, force: Bool, clientCommandID: String) async throws {
-        guard capabilities[request.hostID]?.supportsHelperRequests == true else {
-            throw CompanionServiceError.unavailable("Update Clubhouse on your computer to answer helper requests from your device.")
-        }
         guard !consumedHelperRequests.contains(request.requestKey) else { throw CompanionServiceError.rejected("This helper request has already been answered.") }
         let kind: AnnexCommand.Kind = approve ? .helperApprove(requestID: request.id, force: force) : .helperDecline(requestID: request.id)
         let receipt = try await execute(kind, id: clientCommandID, hostID: request.hostID, validateReceipt: false)
@@ -1286,12 +1257,11 @@ import ClubhouseTransport
         try await answerGrantRequest(request, answer: answer, updateMode: nil, clientCommandID: clientCommandID)
     }
     func answerGrantRequest(_ request: CompanionGrantRequest, answer: CompanionGrantRequest.Answer, updateMode: AnnexUpdateMode?, clientCommandID: String) async throws {
-        guard capabilities[request.hostID]?.supportsGrantRequests == true else { throw CompanionServiceError.unavailable(CompanionGrantRequestError.updateDesktop) }
-        guard request.controlEpoch == capabilities[request.hostID]?.epoch else {
+        guard try request.controlEpoch == requireControl(request.hostID).epoch else {
             throw CompanionServiceError.rejected("The computer restarted. Refresh and review the current request before answering.")
         }
-        guard !request.isAppUpdate || (capabilities[request.hostID]?.supportsAppUpdate == true && request.update != nil) else {
-            throw CompanionServiceError.rejected("Reconnect to a computer that supports update approvals.")
+        guard !request.isAppUpdate || request.update != nil else {
+            throw CompanionServiceError.rejected("Refresh this computer's update request before answering it.")
         }
         guard (request.isAppUpdate && answer == .allowOnce) == (updateMode != nil) else {
             throw CompanionServiceError.rejected("Choose Restart now or When idle before allowing an update.")
@@ -1321,9 +1291,7 @@ import ClubhouseTransport
         }
     }
     func answerDispatcherHelperPermission(_ permission: CompanionDispatcherHelperPermission, allow: Bool) async throws {
-        guard capabilities[permission.hostID]?.supportsDispatcherHelpers == true else {
-            throw CompanionServiceError.unavailable(CompanionDispatcherHelperPermission.updateDesktop)
-        }
+        _ = try requireControl(permission.hostID)
         // Helpers have no full-review route, so a cut request can't be reviewed here before allowing (#512).
         guard !allow || permission.canAllow else { throw CompanionServiceError.incompleteRepresentation(CompanionDispatcherHelperPermission.denyOnlyReason) }
         let desktop = try transport(for: permission.hostID)
@@ -1356,7 +1324,7 @@ import ClubhouseTransport
         emitHosts()
     }
     private func applyDispatcherHelperPermissions(_ state: AnnexJSON, hostID: String, emit: Bool = true) {
-        guard capabilities[hostID]?.supportsDispatcherHelpers == true else {
+        guard capabilities[hostID] != nil else {
             if hosts[hostID]?.dispatcherHelperPermissions.isEmpty == false {
                 hosts[hostID]?.dispatcherHelperPermissions = []
                 if emit { emitHosts() }
@@ -1368,11 +1336,10 @@ import ClubhouseTransport
         hosts[hostID]?.dispatcherHelperPermissions = permissions
         if emit { emitHosts() }
     }
-    /// Dispatcher helpers have no chat: their waiting permission requests come only from the bulk `agentState` read,
-    /// and only when the desktop advertises `agentState.dispatcherHelpers`. Without it the rows are ignored entirely.
+    /// Dispatcher helpers have no chat: their waiting permission requests come only from the bulk `agentState` read.
     /// A failed read keeps the last list.
     private func readDispatcherHelperPermissions(hostID: String) async {
-        guard capabilities[hostID]?.supportsDispatcherHelpers == true else {
+        guard capabilities[hostID] != nil else {
             if hosts[hostID]?.dispatcherHelperPermissions.isEmpty == false {
                 hosts[hostID]?.dispatcherHelperPermissions = []
                 emitHosts()
@@ -1384,7 +1351,7 @@ import ClubhouseTransport
         helperPermissionReads[hostID] = read
         guard let state = try? await transport.read(.agentState) else { return }
         guard helperPermissionReads[hostID] == read, eventGenerations[hostID] == generation, !isSuspended, hosts[hostID] != nil,
-              capabilities[hostID]?.supportsDispatcherHelpers == true else { return }
+              capabilities[hostID] != nil else { return }
         helperPermissionReads[hostID] = nil
         applyDispatcherHelperPermissions(state, hostID: hostID)
     }
@@ -1392,7 +1359,7 @@ import ClubhouseTransport
     /// during that read asks for exactly one more after it.
     private var helperPermissionReadsQueued: [String: Bool] = [:]
     private func scheduleDispatcherHelperPermissionRead(hostID: String) {
-        guard capabilities[hostID]?.supportsDispatcherHelpers == true else { return }
+        guard capabilities[hostID] != nil else { return }
         if let again = helperPermissionReadsQueued[hostID] {
             if !again { helperPermissionReadsQueued[hostID] = true }
             return
@@ -1413,10 +1380,7 @@ import ClubhouseTransport
         try await appUpdateCommand(.cancelAppUpdate(requestID: requestID), hostID: hostID, id: clientCommandID)
     }
     func checkAppUpdate(hostID: String, clientCommandID: String) async throws {
-        guard capabilities[hostID]?.supportsAppUpdateCheck == true else {
-            throw CompanionServiceError.unavailable("This computer cannot check for updates from your device.")
-        }
-        let epoch = capabilities[hostID]?.epoch
+        let epoch = try requireControl(hostID).epoch
         let generation = eventGenerations[hostID]
         let key = CompanionCommandKey(hostID: hostID, commandID: clientCommandID)
         let revision = appUpdateCheckRevisions[key] ?? hosts[hostID]?.appUpdateRevision
@@ -1437,9 +1401,6 @@ import ClubhouseTransport
         }
     }
     private func appUpdateCommand(_ kind: AnnexCommand.Kind, hostID: String, id: String) async throws {
-        guard capabilities[hostID]?.supportsAppUpdate == true else {
-            throw CompanionServiceError.unavailable("This computer cannot apply updates from your device.")
-        }
         let receipt = try await execute(kind, id: id, hostID: hostID, validateReceipt: false)
         if let error = Self.receiptError(receipt) {
             await reconnect(hostID: hostID)
@@ -1501,7 +1462,7 @@ import ClubhouseTransport
     }
     func terminal(_ scope: CompanionTerminalScope) throws -> any CompanionTerminalChannel {
         guard let support = hosts[scope.hostID]?.terminal, support.allows(scope) else {
-            throw CompanionServiceError.unavailable(CompanionTerminalAvailability.updateDesktop)
+            throw CompanionServiceError.unavailable(CompanionTerminalAvailability.notOffered)
         }
         return CompanionLiveTerminalChannel(transport: try transport(for: scope.hostID), scope: scope)
     }
@@ -1550,9 +1511,6 @@ import ClubhouseTransport
         try await changeFinishedQuick(.clearFinishedQuick(projectID: project.projectID), project: project, id: clientCommandID)
     }
     private func changeFinishedQuick(_ kind: AnnexCommand.Kind, project: CompanionProjectTarget, id: String) async throws -> [CompanionFinishedRun] {
-        guard capabilities[project.hostID]?.supportsFinishedQuickAgents == true else {
-            throw CompanionServiceError.unavailable("Update Clubhouse on your computer to share its finished list with your device.")
-        }
         let receipt = try await execute(kind, id: id, hostID: project.hostID)
         // The reply is the project's list after the change; a fresh snapshot follows.
         guard let list = receipt.result?["finishedQuickAgents"], case .array = list else {
@@ -1563,9 +1521,6 @@ import ClubhouseTransport
         return runs
     }
     private func setProjectState(_ kind: AnnexCommand.Kind, project: CompanionProjectTarget, id: String) async throws -> CompanionProjectState {
-        guard capabilities[project.hostID]?.supportsProjectState == true else {
-            throw CompanionServiceError.unavailable("Update Clubhouse on your computer to share pins with your device.")
-        }
         let snapshotRevision = hosts[project.hostID]?.projectStateRevision
         let receipt = try await execute(kind, id: id, hostID: project.hostID)
         // The receipt fills the gap before a snapshot. A snapshot applied during the HTTP request
@@ -1816,13 +1771,10 @@ import ClubhouseTransport
         dispatcherVoiceUpdateSequence.removeAll()
         for id in hosts.keys {
             hosts[id]?.dispatcher?.voiceCallActive = false
-            hosts[id]?.canUpdateApp = false
-            hosts[id]?.canCheckAppUpdate = false
             hosts[id]?.appUpdate = nil
             hosts[id]?.appUpdateError = nil
             hosts[id]?.appUpdateOutcome = nil
             hosts[id]?.controlEpoch = nil
-            hosts[id]?.canAnswerGrantRequests = false
             hosts[id]?.grantRequests.removeAll()
             hosts[id]?.dispatcherHelperPermissions.removeAll()
         }
@@ -2231,7 +2183,7 @@ import ClubhouseTransport
                 // These independent headers stay in wire order, ahead of slow icon/catalog work.
                 let epoch = envelope.controlEpoch ?? envelope.epoch
                 let resolved = resolvedGrantRequests[hostID] ?? []
-                let requests = payload[capabilities[hostID]?.grantRequests?.snapshotField ?? "grantRequests"] ?? .array([])
+                let requests = payload["grantRequests"] ?? .array([])
                 hosts[hostID]?.grantRequests = Self.grantRequests(from: requests, hostID: hostID, epoch: epoch).filter { !resolved.contains($0.id) }
                 snapshotEpochs[hostID] = epoch
                 applyAppUpdate(payload["appUpdate"], hostID: hostID)
@@ -2455,8 +2407,13 @@ import ClubhouseTransport
         }
     }
 
+    /// Nothing is read or sent for control before this connection's capabilities say this device may.
+    private func requireControl(_ hostID: String) throws -> AnnexCapabilities {
+        guard let capabilities = capabilities[hostID] else { throw CompanionServiceError.noControl }
+        return capabilities
+    }
     private func execute(_ kind: AnnexCommand.Kind, id: String, hostID: String, validateReceipt: Bool = true, expectedEpoch: String? = nil) async throws -> AnnexCommandReceipt {
-        guard let caps = capabilities[hostID] else { throw CompanionServiceError.unavailable("This computer does not support mobile control. Update Clubhouse on your computer and reconnect.") }
+        let caps = try requireControl(hostID)
         let key = CompanionCommandKey(hostID: hostID, commandID: id)
         guard !expiredCommandIDs.contains(key) else {
             throw CompanionServiceError.uncertain("The computer restarted. Refresh the conversation to check the previous command.")
@@ -2613,7 +2570,7 @@ import ClubhouseTransport
             case .retrying(_, _, let error):
                 cancelRefresh(hostID: hostID)
                 endReconnectPresentation(hostID: hostID)
-                setUnavailable(.failed(Self.readableError(error) + (error == .responseTooLarge ? " We'll try again shortly." : "")), hostID: hostID)
+                setUnavailable(error == .desktopTooOld ? .desktopTooOld : .failed(Self.readableError(error) + " We'll try again shortly."), hostID: hostID)
             }
             // A silent attempt that changes nothing on screen reports nothing.
             if !staysOffline || hosts[hostID]?.connection != .offline { emitHosts() }
@@ -3087,11 +3044,8 @@ import ClubhouseTransport
                 guard projectionOrder[hostID, default: .init()].observeControlEpoch(newCapabilities?.epoch) else { return }
                 if projectionOrder[hostID]?.token != token { retireProjectionReads(hostID: hostID) }
                 knownCapabilities.insert(hostID)
-                if capabilities[hostID]?.epoch != newCapabilities?.epoch || capabilities[hostID]?.supportsGroupRoles != newCapabilities?.supportsGroupRoles ||
-                    capabilities[hostID]?.supportsHandoffs != newCapabilities?.supportsHandoffs {
-                    retireRemoteReads(hostID: hostID)
-                }
                 if capabilities[hostID]?.epoch != newCapabilities?.epoch {
+                    retireRemoteReads(hostID: hostID)
                     clearFullReviews(hostID: hostID)
                     if let nextEpoch = newCapabilities?.epoch, let previousEpoch = hosts[hostID]?.controlEpoch, previousEpoch != nextEpoch {
                         let old = savedCommands.keys.filter { $0.hostID == hostID }
@@ -3117,57 +3071,32 @@ import ClubhouseTransport
                 capabilities[hostID] = newCapabilities
                 if let epoch = newCapabilities?.epoch { hosts[hostID]?.controlEpoch = epoch }
                 hosts[hostID]?.freshensQuietly = newCapabilities?.supportsProgressiveSnapshot == true
-                hosts[hostID]?.canUpdateApp = newCapabilities?.supportsAppUpdate == true
-                hosts[hostID]?.canCheckAppUpdate = newCapabilities?.supportsAppUpdateCheck == true
+                hosts[hostID]?.canControl = newCapabilities != nil
                 reconcileUpdateOutcome(hostID: hostID)
                 if case .bool(let enabled)? = rawCaps?["richContent"]?["enabled"] {
                     hosts[hostID]?.richContentAvailable = enabled
                 } else {
                     hosts[hostID]?.richContentAvailable = nil
                 }
-                hosts[hostID]?.canResolveLinks = newCapabilities?.supportsChatLinks == true
-                hosts[hostID]?.canStatFiles = newCapabilities?.supportsChatStat == true
-                hosts[hostID]?.canSpawn = newCapabilities?.commands.contains("agent.spawn") == true
-                hosts[hostID]?.canCreateDurable = newCapabilities?.supportsAgentCreate == true
-                hosts[hostID]?.canCreateManaged = newCapabilities?.supportsManagedCreate == true
-                hosts[hostID]?.canEditSettings = newCapabilities?.supportsAgentSettings == true
-                hosts[hostID]?.canStopAgents = newCapabilities?.commands.contains("agent.stop") == true
-                hosts[hostID]?.canReadHandoffs = newCapabilities?.supportsHandoffs == true
-                hosts[hostID]?.canCreateGroups = newCapabilities?.supportsGroupCreate == true
-                hosts[hostID]?.canManageGroupRoles = newCapabilities?.supportsGroupRoles == true
                 hosts[hostID]?.providerV2Advertised = newCapabilities?.providerControlV2Advertised == true
                 hosts[hostID]?.providerApplyV2 = newCapabilities?.supportsProviderApplyV2 == true ? newCapabilities?.providerControlV2 : nil
                 hosts[hostID]?.providerStartV2 = newCapabilities?.supportsProviderStartV2 == true ? newCapabilities?.providerStartV2 : nil
-                hosts[hostID]?.canAnswerHelperRequests = newCapabilities?.supportsHelperRequests == true
-                hosts[hostID]?.canAnswerGrantRequests = newCapabilities?.supportsGrantRequests == true
-                if newCapabilities?.supportsDispatcherHelpers != true { hosts[hostID]?.dispatcherHelperPermissions = [] }
-                hosts[hostID]?.canSyncProjectState = newCapabilities?.supportsProjectState == true
-                hosts[hostID]?.canSyncLinkedProjectState = newCapabilities?.supportsLinkedProjectState == true
-                hosts[hostID]?.canLinkProjects = newCapabilities?.supportsProjectLinks == true
-                if newCapabilities?.supportsProjectLinks != true {
-                    hosts[hostID]?.projectLinks = nil
-                    hosts[hostID]?.projectLinksError = nil
-                }
-                hosts[hostID]?.canSyncFinishedQuick = newCapabilities?.supportsFinishedQuickAgents == true
                 hosts[hostID]?.attachments = newCapabilities.flatMap(Self.attachmentLimits)
-                hosts[hostID]?.canRevokeSession = rawCaps?["pairing"]?["sessionRevokePath"]?.string == "/api/v1/mobile/pairing"
-                hosts[hostID]?.canAnswerPersistentApprovals = newCapabilities?.supportsPersistentApprovals == true
-                hosts[hostID]?.canSetAccess = newCapabilities?.supportsAccess == true
-                hosts[hostID]?.canSetContextWindow = newCapabilities?.supportsContextWindow == true
                 hosts[hostID]?.helperRouting = newCapabilities?.supportsHelperRouting == true ? newCapabilities?.helperRouting : nil
                 if newCapabilities?.supportsHelperRouting != true {
                     hosts[hostID]?.helperRoutingLabels = [:]
                     hosts[hostID]?.helperRoutingRevision = nil
                     helperLabelsCache[hostID] = nil
                 }
-                hosts[hostID]?.canOrchestrate = newCapabilities?.supportsOrchestration == true
-                hosts[hostID]?.canEditDispatcherSettings = newCapabilities?.supportsDispatcherSettings == true
-                if newCapabilities?.supportsDispatcherSettings != true { hosts[hostID]?.dispatcherSettings = nil }
-                if newCapabilities?.supportsDispatcherPresence != true {
+                if newCapabilities == nil {
+                    hosts[hostID]?.dispatcherHelperPermissions = []
+                    hosts[hostID]?.projectLinks = nil
+                    hosts[hostID]?.projectLinksError = nil
+                    hosts[hostID]?.dispatcherSettings = nil
                     hosts[hostID]?.dispatcherPresence = nil
                 }
                 hosts[hostID]?.terminal = Self.terminalSupport(newCapabilities)
-                if let dispatcher = newCapabilities?.dispatcher, newCapabilities?.supportsDispatcher == true {
+                if let dispatcher = newCapabilities?.dispatcher {
                     dispatcherEnabled[hostID] = dispatcher.enabled
                     if !dispatcher.enabled {
                         dropDispatcher(hostID: hostID)
@@ -3278,13 +3207,13 @@ import ClubhouseTransport
                 endReconnectPresentation(hostID: hostID)
                 emitHosts()
             }
-            let helperReadToken: UUID? = (needsCatchUp.contains(hostID) && newCapabilities?.supportsDispatcherHelpers == true) ? UUID() : nil
+            let helperReadToken: UUID? = (needsCatchUp.contains(hostID) && newCapabilities != nil) ? UUID() : nil
             if let helperReadToken { helperPermissionReads[hostID] = helperReadToken }
             var refreshedAgentState: AnnexJSON?
             var catchUpAttemptedAgentState = false
             if needsCatchUp.contains(hostID) {
                 // A failed catch-up keeps the catalog's statuses and runs again on the next refresh.
-                catchUpAttemptedAgentState = projections.keys.contains { $0.hostID == hostID } && capabilities[hostID]?.supportsAgentState == true
+                catchUpAttemptedAgentState = projections.keys.contains { $0.hostID == hostID } && capabilities[hostID] != nil
                 do {
                     let state = try await catchUp(hostID: hostID, transport: transport)
                     guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
@@ -3301,7 +3230,7 @@ import ClubhouseTransport
             }
             // Any snapshot arriving after this point should schedule its own helper-permission read.
             refreshIncludesHelperRead.remove(hostID)
-            if newCapabilities?.supportsDispatcherHelpers == true {
+            if newCapabilities != nil {
                 if let state = refreshedAgentState {
                     // Apply catchUp's agentState response only if no newer live permission:request read superseded it (#1210).
                     if let helperReadToken, helperPermissionReads[hostID] == helperReadToken {
@@ -3525,7 +3454,7 @@ import ClubhouseTransport
 
     private func applyDispatcherPresence(_ value: AnnexJSON?, hostID: String) {
         // The socket's first snapshot can beat the REST capability refresh. This is read-only data.
-        guard !knownCapabilities.contains(hostID) || capabilities[hostID]?.supportsDispatcherPresence == true else { return }
+        guard !knownCapabilities.contains(hostID) || capabilities[hostID] != nil else { return }
         let presence = value.flatMap { try? $0.decode(CompanionDispatcherPresence.self) }
         hosts[hostID]?.dispatcherPresence = presence
         applyReportedLastSeen(presence)
@@ -3593,9 +3522,7 @@ import ClubhouseTransport
         // A chat event that arrives during the read is newer than it; that projection keeps what the event said.
         let seen = Dictionary(uniqueKeysWithValues: cached.map { ($0, projections[$0].map { "\($0.sessionID ?? "")#\($0.lastSequence)" }) })
         var states: [String: LiveState] = [:]
-        guard capabilities[hostID]?.supportsAgentState == true else {
-            throw CompanionServiceError.unavailable("Update Clubhouse on your computer to refresh agent state.")
-        }
+        _ = try requireControl(hostID)
         let rawState = try await transport.read(.agentState)
         for value in rawState["agents"].arrayValue {
             guard let id = value["agentId"]?.string else { continue }
@@ -3639,7 +3566,7 @@ import ClubhouseTransport
     }
 
     private func scheduleStartModelRefresh(for target: CompanionTarget, projection: CompanionChatProjector) {
-        guard !isSuspended, capabilities[target.hostID]?.supportsModelSwitch == true,
+        guard !isSuspended, capabilities[target.hostID] != nil,
               eventGenerations[target.hostID] != nil,
               let generation = reviewGenerations[target.hostID], let historyGeneration = historyGenerations[target],
               projection.controls.startModel == nil, let session = projection.sessionID,
@@ -4230,9 +4157,6 @@ import ClubhouseTransport
     }
 
     func setDispatcher(enabled: Bool, hostID: String, clientCommandID: String) async throws {
-        guard capabilities[hostID]?.supportsDispatcherToggle == true else {
-            throw CompanionServiceError.unavailable("Update Clubhouse on your computer to turn the Dispatcher on from your device.")
-        }
         let receipt = try await execute(.setDispatcherEnabled(enabled), id: clientCommandID, hostID: hostID)
         // The receipt says where it ended up; `dispatcher:changed` and a snapshot with its agent follow.
         let result = receipt.result
@@ -4270,7 +4194,7 @@ import ClubhouseTransport
 
     private func requireHandoffActor(_ target: CompanionTarget) throws -> (AnnexCapabilities, UUID, any AnnexTransporting) {
         guard !isSuspended, hosts[target.hostID]?.connection.canOperate == true,
-              let caps = capabilities[target.hostID], caps.supportsHandoffs,
+              let caps = capabilities[target.hostID],
               let owner = registeredTransportIDs[target.hostID],
               hosts[target.hostID]?.allAgents.contains(where: { $0.id == target && !$0.isQuick }) == true else {
             throw CompanionServiceError.unavailable("Choose a saved agent on this connected computer to use handoffs.")
@@ -4400,7 +4324,7 @@ import ClubhouseTransport
             return try await checkGroupCreate(hostID: hostID, clientCommandID: clientCommandID)
         }
         guard !isSuspended, hosts[hostID]?.connection.canOperate == true,
-              let caps = capabilities[hostID], caps.supportsGroupCreate, let owner = registeredTransportIDs[hostID],
+              let caps = capabilities[hostID], let owner = registeredTransportIDs[hostID],
               request.projectID == nil || hosts[hostID]?.projects.contains(where: { $0.id == request.projectID }) == true else {
             throw CompanionServiceError.unavailable("Choose this paired computer or one of its registered projects for the new group.")
         }
@@ -4482,7 +4406,7 @@ import ClubhouseTransport
 
     private func requireGroupRoles(_ target: CompanionGroupTarget) throws -> (AnnexCapabilities, UUID, any AnnexTransporting) {
         guard !isSuspended, hosts[target.hostID]?.connection.canOperate == true,
-              let caps = capabilities[target.hostID], caps.supportsGroupRoles,
+              let caps = capabilities[target.hostID],
               let owner = registeredTransportIDs[target.hostID],
               hosts[target.hostID]?.groupProjects?.contains(where: { $0.id == target.groupID && $0.isNativeHost }) == true else {
             throw CompanionServiceError.unavailable("Choose a group hosted on this paired computer and reload its roles.")
@@ -4552,7 +4476,7 @@ import ClubhouseTransport
         guard !isSuspended, hosts[target.hostID]?.connection.canOperate == true,
               let original = roleOperations[key], original.target == target,
               registeredTransportIDs[target.hostID] == original.transportID,
-              capabilities[target.hostID]?.epoch == original.epoch, capabilities[target.hostID]?.supportsGroupRoles == true else {
+              capabilities[target.hostID]?.epoch == original.epoch else {
             throw CompanionServiceError.uncertain("The original role change belongs to another computer connection. Check its result on the computer.")
         }
         let checkGeneration = UUID()
@@ -4578,9 +4502,7 @@ import ClubhouseTransport
     // MARK: Settings > Dispatcher
 
     func dispatcherSettings(hostID: String) async throws -> CompanionDispatcherSettings {
-        guard capabilities[hostID]?.supportsDispatcherSettings == true else {
-            throw CompanionServiceError.unavailable(CompanionDispatcherSettings.updateDesktop)
-        }
+        _ = try requireControl(hostID)
         let generation = eventGenerations[hostID]
         do {
             let settings = try CompanionDispatcherSettings(json: try await transport(for: hostID).read(.dispatcherSettings))
@@ -4606,9 +4528,6 @@ import ClubhouseTransport
         try await dispatcherSettingsCommand(.setDispatcherModels(models), hostID: hostID, clientCommandID: clientCommandID)
     }
     private func dispatcherSettingsCommand(_ kind: AnnexCommand.Kind, hostID: String, clientCommandID: String) async throws -> CompanionDispatcherSettings {
-        guard capabilities[hostID]?.supportsDispatcherSettings == true else {
-            throw CompanionServiceError.unavailable(CompanionDispatcherSettings.updateDesktop)
-        }
         let previous = hosts[hostID]?.dispatcherSettings
         let receipt = try await execute(kind, id: clientCommandID, hostID: hostID)
         guard let settings = try? CompanionDispatcherSettings(json: receipt.result ?? .null) else {
@@ -4627,9 +4546,6 @@ import ClubhouseTransport
     /// the desktop: the settings are read again and returned in `.stale`, so the person can be asked again. Never retried here.
     func resetDispatcher(_ prompt: CompanionDispatcherResetPrompt, clientCommandID: String) async throws -> CompanionDispatcherResetOutcome {
         let hostID = prompt.hostID
-        guard capabilities[hostID]?.supportsDispatcherSettings == true else {
-            throw CompanionServiceError.unavailable(CompanionDispatcherSettings.updateDesktop)
-        }
         let kind: AnnexCommand.Kind = prompt.reset == .clearChat ? .clearDispatcherChat(expectedState: prompt.expectedState)
             : .forgetDispatcherEverything(expectedState: prompt.expectedState)
         let receipt = try await execute(kind, id: clientCommandID, hostID: hostID, validateReceipt: false)
@@ -4654,7 +4570,7 @@ import ClubhouseTransport
     /// Keeps read settings current. `force` reads them even if nothing has asked yet, as after `dispatcher:changed`.
     /// The read runs on its own, so the host's later events never wait behind it.
     private func refreshDispatcherSettings(hostID: String, force: Bool = false) {
-        guard capabilities[hostID]?.supportsDispatcherSettings == true else { return }
+        guard capabilities[hostID] != nil else { return }
         let superseded = dispatcherSettingsTasks.removeValue(forKey: hostID)
         superseded?.task.cancel()
         guard hosts[hostID]?.dispatcher?.enabled == true else { rememberDispatcherSettings(nil, hostID: hostID); return }
@@ -4672,16 +4588,14 @@ import ClubhouseTransport
     /// The Dispatcher as the desktop last described it: its flags from capabilities and `dispatcher:changed`, its agent
     /// from the snapshot. Nil on desktops without `dispatcher` v1, which leaves everything as before.
     private func dispatcherState(hostID: String, icons: [String: CompanionIconReference]?, meta: AnnexJSON?) -> CompanionDispatcher? {
-        let caps = capabilities[hostID]
-        if knownCapabilities.contains(hostID), caps?.supportsDispatcher != true { return nil }
-        let base = caps?.dispatcher
+        let base = capabilities[hostID]?.dispatcher
+        if knownCapabilities.contains(hostID), base == nil { return nil }
         let value = dispatcherCatalog[hostID]
         guard base != nil || value != nil else { return hosts[hostID]?.dispatcher }
         let enabled = dispatcherEnabled[hostID] ?? base?.enabled ?? false
         let voiceCallActive = enabled && (dispatcherVoiceCallActive[hostID] ?? false)
         var state = CompanionDispatcher(enabled: enabled, newLayout: base?.newLayout ?? true,
                                         projectID: value?["projectId"]?.string ?? value?["agent"]?["projectId"]?.string ?? base?.projectID ?? CompanionDispatcher.defaultProjectID,
-                                        canToggle: caps?.supportsDispatcherToggle == true,
                                         voiceCallActive: voiceCallActive)
         if state.isVisible, let entry = value?["agent"], let id = entry["id"]?.string, !id.isEmpty {
             var agent = catalogAgent(entry, target: .init(hostID: hostID, projectID: state.projectID, agentID: id), isQuick: false,
@@ -4705,7 +4619,7 @@ import ClubhouseTransport
         guard case .object = value else { return }
         let enabled = value["enabled"]?.boolOrNil
         let resolved = enabled ?? dispatcherEnabled[hostID] ?? capabilities[hostID]?.dispatcher?.enabled ?? false
-        // Older desktops omit voiceCallActive; default cleanly to false rather than retaining a stale lock.
+        // A missing voiceCallActive means no call, rather than keeping a stale lock.
         dispatcherVoiceCallActive[hostID] = value["voiceCallActive"]?.boolOrNil ?? false
         dispatcherVoiceUpdateSequence[hostID, default: 0] &+= 1
         if !resolved {
@@ -4736,14 +4650,14 @@ import ClubhouseTransport
     @discardableResult
     private func applyDispatcherChange(enabled: Bool, agentID: String?, agent: AnnexJSON? = nil,
                                        voiceCallActive: Bool? = nil, hostID: String) -> Bool {
-        guard capabilities[hostID]?.supportsDispatcher == true || !knownCapabilities.contains(hostID) else { return false }
+        guard capabilities[hostID]?.dispatcher != nil || !knownCapabilities.contains(hostID) else { return false }
         let previousEnabled = dispatcherEnabled[hostID] ?? hosts[hostID]?.dispatcher?.enabled
         let cachedID = dispatcherCatalog[hostID]?["agent"]?["id"]?.string
         let reportedID = agent?["id"]?.string ?? agentID
         dispatcherEnabled[hostID] = enabled
         let idChanged = reportedID != nil && cachedID != nil && reportedID != cachedID
         if !enabled || idChanged { dropDispatcher(hostID: hostID) }
-        // Older desktops omit voiceCallActive; default cleanly to false rather than retaining a stale lock.
+        // A missing voiceCallActive means no call, rather than keeping a stale lock.
         dispatcherVoiceCallActive[hostID] = enabled ? (voiceCallActive ?? false) : false
         dispatcherVoiceUpdateSequence[hostID, default: 0] &+= 1
         if enabled, let agent, agent["id"]?.string?.isEmpty == false {
@@ -4778,29 +4692,16 @@ import ClubhouseTransport
             readOnly.remove(target)
         }
     }
+    /// The `/` menu needs a live session that reports its commands.
     private func slashCommands(_ projection: CompanionChatProjector, target: CompanionTarget) -> [CompanionSlashCommand]? {
-        return Self.slashCommands(projection.slashCommands, live: !readOnly.contains(target) && projection.capabilities.contains(.chat),
-                           session: projection.capabilities, capabilities: capabilities[target.hostID])
+        projection.capabilities.contains(.slashCommands) && controlsLiveChat(projection, target: target) ? projection.slashCommands : nil
     }
-    /// The `/` menu needs a desktop that sends commands (`slashCommands` v1) and a live session that reports them.
-    /// Older desktops get none, so `/` is plain text.
-    nonisolated static func slashCommands(_ commands: [CompanionSlashCommand], live: Bool, session: CompanionCapabilities,
-                                          capabilities: AnnexCapabilities?) -> [CompanionSlashCommand]? {
-        guard live, session.contains(.slashCommands), capabilities?.supportsSlashCommands == true else { return nil }
-        return commands
-    }
-    /// The composer's controls while the session is live, limited to the commands the desktop takes. Older desktops get none.
+    /// The composer's controls, while the session is live.
     private func chatControls(_ projection: CompanionChatProjector, target: CompanionTarget) -> CompanionChatControls? {
-        return Self.chatControls(projection.controls, live: !readOnly.contains(target) && projection.capabilities.contains(.chat),
-                          capabilities: capabilities[target.hostID])
+        controlsLiveChat(projection, target: target) ? projection.controls : nil
     }
-    nonisolated static func chatControls(_ controls: CompanionChatControls, live: Bool, capabilities: AnnexCapabilities?) -> CompanionChatControls? {
-        guard live, let capabilities, (capabilities.chatControls?.version ?? 0) >= 1,
-              capabilities.supportsModelSwitch || capabilities.supportsLevelSwitch else { return nil }
-        var offered = controls
-        if !capabilities.supportsModelSwitch { offered.modelSwitch = .none; offered.effortSwitch = .none }
-        if !capabilities.supportsLevelSwitch { offered.liveLevels = [] }
-        return offered
+    private func controlsLiveChat(_ projection: CompanionChatProjector, target: CompanionTarget) -> Bool {
+        capabilities[target.hostID] != nil && !readOnly.contains(target) && projection.capabilities.contains(.chat)
     }
     private func availableCapabilities(_ proposed: CompanionCapabilities, target: CompanionTarget) -> CompanionCapabilities {
         let hostID = target.hostID
@@ -4819,8 +4720,7 @@ import ClubhouseTransport
         return result
     }
 
-
-    /// Images need the upload route and `chat.send`; an older desktop advertises neither and gets text only.
+    /// Images need the upload route and `chat.send`; without either, only text can be sent.
     nonisolated static func attachmentLimits(_ capabilities: AnnexCapabilities) -> CompanionAttachmentLimits? {
         guard let value = capabilities.attachments, value.isUsable, capabilities.commands.contains("chat.send") else { return nil }
         return .init(imageTypes: value.imageTypes, maxImageBytes: value.maxImageBytes, maxCount: min(value.maxCount, CompanionImageLimits.maximumPerMessage))
@@ -4847,6 +4747,7 @@ import ClubhouseTransport
         case .responseTooLarge: return "The computer sent more data than your device can accept."
         case .commandTooLarge: return "This command is too large to send. Nothing was sent."
         case .commandNotSent: return "The computer could not be reached. Nothing was sent. Reconnect and try again."
+        case .desktopTooOld: return "Update Clubhouse on your computer."
         case .unsupportedCapability: return "This action is not supported by the connected computer."
         case .commandOutcomeUnknown: return "Delivery is unknown. Refresh the conversation to check the result."
         case .pairingRevocationOutcomeUnknown: return "The computer may have ended this pairing, but its reply was lost. Access is kept here so you can check computer settings before forgetting this device."

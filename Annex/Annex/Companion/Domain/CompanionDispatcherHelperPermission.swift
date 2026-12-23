@@ -26,10 +26,9 @@ struct CompanionDispatcherHelperPermission: Identifiable, Sendable, Equatable {
     var agent: CompanionAgent { .init(id: agentTarget, name: label, subtitle: "", status: .approval) }
 
     static let denyOnlyReason = "This request was cut short. Deny it here, or review and allow it on the computer."
-    static let updateDesktop = "Update Clubhouse on your computer to answer Dispatcher helper requests from your device."
 
     /// The helper rows of an `agentState` read that are waiting on a permission. Other rows are ordinary agents, which
-    /// the catalog lists. Only read when the desktop advertises `agentState.dispatcherHelpers`.
+    /// the catalog lists.
     static func list(from state: AnnexJSON, hostID: String) -> [Self] {
         state["agents"].arrayValue.compactMap { row -> Self? in
             guard row["controllerHelper"] == .bool(true), let agentID = row["agentId"]?.string, !agentID.isEmpty,

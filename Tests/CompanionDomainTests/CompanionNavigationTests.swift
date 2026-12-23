@@ -341,7 +341,7 @@ import ClubhouseTransport
         store.apply(.hosts([host("a", status: .waiting), host("b", status: .approval), host("c", connection: .offline, status: .failed)]))
         #expect(store.needsYouCount == 2)
         var helping = host(status: .working)
-        helping.canAnswerHelperRequests = true
+        helping.canControl = true
         var request = CompanionPreviewService.helperRequests[0]
         request.hostID = helping.id
         request.projectID = "__dispatcher__"

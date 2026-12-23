@@ -28,7 +28,7 @@ import SwiftUI
         agent.isSleepingOnDesktop = false
         agent.slashCommands = [.init(name: "review")]
         hosts[0].projects = [.init(id: target.projectID, name: "Synthetic composer", agents: [agent])]
-        hosts[0].canStopAgents = true
+        hosts[0].canControl = true
         store.apply(.hosts(hosts))
         await store.load(target)
         store.drafts[target] = draft

@@ -32,7 +32,7 @@ import XCTest
         XCTAssertTrue(app.buttons["project-page-options"].waitForExistence(timeout: 5))
     }
 
-    func testLinkedProjectInfoKeepsEachDesktopAndDoesNotInventUnsupportedDefaults() {
+    func testLinkedProjectInfoShowsEachDesktopsOwnDefaults() {
         let app = openInfo(linked: true)
         XCTAssertTrue(app.staticTexts["2 linked computers"].waitForExistence(timeout: 5))
         let access = element(app, "project-info-access-preview-studio-clubhouse")
@@ -40,8 +40,8 @@ import XCTest
         XCTAssertTrue(access.label.contains("Ask first"), access.label)
         let laptop = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", "Travel MacBook")).firstMatch
         XCTAssertTrue(scrollUntilExists(laptop, in: app) && scrollTo(laptop, in: app))
-        XCTAssertFalse(element(app, "project-info-access-preview-laptop-notes").exists)
-        XCTAssertFalse(element(app, "project-info-mcp-preview-laptop-notes").exists)
+        XCTAssertTrue(scrollUntilExists(element(app, "project-info-access-preview-laptop-notes"), in: app))
+        XCTAssertTrue(scrollUntilExists(element(app, "project-info-mcp-preview-laptop-notes"), in: app))
         XCTAssertEqual(app.textFields.count, 0)
         XCTAssertEqual(app.switches.count, 0)
         let attachment = XCTAttachment(screenshot: app.screenshot())

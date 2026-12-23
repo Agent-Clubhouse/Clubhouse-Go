@@ -50,6 +50,9 @@ final class CompanionLinkedProjectUITests: ReliableUITestCase {
         let machine = element(app, "spawn-machine-picker")
         waitAndTap(machine, until: app.buttons["Travel MacBook"])
         app.buttons["Travel MacBook"].tap()
+        let quick = app.segmentedControls["new-agent-kind"].buttons["Quick"]
+        XCTAssertTrue(quick.waitForExistence(timeout: 5))
+        quick.tap()
         let prompt = app.textFields["Agent task"]
         XCTAssertTrue(prompt.waitForExistence(timeout: 5))
         XCTAssertTrue(machine.label.contains("Travel MacBook") || (machine.value as? String)?.contains("Travel MacBook") == true)

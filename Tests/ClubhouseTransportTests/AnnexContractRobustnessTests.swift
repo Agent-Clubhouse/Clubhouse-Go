@@ -19,7 +19,7 @@ import Testing
     static let requiredCapabilityKeys: Set<String> = ["version", "epoch", "controlAuth", "commands", "idempotency"]
 
     /// A capability document without its core fields is refused; without anything else it decodes, and the feature
-    /// that block gates is off. Older desktops send exactly such documents.
+    /// that block gates is off.
     @Test func capabilitiesWithoutAField() throws {
         let body = try capabilitiesBody()
         for key in body.keys.sorted() {
@@ -32,16 +32,6 @@ import Testing
             switch key {
             case "attachments": #expect(caps.attachments == nil)
             case "terminal": #expect(!caps.supportsTerminal)
-            case "createOptions": #expect(!caps.supportsAgentCreate)
-            case "agentSettings": #expect(!caps.supportsAgentSettings)
-            case "chatControls": #expect(!caps.supportsModelSwitch && !caps.supportsLevelSwitch)
-            case "slashCommands": #expect(!caps.supportsSlashCommands)
-            case "permissions": #expect(!caps.supportsPersistentApprovals)
-            case "access": #expect(!caps.supportsAccess)
-            case "helperRequests": #expect(!caps.supportsHelperRequests)
-            case "grantRequests": #expect(!caps.supportsGrantRequests)
-            case "projectState": #expect(!caps.supportsProjectState)
-            case "finishedQuickAgents": #expect(!caps.supportsFinishedQuickAgents)
             case "controlAvailable": #expect(caps.controlAvailable == nil && !caps.supportsTerminal)
             default: break
             }
@@ -62,7 +52,6 @@ import Testing
             #expect(caps.epoch == body["epoch"]?.string, "\(key)")
             if key == "attachments", case .object = value { #expect(caps.attachments?.isUsable == false) }
             if key == "terminal" { #expect(!caps.supportsTerminal, "\(key) = \(value)") }
-            if key == "createOptions", value != .object(["x": .null]) { #expect(!caps.supportsAgentCreate) }
         }
     }
 
@@ -73,8 +62,7 @@ import Testing
         guard case .object(let extra) = Self.withUnknownFields(.object(body)) else { return }
         let more = try decode(extra)
         #expect(more.commands == caps.commands && more.attachments == caps.attachments && more.terminal == caps.terminal)
-        #expect(more.supportsAgentCreate && more.supportsHelperRequests && more.supportsTerminal)
-        #expect(more.supportsGrantRequests && more.grantRequests == caps.grantRequests)
+        #expect(more.supportsTerminal && more.supportsCommandReceipts && more.supportsProviderApplyV2)
     }
 
     /// The decoder guesses one kind after another, so the order must never decide what a value is.
@@ -158,7 +146,7 @@ import Testing
     /// Damaged capability blocks the phone's own decoders read leniently.
     @Test(arguments: wrongTypes) func featureBlocksWithFieldsOfTheWrongType(_ value: AnnexJSON) throws {
         let body = try capabilitiesBody()
-        for block in ["attachments", "terminal", "permissions"] {
+        for block in ["attachments", "terminal"] {
             guard case .object(let fields)? = body[block] else { continue }
             for key in fields.keys {
                 var damagedBlock = fields; damagedBlock[key] = value
@@ -170,7 +158,6 @@ import Testing
                 case ("terminal", "version"): if value.integer == nil { #expect(!caps.supportsTerminal) }
                 case ("terminal", "maxInputLength"):
                     if value.integer == nil { #expect(caps.terminal?.maxInputLength == AnnexCapabilities.Terminal.defaultMaxInputLength) }
-                case ("permissions", "persistentApprovals"): if value != .bool(true) { #expect(!caps.supportsPersistentApprovals) }
                 default: break
                 }
             }

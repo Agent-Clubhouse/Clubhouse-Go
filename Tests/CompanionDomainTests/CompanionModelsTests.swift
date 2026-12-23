@@ -58,7 +58,7 @@ import Testing
         for message in messages {
             #expect(message?.isEmpty == false && message?.hasPrefix("unexpected") == false, "Got \(String(describing: message))")
         }
-        #expect(messages.last == CompanionTerminalAvailability.updateDesktop)
+        #expect(messages.last == CompanionTerminalAvailability.notOffered)
     }
 
     @Test func storeSurfacesTheDefaultsForArchivesTerminalsAndOptions() async {

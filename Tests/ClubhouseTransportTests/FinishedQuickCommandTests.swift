@@ -15,7 +15,7 @@ private let envelope: Set<String> = ["version", "commandId", "epoch", "type"]
 private func capabilities(commands: [String], feature: String? = #"{"version":1}"#) throws -> AnnexCapabilities {
     let list = commands.map { "\"\($0)\"" }.joined(separator: ",")
     let field = feature.map { #","finishedQuickAgents":\#($0)"# } ?? ""
-    let json = #"{"version":1,"epoch":"e","controlAuth":"mtls-pinned-client","controlAvailable":true,"commands":[\#(list)],"idempotency":{"scope":"peer-and-epoch","maxEntries":2048,"ttlMs":3600000}\#(field)}"#
+    let json = #"{"version":1,"epoch":"e","controlAuth":"mtls-pinned-client","client":{"version":"0.43.0"},"controlAvailable":true,"commands":[\#(list)],"idempotency":{"scope":"peer-and-epoch","maxEntries":2048,"ttlMs":3600000}\#(field)}"#
     return try JSONDecoder().decode(AnnexCapabilities.self, from: Data(json.utf8))
 }
 
@@ -32,13 +32,6 @@ private let quickCommands = ["chat.send", "quick.dismiss", "quick.clear"]
     let value = try decoded(.clearFinishedQuick(projectID: "proj-1"))
     #expect(value["type"]?.string == "quick.clear")
     #expect(keys(value) == envelope.union(["projectId"]))
-}
-
-@Test func finishedQuickAgentsNeedTheFeatureAndBothCommands() throws {
-    #expect(try capabilities(commands: quickCommands).supportsFinishedQuickAgents)
-    #expect(try !capabilities(commands: quickCommands, feature: nil).supportsFinishedQuickAgents, "An older desktop keeps the list on the phone")
-    #expect(try !capabilities(commands: quickCommands, feature: #"{"version":0}"#).supportsFinishedQuickAgents)
-    #expect(try !capabilities(commands: ["chat.send", "quick.dismiss"]).supportsFinishedQuickAgents, "Both commands are needed")
 }
 
 @Test func finishedQuickCommandsAreMeasuredTogether() {

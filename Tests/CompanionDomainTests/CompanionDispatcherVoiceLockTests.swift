@@ -94,7 +94,7 @@ private func samplePNGAttachment(id: String = "img-1") -> CompanionImageAttachme
 
 @Suite struct DispatcherVoiceCallCapabilitiesTests {
     private func decodeCaps(_ extra: String) throws -> AnnexCapabilities {
-        try decodeJSON(#"{"version":1,"epoch":"e","controlAuth":"mtls-pinned-client","commands":["dispatcher.setEnabled"],"idempotency":{"scope":"s","maxEntries":1,"ttlMs":1}\#(extra)}"#)
+        try decodeJSON(#"{"version":1,"epoch":"e","controlAuth":"mtls-pinned-client","client":{"version":"0.43.0"},"commands":["dispatcher.setEnabled"],"idempotency":{"scope":"s","maxEntries":1,"ttlMs":1}\#(extra)}"#)
             .decode(AnnexCapabilities.self)
     }
 
@@ -283,7 +283,7 @@ private func samplePNGAttachment(id: String = "img-1") -> CompanionImageAttachme
             connection: .connected,
             projects: [],
             attachments: .init(imageTypes: ["image/png"], maxImageBytes: 5_000_000, maxCount: 4),
-            dispatcher: .init(enabled: true, canToggle: true, voiceCallActive: false, agent: dispatcherAgent)
+            dispatcher: .init(enabled: true, voiceCallActive: false, agent: dispatcherAgent)
         )
         store.apply(.hosts([host]))
         store.apply(.timeline(voiceLockDispatcherTarget, items: [], sequence: 1, reset: true, sessionID: "s1"))
@@ -392,7 +392,7 @@ private func samplePNGAttachment(id: String = "img-1") -> CompanionImageAttachme
             endpoint: "",
             connection: .connected,
             projects: [],
-            dispatcher: .init(enabled: true, canToggle: true, voiceCallActive: false, agent: dispatcherAgent)
+            dispatcher: .init(enabled: true, voiceCallActive: false, agent: dispatcherAgent)
         )
         store.apply(.hosts([host]))
         store.apply(.timeline(voiceLockDispatcherTarget, items: [], sequence: 1, reset: true, sessionID: "s1"))
@@ -419,7 +419,7 @@ private func samplePNGAttachment(id: String = "img-1") -> CompanionImageAttachme
             endpoint: "",
             connection: .connected,
             projects: [.init(id: "project", name: "Proj", agents: [.init(id: voiceLockWorkerTarget, name: "Worker", subtitle: "", status: .idle)])],
-            dispatcher: .init(enabled: true, canToggle: true, voiceCallActive: false, agent: dispatcherAgent)
+            dispatcher: .init(enabled: true, voiceCallActive: false, agent: dispatcherAgent)
         )
         let state = CompanionHostState(host: host, allHosts: [host], catalog: .init())
         let metadataBefore = state.metadata
@@ -606,7 +606,7 @@ private func samplePNGAttachment(id: String = "img-1") -> CompanionImageAttachme
             endpoint: "",
             connection: .connected,
             projects: [],
-            dispatcher: .init(enabled: true, canToggle: true, voiceCallActive: false, agent: dispatcherAgent)
+            dispatcher: .init(enabled: true, voiceCallActive: false, agent: dispatcherAgent)
         )
         store.apply(.hosts([host]))
         store.apply(.timeline(voiceLockDispatcherTarget, items: [], sequence: 1, reset: true, sessionID: "s1"))

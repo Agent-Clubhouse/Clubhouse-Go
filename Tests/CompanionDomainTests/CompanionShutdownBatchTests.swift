@@ -7,13 +7,11 @@ import Testing
     @Test func shutdownPublishesTheRevokedHostsWithOneCatalogRebuild() throws {
         var hosts = CompanionLargeCatalogFixture.hosts(hostCount: 4, projectsPerHost: 5, agentsPerProject: 4)
         for index in hosts.indices {
-            hosts[index].canUpdateApp = true
-            hosts[index].canCheckAppUpdate = true
+            hosts[index].canControl = true
             hosts[index].appUpdate = .init(state: .ready, currentVersion: "1.0.0", availableVersion: "2.0.0")
             hosts[index].appUpdateError = "Earlier error"
             hosts[index].appUpdateOutcome = "Earlier outcome"
             hosts[index].controlEpoch = "epoch"
-            hosts[index].canAnswerGrantRequests = true
             let agent = hosts[index].projects[0].agents[0]
             hosts[index].grantRequests = [.init(id: "shutdown-request", hostID: hosts[index].id,
                 projectID: agent.id.projectID, kind: .grant, agentID: agent.id.agentID,
@@ -43,17 +41,17 @@ import Testing
         #expect(fencedAtPublication && noticeClearedAtPublication, "Safety fences and notice retirement precede host publication")
         #expect(store.needsYouBadgeCount == 0)
         for (host, original) in zip(store.hosts, hosts) {
-            #expect(!host.canUpdateApp && !host.canCheckAppUpdate && !host.canAnswerGrantRequests)
+            #expect(!host.canControl)
             #expect(host.appUpdate == nil && host.appUpdateError == nil && host.appUpdateOutcome == nil)
             #expect(host.controlEpoch == nil && host.grantRequests.isEmpty)
             var expected = original
-            expected.canUpdateApp = false; expected.canCheckAppUpdate = false
+            expected.canControl = false
             expected.appUpdate = nil; expected.appUpdateError = nil; expected.appUpdateOutcome = nil
-            expected.controlEpoch = nil; expected.canAnswerGrantRequests = false; expected.grantRequests = []
+            expected.controlEpoch = nil; expected.grantRequests = []
             #expect(host == expected, "All unrelated host values survive shutdown")
         }
         for slice in slices {
-            #expect(slice.metadata?.canUpdateApp == false && slice.metadata?.canAnswerGrantRequests == false)
+            #expect(slice.metadata?.canControl == false)
             #expect(slice.metadata?.controlEpoch == nil)
         }
         #expect(!store.canAnswer(request))

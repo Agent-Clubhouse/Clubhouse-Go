@@ -12,7 +12,7 @@ private actor Gate {
     }
     func release() { open = true; for waiter in waiters { waiter.resume() }; waiters.removeAll() }
 }
-private let adversarialCapabilities = Data(#"{"version":1,"epoch":"epoch1","controlAuth":"mtls-pinned-client","controlAvailable":true,"commands":["chat.send","chat.interrupt"],"idempotency":{"scope":"peer-and-epoch","maxEntries":2048,"ttlMs":3600000}}"#.utf8)
+private let adversarialCapabilities = Data(#"{"version":1,"epoch":"epoch1","controlAuth":"mtls-pinned-client","client":{"version":"0.43.0"},"controlAvailable":true,"commands":["chat.send","chat.interrupt"],"idempotency":{"scope":"peer-and-epoch","maxEntries":2048,"ttlMs":3600000}}"#.utf8)
 private func adversarialHost() throws -> TrustedAnnexHost {
     try TrustedAnnexHost(endpoint: AnnexEndpoint(host: "localhost", port: 4321),
                          verifiedHostID: "01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef",

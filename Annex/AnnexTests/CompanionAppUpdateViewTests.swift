@@ -20,8 +20,7 @@ import ClubhouseTransport
     func testEveryDesktopStateAndRequestCanBeHostedAtPhoneWidths() throws {
         let store = CompanionStore(service: CompanionPreviewService())
         var host = CompanionHost(id: "fixture", name: "Studio", endpoint: "local", connection: .connected, projects: [])
-        host.canUpdateApp = true
-        host.canCheckAppUpdate = true
+        host.canControl = true
         let values = try fixture("app-update-statuses")["values"].arrayValue
         XCTAssertFalse(values.isEmpty)
         var states = Set<String>()
@@ -54,8 +53,7 @@ import ClubhouseTransport
     func testTheFixturesInterruptionReviewPrecedesThreeExplicitChoicesAtNarrowAndAccessibleSizes() throws {
         let fixture = try fixture("snapshot-app-update-approval")
         var host = CompanionHost(id: "fixture", name: "Studio", endpoint: "local", connection: .connected, projects: [])
-        host.canUpdateApp = true
-        host.canAnswerGrantRequests = true
+        host.canControl = true
         host.controlEpoch = "fixture-epoch"
         host.appUpdate = try XCTUnwrap(fixture["appUpdate"]).decode(AnnexAppUpdate.self)
         host.grantRequests = CompanionLiveService.grantRequests(from: .array([try XCTUnwrap(fixture["grantRequest"])]),
@@ -108,7 +106,7 @@ import ClubhouseTransport
         defer { store.stop() }
         try await wait { store.hosts.first?.appUpdate?.state == AnnexAppUpdate.State.none }
         let host = try XCTUnwrap(store.hosts.first)
-        XCTAssertTrue(host.canCheckAppUpdate)
+        XCTAssertTrue(host.canControl)
         let checking = Task { await store.checkAppUpdate(hostID: host.id) }
         try await wait { store.appUpdateChecksInFlight.contains(host.id) }
         let controller = UIHostingController(rootView: CompanionAppUpdateView(store: store, hostID: host.id))

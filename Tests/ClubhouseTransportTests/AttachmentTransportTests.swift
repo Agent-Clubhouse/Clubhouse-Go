@@ -19,7 +19,7 @@ private actor UploadIO: AnnexIO {
 private let attachmentsJSON = #""attachments":{"version":1,"imageTypes":["image/png","image/jpeg","image/gif","image/webp"],"maxImageBytes":3932160,"maxCount":10}"#
 private func capabilities(_ extra: String = attachmentsJSON) -> AnnexHTTPResponse {
     let fields = extra.isEmpty ? "" : "," + extra
-    return AnnexHTTPResponse(status: 200, data: Data(#"{"version":1,"epoch":"epoch1","controlAuth":"mtls-pinned-client","controlAvailable":true,"commands":["chat.send"],"idempotency":{"scope":"peer-and-epoch","maxEntries":2048,"ttlMs":3600000}\#(fields)}"#.utf8))
+    return AnnexHTTPResponse(status: 200, data: Data(#"{"version":1,"epoch":"epoch1","controlAuth":"mtls-pinned-client","client":{"version":"0.43.0"},"controlAvailable":true,"commands":["chat.send"],"idempotency":{"scope":"peer-and-epoch","maxEntries":2048,"ttlMs":3600000}\#(fields)}"#.utf8))
 }
 private func json(_ value: String, status: Int = 200, retryAfter: Int? = nil) -> AnnexHTTPResponse {
     AnnexHTTPResponse(status: status, data: Data(value.utf8), retryAfter: retryAfter)

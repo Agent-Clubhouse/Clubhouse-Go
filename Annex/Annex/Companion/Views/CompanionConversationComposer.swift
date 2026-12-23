@@ -477,9 +477,9 @@ struct CompanionConversationComposer: View {
                 retrySavedModel: { modelSettingsRetry += 1 },
                 contextWindow: settings?.contextWindow,
                 sleeping: settings?.sleeping ?? isAsleep,
-                canSetContext: !savingContext && connection.canOperate && store.hostMetadata(for: target)?.canSetContextWindow == true
+                canSetContext: !savingContext && connection.canOperate && store.hostMetadata(for: target)?.canControl == true
                     && settings?.contextWindow?.canEdit(sleeping: settings?.sleeping ?? false) == true,
-                canResetContext: !savingContext && connection.canOperate && store.hostMetadata(for: target)?.canSetContextWindow == true
+                canResetContext: !savingContext && connection.canOperate && store.hostMetadata(for: target)?.canControl == true
                     && settings?.contextWindow?.canReset(sleeping: settings?.sleeping ?? false) == true,
                 contextLoading: canReadModelSettings && !hasCurrentSettings && receipt == nil,
                 contextError: contextSaveError ?? (hasCurrentSettings ? savedModelError : nil),

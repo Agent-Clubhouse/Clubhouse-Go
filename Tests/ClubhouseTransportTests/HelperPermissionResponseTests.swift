@@ -3,7 +3,7 @@ import Foundation
 @testable import ClubhouseTransport
 
 // Dispatcher helper permission answers (desktop #5685): `POST /api/v1/agents/:agentId/permission-response`, offered only
-// with `agentState.dispatcherHelpers`.
+// while this device may control the computer.
 
 private actor HelperPermissionIO: AnnexIO {
     var requests: [URLRequest] = []
@@ -19,10 +19,8 @@ private actor HelperPermissionIO: AnnexIO {
     func last() -> URLRequest? { requests.last }
 }
 
-private let helpersJSON = #""agentState":{"version":1,"dispatcherHelpers":{"version":1}}"#
-private func capabilities(_ extra: String = helpersJSON) -> AnnexHTTPResponse {
-    let fields = extra.isEmpty ? "" : "," + extra
-    return AnnexHTTPResponse(status: 200, data: Data(#"{"version":1,"epoch":"epoch1","controlAuth":"mtls-pinned-client","controlAvailable":true,"commands":["chat.permission"],"idempotency":{"scope":"peer-and-epoch","maxEntries":2048,"ttlMs":3600000}\#(fields)}"#.utf8))
+private func capabilities(controlAvailable: Bool = true) -> AnnexHTTPResponse {
+    AnnexHTTPResponse(status: 200, data: Data(#"{"version":1,"epoch":"epoch1","controlAuth":"mtls-pinned-client","client":{"version":"0.43.0"},"controlAvailable":\#(controlAvailable),"commands":["chat.permission"],"idempotency":{"scope":"peer-and-epoch","maxEntries":2048,"ttlMs":3600000}}"#.utf8))
 }
 private func json(_ value: String, status: Int = 200) -> AnnexHTTPResponse { AnnexHTTPResponse(status: status, data: Data(value.utf8)) }
 private func makeHelperPermissionTransport(_ io: HelperPermissionIO) async throws -> AnnexTransport {
@@ -31,15 +29,6 @@ private func makeHelperPermissionTransport(_ io: HelperPermissionIO) async throw
     let credentials = MemoryAnnexCredentialStore()
     await credentials.save(try AnnexCredential(bearerToken: "fake-token"), for: host.hostID)
     return AnnexTransport(host: host, credentials: credentials, io: io)
-}
-
-@Test func helperCapabilityIsReadFromAgentStateAndAMalformedBlockReadsAsAbsent() throws {
-    let caps = try JSONDecoder().decode(AnnexCapabilities.self, from: capabilities().data)
-    #expect(caps.supportsAgentState && caps.supportsDispatcherHelpers)
-    let without = try JSONDecoder().decode(AnnexCapabilities.self, from: capabilities(#""agentState":{"version":1}"#).data)
-    #expect(without.supportsAgentState && !without.supportsDispatcherHelpers)
-    let malformed = try JSONDecoder().decode(AnnexCapabilities.self, from: capabilities(#""agentState":{"version":1,"dispatcherHelpers":"yes"}"#).data)
-    #expect(malformed.supportsAgentState && !malformed.supportsDispatcherHelpers)
 }
 
 @Test func allowAndDenyPostTheDecisionToTheHelpersPermissionResponseRoute() async throws {
@@ -58,7 +47,7 @@ private func makeHelperPermissionTransport(_ io: HelperPermissionIO) async throw
     }
 }
 
-@Test func helperAnswerRefusalsKeepTheirCodesAndNothingIsSentWithoutTheCapability() async throws {
+@Test func helperAnswerRefusalsKeepTheirCodesAndNothingIsSentWithoutControl() async throws {
     let io = HelperPermissionIO([capabilities(),
                                  json(#"{"error":"request_not_found"}"#, status: 404),
                                  json(#"{"error":"incomplete_representation"}"#, status: 409),
@@ -75,7 +64,7 @@ private func makeHelperPermissionTransport(_ io: HelperPermissionIO) async throw
         try await transport.respondToHelperPermission(agentID: "h", requestID: "r", allow: true)
     }
 
-    let old = HelperPermissionIO([capabilities(#""agentState":{"version":1}"#)])
+    let old = HelperPermissionIO([capabilities(controlAvailable: false)])
     let oldTransport = try await makeHelperPermissionTransport(old)
     _ = try await oldTransport.read(.capabilities)
     await #expect(throws: AnnexTransportError.unsupportedCapability("dispatcherHelpers")) {

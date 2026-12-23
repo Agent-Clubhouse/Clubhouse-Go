@@ -67,6 +67,14 @@ import os
     }
 }
 
+@Test(arguments: [
+    (nil, true), ("", true), ("dev", true), ("0", true), ("0.42.0", true), ("0.42.99-beta.3", true),
+    ("0.43.0-beta.8", false), ("0.43.0", false), ("0.44.0-beta.3", false), ("0.100.1", false), ("1.0.0", false), ("1.2", false)
+] as [(String?, Bool)]) func desktopsBefore043AreTooOld(version: String?, isTooOld: Bool) throws {
+    let client = AnnexJSON.object(version.map { ["version": .string($0)] } ?? [:])
+    #expect(try client.decode(AnnexPeerClientInfo.self).isDesktopTooOld == isTooOld)
+}
+
 @Test func desktopInfoRetainsHeadersAndPrefersCapabilitiesUntilDisconnect() async throws {
     let header = AnnexPeerClientInfo.header("version=1.0; build=10")
     var first = AnnexHTTPResponse(status: 200, data: Data("{}".utf8))
@@ -81,7 +89,7 @@ import os
     later.serverClient = AnnexPeerClientInfo.header("version=3.0; build=30")
     var nextEpoch = body
     nextEpoch["epoch"] = .string("new-epoch")
-    nextEpoch["client"] = nil
+    nextEpoch["client"] = .object(["version": .string("2.1")])
     let changed = AnnexHTTPResponse(status: 200, data: try AnnexContract.encode(.object(nextEpoch)))
     let transport = try await annexContractTransport(AnnexContractIO([first, missing, caps, later, missing, changed, first]))
     _ = try await transport.read(.identity)
@@ -94,9 +102,8 @@ import os
     _ = try await transport.read(.identity)
     #expect(await transport.desktopClientInfo()?.version == "2.0")
     _ = try await transport.read(.capabilities)
-    #expect(await transport.desktopClientInfo() == nil)
     _ = try await transport.read(.identity)
-    #expect(await transport.desktopClientInfo() == header)
+    #expect(await transport.desktopClientInfo()?.version == "2.1")
     await transport.disconnect()
     #expect(await transport.desktopClientInfo() == nil)
 }

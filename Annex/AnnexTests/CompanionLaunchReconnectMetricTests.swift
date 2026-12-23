@@ -80,7 +80,7 @@ private actor MetricNetwork {
             return try .object(["publicKey": .string(identity.publicKeyBase64),
                                 "fingerprint": .string(AnnexPairingIdentity.fingerprint(publicKeyBase64: identity.publicKeyBase64))])
         case "capabilities":
-            return .object(["version": .integer(1), "epoch": .string("e"), "controlAuth": .string("mtls-pinned-client"),
+            return .object(["version": .integer(1), "epoch": .string("e"), "controlAuth": .string("mtls-pinned-client"), "client": .object(["version": .string("0.43.0")]),
                             "controlAvailable": .bool(true), "commands": .array([]),
                             "idempotency": .object(["scope": .string("client"), "maxEntries": .integer(16), "ttlMs": .integer(60000)])])
         case "projects":

@@ -92,7 +92,7 @@ import SwiftUI
     func testUnknownAndUnsupportedProjectsOfferNoInfoReadAdmission() {
         let store = CompanionStore(service: CompanionPreviewService())
         var hosts = CompanionPreviewService.hosts(now: Date())
-        hosts[0].canCreateDurable = false
+        hosts[0].canControl = false
         store.apply(.hosts(hosts))
         XCTAssertNil(store.createOptionsReadGeneration(for: .init(hostID: hosts[0].id, projectID: "clubhouse")))
         XCTAssertNil(store.createOptionsReadGeneration(for: .init(hostID: hosts[0].id, projectID: "missing")))

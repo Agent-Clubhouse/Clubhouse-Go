@@ -62,7 +62,7 @@ private actor SessionIO: AnnexIO {
             body = try .object(["publicKey": .string(identity.publicKeyBase64), "fingerprint": .string(AnnexPairingIdentity.fingerprint(publicKeyBase64: identity.publicKeyBase64))])
         } else {
             capabilityReads += 1
-            body = .object(["version": .integer(1), "epoch": .string(epoch), "controlAuth": .string("mtls-pinned-client"), "controlAvailable": .bool(true), "commands": .array([.string("grant.answer")]),
+            body = .object(["version": .integer(1), "epoch": .string(epoch), "controlAuth": .string("mtls-pinned-client"), "client": .object(["version": .string("0.43.0")]), "controlAvailable": .bool(true), "commands": .array([.string("grant.answer")]),
                 "idempotency": .object(["scope": .string("peer-and-epoch"), "maxEntries": .integer(2048), "ttlMs": .integer(3600000)])])
         }
         return try AnnexHTTPResponse(status: 200, data: JSONEncoder().encode(body))
@@ -336,7 +336,7 @@ private actor HandshakeSessionIO: AnnexIO {
         if request.url?.path.hasSuffix("/identity") == true {
             body = try .object(["publicKey": .string(identity.publicKeyBase64), "fingerprint": .string(AnnexPairingIdentity.fingerprint(publicKeyBase64: identity.publicKeyBase64))])
         } else {
-            body = .object(["version": .integer(1), "epoch": .string("epoch"), "controlAuth": .string("mtls-pinned-client"), "controlAvailable": .bool(true), "commands": .array([]),
+            body = .object(["version": .integer(1), "epoch": .string("epoch"), "controlAuth": .string("mtls-pinned-client"), "client": .object(["version": .string("0.43.0")]), "controlAvailable": .bool(true), "commands": .array([]),
                 "idempotency": .object(["scope": .string("peer-and-epoch"), "maxEntries": .integer(2048), "ttlMs": .integer(3600000)])])
         }
         return try AnnexHTTPResponse(status: 200, data: JSONEncoder().encode(body))

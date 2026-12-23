@@ -10,12 +10,11 @@ import Testing
                                    "dispatcher.clearChat", "dispatcher.forgetEverything"]
 
     /// The capabilities fixture's `dispatcher` block, on, with its settings route.
-    private func start(settings: Bool = true) async throws -> LiveServiceHarness {
+    private func start() async throws -> LiveServiceHarness {
         guard case .object(var feature)? = try ContractFixtures.body("capabilities.json")["dispatcher"] else {
             Issue.record("No dispatcher capability"); throw AnnexTransportError.malformedResponse
         }
         feature["enabled"] = .bool(true); feature["flagOn"] = .bool(true)
-        if !settings { feature["settings"] = nil }
         let enabled = feature
         let harness = try await LiveServiceHarness.start(configure: { transport in
             await transport.setFeature("dispatcher", .object(enabled))
@@ -42,15 +41,6 @@ import Testing
     }
 
     // MARK: Decoding
-
-    @Test func capabilitiesGateTheSettingsOnTheRouteAndItsFourCommands() throws {
-        let caps = try ContractFixtures.body("capabilities.json").decode(AnnexCapabilities.self)
-        #expect(caps.supportsDispatcherSettings)
-        #expect(caps.dispatcher?.settings == .init(version: 1, path: "/api/v1/mobile/dispatcher/settings"))
-        var raw = try ContractFixtures.body("capabilities.json")
-        if case .object(var document) = raw { document["commands"] = .array(caps.commands.filter { $0 != "dispatcher.forgetEverything" }.map(AnnexJSON.string)); raw = .object(document) }
-        #expect(try raw.decode(AnnexCapabilities.self).supportsDispatcherSettings == false, "Every command is needed")
-    }
 
     @Test func theRouteDecodesOnAndWithModelsChosenByHand() throws {
         let on = try CompanionDispatcherSettings(json: try ContractFixtures.body("dispatcher-settings.json", "on"))
@@ -408,12 +398,15 @@ import Testing
         #expect(harness.store.dispatcherSettings(hostID: hostID) != nil)
     }
 
-    @Test func olderDesktopsWithoutTheRouteOfferNoSettings() async throws {
-        let harness = try await start(settings: false)
+    @Test func withoutControlSettingsAreNeitherOfferedNorRead() async throws {
+        let harness = try await start()
         defer { harness.stop() }
+        await harness.transport.setControlAvailable(false)
+        try await harness.refreshCatalog()
+        let before = await settingsReads(harness)
         #expect(!harness.store.canEditDispatcherSettings(hostID: LiveServiceHarness.hostID))
         await #expect(throws: CompanionServiceError.self) { _ = try await harness.store.loadDispatcherSettings(hostID: LiveServiceHarness.hostID) }
-        #expect(await settingsReads(harness) == 0)
+        #expect(await settingsReads(harness) == before)
     }
 
     // MARK: Confirmations

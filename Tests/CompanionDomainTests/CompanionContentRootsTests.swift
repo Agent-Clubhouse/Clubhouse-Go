@@ -101,7 +101,7 @@ import Testing
         let store = CompanionStore(service: service)
         store.apply(.hosts([.init(id: "studio", name: "Studio Mac", endpoint: "studio.local", connection: .connected, projects: [
             .init(id: "p", name: "P", agents: [.init(id: target, name: "A", subtitle: "", status: .working)])
-        ], richContentAvailable: true, canResolveLinks: true)]))
+        ], richContentAvailable: true, canControl: true)]))
         service.roots = .init(paths: ["/a/proj"])
         await store.load(target)
         #expect(store.contentRoots(for: target) == .init(paths: ["/a/proj"]))

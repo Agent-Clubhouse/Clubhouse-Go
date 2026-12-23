@@ -49,8 +49,8 @@ import XCTest
         let projectPlus = app.buttons.matching(NSPredicate(format: "label == 'New agent in Clubhouse'")).firstMatch
         XCTAssertTrue(scrollUntilExists(projectPlus, in: app) && scrollTo(projectPlus, in: app))
         projectPlus.tap()
-        let prompt = app.textFields["Agent task"]
-        XCTAssertTrue(prompt.waitForExistence(timeout: 10), "The selected Laptop copy opens its real Quick form without a machine detour")
+        let form = app.textFields["new-agent-name"]
+        XCTAssertTrue(form.waitForExistence(timeout: 10), "The selected Laptop copy opens its own form without a machine detour")
         XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "spawn-machine-picker").firstMatch.exists)
         let projectPicker = app.buttons["spawn-project-picker"]
         projectPicker.tap()
@@ -62,14 +62,14 @@ import XCTest
         let toolbarPlus = app.navigationBars.buttons["New agent"]
         XCTAssertTrue(toolbarPlus.waitForExistence(timeout: 5))
         toolbarPlus.tap()
-        XCTAssertTrue(prompt.waitForExistence(timeout: 10), "The toolbar + carries the same explicit host scope")
+        XCTAssertTrue(form.waitForExistence(timeout: 10), "The toolbar + carries the same explicit host scope")
         XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "spawn-machine-picker").firstMatch.exists)
         app.navigationBars.buttons["Cancel"].tap()
         app.buttons["desktop-chip-all"].tap()
         toolbarPlus.tap()
         let machine = app.descendants(matching: .any).matching(identifier: "spawn-machine-picker").firstMatch
         XCTAssertTrue(machine.waitForExistence(timeout: 10), "All retains the linked machine chooser")
-        XCTAssertFalse(prompt.exists)
+        XCTAssertFalse(form.exists)
         machine.tap()
         XCTAssertTrue(app.buttons["Studio Mac"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Travel MacBook"].exists)

@@ -40,6 +40,7 @@ struct CompanionRecoveryStatusView: View {
 
     private var symbol: String {
         switch status.phase {
+        case .desktopTooOld: "arrow.down.circle"
         case .offline, .connectionFailed: "wifi.slash"
         default: status.hasError ? "exclamationmark.circle" : "arrow.clockwise"
         }

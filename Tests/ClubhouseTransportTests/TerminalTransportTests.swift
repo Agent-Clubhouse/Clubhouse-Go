@@ -69,7 +69,7 @@ import Testing
 
 private func capabilities(_ terminal: String?, shellReattach: String? = nil) throws -> AnnexCapabilities {
     let block = (terminal.map { #","terminal":\#($0)"# } ?? "") + (shellReattach.map { #","shellReattach":\#($0)"# } ?? "")
-    let json = #"{"version":1,"epoch":"e","controlAuth":"mtls-pinned-client","controlAvailable":true,"commands":[],"idempotency":{"scope":"s","maxEntries":1,"ttlMs":1}\#(block)}"#
+    let json = #"{"version":1,"epoch":"e","controlAuth":"mtls-pinned-client","client":{"version":"0.43.0"},"controlAvailable":true,"commands":[],"idempotency":{"scope":"s","maxEntries":1,"ttlMs":1}\#(block)}"#
     return try JSONDecoder().decode(AnnexCapabilities.self, from: Data(json.utf8))
 }
 
@@ -154,7 +154,7 @@ private actor TerminalIO: AnnexIO {
         if request.url?.path.hasSuffix("identity") == true {
             body = try .object(["publicKey": .string(identity.publicKeyBase64), "fingerprint": .string(AnnexPairingIdentity.fingerprint(publicKeyBase64: identity.publicKeyBase64))])
         } else {
-            var caps: [String: AnnexJSON] = ["version": .integer(1), "epoch": .string("e"), "controlAuth": .string("mtls-pinned-client"), "controlAvailable": .bool(true),
+            var caps: [String: AnnexJSON] = ["version": .integer(1), "epoch": .string("e"), "controlAuth": .string("mtls-pinned-client"), "client": .object(["version": .string("0.43.0")]), "controlAvailable": .bool(true),
                                              "commands": .array([]), "idempotency": .object(["scope": .string("s"), "maxEntries": .integer(1), "ttlMs": .integer(3_600_000)])]
             if terminal {
                 caps["terminal"] = .object(["version": .integer(1), "projectShell": .bool(true), "agentShell": .bool(true), "agentAttach": .bool(true),

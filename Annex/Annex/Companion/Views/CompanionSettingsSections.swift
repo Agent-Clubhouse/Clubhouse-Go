@@ -138,7 +138,7 @@ private struct CompanionSettingsDesktopPage: View {
                     Text(isSessionOnly ? "Session-only pairing" : "Remembered computer")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                if host.canCreateGroups || host.canManageGroupRoles || !store.pendingRemoteWorkflowScopes(hostID: hostID).isEmpty {
+                if host.canControl || !store.pendingRemoteWorkflowScopes(hostID: hostID).isEmpty {
                     Section {
                         NavigationLink { CompanionGroupProjectsPage(store: store, hostID: hostID) } label: {
                             CompanionSettingsRowLabel("Group projects and requests", symbol: "person.3")

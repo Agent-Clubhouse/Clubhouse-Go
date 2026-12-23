@@ -169,7 +169,7 @@ import ClubhouseTransport
         case .disconnected?: connectionLost()
         case .unsupportedCapability?:
             if scope.resizesPTY { spawnUnacked = false; needsNewIdentity = true }
-            yield(.failed(CompanionTerminalAvailability.updateDesktop))
+            yield(.failed(CompanionTerminalAvailability.notOffered))
         default:
             if scope.resizesPTY { spawnUnacked = false; needsNewIdentity = true }
             yield(.failed(CompanionLiveService.readableError(error)))

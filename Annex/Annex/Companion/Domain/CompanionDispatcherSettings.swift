@@ -131,7 +131,7 @@ nonisolated struct CompanionDispatcherSettings: Sendable, Equatable {
     static let conversationsLabel = "Conversations today"
     static let backgroundLabel = "Background work today"
     static let noUsage = "None yet"
-    static let updateDesktop = "Update Clubhouse on your computer to change the Dispatcher's settings from your device."
+    static let unavailable = "Your device can't change the Dispatcher's settings right now."
 }
 
 /// The Dispatcher's two resets. Each is confirmed on its own, and never retried without asking again.

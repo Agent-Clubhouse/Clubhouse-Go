@@ -53,12 +53,12 @@ nonisolated struct CompanionAppUpdateCheckRunning: LocalizedError {
 
 extension CompanionHost {
     var hasAppUpdateAffordance: Bool {
-        guard canUpdateApp, let state = appUpdate?.state else { return false }
+        guard canControl, let state = appUpdate?.state else { return false }
         return state == .available || state == .downloading || state == .ready
     }
 
     var appUpdateApproval: CompanionGrantRequest? {
-        guard canUpdateApp, let request = appUpdate?.request, request.state == .pendingApproval else { return nil }
+        guard canControl, let request = appUpdate?.request, request.state == .pendingApproval else { return nil }
         return grantRequests.first {
             $0.id == request.requestId && $0.controlEpoch == controlEpoch && $0.isAppUpdate
                 && $0.update?.version == request.version

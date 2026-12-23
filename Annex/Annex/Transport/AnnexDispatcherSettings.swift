@@ -67,11 +67,3 @@ nonisolated public enum AnnexDispatcherModels: Sendable, Equatable {
         }
     }
 }
-
-extension AnnexCapabilities {
-    /// Settings > Dispatcher from a phone: the settings route and its four commands (`dispatcher.settings` v1).
-    public var supportsDispatcherSettings: Bool {
-        supportsDispatcher && (dispatcher?.settings?.version ?? 0) >= 1
-            && ["dispatcher.update", "dispatcher.setModels", "dispatcher.clearChat", "dispatcher.forgetEverything"].allSatisfy(commands.contains)
-    }
-}

@@ -123,7 +123,7 @@ import Observation
         projectCatalogRevision &+= 1
     }
     var projectLinks: AnnexProjectLinks? {
-        let capable = hosts.filter { $0.canLinkProjects && $0.projectLinks != nil }
+        let capable = hosts.filter { $0.canControl && $0.projectLinks != nil }
         let connected = capable.filter { $0.connection.canOperate }
         let eligible = connected.isEmpty ? capable : connected
         return (eligible.first { $0.id == projectLinksSourceID } ?? eligible.first)?.projectLinks
@@ -436,13 +436,11 @@ import Observation
         grantRequestsInFlight.removeAll()
         var retiredHosts = hosts
         for index in retiredHosts.indices {
-            retiredHosts[index].canUpdateApp = false
-            retiredHosts[index].canCheckAppUpdate = false
             retiredHosts[index].appUpdate = nil
             retiredHosts[index].appUpdateError = nil
             retiredHosts[index].appUpdateOutcome = nil
             retiredHosts[index].controlEpoch = nil
-            retiredHosts[index].canAnswerGrantRequests = false
+            retiredHosts[index].canControl = false
             retiredHosts[index].grantRequests.removeAll()
         }
         // Publish the fully retired snapshot after the shutdown fences and attempt cleanup above.
@@ -572,7 +570,7 @@ import Observation
     }
     /// An archive supplies its own snapshot hints; it never updates or inherits the live conversation's policy.
     func statFiles(_ paths: [String], target: CompanionTarget) async throws -> Set<String> {
-        guard host(for: target)?.canStatFiles == true, richContentAvailable(for: target) else { return [] }
+        guard host(for: target)?.canControl == true, richContentAvailable(for: target) else { return [] }
         return try await service.statFiles(paths, target: target)
     }
     private func fileStatContext(for target: CompanionTarget) -> CompanionFileStatContext? {
@@ -592,7 +590,7 @@ import Observation
         // Reconnects in the same epoch keep metadata. Other hosts' changes cannot flush this chat.
         for old in previous {
             let new = hosts.first(where: { $0.id == old.id })
-            if new == nil || old.controlEpoch != new?.controlEpoch || (old.canStatFiles && new?.canStatFiles != true)
+            if new == nil || old.controlEpoch != new?.controlEpoch || (old.canControl && new?.canControl != true)
                 || (old.richContentAvailable == true && new?.richContentAvailable != true) {
                 clearFileStatWork(hostID: old.id)
             }
@@ -614,7 +612,7 @@ import Observation
     }
     func fileStatScope(for target: CompanionTarget, roots: CompanionContentRoots? = nil, sessionID: String? = nil) -> CompanionFileStatScope? {
         guard !isShutDown, !fileStatPairingsInFlight.contains(target.hostID), let trust = fileStatTrust[target.hostID],
-              let host = hostMetadata(for: target), host.canStatFiles, host.richContentAvailable == true else { return nil }
+              let host = hostMetadata(for: target), host.canControl, host.richContentAvailable == true else { return nil }
         let context = fileStatContexts[target] ?? .init()
         return .init(target: target, sessionID: sessionID ?? context.sessionID, roots: roots ?? context.roots,
                      epoch: host.controlEpoch, trust: trust, context: context)
@@ -837,7 +835,7 @@ import Observation
         guard host.richContentAvailable == true else {
             throw CompanionServiceError.unavailable(richContentUnavailableMessage(for: target))
         }
-        guard host.canResolveLinks else { throw CompanionServiceError.unavailable(CompanionContentReference.linksNeedUpdate) }
+        guard host.canControl else { throw CompanionServiceError.noControl }
         return try await CompanionContentReference.open(link: href, hostName: host.name, maximumFileBytes: maximumFileBytes, resolve: { try await service.resolveLink($0, target: target) },
                                                         load: { reference in
             if let maximumFileBytes { return try await service.content(reference, target: target, maximumBytes: maximumFileBytes) }
@@ -1243,7 +1241,7 @@ import Observation
     }
 
     func canSleep(_ target: CompanionTarget) -> Bool {
-        return canOperate(target) && !pendingCommands.contains(target) && hostMetadata(for: target)?.canStopAgents == true
+        return canOperate(target) && !pendingCommands.contains(target) && hostMetadata(for: target)?.canControl == true
             && agent(for: target).map { !$0.isQuick && $0.isSleepingOnDesktop == false } == true
     }
     func sleepAgent(_ target: CompanionTarget) async {
@@ -1487,8 +1485,8 @@ import Observation
         return true
     }
 
-    /// Older desktops take one-off decisions only; "Allow always" and the like are chosen there.
-    func canAnswerPersistentApprovals(_ target: CompanionTarget) -> Bool { hostMetadata(for: target)?.canAnswerPersistentApprovals == true }
+    /// Whether "Allow always" and other lasting answers can be sent from here.
+    func canAnswerPersistentApprovals(_ target: CompanionTarget) -> Bool { hostMetadata(for: target)?.canControl == true }
 
     // MARK: Model, effort and permission level (#155)
 
@@ -1532,7 +1530,7 @@ import Observation
               let listed = host.helperRequests.first(where: { $0.id == request.id }) else { return false }
         // A retained confirmation can outlive its card: neither its copy nor the listed one may have expired (#1280).
         let now = clock.now()
-        return host.connection.canOperate && host.canAnswerHelperRequests && !helperRequestsInFlight.contains(request.slot)
+        return host.connection.canOperate && host.canControl && !helperRequestsInFlight.contains(request.slot)
             && !consumedHelperRequests.contains(request.requestKey) && !request.isExpired(at: now) && !listed.isExpired(at: now)
     }
 
@@ -1573,9 +1571,9 @@ import Observation
 
     func canAnswer(_ request: CompanionGrantRequest) -> Bool {
         guard !isShutDown, let host = hosts.first(where: { $0.id == request.hostID }) else { return false }
-        return host.connection.canOperate && host.canAnswerGrantRequests && !grantRequestsInFlight.contains(request.slot)
+        return host.connection.canOperate && host.canControl && !grantRequestsInFlight.contains(request.slot)
             && request.controlEpoch == host.controlEpoch
-            && (!request.isAppUpdate || (host.canUpdateApp && request.update != nil))
+            && (!request.isAppUpdate || request.update != nil)
             && host.grantRequests.contains { $0.id == request.id && $0.controlEpoch == host.controlEpoch } && !request.isExpired(at: clock.now())
     }
 
@@ -1661,7 +1659,7 @@ import Observation
     }
     func checkAppUpdate(hostID: String) async {
         guard !isShutDown else { return }
-        guard let host = hosts.first(where: { $0.id == hostID }), host.canCheckAppUpdate else {
+        guard let host = hosts.first(where: { $0.id == hostID }), host.canControl else {
             notices[.appUpdateCheck(hostID: hostID)] = "This computer cannot check for updates from your device."
             return
         }
@@ -1773,7 +1771,7 @@ import Observation
             recordUpdateDecisionNotice(action, hostID: hostID, detail: "was blocked while reconnecting. Answer again.", cause: .reconnecting)
             return nil
         }
-        guard let host = hosts.first(where: { $0.id == hostID }), host.canUpdateApp else {
+        guard let host = hosts.first(where: { $0.id == hostID }), host.canControl else {
             recordUpdateDecisionNotice(action, hostID: hostID, detail: "is unavailable because this computer cannot apply updates from your device.")
             return nil
         }
@@ -1885,7 +1883,7 @@ import Observation
     }
 
     func spawn(project: CompanionProjectTarget, prompt: String, provider: String?, model: String?, contractVersion: Int? = nil, access: CompanionPermissionLevel? = nil, parentAgentID: String? = nil) async -> Bool {
-        guard !spawnInProgress, uncertainSpawnRequest == nil, let host = hosts.first(where: { $0.id == project.hostID }), host.connection.canOperate, host.canSpawn,
+        guard !spawnInProgress, uncertainSpawnRequest == nil, let host = hosts.first(where: { $0.id == project.hostID }), host.connection.canOperate, host.canControl,
               !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         if let parentAgentID {
             guard host.projects.first(where: { $0.id == project.projectID })?.agents.contains(where: {
@@ -1933,7 +1931,7 @@ import Observation
     func createOptionsReadGeneration(for project: CompanionProjectTarget) -> UUID? {
         guard !isShutDown,
               let host = hosts.first(where: { $0.id == project.hostID }), host.connection.canOperate,
-              host.canCreateDurable, host.projects.contains(where: { $0.id == project.projectID }) else { return nil }
+              host.canControl, host.projects.contains(where: { $0.id == project.projectID }) else { return nil }
         return accessDefaultGenerations[project.hostID]
     }
 
@@ -1951,8 +1949,7 @@ import Observation
     /// Creates a durable agent and opens it. Plain agents may still be setting up; managed agents are asleep.
     func create(_ request: CompanionCreateRequest) async -> Bool {
         guard !createInProgress, uncertainCreateRequest == nil, let host = hosts.first(where: { $0.id == request.project.hostID }),
-              host.connection.canOperate, host.canCreateDurable,
-              request.managedSelection == nil || host.canCreateManaged,
+              host.connection.canOperate, host.canControl,
               !request.name.isEmpty,
               (request.managedSelection == nil && request.useWorktree != true) || CompanionAgentName.problem(request.name) == nil else { return false }
         return await dispatchCreate(request)
@@ -1989,10 +1986,9 @@ import Observation
         }
     }
 
-    /// Settings are offered for durable agents on desktops that support them.
+    /// Settings are offered for durable agents on computers this device may control.
     func canEditSettings(_ target: CompanionTarget) -> Bool {
-        hostMetadata(for: target)?.canEditSettings == true && agent(for: target).map { !$0.isQuick } == true
-
+        hostMetadata(for: target)?.canControl == true && agent(for: target).map { !$0.isQuick } == true
     }
     /// Cross-entry mutation admission, independent of whether chat has loaded.
     /// Reading settings and reviewing held provider evidence keep their own authority.
@@ -2045,7 +2041,7 @@ import Observation
         }
     }
     func settings(for target: CompanionTarget) async throws -> CompanionAgentSettings {
-        guard canEditSettings(target) else { throw CompanionServiceError.unavailable("Update Clubhouse on your computer to change agent settings from your device.") }
+        guard canEditSettings(target) else { throw CompanionServiceError.noControl }
         let generation = accessDefaultReadGeneration(hostID: target.hostID)
         let settings = try await service.settings(for: target)
         if let host = accessDefaultHost(hostID: target.hostID, generation: generation), host.agent(for: target) != nil {
@@ -2057,7 +2053,7 @@ import Observation
     /// Context is a saved next-start choice. The shared settings writer reserves
     /// the target before reading its current catalog and sleep state.
     func setChatContextWindow(_ selection: String?, target: CompanionTarget) async throws -> CompanionAgentSettings {
-        guard host(for: target)?.canSetContextWindow == true else {
+        guard host(for: target)?.canControl == true else {
             throw CompanionServiceError.unavailable("This computer does not offer context setting changes from the device.")
         }
         return try await updateSettings(.init(contextWindow: selection.map(CompanionSettingsChange.Clearable.set) ?? .clear),
@@ -2503,14 +2499,14 @@ import Observation
     }
     private func canReadDispatcherSettings(hostID: String) -> Bool {
         guard let host = hostMetadata(forHostID: hostID) else { return false }
-        return host.canEditDispatcherSettings && host.dispatcherEnabled
+        return host.canControl && host.dispatcherEnabled
     }
     /// The last settings the desktop sent, kept current by the service.
     func dispatcherSettings(hostID: String) -> CompanionDispatcherSettings? {
         hostState(forHostID: hostID).dispatcherSettings
     }
     func loadDispatcherSettings(hostID: String) async throws -> CompanionDispatcherSettings {
-        guard canReadDispatcherSettings(hostID: hostID) else { throw CompanionServiceError.unavailable(CompanionDispatcherSettings.updateDesktop) }
+        guard canReadDispatcherSettings(hostID: hostID) else { throw CompanionServiceError.unavailable(CompanionDispatcherSettings.unavailable) }
         return try await service.dispatcherSettings(hostID: hostID)
     }
     func updateDispatcher(_ update: AnnexDispatcherUpdate, hostID: String) async throws -> CompanionDispatcherSettings {
@@ -2533,7 +2529,7 @@ import Observation
         }
     }
     private func requireDispatcherConnection(_ hostID: String) throws {
-        guard canEditDispatcherSettings(hostID: hostID) else { throw CompanionServiceError.unavailable(CompanionDispatcherSettings.updateDesktop) }
+        guard canEditDispatcherSettings(hostID: hostID) else { throw CompanionServiceError.unavailable(CompanionDispatcherSettings.unavailable) }
         guard !dispatcherResetting.contains(hostID) else { throw CompanionServiceError.rejected(Self.mutationPending) }
         if let target = hosts.first(where: { $0.id == hostID })?.dispatcher?.agent?.id {
             guard !hasRecoveryOrSettingsMutation(target), !hasPendingProviderAction(target), !sleepRequests.contains(target) else {
@@ -2713,7 +2709,7 @@ import Observation
         return try await service.diff(of: file, in: project)
     }
     /// A project's pins, mark and idle flag when its desktop shares them, with any change still on its way.
-    /// Nil when this phone keeps its own (an older desktop, or one that hasn't moved its pins over yet).
+    /// Nil when this phone keeps its own (the desktop hasn't moved its pins over yet).
     func sharedProjectState(_ project: CompanionProjectTarget) -> CompanionProjectState? {
         let own = rawProjectState(project)
         guard let entry = projectEntry(containing: project), let group = linkedProjectState(entry) else { return own }
@@ -2740,7 +2736,7 @@ import Observation
             return .init(host: host, project: project)
         }
         let eligible = members.filter {
-            $0.host.canSyncLinkedProjectState && rawProjectState($0.id)?.linked == true
+            $0.host.canControl && rawProjectState($0.id)?.linked == true
                 && (!connectedOnly || $0.host.connection.canOperate)
         }
         let connected = eligible.filter { $0.host.connection.canOperate }
@@ -2977,7 +2973,7 @@ import Observation
                     confirmedSleepCommands = confirmedSleepCommands.filter { $0.key.hostID != host.id }
                 }
                 let previous = hosts.first { $0.id == host.id }
-                if previous?.controlEpoch != host.controlEpoch || !host.canCheckAppUpdate {
+                if previous?.controlEpoch != host.controlEpoch || !host.canControl {
                     if appUpdateCheckAttempts[host.id] != nil { appUpdateCheckAttempts[host.id] = nil }
                     if appUpdateChecksAlreadyRunning[host.id] != nil { appUpdateChecksAlreadyRunning[host.id] = nil }
                     notices[.appUpdateCheck(hostID: host.id)] = nil
@@ -3021,7 +3017,7 @@ import Observation
             }
             clearRemovedChats(in: hosts)
             self.hosts = hosts
-            let linkSources = hosts.filter { $0.canLinkProjects && $0.projectLinks != nil }
+            let linkSources = hosts.filter { $0.canControl && $0.projectLinks != nil }
             let connectedLinkSources = linkSources.filter { $0.connection.canOperate }
             let eligibleLinkSources = connectedLinkSources.isEmpty ? linkSources : connectedLinkSources
             if !eligibleLinkSources.contains(where: { $0.id == projectLinksSourceID }) {
@@ -3148,9 +3144,9 @@ import Observation
                 case .helper(let id):
                     return !host.connection.canOperate || host.helperRequests.contains { $0.id == id && !$0.isExpired(at: clock.now()) }
                 case .requestUpdate:
-                    return !host.connection.canOperate || (host.canUpdateApp && host.appUpdate?.canRequest == true)
+                    return !host.connection.canOperate || (host.canControl && host.appUpdate?.canRequest == true)
                 case .cancelUpdate(let id):
-                    return !host.connection.canOperate || (host.canUpdateApp && id != nil
+                    return !host.connection.canOperate || (host.canControl && id != nil
                         && host.appUpdate?.request?.requestId == id && host.appUpdate?.request?.canCancel == true)
                 case .approval(let id), .question(let id):
                     guard let target = notice.target else { return false }

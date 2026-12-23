@@ -14,6 +14,8 @@ struct CompanionConnectionNoticeTests {
         let failed = CompanionConnectionNotice(hosts: [host("office", "Office Mac", .failed("Socket closed"))])
         #expect(failed.title == "Office Mac isn't connected")
         #expect(failed.retryHostIDs == ["office"])
+        let old = CompanionConnectionNotice(hosts: [host("office", "Office Mac", .desktopTooOld)])
+        #expect(old.title == "Update Clubhouse on Office Mac" && old.retryHostIDs == ["office"])
     }
 
     @Test func severalDisconnectedDesktopsShareOneNoticeAndRetryAllIdleTargets() {
@@ -42,7 +44,7 @@ struct CompanionConnectionNoticeTests {
 
 struct CompanionRecoveryStatusTests {
     private let connections: [CompanionConnection] = [
-        .offline, .connecting, .reconnecting, .synchronizing, .connected, .failed("TLS failed")
+        .offline, .connecting, .reconnecting, .synchronizing, .connected, .failed("TLS failed"), .desktopTooOld
     ]
 
     @Test func allConnectionLoadingResyncAndErrorOverlaps() {
@@ -59,6 +61,7 @@ struct CompanionRecoveryStatusTests {
                         case .reconnecting: phase = .reconnecting; action = nil
                         case .synchronizing: phase = .synchronizing; action = nil
                         case .offline: phase = .offline; action = .reconnect
+                        case .desktopTooOld: phase = .desktopTooOld; action = .reconnect
                         case .failed: phase = .connectionFailed; action = .reconnect
                         case .connected:
                             if loading { phase = .refreshing; action = nil }

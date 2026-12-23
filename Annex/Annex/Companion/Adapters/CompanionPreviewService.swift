@@ -203,10 +203,6 @@ import ClubhouseTransport
             if executionPolicyPreview.isEnabled {
                 hosts[0].controlEpoch = "preview-policy-epoch"
             }
-            if ProcessInfo.processInfo.arguments.contains("--companion-preview-managed-create") {
-                hosts[0].canCreateManaged = true
-                if ProcessInfo.processInfo.arguments.contains("--companion-preview-managed-context") { hosts[0].canSetContextWindow = true }
-            }
             // Material acceptance for a Dispatcher that advertises image support.
             // The normal host limits and capability checks still own the control.
             if ProcessInfo.processInfo.arguments.contains("--companion-preview-dispatcher-chrome") {
@@ -221,9 +217,6 @@ import ClubhouseTransport
                let colors = try? JSONDecoder().decode([String: String].self, from: Data(raw.utf8)),
                let theme = CompanionDesktopTheme.transported(colors) {
                 for index in hosts.indices { hosts[index].theme = theme }
-            }
-            if ProcessInfo.processInfo.arguments.contains("--companion-preview-unicode-quick") {
-                hosts[0].canCreateDurable = false
             }
             if ProcessInfo.processInfo.arguments.contains("--companion-preview-controller-name") {
                 for index in hosts.indices {
@@ -265,7 +258,6 @@ import ClubhouseTransport
             #endif
             // Clubhouse grant requests in Needs you (`--companion-preview-grant-requests`); their answers succeed.
             if Self.showsGrantRequests {
-                hosts[0].canAnswerGrantRequests = true
                 hosts[0].grantRequests = Self.grantRequests
             }
             if Self.showsPinnedDecisions {
@@ -276,9 +268,6 @@ import ClubhouseTransport
                 }
             }
             if self.showsAppUpdate {
-                hosts[0].canUpdateApp = true
-                hosts[0].canCheckAppUpdate = !ProcessInfo.processInfo.arguments.contains("--companion-preview-app-update-no-check")
-                hosts[0].canAnswerGrantRequests = true
                 hosts[0].controlEpoch = "preview-update-epoch"
                 hosts[0].dispatcher = Self.dispatcher(now: Date())
                 hosts[0].appUpdate = Self.previewAppUpdate()
@@ -290,7 +279,6 @@ import ClubhouseTransport
                 }
                 if ProcessInfo.processInfo.arguments.contains("--companion-preview-app-update-dispatcher-off") {
                     hosts[0].dispatcher?.enabled = false
-                    hosts[0].dispatcher?.canToggle = true
                 }
             }
             // Exercise Working independently of assistive layout; keep the default demo unchanged.
@@ -303,7 +291,6 @@ import ClubhouseTransport
             }
             #endif
             if self.showsDispatcherSettings, hosts[0].dispatcher != nil {
-                hosts[0].canEditDispatcherSettings = true
                 hosts[0].dispatcherSettings = Self.previewDispatcherSettings
                 #if DEBUG
                 if ProcessInfo.processInfo.arguments.contains("--companion-preview-dispatcher-models-by-hand") {
@@ -336,14 +323,11 @@ import ClubhouseTransport
                 hosts[1].connection = .connected
                 hosts[1].projects[0].name = project.name
                 hosts[1].projects[0].agents[0].status = .approval
-                hosts[1].canSpawn = true
                 for index in hosts.indices {
-                    hosts[index].canLinkProjects = true
+                    hosts[index].canControl = true
                     hosts[index].hasLoadedCatalog = true
                     hosts[index].projectLinks = Self.previewProjectLinks
                     if ProcessInfo.processInfo.arguments.contains("--companion-preview-linked-project-state") {
-                        hosts[index].canSyncProjectState = true
-                        hosts[index].canSyncLinkedProjectState = true
                         hosts[index].projectState = Dictionary(uniqueKeysWithValues: hosts[index].projects.map { ($0.id, CompanionProjectState(linked: true)) })
                     }
                 }
@@ -360,11 +344,10 @@ import ClubhouseTransport
                     }
                 }
                 if ProcessInfo.processInfo.arguments.contains("--companion-preview-linked-state-partially-offline") ||
-                   ProcessInfo.processInfo.arguments.contains("--companion-preview-linked-state-mixed-version") {
+                   ProcessInfo.processInfo.arguments.contains("--companion-preview-linked-state-unshared") {
                     hosts[0].connection = .offline
                 }
-                if ProcessInfo.processInfo.arguments.contains("--companion-preview-linked-state-mixed-version") {
-                    hosts[1].canSyncLinkedProjectState = false
+                if ProcessInfo.processInfo.arguments.contains("--companion-preview-linked-state-unshared") {
                     hosts[1].projectState = [:]
                 }
                 if ProcessInfo.processInfo.arguments.contains("--companion-preview-linked-home-offline") {
@@ -398,7 +381,6 @@ import ClubhouseTransport
             #if DEBUG && canImport(UIKit)
             if self.remoteWorkflowFixture {
                 hosts[0].controlEpoch = "preview-workflows-epoch"
-                hosts[0].canReadHandoffs = true; hosts[0].canCreateGroups = true; hosts[0].canManageGroupRoles = true
                 hosts[0].groupProjects = [try! CompanionGroupProject(json: .object(["id": .string("preview-group"), "name": .string("Planning group"),
                     "host": .object(["machine": .null]), "scope": .object(["level": .string("app"), "reach": .string("local")])]), hostID: hosts[0].id)]
             }
@@ -420,7 +402,7 @@ import ClubhouseTransport
     private func previewLinkedProjectState(_ project: CompanionProjectTarget, pinned: Bool? = nil, inactive: Bool? = nil) throws -> CompanionProjectState {
         guard ProcessInfo.processInfo.arguments.contains("--companion-preview-linked-project-state"),
               let index = sentHosts.firstIndex(where: { $0.id == project.hostID }),
-              sentHosts[index].connection.canOperate, sentHosts[index].canSyncLinkedProjectState,
+              sentHosts[index].connection.canOperate, sentHosts[index].canControl,
               let current = sentHosts[index].projectState?[project.projectID] else { throw previewError }
         if inactive == true && current.pinned { throw CompanionServiceError.rejected("Unpin this project before marking it inactive.") }
         let next = current.with(pinned: pinned, inactive: inactive)
@@ -569,9 +551,8 @@ import ClubhouseTransport
                 .init(id: "prototype", name: "Old prototype", agents: [
                     agent("prototype", "birch", "Birch", "Spike the sync engine", .sleeping, minutesAgo: 60 * 24 * 21, color: "amber")
                 ], color: "amber", emoji: "🧪")
-            ], richContentAvailable: true, canResolveLinks: true, canStatFiles: true, canSpawn: true, canCreateDurable: true, canEditSettings: true, canStopAgents: true,
-               canAnswerPersistentApprovals: true, canSetAccess: true, canSetContextWindow: contextWindow, canOrchestrate: true, providers: [.init(id: "claude-code", name: "Claude Code")], attachments: attachments,
-               canAnswerHelperRequests: true, helperRequests: helperRequests,
+            ], richContentAvailable: true, canControl: true, providers: [.init(id: "claude-code", name: "Claude Code")], attachments: attachments,
+               helperRequests: helperRequests,
                terminal: .init(projectShell: true, agentShell: true, agentAttach: true),
                dispatcher: dispatcher ? Self.dispatcher(now: now) : nil),
             .init(id: "preview-laptop", name: "Travel MacBook", endpoint: "travel.tailnet.ts.net · Tailscale", connection: .offline, projects: [
@@ -659,7 +640,7 @@ import ClubhouseTransport
         agent.isDispatcher = true; agent.color = "cyan"; agent.orchestrator = "claude-code"
         agent.access = .fullAccess
         agent.detail = .init(state: "idle", message: "Sent River the reconnect follow-up")
-        return .init(enabled: true, canToggle: true, agent: agent)
+        return .init(enabled: true, agent: agent)
     }
     /// The Dispatcher's chat: your request, and its report back.
     static let dispatcherHistory: [CompanionTimelineItem] = [
@@ -1194,8 +1175,7 @@ import ClubhouseTransport
               defaultColor: "indigo", defaultModel: "default", defaultUseWorktree: true, defaultAccess: .ask)
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-quick-spawn-v2") { options.quickSpawnContractVersion = 2 }
-        if ProcessInfo.processInfo.arguments.contains("--companion-preview-managed-create") ||
-            ProcessInfo.processInfo.arguments.contains("--companion-preview-managed-options-only") {
+        if ProcessInfo.processInfo.arguments.contains("--companion-preview-managed-create") {
             options.managed = .init(defaultOn: true, templates: [
                 .init(id: "builtin-template-helper", name: "Helper", description: "A focused helper", builtin: true),
                 .init(id: "user-lead", name: "Team lead", description: "Coordinates work", builtin: false,
@@ -1280,7 +1260,7 @@ import ClubhouseTransport
     }
     func checkAppUpdate(hostID: String, clientCommandID: String) async throws {
         guard showsAppUpdate, let index = sentHosts.firstIndex(where: { $0.id == hostID }),
-              sentHosts[index].canCheckAppUpdate, let update = sentHosts[index].appUpdate else { throw previewError }
+              sentHosts[index].canControl, let update = sentHosts[index].appUpdate else { throw previewError }
         if update.state == .downloading || update.state == .ready { return }
         guard update.state != .unsupported else { throw CompanionServiceError.unavailable(update.reason ?? "Updates are unsupported.") }
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-app-update-check-running") {
@@ -1668,7 +1648,7 @@ extension CompanionPreviewService {
         #if DEBUG && canImport(UIKit)
         try CompanionComposerInputFixture.read()
         #endif
-        guard let settings = previewDispatcher else { throw CompanionServiceError.unavailable(CompanionDispatcherSettings.updateDesktop) }
+        guard let settings = previewDispatcher else { throw CompanionServiceError.unavailable(CompanionDispatcherSettings.unavailable) }
         return settings
     }
     func updateDispatcher(_ update: AnnexDispatcherUpdate, hostID: String, clientCommandID: String) async throws -> CompanionDispatcherSettings {
@@ -1676,7 +1656,7 @@ extension CompanionPreviewService {
         if CompanionUnicodeFocusFixture.enabled, let name = update.name { throw CompanionUnicodeFocusFixture.requestError(name) }
         try CompanionComposerInputFixture.record(update, commandID: clientCommandID)
         #endif
-        guard var settings = previewDispatcher else { throw CompanionServiceError.unavailable(CompanionDispatcherSettings.updateDesktop) }
+        guard var settings = previewDispatcher else { throw CompanionServiceError.unavailable(CompanionDispatcherSettings.unavailable) }
         if let behavior = update.behavior {
             settings.behavior.value = behavior
             #if DEBUG && canImport(UIKit)
@@ -1703,7 +1683,7 @@ extension CompanionPreviewService {
         return settings
     }
     func setDispatcherModels(_ models: AnnexDispatcherModels, hostID: String, clientCommandID: String) async throws -> CompanionDispatcherSettings {
-        guard var settings = previewDispatcher else { throw CompanionServiceError.unavailable(CompanionDispatcherSettings.updateDesktop) }
+        guard var settings = previewDispatcher else { throw CompanionServiceError.unavailable(CompanionDispatcherSettings.unavailable) }
         switch models {
         case .byHand(let on):
             settings.models.byHand = on

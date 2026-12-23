@@ -55,9 +55,9 @@ import Testing
         #expect(await io.requests.count == 1)
     }
 
-    @Test func undeclaredReadPathsNeverBecomeRequests() async throws {
+    @Test func withoutControlRoleAndHandoffReadsNeverBecomeRequests() async throws {
         guard case .object(var fields)? = try AnnexContract.json("capabilities.json")["response"]?["body"] else { throw AnnexTransportError.malformedResponse }
-        fields["groupRoles"] = nil; fields["handoffs"] = nil
+        fields["controlAvailable"] = .bool(false)
         let io = AnnexContractIO([.init(status: 200, data: try AnnexContract.encode(.object(fields)))])
         let transport = try await annexContractTransport(io)
         _ = try await transport.read(.capabilities)

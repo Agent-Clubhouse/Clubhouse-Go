@@ -4,23 +4,6 @@ nonisolated public enum AnnexUpdateMode: String, Sendable, CaseIterable {
     case now, whenIdle = "when_idle"
 }
 
-nonisolated public struct AnnexAppUpdateCapability: Decodable, Sendable, Equatable {
-    public let version: Int
-    public let snapshotField: String
-    public let event: String
-    public let commands: [String]
-    public let approvalCommand: String
-    public let approvalModeField: String
-    public let modes: [String]
-    public let idleWaitMs: Int
-    public var isSupported: Bool {
-        version >= 1 && snapshotField == "appUpdate" && event == "app_update:changed"
-            && commands.contains("app.update.request") && commands.contains("app.update.cancel")
-            && approvalCommand == "grant.answer" && approvalModeField == "updateMode"
-            && modes.contains("now") && modes.contains("when_idle")
-    }
-}
-
 nonisolated public struct AnnexAppUpdate: Decodable, Sendable, Equatable {
     public enum State: String, Decodable, Sendable { case none, available, downloading, ready, unsupported }
     public struct Request: Decodable, Sendable, Equatable {

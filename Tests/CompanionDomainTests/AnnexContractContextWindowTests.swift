@@ -80,7 +80,5 @@ import Testing
                 #expect(CompanionAgentCommandError.message(code: error.code, message: error.message) != nil)
             }
         }
-        let capabilities = try ContractFixtures.body("capabilities.json").decode(AnnexCapabilities.self)
-        #expect(capabilities.supportsContextWindow)
     }
 }

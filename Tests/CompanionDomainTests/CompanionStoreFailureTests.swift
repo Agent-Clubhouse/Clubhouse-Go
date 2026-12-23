@@ -657,7 +657,7 @@ import Testing
     @Test func reviewedUncertainSpawnCanBeAcknowledged() async {
         let service = ScriptedCompanionService()
         service.spawnError = CompanionServiceError.uncertain("Reply lost")
-        let store = makeStore(service, host: host { $0.canSpawn = true })
+        let store = makeStore(service, host: host { $0.canControl = true })
         #expect(await !store.spawn(project: project, prompt: "Task", provider: nil, model: nil))
         #expect(store.uncertainSpawnRequest != nil)
         #expect(store.notices[.spawn] == "Reply lost")
@@ -676,7 +676,7 @@ import Testing
     @Test func uncertainCreateIsResentWithTheSameIdentity() async {
         let service = ScriptedCompanionService()
         service.createError = CompanionServiceError.uncertain("Reply lost")
-        let store = makeStore(service, host: host { $0.canCreateDurable = true })
+        let store = makeStore(service, host: host { $0.canControl = true })
         #expect(await !store.create(createRequest()))
         #expect(store.uncertainCreateRequest == createRequest())
         #expect(store.notices[.create] == "Reply lost")
@@ -695,9 +695,9 @@ import Testing
     @Test func uncertainCreateWaitsForAConnectionAndCanBeAcknowledged() async {
         let service = ScriptedCompanionService()
         service.createError = CompanionServiceError.uncertain("Reply lost")
-        let store = makeStore(service, host: host { $0.canCreateDurable = true })
+        let store = makeStore(service, host: host { $0.canControl = true })
         #expect(await !store.create(createRequest()))
-        store.apply(.hosts([host { $0.canCreateDurable = true; $0.connection = .offline }]))
+        store.apply(.hosts([host { $0.canControl = true; $0.connection = .offline }]))
         #expect(await !store.checkCreateOutcome())
         #expect(service.created.count == 1)
         store.acknowledgeReviewedCreate()
@@ -708,7 +708,7 @@ import Testing
     @Test func rejectedCreateIsFinalAndInvalidNamesAreNotSent() async throws {
         let service = ScriptedCompanionService()
         service.createError = CompanionServiceError.rejected("Name taken")
-        let store = makeStore(service, host: host { $0.canCreateDurable = true })
+        let store = makeStore(service, host: host { $0.canControl = true })
         #expect(await !store.create(createRequest(name: "")))
         #expect(await !store.create(createRequest(name: "has spaces/and..dots")))
         #expect(service.created.isEmpty)
@@ -725,7 +725,7 @@ import Testing
         let service = ScriptedCompanionService()
         let store = makeStore(service)
         await #expect(throws: CompanionServiceError.self) { try await store.updateSettings(.init(name: "New"), target: target) }
-        store.apply(.hosts([host { $0.canEditSettings = true; $0.connection = .offline }]))
+        store.apply(.hosts([host { $0.canControl = true; $0.connection = .offline }]))
         await #expect(throws: CompanionServiceError.self) { try await store.updateSettings(.init(name: "New"), target: target) }
         let file = CompanionChangedFile(path: "a.swift", code: "M", staged: false)
         await #expect(throws: CompanionServiceError.self) { try await store.diff(of: file, in: project) }

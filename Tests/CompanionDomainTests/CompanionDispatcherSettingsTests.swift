@@ -59,7 +59,7 @@ import Testing
         await #expect(throws: CompanionServiceError.self) { _ = try await store.loadDispatcherSettings(hostID: hostID) }
         await #expect(throws: CompanionServiceError.self) { _ = try await store.updateDispatcher(.init(behavior: "light"), hostID: hostID) }
         await store.askDispatcherReset(.clearChat, hostID: hostID)
-        #expect(store.dispatcherResetPrompt == nil && store.notices[.dispatcherReset(hostID: hostID)] == CompanionDispatcherSettings.updateDesktop)
+        #expect(store.dispatcherResetPrompt == nil && store.notices[.dispatcherReset(hostID: hostID)] == CompanionDispatcherSettings.unavailable)
     }
 
     private func dispatcherStore() async throws -> (CompanionStore, CompanionPreviewService) {

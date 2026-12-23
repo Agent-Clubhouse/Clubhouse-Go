@@ -89,7 +89,6 @@ extension CompanionContentReference {
         case .notAllowed: throw CompanionLinkError.notAllowed
         }
     }
-    static let linksNeedUpdate = "Update Clubhouse on your computer to open links from your device."
 }
 
 /// The route's own answers for a link that doesn't open: named, without a retry that can't help.

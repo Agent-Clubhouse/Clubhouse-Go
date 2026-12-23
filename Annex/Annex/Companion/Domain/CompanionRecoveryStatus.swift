@@ -18,7 +18,7 @@ struct CompanionConnectionNotice: Equatable, Sendable {
 
         let offline: String
         if idle.count == 1 {
-            offline = idle[0].connection == .offline ? idle[0].connectionSentence(now: now) : "\(idle[0].name) isn't connected"
+            offline = [.offline, .desktopTooOld].contains(idle[0].connection) ? idle[0].connectionSentence(now: now) : "\(idle[0].name) isn't connected"
         } else if !idle.isEmpty {
             offline = "\(idle.map(\.name).formatted(.list(type: .and))) aren't connected"
         } else { offline = "" }
@@ -39,7 +39,7 @@ struct CompanionConnectionNotice: Equatable, Sendable {
 struct CompanionRecoveryStatus: Equatable, Sendable {
     enum Phase: Equatable, Sendable {
         case hidden, connecting, reconnecting, synchronizing, refreshing
-        case offline, connectionFailed, refreshFailed, refreshRequired
+        case offline, desktopTooOld, connectionFailed, refreshFailed, refreshRequired
     }
 
     enum RetryAction: Equatable, Sendable {
@@ -81,6 +81,7 @@ struct CompanionRecoveryStatus: Equatable, Sendable {
         case .synchronizing: phase = .synchronizing
         // A leftover history request cannot establish active connection recovery.
         case .offline: phase = .offline
+        case .desktopTooOld: phase = .desktopTooOld
         case .failed: phase = .connectionFailed
         case .connected:
             if isLoading { phase = .refreshing }
@@ -100,7 +101,7 @@ struct CompanionRecoveryStatus: Equatable, Sendable {
     var hasError: Bool { phase == .connectionFailed || connectionError != nil || conversationError != nil }
     var retryAction: RetryAction? {
         switch phase {
-        case .offline, .connectionFailed: .reconnect
+        case .offline, .desktopTooOld, .connectionFailed: .reconnect
         case .refreshFailed, .refreshRequired: .refreshConversation
         default: nil
         }
@@ -109,6 +110,7 @@ struct CompanionRecoveryStatus: Equatable, Sendable {
     func headline(hostName: String?, now: Date = Date()) -> String {
         let base: String = switch (phase, hostName) {
         case (.offline, let name?): "\(name) is offline"
+        case (.desktopTooOld, let name?): "Update Clubhouse on \(name)"
         case (.connectionFailed, let name?): "\(name) isn't connected"
         default: title
         }
@@ -122,6 +124,7 @@ struct CompanionRecoveryStatus: Equatable, Sendable {
         case .synchronizing: "Synchronizing…"
         case .refreshing: "Refreshing conversation…"
         case .offline: "Offline"
+        case .desktopTooOld: "Update Clubhouse on your computer"
         case .connectionFailed: "Connection issue"
         case .refreshFailed: "Conversation refresh failed"
         case .refreshRequired: "Conversation needs a refresh"
@@ -135,6 +138,7 @@ struct CompanionRecoveryStatus: Equatable, Sendable {
         case .synchronizing: "Synchronizing updates from your computer. Conversation actions are unavailable while the connection recovers."
         case .refreshing: "Loading the latest conversation from your computer. Conversation actions are unavailable while the refresh is in progress."
         case .offline: "Not connected to your computer. Retry the connection to continue."
+        case .desktopTooOld: "This computer's Clubhouse is too old to work with this app."
         case .connectionFailed: "The computer connection has a problem. Retry the connection to continue."
         case .refreshFailed: "The conversation could not be loaded. Refresh to load the latest conversation."
         case .refreshRequired: "The conversation may be out of date. Refresh it before sending messages or taking conversation actions."
@@ -143,7 +147,7 @@ struct CompanionRecoveryStatus: Equatable, Sendable {
         if requiresResync && phase != .refreshRequired {
             paragraphs.append("The conversation needs a refresh before sending messages or taking conversation actions.")
         }
-        if let connectionError { paragraphs.append("Connection error: \(connectionError)") }
+        if let connectionError { paragraphs.append(phase == .desktopTooOld ? connectionError : "Connection error: \(connectionError)") }
         if let conversationError { paragraphs.append("Conversation error: \(conversationError)") }
         return paragraphs.joined(separator: "\n\n")
     }

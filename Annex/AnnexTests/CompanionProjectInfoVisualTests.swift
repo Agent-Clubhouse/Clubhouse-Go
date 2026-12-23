@@ -32,7 +32,7 @@ import ClubhouseTransport
             let store = CompanionStore(service: service)
             var hosts = CompanionPreviewService.hosts(now: Date())
             hosts[0].projects = [.init(id: "clubhouse", name: "Clubhouse", agents: [], path: "/Users/preview/Projects/Clubhouse/linked-project-with-a-long-name")]
-            hosts[0].canLinkProjects = true
+            hosts[0].canControl = true
             hosts[0].projectLinks = .init(projectLinks: [.init(id: "linked", projects: [.init(machine: hosts[0].id, projectId: "clubhouse"), .init(machine: hosts[1].id, projectId: "copy")])])
             hosts[1].projects = [.init(id: "copy", name: "Clubhouse", agents: [], path: "/Users/preview/Work/clubhouse")]
             hosts[1].connection = .offline

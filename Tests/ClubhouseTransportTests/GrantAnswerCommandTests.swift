@@ -26,19 +26,4 @@ import Testing
         }
     }
 
-    @Test func theCapabilityNeedsTheCommandAndVersionOne() throws {
-        func caps(commands: [String], block: AnnexJSON?) throws -> AnnexCapabilities {
-            var body: [String: AnnexJSON] = ["version": .integer(1), "epoch": .string("e"), "controlAuth": .string("mtls-pinned-client"),
-                                             "commands": .array(commands.map(AnnexJSON.string)),
-                                             "idempotency": .object(["scope": .string("peer-and-epoch"), "ttlMs": .integer(1), "maxEntries": .integer(1)])]
-            if let block { body["grantRequests"] = block }
-            return try AnnexJSON.object(body).decode(AnnexCapabilities.self)
-        }
-        let v1: AnnexJSON = .object(["version": .integer(1)])
-        #expect(try caps(commands: ["grant.answer"], block: v1).supportsGrantRequests)
-        #expect(try caps(commands: ["grant.answer"], block: v1).grantRequests?.snapshotField == "grantRequests")
-        #expect(try !caps(commands: [], block: v1).supportsGrantRequests)
-        #expect(try !caps(commands: ["grant.answer"], block: nil).supportsGrantRequests)
-        #expect(try !caps(commands: ["grant.answer"], block: .object(["version": .string("1")])).supportsGrantRequests)
-    }
 }

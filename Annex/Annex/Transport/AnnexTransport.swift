@@ -390,24 +390,24 @@ public actor AnnexTransport: AnnexTransporting {
                 if refreshQuota { query.append(.init(name: "refreshQuota", value: "true")) }
             case .dispatcherSettings: path = ["api", "v1", "mobile", "dispatcher", "settings"]
             case .handoffs(let agent, let cursor, let epoch):
-                guard capabilities?.supportsHandoffs == true, capabilities?.epoch == epoch else { throw AnnexTransportError.unsupportedCapability("handoffs") }
+                guard capabilities?.controlAvailable == true, capabilities?.epoch == epoch else { throw AnnexTransportError.unsupportedCapability("handoffs") }
                 path = ["api", "v1", "mobile", "agents", agent, "handoffs"]
                 if let cursor {
                     guard !cursor.isEmpty, cursor.utf16.count <= 4096 else { throw AnnexTransportError.invalidEndpoint }
                     query = [.init(name: "cursor", value: cursor)]
                 }
             case .handoffTargets(let agent, let id, let epoch):
-                guard capabilities?.supportsHandoffs == true, capabilities?.epoch == epoch else { throw AnnexTransportError.unsupportedCapability("handoffs") }
+                guard capabilities?.controlAvailable == true, capabilities?.epoch == epoch else { throw AnnexTransportError.unsupportedCapability("handoffs") }
                 path = ["api", "v1", "mobile", "agents", agent, "handoff-targets"]
                 if let id {
                     guard AnnexHandoffIntent.validID(id) else { throw AnnexTransportError.invalidEndpoint }
                     query = [.init(name: "id", value: id)]
                 }
             case .groupRoles(let group, let epoch):
-                guard capabilities?.supportsGroupRoles == true, capabilities?.epoch == epoch else { throw AnnexTransportError.unsupportedCapability("groupRoles") }
+                guard capabilities?.controlAvailable == true, capabilities?.epoch == epoch else { throw AnnexTransportError.unsupportedCapability("groupRoles") }
                 path = ["api", "v1", "group-projects", group, "roles"]
             case .groupRoleOutcome(let group, let operation, let epoch):
-                guard capabilities?.supportsGroupRoles == true, capabilities?.epoch == epoch else { throw AnnexTransportError.unsupportedCapability("groupRoles") }
+                guard capabilities?.controlAvailable == true, capabilities?.epoch == epoch else { throw AnnexTransportError.unsupportedCapability("groupRoles") }
                 guard AnnexGroupRoleChange.validOperationID(operation) else { throw AnnexTransportError.invalidEndpoint }
                 path = ["api", "v1", "group-projects", group, "roles", "operations", operation]
             case .gitStatus(let project): path = ["api", "v1", "projects", project, "git", "info"]
@@ -463,7 +463,12 @@ public actor AnnexTransport: AnnexTransporting {
                         await oldSocket?.close()
                     }
                     return .init(value: value, etag: response.etag)
-                } catch { capabilities = nil; resumeBase = nil; throw error }
+                } catch {
+                    capabilities = nil; resumeBase = nil
+                    // The oldest desktops don't have this route at all. Later ones before 0.43 answer without a version.
+                    if case AnnexTransportError.rejected(status: 404, code: _, message: _) = error { throw AnnexTransportError.desktopTooOld }
+                    throw error
+                }
             }
             let sameEpoch = capabilities?.epoch == documentEpoch
             if response.status == 304, cached != nil, !sameEpoch { throw AnnexTransportError.disconnected }
@@ -498,17 +503,18 @@ public actor AnnexTransport: AnnexTransporting {
         guard decoded.version == 1, !decoded.epoch.isEmpty, decoded.controlAuth == "mtls-pinned-client" else {
             throw AnnexTransportError.unsupportedCapability("mobile-control-v1")
         }
+        guard decoded.client?.isDesktopTooOld == false else { throw AnnexTransportError.desktopTooOld }
         return (value, decoded)
     }
 
     public func submitGroupRole(_ change: AnnexGroupRoleChange, epoch: String) async throws {
         try await telemetry.measure(.command) {
             let requestedGeneration = generation
-            guard capabilities?.supportsGroupRoles == true, capabilities?.epoch == epoch else { throw AnnexTransportError.unsupportedCapability("groupRoles") }
+            guard capabilities?.controlAvailable == true, capabilities?.epoch == epoch else { throw AnnexTransportError.unsupportedCapability("groupRoles") }
             let data = try JSONEncoder().encode(change.json)
             guard data.count <= 4096 else { throw AnnexTransportError.commandTooLarge }
             var request = try await authorizedRequest(path: ["api", "v1", "group-projects", change.groupID, "roles"])
-            guard generation == requestedGeneration, capabilities?.epoch == epoch, capabilities?.supportsGroupRoles == true else { throw AnnexTransportError.disconnected }
+            guard generation == requestedGeneration, capabilities?.epoch == epoch, capabilities?.controlAvailable == true else { throw AnnexTransportError.disconnected }
             try Task.checkCancellation()
             request.httpMethod = "POST"; request.httpBody = data
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -564,9 +570,7 @@ public actor AnnexTransport: AnnexTransporting {
             }
             switch command.kind {
             case .groupCreate:
-                guard capabilities.supportsGroupCreate else { throw AnnexTransportError.unsupportedCapability("groupCreate") }
-            case .handoff:
-                guard capabilities.supportsHandoffs else { throw AnnexTransportError.unsupportedCapability("handoffs") }
+                guard capabilities.supportsCommandReceipts else { throw AnnexTransportError.unsupportedCapability("commandReceipts") }
             case .providerPreviewV2, .providerChangeV2:
                 guard capabilities.supportsProviderApplyV2 else { throw AnnexTransportError.unsupportedCapability("providerControlV2") }
             case .providerStartV2:
@@ -574,9 +578,6 @@ public actor AnnexTransport: AnnexTransporting {
             case .update(let update) where update.sandbox != nil || update.approvalPolicy != nil:
                 guard capabilities.supportsCommandReceipts else { throw AnnexTransportError.unsupportedCapability("commandReceipts") }
             default: break
-            }
-            if case .create(let create) = command.kind, create.isManaged, !capabilities.supportsManagedCreate {
-                throw AnnexTransportError.unsupportedCapability("managedCreate")
             }
             if case .permission(let agent, let session, let request, _, let digest?) = command.kind {
                 guard capabilities.supportsFullEvents, let review = fullEventReviews[digest], review.agent == agent, review.session == session,
@@ -829,7 +830,7 @@ public actor AnnexTransport: AnnexTransporting {
     /// 404 `request_not_found`, 409 `incomplete_representation`; 403 reads as `forbidden`.
     public func respondToHelperPermission(agentID: String, requestID: String, allow: Bool) async throws {
         try await telemetry.measure(.permission) {
-            guard let capabilities, capabilities.controlAvailable == true, capabilities.supportsDispatcherHelpers else {
+            guard let capabilities, capabilities.controlAvailable == true else {
                 throw AnnexTransportError.unsupportedCapability("dispatcherHelpers")
             }
             guard !agentID.isEmpty, !requestID.isEmpty, requestID.utf16.count <= 256 else { throw AnnexTransportError.invalidEndpoint }
@@ -907,11 +908,8 @@ public actor AnnexTransport: AnnexTransporting {
                 // Until it agrees, `capabilities` stays nil and nothing can be commanded.
                 let offer = resumeBase.flatMap { base in cursor.lastSequence.map { (base: base, since: $0) } }
                 if offer == nil {
-                    do {
-                        let document = try await connectRead(.capabilities)
-                        if let epoch = capabilities?.epoch { connectCapabilities = (current, epoch, document) }
-                    }
-                    catch AnnexTransportError.rejected(status: 404, code: _, message: _) { capabilities = nil }
+                    let document = try await connectRead(.capabilities)
+                    if let epoch = capabilities?.epoch { connectCapabilities = (current, epoch, document) }
                 }
                 let connectingAs = offer?.base.capabilities ?? capabilities
                 let controlEpoch = connectingAs?.epoch
@@ -973,20 +971,20 @@ public actor AnnexTransport: AnnexTransporting {
                 if healthySeconds >= 30 { retryAttempt = 0 }
                 retryAttempt += 1
                 let attempt = retryAttempt
-                let oversized = error as? AnnexTransportError == .responseTooLarge
-                let delay = oversized ? backoff.delayAfterOversizedResponse() : backoff.delay(attempt: attempt)
+                let mustChange = (error as? AnnexTransportError).flatMap { [.responseTooLarge, .desktopTooOld].contains($0) ? $0 : nil }
+                let delay = mustChange == nil ? backoff.delay(attempt: attempt) : backoff.delayUntilDesktopChanges()
                 let diagnostic = telemetry.begin(.backoff)
                 diagnostic.fail(error); diagnostic.number(.attempt, Double(attempt)); diagnostic.number(.backoffMs, delay * 1000)
                 diagnostic.end()
-                transition(oversized ? .retrying(attempt: attempt, delaySeconds: delay, error: .responseTooLarge)
-                           : .reconnecting(attempt: attempt, delaySeconds: delay))
-                await waitToRetry(after: delay, answersNetworkReturn: !oversized)
+                transition(mustChange.map { .retrying(attempt: attempt, delaySeconds: delay, error: $0) }
+                           ?? .reconnecting(attempt: attempt, delaySeconds: delay))
+                await waitToRetry(after: delay, answersNetworkReturn: mustChange == nil)
             }
         }
     }
 
     /// Waits out the retry delay, or an offline phone: no attempt can succeed then, so no timer runs either.
-    /// A returning or different network ends the wait, except the delay after an oversized response, which no network change fixes.
+    /// A returning or different network ends the wait, except when the desktop has to change first, which no network change fixes.
     private func waitToRetry(after delay: Double, answersNetworkReturn: Bool) async {
         if !answersNetworkReturn { try? await clock.sleep(.seconds(delay)) }
         else if networkPath?.isSatisfied != false {
@@ -1288,15 +1286,10 @@ public actor AnnexTransport: AnnexTransporting {
             forgetDocuments(keepingCapabilities: true)
             adoptsControlEpoch = true
             defer { adoptsControlEpoch = false }
-            do {
-                let document = try await connectRead(.capabilities)
-                guard current == generation, let found = capabilities?.epoch else { throw AnnexTransportError.disconnected }
-                guard epoch == nil || epoch == found else { throw AnnexTransportError.disconnected }
-                connectCapabilities = (current, found, document)
-            } catch AnnexTransportError.rejected(status: 404, code: _, message: _) {
-                guard current == generation else { throw AnnexTransportError.disconnected }
-                capabilities = nil; socketControlEpoch = nil
-            }
+            let document = try await connectRead(.capabilities)
+            guard current == generation, let found = capabilities?.epoch else { throw AnnexTransportError.disconnected }
+            guard epoch == nil || epoch == found else { throw AnnexTransportError.disconnected }
+            connectCapabilities = (current, found, document)
             socketUsesIconRefs = socketUsesIconRefs && (capabilities?.iconRefs?.version ?? 0) >= 1
         }
         if announcesReconnect { announcesReconnect = false; emit(.resyncRequired(.reconnected)) }
@@ -1467,9 +1460,8 @@ public actor AnnexTransport: AnnexTransporting {
             terminalSequence = cursor.lastSequence
         } else if let seq = envelope.seq { deliveredSequence = seq }
         emit(.message(envelope))
-        if envelope.isBaseline, requestSnapshotReplay, let seq = cursor.lastSequence {
-            var replay: [String: AnnexJSON] = ["type": .string("replay"), "since": .integer(seq)]
-            if let capabilities { replay["type"] = .string("mobile:replay"); replay["epoch"] = .string(capabilities.epoch) }
+        if envelope.isBaseline, requestSnapshotReplay, let seq = cursor.lastSequence, let epoch = capabilities?.epoch {
+            let replay: [String: AnnexJSON] = ["type": .string("mobile:replay"), "since": .integer(seq), "epoch": .string(epoch)]
             telemetry.record(.replay, event: .replayRequested)
             try await socket.send(JSONEncoder().encode(AnnexJSON.object(replay)))
         }
