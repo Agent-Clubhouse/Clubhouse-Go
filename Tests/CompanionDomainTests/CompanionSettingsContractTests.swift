@@ -92,9 +92,8 @@ import Testing
     @Test func desktopResultWinsWhenAHelperCannotConnect() async throws {
         let harness = try await start()
         defer { harness.stop() }
-        guard case .object(var result) = try ContractFixtures.body("agent-settings-helper.json") else { return }
         // The returned effective value wins over the requested value.
-        await harness.transport.enqueue(.completed(.object(result)))
+        await harness.transport.enqueue(.completed(try ContractFixtures.body("agent-settings-helper.json")))
         let saved = try await harness.store.updateSettings(.init(orchestration: .init(connectToDispatcher: .set(true))), target: harness.target)
         var previous = saved
         previous.orchestration?.connectToDispatcher = true

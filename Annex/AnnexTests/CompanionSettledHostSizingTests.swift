@@ -21,10 +21,7 @@ import ClubhouseTransport
         store.apply(.timeline(target, items: items, sequence: 6_000, reset: true, sessionID: "jump-sink"))
 
         let (window, previous) = try makeKeyWindow()
-        window.rootViewController = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active))
-        window.makeKeyAndVisible()
+        showChat(store, agent, in: window)
         defer {
             window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
         }
@@ -61,10 +58,7 @@ import ClubhouseTransport
         store.apply(.timeline(target, items: items, sequence: 7_000, reset: true, sessionID: "promo"))
 
         let (window, previous) = try makeKeyWindow(size: CGSize(width: 430, height: 932))
-        window.rootViewController = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active))
-        window.makeKeyAndVisible()
+        showChat(store, agent, in: window)
         defer {
             window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
         }
@@ -217,11 +211,7 @@ import ClubhouseTransport
         }
 
         let (window, previous) = try makeKeyWindow()
-        let host = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active))
-        window.rootViewController = host
-        window.makeKeyAndVisible()
+        let host = showChat(store, agent, in: window)
         defer {
             CompanionReadingRestoreProbe.stopJumpController = oldStopJump
             window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
@@ -271,11 +261,7 @@ import ClubhouseTransport
         store.apply(.timeline(target, items: items, sequence: 10_000, reset: true, sessionID: "paused-trim"))
 
         let (window, previous) = try makeKeyWindow()
-        let hostVC = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active))
-        window.rootViewController = hostVC
-        window.makeKeyAndVisible()
+        let hostVC = showChat(store, agent, in: window)
         defer {
             window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
         }
@@ -336,11 +322,7 @@ import ClubhouseTransport
         store.apply(.timeline(target, items: items, sequence: 19_500, reset: true, sessionID: "measure-width-pair"))
 
         let (window, previous) = try makeKeyWindow(size: CGSize(width: 430, height: 932))
-        let host = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active))
-        window.rootViewController = host
-        window.makeKeyAndVisible()
+        let host = showChat(store, agent, in: window)
         defer {
             window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
         }
@@ -473,8 +455,7 @@ import ClubhouseTransport
 
         // 2. Late history load -> mounts CompanionSettledHostViewController
         await store.load(target)
-        let loaded = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let loaded = await settles(window) {
             return findSettledVC(root)?.hostingController != nil
         }
         XCTAssertTrue(loaded)
@@ -487,8 +468,7 @@ import ClubhouseTransport
                             options: [.init(id: "allow-\(index)", label: "Allow", kind: .allowOnce)]))
         }
         store.apply(.timeline(target, items: approvals, sequence: 1_000_000, reset: false, sessionID: "nav-reg"))
-        let tornDown = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let tornDown = await settles(window) {
             return findSettledVC(root) == nil
         }
         XCTAssertTrue(tornDown, "Approvals timeline must tear down settled host")
@@ -502,8 +482,7 @@ import ClubhouseTransport
         }
         store.apply(.timeline(target, items: items, sequence: 1_000_001, reset: true, sessionID: "nav-reg-2"))
         let remountedRevision = store.conversation(for: target).historyRevision
-        let remounted = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let remounted = await settles(window) {
             return bookmark.viewport.hasInitialized
                 && bookmark.viewport.historyRevision == remountedRevision
                 && findSettledVC(root)?.hostingController != nil
@@ -521,8 +500,7 @@ import ClubhouseTransport
 
         let updatesBeforePromote = hostUpdateCount
         store.apply(.upsert(target, .message(.init(id: "nav-live", role: .assistant, text: "Streaming chunk 1 finished.", isStreaming: false)), sequence: 1_000_003))
-        let promoted = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let promoted = await settles(window) {
             return hostUpdateCount > updatesBeforePromote && findSettledVC(root)?.hostingController != nil
         }
         XCTAssertTrue(promoted, "Quiet-settle promotion must update the settled host")
@@ -532,16 +510,14 @@ import ClubhouseTransport
         let originalFrame = window.frame
         let landscapeWidth = max(originalFrame.width, originalFrame.height)
         window.frame = CGRect(x: 0, y: 0, width: landscapeWidth, height: min(originalFrame.width, originalFrame.height))
-        let landscapeSettled = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let landscapeSettled = await settles(window) {
             return findBars(window).contains { isShown($0) && abs($0.frame.width - landscapeWidth) < 1 }
         }
         XCTAssertTrue(landscapeSettled, "Navigation bar must resize to landscape width")
         try assertBarHealthy(in: window, root: root, expectedTitle: agent.displayName, expectSettledMounted: true, phase: "landscape rotation")
 
         window.frame = originalFrame
-        let portraitSettled = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let portraitSettled = await settles(window) {
             return findBars(window).contains { isShown($0) && abs($0.frame.width - originalFrame.width) < 1 }
         }
         XCTAssertTrue(portraitSettled, "Navigation bar must resize back to portrait width")
@@ -554,8 +530,7 @@ import ClubhouseTransport
 
         // 6. Status-bar tap (`scrollViewShouldScrollToTop`) still works
         let scroll = try XCTUnwrap(findScrollView(in: window))
-        let atBottom = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let atBottom = await settles(window) {
             return bookmark.viewport.hasInitialized && (scroll.contentOffset.y + scroll.adjustedContentInset.top) > 20
         }
         XCTAssertTrue(atBottom)
@@ -860,11 +835,7 @@ import ClubhouseTransport
         var boundSink: CompanionLayoutFrameSink?
         let oldBind = CompanionSettledEnvironmentProbe.onFrameSinkBind
         let (window, previous) = try makeKeyWindow()
-        let host = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active))
-        window.rootViewController = host
-        window.makeKeyAndVisible()
+        let host = showChat(store, agent, in: window)
         defer {
             CompanionSettledEnvironmentProbe.onFrameSinkBind = oldBind
             window.isHidden = true
@@ -874,8 +845,7 @@ import ClubhouseTransport
         }
         CompanionSettledEnvironmentProbe.onFrameSinkBind = { sink, _ in boundSink = sink }
 
-        let ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let ready = await settles(window) {
             return boundSink?.hasSettledLocalFrames == true
         }
         XCTAssertTrue(ready)

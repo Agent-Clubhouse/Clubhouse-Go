@@ -154,6 +154,25 @@ import Testing
         }
     }
 
+    /// The desktop says this preview can be saved. Any one field that disagrees must still stop the save.
+    @Test(arguments: [
+        ("canSave", AnnexJSON.bool(false)),
+        ("blocked", .string("agent_running")), ("blocked", .string("future_desktop_reason")),
+        ("state", .string("stopping")), ("activeProvider", .string("claude-code")),
+        ("available", .bool(false)), ("availabilityMeaning", .string("future_scope")),
+        ("instructions", .string("unverified")), ("instructionScope", .string("future_scope")),
+        ("historyRetained", .bool(false)), ("contextTransferred", .bool(true)),
+    ])
+    func aPreviewThatContradictsItselfCannotBeSaved(key: String, value: AnnexJSON) throws {
+        let fixture = try fixture()
+        let caps = try at(fixture, "windowsRefusals/capabilities/body").decode(AnnexCapabilities.self)
+        let capability = try #require(caps.providerControlV2)
+        let result = try at(fixture, "windowsRefusals/unmanaged/preview/body/result")
+        #expect(try result.decode(AnnexProviderPreviewV2.self).permitsApply(capability: capability))
+        let changed = try replace(result, key: key, with: value).decode(AnnexProviderPreviewV2.self)
+        #expect(!changed.permitsApply(capability: capability))
+    }
+
     @Test func everyCanonicalApplyAcknowledgesOnlyItsExactSavedIntentAndNeverStarts() throws {
         let fixture = try fixture()
         var applies = 0

@@ -181,6 +181,42 @@ private let lastPlace = 0.0011
         }
     }
 
+    /// The phone draws fewer motes than the spec's golden frames do, so its own count needs its own check that the
+    /// avatar stays readable: few motes over the face, none in its middle third, and all of them small and faint.
+    @Test(arguments: [(360.0, 220.0), (280.0, 420.0), (320.0, 200.0)])
+    func thePhonesMotesKeepTheFaceReadable(width: Double, height: Double) {
+        let layout = CompanionCosmicV2Layout.layout(width: width, height: height)!
+        let dust = CompanionCosmicV3Orbit.dust(for: layout, particles: CompanionCosmicV2Orbit.phoneMoteCount)
+        var poses = CompanionCosmicV3Orbit.allocatePoses(count: dust.count)
+        for state in [CompanionVoiceIndicatorState.idle, .listen, .think, .speak] {
+            let input = CompanionVoiceIndicatorInput(state: state, muted: false, level: 0.85, reducedMotion: false, fallbackColor: "cyan")
+            var clock = CompanionCosmicV2Clock(state: state)
+            var morph = CompanionCosmicV3Morph(state: state)
+            var most = 0, nearest = 1.0, coverage = 0.0, faintEnough = true, contained = true
+            for frame in 0...600 {
+                clock.step(nowMs: Double(frame) * 1000 / 60, input: input)
+                morph.step(clock: clock)
+                guard frame.isMultiple(of: 30) else { continue }
+                CompanionCosmicV3Orbit.evaluatePoses(dust: dust, poses: &poses, layout: layout, clock: clock, corona: 1, morph: morph)
+                let visible = poses.filter { $0.alpha > 0.001 }
+                contained = contained && visible.allSatisfy { hypot(($0.x - layout.cx) / layout.rx, ($0.y - layout.cy) / layout.ry) <= 1 }
+                let face = visible.filter(\.overFace)
+                most = max(most, face.count)
+                nearest = face.reduce(nearest) { min($0, hypot($1.x - layout.cx, $1.y - layout.cy) / layout.pictureR) }
+                coverage = max(coverage, face.reduce(0) { $0 + $1.alpha * $1.r * $1.r } / (layout.pictureR * layout.pictureR))
+                // The caps ease in over the first 0.08 of depth in front of the face.
+                faintEnough = faintEnough && face.allSatisfy {
+                    $0.z < 0.08 || ($0.alpha <= Spec.maxFaceAlpha + 1e-9 && $0.r <= Spec.maxFaceRadiusPx + 1e-9)
+                }
+            }
+            #expect((1...24).contains(most), "\(state): \(most) motes over the face")
+            #expect(nearest > 1.0 / 3, "\(state): a mote came within \(nearest) of the face's centre")
+            #expect(coverage <= Spec.maxFaceCoverage, "\(state): \(coverage) of the face covered")
+            #expect(faintEnough, "\(state): a mote over the face is too large or too bright")
+            #expect(contained, "\(state): a visible mote left the stage")
+        }
+    }
+
     @Test func compactPillShowsTwoRingsAndWideStagesThree() {
         let pill = CompanionCosmicV2Layout.layout(width: 56, height: 56)!
         let pillRings = Set(CompanionCosmicV3Orbit.dust(for: pill).map(\.ring).filter { $0 >= 0 })

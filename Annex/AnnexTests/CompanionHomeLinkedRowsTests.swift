@@ -1,6 +1,5 @@
 import XCTest
 import SwiftUI
-import Vision
 @testable import ClubhouseGo
 
 @MainActor final class CompanionHomeLinkedRowsTests: XCTestCase {
@@ -72,18 +71,13 @@ import Vision
                 XCTAssertFalse(text.contains("Juniper"), "The single quiet section starts collapsed")
             }
         }
-        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
+        let image = window.render()
         let attachment = XCTAttachment(image: image)
         attachment.name = "536 hosted All \(quietOnly ? "expanded quiet" : "active") \(type.isAccessibilitySize ? "AX5" : "standard")"
         attachment.lifetime = .keepAlways; add(attachment)
     }
 
     private func renderedText(_ window: UIWindow) throws -> String {
-        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = false
-        try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([request])
-        return (request.results?.compactMap { $0.topCandidates(1).first?.string } ?? []).joined(separator: " ")
+        try ScreenText.joined(in: window.render())
     }
 }

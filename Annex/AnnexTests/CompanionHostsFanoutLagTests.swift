@@ -1,7 +1,6 @@
 import XCTest
 import SwiftUI
 import Observation
-import Vision
 @testable import ClubhouseTransport
 @testable import ClubhouseGo
 
@@ -873,14 +872,7 @@ import Vision
     }
 
     private static func renderedText(in window: UIWindow) throws -> String {
-        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-        }
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = false
-        try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([request])
-        return (request.results?.compactMap { $0.topCandidates(1).first?.string } ?? []).joined(separator: " ")
+        try ScreenText.joined(in: window.render())
     }
 
     private static func scrollListsToBottom(in root: UIView) {

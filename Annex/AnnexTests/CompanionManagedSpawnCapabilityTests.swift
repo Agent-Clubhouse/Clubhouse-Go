@@ -1,7 +1,6 @@
 #if DEBUG
 import XCTest
 import SwiftUI
-import Vision
 @testable import ClubhouseGo
 
 @MainActor final class CompanionManagedSpawnCapabilityTests: XCTestCase {
@@ -198,18 +197,12 @@ import Vision
     }
 
     private func renderedText(_ window: UIWindow, choice: String) throws -> String {
-        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-        }
+        let image = window.render()
         let attachment = XCTAttachment(image: image)
         attachment.name = "Managed \(choice) capability withdrawn while sheet stays open"
         attachment.lifetime = .keepAlways
         add(attachment)
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = false
-        try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([request])
-        return (request.results?.compactMap { $0.topCandidates(1).first?.string } ?? []).joined(separator: " ")
+        return try ScreenText.joined(in: image)
     }
 }
 

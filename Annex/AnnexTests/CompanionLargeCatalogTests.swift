@@ -36,9 +36,7 @@ import ClubhouseTransport
         let menu = try XCTUnwrap(captured, "The real Home context-menu builder must mount at scale")
         XCTAssertEqual(store.projectEntries.count, 376)
         let revision = store.projectCatalogRevision
-        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-        }
+        let image = window.render()
         let attachment = XCTAttachment(image: image); attachment.name = "Generated large catalog Home — 8 desktops, 384 projects, 7680 agents"
         attachment.lifetime = .keepAlways; add(attachment)
         XCTAssertEqual(store.projectCatalogRevision, revision, "Rendering and eager menus only read the cache")

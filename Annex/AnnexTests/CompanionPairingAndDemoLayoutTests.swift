@@ -1,6 +1,5 @@
 import XCTest
 import SwiftUI
-import Vision
 @testable import ClubhouseGo
 
 @MainActor final class CompanionPairingAndDemoLayoutTests: XCTestCase {
@@ -58,19 +57,13 @@ import Vision
         window.layoutIfNeeded()
         hosting.view.layoutIfNeeded()
 
-        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-        }
+        let image = window.render()
         let attachment = XCTAttachment(image: image)
         attachment.name = attachmentName
         attachment.lifetime = .keepAlways
         add(attachment)
 
-        let cgImage = try XCTUnwrap(image.cgImage)
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        try VNImageRequestHandler(cgImage: cgImage).perform([request])
-        let text = (request.results?.compactMap { $0.topCandidates(1).first?.string } ?? []).joined(separator: " ")
+        let text = try ScreenText.joined(in: image)
 
         return (image, text, window, {
             window.isHidden = true
@@ -114,18 +107,12 @@ import Vision
         hosting.view.layoutIfNeeded()
 
         func capture(_ name: String) throws -> String {
-            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-            }
+            let image = window.render()
             let attachment = XCTAttachment(image: image)
             attachment.name = name
             attachment.lifetime = .keepAlways
             add(attachment)
-            let cgImage = try XCTUnwrap(image.cgImage)
-            let request = VNRecognizeTextRequest()
-            request.recognitionLevel = .accurate
-            try VNImageRequestHandler(cgImage: cgImage).perform([request])
-            return (request.results?.compactMap { $0.topCandidates(1).first?.string } ?? []).joined(separator: " ")
+            return try ScreenText.joined(in: image)
         }
 
         let beforeText = try capture("1200 scanner light host before")

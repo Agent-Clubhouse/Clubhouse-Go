@@ -4,7 +4,6 @@ import Security
 import XCTest
 import SwiftUI
 import Testing
-import Vision
 @testable import ClubhouseGo
 @testable import ClubhouseTransport
 
@@ -695,13 +694,9 @@ extension CompanionNetworkTests {
         var passes: [Int] = []
         repeat {
             let pass = ContinuousClock.now
-            image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-            }
-            let request = VNRecognizeTextRequest()
-            request.recognitionLevel = .accurate; request.usesLanguageCorrection = false
-            try VNImageRequestHandler(cgImage: XCTUnwrap(image?.cgImage)).perform([request])
-            recognized = (request.results?.compactMap { $0.topCandidates(1).first?.string } ?? []).joined(separator: " ")
+            let shown = window.render()
+            image = shown
+            recognized = try ScreenText.joined(in: shown)
             passes.append(elapsedMS(since: pass))
             if recognized.contains(text) { break }
             try await Task.sleep(for: .milliseconds(100))
@@ -745,15 +740,10 @@ extension CompanionNetworkTests {
     }
 
     private func recognizedText(in window: UIWindow) throws -> String {
-        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-        }
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate; request.usesLanguageCorrection = false
-        try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([request])
+        let image = window.render()
         let attachment = XCTAttachment(image: image)
         attachment.name = "Actual mounted root — restoring"; attachment.lifetime = .keepAlways; add(attachment)
-        return (request.results?.compactMap { $0.topCandidates(1).first?.string } ?? []).joined(separator: " ")
+        return try ScreenText.joined(in: image)
     }
 
     func testSlowRuntimeRestoreKeepsUnknownAuthoritySelectionAndExternalRequestPending() async throws {

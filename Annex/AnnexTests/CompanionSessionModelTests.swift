@@ -1,6 +1,5 @@
 import XCTest
 import SwiftUI
-import Vision
 @testable import ClubhouseGo
 
 @MainActor private final class SessionModelSettingsService: CompanionService {
@@ -155,23 +154,19 @@ import Vision
         window.layoutIfNeeded()
         let scroll = try XCTUnwrap(find(window))
         let maxOffset = max(0, scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom)
+        // A page at a time, overlapping by more than a row so no line is only ever seen cut in half.
+        let page = max(200, scroll.bounds.height - scroll.adjustedContentInset.top - scroll.adjustedContentInset.bottom - 120)
         var result: [String] = []
-        for offset in Array(stride(from: CGFloat(0), through: maxOffset, by: 400)) + [maxOffset] {
+        for offset in Array(stride(from: CGFloat(0), to: maxOffset, by: page)) + [maxOffset] {
             scroll.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
             window.layoutIfNeeded()
             try await Task.sleep(for: .milliseconds(150))
-            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-            }
+            let image = window.render()
             let attachment = XCTAttachment(image: image)
             attachment.name = "\(stage)-\(Int(offset))"
             attachment.lifetime = .keepAlways
             add(attachment)
-            let request = VNRecognizeTextRequest()
-            request.recognitionLevel = .accurate
-            request.usesLanguageCorrection = false
-            try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([request])
-            result += request.results?.compactMap { $0.topCandidates(1).first?.string } ?? []
+            result += try ScreenText.lines(in: image)
         }
         let recognized = XCTAttachment(string: result.joined(separator: "\n"))
         recognized.name = "\(stage) - recognized text"

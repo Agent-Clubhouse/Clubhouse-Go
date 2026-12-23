@@ -16,7 +16,8 @@ import Testing
         let icon = CompanionIconReference.inline(host: "sample-a", kind: .agent, id: "agent", data: Data([1, 2, 3]))
         cache.remember(hostID: "sample-a", theme: theme, icons: .init(agents: ["agent": icon]))
         cache.remember(hostID: "sample-b", theme: .clubhouse, icons: .init())
-        let restored = CompanionAppearanceCache(defaults: try #require(UserDefaults(suiteName: name))).read()
+        let reopened = try #require(UserDefaults(suiteName: name))
+        let restored = CompanionAppearanceCache(defaults: reopened).read()
         #expect(restored["sample-a"]?.theme == theme)
         #expect(restored["sample-a"]?.icons.agents["agent"] == icon)
         #expect(restored["sample-b"]?.icons.agents.isEmpty == true)
@@ -65,7 +66,7 @@ import Testing
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let writer = CompanionIconStore(directory: directory)
-        let snapshot = AnnexEnvelope(type: "snapshot", payload: try #require(ContractFixtures.json("snapshot-icon-refs.json")["value"]))
+        let snapshot = AnnexEnvelope(type: "snapshot", payload: try ContractFixtures.json("snapshot-icon-refs.json")["value"])
         let catalog = await CompanionIconCatalog().applyingSnapshot(snapshot, host: "sample", store: writer)
         let key = try #require(catalog.agents["durable_chat"])
         let base64 = try #require(ContractFixtures.json("icon-route.json")["imageBase64"]?.string)
