@@ -1,5 +1,6 @@
 """analyze.py <data dir> [...] : one table per scenario, p50/p90. Reads only what run.py recorded."""
 import bisect, collections, json, pathlib, sys
+S = pathlib.Path(__file__).resolve().parent.parent
 def rows(p): return [json.loads(l) for l in open(p) if l.strip()] if p.exists() else []
 def pct(v, q):
     v = sorted(x for x in v if x is not None)
@@ -50,18 +51,19 @@ def load(d):
         if 'left' in t: m['away_down_KB'] = sum(r['n'] for r in prox if r['k'] == 'bytes' and r['dir'] == 'down' and t['left'] <= r['t'] < start) / 1024
         m['routes'] = collections.Counter(r['route'] for r in h); m['types'] = collections.Counter(r['type'] for r in f); out[t['scenario']].append(m)
     return meta, out, app
-for d in sys.argv[1:]:
-    meta, out, app = load(d)
-    print(f"\n## {meta['label']} go={meta['go'][:9]} desktop={meta['desktop'][:9]} history={meta.get('history')} fixture-agents={meta.get('fixture', {}).get('agents')}")
-    for name, ms in out.items():
-        good = [m for m in ms if not m['failed']]
-        print(f"\n### {name}: n={len(good)} failed={len(ms) - len(good)} load p50={pct([m['load'] for m in good], .5)} flagged(load>40)={sum(m['load'] > 40 for m in good)}")
-        keys = [k for k in (good[0] if good else {}) if k not in ('failed', 'load', 'routes', 'types')]
-        for k in keys:
-            # Timings only from trials below load 40; counts and bytes from all of them.
-            v = [m.get(k) for m in good if not k.endswith('_ms') or m['load'] <= 40]
-            if not v: print(f"  {k:20} every trial ran above load 40: rerun"); continue
-            if any(v) or k in ('usable_ms', 'stayed'): print(f"  {k:20} p50 {pct(v, .5):10.1f}   p90 {pct(v, .9):10.1f}   min {min(v):.1f} max {max(v):.1f}")
-        if good:
-            for k in ('routes', 'types'):
-                total = sum((m[k] for m in good), collections.Counter()); print(f"  {k}/trial:", ', '.join(f"{a}={n / len(good):.1f}" for a, n in total.most_common(12)))
+if __name__ == '__main__':
+    for d in sys.argv[1:]:
+        meta, out, app = load(d)
+        print(f"\n## {meta['label']} go={meta['go'][:9]} desktop={meta['desktop'][:9]} history={meta.get('history')} fixture-agents={meta.get('fixture', {}).get('agents')}")
+        for name, ms in out.items():
+            good = [m for m in ms if not m['failed']]
+            print(f"\n### {name}: n={len(good)} failed={len(ms) - len(good)} load p50={pct([m['load'] for m in good], .5)} flagged(load>40)={sum(m['load'] > 40 for m in good)}")
+            keys = [k for k in (good[0] if good else {}) if k not in ('failed', 'load', 'routes', 'types')]
+            for k in keys:
+                # Timings only from trials below load 40; counts and bytes from all of them.
+                v = [m.get(k) for m in good if not k.endswith('_ms') or m['load'] <= 40]
+                if not v: print(f"  {k:20} every trial ran above load 40: rerun"); continue
+                if any(v) or k in ('usable_ms', 'stayed'): print(f"  {k:20} p50 {pct(v, .5):10.1f}   p90 {pct(v, .9):10.1f}   min {min(v):.1f} max {max(v):.1f}")
+            if good:
+                for k in ('routes', 'types'):
+                    total = sum((m[k] for m in good), collections.Counter()); print(f"  {k}/trial:", ', '.join(f"{a}={n / len(good):.1f}" for a, n in total.most_common(12)))
