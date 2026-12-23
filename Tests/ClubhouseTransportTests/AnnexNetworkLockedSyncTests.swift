@@ -282,6 +282,73 @@ private func makeTwoDesktopNetwork(pairings: FaultablePairingStore = FaultablePa
     #expect(await !registry.hasDeferredNetworkSync())
 }
 
+private actor PhoneLock {
+    private(set) var isLocked = false
+    func set(_ locked: Bool) { isLocked = locked }
+}
+
+@Test(arguments: [false, true]) func lockingDuringASyncOrItsRetryKeepsItWithoutAnError(isRetry: Bool) async throws {
+    let (registry, pairings, a, b, _) = try await makeTwoDesktopNetwork()
+    let phone = PhoneLock()
+    await registry.setPhoneLockedCheck { await phone.isLocked }
+    let revokeB = lockedSnapshot([a], removals: [lockedRemoval(b.fingerprint)])
+    if isRetry {
+        await pairings.setFault(errSecInteractionNotAllowed)
+        _ = try await registry.reconcileNetwork(revokeB, from: a.fingerprint, deferWhenLocked: true)
+        await pairings.setFault(nil)
+    }
+    // Unlocked when it starts, locked by the time it reaches the store.
+    await pairings.armGate()
+    let sync = Task {
+        if isRetry { _ = try await registry.reapplyDeferredNetworkSync() }
+        else { _ = try await registry.reconcileNetwork(revokeB, from: a.fingerprint, deferWhenLocked: false) }
+    }
+    await pairings.waitUntilGated()
+    await phone.set(true)
+    await pairings.setFault(errSecInteractionNotAllowed)
+    await pairings.openGate()
+    try await sync.value
+    #expect(await registry.hasDeferredNetworkSync())
+    #expect(await registry.transport(for: b.fingerprint) != nil)
+
+    await pairings.setFault(nil)
+    await phone.set(false)
+    #expect(try await registry.reapplyDeferredNetworkSync())
+    #expect(await registry.transport(for: b.fingerprint) == nil)
+    #expect(await !registry.hasDeferredNetworkSync())
+}
+
+@Test func lockingWhileLeavingTheNetworkKeepsTheLeaveWithoutAnError() async throws {
+    let (registry, pairings, a, b, _) = try await makeTwoDesktopNetwork()
+    let phone = PhoneLock()
+    await registry.setPhoneLockedCheck { await phone.isLocked }
+    #expect(try await registry.networkPeerNotPaired(hostID: a.fingerprint))
+    await pairings.armGate()
+    let leaving = Task { try await registry.networkPeerNotPaired(hostID: b.fingerprint) }
+    await pairings.waitUntilGated()
+    await phone.set(true)
+    await pairings.setFault(errSecInteractionNotAllowed)
+    await pairings.openGate()
+    #expect(try await !leaving.value)
+    #expect(await registry.hasDeferredNetworkSync())
+
+    await pairings.setFault(nil)
+    await phone.set(false)
+    #expect(try await registry.reapplyDeferredNetworkSync())
+    #expect(await registry.all().isEmpty)
+}
+
+/// Only the pairing store counts as locked; a credential store that fails the same way is still an error.
+@Test func aLockedPhoneNeverHidesACredentialStoreError() async throws {
+    let credentials = FaultableCredentialStore()
+    let (registry, _, a, b, _) = try await makeTwoDesktopNetwork(credentials: credentials)
+    await registry.setPhoneLockedCheck { true }
+    await credentials.setFailRemove(errSecInteractionNotAllowed)
+    await #expect(throws: AnnexTransportError.persistenceFailed(errSecInteractionNotAllowed)) {
+        try await registry.reconcileNetwork(lockedSnapshot([a], removals: [lockedRemoval(b.fingerprint)]), from: a.fingerprint)
+    }
+}
+
 @Test func deferredNetworkPeerNotPairedReappliesAtUnlock() async throws {
     let (registry, pairings, a, b, _) = try await makeTwoDesktopNetwork()
     await pairings.setFault(errSecInteractionNotAllowed)

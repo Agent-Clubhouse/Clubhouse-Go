@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 // Network views and refusals on the registry's executor: `AnnexDeferredNetworkSync` holds what waits,
 // `AnnexTransportRegistry.applyNetwork` applies one view.
@@ -10,6 +11,8 @@ extension AnnexTransportRegistry {
     public func setDeferredNetworkRetryHandler(_ handler: (@Sendable () -> Void)?) {
         deferred.retryHandler = handler
     }
+    /// Asked when saving a network sync fails with -25308: the phone can lock after a sync started.
+    public func setPhoneLockedCheck(_ check: @escaping @Sendable () async -> Bool) { isPhoneLocked = check }
     public func hasDeferredNetworkSync() -> Bool { !deferred.isEmpty }
     func deferredNetworkRemovalCount() -> Int { deferred.removalCount }
 
@@ -31,7 +34,7 @@ extension AnnexTransportRegistry {
 
     /// Only views delivered through an authenticated, pinned network host can add
     /// trust. A stale view can never undo a saved removal, including after restart.
-    /// When `deferWhenLocked` is true, a pairing-store `errSecInteractionNotAllowed` (-25308)
+    /// When `deferWhenLocked` is true, or the phone has locked since, a pairing-store `errSecInteractionNotAllowed` (-25308)
     /// is coalesced per host/pairing-incarnation (preserving all valid removals) and deferred
     /// for a re-apply on unlock/foreground. Any other storage failure is thrown, and the view is
     /// still kept for that retry. An apply interrupted by another registry operation is kept
@@ -62,7 +65,7 @@ extension AnnexTransportRegistry {
             let effective = deferred.merged(with: item.snapshot, hostID: item.hostID, incarnation: item.incarnation)
             let applyRevision = revision
             do {
-                if try await applyNetwork(effective, from: item.hostID, deferWhenLocked: item.deferWhenLocked) {
+                if try await applyNetwork(effective, from: item.hostID, deferWhenLocked: true) {
                     deferred.clear(hostID: item.hostID, incarnation: item.incarnation, applied: effective, hosts: deferredHosts())
                     anyApplied = true
                 } else {
@@ -74,6 +77,8 @@ extension AnnexTransportRegistry {
                 }
             } catch is LockedPairingStoreError {
                 deferred.deferView(effective, from: item.hostID, incarnation: item.incarnation, hosts: deferredHosts())
+                let error = await lockedStoreError(deferWhenLocked: item.deferWhenLocked)
+                if firstError == nil { firstError = error }
             } catch {
                 if Self.isStorageFailure(error) {
                     deferred.deferView(effective, from: item.hostID, incarnation: item.incarnation, hosts: deferredHosts())
@@ -193,16 +198,22 @@ extension AnnexTransportRegistry {
         // Leave only when no approved desktop is held by another operation; a later refusal retries.
         guard Set(members).isSubset(of: networkRefusals), members.allSatisfy(networkAuthorized) else { return true }
         do {
-            try await forgetNetwork(deferWhenLocked: deferWhenLocked)
+            try await forgetNetwork(deferWhenLocked: true)
             return true
         } catch {
             // Kept so the leave is retried rather than lost; surfaced unless the store was only locked.
             if Self.isStorageFailure(error) {
                 deferred.deferRefusal(hostID: hostID, incarnation: incarnation, refusing: networkRefusals, hosts: deferredHosts())
             }
-            if error is LockedPairingStoreError { return false }
-            throw error
+            guard error is LockedPairingStoreError else { throw error }
+            if let error = await lockedStoreError(deferWhenLocked: deferWhenLocked) { throw error }
+            return false
         }
+    }
+    /// The error to show for a locked pairing store: none if the phone was locked when the sync arrived or is now.
+    private func lockedStoreError(deferWhenLocked: Bool) async -> AnnexTransportError? {
+        if deferWhenLocked { return nil }
+        return await isPhoneLocked() ? nil : .persistenceFailed(errSecInteractionNotAllowed)
     }
 
     func forgetNetwork(deferWhenLocked: Bool) async throws {
