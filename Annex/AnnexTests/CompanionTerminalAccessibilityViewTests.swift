@@ -65,6 +65,19 @@ import UIKit
         #expect(session.screen.cols == 200, "Zoom never resizes the desktop's terminal")
     }
 
+    /// Setting the text reports a selection change; that must not start another redraw straight away (#840).
+    @Test func oneChangeIsDrawnOnce() async throws {
+        let (window, view, session, _) = try terminal(.agentPTY(target))
+        defer { window.isHidden = true }
+        try await settle()
+        let redraws = view.redraws, replacements = view.textReplacements
+        session.apply(.output("ready\r\n"))
+        view.setNeedsRender()
+        try await settle()
+        #expect(view.textReplacements == replacements + 1)
+        #expect(view.redraws == redraws + 1)
+    }
+
     private func finish(_ text: String) {
         NotificationCenter.default.post(name: UIAccessibility.announcementDidFinishNotification, object: nil,
                                         userInfo: [UIAccessibility.announcementStringValueUserInfoKey: text])

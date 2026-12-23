@@ -468,6 +468,7 @@ final class CompanionTerminalUIView: UIView, UITextViewDelegate, UIGestureRecogn
     private var unzoomedSize = CompanionTerminalMetrics.baseSize
     private var lastRendered: NSAttributedString?
     private(set) var textReplacements = 0
+    private(set) var redraws = 0
     private var output = CompanionTerminalOutputTracker()
     private var announceTask: Task<Void, Never>?
     /// The announcement VoiceOver hasn't finished. Nothing more is posted until it does.
@@ -626,8 +627,10 @@ final class CompanionTerminalUIView: UIView, UITextViewDelegate, UIGestureRecogn
     func setNeedsRender() {
         guard renderTask == nil else { return }
         renderTask = AnnexClock.live.after(max(.zero, nextRender - .now)) { [weak self] in
-            self?.renderTask = nil
+            // Setting the text reports a selection change, which asks for another redraw. This task stays in place until
+            // the redraw is over, so that request is dropped: what it would draw has just been drawn.
             self?.render()
+            self?.renderTask = nil
         }
     }
 
@@ -635,6 +638,7 @@ final class CompanionTerminalUIView: UIView, UITextViewDelegate, UIGestureRecogn
         scheduleAnnouncement()
         // Redrawing would clear a selection the user is making; it resumes once they're done.
         guard textView.selectedRange.length == 0 else { return }
+        redraws += 1
         let started = ContinuousClock.now
         defer {
             let ended = ContinuousClock.now
