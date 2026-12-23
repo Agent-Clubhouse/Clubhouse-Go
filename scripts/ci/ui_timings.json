@@ -409,7 +409,7 @@
    "testWakeSheetAcceptsTextWithoutTapping": [39.9, 31, 34.8, 39.9, 47.2, 0.0]
   },
   "CompanionProjectInfoUITests": {
-   "testLinkedProjectInfoKeepsEachDesktopAndDoesNotInventUnsupportedDefaults": [29.7, 7, 29.1, 29.7, 31.1, 0.0],
+   "testLinkedProjectInfoShowsEachDesktopsOwnDefaults": [29.7, 7, 29.1, 29.7, 31.1, 0.0],
    "testSingleProjectInfoShowsDefaultsWithoutEditors": [32.9, 8, 30.2, 32.9, 35.3, 0.0]
   },
   "CompanionProjectPageUITests": {
