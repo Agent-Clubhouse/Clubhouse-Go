@@ -27,4 +27,24 @@ import Testing
         cache.complete(batch, confirmed: [path], generation: generation)
         #expect(references.allSatisfy { $0.statConfirmed(in: cache) })
     }
+
+    @Test func onlyNamesWithARealExtensionAreFiles() {
+        let files = ["notes.md", "a_b-c.swift", "archive.tar.gz", "_x.h264", "page.abcdefghij"]
+        let words = ["word", "v1.2.3", "1.2.3-rc.1", "notes.10", "a.b", "page.abcdefghijk", "e.g.", "end...", ".env", "x.md_", "x.a-b"]
+        for name in files {
+            #expect(CompanionContentReference.files(in: "See \(name).") == [.file(name)], "\(name)")
+            #expect(CompanionContentReference.files(in: "See `\(name)`") == [.file(name)], "\(name)")
+        }
+        for name in words {
+            #expect(CompanionContentReference.files(in: "See \(name) now") == [], "\(name)")
+            #expect(CompanionContentReference.files(in: "See `\(name)` now") == [], "\(name)")
+        }
+    }
+
+    @Test func aRepeatedPathIsOfferedOnceAndEachSyntaxIsJudgedOnItsOwn() {
+        // `a/b` is a path in a code span but not as a bare word, so the first answer can't stand for both.
+        #expect(CompanionContentReference.files(in: "a/b then `a/b` then a/b") == [.file("a/b")])
+        let log = String(repeating: "Sources/App/main.swift:12: warning\n", count: 50) + "Sources/App/other.swift:3: error"
+        #expect(CompanionContentReference.files(in: log) == [.file("Sources/App/main.swift"), .file("Sources/App/other.swift")])
+    }
 }
