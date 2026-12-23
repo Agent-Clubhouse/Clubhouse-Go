@@ -87,6 +87,15 @@ class ExecutionVerificationTests(unittest.TestCase):
         write(self.root, path, "final class StoreTests: XCTestCase { func testStore() {}; func testMore() {} }\n")
         self.assertEqual(verify.declared(self.root, "ClubhouseGoTests", "StoreTests"), {"testStore": False, "testMore": False})
 
+    def test_an_edit_that_keeps_the_length_is_read_again(self):
+        path = "Annex/AnnexTests/StoreTests.swift"
+        write(self.root, path, "final class StoreTests: XCTestCase { func testOld() {} }\n")
+        os.utime(self.root / path, ns=(1, 1))
+        self.assertEqual(verify.declared(self.root, "ClubhouseGoTests", "StoreTests"), {"testOld": False})
+        write(self.root, path, "final class StoreTests: XCTestCase { func testNew() {} }\n")
+        os.utime(self.root / path, ns=(2, 2))
+        self.assertEqual(verify.declared(self.root, "ClubhouseGoTests", "StoreTests"), {"testNew": False})
+
     def test_method_selectors_and_unknown_classes(self):
         ran = {("ClubhouseGoUITests", "TerminalUITests", "testOne"): "Passed"}
         self.assertEqual(self.check("-only-testing:ClubhouseGoUITests/TerminalUITests/testOne", ran), [])
