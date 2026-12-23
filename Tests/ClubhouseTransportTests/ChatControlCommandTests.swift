@@ -59,4 +59,3 @@ private let newFeatures = #","chatControls":{"version":1},"permissions":{"versio
     #expect(AnnexCommand(epoch: "e", kind: .setLevel(agentID: "a", sessionID: "s", level: "ask")).diagnosticOperation == .command)
     #expect(AnnexCommand(epoch: "e", kind: .setModel(agentID: "a", sessionID: "s", model: "m")).diagnosticOperation == .command)
 }
-

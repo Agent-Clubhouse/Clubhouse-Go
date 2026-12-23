@@ -32,4 +32,3 @@ private let projectCommands = ["chat.send", "project.setPinned", "project.setIna
     #expect(value["inactive"] == .bool(false))
     #expect(value["pinned"] == nil)
 }
-
