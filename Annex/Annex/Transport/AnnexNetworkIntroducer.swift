@@ -133,8 +133,10 @@ extension AnnexTransportRegistry {
                     asking = newcomer
                     guard let desktop = new.members.first(where: { $0.isSelf == true }) else { continue }
                     applied = true
-                    try await reconcileNetwork(old, from: existing)
-                    try await reconcileNetwork(new, from: newcomer)
+                    // A view kept for later (the phone locked, or another change came first) may hold a removal that
+                    // isn't applied yet, so nothing is posted. The introduction stays pending.
+                    guard try await reconcileNetwork(old, from: existing), try await reconcileNetwork(new, from: newcomer),
+                          deferred[existing] == nil, deferred[newcomer] == nil else { break }
                     guard networkStates[newcomer] != nil, networkStates[existing] != nil else { break }
                     let ended = AnnexRemovalIndex(AnnexNetworkRemoval.unique(networkStates.values.flatMap(\.removals)))
                     let active = old.members.filter { !ended.ends($0.fingerprint.lowercased(), pairingID: $0.pairingId, joinedAt: $0.joinedAt) }

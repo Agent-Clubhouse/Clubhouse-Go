@@ -33,6 +33,7 @@ public actor AnnexTransportRegistry {
     var networkStates: [String: AnnexNetworkState] = [:]
     var networkRefusals: Set<String> = []
     var deferred = AnnexDeferredNetworkSync()
+    var isPhoneLocked: @Sendable () async -> Bool = { false }
     var introducer = AnnexNetworkIntroducer()
     let clock: AnnexClock
     /// Hosts whose saved record a route update is reading and writing back; other changes to that record wait.
