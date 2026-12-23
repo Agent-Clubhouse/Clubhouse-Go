@@ -319,12 +319,12 @@ import SwiftUI
 
     private func textField(_ placeholder: String, in view: UIView) -> UITextField? {
         if let field = view as? UITextField, field.placeholder == placeholder { return field }
-        return view.subviews.lazy.compactMap { self.textField(placeholder, in: $0) }.first
+        return view.subviews.firstNonNil { self.textField(placeholder, in: $0) }
     }
 
     private func scrollView(in view: UIView) -> UIScrollView? {
         if let scroll = view as? UIScrollView, scroll.contentSize.height > scroll.bounds.height { return scroll }
-        return view.subviews.lazy.compactMap(scrollView).first
+        return view.subviews.firstNonNil(scrollView)
     }
 
     private func waitUntil(_ condition: @escaping () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {

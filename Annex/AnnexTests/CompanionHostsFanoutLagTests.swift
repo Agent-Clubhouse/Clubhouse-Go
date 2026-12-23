@@ -76,7 +76,7 @@ import Observation
                 + contentPreviewsBodies + pendingDecisionBodies + grantFooterBodies + approvalCardBodies
         }
         try await fixture.mountRootAndOpenAgent()
-        try await fixture.wait { rootBodies > 0 && convBodies > 0 && composerBodies > 0 && timelineBodies > 0 && headerBodies > 0 && contentPreviewsBodies > 0 && pendingDecisionBodies > 0 }
+        try await fixture.window.wait { rootBodies > 0 && convBodies > 0 && composerBodies > 0 && timelineBodies > 0 && headerBodies > 0 && contentPreviewsBodies > 0 && pendingDecisionBodies > 0 }
         try await fixture.settleHeaderBeforeMeasuring(counter: totalCount)
 
         // Negative control: observing monolithic `store.hosts` directly DOES fire on a bystander status tick.
@@ -88,7 +88,7 @@ import Observation
         }
         fixture.tickBystander(step: 0)
         XCTAssertTrue(monolithicFired, "Negative control: monolithic store.hosts observation must fire on bystander status ticks")
-        try await fixture.settle(counter: totalCount)
+        try await fixture.window.settle(counter: totalCount)
 
         rootBodies = 0
         convBodies = 0
@@ -107,7 +107,7 @@ import Observation
                 try await fixture.turn()
             }
         }
-        try await fixture.settle(counter: totalCount)
+        try await fixture.window.settle(counter: totalCount)
 
         print("HOSTS_FANOUT_2D ticks=\(tickCount) root=\(rootBodies) conv=\(convBodies) cp=\(contentPreviewsBodies) comp=\(composerBodies) tl=\(timelineBodies) hdr=\(headerBodies) pd=\(pendingDecisionBodies) gf=\(grantFooterBodies) appr=\(approvalCardBodies)")
 
@@ -137,8 +137,8 @@ import Observation
                 try await fixture.turn()
             }
         }
-        try await fixture.wait { streamedRows > 0 }
-        try await fixture.settle(counter: totalCount)
+        try await fixture.window.wait { streamedRows > 0 }
+        try await fixture.window.settle(counter: totalCount)
 
         print("HOSTS_FANOUT_2D_STREAM chunks=40 root=\(rootBodies) conv=\(convBodies) cp=\(contentPreviewsBodies) comp=\(composerBodies) pd=\(pendingDecisionBodies) gf=\(grantFooterBodies) appr=\(approvalCardBodies) streamedRows=\(streamedRows)")
 
@@ -153,20 +153,20 @@ import Observation
 
         // Positive control 1: changing the open agent's own status must still update the open chat and composer.
         fixture.setOpenAgentStatus(.working)
-        try await fixture.wait { convBodies > 0 && composerBodies > 0 }
+        try await fixture.window.wait { convBodies > 0 && composerBodies > 0 }
         XCTAssertGreaterThan(convBodies, 0, "Open agent status change must update CompanionConversationView")
         XCTAssertGreaterThan(composerBodies, 0, "Open agent status change must update CompanionConversationComposer")
-        try await fixture.settle { convBodies + composerBodies }
+        try await fixture.window.settle { convBodies + composerBodies }
 
         // Positive control 2: changing the open agent's host connection must still update the open chat and composer.
         convBodies = 0
         composerBodies = 0
         fixture.setOpenHostConnection(.reconnecting)
-        try await fixture.wait { convBodies > 0 && composerBodies > 0 }
+        try await fixture.window.wait { convBodies > 0 && composerBodies > 0 }
         XCTAssertGreaterThan(convBodies, 0, "Own host connection change must update CompanionConversationView")
         XCTAssertGreaterThan(composerBodies, 0, "Own host connection change must update CompanionConversationComposer")
         fixture.setOpenHostConnection(.connected)
-        try await fixture.settle { convBodies + composerBodies }
+        try await fixture.window.settle { convBodies + composerBodies }
 
         // Positive control 3: another agent entering needsYou must render otherAgentBanner without rebuilding
         // CompanionConversationView.body unnecessarily, and subsequent bystander ticks must keep rebuilds at 0.
@@ -175,11 +175,11 @@ import Observation
         rootBodies = 0
         bannerRendered.removeAll()
         fixture.setBystanderNeedsYou(true)
-        try await fixture.wait { bannerRendered.contains(waitingBystander) }
+        try await fixture.window.wait { bannerRendered.contains(waitingBystander) }
         XCTAssertTrue(bannerRendered.contains(waitingBystander),
                       "Another agent entering needsYou must render otherAgentBanner")
         XCTAssertEqual(fixture.store.needsYouBannerAgents.map(\.name), ["Agent 1-1-1"])
-        try await fixture.settle(counter: totalCount)
+        try await fixture.window.settle(counter: totalCount)
 
         rootBodies = 0
         convBodies = 0
@@ -189,7 +189,7 @@ import Observation
             fixture.tickBystander(step: step)
             if step.isMultiple(of: 2) { try await fixture.turn() }
         }
-        try await fixture.settle(counter: totalCount)
+        try await fixture.window.settle(counter: totalCount)
         XCTAssertEqual(rootBodies, 0, "Bystander activity ticks while another agent stays in approval must not rebuild root")
         XCTAssertEqual(convBodies, 0, "Bystander activity ticks while another agent stays in approval must not rebuild the chat")
         XCTAssertEqual(contentPreviewsBodies, 0, "Bystander activity ticks while another agent stays in approval must not rebuild previews")
@@ -252,7 +252,7 @@ import Observation
         }
 
         try await fixture.mountRootAndOpenAgent()
-        try await fixture.wait { rootBodies > 0 && convBodies > 0 && composerBodies > 0 && contentPreviewsBodies > 0 && streamedRows > 0 }
+        try await fixture.window.wait { rootBodies > 0 && convBodies > 0 && composerBodies > 0 && contentPreviewsBodies > 0 && streamedRows > 0 }
         try await fixture.settleHeaderBeforeMeasuring { rootBodies + convBodies + composerBodies + timelineBodies + headerBodies + contentPreviewsBodies + pendingDecisionBodies + grantFooterBodies + approvalCardBodies + streamedRows }
 
         rootBodies = 0
@@ -266,7 +266,7 @@ import Observation
         approvalCardBodies = 0
         streamedRows = 0
 
-        let sampler = FanoutHitchSampler()
+        let sampler = MainThreadHitchSampler()
         let wallStart = CACurrentMediaTime()
         sampler.start()
 
@@ -278,7 +278,7 @@ import Observation
             fixture.tickBystander(step: round * 3 + 2)
             fixture.store.apply(.textDelta(fixture.openAgent, messageID: fixture.streamMessageID, text: " tok\(round)a", sequence: fixture.nextSequence()))
             fixture.store.apply(.textDelta(fixture.openAgent, messageID: fixture.streamMessageID, text: " tok\(round)b", sequence: fixture.nextSequence()))
-            try await fixture.wait { streamedRows > renderedBefore }
+            try await fixture.window.wait { streamedRows > renderedBefore }
         }
         try await fixture.turn()
         let stats = sampler.stop()
@@ -387,7 +387,7 @@ import Observation
         // Deliver initial realistic 10-project x 3-agent workspace snapshot through real JSON decoding,
         // and wait until initial capabilities + catalog refresh from live.register has settled.
         try await transport.pushSnapshot(seq: 1, openName: "Open Worker", openStatus: "idle", bystanderStep: 0)
-        try await waitFor(window: window) {
+        try await window.wait {
             store.agent(for: openTarget)?.name == "Open Worker"
                 && store.agent(for: openTarget)?.subtitle == "Open worker task"
                 && store.hostMetadata(for: openTarget)?.connection == .connected
@@ -396,7 +396,7 @@ import Observation
                 && store.hostMetadata(for: openTarget)?.canControl == true
         }
         await store.load(openTarget)
-        try await waitFor(window: window) {
+        try await window.wait {
             store.agent(for: openTarget)?.capabilities.contains(.images) == true
         }
         // Re-deliver the same baseline snapshot once after register's initial refresh settles.
@@ -409,9 +409,9 @@ import Observation
                 .environment(\.scenePhase, .active)
         )
         window.makeKeyAndVisible()
-        try await waitFor(window: window) { navigation != nil }
+        try await window.wait { navigation != nil }
         navigation?.wrappedValue.open(openTarget, hosts: store.hosts, projects: store.projectEntries)
-        try await waitFor(window: window) {
+        try await window.wait {
             convBodies > 0 && composerBodies > 0 && contentPreviewsBodies > 0
                 && headerBodies > 0 && timelineBodies > 0 && pendingDecisionBodies > 0
                 && !Self.hasActiveTransition(in: window.rootViewController)
@@ -447,7 +447,7 @@ import Observation
             window.layoutIfNeeded()
             try await Task.sleep(for: .milliseconds(25))
         }
-        try await settleCounter(window: window) {
+        try await window.settle(frames: 180) {
             rootBodies + convBodies + contentPreviewsBodies + composerBodies + timelineBodies + headerBodies + pendingDecisionBodies + grantFooterBodies + approvalCardBodies
         }
         print("HOSTS_FANOUT_LIVE_UNCHANGED hostsInvalidations=\(unchangedHostsInvalidations) headerStateWrites=\(headerStateWrites) root=\(rootBodies) conv=\(convBodies) cp=\(contentPreviewsBodies) comp=\(composerBodies) tl=\(timelineBodies) hdr=\(headerBodies) pd=\(pendingDecisionBodies) gf=\(grantFooterBodies) appr=\(approvalCardBodies)")
@@ -476,10 +476,10 @@ import Observation
             window.layoutIfNeeded()
             try await Task.sleep(for: .milliseconds(30))
         }
-        try await waitFor(window: window) {
+        try await window.wait {
             store.hosts.first?.projects[1].agents[1].subtitle == "Bystander step 10"
         }
-        try await settleCounter(window: window) {
+        try await window.settle(frames: 180) {
             rootBodies + convBodies + contentPreviewsBodies + composerBodies + timelineBodies + headerBodies + pendingDecisionBodies + grantFooterBodies + approvalCardBodies
         }
         print("HOSTS_FANOUT_LIVE_BYSTANDER hostsInvalidations=\(bystanderHostsInvalidations) headerStateWrites=\(headerStateWrites) root=\(rootBodies) conv=\(convBodies) cp=\(contentPreviewsBodies) comp=\(composerBodies) tl=\(timelineBodies) hdr=\(headerBodies) pd=\(pendingDecisionBodies) gf=\(grantFooterBodies) appr=\(approvalCardBodies)")
@@ -498,28 +498,28 @@ import Observation
         // 3a. Own-agent status change via decoded chat:event (session_state: "running" -> .working)
         resetCounters()
         try await transport.pushStatusChange(agentID: openTarget.agentID, seq: 9, hostSeq: 40, state: "running")
-        try await waitFor(window: window) { store.agent(for: openTarget)?.status == .working && (convBodies > 0 || headerBodies > 0) }
+        try await window.wait { store.agent(for: openTarget)?.status == .working && (convBodies > 0 || headerBodies > 0) }
         XCTAssertEqual(store.agent(for: openTarget)?.status, .working)
         XCTAssertGreaterThan(convBodies + headerBodies, 0, "Own-agent status change must update open chat")
 
         // 3b. Own-agent name change via decoded workspace snapshot
         resetCounters()
         try await transport.pushSnapshot(seq: 41, openName: "Renamed Worker", openStatus: "running", bystanderStep: 10)
-        try await waitFor(window: window) { store.agent(for: openTarget)?.name == "Renamed Worker" && (convBodies > 0 || headerBodies > 0) }
+        try await window.wait { store.agent(for: openTarget)?.name == "Renamed Worker" && (convBodies > 0 || headerBodies > 0) }
         XCTAssertEqual(store.agent(for: openTarget)?.name, "Renamed Worker")
         XCTAssertGreaterThan(convBodies + headerBodies, 0, "Own-agent rename in decoded snapshot must update open chat")
 
         // 3c. Own-agent approval / permission request via decoded chat:event
         resetCounters()
         try await transport.pushPermissionRequest(agentID: openTarget.agentID, seq: 10, hostSeq: 42)
-        try await waitFor(window: window) { pendingDecisionBodies > 0 && approvalCardBodies > 0 }
+        try await window.wait { pendingDecisionBodies > 0 && approvalCardBodies > 0 }
         XCTAssertGreaterThan(pendingDecisionBodies, 0, "Decoded permission_request must update pending decisions tray")
         XCTAssertGreaterThan(approvalCardBodies, 0, "Decoded permission_request must render approval card")
 
         // 3d. Own-agent capability change via decoded chat:event (session_info)
         resetCounters()
         try await transport.pushCapabilities(agentID: openTarget.agentID, seq: 11, hostSeq: 43, imagesEnabled: false)
-        try await waitFor(window: window) {
+        try await window.wait {
             store.agent(for: openTarget)?.capabilities.contains(.images) == false && composerBodies > 0
         }
         XCTAssertGreaterThan(composerBodies, 0, "Decoded capability change must update composer")
@@ -527,7 +527,7 @@ import Observation
         // 3e. Own-host connection loss
         resetCounters()
         await transport.disconnect()
-        try await waitFor(window: window) {
+        try await window.wait {
             store.hostMetadata(for: openTarget)?.connection == .offline && composerBodies > 0
         }
         XCTAssertGreaterThan(composerBodies, 0, "Host connection change must update open chat composer")
@@ -608,7 +608,7 @@ import Observation
         )
         window.makeKeyAndVisible()
 
-        try await waitFor(window: window) { latestLayout != nil }
+        try await window.wait { latestLayout != nil }
         XCTAssertTrue(
             latestLayout?.projects.contains(where: { $0.entry.project.id == projectID }) == true,
             "Legacy project inside idle threshold must start in active projects"
@@ -640,7 +640,7 @@ import Observation
         hosts[0].appUpdateRevision = UUID()
         store.apply(.hosts(hosts))
 
-        try await waitFor(window: window) {
+        try await window.wait {
             latestLayout?.idle.contains(where: { $0.entry.project.id == projectID }) == true
         }
         XCTAssertTrue(
@@ -785,7 +785,7 @@ import Observation
         windowB.isHidden = false
         windowA.makeKeyAndVisible()
 
-        try await waitFor(window: windowA) {
+        try await windowA.wait {
             windowB.layoutIfNeeded()
             return sawLayoutA && sawLayoutB
         }
@@ -929,30 +929,6 @@ import Observation
         if controller.transitionCoordinator != nil { return true }
         if let presented = controller.presentedViewController, hasActiveTransition(in: presented) { return true }
         return controller.children.contains { hasActiveTransition(in: $0) }
-    }
-
-    private func waitFor(window: UIWindow, timeout: Duration = .seconds(10), _ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + timeout
-        while !condition() {
-            if ContinuousClock.now >= deadline {
-                XCTFail("Condition not met within \(timeout)")
-                return
-            }
-            window.layoutIfNeeded()
-            try await Task.sleep(for: .milliseconds(16))
-        }
-    }
-
-    private func settleCounter(window: UIWindow, requiredQuietFrames: Int = 8, counter: () -> Int) async throws {
-        var last = counter(), quiet = 0
-        for _ in 0..<180 {
-            window.layoutIfNeeded()
-            try await Task.sleep(for: .milliseconds(16))
-            let current = counter()
-            if current == last { quiet += 1 } else { quiet = 0; last = current }
-            if quiet >= requiredQuietFrames { return }
-        }
-        XCTFail("Mounted live-service fixture never reached a quiet rendering boundary")
     }
 }
 
@@ -1179,59 +1155,6 @@ private actor WorkspaceSnapshotFixtureTransport: AnnexTransporting {
     }
 }
 
-@MainActor private final class FanoutHitchSampler: NSObject {
-    struct Summary {
-        let hitchMS: Double
-        let maxGapMS: Double
-        let p95GapMS: Double
-        let droppedFrames: Int
-    }
-
-    private var link: CADisplayLink?
-    private var previous: CFTimeInterval = 0
-    private var gapsMS: [Double] = []
-    private var hitchMS: Double = 0
-    private var droppedFrames = 0
-
-    nonisolated deinit {}
-
-    func start() {
-        gapsMS.removeAll()
-        hitchMS = 0
-        droppedFrames = 0
-        let displayLink = CADisplayLink(target: self, selector: #selector(tick(_:)))
-        displayLink.preferredFramesPerSecond = 60
-        link = displayLink
-        previous = CACurrentMediaTime()
-        displayLink.add(to: .main, forMode: .common)
-    }
-
-    @objc private func tick(_ displayLink: CADisplayLink) {
-        let now = CACurrentMediaTime()
-        let gapMS = max(0, (now - previous) * 1_000)
-        previous = now
-        gapsMS.append(gapMS)
-        let nominalMS = 1_000.0 / 60.0
-        if gapMS > nominalMS + 5.0 { hitchMS += (gapMS - nominalMS) }
-        droppedFrames += max(0, Int((gapMS / nominalMS).rounded()) - 1)
-    }
-
-    func stop() -> Summary {
-        let now = CACurrentMediaTime()
-        let tailGapMS = max(0, (now - previous) * 1_000)
-        gapsMS.append(tailGapMS)
-        let nominalMS = 1_000.0 / 60.0
-        if tailGapMS > nominalMS + 5.0 { hitchMS += (tailGapMS - nominalMS) }
-        droppedFrames += max(0, Int((tailGapMS / nominalMS).rounded()) - 1)
-        link?.invalidate()
-        link = nil
-        let sorted = gapsMS.sorted()
-        let p95Index = sorted.isEmpty ? 0 : min(sorted.count - 1, Int(Double(sorted.count - 1) * 0.95))
-        return Summary(hitchMS: hitchMS, maxGapMS: sorted.last ?? 0,
-                       p95GapMS: sorted.isEmpty ? 0 : sorted[p95Index], droppedFrames: droppedFrames)
-    }
-}
-
 @MainActor private final class FanoutService: CompanionService {
     nonisolated deinit {}
     var histories: [CompanionTarget: CompanionHistory] = [:]
@@ -1349,7 +1272,7 @@ private actor WorkspaceSnapshotFixtureTransport: AnnexTransporting {
                 .environment(\.scenePhase, .active)
         )
         window.makeKeyAndVisible()
-        try await wait { self.navigation != nil }
+        try await window.wait { self.navigation != nil }
         try await turn()
     }
 
@@ -1402,33 +1325,9 @@ private actor WorkspaceSnapshotFixtureTransport: AnnexTransporting {
         window.layoutIfNeeded()
     }
 
-    func wait(timeout: Duration = .seconds(10), _ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + timeout
-        while !condition() {
-            if ContinuousClock.now >= deadline {
-                XCTFail("Condition not met within \(timeout)")
-                return
-            }
-            window.layoutIfNeeded()
-            try await Task.sleep(for: .milliseconds(16))
-        }
-    }
-
     func settleHeaderBeforeMeasuring(counter: () -> Int) async throws {
         let agent = try XCTUnwrap(store.agent(for: openAgent))
         try await HostedHeaderSettlement.wait(in: window, target: openAgent, title: agent.displayName, counter: counter)
-    }
-
-    func settle(counter: () -> Int) async throws {
-        var last = counter(), quiet = 0
-        for _ in 0..<120 {
-            window.layoutIfNeeded()
-            try await Task.sleep(for: .milliseconds(16))
-            let current = counter()
-            if current == last { quiet += 1 } else { quiet = 0; last = current }
-            if quiet >= 8 { return }
-        }
-        XCTFail("Mounted fanout fixture never reached a quiet rendering boundary")
     }
 
     func close() {

@@ -149,7 +149,7 @@ import SwiftUI
     private func renderedText(_ window: UIWindow, stage: String) async throws -> [String] {
         func find(_ view: UIView) -> UIScrollView? {
             if let scroll = view as? UIScrollView, scroll.contentSize.height > 0 { return scroll }
-            return view.subviews.lazy.compactMap(find).first
+            return view.subviews.firstNonNil(find)
         }
         window.layoutIfNeeded()
         let scroll = try XCTUnwrap(find(window))
@@ -259,7 +259,7 @@ import SwiftUI
     private func textField(_ placeholder: String, in window: UIWindow) async throws -> UITextField {
         func find(_ view: UIView) -> UITextField? {
             if let field = view as? UITextField, field.placeholder == placeholder { return field }
-            return view.subviews.lazy.compactMap(find).first
+            return view.subviews.firstNonNil(find)
         }
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
         while ContinuousClock.now < deadline {

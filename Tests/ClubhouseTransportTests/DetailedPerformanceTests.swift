@@ -252,7 +252,8 @@ struct DetailedPerformanceTests {
             value.unixMilliseconds = 1_800_000_000_000 + Int64(modelSecond * 1_000 + offsetMicroseconds / 1_000)
             return value
         }
-        let seconds = 7_200
+        // Fifteen minutes; the full-ring test fills and rotates the real 16 MiB ring.
+        let seconds = 900
         var totalWritten = 0
         var previousSizes = Array(repeating: 0, count: AnnexDetailedPerformanceLog.segments)
         var frames = AnnexDetailedPerformanceRecord.Frames()
@@ -348,7 +349,9 @@ struct DetailedPerformanceTests {
         #expect(stored > 0 && decoded > stored && stored <= 16 * 1_024 * 1_024)
         #expect(totalWritten >= stored)
         let actualRetainedMinutes = Double(newest - oldest) / 60_000
-        if updatesPerSecond == 10 { #expect(firstOrdinal == 1 && actualRetainedMinutes > 119) }
+        #expect(firstOrdinal == 1 && actualRetainedMinutes > 14.9)
+        // One of the eight segments may just have been cleared, so only seven are sure to hold older records.
+        if updatesPerSecond == 10 { #expect(stored * 8 < 14 * 1_024 * 1_024, "Two hours at this rate must fit in the ring") }
         let bytesPerSecond = Double(totalWritten) / Double(seconds)
         print("PERF_DEEP_RETENTION updatesPerSecond=\(updatesPerSecond) modeledSeconds=\(seconds) records=\(ordinal) firstRetainedOrdinal=\(firstOrdinal) actualRetainedMinutes=\(actualRetainedMinutes) totalWrittenBytes=\(totalWritten) storedBytes=\(stored) decodedBytes=\(decoded) bytesPerSecond=\(bytesPerSecond) minutesAt4MiB=\(Double(4 * 1_024 * 1_024) / bytesPerSecond / 60) minutesAt16MiB=\(Double(16 * 1_024 * 1_024) / bytesPerSecond / 60)")
     }

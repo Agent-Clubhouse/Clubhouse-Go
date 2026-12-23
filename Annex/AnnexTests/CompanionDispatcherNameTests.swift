@@ -126,7 +126,7 @@ import ClubhouseTransport
             if let navigation = controller as? UINavigationController, navigation.viewIfLoaded?.window != nil {
                 return navigation.navigationBar.topItem?.title
             }
-            return controller.children.lazy.compactMap { navigationTitle(in: $0) }.first
+            return controller.children.firstNonNil { navigationTitle(in: $0) }
         }
         func title(in root: UIViewController) -> String? {
             let dispatcher = root.children.last { child in

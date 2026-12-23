@@ -65,6 +65,18 @@ import Testing
         #expect(more.supportsTerminal && more.supportsCommandReceipts && more.supportsProviderApplyV2)
     }
 
+    /// The decoder guesses one kind after another, so the order must never decide what a value is.
+    @Test(arguments: [
+        (#""""#, .string("")), (#""1""#, .string("1")), (#""true""#, .string("true")), (#""null""#, .string("null")),
+        ("0", .integer(0)), ("1", .integer(1)), ("1.0", .integer(1)), ("9007199254740993", .integer(9_007_199_254_740_993)),
+        ("9223372036854775807", .integer(.max)), ("9223372036854775808", .number(9_223_372_036_854_775_808)), ("1.5", .number(1.5)),
+        ("true", .bool(true)), ("false", .bool(false)), ("null", .null), ("[]", .array([])), ("{}", .object([:])),
+        (#"{"a":[1,"b",{"c":[false,null,0.5]}]}"#,
+         .object(["a": .array([.integer(1), .string("b"), .object(["c": .array([.bool(false), .null, .number(0.5)])])])]))
+    ] as [(String, AnnexJSON)]) func everyKindOfValueKeepsItsKind(json: String, value: AnnexJSON) throws {
+        #expect(try JSONDecoder().decode(AnnexJSON.self, from: Data(json.utf8)) == value)
+    }
+
     /// Every fixture cut short is refused by every decoder that reads it: an error, never a crash or a partial value.
     @Test func truncatedFixturesNeverDecode() throws {
         for file in try AnnexContract.files() {

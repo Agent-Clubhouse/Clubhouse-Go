@@ -11,7 +11,7 @@ import UIKit
     private struct PrerequisiteFailure: Error { let reason: String }
 
     private func withHost(_ scene: CompanionRecoveryFixtureScene, body: (UIWindow) async throws -> Void) async throws {
-        try await waitUntil("A foreground-active scene must host the synthetic window") {
+        try await waitUntilMet("A foreground-active scene must host the synthetic window") {
             UIApplication.shared.connectedScenes.contains { $0.activationState == .foregroundActive && $0 is UIWindowScene }
         }
         let screen = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first { $0.activationState == .foregroundActive })
@@ -33,7 +33,7 @@ import UIKit
         do { try await run() } catch { bodyError = error }
         // Let detached view tasks and already-issued callback Tasks finish against the closed-to-holds service.
         await Task.yield()
-        try await waitUntil("Fixture teardown must drain held requests and Store loads") {
+        try await waitUntilMet("Fixture teardown must drain held requests and Store loads") {
             scene.service.pendingHistoryCount == 0 && CompanionRecoveryFixtureService.targets.allSatisfy {
                 !scene.store.conversation(for: $0).isLoading
             }
@@ -44,17 +44,10 @@ import UIKit
         if let originalKeyWindow { XCTAssertTrue(originalKeyWindow.isKeyWindow) }
         if let bodyError { throw bodyError }
     }
-    private func waitUntil(_ description: String, _ predicate: () -> Bool) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while !predicate(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
-        let satisfied = predicate()
-        XCTAssertTrue(satisfied, description)
-        if !satisfied { throw PrerequisiteFailure(reason: description) }
-    }
     /// A passive fixture onChange acknowledges the changed input; it never writes the sheet's State.
     /// This control must finish before a target/visibility change can establish identity-driven dismissal.
     private func presentedDetailsSurvivesClearedSeed(_ scene: CompanionRecoveryFixtureScene, in window: UIWindow) async throws -> UIViewController {
-        try await waitUntil("The actual recovery component presents its seeded Details") {
+        try await waitUntilMet("The actual recovery component presents its seeded Details") {
             guard let presented = window.rootViewController?.presentedViewController else { return false }
             return !presented.isBeingPresented && !presented.isBeingDismissed && presented.viewIfLoaded?.window === window
         }
@@ -66,7 +59,7 @@ import UIKit
         XCTAssertTrue(originalSeed)
         if !originalSeed { throw PrerequisiteFailure(reason: "The stable-input control requires an original true seed") }
         scene.initiallyShowsRecoveryDetails = false
-        try await waitUntil("The fixture observes the false input in an actual SwiftUI update") {
+        try await waitUntilMet("The fixture observes the false input in an actual SwiftUI update") {
             scene.observedRecoveryDetailsSeed == false && scene.recoveryDetailsSeedObservationCount > observationsBefore
         }
         XCTAssertEqual(scene.recoveryDetailsSeedObservationCount, observationsBefore + 1)
@@ -86,13 +79,13 @@ import UIKit
         scene.service.modes[alpha] = .held
         scene.store.drafts[alpha] = "Retained synthetic draft"
         try await withHost(scene) { _ in
-            try await waitUntil("The normal caller starts one held history load") {
+            try await waitUntilMet("The normal caller starts one held history load") {
                 scene.service.historyCalls[self.alpha] == 1 && scene.store.conversation(for: self.alpha).isLoading
             }
             XCTAssertFalse(scene.store.canOperate(alpha))
             XCTAssertEqual(scene.service.reconnectCalls.values.reduce(0, +), 0)
             scene.service.finish(alpha, as: .success)
-            try await waitUntil("Success settles the original Store history path") { !scene.store.conversation(for: self.alpha).isLoading }
+            try await waitUntilMet("Success settles the original Store history path") { !scene.store.conversation(for: self.alpha).isLoading }
             XCTAssertEqual(scene.service.historyCalls[alpha], 1)
             XCTAssertTrue(scene.store.canOperate(alpha))
             XCTAssertFalse(scene.store.conversation(for: alpha).requiresResync)
@@ -107,7 +100,7 @@ import UIKit
         scene.service.modes[alpha] = .failure
         await scene.store.load(alpha, force: true)
         try await withHost(scene) { _ in
-            try await waitUntil("Initial normal view hook finishes before counting the explicit retry") {
+            try await waitUntilMet("Initial normal view hook finishes before counting the explicit retry") {
                 scene.service.historyCalls[self.alpha] == 3 && !scene.store.conversation(for: self.alpha).isLoading
             }
             let alphaBefore = scene.service.historyCalls[alpha] ?? 0
@@ -118,14 +111,14 @@ import UIKit
             scene.service.modes[alpha] = .held
             retryAlpha(.refreshConversation)
             scene.target = beta // Before the callback's Task can resume on this actor.
-            try await waitUntil("Only the presented Alpha action starts a request") { scene.service.historyCalls[self.alpha] == alphaBefore + 1 }
+            try await waitUntilMet("Only the presented Alpha action starts a request") { scene.service.historyCalls[self.alpha] == alphaBefore + 1 }
             XCTAssertEqual(scene.service.historyCalls[beta], betaBefore)
             XCTAssertTrue(scene.store.conversation(for: alpha).isLoading)
             XCTAssertEqual(scene.service.pendingHistoryCount, 1)
             XCTAssertFalse(scene.store.canOperate(alpha))
             XCTAssertTrue(scene.store.canOperate(beta))
             scene.service.finish(alpha, as: .success)
-            try await waitUntil("Old target's result settles without retargeting") { !scene.store.conversation(for: self.alpha).isLoading }
+            try await waitUntilMet("Old target's result settles without retargeting") { !scene.store.conversation(for: self.alpha).isLoading }
             XCTAssertEqual(scene.service.pendingHistoryCount, 0)
             XCTAssertTrue(scene.store.canOperate(alpha))
             XCTAssertFalse(scene.store.conversation(for: alpha).requiresResync)
@@ -144,7 +137,7 @@ import UIKit
             let presented = try await presentedDetailsSurvivesClearedSeed(scene, in: window)
             let retryAlpha = CompanionConversationView(store: scene.store, agent: try XCTUnwrap(scene.store.agent(for: alpha))).recoveryRetryAction
             scene.target = gamma
-            try await waitUntil("Changing target dismisses old-target Details") {
+            try await waitUntilMet("Changing target dismisses old-target Details") {
                 window.rootViewController?.presentedViewController == nil && presented.presentingViewController == nil
             }
             XCTAssertTrue(window.rootViewController === root)
@@ -155,7 +148,7 @@ import UIKit
             scene.target = alpha
             retryAlpha(.reconnect)
             scene.target = gamma
-            try await waitUntil("Queued Alpha retry reconnects only Alpha's host") { scene.service.reconnectCalls[self.alpha.hostID] == 1 }
+            try await waitUntilMet("Queued Alpha retry reconnects only Alpha's host") { scene.service.reconnectCalls[self.alpha.hostID] == 1 }
             XCTAssertNil(scene.service.reconnectCalls[gamma.hostID])
 
             scene.connection(.failed(CompanionRecoveryFixtureService.connectionError), hostID: gamma.hostID)
@@ -163,7 +156,7 @@ import UIKit
             let retryGamma = CompanionConversationView(store: scene.store, agent: try XCTUnwrap(scene.store.agent(for: gamma))).recoveryRetryAction
             retryGamma(.reconnect)
             scene.target = alpha
-            try await waitUntil("Gamma's issued action does not become an Alpha reconnect") { scene.service.reconnectCalls[self.gamma.hostID] == 1 }
+            try await waitUntilMet("Gamma's issued action does not become an Alpha reconnect") { scene.service.reconnectCalls[self.gamma.hostID] == 1 }
             XCTAssertEqual(scene.service.reconnectCalls[alpha.hostID], 1)
             XCTAssertEqual(scene.service.historyCalls[alpha], 1)
             XCTAssertEqual(scene.service.historyCalls[gamma], 1)
@@ -184,7 +177,7 @@ import UIKit
             let root = try XCTUnwrap(window.rootViewController)
             let presented = try await presentedDetailsSurvivesClearedSeed(scene, in: window)
             scene.isActive = false // Same showsActions transition used by a retained Review page.
-            try await waitUntil("Inactive page cannot keep its old Details presented") {
+            try await waitUntilMet("Inactive page cannot keep its old Details presented") {
                 window.rootViewController?.presentedViewController == nil && presented.presentingViewController == nil
             }
             XCTAssertTrue(window.rootViewController === root)
@@ -204,7 +197,7 @@ import UIKit
         defer { service.beginTeardown() }
         service.modes[alpha] = .held
         let pending = Task { try await service.history(for: alpha) }
-        try await waitUntil("One explicit held request is pending") { service.pendingHistoryCount == 1 }
+        try await waitUntilMet("One explicit held request is pending") { service.pendingHistoryCount == 1 }
         service.beginTeardown()
         service.modes[beta] = .held // A late queued mutation cannot reopen admission.
         let late = Task { try await service.history(for: beta) }

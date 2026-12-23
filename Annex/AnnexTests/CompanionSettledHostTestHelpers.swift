@@ -89,7 +89,7 @@ import ClubhouseTransport
     func findTouchAnchor(in view: UIView?) -> CompanionReadingTouchObserver.Anchor? {
         guard let view else { return nil }
         if let anchor = view as? CompanionReadingTouchObserver.Anchor { return anchor }
-        return view.subviews.lazy.compactMap { self.findTouchAnchor(in: $0) }.first
+        return view.subviews.firstNonNil { self.findTouchAnchor(in: $0) }
     }
 
     func waitForRenderedCenterPixel(

@@ -519,7 +519,7 @@ import ClubhouseTransport
         window.rootViewController = root; window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKeyAndVisible(); store.shutdown(); defaults.removePersistentDomain(forName: suite) }
         func tabController(_ controller: UIViewController) -> UITabBarController? {
-            (controller as? UITabBarController) ?? controller.children.lazy.compactMap { tabController($0) }.first
+            (controller as? UITabBarController) ?? controller.children.firstNonNil { tabController($0) }
         }
         func dispatcherItem() -> UITabBarItem? {
             tabController(root)?.viewControllers?.first { $0.tabBarItem.title == "Dispatcher" }?.tabBarItem
@@ -542,7 +542,7 @@ import ClubhouseTransport
         // actual preparation so a skipped warm-up cannot make this assertion vacuously pass.
         func preparedController(_ controller: UIViewController) -> UIHostingController<AnyView>? {
             if let hosting = controller as? UIHostingController<AnyView>, hosting.viewIfLoaded?.isHidden == true { return hosting }
-            return controller.children.lazy.compactMap { preparedController($0) }.first
+            return controller.children.firstNonNil { preparedController($0) }
         }
         XCTAssertNil(preparedController(root))
         XCTAssertTrue(window.isKeyWindow, "The mounted fixture must be eligible for idle preparation")
