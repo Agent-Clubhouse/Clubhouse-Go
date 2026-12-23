@@ -2,6 +2,7 @@ import SwiftUI
 import PhotosUI
 import ImageIO
 import CryptoKit
+import ClubhouseTransport
 
 /// Picks images for the next message. The system photo picker runs out of process, so no library permission is asked.
 struct CompanionAttachButton: View {

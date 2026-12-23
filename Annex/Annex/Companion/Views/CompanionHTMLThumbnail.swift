@@ -1,6 +1,7 @@
 import SwiftUI
 import WebKit
 import CryptoKit
+import ClubhouseTransport
 
 /// Transient, bounded snapshots. No source or WebKit instance survives a render.
 @MainActor enum CompanionHTMLThumbnail {
