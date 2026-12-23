@@ -154,8 +154,10 @@ import SwiftUI
         window.layoutIfNeeded()
         let scroll = try XCTUnwrap(find(window))
         let maxOffset = max(0, scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom)
+        // A page at a time, overlapping by more than a row so no line is only ever seen cut in half.
+        let page = max(200, scroll.bounds.height - scroll.adjustedContentInset.top - scroll.adjustedContentInset.bottom - 120)
         var result: [String] = []
-        for offset in Array(stride(from: CGFloat(0), through: maxOffset, by: 400)) + [maxOffset] {
+        for offset in Array(stride(from: CGFloat(0), to: maxOffset, by: page)) + [maxOffset] {
             scroll.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
             window.layoutIfNeeded()
             try await Task.sleep(for: .milliseconds(150))
