@@ -1159,7 +1159,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         let currentOffset = metrics?.normalizedOffset ?? 0
         CompanionChatPerformance.viewport(target: target, messageCount: conversation.items.count, frames: frames,
             offset: currentOffset, height: visibleHeight)
-        viewportVisibility.update(frames: frames, offset: currentOffset, viewportHeight: visibleHeight)
+        if let metrics { viewportVisibility.update(frames: frames, metrics: metrics) }
     }
 
     @discardableResult

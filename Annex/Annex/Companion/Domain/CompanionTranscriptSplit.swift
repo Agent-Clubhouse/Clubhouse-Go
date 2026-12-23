@@ -354,19 +354,22 @@ enum CompanionTranscriptSplit {
         visibleIDs.contains(entryID)
     }
 
-    /// Updates visibility from layout-derived row frames and scroll viewport metrics.
+    /// Updates visibility from layout-derived row frames and the scroll view's position.
     /// Returns true if any entry flipped visibility.
     @discardableResult
-    func update(frames: [String: ClosedRange<Double>], offset: Double, viewportHeight: Double, margin: Double = 40) -> Bool {
-        guard viewportHeight > 0, !frames.isEmpty else { return false }
-        let top = offset - margin
-        let bottom = offset + viewportHeight + margin
+    func update(frames: [String: ClosedRange<Double>], metrics: CompanionScrollMetrics, margin: Double = 40) -> Bool {
+        let screen = metrics.containerHeight
+        guard screen > 0, !frames.isEmpty else { return false }
+        let visibleTop = metrics.normalizedOffset
+        let visibleBottom = metrics.offset + screen - metrics.bottomInset
         var next = Set<String>()
         var nextFar = Set<String>()
-        for (id, range) in frames {
-            if range.upperBound > top && range.lowerBound < bottom {
+        for (id, row) in frames {
+            if row.upperBound > visibleTop - margin && row.lowerBound < visibleBottom + margin {
                 next.insert(id)
-            } else if range.upperBound < offset - viewportHeight || range.lowerBound > offset + 2 * viewportHeight {
+            }
+            // From the whole scroll view: rows also show through the bars, and behind a keyboard while it closes.
+            if row.upperBound < metrics.offset - screen || row.lowerBound > metrics.offset + 2 * screen {
                 nextFar.insert(id)
             }
         }
@@ -375,7 +378,8 @@ enum CompanionTranscriptSplit {
             for id in nextFar.subtracting(farIDs) { tokens[id]?.isFar = true }
             farIDs = nextFar
         }
-        guard next != visibleIDs else { return false }
+        // With no room between the bars and the keyboard, what you were reading stays marked.
+        guard visibleBottom > visibleTop, next != visibleIDs else { return false }
         let turnedOff = visibleIDs.subtracting(next)
         let turnedOn = next.subtracting(visibleIDs)
         visibleIDs = next

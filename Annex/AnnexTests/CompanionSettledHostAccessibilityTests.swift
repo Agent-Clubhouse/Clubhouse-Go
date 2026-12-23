@@ -132,6 +132,17 @@ import ClubhouseTransport
         XCTAssertFalse(first.isFar, "Rows are drawn again once the reader is back")
         XCTAssertTrue(last.isFar)
         XCTAssertEqual(reachableRows(in: host.view), settled, "VoiceOver must reach every settled row from the top")
+
+        // The drawing has to follow the flags by itself. After a jump, nothing may scroll again to refresh it.
+        let shown = drawnRows(in: scrollView).near
+        let rows = (0..<39).map { visibility.token(for: "message:far-\($0)") }.filter { !$0.isFar }
+        XCTAssertFalse(rows.isEmpty)
+        rows.forEach { $0.isFar = true }
+        try await pump(window, cycles: 10)
+        XCTAssertLessThan(drawnRows(in: scrollView).near, shown, "Rows flagged far while nothing scrolls lose their drawing")
+        rows.forEach { $0.isFar = false }
+        try await pump(window, cycles: 10)
+        XCTAssertEqual(drawnRows(in: scrollView).near, shown, "Rows no longer far are drawn again while nothing scrolls")
     }
 
     private func reachableRows(in root: UIView) -> Set<Int> {

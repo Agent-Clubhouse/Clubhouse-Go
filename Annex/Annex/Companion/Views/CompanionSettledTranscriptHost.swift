@@ -309,8 +309,7 @@ extension EnvironmentValues {
             }
             if let metrics = viewport.metrics, let visibility = self.viewportVisibility {
                 let activeFrames = self.pendingFrames ?? viewport.frames
-                let height = max(0, metrics.containerHeight - metrics.topInset - metrics.bottomInset)
-                visibility.update(frames: activeFrames, offset: metrics.normalizedOffset, viewportHeight: height)
+                visibility.update(frames: activeFrames, metrics: metrics)
             }
             if shouldBump {
                 #if DEBUG
@@ -698,6 +697,7 @@ struct CompanionFarRowDrawing: ViewModifier {
     @Environment(\.companionEntryViewportVisibility) private var visibility
 
     func body(content: Content) -> some View {
+        // Read here, not inside the effect: SwiftUI doesn't run the effect again when a value it read changes.
         content.visualEffect { [isFar = visibility?.isFar == true] row, _ in row.opacity(isFar ? 0 : 1) }
     }
 }
