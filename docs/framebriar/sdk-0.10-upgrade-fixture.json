@@ -1,0 +1,10 @@
+{
+  "producerHead": "9f19c6b9347903434ce55de9c59b6f0ecb3583b9",
+  "producerRun": 47580412299,
+  "producerJob": 145863436213,
+  "sdkCommit": "7b7de7ddeb1d232859ba91d6e690ae45cfd07f2c",
+  "fixture": "Tests/FramebriarAdoption/Tests/AdoptionTests/Fixtures/enrollment-7b7de7d.json",
+  "fixtureSHA256": "845c825dbe1b0a4fb36149b90812489e1204f898f14a4948d41955c4df895854",
+  "data": "Synthetic only; injected HTTP and test-only enrollment file; no live host or credentials.",
+  "oracle": "Original enrollment and queue byte hashes, identity, attempt count; silent refresh and one matching delivery receipt."
+}
