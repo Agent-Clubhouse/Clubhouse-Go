@@ -27,8 +27,17 @@ private func lockedRemoval(_ id: String, pairingID: String? = "desktop-pair", jo
 private actor LockedSyncIO: AnnexIO {
     let desktop: AnnexClientIdentity
     var serverPairing = AnnexNetworkPairing(id: "desktop-pair", joinedAt: lockedSyncDate)
+    /// Answers introductions with this view once it is set.
+    private var view: AnnexNetworkSnapshot?
+    private(set) var posts = 0
     init(_ desktop: AnnexClientIdentity) { self.desktop = desktop }
+    func setView(_ value: AnnexNetworkSnapshot) { view = value }
     func perform(_ request: URLRequest) throws -> AnnexHTTPResponse {
+        if let view, request.url?.path != "/pair" {
+            guard request.httpMethod == "POST" else { return .init(status: 200, data: try JSONEncoder().encode(view)) }
+            posts += 1
+            return .init(status: 200, data: Data(#"{"added":[],"skipped":[]}"#.utf8))
+        }
         guard request.url?.path == "/pair" else { return .init(status: 404, data: Data()) }
         let body = try JSONDecoder().decode(AnnexJSON.self, from: request.httpBody!)
         var fields: [String: AnnexJSON] = [
@@ -336,6 +345,46 @@ private actor PhoneLock {
     await phone.set(false)
     #expect(try await registry.reapplyDeferredNetworkSync())
     #expect(await registry.all().isEmpty)
+}
+
+/// The phone must not vouch for a computer while a view that may remove it is still waiting to be applied.
+@Test(arguments: [false, true]) func lockingDuringAnIntroductionPostsNothingUntilTheViewsAreApplied(removesNewcomer: Bool) async throws {
+    let idA = try AnnexClientIdentity.ephemeral(), idB = try AnnexClientIdentity.ephemeral()
+    let a = try lockedMember(idA, name: "Studio", isSelf: true), b = try lockedMember(idB, name: "Travel", isSelf: true)
+    let ioA = LockedSyncIO(idA), ioB = LockedSyncIO(idB)
+    let pairings = FaultablePairingStore(), phone = PhoneLock()
+    let registry = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: pairings, pairingIO: { host, _ in
+        host.hostID == a.fingerprint ? ioA : ioB
+    })
+    await registry.setPhoneLockedCheck { await phone.isLocked }
+    try await registry.pair(host: a.trustedHost(), pin: "123456", alias: "Phone", clientIdentity: try AnnexClientIdentity.ephemeral(), persistence: .persistent)
+    try await registry.pair(host: b.trustedHost(), pin: "123456", alias: "Phone", persistence: .persistent)
+    // Either way there is something to save: an unchanged view needs no store access.
+    let removed = removesNewcomer ? b.fingerprint : String(repeating: "c", count: 64)
+    await ioA.setView(lockedSnapshot([a], removals: [lockedRemoval(removed)]))
+    await ioB.setView(lockedSnapshot([b]))
+    func isPending() async -> Bool? { await pairings.snapshotAll().first { $0.host.hostID == b.fingerprint }?.network?.needsIntroduction }
+    #expect(await isPending() == true)
+
+    await pairings.armGate()
+    let introduction = Task { await registry.performNetworkIntroductions() }
+    await pairings.waitUntilGated()
+    await phone.set(true)
+    await pairings.setFault(errSecInteractionNotAllowed)
+    await pairings.openGate()
+    _ = await introduction.value
+    #expect(await ioA.posts == 0)
+    #expect(await ioB.posts == 0)
+    #expect(await isPending() == true)
+    #expect(await registry.hasDeferredNetworkSync())
+
+    await pairings.setFault(nil)
+    await phone.set(false)
+    #expect(try await registry.reapplyDeferredNetworkSync())
+    await registry.performNetworkIntroductions()
+    #expect(await ioA.posts == (removesNewcomer ? 0 : 1))
+    #expect(await ioB.posts == (removesNewcomer ? 0 : 1))
+    #expect(await isPending() == (removesNewcomer ? nil : false))
 }
 
 /// Only the pairing store counts as locked; a credential store that fails the same way is still an error.
