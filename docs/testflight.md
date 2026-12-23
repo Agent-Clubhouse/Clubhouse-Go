@@ -61,11 +61,11 @@ These notes do not authorize an upload, installation, privacy declaration change
   phone keeps the connection in the background is not yet known.
 - If the connection goes silent while the app is open and iOS reports no network change, it can take
   about half a minute to notice (#1425).
-- With Clubhouse 0.44, helper and permission requests from sleeping agents can appear a moment after
-  the rest right after a cold start (#1420).
+- With Clubhouse 0.44.0-beta.3 or later, helper and permission requests from sleeping agents can
+  appear a moment after the rest right after a cold start (#1420).
 - Rotating the phone while following a chat can leave it above the latest message (#1412). Scroll
   down to the bottom.
-- With Clubhouse 0.44, while the app is briefly away the computer can show "Controlled by" for up to 30 seconds.
+- While the app is briefly away, the computer can keep showing "Controlled by" for up to 30 seconds.
 - **31 class teardown paths retain actor isolation** to preserve UI safety and remain exposed if the
   affected runtime/release conditions occur. iOS 26.1–26.4 are untested. Simulator controls reproduce
   the abort on 26.0 and pass on the observed 26.5 compiler/runtime pair; that does not establish a
