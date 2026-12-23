@@ -19,7 +19,8 @@ for label in args:
         (excluded if why else used).append(f"{d.name}: Go {meta['go'][:9]}{', ' + why if why else ''}")
         if why: continue
         for name, ms in load(d)[1].items(): merged[name] += ms
-        direct = sum('"direct"' in l for l in open(d / 'a-wire.jsonl')); used[-1] += f', {direct} direct connection attempts refused'
+        direct = sum('"direct"' in l for w in ('a', 'b') if (d / f'{w}-wire.jsonl').exists() for l in open(d / f'{w}-wire.jsonl')); used[-1] += f', {direct} direct connection attempts refused'
+        if (d / 'CUTOFF').exists(): used[-1] += '. ' + (d / 'CUTOFF').read_text().split(' ', 1)[1].strip()
     data[label] = merged
 def cell(ms, key, unit):
     good = [m for m in ms if not m['failed']]; v = [m.get(key) for m in good if not key.endswith('_ms') or m['load'] <= 40]; v = [x for x in v if x is not None]
@@ -31,6 +32,10 @@ def cell(ms, key, unit):
 for name in dict.fromkeys(n for m in data.values() for n in m):
     print(f'\n### {name}\n\n| p50 / p90 | ' + ' | '.join(args) + ' |\n|---' * 1 + '|---' * len(args) + '|')
     print('| trials (failed) | ' + ' | '.join(f"{len(data[l][name])} ({sum(m['failed'] for m in data[l][name])})" for l in args) + ' |')
+    def refused(ms):
+        v = [m['refused'] for m in ms if m.get('refused') is not None]
+        return 'not run' if not ms else 'not recorded' if not v else f'{sum(v)} in {sum(x > 0 for x in v)} trials'
+    print('| direct attempts refused, total | ' + ' | '.join(refused(data[l][name]) for l in args) + ' |')
     for key, title, unit in KEYS:
         cells = [cell(data[l][name], key, unit) for l in args]
         if any(c not in ('-', 'not run', '0.0 / 0.0') for c in cells): print(f"| {title}{f', {unit}' if unit and unit != '%' else ''} | " + ' | '.join(cells) + ' |')
@@ -43,5 +48,5 @@ Method notes:
 - Only full sessions that passed the clean-Keychain check are used; the rest are listed above as excluded.
 - Timings use trials at load 40 or below; bytes and counts use every trial that finished.
 - Each ref runs in two parts, split after brief-dead, each starting from a fresh chat history. History grows with every trial, so compare chat sizes across refs, not across scenarios.
-- The app can also learn the desktop's own address, which would skip the measuring proxy. From BEFORE part 1 on, the test desktops refuse such connections; in after-lease part 1, recorded earlier, every request and connection was checked and went through the proxy.
+- The app can also learn the desktop's own address, which would skip the measuring proxy. The test desktops refuse such connections in every session used here; the refused attempts are counted per scenario.
 - Simulator only: iOS does not suspend the app here, the delay is simulated, the network change is injected and the agents are synthetic. Snapshots compress far better than real ones; compare raw snapshot size.''')

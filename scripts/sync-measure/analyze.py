@@ -11,9 +11,16 @@ def load(d):
     spans = [r for r in app if r['k'] == 'span']; hosts = [r for r in app if r['k'] == 'host' and r['host'] == a]; chats = [r for r in app if r['k'] == 'chat']
     prox = [r for r in rows(d / 'proxy.jsonl') if r['proxy'] == 'a']; wire = [r for r in rows(d / 'a-wire.jsonl') if r.get('peer') != 1]
     procs = {r['pid']: r['start'] for r in app if r['k'] == 'process'}; out = collections.defaultdict(list)
+    direct = [r['t'] for r in rows(d / 'a-wire.jsonl') + rows(d / 'b-wire.jsonl') if r['k'] == 'direct']
+    # Direct attempts are refused and logged from this moment on; earlier sessions cannot report them.
+    refuses = meta['started'] > 1798034900
+    # CUTOFF holds a time and a reason: trials that started later were spoiled by the harness, not the app.
+    cutoff = float((d / 'CUTOFF').read_text().split()[0]) if (d / 'CUTOFF').exists() else 1e12
     for t in rows(d / 'trials.jsonl'):
-        if not t['ok']: out[t['scenario']].append({'failed': 1}); continue
-        end = t['t1']; m = {'failed': 0, 'load': t['load']}
+        if t['t0'] > cutoff: continue
+        refused = sum(t['t0'] <= x <= t['t1'] for x in direct) if refuses else None
+        if not t['ok']: out[t['scenario']].append({'failed': 1, 'refused': refused}); continue
+        end = t['t1']; m = {'failed': 0, 'load': t['load'], 'refused': refused}
         if 'mark' in t: start = procs.get(t['pid'], t['mark'])
         elif 'back' in t: start = min(s['start'] for s in spans if s['op'] == 'foreground' and t['back'] <= s['start'] <= end)
         else: start = t['cut']
@@ -58,7 +65,7 @@ if __name__ == '__main__':
         for name, ms in out.items():
             good = [m for m in ms if not m['failed']]
             print(f"\n### {name}: n={len(good)} failed={len(ms) - len(good)} load p50={pct([m['load'] for m in good], .5)} flagged(load>40)={sum(m['load'] > 40 for m in good)}")
-            keys = [k for k in (good[0] if good else {}) if k not in ('failed', 'load', 'routes', 'types')]
+            keys = [k for k in (good[0] if good else {}) if k not in ('failed', 'load', 'routes', 'types', 'refused')]
             for k in keys:
                 # Timings only from trials below load 40; counts and bytes from all of them.
                 v = [m.get(k) for m in good if not k.endswith('_ms') or m['load'] <= 40]
