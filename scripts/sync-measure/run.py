@@ -186,6 +186,7 @@ def main():
         front(); wait('app hook', lambda: app_rows()); pair('a', A)
         time.sleep(1); extra = {r['host'] for r in app_rows() if r['k'] == 'host'} - set(host.values())
         if extra: raise RuntimeError(f'{len(extra)} computers left over from an earlier session')
+        meta['clean_keychain'] = True
         plan = {
             'cold': lambda: cold('cold', 24, 0.0), 'cold-rtt60': lambda: cold('cold-rtt60', 24, 0.06),
             'brief': lambda: away('brief', 24, 0.0, 6), 'brief-rtt60': lambda: away('brief-rtt60', 24, 0.06, 6),
@@ -198,7 +199,8 @@ def main():
             pair('b', B1); tell('routes', hostID=host['b'], port=B2.port); time.sleep(1)
             for p in (B1, B2): call(lambda p=p: (setattr(p, 'refuse_all', True), p.blackhole_existing()))
             cold('sleeping-cold', 20, 0.06); away('sleeping-long', 10, 0.06, 27.5, 0)
-        todo = [n for n in plan if (not wanted or n in wanted) and not (n == 'deadpath-event' and label.startswith('before'))]
+        # By default only the runs with a 60 ms round trip: the no-delay ones show the same behaviour. Name them to run them.
+        todo = [n for n in plan if (n in wanted if wanted else n not in ('cold', 'brief', 'long')) and not (n == 'deadpath-event' and label.startswith('before'))]
         def others_waiting():       # another Go UI job queued for over 20 minutes
             now = time.time(); found = False
             for f in pathlib.Path('/tmp/go-ui-wait').glob('*'):

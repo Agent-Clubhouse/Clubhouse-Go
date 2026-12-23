@@ -7,13 +7,17 @@ KEYS = [('stayed', 'stayed connected', '%'), ('detect_ms', 'time to detect', 'ms
         ('snap_wire_KB', 'snapshot on the wire', 'KB'), ('snap_raw_KB', 'snapshot raw', 'KB'), ('resume_ok', 'resumes accepted', '')]
 args = sys.argv[1:]; floor = 1.0
 if args[0] == '--min-scale': floor = float(args[1]); args = args[2:]
-data = {}
+data = {}; used, excluded = [], []
 for label in args:
     merged = collections.defaultdict(list)
     for d in sorted((S / 'data').glob(label + '-[0-9]*-[0-9]*')):
-        if not (d / 'meta.json').exists() or (d / 'EXCLUDED').exists(): continue
+        if not (d / 'meta.json').exists(): continue
         meta = json.loads((d / 'meta.json').read_text())
-        if meta['label'] != label or meta['scale'] < floor: continue
+        if meta['label'] != label: continue
+        # Only full sessions that proved they started without computers paired earlier.
+        why = 'no passed clean-Keychain check' if not meta.get('clean_keychain') or (d / 'EXCLUDED').exists() else 'short check run' if meta['scale'] < floor else ''
+        (excluded if why else used).append(f"{d.name}: Go {meta['go'][:9]}{', ' + why if why else ''}")
+        if why: continue
         for name, ms in load(d)[1].items(): merged[name] += ms
     data[label] = merged
 def cell(ms, key, unit):
@@ -29,3 +33,4 @@ for name in dict.fromkeys(n for m in data.values() for n in m):
     for key, title, unit in KEYS:
         cells = [cell(data[l][name], key, unit) for l in args]
         if any(c not in ('-', 'not run', '0.0 / 0.0') for c in cells): print(f"| {title}{f', {unit}' if unit and unit != '%' else ''} | " + ' | '.join(cells) + ' |')
+print('\nSessions used:', *(used or ['none']), sep='\n- '); print('\nExcluded:', *(excluded or ['none']), sep='\n- ')
