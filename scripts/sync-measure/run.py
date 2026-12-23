@@ -1,6 +1,6 @@
 """run.py <label> [scenario ...] : measures apps/<label>.app against fresh isolated desktops. Run inside /tmp/go-slot (ui).
 Raw logs go to data/<label>-<time>/. SCALE=0.15 gives a quick smoke run."""
-import asyncio, json, os, pathlib, random, shutil, signal, subprocess, sys, tempfile, threading, time, uuid
+import asyncio, errno, itertools, json, os, pathlib, random, shutil, signal, subprocess, sys, tempfile, threading, time, uuid
 S = pathlib.Path(__file__).resolve().parent.parent
 BUNDLE = 'com.Agent-Clubhouse.Go'
 UDID = (S / 'sim.udid').read_text().strip()
@@ -28,7 +28,7 @@ class Proxy:
             except OSError: pass
             w.close(); live.pop(id(c), None); return
         await asyncio.sleep(self.rtt)               # the TCP handshake's round trip
-        try: ur, uw = await asyncio.open_connection('127.0.0.1', self.target)
+        try: ur, uw = await upstream(self.target)
         except OSError: w.close(); live.pop(id(c), None); return
         async def pump(src, dst, key):
             queue = asyncio.Queue()
@@ -67,6 +67,14 @@ class Proxy:
         self.put(k='blackhole')
 live = {}
 keep = set()
+ports = itertools.cycle(range(40000, 44000))
+async def upstream(target):
+    # The desktops accept only these source ports (and the fixture's 44000-47999): an app that dials the desktop's own address would skip the proxy.
+    for _ in range(20):
+        try: return await asyncio.open_connection('127.0.0.1', target, local_addr=('127.0.0.1', next(ports)))
+        except OSError as e:
+            if e.errno != errno.EADDRINUSE and 'in use' not in str(e): raise
+    raise OSError('no free source port')
 
 def main():
     label = sys.argv[1]; wanted = sys.argv[2:]

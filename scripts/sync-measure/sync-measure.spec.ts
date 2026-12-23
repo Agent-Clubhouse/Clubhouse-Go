@@ -65,6 +65,9 @@ function audit(file: string) {
   const size = (c: any) => typeof c === 'string' ? Buffer.byteLength(c) : c?.byteLength ?? 0;
   const proto = httpsMod.Server.prototype as any, emit = proto.emit;
   proto.emit = function (event: string, ...args: any[]) {
+    if (event === 'connection' && !(args[0]?.remotePort >= 40000 && args[0]?.remotePort < 48000)) {
+      put({ k: 'direct', port: args[0]?.remotePort ?? 0 }); args[0]?.destroy?.(); return true; // Only the proxy and the controller may connect.
+    }
     const req = args[0];
     if (event === 'request') {
       const res = args[1], id = ++n, url = new URL(req.url, 'https://x'), started = Date.now() / 1000;
@@ -119,10 +122,14 @@ function audit(file: string) {
   g.__syncMeasureAudit = true;
 }
 
+let source = 0;
+/** Source ports the desktops accept from this fixture. */
+const localPort = () => 44000 + (source++ % 4000);
+
 /** A paired controller over HTTP only: it seeds and drives chats as another device would. */
 async function controller(status: any) {
   const pem = await new Promise<string>((resolve, reject) => {
-    const socket = tls.connect({ host: '127.0.0.1', port: status.port, rejectUnauthorized: false }, () => {
+    const socket = tls.connect({ host: '127.0.0.1', localAddress: '127.0.0.1', localPort: localPort(), port: status.port, rejectUnauthorized: false }, () => {
       const cert = socket.getPeerCertificate(); socket.end();
       if (cert.fingerprint256 !== status.tlsCertificateFingerprint) return reject(new Error('pin mismatch'));
       resolve(new crypto.X509Certificate(cert.raw).toString());
@@ -138,7 +145,7 @@ async function controller(status: any) {
   cert.sign(keys.privateKey, forge.md.sha256.create());
   const options = { ca: pem, cert: forge.pki.certificateToPem(cert), key: forge.pki.privateKeyToPem(keys.privateKey), rejectUnauthorized: true, checkServerIdentity: () => undefined };
   const request = (method: string, route: string, body?: unknown): Promise<any> => new Promise((resolve, reject) => {
-    const req = https.request({ host: '127.0.0.1', port: status.port, path: route, method, ...options, agent: false, headers: { 'Content-Type': 'application/json' } }, res => {
+    const req = https.request({ host: '127.0.0.1', localAddress: '127.0.0.1', localPort: localPort(), port: status.port, path: route, method, ...options, agent: false, headers: { 'Content-Type': 'application/json' } }, res => {
       let data = ''; res.on('data', d => data += d); res.on('end', () => resolve({ status: res.statusCode, body: data ? JSON.parse(data) : null }));
     });
     req.on('error', reject); req.setTimeout(30_000, () => req.destroy(new Error('timeout')));

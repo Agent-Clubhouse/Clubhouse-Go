@@ -15,10 +15,11 @@ for label in args:
         meta = json.loads((d / 'meta.json').read_text())
         if meta['label'] != label: continue
         # Only full sessions that proved they started without computers paired earlier.
-        why = 'no passed clean-Keychain check' if not meta.get('clean_keychain') or (d / 'EXCLUDED').exists() else 'short check run' if meta['scale'] < floor else ''
+        note = d / 'EXCLUDED'; why = note.read_text().strip() if note.exists() else 'no passed clean-Keychain check' if not meta.get('clean_keychain') else 'short check run' if meta['scale'] < floor else ''
         (excluded if why else used).append(f"{d.name}: Go {meta['go'][:9]}{', ' + why if why else ''}")
         if why: continue
         for name, ms in load(d)[1].items(): merged[name] += ms
+        direct = sum('"direct"' in l for l in open(d / 'a-wire.jsonl')); used[-1] += f', {direct} direct connection attempts refused'
     data[label] = merged
 def cell(ms, key, unit):
     good = [m for m in ms if not m['failed']]; v = [m.get(key) for m in good if not key.endswith('_ms') or m['load'] <= 40]; v = [x for x in v if x is not None]
@@ -36,9 +37,11 @@ for name in dict.fromkeys(n for m in data.values() for n in m):
 print('\nSessions used:', *(used or ['none']), sep='\n- '); print('\nExcluded:', *(excluded or ['none']), sep='\n- ')
 print('''
 Method notes:
+- Refs: before = 20ab1e711; after-a = 56c2dcc61 (phase A); after-lease = 1de59879d (A + B1 + background lease); after-b2 = 750183a91, the B2 commit whose parent is 1de59879d, so it adds only B2. B2 merged to main as 789f92a65, which also sits on unrelated merges and was not measured.
 - Every ref runs the same scenarios in the same order, all with a 60 ms round trip added. No-delay runs were dropped: 60 ms is closer to a real phone.
 - Exception: deadpath-event (a network change is reported to the app) runs only on refs that can receive it, so not on BEFORE. Compare BEFORE's deadpath with deadpath on the other refs.
 - Only full sessions that passed the clean-Keychain check are used; the rest are listed above as excluded.
 - Timings use trials at load 40 or below; bytes and counts use every trial that finished.
 - Each ref runs in two parts, split after brief-dead, each starting from a fresh chat history. History grows with every trial, so compare chat sizes across refs, not across scenarios.
+- The app can also learn the desktop's own address, which would skip the measuring proxy. From BEFORE part 1 on, the test desktops refuse such connections; in after-lease part 1, recorded earlier, every request and connection was checked and went through the proxy.
 - Simulator only: iOS does not suspend the app here, the delay is simulated, the network change is injected and the agents are synthetic. Snapshots compress far better than real ones; compare raw snapshot size.''')
