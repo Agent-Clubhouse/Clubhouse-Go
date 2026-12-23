@@ -94,9 +94,11 @@ struct CompanionProjectStateDecodingTests {
             CompanionHomeLayout.build(h.store.projectEntries, sort: .custom, customOrder: [], shared: h.store.sharedProjectState,
                                       projectActivity: { _ in nil }, agentActivity: { _ in nil }).idle.map(\.entry.project.id)
         }
+        // Its agent sleeps: a project with an awake agent never folds.
+        let agents: AnnexJSON = .object([project: .array([.object(["id": .string("agent"), "name": .string("Agent"), "status": .string("sleeping")])])])
         // The same quiet project under each setting: 7 days, 30 days, then never.
         for (days, idle) in [(7, true), (30, false), (7, true), (0, false)] {
-            await h.transport.emit(h.snapshotEvent(["idleDays": .integer(Int64(days)), "projectState": .object([project: .object([
+            await h.transport.emit(h.snapshotEvent(["agents": agents, "idleDays": .integer(Int64(days)), "projectState": .object([project: .object([
                 "lastActivityAt": .integer(1_800_000_000_000), "pinned": .bool(false), "inactive": .bool(false), "idle": .bool(idle)])])]))
             try await h.waitUntil { h.host?.idleDays == days }
             #expect(idleProjects() == (idle ? [project] : []), "\(days) days")
