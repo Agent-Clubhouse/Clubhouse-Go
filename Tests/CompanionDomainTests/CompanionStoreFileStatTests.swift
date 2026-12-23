@@ -377,7 +377,7 @@ import Testing
         case "epoch":
             var hosts = store.hosts; hosts[0].controlEpoch = "new-epoch"
             store.apply(.hosts(hosts))
-        case "rules": service.rules = .init(); await store.load(target, force: true)
+        case "rules": service.rules = .init(anyPath: true); await store.load(target, force: true)
         default: service.sessionID = "different-session"; await store.load(target, force: true)
         }
         service.reply?.resume(returning: ["late.md"]); service.reply = nil
