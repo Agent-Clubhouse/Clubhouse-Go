@@ -866,6 +866,8 @@ struct CompanionHomeView: View {
     var isVisible = true
     var isPushed = false
     var path: [CompanionRoute] = []
+    /// Stamps when a connected computer was last seen, so a test can stamp one in the past instead of waiting.
+    var now: () -> Date = { Date() }
     #if DEBUG
     var hostedProjectMenu: ((CompanionLinkedProjectStateMenuItems) -> Void)? = nil
     #endif
@@ -1559,7 +1561,7 @@ struct CompanionHomeView: View {
     private func observeConnectedHosts(_ hosts: [CompanionHost]) {
         let present = Set(hosts.map(\.id))
         observedConnectedAt = observedConnectedAt.filter { present.contains($0.key) }
-        for host in hosts where host.connection.canOperate { observedConnectedAt[host.id] = Date() }
+        for host in hosts where host.connection.canOperate { observedConnectedAt[host.id] = now() }
     }
 
     private func lastSeen(_ host: CompanionHost) -> Date? {

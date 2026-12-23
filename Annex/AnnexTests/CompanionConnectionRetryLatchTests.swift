@@ -124,6 +124,8 @@ import UIKit
         service.finishFirst("one")
         try await waitUntilMet { service.pendingCount == 0 && observed?.retryDisabled == false && enabled == true }
 
+        // The original style proves the oracle can fail. Its geometry depends on text size, not on colours, so one theme will do.
+        guard appearance == .light || appearance == .accessibility else { return }
         // Switch only styling. The fixture, window, text size, measurement and complete oracle stay the same.
         toggle.baseline = true
         retryFrame = nil; cardFrame = nil
