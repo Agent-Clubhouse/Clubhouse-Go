@@ -19,7 +19,7 @@ nonisolated enum CompanionContentReference: Hashable, Sendable, Identifiable {
     private static let locationPattern = try? NSRegularExpression(pattern: #"^(.+?)(?::[0-9]{1,7}(?:(?::|-)[0-9]{1,7})?|#L[0-9]{1,7}(?:-L?[0-9]{1,7})?)$"#)
     /// Precompiled constant patterns for lexical file-path screening (#1223); avoids per-token `.regularExpression` compilation.
     private static let versionPattern = try? NSRegularExpression(pattern: #"^[vV]?\d+(\.\d+)+([-+][0-9A-Za-z.-]+)?$"#)
-    private static let fileNamePattern = try? NSRegularExpression(pattern: #"^[A-Za-z_][\w.-]*[^\/.]\.[A-Za-z][A-Za-z0-9]{1,9}$"#)
+    private static let fileNamePattern = try? NSRegularExpression(pattern: #"^[A-Za-z_][\w.-]*[^\/.]\.[A-Za-z][A-Za-z0-9]{1,9}\z"#)
     private static let extensionPattern = try? NSRegularExpression(pattern: #"[^\\/]\.[A-Za-z][A-Za-z0-9]{0,9}$"#)
     private static let leadingDigitsPattern = try? NSRegularExpression(pattern: #"^\d+[\\/]\d+"#)
     private static let referenceCache = CompanionContentReferenceCache()
@@ -36,15 +36,20 @@ nonisolated enum CompanionContentReference: Hashable, Sendable, Identifiable {
         guard text.contains(".") || text.contains("/") || text.contains("\\") || text.contains("`") || text.contains("]("),
               let regex = filePattern else { return [] }
         let bounded = String(text.prefix(64 * 1024)) as NSString
-        var seen = Set<String>(); var result: [Self] = []
+        var seen = Set<String>(); var checked = Set<[UInt8]>(); var result: [Self] = []
         for match in regex.matches(in: bounded as String, range: NSRange(location: 0, length: bounded.length)).prefix(4096) {
             let isLink = match.range(at: 2).location != NSNotFound
             let index = isLink ? 2 : (match.range(at: 1).location != NSNotFound ? 1 : 3)
+            // A path always has a separator or an extension, so most words need no String or path checks.
+            guard isLink || hasPathCharacter(bounded, in: match.range(at: index)) else { continue }
             var value = bounded.substring(with: match.range(at: index))
             if index == 3 {
                 while value.first == "*" { value.removeFirst() }
                 while let last = value.last, ".,:;!?*".contains(last) { value.removeLast() }
             }
+            // Logs often repeat a path; the same text in the same syntax always gets the same answer. Bytes, because
+            // String treats two spellings of an accented letter as equal and the file name pattern doesn't.
+            guard checked.insert(Array("\(index)\(value)".utf8)).inserted else { continue }
             let reference: Self
             if isLink {
                 guard !linkPaths(value).isEmpty else { continue }
@@ -60,17 +65,18 @@ nonisolated enum CompanionContentReference: Hashable, Sendable, Identifiable {
         }
         return result
     }
+    private static func hasPathCharacter(_ text: NSString, in range: NSRange) -> Bool {
+        (range.location..<NSMaxRange(range)).contains {
+            switch text.character(at: $0) { case 0x2E, 0x2F, 0x5C: true; default: false } // . / \
+        }
+    }
     /// A bare code span (no path separator) is a file name only when its extension starts with a letter (the desktop's
     /// findFilePaths rule, Clubhouse#4318).
     /// Version numbers and tags (`v0.43.0-beta.10`, `1.2.3`), numeric suffixes (`notes.10`), issue refs and
     /// commit hashes stay plain text instead of becoming chips that resolve to nothing on the desktop.
-    static func looksLikeFileName(_ name: String) -> Bool {
-        guard name.contains(".") else { return false }
-        let ext = URL(fileURLWithPath: name).pathExtension
-        guard let first = ext.first, first.isASCII, first.isLetter, ext.count >= 2, ext.count <= 10,
-              ext.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }) else { return false }
+    private static func looksLikeFileName(_ name: String) -> Bool {
         // Semantic-version shaped (`v1.2.3`, `1.2.3-rc.1+build.5`) even when a later part has letters.
-        return !matches(versionPattern, in: name) && matches(fileNamePattern, in: name)
+        !matches(versionPattern, in: name) && matches(fileNamePattern, in: name)
     }
     static func pathWithoutLocation(_ value: String) -> String {
         guard value.contains(":") || value.contains("#L"), let regex = locationPattern,
