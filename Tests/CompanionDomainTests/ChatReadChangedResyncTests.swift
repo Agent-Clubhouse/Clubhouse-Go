@@ -91,7 +91,7 @@ import Testing
         #expect(await h.chatReads() == reads, "no re-read for a retired owner")
         #expect(c.items == earlier && c.requiresResync && c.error == nil && !c.isLoading, "retirement unchanged: stale, no error")
         // Recovery reloads it once, as before.
-        for _ in 0..<6 where !h.usable { await h.advance(1); try? await h.wait("recovered", steps: 300) { h.usable } }
+        for _ in 0..<6 where !h.usable { await h.advance(1); _ = try? await h.wait("recovered", steps: 300) { h.usable } }
         await h.settle(150)
         #expect(h.usable && h.texts().contains(h.fixture.expectedReply))
         #expect(await h.chatReads() - reads == 1, "exactly one recovery read")

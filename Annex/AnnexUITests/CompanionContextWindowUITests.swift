@@ -2,15 +2,6 @@ import XCTest
 
 /// Preview-only presentation coverage. No provider CLI, plan, catalog or live desktop is exercised.
 @MainActor final class CompanionContextWindowUITests: ReliableUITestCase {
-    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
-
-    private func screenshot(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
-    }
-
     /// Scroll the frontmost native Form by measured, short distances. Whole-app
     /// swipes can change a sheet's detent or skip this short section on SE.
     private func revealInSettings(_ target: XCUIElement, in app: XCUIApplication,
@@ -84,7 +75,7 @@ import XCTest
         XCTAssertTrue(revealInSettings(picker, in: app) && picker.isEnabled)
         XCTAssertTrue(picker.label.contains("Working context") && picker.label.contains("500K"), picker.label)
         XCTAssertTrue(app.staticTexts["Applies the next time the agent starts. Also applies when resuming a session."].exists)
-        screenshot(app, "Context - sleeping agent pending choice (preview)")
+        capture(app, "Context - sleeping agent pending choice (preview)")
         let reset = app.buttons["agent-settings-context-window-reset"]
         XCTAssertTrue(revealInSettings(reset, in: app, bottomInset: 120) && reset.isEnabled)
         // SwiftUI can call a partially clipped form control hittable; keep this action inside the viewport.
@@ -101,10 +92,10 @@ import XCTest
         openSettings(app, rowID: "dispatcher-row-preview-studio")
         let picker = app.buttons["agent-settings-context-window"]
         XCTAssertTrue(scrollTo(picker, in: app) && picker.isEnabled)
-        screenshot(app, "Context - Dispatcher next-start choice (preview)")
+        capture(app, "Context - Dispatcher next-start choice (preview)")
         waitAndTap(picker, until: app.buttons["300K"])
         XCTAssertTrue(app.buttons["Auto"].exists && app.buttons["500K"].exists)
-        screenshot(app, "Context - Dispatcher server choices (preview)")
+        capture(app, "Context - Dispatcher server choices (preview)")
         app.buttons["300K"].tap()
         let error = app.staticTexts["agent-settings-error"]
         XCTAssertTrue(scrollUntilExists(error, in: app, up: false) && error.waitForExistence(timeout: 10))
@@ -125,10 +116,10 @@ import XCTest
         XCTAssertTrue(picker.isHittable, "The ring opens Agent settings at the context row")
         XCTAssertFalse(picker.isEnabled)
         XCTAssertFalse(app.buttons["agent-settings-context-window-reset"].isEnabled)
-        screenshot(app, "Context - awake pending choice locked (preview)")
+        capture(app, "Context - awake pending choice locked (preview)")
         let report = element(app, "companion-context-report")
         XCTAssertTrue(scrollUntilExists(report, in: app) && scrollTo(report, in: app), "The live report is below the picker on SE")
         XCTAssertTrue(report.label.contains("Effective context:") && report.label.contains("Auto-compaction at:") && report.label.contains("Reserved:"), report.label)
-        screenshot(app, "Context - current reported limits in Agent settings (preview)")
+        capture(app, "Context - current reported limits in Agent settings (preview)")
     }
 }

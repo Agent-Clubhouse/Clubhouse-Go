@@ -299,7 +299,7 @@ nonisolated public final class AnnexTelemetry: @unchecked Sendable {
         while values.allSatisfy({ $0 == 0 }) {
             values = (0..<bytes).map { _ in UInt8.random(in: .min ... .max, using: &generator) }
         }
-        return values.map { String(format: "%02x", $0) }.joined()
+        return values.lowercaseHex
     }
     public func setRemoteExportEnabled(_ enabled: Bool) { exporter.setRemoteEnabled(enabled) }
     /// The user's Connection diagnostics choice. Capture stays on while enrolled (`setEnrolledCapture`).

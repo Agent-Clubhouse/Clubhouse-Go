@@ -1,11 +1,6 @@
 import XCTest
 
 @MainActor final class CompanionRemoteWorkflowUITests: ReliableUITestCase {
-    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
-    private func capture(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
-    }
     private func desktop(offered: Bool = true, extra: [String] = []) -> XCUIApplication {
         let app = launchApp(["--companion-preview", "--companion-preview-start-home", "--companion-preview-light"] + (offered ? ["--companion-preview-remote-workflows"] : []) + extra, attempts: 1)
         waitAndTap(app.buttons["Settings"], until: app.buttons["settings-close"])

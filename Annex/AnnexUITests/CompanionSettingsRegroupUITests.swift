@@ -2,13 +2,6 @@ import XCTest
 import UIKit
 
 @MainActor final class CompanionSettingsRegroupUITests: ReliableUITestCase {
-    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
-    private func capture(_ app: XCUIApplication, _ name: String) {
-        let image = XCTAttachment(screenshot: app.screenshot())
-        image.name = name; image.lifetime = .keepAlways; add(image)
-    }
     private func open(_ arguments: [String] = []) -> XCUIApplication {
         let app = launchApp(["--companion-preview", "--companion-preview-start-home", "--companion-preview-helper-presets",
                              "--companion-preview-dispatcher", "--companion-preview-feedback"] + arguments, allowance: 360, attempts: 1)

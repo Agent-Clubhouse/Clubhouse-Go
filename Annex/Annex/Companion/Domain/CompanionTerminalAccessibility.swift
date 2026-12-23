@@ -13,6 +13,13 @@ enum CompanionTerminalMetrics {
     static let minimumCols = 20
     static let minimumRows = 5
 
+    /// How long to wait after a redraw that took `cost`. With a long scrollback one redraw can outlast a frame, so
+    /// drawing gets at most a third of the time and touches the rest. One stall never holds output for longer than
+    /// half a second.
+    static func redrawPause(after cost: Duration) -> Duration {
+        min(.milliseconds(500), max(.seconds(1) / 30 - cost, cost * 2))
+    }
+
     /// `scaled` is `baseSize` at the person's text size. Large text still leaves room for `minimumCols` columns.
     static func shellFontSize(scaled: Double, width: Double, advancePerPoint: Double) -> Double {
         let wanted = clamp(scaled.rounded(), shellRange)
@@ -61,7 +68,8 @@ struct CompanionTerminalOutputTracker: Sendable {
 
     /// How long to wait before looking at new output, `since` seconds after the last announcement.
     static func delay(since: TimeInterval?) -> TimeInterval {
-        max(settle, interval - (since ?? interval))
+        // Negative when the clock was set back; that must not hold the announcement up past one interval.
+        max(settle, interval - max(0, since ?? interval))
     }
 
     /// The longest to wait for VoiceOver to report that it finished, before the next announcement may go.

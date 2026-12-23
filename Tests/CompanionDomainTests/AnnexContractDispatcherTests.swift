@@ -55,8 +55,9 @@ import Testing
         #expect(CompanionIconReference.digest(bytes) == iconVersion)
         let metadata: AnnexJSON = .object(["version": .string(iconVersion), "type": .string("image/png"),
             "bytes": .integer(Int64(bytes.count)), "width": .integer(1), "height": .integer(1)])
+        let iconMetadata = try #require(CompanionIconMetadata(metadata))
         let reference = CompanionIconReference(host: target.hostID, kind: .agent, id: target.agentID,
-            version: iconVersion, metadata: try #require(CompanionIconMetadata(metadata)))
+            version: iconVersion, metadata: iconMetadata)
         // Synthetic appearance updates retain an emoji-only control, then exercise Go's explicit
         // profile-image priority for coexistence, image alone, and complete image removal.
         for (emoji, icon, expected): (String?, String?, CompanionAgentFace) in [

@@ -2,10 +2,6 @@ import XCTest
 
 /// Material evidence uses only the built-in sample desktop, with socket-free fixture states.
 @MainActor final class CompanionFloatingGlassUITests: ReliableUITestCase {
-    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
-
     private func capture(theme: String, light: Bool = false) {
         for scenario in ["idle", "working", "slash", "pending", "sleeping", "ready", "terminal"] {
             var flags = ["--companion-preview", "--companion-preview-header-fixture", theme,

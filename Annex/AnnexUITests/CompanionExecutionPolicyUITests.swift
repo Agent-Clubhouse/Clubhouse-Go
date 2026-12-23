@@ -15,10 +15,6 @@ import XCTest
         XCTAssertTrue(scrollTo(app.buttons[offered ? "agent-settings-sandbox" : "agent-settings-model"], in: app, maxSwipes: 10))
         return app
     }
-    private func capture(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
-    }
     private func cancelPolicyConfirmation(_ app: XCUIApplication) {
         let cancel = app.buttons["Cancel"]
         if cancel.exists { cancel.tap() }

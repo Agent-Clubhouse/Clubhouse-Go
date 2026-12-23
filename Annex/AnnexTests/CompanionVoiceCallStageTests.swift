@@ -1,6 +1,5 @@
 import XCTest
 import SwiftUI
-import Vision
 @testable import ClubhouseGo
 
 /// #1043: the call screen owns a fixed-size Cosmic stage. Sustained streaming, long lines and new turns never
@@ -274,15 +273,7 @@ import Vision
 
     private static func renderedText(in window: UIWindow) throws -> String {
         window.layoutIfNeeded()
-        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-        }
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = false
-        let cgImage = try XCTUnwrap(image.cgImage)
-        try VNImageRequestHandler(cgImage: cgImage).perform([request])
-        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+        return try ScreenText.joined(in: window.render())
     }
 
     /// #1195 / #1196: voice approval cards never show a raw internal agent ID; Dispatcher helpers show their label,

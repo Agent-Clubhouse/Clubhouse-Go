@@ -35,13 +35,6 @@ final class CompanionAgentTreeUITests: ReliableUITestCase {
         XCTContext.runActivity(named: "AgentTree completed: \(phase)") { _ in }
     }
 
-    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
-    private func shot(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
-    }
     func testNestedRowsCollapseRollupRelaunchAndNeedsYouNavigation() {
         requireMilestones(["initial tree assertions", "persisted tree assertions", "Needs you navigation and return"])
         phase("initial launch")
@@ -65,7 +58,7 @@ final class CompanionAgentTreeUITests: ReliableUITestCase {
         XCTAssertTrue(scrollTo(nested, in: app))
         XCTAssertEqual(nested.value as? String, "Helper of River")
         XCTAssertGreaterThan(app.staticTexts["Juniper"].firstMatch.frame.minX, parentNameX)
-        shot(app, "Home nested helpers expanded")
+        capture(app, "Home nested helpers expanded")
         phase("collapse and helper rollup")
         parent.tap()
         XCTAssertTrue(child.waitForNonExistence(timeout: 5))
@@ -74,7 +67,7 @@ final class CompanionAgentTreeUITests: ReliableUITestCase {
         let row = element(app, "agent-preview-studio-cedar")
         XCTAssertTrue(app.staticTexts["Cedar"].firstMatch.exists, "The rollup leaves the agent name readable")
         XCTAssertTrue(row.label.contains("2 helpers") && row.label.localizedCaseInsensitiveContains("needs you"), row.label)
-        shot(app, "Home collapsed parent with helper rollup")
+        capture(app, "Home collapsed parent with helper rollup")
 
         let sleeping = element(app, "fold-quiet-preview-studio-clubhouse")
         let moss = element(app, "agent-preview-studio-moss")
@@ -121,7 +114,7 @@ final class CompanionAgentTreeUITests: ReliableUITestCase {
         waitAndTap(project, until: element(app, "project-new-agent"))
         XCTAssertTrue(scrollUntilExists(toggle, in: app) && scrollTo(toggle, in: app))
         XCTAssertTrue(element(app, "agent-preview-studio-juniper").exists)
-        shot(app, "Project nested helpers expanded")
+        capture(app, "Project nested helpers expanded")
         toggle.tap()
         XCTAssertTrue(element(app, "helpers-toggle-preview-studio-river").waitForNonExistence(timeout: 5))
         XCTAssertTrue(element(app, "agent-preview-studio-cedar").label.contains("2 helpers"))

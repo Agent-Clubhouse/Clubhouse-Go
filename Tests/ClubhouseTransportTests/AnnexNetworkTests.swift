@@ -1307,7 +1307,7 @@ private func twoDesktopNetwork(_ store: InvitationStore) async throws -> (AnnexT
                                                credential: AnnexCredential(bearerToken: "test-only"), invitation: .init(id: UUID(), approved: false))
     try await store.save(leftover)
     let credentials = MemoryAnnexCredentialStore()
-    try await credentials.save(leftover.credential, for: host.hostID)
+    await credentials.save(leftover.credential, for: host.hostID)
     // A failed removal leaves the record ignored; the next restore removes it.
     await store.setRemovalFails(true)
     let first = AnnexTransportRegistry(credentials: credentials, pairings: store, pairingIO: { _, _ in newIO })
@@ -1353,7 +1353,7 @@ private func leaveNetworkWhileApproving(heldIsB: Bool) async throws {
     await socket.closing.wait()
     _ = try await registry.approveInvitationPairing(hostID: otherHost.hostID, confirmation: confirmed)
     await socket.release.release()
-    try await leaving.value
+    _ = try await leaving.value
     // The approved decision was used once; nothing is left to approve again.
     await #expect(throws: AnnexTransportError.trustRequired) {
         try await registry.approveInvitationPairing(hostID: otherHost.hostID, confirmation: confirmed)

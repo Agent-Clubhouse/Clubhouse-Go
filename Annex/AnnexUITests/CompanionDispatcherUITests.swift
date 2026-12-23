@@ -36,7 +36,7 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
             start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: movingUp ? -120 : 120)),
                 withVelocity: .slow, thenHoldForDuration: 0.2)
         }
-        screenshot(app, "Settings scrolling failure")
+        capture(app, "Settings scrolling failure")
         let hierarchy = XCTAttachment(data: Data(app.debugDescription.utf8), uniformTypeIdentifier: "public.plain-text")
         hierarchy.name = "Settings scrolling hierarchy"
         hierarchy.lifetime = .keepAlways
@@ -132,10 +132,6 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         requireBytes(personality, draft)
     }
 
-    private func element(_ app: XCUIApplication, _ identifier: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: identifier).firstMatch
-    }
-
     /// iPad exposes its top tabs as buttons outside a UITabBar.
     private func tab(_ app: XCUIApplication, _ title: String) -> XCUIElement {
         if title == "Dispatch" { return companionDispatcherLauncher(in: app) }
@@ -214,13 +210,6 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", fragment)).firstMatch
     }
 
-    private func screenshot(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
-
     func testPinnedRowOpensTheDispatchersChatAndSettings() {
         let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-dispatch"])
         XCTAssertTrue(app.navigationBars["Dispatcher"].waitForExistence(timeout: 15), "The fixture restores Dispatch")
@@ -229,20 +218,20 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         let sidebar = app.buttons["ToggleSideBar"]
         if sidebar.exists {
             sidebar.tap()
-            screenshot(app, "Home first in iPad sidebar")
+            capture(app, "Home first in iPad sidebar")
             app.buttons["Hide Sidebar"].tap()
         }
         selectCompanionRootTab("Home", in: app)
         let row = element(app, "dispatcher-row-preview-studio")
         XCTAssertTrue(scrollUntilExists(row, in: app) && scrollTo(row, in: app), "The Dispatcher's row is pinned on Home")
         XCTAssertTrue(row.label.contains("Dispatcher"), "Its row is named Dispatcher: \(row.label)")
-        screenshot(app, "Home with the Dispatcher")
+        capture(app, "Home with the Dispatcher")
 
         let title = app.navigationBars["Dispatcher"]
         waitAndTap(row, until: title, timeout: 10, "The row opens the Dispatcher's chat")
         XCTAssertTrue(text(app, containing: "finish the reconnect fix").waitForExistence(timeout: 10), "Its conversation loads")
         XCTAssertTrue(element(app, "companion-chat-header").label.contains("Studio Mac / Dispatcher"), "No project in its header")
-        screenshot(app, "Dispatcher chat")
+        capture(app, "Dispatcher chat")
 
         let actions = app.navigationBars.buttons["Conversation actions"]
         let settings = app.buttons["Agent settings"]
@@ -253,7 +242,7 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         XCTAssertTrue(element(app, "agent-settings-model").waitForExistence(timeout: 10), "Its model can change")
         XCTAssertFalse(element(app, "agent-settings-name").exists, "Its name is the desktop's")
         XCTAssertFalse(element(app, "agent-settings-orchestrate").exists, "Its orchestration is locked")
-        screenshot(app, "Dispatcher settings")
+        capture(app, "Dispatcher settings")
     }
 
     /// Settings > Dispatcher (#338): Behavior replaces its raw model and Access rows, and Clear chat and Forget
@@ -270,7 +259,7 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         XCTAssertFalse(element(app, "agent-settings-model").exists, "Behavior owns its model")
         XCTAssertFalse(element(app, "agent-settings-runtime").exists, "Settings > Dispatcher doesn't offer its runtime")
         XCTAssertFalse(element(app, "agent-settings-free-agent-mode").exists, "Settings > Dispatcher doesn't offer Access")
-        screenshot(app, "Dispatcher Behavior")
+        capture(app, "Dispatcher Behavior")
 
         let thorough = element(app, "dispatcher-behavior-thorough")
         XCTAssertTrue(scrollTo(thorough, in: app))
@@ -286,7 +275,7 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         waitAndTap(clear, until: clearAlert, timeout: 5, "Clear chat asks first")
         XCTAssertTrue(clearAlert.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "The conversation starts over.")).firstMatch.exists,
                       "It says exactly what goes and what stays")
-        screenshot(app, "Clear chat confirmation")
+        capture(app, "Clear chat confirmation")
         waitAndTap(clearAlert.buttons["Cancel"], untilGone: clearAlert)
         XCTAssertFalse(notice.waitForExistence(timeout: 1), "Cancel clears nothing")
         waitAndTap(clear, until: clearAlert, timeout: 5)
@@ -301,14 +290,14 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         let forgetAlert = app.alerts["Forget everything?"]
         waitAndTap(forget, until: forgetAlert, timeout: 5, "Forget everything asks first")
         XCTAssertTrue(forgetAlert.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "This can’t be undone.")).firstMatch.exists)
-        screenshot(app, "Forget everything confirmation")
+        capture(app, "Forget everything confirmation")
         waitAndTap(forgetAlert.buttons["Cancel"], untilGone: forgetAlert)
         XCTAssertFalse(notice.waitForExistence(timeout: 1), "Asking clears the last result, and Cancel forgets nothing")
         waitAndTap(forget, until: forgetAlert, timeout: 5)
         waitAndTap(forgetAlert.buttons["Forget everything"], untilGone: forgetAlert)
         XCTAssertTrue(scrollUntilExists(notice, in: app), "Forgetting says what it did")
         XCTAssertTrue(notice.wait(for: \.label, toEqual: "Its memory was cleared.", timeout: 5))
-        screenshot(app, "Dispatcher after both resets")
+        capture(app, "Dispatcher after both resets")
     }
 
     func testARoutedBurstShowsEachSenderAndMessageSeparately() {
@@ -337,7 +326,7 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         let part = element(app, "companion-routed-relay-1-1")
         XCTAssertTrue(bringTranscriptRowIntoView(part, in: app), "Bring the message inside the transcript before copying")
         XCTContext.runActivity(named: "Copy target frame: \(part.frame)") { _ in }
-        screenshot(app, "Routed burst with four senders")
+        capture(app, "Routed burst with four senders")
         longPressUntilMenu(part, shows: app.buttons["Copy message"])
         XCTAssertTrue(app.buttons["Copy message"].exists, "Copy remains available on each routed message")
         app.buttons["Copy message"].tap()
@@ -417,7 +406,7 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         XCTAssertTrue(app.navigationBars["Dispatcher"].waitForExistence(timeout: 15))
         composer.tap()
         composer.typeText("A draft for this desktop")
-        screenshot(app, "Dispatcher composer and keyboard")
+        capture(app, "Dispatcher composer and keyboard")
         dismissKeyboard(app)
         selectCompanionRootTab("Home", in: app)
         XCTAssertTrue(app.navigationBars["Clubhouse"].waitForExistence(timeout: 5))
@@ -429,7 +418,7 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         XCTAssertTrue(app.navigationBars["Dispatcher"].exists)
         XCTAssertTrue(waitFor(composer, NSPredicate(format: "value == %@", "A draft for this desktop"), timeout: 5))
         XCTAssertFalse(app.buttons["companion-send"].isEnabled)
-        screenshot(app, "Dispatcher disconnected with cached conversation")
+        capture(app, "Dispatcher disconnected with cached conversation")
         app.buttons["dispatcher-preview-reconnect"].tap()
         app.buttons["dispatcher-preview-off"].tap()
         XCTAssertTrue(app.navigationBars["Clubhouse"].waitForExistence(timeout: 5))
@@ -485,7 +474,7 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
             app.launchArguments = arguments + ["--companion-preview-keep-preferences", "--ui-testing-fast"]
             app.launch()
             assertSelectedTab(title)
-            screenshot(app, "Restored \(title) tab")
+            capture(app, "Restored \(title) tab")
         }
     }
 
@@ -498,13 +487,13 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         app.launch()
         XCTAssertTrue(app.navigationBars["Clubhouse"].waitForExistence(timeout: 15))
         XCTAssertFalse(tab(app, "Dispatch").exists, "The current desktop report supersedes the cached tab")
-        screenshot(app, "Unavailable Dispatch falls back to Home")
+        capture(app, "Unavailable Dispatch falls back to Home")
         selectCompanionRootTab("Needs you", in: app)
         XCTAssertTrue(app.navigationBars["Needs you"].waitForExistence(timeout: 5))
         XCUIDevice.shared.press(.home)
         app.activate()
         XCTAssertTrue(tab(app, "Needs you").isSelected, "Foregrounding does not reapply restoration")
-        screenshot(app, "Foregrounding preserves Needs you after Dispatch fallback")
+        capture(app, "Foregrounding preserves Needs you after Dispatch fallback")
     }
 
     func testTabBarAppearanceMatrix() {
@@ -523,10 +512,10 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
             for title in ["Home", "Dispatch", "Needs you", "Search"] {
                 XCTAssertTrue(tab(app, title).wait(for: \.isHittable, toEqual: true, timeout: 10), "\(title) is reachable in \(name)")
             }
-            screenshot(app, "Tabs \(name) Home")
+            capture(app, "Tabs \(name) Home")
             selectCompanionRootTab("Dispatch", in: app)
             XCTAssertTrue(app.navigationBars["Dispatcher"].waitForExistence(timeout: 5))
-            screenshot(app, "Tabs \(name) Dispatch")
+            capture(app, "Tabs \(name) Dispatch")
             app.terminate()
         }
     }
@@ -549,7 +538,7 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         XCTAssertEqual(app.buttons["dispatcher-desktop-preview-laptop"].label, "Echo")
         XCTAssertTrue(app.navigationBars["Echo"].exists, "Names retain the existing initial sort order")
         XCTAssertTrue(app.buttons["dispatcher-settings"].exists, "#529 keeps Settings beside the chips")
-        screenshot(app, "Dispatch chips use chat names only")
+        capture(app, "Dispatch chips use chat names only")
         studio.tap()
         XCTAssertTrue(app.navigationBars["Navi"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["dispatcher-desktop-preview-studio"].isSelected)
@@ -564,7 +553,7 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         studio.tap()
         XCTAssertTrue(app.navigationBars["Dispatcher controller"].waitForExistence(timeout: 5))
         XCTAssertTrue(element(app, "companion-chat-header").label.hasPrefix("Dispatcher controller,"))
-        screenshot(app, "Cached chosen names before settings load")
+        capture(app, "Cached chosen names before settings load")
     }
 
     func testSettingsChatNameOverridesTheSnapshotChatName() {
@@ -583,7 +572,7 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         waitAndTap(settings, until: element(app, "dispatcher-behavior-standard"), timeout: 10)
         XCTAssertTrue(scrollUntilExists(name, in: app) && scrollTo(name, in: app))
         XCTAssertEqual(name.value as? String, "Navi")
-        screenshot(app, "Chosen Dispatcher chat name in settings")
+        capture(app, "Chosen Dispatcher chat name in settings")
     }
 
     func testAnExplicitControllerChatNameIsNotTreatedAsALegacyRoleLabel() {
@@ -610,7 +599,7 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         XCTAssertFalse(app.buttons["dispatcher-desktop-switcher"].exists, "A single paired Dispatcher needs no stack")
         XCTAssertFalse(app.scrollViews["dispatcher-chips"].exists)
         XCTAssertTrue(app.buttons["dispatcher-settings"].exists, "#529: one Dispatcher shows the Settings gear")
-        screenshot(app, "Single paired Dispatcher")
+        capture(app, "Single paired Dispatcher")
     }
 
     func testDesktopSwitcherKeepsSeparateDraftsAndScrollPositions() throws {
@@ -626,7 +615,7 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         // #529 changes #444's contract: reading earlier no longer collapses the chips (it moved the header mid-scroll).
         XCTAssertTrue(app.scrollViews["dispatcher-chips"].exists, "Reading earlier keeps the chips")
         XCTAssertFalse(app.buttons["dispatcher-desktop-switcher"].exists)
-        screenshot(app, "Dispatch keeps chips while reading earlier")
+        capture(app, "Dispatch keeps chips while reading earlier")
         let travel = dispatcherChoice(app, host: "preview-laptop")
         XCTAssertEqual(travel.label, "Dispatcher, 2 of 2", "Duplicate chosen names are distinguished without machine chrome")
         travel.tap()
@@ -642,7 +631,7 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         selectCompanionRootTab("Home", in: app)
         selectCompanionRootTab("Dispatch", in: app)
         XCTAssertTrue(app.pausedChatNavigation.exists, "Switching tabs keeps A’s scroll position too")
-        screenshot(app, "Dispatcher restored after tab and desktop switches")
+        capture(app, "Dispatcher restored after tab and desktop switches")
         dispatcherChoice(app, host: "preview-laptop").tap()
         XCTAssertTrue(waitFor(composer, NSPredicate(format: "value == %@", "For Travel"), timeout: 5))
     }
@@ -741,7 +730,7 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         expandSender(first)
         XCTAssertTrue(first.label.hasPrefix("Cedar: ## Helper report"), "An open part keeps the sender/body accessibility label")
         XCTAssertTrue(body.exists, "The expanded part shows its body")
-        screenshot(app, "Helper avatar and re-expanded long message after refresh")
+        capture(app, "Helper avatar and re-expanded long message after refresh")
         longPressUntilMenu(first, shows: app.buttons["Copy message"])
     }
 
@@ -761,6 +750,6 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         XCTAssertFalse(text(app, containing: "[TASK:").exists, "Without its tags")
         let part = element(app, "companion-routed-relay-1-0")
         XCTAssertTrue(part.exists && part.label.hasPrefix("Dispatcher controller:"), "Captioned with the actual controller sender")
-        screenshot(app, "Relayed task")
+        capture(app, "Relayed task")
     }
 }

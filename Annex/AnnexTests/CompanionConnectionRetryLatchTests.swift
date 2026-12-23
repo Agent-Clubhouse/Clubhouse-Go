@@ -2,7 +2,6 @@
 import XCTest
 import SwiftUI
 import UIKit
-import Vision
 @testable import ClubhouseGo
 
 @MainActor final class CompanionConnectionRetryLatchTests: XCTestCase {
@@ -162,12 +161,12 @@ import Vision
         window.rootViewController?.view.layoutIfNeeded()
         let settleReadbacks = 4, settleDuration = Duration.seconds(1), settleLimit = Duration.seconds(8)
         let settleStarted = ContinuousClock.now
-        var prepared = try XCTUnwrap(render(window).cgImage)
+        var prepared = try XCTUnwrap(window.render().cgImage)
         var stableSince = ContinuousClock.now, stableReadbacks = 1, readbacks = 1
         while stableReadbacks < settleReadbacks || stableSince.duration(to: .now) < settleDuration {
             guard settleStarted.duration(to: .now) < settleLimit else { break }
             try await Task.sleep(for: .milliseconds(150))
-            let next = try XCTUnwrap(render(window).cgImage)
+            let next = try XCTUnwrap(window.render().cgImage)
             readbacks += 1
             // Settle on the same tolerance as the same-state gate below (no pixel channel differs by more than 8).
             // Exact bytes are stricter than that gate: the fee5cd21 baseline's glass repaints with sub-threshold
@@ -245,12 +244,8 @@ import Vision
     private func recognizedText(_ text: String, in image: CGImage, scale: CGFloat, within region: CGRect) throws -> CGRect? {
         let pixels = CGRect(x: region.minX * scale, y: region.minY * scale, width: region.width * scale, height: region.height * scale).integral
         let crop = try XCTUnwrap(image.cropping(to: pixels))
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = false
-        try VNImageRequestHandler(cgImage: crop).perform([request])
-        guard let box = request.results?.first(where: { $0.topCandidates(1).first?.string == text })?.boundingBox else { return nil }
-        // Vision boxes are normalized with a bottom-left origin.
+        guard let box = try ScreenText.read(crop).first(where: { $0.text == text })?.box else { return nil }
+        // Fractions of the crop from its bottom left, to points from the window's top left.
         let width = CGFloat(crop.width), height = CGFloat(crop.height)
         return CGRect(x: (pixels.minX + box.minX * width) / scale, y: (pixels.minY + (1 - box.maxY) * height) / scale,
                       width: box.width * width / scale, height: box.height * height / scale)
@@ -319,23 +314,11 @@ import Vision
     }
 
     private func renderedText(_ window: UIWindow, _ name: String) throws -> String {
-        let image = capture(window, name)
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = false
-        try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([request])
-        return (request.results?.compactMap { $0.topCandidates(1).first?.string } ?? []).joined(separator: " ")
+        try ScreenText.joined(in: capture(window, name))
     }
 
     @discardableResult private func capture(_ window: UIWindow, _ name: String) -> UIImage {
-        attach(render(window), name)
-    }
-
-    /// The same whole-window readback as `capture`, without an attachment.
-    private func render(_ window: UIWindow) -> UIImage {
-        UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-        }
+        attach(window.render(), name)
     }
 
     @discardableResult private func attach(_ image: UIImage, _ name: String) -> UIImage {

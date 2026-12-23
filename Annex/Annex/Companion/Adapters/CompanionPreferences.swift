@@ -56,7 +56,7 @@ import UIKit
     }
     /// Only a connected catalog confirms disposal. A reconnect's missing rows do not.
     func pruneRecentAgents(hosts: [CompanionHost]) {
-        let catalogs = Dictionary(hosts.filter { $0.connection == .connected }.map { ($0.id, Set($0.allAgents.map(\.id))) },
+        let catalogs = Dictionary(hosts.filter { $0.connection == .connected && $0.hasLoadedCatalog }.map { ($0.id, Set($0.allAgents.map(\.id))) },
                                   uniquingKeysWith: { first, _ in first })
         let retained = recentAgents.filter { target in catalogs[target.hostID].map { $0.contains(target) } ?? true }
         if retained != recentAgents { recentAgents = retained }
@@ -112,7 +112,7 @@ import UIKit
     /// Offline/reconnecting catalogs are not evidence of disposal. Other hosts' preferences survive.
     func pruneAgentCollapse(hosts: [CompanionHost]) {
         var next = collapsedAgentKeys
-        for host in hosts where host.connection == .connected {
+        for host in hosts where host.connection == .connected && host.hasLoadedCatalog {
             let prefix = "\(host.id)\u{1F}"
             let live = Set(host.projects.flatMap(\.agents).map { Self.agentKey($0.id) })
             next = next.filter { !$0.hasPrefix(prefix) || live.contains($0) }

@@ -1,7 +1,6 @@
 import XCTest
 import SwiftUI
 import UIKit
-import Vision
 import ClubhouseTransport
 @testable import ClubhouseGo
 
@@ -412,38 +411,29 @@ import ClubhouseTransport
 
     private func renderedText(_ window: UIWindow) throws -> String {
         window.layoutIfNeeded()
-        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-        }
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = false
-        let cgImage = try XCTUnwrap(image.cgImage)
-        try VNImageRequestHandler(cgImage: cgImage).perform([request])
-        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+        return try ScreenText.joined(in: window.render())
     }
 
     private func requireRenderedLabel(_ label: String, in window: UIWindow, file: StaticString = #filePath, line: UInt = #line) async throws {
         let started = ContinuousClock.now
-        var polls = 0
+        var polls = 0, image: UIImage, recognized: String
         // One OCR pass costs ~1.2s locally and 2.5–3s+ on hosted runners, so a 3s wall-clock wait could expire before
         // its first evaluation (#545). Bound by evaluations instead: at least 3 OCR passes and the original 3s,
         // with a 15s wall-clock cap. The condition is unchanged.
         while true {
             polls += 1
-            if (try? renderedText(window).contains(label)) == true { break }
+            window.layoutIfNeeded()
+            image = window.render()
+            recognized = try ScreenText.joined(in: image)
+            if recognized.contains(label) { break }
             let elapsed = started.duration(to: .now)
             if (polls >= 3 && elapsed >= .seconds(3)) || elapsed >= .seconds(15) { break }
             try await Task.sleep(for: .milliseconds(100))
         }
-        let recognized = try renderedText(window)
         // Diagnostic only (#545): how long the mounted label took and how many OCR polls the 3s wait admitted.
         print("RENDER_WAIT label=\(label) elapsed=\(started.duration(to: .now)) found=\(recognized.contains(label)) ocrPolls=\(polls)")
         if !recognized.contains(label) {
             // Keep the evidence: an async fulfillment failure alone records no line, OCR or image.
-            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-            }
             let attachment = XCTAttachment(image: image)
             attachment.name = "Rendered window without \(label)"; attachment.lifetime = .keepAlways; add(attachment)
         }

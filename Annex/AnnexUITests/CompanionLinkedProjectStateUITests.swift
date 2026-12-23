@@ -9,9 +9,6 @@ import XCTest
         XCTAssertTrue(scrollUntilExists(header, in: app) && scrollTo(header, in: app))
         longPressUntilMenu(header, shows: item)
     }
-    private func capture(_ app: XCUIApplication, _ name: String) {
-        let image = XCTAttachment(screenshot: app.screenshot()); image.name = name; image.lifetime = .keepAlways; add(image)
-    }
     private func appearance(_ flags: [String], name: String) {
         let app = open(flags)
         openMenu(app, showing: app.buttons["Pin project"])

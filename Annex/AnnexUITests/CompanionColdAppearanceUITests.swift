@@ -18,8 +18,4 @@ import XCTest
         XCTAssertFalse(pending.exists)
         capture(app, "Connected \(theme): fresh desktop chrome and conversation")
     }
-    private func capture(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
-    }
 }

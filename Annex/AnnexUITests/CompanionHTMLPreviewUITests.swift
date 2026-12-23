@@ -62,10 +62,6 @@ import CryptoKit
         }
         waitAndTap(chip, until: expected)
     }
-    private func capture(_ app: XCUIApplication, name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
-    }
     func testRenderedHTMLCardsInLightDarkAndXXXL() {
         for extra in [["--companion-preview-light"], ["--companion-preview-theme-mocha"],
                       ["--companion-preview-light", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]] {
@@ -78,7 +74,7 @@ import CryptoKit
             let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Preview of c-inline-report.html"), object: card)
             XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed)
             XCTAssertGreaterThanOrEqual(card.frame.height, 44)
-            capture(app, name: "Rendered HTML card \(extra.joined(separator: " "))")
+            capture(app, "Rendered HTML card \(extra.joined(separator: " "))")
             tapChatChip(card, until: app.segmentedControls["companion-html-mode"], in: app)
             XCTAssertTrue(app.webViews.firstMatch.staticTexts["Self-contained report"].waitForExistence(timeout: 10))
             app.terminate()
@@ -104,13 +100,13 @@ import CryptoKit
             XCTAssertGreaterThanOrEqual(info.frame.height, 44)
             let contentHeight = app.windows.firstMatch.frame.maxY - app.navigationBars["c-inline-report.html"].frame.maxY - 34
             XCTAssertGreaterThanOrEqual(page.frame.height / contentHeight, 0.85)
-            capture(app, name: "Compact HTML preview \(extra.isEmpty ? "default" : "XXXL")")
+            capture(app, "Compact HTML preview \(extra.isEmpty ? "default" : "XXXL")")
             info.tap()
             XCTAssertTrue(app.staticTexts["companion-html-remote-disabled"].waitForExistence(timeout: 5))
             let browser = app.buttons["companion-html-full-view"]
             XCTAssertTrue(scrollTo(browser, in: app))
             XCTAssertTrue(browser.label.contains("leaves the sandbox"))
-            capture(app, name: "HTML information and actions")
+            capture(app, "HTML information and actions")
             app.terminate()
         }
     }
@@ -134,7 +130,7 @@ import CryptoKit
             showInformation(app)
             XCTAssertTrue(app.staticTexts["companion-html-remote-disabled"].exists)
             XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "companion-html-remote").firstMatch.exists)
-            capture(app, name: "After sample desktop \(name)")
+            capture(app, "After sample desktop \(name)")
             app.buttons["companion-html-info-done"].tap()
             app.segmentedControls["companion-html-mode"].buttons["Source"].tap()
             let source = app.textViews["companion-file-source"]
@@ -157,7 +153,7 @@ import CryptoKit
         XCTAssertTrue(unavailable.label.contains("File selection is unavailable"))
         app.segmentedControls["companion-html-mode"].buttons["Source"].tap()
         XCTAssertTrue(app.textViews["companion-file-source"].waitForExistence(timeout: 5))
-        capture(app, name: "Native file chooser denied with Source retained")
+        capture(app, "Native file chooser denied with Source retained")
     }
     func testLinkLongPressOffersNoOpenOrShareMenu() {
         let app = launchGallery(); open("interaction-probe.html", app: app)
@@ -167,7 +163,7 @@ import CryptoKit
         XCTAssertFalse(app.menuItems["Open Link"].exists); XCTAssertFalse(app.buttons["Open Link"].exists)
         XCTAssertFalse(app.buttons["Close"].exists)
         XCTAssertTrue(app.segmentedControls["companion-html-mode"].exists)
-        capture(app, name: "Native link preview and context menu suppressed")
+        capture(app, "Native link preview and context menu suppressed")
     }
     func testExplicitFullViewShowsInlineReportAndReturnsToSource() {
         let app = launchGallery(); open("c-inline-report.html", app: app)
@@ -181,7 +177,7 @@ import CryptoKit
         let browser = app.webViews.firstMatch
         XCTAssertTrue(browser.staticTexts["Self-contained report"].waitForExistence(timeout: 15))
         XCTAssertTrue(browser.staticTexts["Total: 80"].waitForExistence(timeout: 10))
-        capture(app, name: "Explicit full view outside the preview sandbox")
+        capture(app, "Explicit full view outside the preview sandbox")
         done.tap()
         XCTAssertTrue(browser.waitForNonExistence(timeout: 5))
         app.buttons["companion-html-info-done"].tap()
@@ -204,13 +200,13 @@ import CryptoKit
                 app.webViews.firstMatch.buttons["Show active only"].tap()
                 XCTAssertTrue(app.webViews.firstMatch.staticTexts["2 example tasks"].waitForExistence(timeout: 5))
             }
-            capture(app, name: "Shared fixture \(name) default")
+            capture(app, "Shared fixture \(name) default")
             showInformation(app)
             XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "companion-html-remote").firstMatch.exists)
             XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "companion-html-remember").firstMatch.exists)
             XCTAssertTrue(app.staticTexts["companion-html-remote-disabled"].exists)
             XCTAssertTrue(app.buttons["Open in browser (leaves the sandbox)"].exists)
-            capture(app, name: "Shared fixture \(name) remote unavailable by policy")
+            capture(app, "Shared fixture \(name) remote unavailable by policy")
             app.buttons["companion-html-info-done"].tap()
             app.navigationBars.buttons.element(boundBy: 0).tap()
         }
@@ -238,6 +234,6 @@ import CryptoKit
         XCTAssertTrue(stopped.label.contains("5 seconds"))
         app.segmentedControls["companion-html-mode"].buttons["Source"].tap()
         XCTAssertTrue(app.textViews["companion-file-source"].waitForExistence(timeout: 5))
-        capture(app, name: "Busy-loop native watchdog stopped page with Source available")
+        capture(app, "Busy-loop native watchdog stopped page with Source available")
     }
 }

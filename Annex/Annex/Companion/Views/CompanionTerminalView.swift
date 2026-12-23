@@ -457,7 +457,8 @@ final class CompanionTerminalUIView: UIView, UITextViewDelegate, UIGestureRecogn
     let horizontalScroll = UIScrollView()
     private let keyInput: CompanionTerminalKeyInput
     private var renderTask: Task<Void, Never>?
-    private var lastRender = Date.distantPast
+    /// The earliest time for the next redraw. Not a wall-clock time: a clock set back would hold up the output.
+    private var nextRender = ContinuousClock.now
     private var followsOutput = true
     private var measuredSize = CGSize.zero
     private var resizeWork: Task<Void, Never>?
@@ -465,8 +466,9 @@ final class CompanionTerminalUIView: UIView, UITextViewDelegate, UIGestureRecogn
     private var fittedCols = 0
     private(set) var zoom = 1.0
     private var unzoomedSize = CompanionTerminalMetrics.baseSize
-    private var lastRendered: NSAttributedString?
+    private var text = CompanionTerminalText()
     private(set) var textReplacements = 0
+    private(set) var redraws = 0
     private var output = CompanionTerminalOutputTracker()
     private var announceTask: Task<Void, Never>?
     /// The announcement VoiceOver hasn't finished. Nothing more is posted until it does.
@@ -620,13 +622,15 @@ final class CompanionTerminalUIView: UIView, UITextViewDelegate, UIGestureRecogn
 
     // MARK: Render
 
-    /// Output can arrive hundreds of times a second; the screen redraws at most 30 times.
+    /// Output can arrive hundreds of times a second; the screen redraws at most 30 times, and less often when a
+    /// redraw is slow.
     func setNeedsRender() {
         guard renderTask == nil else { return }
-        let delay = max(0, 1.0 / 30 - Date().timeIntervalSince(lastRender))
-        renderTask = AnnexClock.live.after(.seconds(delay)) { [weak self] in
-            self?.renderTask = nil
+        renderTask = AnnexClock.live.after(max(.zero, nextRender - .now)) { [weak self] in
+            // Setting the text reports a selection change, which asks for another redraw. This task stays in place until
+            // the redraw is over, so that request is dropped: what it would draw has just been drawn.
             self?.render()
+            self?.renderTask = nil
         }
     }
 
@@ -634,17 +638,16 @@ final class CompanionTerminalUIView: UIView, UITextViewDelegate, UIGestureRecogn
         scheduleAnnouncement()
         // Redrawing would clear a selection the user is making; it resumes once they're done.
         guard textView.selectedRange.length == 0 else { return }
-        lastRender = Date()
+        redraws += 1
+        let started = ContinuousClock.now
+        defer {
+            let ended = ContinuousClock.now
+            nextRender = ended + CompanionTerminalMetrics.redrawPause(after: ended - started)
+        }
         // A snapshot can bring the desktop's column count after the view was first measured.
         if !session.scope.resizesPTY, session.screen.cols != fittedCols { fit() }
-        let text = CompanionTerminalRenderer.attributed(session.screen, colors: colors, fontSize: fontSize,
-                                                        showCursor: isFirstResponder || !session.scope.resizesPTY)
-        // Replacing the same text would move VoiceOver's reading position.
-        if lastRendered?.isEqual(to: text) != true {
-            lastRendered = text
-            textView.attributedText = text
-            textReplacements += 1
-        }
+        if text.update(textView, to: session.screen, colors: colors, fontSize: fontSize,
+                       showCursor: isFirstResponder || !session.scope.resizesPTY) { textReplacements += 1 }
         if followsOutput { scrollToBottom() }
     }
 
@@ -827,40 +830,5 @@ final class CompanionTerminalKeyInput: UIView, UIKeyInput {
                                                     UIKeyCommand.inputRightArrow: .right, UIKeyCommand.inputEscape: .escape, UIKeyCommand.inputHome: .home,
                                                     UIKeyCommand.inputEnd: .end, UIKeyCommand.inputPageUp: .pageUp, UIKeyCommand.inputPageDown: .pageDown]
         if let key = keys[input] { session.press(key) }
-    }
-}
-
-extension UIColor {
-    convenience init(_ rgb: CompanionRGB) { self.init(red: rgb.red, green: rgb.green, blue: rgb.blue, alpha: 1) }
-}
-
-/// The screen as styled text: the theme's terminal colors, bold and italic faces, and the cursor as a block.
-enum CompanionTerminalRenderer {
-    static func attributed(_ screen: CompanionTerminalScreen, colors: CompanionTerminalColors, fontSize: CGFloat, showCursor: Bool) -> NSAttributedString {
-        let regular = UIFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
-        let bold = UIFont.monospacedSystemFont(ofSize: fontSize, weight: .bold)
-        func font(_ style: CompanionTerminalScreen.Style) -> UIFont {
-            let base = style.bold ? bold : regular
-            guard style.italic, let descriptor = base.fontDescriptor.withSymbolicTraits(base.fontDescriptor.symbolicTraits.union(.traitItalic)) else { return base }
-            return UIFont(descriptor: descriptor, size: fontSize)
-        }
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineBreakMode = .byCharWrapping
-        let result = NSMutableAttributedString()
-        let newline = NSAttributedString(string: "\n", attributes: [.font: regular, .paragraphStyle: paragraph])
-        for (index, line) in screen.renderedLines(showCursor: showCursor).enumerated() {
-            if index > 0 { result.append(newline) }
-            for run in line {
-                var (foreground, background) = colors.colors(for: run.style)
-                if run.isCursor { background = colors.cursor; foreground = colors.background }
-                var attributes: [NSAttributedString.Key: Any] = [.font: font(run.style), .foregroundColor: UIColor(foreground), .paragraphStyle: paragraph]
-                if let background { attributes[.backgroundColor] = UIColor(background) }
-                if run.style.underline { attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue }
-                if run.style.strikethrough { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-                result.append(NSAttributedString(string: run.text, attributes: attributes))
-            }
-        }
-        if result.length == 0 { result.append(NSAttributedString(string: " ", attributes: [.font: regular])) }
-        return result
     }
 }

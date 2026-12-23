@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(ClubhouseTransport)
+import ClubhouseTransport
+#endif
 
 /// The preview desktop's terminals: a fake shell that echoes what's typed and answers a few commands, and a
 /// terminal-mode agent's screen. Nothing reaches a desktop.
@@ -47,7 +50,7 @@ import Foundation
                 continuation?.yield(.inputRejected(CompanionTerminalSession.inputRefusedMessage))
                 return
             }
-            let bytes = input.utf8.map { String(format: "%02x", $0) }.joined()
+            let bytes = input.utf8.lowercaseHex
             continuation?.yield(.output("\r\nINPUT_BYTES=\(bytes)\r\n"))
             return
         }
