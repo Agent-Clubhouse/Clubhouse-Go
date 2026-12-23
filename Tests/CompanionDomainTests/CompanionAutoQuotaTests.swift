@@ -53,6 +53,7 @@ private let unexpired = "2099-01-01T00:00:00.000Z"
             #expect(CompanionHelperQuota.nextRefreshDelay(quotas) == item["nextFetchSeconds"]?.integer.map(Double.init))
         }
         #expect(CompanionHelperQuota.nextRefreshDelay([.init(state: "unknown", refreshAfterSeconds: 0)]) == 5)
+        #expect(CompanionHelperQuota.nextRefreshDelay([.init(state: "unknown", refreshAfterSeconds: 1e21)]) == 86_400)
         #expect(CompanionHelperQuota.nextRefreshDelay([.init(state: "unknown")]) == nil)
         #expect(CompanionHelperQuota.nextRefreshDelay([.init(state: "unknown", refreshAfterSeconds: -1)]) == nil)
         let old = Date(timeIntervalSince1970: 10), server = Date(timeIntervalSince1970: 70)
