@@ -24,41 +24,47 @@
 3. In App Store Connect, add the processed build to the internal testing group. Export compliance is
    already answered by `ITSAppUsesNonExemptEncryption = NO` in `Info.plist`.
 
-## Next beta — release notes draft
+## 2.0.0-beta.7 — release notes
 
-Draft for the next candidate; this does not select a build or authorize an upload, installation,
-privacy declaration change or feedback send. Fill in the chosen version/build and desktop version
-before copying these notes to TestFlight.
+For the internal TestFlight build tagged `v2.0.0-beta.7`. Needs Clubhouse 0.43 or later on the computer.
+These notes do not authorize an upload, installation, privacy declaration change or feedback send.
 
 ### What's new
 
-- Chat is easier to read: routine activity folds away while keeping sender faces visible. Previous
-  and next reply controls, Latest, and remembered reading positions help you move through long chats.
-- Home comes first, followed by Dispatch when a paired desktop has a Dispatcher. The app reopens on
-  the last tab; there is no Start screen setting.
-- Helper presets, Auto provider choices, plan limits and context-window controls appear when your
-  desktop supports them. Agent and project icons load through a bounded cache.
-- Feedback adds screenshot zoom, four pen colors, opaque redaction, Undo, Clear edits and an
-  Include screenshot switch, alongside the existing capture and held-report recovery routes.
-- Startup and view-lifetime fixes protect 24 reviewed classes from an iOS 26.0 runtime abort.
+- Coming back to the app is much quicker. After a short time away it aims to stay connected; after a
+  longer one it fetches only what changed instead of reloading every chat. A connection that died
+  while you were away is replaced within a few seconds.
+- A cold start shows your computers and active agents first and fills in the rest. A quiet
+  "Updating…" replaces the reconnecting messages where the app is only catching up.
+- Clubhouse on your computer must be version 0.43 or later. An older one shows "Needs update" and
+  connects by itself once it is updated. Pairing and saved chats are kept.
+- Computers that can't be reached settle into a calm offline state and keep retrying in the background.
+- Long chats, streaming replies, file previews and the terminal do less work, so they scroll and
+  redraw more smoothly.
+- Terminal: larger touch targets, text that follows your text size, pinch to zoom, and better VoiceOver.
+- New views: Actions with their history, and Repository Imports status, both read-only. You can
+  review Managed Hooks changes and decide on them from the phone.
 
 ### Known limits
 
 - **Do not roll back to an older feedback SDK.** Older versions can lose enrollment binding and held
   state, or send a report under a later enrollment. Follow the [rollback guidance](#unsafe-older-sdk-rollback)
   before any planned downgrade.
-- **12 class teardown paths retain actor isolation** to preserve UI safety and remain exposed if the
+- The faster return was measured in the simulator, which never suspends the app. How long a real
+  phone keeps the connection in the background is not yet known.
+- If the connection goes silent while the app is open and iOS reports no network change, it can take
+  about half a minute to notice (#1425).
+- Right after a cold start, requests from sleeping agents can appear a moment after the rest (#1420).
+- Rotating the phone while following a chat can leave it above the latest message (#1412). Tap Latest.
+- While the app is briefly away, the computer can show "Controlled by" for up to 30 seconds.
+- **31 class teardown paths retain actor isolation** to preserve UI safety and remain exposed if the
   affected runtime/release conditions occur. iOS 26.1–26.4 are untested. Simulator controls reproduce
   the abort on 26.0 and pass on the observed 26.5 compiler/runtime pair; that does not establish a
   fixed-version boundary or prove phone safety. See [runtime evidence](isolated-deinit.md).
 - Terminal history is bounded; older scrollback may be missing. A disconnected project/worktree
   shell is replaced on reconnect, rather than resumed. Do not use it for work that must survive a
   connection loss.
-- Auto provider and quota displays need a matching desktop that advertises those features. Unknown
-  or stale quota is not a promise of remaining capacity. Context controls and presets also depend
-  on the desktop's advertised support.
-- The new icon-reference fetch path needs a desktop that offers icon references. Older desktops
-  use legacy inline icons; unavailable or invalid images fall back to initials or other default faces.
+- Unknown or stale quota is not a promise of remaining capacity.
 - General report diagnostics stay off. Only a deliberately prepared **Diagnostics test report** can
   attach recent transport records. Notes and images may contain private information; review them.
   Reports queued just before the app is suspended can wait until foreground; queued does not mean sent.
