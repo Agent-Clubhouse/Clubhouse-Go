@@ -42,7 +42,7 @@ import ClubhouseTransport
     private var fullRefreshRequested: Set<String> = []
     /// Hosts that require a REST `projects` + `agents` pass even if a WebSocket snapshot was applied earlier (#1210).
     private var catalogRefreshRequired: Set<String> = []
-    /// Computers whose running pass hasn't yet decided whether to read the catalog, and whether a snapshot has asked it to (#1253).
+    /// Computers whose scheduled pass hasn't yet decided whether to read the catalog, and whether a snapshot has asked it to (#1253).
     private var catalogReadAsked: [String: Bool] = [:]
     /// The `snapshotRevision` for which `receive("snapshot")` applied a complete catalog (#1210).
     private var completeSnapshotRevision: [String: UUID] = [:]
@@ -3010,11 +3010,14 @@ import ClubhouseTransport
         guard let transport = transports[hostID], let generation = eventGenerations[hostID], !isSuspended else { return }
         if forceCatalogRead { catalogRefreshRequired.insert(hostID) }
         refreshIncludesHelperRead.insert(hostID)
-        catalogReadAsked[hostID] = catalogReadAsked[hostID] ?? false
+        // Only a scheduled pass takes on a snapshot's read. A forced one ends with its caller, who may be cancelled.
+        if !forceCatalogRead { catalogReadAsked[hostID] = catalogReadAsked[hostID] ?? false }
         defer {
             refreshIncludesHelperRead.remove(hostID)
             // This pass ended before it could do the read it was asked for.
-            if catalogReadAsked.removeValue(forKey: hostID) == true { scheduleRefresh(hostID: hostID, requireCatalogRead: true) }
+            if !forceCatalogRead, catalogReadAsked.removeValue(forKey: hostID) == true {
+                scheduleRefresh(hostID: hostID, requireCatalogRead: true)
+            }
         }
         let readToken = historyReadTokens[hostID]
         let hostToken = projectionOrder[hostID]?.token
@@ -3162,7 +3165,7 @@ import ClubhouseTransport
                     return
                 }
             }
-            catalogReadAsked.removeValue(forKey: hostID)
+            if !forceCatalogRead { catalogReadAsked.removeValue(forKey: hostID) }
             let snapshotRevision = projectionOrder[hostID]?.snapshotRevision
             // Only skip REST `projects` + `agents` once a complete WebSocket snapshot (or prior REST fallback)
             // has already covered this exact `snapshotRevision` and no caller/event requires a REST pass (#1210).

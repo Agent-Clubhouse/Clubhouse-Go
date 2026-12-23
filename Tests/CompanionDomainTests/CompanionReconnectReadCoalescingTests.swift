@@ -201,10 +201,11 @@ import Testing
 
     @Test func incompleteSnapshotIsReadAfterAPassThatEndsEarly() async throws {
         let catalog = Self.multiProjectCatalog(projectCount: 2, agentsPerProject: 1)
+        let retries = AnnexManualClock()
         let h = try await LiveServiceHarness.start(configure: { transport in
             await transport.setProjects(catalog.projects)
             for (pid, rows) in catalog.agents { await transport.setAgents(rows, forProject: pid) }
-        })
+        }, prepare: { $0.catalogRetryClock = retries.clock }) // A retry would read it too, a second later.
         defer { h.stop() }
         try await h.waitUntil { h.host?.connection == .connected && h.host?.projects.count == 2 }
         await h.transport.setEpoch("epoch-2")
@@ -221,6 +222,27 @@ import Testing
         await h.transport.resumeRead("capabilities")
         try await h.waitUntil { h.host?.projects.first?.name == "Project 1" }
         #expect(await Self.count("projects", in: h.transport) == before + 1)
+    }
+
+    /// A forced refresh ends with its caller, so it doesn't take on the read.
+    @Test func incompleteSnapshotDuringAForcedRefreshGetsItsOwnPass() async throws {
+        let catalog = Self.multiProjectCatalog(projectCount: 2, agentsPerProject: 1)
+        let h = try await LiveServiceHarness.start(configure: { transport in
+            await transport.setProjects(catalog.projects)
+            for (pid, rows) in catalog.agents { await transport.setAgents(rows, forProject: pid) }
+        })
+        defer { h.stop() }
+        try await h.waitUntil { h.host?.connection == .connected && h.host?.projects.count == 2 }
+        await h.transport.pauseNextRead("capabilities")
+        let forced = Task { try? await h.service.refreshSleepState(.init(hostID: LiveServiceHarness.hostID, projectID: "proj-1", agentID: "agent-1-1")) }
+        try await waitUntil { await h.transport.isReadPaused("capabilities") }
+        await h.transport.emit(.message(Self.makeSnapshot(Self.renamed, lastSeq: 1)))
+        try await h.waitUntil { h.host?.projects.first?.name == "Renamed" }
+        try await h.waitUntil { h.host?.projects.first?.name == "Project 1" }
+        #expect(await h.transport.isReadPaused("capabilities"), "The forced refresh is still waiting")
+        forced.cancel()
+        await h.transport.resumeRead("capabilities")
+        await forced.value
     }
 
     @Test func statusSafetyRefreshReadsOnlyDirtyProjectsInsteadOfAllProjects() async throws {
