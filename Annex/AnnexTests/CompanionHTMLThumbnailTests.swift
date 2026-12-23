@@ -33,7 +33,7 @@ import ClubhouseTransport
     }
     func testCompletedOutputOnlyToolInvalidatesItsOwnFiles() {
         let tool = CompanionTool(id: "edit", name: "Edit", summary: "done", output: "Updated `report.html`", state: .completed)
-        XCTAssertEqual(CompanionHTMLThumbnailState.completedPaths(in: [.tool(tool)])["edit"], ["report.html"])
+        XCTAssertEqual(CompanionConversationState.completedFilePaths(for: tool), ["report.html"])
     }
     func testForegroundAdmissionRetiresHeldThumbnail() async throws {
         let admitted = expectation(description: "Thumbnail admitted")

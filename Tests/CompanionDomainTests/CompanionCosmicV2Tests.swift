@@ -94,7 +94,7 @@ struct CompanionCosmicV2Tests {
         #expect(CompanionCosmicV2Clock.rawLevel(CompanionVoiceIndicatorInput(state: .think, muted: false, level: 0.8, reducedMotion: false, fallbackColor: "indigo")) == 0.0)
     }
 
-    @Test func clockSuspendReduceMotionThrottlingSilenceHoldAndWrappers() {
+    @Test func clockSuspendReduceMotionThrottlingAndSilenceHold() {
         var clock = CompanionCosmicV2Clock(state: .listen, reducedMotion: true, connecting: false)
         let listenQuiet = CompanionVoiceIndicatorInput(state: .listen, muted: false, level: 0.01, inputLevel: 0.01, reducedMotion: true, fallbackColor: "indigo")
 
@@ -133,9 +133,10 @@ struct CompanionCosmicV2Tests {
         #expect(clock.step(nowSeconds: 100.0, input: listenLoud) == .anchored)
         #expect(clock.visualTime == visualBeforeSuspend)
 
-        // Functional stepped wrapper and coronaAlpha/cloudScale
+        // Speaking expands the cloud
         let speakInput = CompanionVoiceIndicatorInput(state: .speak, muted: false, level: 0.8, outputLevel: 0.8, reducedMotion: false, fallbackColor: "indigo")
-        let next = clock.stepped(nowMs: 100_100.0, input: speakInput)
+        var next = clock
+        #expect(next.step(nowMs: 100_100.0, input: speakInput) == .advanced)
         #expect(next.visualTime > clock.visualTime)
         #expect(next.cloudScale > 0.94)
 
@@ -150,26 +151,7 @@ struct CompanionCosmicV2Tests {
         #expect(abs(mutedClock.cloudScale - 0.94) < 0.01)
     }
 
-    // MARK: - 3D Orbital Geometry & Poses (CompanionCosmicV2Orbit)
-
-    @Test func orbitTierCountsAndFamilyStratificationMatchContract() {
-        #expect(CompanionCosmicV2Orbit.tierParticles(.s) == 320)
-        #expect(CompanionCosmicV2Orbit.tierParticles(.m) == CompanionCosmicV2Orbit.phoneMoteCount)
-        #expect(CompanionCosmicV2Orbit.tierParticles(.l) == 2800)
-
-        #expect(CompanionCosmicV2Orbit.faceCountCap(.s) == 10)
-        #expect(CompanionCosmicV2Orbit.faceCountCap(.m) == 24)
-        #expect(CompanionCosmicV2Orbit.faceCountCap(.l) == 40)
-
-        for tier in CompanionCosmicV2Tier.allCases {
-            let counts = CompanionCosmicV2Orbit.familyCounts(for: tier)
-            let sum = counts.values.reduce(0, +)
-            #expect(sum == CompanionCosmicV2Orbit.tierParticles(tier))
-            for family in CompanionCosmicV2OrbitFamily.allCases {
-                #expect((counts[family] ?? 0) > 0)
-            }
-        }
-    }
+    // MARK: - Shared flow helpers and orbital poses
 
     @Test func orbitCurlIsDivergenceFreeAndRadialFadeBoundsHold() {
         let eps = 1e-4
@@ -188,92 +170,32 @@ struct CompanionCosmicV2Tests {
         #expect(CompanionCosmicV2Orbit.radialFade(d: 1.2, edge: 1.0, band: 0.24) == 0.0)
     }
 
-    @Test func orbitDustGenerationCoversNarrowAndWideLayoutsDeterministically() {
-        // Narrow tier S (square), narrow tier M (portrait phone), and wide tier L (landscape desktop)
-        let layouts = [
-            CompanionCosmicV2Layout.layout(width: 120, height: 120)!,
-            CompanionCosmicV2Layout.layout(width: 280, height: 420)!,
-            CompanionCosmicV2Layout.layout(width: 960, height: 360)!
-        ]
-
-        for layout in layouts {
-            let dustA = CompanionCosmicV2Orbit.dust(for: layout, seed: CompanionCosmicV2Orbit.defaultSeed)
-            let dustB = CompanionCosmicV2Orbit.dust(for: layout, seed: CompanionCosmicV2Orbit.defaultSeed)
-            let dustOther = CompanionCosmicV2Orbit.dust(for: layout, seed: 4242)
-
-            #expect(dustA == dustB)
-            #expect(dustA != dustOther)
-            #expect(dustA.count == CompanionCosmicV2Orbit.tierParticles(layout.tier))
-
-            let expectedCounts = CompanionCosmicV2Orbit.familyCounts(for: layout.tier)
-            var actualCounts: [CompanionCosmicV2OrbitFamily: Int] = [:]
-            for mote in dustA {
-                actualCounts[mote.family, default: 0] += 1
-                #expect(mote.a >= layout.minOrbitNdc - 1e-9)
-                #expect(mote.kepler > 0)
-                #expect(mote.baseRadiusPx > 0)
-                let isCrossingFamily = (mote.family == .crossingA || mote.family == .crossingB)
-                #expect(mote.crossing == isCrossingFamily)
-                if isCrossingFamily {
-                    #expect(mote.curlScale == 0.36)
-                }
-            }
-            #expect(actualCounts == expectedCounts)
+    @Test func dustNeverJumpsWhenTheYawAngleWraps() {
+        let layout = CompanionCosmicV2Layout.layout(width: 360, height: 220)!
+        let dust = CompanionCosmicV3Orbit.dust(for: layout, particles: CompanionCosmicV2Orbit.phoneMoteCount)
+        #expect(dust.count == CompanionCosmicV2Orbit.phoneMoteCount)
+        #expect(dust.contains { $0.listen.librationAmp > 0 }, "Without librating dust the yaw angle would not matter")
+        let listen = CompanionVoiceIndicatorInput(state: .listen, muted: false, level: 0.25, reducedMotion: false, fallbackColor: "cyan")
+        var clock = CompanionCosmicV2Clock(state: .listen)
+        clock.lastMs = 0
+        clock.yawPhase = CompanionCosmicV2Clock.tau - 0.002
+        let morph = CompanionCosmicV3Morph(state: .listen)
+        func poses() -> [CompanionCosmicV3Pose] {
+            var poses = CompanionCosmicV3Orbit.allocatePoses(count: dust.count)
+            CompanionCosmicV3Orbit.evaluatePoses(dust: dust, poses: &poses, layout: layout, clock: clock, corona: 1, morph: morph)
+            return poses
         }
-
-        // Wide layout produces librating outer/belt motes (a > 0.98)
-        let wideDust = CompanionCosmicV2Orbit.dust(for: layouts[2])
-        #expect(wideDust.contains { $0.librationAmp > 0 && $0.precessRate == 0 })
-        #expect(wideDust.contains { $0.librationAmp == 0 && $0.precessRate != 0 })
-    }
-
-    @Test func orbitEvaluatePosesAndFaceMetricsRespectContainmentAndReadability() {
-        let layout = CompanionCosmicV2Layout.layout(width: 720, height: 340)!
-        let dust = CompanionCosmicV2Orbit.dust(for: layout)
-        var poses: [CompanionCosmicV2Pose] = [] // empty forces reallocation
-
-        var clock = CompanionCosmicV2Clock(state: .speak)
-        let speak = CompanionVoiceIndicatorInput(state: .speak, muted: false, level: 0.85, outputLevel: 0.85, reducedMotion: false, fallbackColor: "indigo")
-        _ = clock.step(nowMs: 0, input: speak)
-        for stepIdx in 1...12 {
-            _ = clock.step(nowMs: Double(stepIdx * 50), input: speak)
+        var previous = poses(), wrapped = false, longestStep = 0.0
+        for frame in 1...12 {
+            let yaw = clock.yawPhase
+            clock.step(nowMs: Double(frame) * 1000 / 60, input: listen)
+            wrapped = wrapped || clock.yawPhase < yaw
+            let current = poses()
+            for (a, b) in zip(previous, current) { longestStep = max(longestStep, hypot(a.x - b.x, a.y - b.y)) }
+            previous = current
         }
-
-        CompanionCosmicV2Orbit.evaluatePoses(dust: dust, poses: &poses, layout: layout, clock: clock, corona: 1.0)
-        #expect(poses.count == dust.count)
-
-        var sawFront = false
-        var sawRear = false
-        for p in poses {
-            #expect(p.x.isFinite && p.y.isFinite && p.z.isFinite)
-            #expect(p.alpha >= 0.0 && p.alpha <= 1.0)
-            #expect(p.r >= 0.0)
-            #expect(p.occluded == (p.z < 0 && p.insideDisc))
-            #expect(p.overFace == (p.z >= 0 && p.insideDisc))
-            if p.z >= 0 { sawFront = true }
-            if p.z < 0 { sawRear = true }
-        }
-        #expect(sawFront && sawRear)
-
-        let metrics = CompanionCosmicV2Orbit.faceMetrics(poses: poses, layout: layout)
-        #expect(metrics.occludedCount >= 0)
-        #expect(metrics.alphaWeightedCoverage >= 0)
-        if metrics.frontCount > 0 {
-            #expect(metrics.maxFaceAlpha <= CompanionCosmicV2Orbit.maxFaceAlpha + 0.15)
-            #expect(metrics.minFrontDistFrac >= 0 && metrics.minFrontDistFrac <= 1.0)
-        }
-
-        // Corona dimming reduces alpha on outer motes
-        var dimmedPoses = CompanionCosmicV2Orbit.allocatePoses(count: dust.count)
-        CompanionCosmicV2Orbit.evaluatePoses(dust: dust, poses: &dimmedPoses, layout: layout, clock: clock, corona: 0.55)
-        let outerIndex = dust.firstIndex { $0.a > layout.minOrbitNdc * 1.2 && poses[$0.index].alpha > 0.05 && !poses[$0.index].overFace }
-        if let idx = outerIndex {
-            #expect(dimmedPoses[idx].alpha < poses[idx].alpha)
-        }
-
-        // Empty pose array produces zeroed face metrics
-        let emptyMetrics = CompanionCosmicV2Orbit.faceMetrics(poses: [], layout: layout)
-        #expect(emptyMetrics.frontCount == 0 && emptyMetrics.occludedCount == 0 && emptyMetrics.alphaWeightedCoverage == 0)
+        #expect(wrapped)
+        #expect(longestStep <= 2)
     }
 
     // MARK: - Palette, RGB, HSL, CSS Parsing, and Pixel Extraction (CompanionCosmicV2Palette)
@@ -317,23 +239,6 @@ struct CompanionCosmicV2Tests {
             #expect(abs(roundTripped.g - sample.g) <= 1)
             #expect(abs(roundTripped.b - sample.b) <= 1)
         }
-    }
-
-    @Test func parseCssColorHandlesAllSupportedFormatsAndRejectsTransparentOrMalformed() {
-        #expect(CompanionCosmicV2RGB.parseCssColor("#0b1a24") == CompanionCosmicV2RGB(r: 11, g: 26, b: 36))
-        #expect(CompanionCosmicV2RGB.parseCssColor("rgb(11, 26, 36)") == CompanionCosmicV2RGB(r: 11, g: 26, b: 36))
-        #expect(CompanionCosmicV2RGB.parseCssColor("rgba(11, 26, 36, 0.8)") == CompanionCosmicV2RGB(r: 11, g: 26, b: 36))
-        #expect(CompanionCosmicV2RGB.parseCssColor("rgb(11 26 36 / 50%)") == CompanionCosmicV2RGB(r: 11, g: 26, b: 36))
-        #expect(CompanionCosmicV2RGB.parseCssColor("11 26 36") == CompanionCosmicV2RGB(r: 11, g: 26, b: 36))
-
-        #expect(CompanionCosmicV2RGB.parseCssColor(nil) == nil)
-        #expect(CompanionCosmicV2RGB.parseCssColor("") == nil)
-        #expect(CompanionCosmicV2RGB.parseCssColor("transparent") == nil)
-        #expect(CompanionCosmicV2RGB.parseCssColor("rgba(11, 26, 36, 0.01)") == nil)
-        #expect(CompanionCosmicV2RGB.parseCssColor("rgb(11 26 36 / 2%)") == nil)
-        #expect(CompanionCosmicV2RGB.parseCssColor("rgb(11, 26)") == nil)
-        #expect(CompanionCosmicV2RGB.parseCssColor("rgb(11, nope, 36)") == nil)
-        #expect(CompanionCosmicV2RGB.parseCssColor("not-a-color") == nil)
     }
 
     @Test func backdropHueHelpersAndFromColorRespectDarkLightHighContrastAndChromaSeparation() {
