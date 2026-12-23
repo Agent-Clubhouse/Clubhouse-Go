@@ -1,5 +1,6 @@
 """The hosted job's stall sampler: which test is running, which process is the app, and when a sample is taken."""
 
+import subprocess
 import sys
 import tempfile
 import threading
@@ -27,6 +28,18 @@ class SampleStallsTests(unittest.TestCase):
         self.assertEqual(sample_stalls.app_process([f" 7 90.0 0:01.00 /usr/bin/sample {path}",
                                                     f"12 80.0 0:09.00 {path} -flag"]), "12")
         self.assertIsNone(sample_stalls.app_process(["7 1.0 0:01.00 /usr/bin/log"]))
+
+    def test_a_refused_sample_is_retried_as_root_and_otherwise_explained(self):
+        refused = subprocess.CompletedProcess([], 255, b"", b"not allowed\n")
+        stacks = subprocess.CompletedProcess([], 0, b"Call graph:\n  1 main\n", b"")
+        with mock.patch.object(sample_stalls.subprocess, "run", side_effect=[refused, stacks]) as run:
+            self.assertEqual(sample_stalls.stacks_of("12"), "Call graph:\n  1 main\n")
+        self.assertEqual([call.args[0][0] for call in run.call_args_list], ["sample", "sudo"])
+        slow = subprocess.TimeoutExpired("sample", 60)
+        with mock.patch.object(sample_stalls.subprocess, "run", side_effect=[slow, refused]):
+            text = sample_stalls.stacks_of("12")
+        self.assertIn("timed out after 60 seconds", text)
+        self.assertIn("exit 255: not allowed", text)
 
     def test_samples_a_quiet_test_a_bounded_number_of_times(self):
         taken = []

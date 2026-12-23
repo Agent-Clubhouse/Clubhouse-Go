@@ -48,11 +48,27 @@ def app_process(processes: list[str]) -> str | None:
     return None
 
 
+def stacks_of(app: str) -> str:
+    """One second of the app's stacks, or why there are none. Some runners let only root look at another process."""
+    problems = []
+    for prefix in ((), ("sudo", "-n")):
+        try:
+            done = subprocess.run((*prefix, "sample", app, "1", "-mayDie", "-file", "/dev/stdout"),
+                                  capture_output=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            problems.append(str(error))
+            continue
+        if b"Call graph" in done.stdout:
+            return done.stdout.decode(errors="replace")
+        problems.append(f"exit {done.returncode}: {done.stderr.decode(errors='replace').strip()}")
+    return "No stacks.\n" + "\n".join(problems)
+
+
 def record(test: str, quiet: float, destination: Path) -> None:
     processes = output_of("ps", "-Awwro", "pid=,%cpu=,time=,command=").splitlines()
     app = app_process(processes)
     busiest = "\n".join(line[:160] for line in processes[:12])
-    stacks = output_of("sample", app, "1", "-mayDie", "-file", "/dev/stdout") if app else "The app was not running."
+    stacks = stacks_of(app) if app else "The app was not running."
     destination.write_text(f"{test}\nquiet for {quiet:.0f} s at {time.strftime('%H:%M:%S', time.gmtime())}Z\n\n"
                            f"pid, %cpu, cpu time, command\n{busiest}\n\n{stacks}\n")
 
