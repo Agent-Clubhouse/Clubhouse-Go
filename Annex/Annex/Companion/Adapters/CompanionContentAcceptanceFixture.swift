@@ -223,7 +223,7 @@ import UniformTypeIdentifiers
     static func recordExportContent(_ content: CompanionContent, path: String) {
         guard ProcessInfo.processInfo.arguments.contains("--companion-preview-artifact-export") else { return }
         guard let bytes = content.bytes else { preconditionFailure("Synthetic artifact export must carry complete file bytes") }
-        let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        let hash = SHA256.hash(data: bytes).lowercaseHex
         print("ARTIFACT_EXPORT_FIXTURE_CONTENT path=\(path) bytes=\(bytes.count) sha256=\(hash)")
     }
 
@@ -235,7 +235,7 @@ import UniformTypeIdentifiers
         guard let type = try url.resourceValues(forKeys: [.contentTypeKey]).contentType else {
             throw CompanionContentError.unavailable("The saved synthetic file didn't report its content type.")
         }
-        let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        let hash = SHA256.hash(data: bytes).lowercaseHex
         print("ARTIFACT_EXPORT_SAVED name=\(url.lastPathComponent) type=\(type.identifier) bytes=\(bytes.count) sha256=\(hash)")
     }
 }

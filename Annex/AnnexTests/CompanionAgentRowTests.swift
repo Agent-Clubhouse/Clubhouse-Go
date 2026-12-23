@@ -1,6 +1,5 @@
 import XCTest
 import SwiftUI
-import Vision
 @testable import ClubhouseGo
 
 @MainActor final class CompanionAgentRowTests: XCTestCase {
@@ -120,9 +119,7 @@ import Vision
             window.rootViewController = hosting
             window.makeKeyAndVisible()
             window.layoutIfNeeded(); hosting.view.layoutIfNeeded()
-            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-            }
+            let image = window.render()
             // Fixture: 16pt padding + 32pt avatar + 12pt gap puts labels at x60.
             // Exclude only the avatar (including its status dot), leaving 4pt before labels.
             let full = try XCTUnwrap(image.cgImage)
@@ -132,10 +129,7 @@ import Vision
             let croppedPixels = XCTAttachment(image: UIImage(cgImage: crop, scale: image.scale, orientation: .up))
             croppedPixels.name = "573 permission row label crop \(name)"; croppedPixels.lifetime = .keepAlways
             add(croppedPixels)
-            let request = VNRecognizeTextRequest()
-            request.recognitionLevel = .accurate
-            try VNImageRequestHandler(cgImage: crop).perform([request])
-            let text = (request.results?.compactMap { $0.topCandidates(1).first?.string } ?? []).joined(separator: " ")
+            let text = try ScreenText.joined(in: UIImage(cgImage: crop))
             let pixels = XCTAttachment(image: image); pixels.name = "573 permission row \(name)"; pixels.lifetime = .keepAlways
             add(pixels)
             let words = XCTAttachment(string: text); words.name = "573 permission row OCR \(name)"; words.lifetime = .keepAlways

@@ -299,7 +299,7 @@ nonisolated public final class AnnexTelemetry: @unchecked Sendable {
         while values.allSatisfy({ $0 == 0 }) {
             values = (0..<bytes).map { _ in UInt8.random(in: .min ... .max, using: &generator) }
         }
-        return values.map { String(format: "%02x", $0) }.joined()
+        return values.lowercaseHex
     }
     public func setRemoteExportEnabled(_ enabled: Bool) { exporter.setRemoteEnabled(enabled) }
     /// The user's Connection diagnostics choice. Capture stays on while enrolled (`setEnrolledCapture`).
@@ -484,7 +484,7 @@ nonisolated extension AnnexReadRoute {
         case .projects, .projectImports: .projects
         case .capabilities, .network: .capabilities
         case .agents, .agentState: .agents
-        case .chat, .chatHistory: .history
+        case .chat, .chatHistory, .chatTail: .history
         case .chatSessions, .sessions, .transcript: .archive
         case .chatContent, .chatLink, .chatStat: .media
         case .createOptions: .agentOptions

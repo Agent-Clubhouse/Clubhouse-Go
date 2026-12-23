@@ -29,7 +29,7 @@ private actor HealthSocket: AnnexWebSocket {
 private actor HealthIO: AnnexIO {
     let identity = AnnexPairingIdentity()
     let clock: AnnexManualClock
-    var timeoutIdentity = true
+    var timesOut = true
     var identityDelay: Duration = .zero
     var wrongIdentity = false
     var initialSnapshot = true
@@ -37,12 +37,13 @@ private actor HealthIO: AnnexIO {
     private(set) var requests = 0
     init(clock: AnnexManualClock) { self.clock = clock }
     func configure(timeout: Bool = false, delay: Duration = .zero, wrong: Bool = false, snapshot: Bool = true) {
-        timeoutIdentity = timeout; identityDelay = delay; wrongIdentity = wrong; initialSnapshot = snapshot
+        timesOut = timeout; identityDelay = delay; wrongIdentity = wrong; initialSnapshot = snapshot
     }
     func perform(_ request: URLRequest) async throws -> AnnexHTTPResponse {
         requests += 1
+        // Any request: once the identity is verified, a reconnect starts with capabilities.
+        if timesOut { try await clock.clock.sleep(.seconds(31)); throw URLError(.timedOut) }
         guard request.url?.path.hasSuffix("identity") == true else { return .init(status: 404, data: Data()) }
-        if timeoutIdentity { try await clock.clock.sleep(.seconds(31)); throw URLError(.timedOut) }
         clock.advance(by: identityDelay)
         let fingerprint = try AnnexPairingIdentity.fingerprint(publicKeyBase64: identity.publicKeyBase64)
         let value = AnnexJSON.object(["publicKey": .string(identity.publicKeyBase64), "fingerprint": .string(wrongIdentity ? "wrong" : fingerprint)])

@@ -14,27 +14,24 @@ import XCTest
         app.swipeUp()
         return app
     }
-    private func capture(_ app: XCUIApplication, _ name: String) {
-        let image = XCTAttachment(screenshot: app.screenshot())
-        image.name = "Quick start — \(name)"; image.lifetime = .keepAlways; add(image)
-    }
+    private func captureState(_ app: XCUIApplication, _ name: String) { capture(app, "Quick start — \(name)") }
     func testUnadvertisedQuickStartControlsStayHidden() {
         let app = open(declared: false)
         XCTAssertFalse(app.buttons["quick-agent-access"].exists)
         XCTAssertFalse(app.buttons["quick-agent-parent"].exists)
-        capture(app, "without v2 declaration")
+        captureState(app, "without v2 declaration")
     }
     func testElevatedAccessRequiresConfirmationAndParentIsOptional() {
         let app = open(declared: true)
         let access = app.buttons["quick-agent-access"]
         XCTAssertTrue(scrollTo(access, in: app, maxSwipes: 5))
         XCTAssertTrue(app.buttons["quick-agent-parent"].exists)
-        capture(app, "Access and parent")
+        captureState(app, "Access and parent")
         for level in ["Auto", "Full access"] {
             access.tap(); app.buttons[level].tap()
             let confirm = app.buttons["Use \(level)"]
             XCTAssertTrue(confirm.waitForExistence(timeout: 5))
-            capture(app, "confirm \(level)")
+            captureState(app, "confirm \(level)")
             let cancel = app.buttons["Cancel"]
             if cancel.exists { cancel.tap() }
             else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.90)).tap() }

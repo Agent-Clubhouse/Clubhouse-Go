@@ -60,7 +60,7 @@ def sources(root):
     """Code-only text of each Debug-built hosted test source (Release-only `#if !DEBUG` files are not in the bundle)."""
     found = {}
     for source in sorted((root / verify_selection.SOURCES[BUNDLE]).glob("*.swift")):
-        text = verify_selection.code_only(source.read_text(errors="replace"))
+        text = verify_selection.code_of(source)
         if not text.lstrip().startswith("#if !DEBUG"):
             found[source.name] = text
     return found

@@ -2,6 +2,7 @@ import SwiftUI
 import PhotosUI
 import ImageIO
 import CryptoKit
+import ClubhouseTransport
 
 /// Picks images for the next message. The system photo picker runs out of process, so no library permission is asked.
 struct CompanionAttachButton: View {
@@ -250,7 +251,7 @@ struct CompanionImageThumbnail: View {
     @Environment(\.companionPalette) private var palette
 
     private nonisolated static func sha256Hex(of data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        SHA256.hash(data: data).lowercaseHex
     }
 
     private nonisolated static func contentCacheKey(pixelSize: Int, byteCount: Int, digestHex: String) -> NSString {

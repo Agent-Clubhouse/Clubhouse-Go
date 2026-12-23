@@ -55,6 +55,11 @@ nonisolated struct CompanionHostProjectionOrder: Sendable {
         return true
     }
 
+    /// Events after `sequence` were announced but never applied, and are coming again.
+    mutating func rewindEvents(to sequence: Int64) {
+        if let last = eventSequence, last > sequence { eventSequence = sequence }
+    }
+
     mutating func admitSnapshot(_ envelope: AnnexEnvelope) -> Bool {
         if let epoch = envelope.controlEpoch, retiredControlEpochs.contains(epoch) { return false }
         if let epoch = envelope.epoch, retiredStreamEpochs.contains(epoch) { return false }

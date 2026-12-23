@@ -77,6 +77,7 @@ private actor BackgroundDisconnectIO: AnnexIO {
     func releaseAll() { releaseOpen(); releaseCommand(); releasePreparation() }
 }
 
+/// Without a grace window (see `CompanionBackgroundGraceTests`), so going to the background suspends at once.
 @MainActor final class CompanionBackgroundDisconnectTests: XCTestCase {
     private struct Harness {
         let runtime: CompanionRuntime
@@ -96,7 +97,7 @@ private actor BackgroundDisconnectIO: AnnexIO {
         telemetry.setEnabled(true)
         let clock = AnnexManualClock()
         let transport = AnnexTransport(host: host, credentials: credentials, io: io, telemetry: telemetry, clock: clock.clock)
-        let runtime = CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false)
+        let runtime = CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false, graceDuration: .zero)
         let registration = AnnexTransportRegistry.Registration(host: host, alias: "Fixture", transport: transport)
         runtime.store.start()
         addTeardownBlock { @MainActor in

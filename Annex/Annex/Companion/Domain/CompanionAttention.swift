@@ -51,7 +51,7 @@ struct CompanionAttentionAvailability {
     var emptySystemImage: String
 
     init(hosts: [CompanionHost], now: Date = Date()) {
-        unavailableHosts = hosts.filter { !$0.connection.canOperate }.map { host in
+        unavailableHosts = hosts.filter { !$0.showsCurrentWork }.map { host in
             .init(id: host.id, name: host.name, title: host.connectionSentence(now: now), isConnecting: host.connection.isRecovering)
         }
         if hosts.isEmpty {
@@ -62,7 +62,7 @@ struct CompanionAttentionAvailability {
             emptyTitle = "No requests to show"
             emptyDetail = "Pending items may be missing while a computer is unavailable."
             emptySystemImage = "wifi.slash"
-        } else if hosts.contains(where: { !$0.hasLoadedCatalog }) {
+        } else if hosts.contains(where: { !$0.hasLoadedCatalog || $0.isFreshening }) {
             emptyTitle = "No requests to show"
             emptyDetail = "Computer information is still loading. Pending items may be missing."
             emptySystemImage = "arrow.triangle.2.circlepath"
@@ -457,7 +457,7 @@ extension CompanionStore {
 
     /// Needs you, as the desktop lists it: questions, permission requests, failed tools and errored agents on
     /// connected desktops, and helper and Clubhouse grant requests from desktops that send them, oldest first. An
-    /// offline desktop's agents are left to its reconnect card. Observes decision changes rather than chat chunks.
+    /// offline desktop's agents are left to its reconnect card; one only freshening keeps its own, not yet answerable. Observes decision changes rather than chat chunks.
     func attentionItems(now: Date = Date()) -> [CompanionAttentionItem] {
         attentionItems(now: now, decisions: homeDecisionItems)
     }
@@ -471,7 +471,7 @@ extension CompanionStore {
     private func attentionItems(now: Date, decisions: [CompanionTarget: [CompanionTimelineItem]]?,
                                 includesDispatcherHelpers: Bool = true) -> [CompanionAttentionItem] {
         var items: [CompanionAttentionItem] = []
-        for host in hosts where host.connection.canOperate {
+        for host in hosts where host.showsCurrentWork {
             if includesDispatcherHelpers {
                 for permission in host.dispatcherHelperPermissions {
                     items.append(.init(agent: permission.agent, hostName: host.name, projectName: CompanionDispatcher.name,
@@ -516,7 +516,7 @@ extension CompanionStore {
     var needsYouCount: Int { needsYouCount(now: clock.now()) }
 
     func needsYouCount(now: Date) -> Int {
-        let operable = hosts.filter(\.connection.canOperate)
+        let operable = hosts.filter(\.showsCurrentWork)
         return operable.flatMap(\.allAgents).filter { $0.status.needsYou }.count
             + operable.reduce(0) { $0 + helperRequests(on: $1, now: now).count + grantRequests(on: $1, now: now).count + $1.dispatcherHelperPermissions.count }
     }
@@ -543,7 +543,7 @@ extension CompanionStore {
         guard host.canAnswerHelperRequests else { return [] }
         let listed = Set(host.allAgents.map(\.id))
         return host.helperRequests.filter { request in
-            listed.contains(request.agentTarget) && (request.expiresAt.map { $0 > now } ?? true)
+            listed.contains(request.agentTarget) && !request.isExpired(at: now)
         }
     }
 

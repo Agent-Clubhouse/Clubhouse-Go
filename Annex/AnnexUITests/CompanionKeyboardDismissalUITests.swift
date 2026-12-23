@@ -2,9 +2,6 @@ import XCTest
 import UIKit
 
 @MainActor final class CompanionKeyboardDismissalUITests: ReliableUITestCase {
-    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
     private func tab(_ app: XCUIApplication, _ title: String) -> XCUIElement {
         app.buttons.matching(NSPredicate(format: "label == %@", title)).firstMatch
     }

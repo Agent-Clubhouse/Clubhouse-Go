@@ -4,10 +4,6 @@ import XCTest
 /// The preview Dispatcher's composer offers the mic; the scripted call talks back, then raises an approval for River.
 @MainActor
 final class CompanionVoiceUITests: ReliableUITestCase {
-    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
-
     private func launch(_ extra: [String] = []) -> XCUIApplication {
         let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-dispatch", "--voice-mock"] + extra, attempts: 1)
         XCTAssertTrue(element(app, "voice-mic").waitForExistence(timeout: 15), "The Dispatcher composer offers the mic with the setting on")

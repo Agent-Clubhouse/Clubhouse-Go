@@ -14,28 +14,21 @@ import XCTest
         waitAndTap(settings, until: summary, attempts: 1)
         XCTAssertTrue(summary.label.contains("Claude Code · Opus · Needs you"), summary.label)
         XCTAssertTrue(app.buttons["agent-settings-done"].exists)
-        screenshot(app, "Settings identity — \(name)")
+        capture(app, "Settings identity — \(name)")
         let model = app.buttons["agent-settings-model"]
         XCTAssertTrue(scrollTo(model, in: app, maxSwipes: 16))
         XCTAssertFalse(model.isEnabled)
-        screenshot(app, "Settings runtime — \(name)")
+        capture(app, "Settings runtime — \(name)")
         let usage = app.descendants(matching: .any).matching(identifier: "agent-settings-context-usage").firstMatch
         XCTAssertTrue(scrollTo(usage, in: app, maxSwipes: 20))
         XCTAssertTrue(usage.label.contains("84k of 200k"), usage.label)
-        screenshot(app, "Settings context — \(name)")
+        capture(app, "Settings context — \(name)")
         let sleep = app.buttons["agent-sleep"]
         XCTAssertTrue(scrollTo(sleep, in: app, maxSwipes: 24))
         XCTAssertTrue(sleep.isEnabled)
-        screenshot(app, "Settings sleep footer — \(name)")
+        capture(app, "Settings sleep footer — \(name)")
         app.buttons["agent-settings-done"].tap()
         XCTAssertTrue(summary.waitForNonExistence(timeout: 5))
-    }
-
-    private func screenshot(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
     }
 
     func testLight() throws { try capture("light", appearance: "light") }

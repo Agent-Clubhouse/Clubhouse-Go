@@ -1,11 +1,7 @@
 import XCTest
 
 @MainActor final class QA368GrantLayoutUITests: ReliableUITestCase {
-    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
-
-    private func capture(_ app: XCUIApplication, _ name: String) {
+    private func captureScreen(_ app: XCUIApplication, _ name: String) {
         let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         image.name = name
         image.lifetime = .keepAlways
@@ -68,7 +64,7 @@ import XCTest
     private func openReview(_ app: XCUIApplication, name: String, requiresFallback: Bool) {
         let review = app.buttons["companion-grant-review"]
         if requiresFallback { XCTAssertTrue(review.waitForExistence(timeout: 5), "Insufficient space offers Review") }
-        capture(app, name + " compact row")
+        captureScreen(app, name + " compact row")
         if review.exists {
             let top = app.navigationBars.firstMatch.frame.maxY
             let bottom = app.keyboards.firstMatch.exists ? app.keyboards.firstMatch.frame.minY : app.frame.maxY
@@ -101,7 +97,7 @@ import XCTest
             let end = origin.withOffset(CGVector(dx: bounds.midX, dy: bounds.minY + bounds.height * 0.2))
             start.press(forDuration: 0.05, thenDragTo: end)
         }
-        capture(app, name + " review sheet " + id)
+        captureScreen(app, name + " review sheet " + id)
         let bounds = answerBounds(app, viewport: viewport)
         XCTAssertTrue(answer.isEnabled && answer.isHittable && pixelContains(bounds, answer.frame),
                       "\(name): complete \(id) must be reachable: \(answer.frame) in \(bounds)")
@@ -148,7 +144,7 @@ import XCTest
         revealDecision("grant-request-allow", in: app, name: "QA368 gone request").tap()
         let alert = app.alerts["Request no longer waiting"]
         XCTAssertTrue(alert.waitForExistence(timeout: 5))
-        capture(app, "QA368 gone request notice")
+        captureScreen(app, "QA368 gone request notice")
         XCTAssertTrue(alert.staticTexts["QA grant is no longer waiting."].exists)
         alert.buttons["OK"].tap()
         XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
@@ -165,6 +161,6 @@ import XCTest
         XCTAssertTrue(element(app, "grant-request-error").waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["grant-request-allow"].exists)
         XCTAssertEqual(element(app, "grant-request-error").label, "QA permission could not be saved.")
-        capture(app, "QA368 refused request error")
+        captureScreen(app, "QA368 refused request error")
     }
 }

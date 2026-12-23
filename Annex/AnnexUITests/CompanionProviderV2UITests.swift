@@ -169,7 +169,7 @@ final class CompanionProviderV2UITests: ReliableUITestCase {
                           current.contains(realized.frame), current.backLabel == "Juniper" else {
                         XCTFail("The realized row must retain its full fit, expected identity, text and Juniper context in the current hierarchy"); return false
                     }
-                    captureProvider(app, name)
+                    capture(app, name)
                     return true
                 }
                 if let previousFrame, let previousDrag {
@@ -220,7 +220,7 @@ final class CompanionProviderV2UITests: ReliableUITestCase {
         if largeText { XCTAssertTrue(scrollTo(session, in: app, maxSwipes: 12)) }
         XCTAssertTrue(session.waitForExistence(timeout: 5) && session.label.contains("Not verified"))
         XCTAssertTrue(apply.waitForExistence(timeout: 5))
-        captureProvider(app, largeText ? "V2 Accessibility Large first session report" : "V2 standard first session report")
+        capture(app, largeText ? "V2 Accessibility Large first session report" : "V2 standard first session report")
         XCTAssertTrue(apply.exists && apply.isHittable && pixelContains(app.frame, apply.frame))
         XCTAssertFalse(apply.isEnabled)
         let choice = app.buttons["provider-choice-codex-cli"]
@@ -229,7 +229,7 @@ final class CompanionProviderV2UITests: ReliableUITestCase {
         // Actual selection path: no identifier-search scrolling to make Apply visible.
         XCTAssertTrue(apply.isHittable && pixelContains(app.frame, apply.frame))
         XCTAssertTrue(reason.exists && pixelContains(app.frame, reason.frame))
-        captureProvider(app, "V2 actual selection leaves Apply and reason visible")
+        capture(app, "V2 actual selection leaves Apply and reason visible")
         app.buttons["provider-review-change"].tap()
         let saved = app.descendants(matching: .any).matching(identifier: "provider-v2-saved-model").firstMatch
         let proposed = app.descendants(matching: .any).matching(identifier: "provider-v2-proposed-model").firstMatch
@@ -238,7 +238,7 @@ final class CompanionProviderV2UITests: ReliableUITestCase {
                 containing: ["fixture-current-model", "saved agent override"], name: "V2 Large saved model fully readable before Apply"))
         } else { XCTAssertTrue(scrollTo(saved, in: app, up: false, maxSwipes: 12)) }
         XCTAssertTrue(saved.label.contains("fixture-current-model") && saved.label.contains("saved agent override"))
-        captureProvider(app, "V2 host-reported saved model before Apply")
+        capture(app, "V2 host-reported saved model before Apply")
         if largeText {
             XCTAssertTrue(captureReadableProviderRow("provider-v2-proposed-model", in: app,
                 containing: ["Provider default", "computer reported"], name: "V2 Large proposed model fully readable before Apply"))
@@ -250,7 +250,7 @@ final class CompanionProviderV2UITests: ReliableUITestCase {
                 containing: ["Applying resets:", "model", "effort"], name: "V2 Large reset list fully readable before Apply"))
         } else { XCTAssertTrue(scrollTo(resets, in: app, maxSwipes: 12)) }
         XCTAssertTrue(resets.label.contains("model") && resets.label.contains("effort"))
-        captureProvider(app, "V2 proposed provider defaults and reset impacts before Apply")
+        capture(app, "V2 proposed provider defaults and reset impacts before Apply")
         XCTAssertFalse(app.buttons["provider-start-new"].exists)
         tapVisibleProviderControl(apply, in: app, slowNativePan: largeText)
         if mode == "lost-apply" {
@@ -266,7 +266,7 @@ final class CompanionProviderV2UITests: ReliableUITestCase {
         } else { XCTAssertTrue(scrollTo(receipt, in: app, maxSwipes: 12)) }
         XCTAssertTrue(receipt.waitForExistence(timeout: 5))
         XCTAssertTrue(receipt.label.contains("historical") && receipt.label.contains("started no session"))
-        captureProvider(app, "V2 historical Apply receipt before Start")
+        capture(app, "V2 historical Apply receipt before Start")
         let start = app.buttons["provider-start-new"]
         if largeText {
             XCTAssertTrue(captureReadableProviderRow("provider-start-new", in: app,
@@ -277,14 +277,14 @@ final class CompanionProviderV2UITests: ReliableUITestCase {
             let explanation = app.staticTexts["provider-start-reason"]
             XCTAssertTrue(scrollTo(explanation, in: app, maxSwipes: 8))
             XCTAssertTrue(explanation.label.contains("does not separately support"))
-            captureProvider(app, "V2 Apply receipt with Start explicitly unsupported")
+            capture(app, "V2 Apply receipt with Start explicitly unsupported")
             return
         }
         XCTAssertTrue(start.isEnabled)
         tapVisibleProviderControl(start, in: app, slowNativePan: largeText)
         let confirm = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", "Start new session", "provider-start-new")).firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
-        captureProvider(app, "V2 explicit Start confirmation before cancellation")
+        capture(app, "V2 explicit Start confirmation before cancellation")
         if app.buttons["Cancel"].exists {
             XCTAssertTrue(app.buttons["Cancel"].isHittable); app.buttons["Cancel"].tap()
         } else {
@@ -295,7 +295,7 @@ final class CompanionProviderV2UITests: ReliableUITestCase {
         XCTAssertTrue(app.navigationBars["Provider"].exists)
         XCTAssertEqual(app.navigationBars["Provider"].buttons.firstMatch.label, "Juniper")
         XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "provider-v2-start-evidence").firstMatch.exists)
-        captureProvider(app, "V2 Cancel returns to same Juniper without a Start receipt")
+        capture(app, "V2 Cancel returns to same Juniper without a Start receipt")
         tapVisibleProviderControl(start, in: app, slowNativePan: largeText)
         XCTAssertTrue(confirm.waitForExistence(timeout: 5)); confirm.tap()
         if mode == "lost-start" {
@@ -308,7 +308,7 @@ final class CompanionProviderV2UITests: ReliableUITestCase {
                     containing: ["computer observed PTY creation", "This is not a provider handshake"], name: "V2 Large historical creation fully readable after confirmed Start"))
             } else { XCTAssertTrue(scrollTo(creation, in: app, maxSwipes: 12)) }
             XCTAssertTrue(creation.label.contains("computer observed PTY creation"))
-            captureProvider(app, "V2 held historical creation is not a current runtime claim")
+            capture(app, "V2 held historical creation is not a current runtime claim")
         }
     }
 
@@ -317,7 +317,7 @@ final class CompanionProviderV2UITests: ReliableUITestCase {
         XCTAssertTrue(scrollTo(review, in: app, maxSwipes: 12))
         XCTAssertTrue(review.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["provider-save"].isEnabled)
-        captureProvider(app, "V2 unresolved state and held review reached by native scrolling")
+        capture(app, "V2 unresolved state and held review reached by native scrolling")
         app.navigationBars["Provider"].buttons.firstMatch.tap()
         XCTAssertTrue(link.waitForExistence(timeout: 5))
         waitAndTap(link, until: app.navigationBars["Provider"], attempts: 1)
@@ -333,12 +333,7 @@ final class CompanionProviderV2UITests: ReliableUITestCase {
         XCTAssertTrue(scrollTo(saved, in: app, up: false, maxSwipes: 12)); XCTAssertTrue(saved.label.contains("Codex"))
         XCTAssertFalse(app.buttons["provider-save"].isEnabled)
         XCTAssertTrue(scrollTo(choice, in: app, maxSwipes: 12)); XCTAssertFalse(choice.isEnabled)
-        captureProvider(app, "V2 reopened unknown action stays locked after equal fresh state")
-    }
-
-    private func captureProvider(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
+        capture(app, "V2 reopened unknown action stays locked after equal fresh state")
     }
 
     /// A partially obscured Form row can be reported hittable and tap Back instead.

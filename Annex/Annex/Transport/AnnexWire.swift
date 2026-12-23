@@ -80,9 +80,13 @@ nonisolated public struct AnnexEnvelope: Codable, Sendable, Equatable {
         self.oldestAvailable = oldestAvailable; self.lastSeq = lastSeq; self.fromSeq = fromSeq
         self.toSeq = toSeq; self.count = count; self.epoch = epoch; self.tc = tc
     }
+    /// What a connection's events count from: a whole snapshot, or the first of the two tiers sent in its place.
+    public var isBaseline: Bool { type == "snapshot" || type == Self.tier1Type }
+    /// The two-tier snapshot's frames (`progressiveSnapshot` v1). See AnnexSync.swift.
+    public static let tier1Type = "snapshot:tier1", tier2Type = "snapshot:tier2"
     public var snapshotSequence: Int64? { lastSeq ?? payload?["lastSeq"]?.integer }
     public var snapshotTruncated: AnnexSnapshotTruncation? {
-        guard type == "snapshot", let value = payload?["snapshotTruncated"] else { return nil }
+        guard type == "snapshot" || type == Self.tier2Type, let value = payload?["snapshotTruncated"] else { return nil }
         return try? value.decode(AnnexSnapshotTruncation.self)
     }
     public var replayUpperBound: Int64? { toSeq ?? payload?["toSeq"]?.integer }
@@ -109,6 +113,8 @@ nonisolated public enum AnnexTransportEvent: Sendable, Equatable {
     case connection(AnnexConnectionState)
     case message(AnnexEnvelope)
     case resyncRequired(AnnexResyncReason)
+    /// The connection continued from an earlier one's last event, with everything missed since. No snapshot follows.
+    case resumed(AnnexResumption)
 }
 
 nonisolated public enum AnnexReadRoute: Sendable {
@@ -120,6 +126,8 @@ nonisolated public enum AnnexReadRoute: Sendable {
     case chat(agentID: String)
     case chatSessions(agentID: String)
     case chatHistory(agentID: String, sessionID: String?, beforeSeq: Int64?, limit: Int)
+    /// A chat's events after `afterSeq` (`chatDelta` v1), or its recent ones when the desktop can't continue from there.
+    case chatTail(agentID: String, sessionID: String, afterSeq: Int64, limit: Int)
     case agents(projectID: String)
     /// Every agent's live state in one read (`agentState` v1), for catching up after a reconnect.
     case agentState
@@ -224,8 +232,13 @@ nonisolated public enum AnnexVoiceRoute: Sendable, Equatable {
 nonisolated public protocol AnnexTransporting: Sendable {
     func events() async -> AsyncThrowingStream<AnnexTransportEvent, Error>
     func connect() async throws
+    /// As `connect()`, continuing from the last event the caller applied when the desktop can (`wsResume` v1). Nil, a
+    /// point from another desktop run and an older desktop all start from a snapshot, as `connect()` always does.
+    func connect(resumingFrom point: AnnexResumePoint?) async throws
     func disconnect() async
     func read(_ route: AnnexReadRoute) async throws -> AnnexJSON
+    /// One read sent with the ETag of an answer the caller still holds.
+    func read(_ route: AnnexReadRoute, ifNoneMatch etag: String?) async throws -> AnnexConditionalRead
     /// Content-only response bound, enforced by production IO while streaming, before JSON decoding.
     func read(_ route: AnnexReadRoute, maximumBytes: Int) async throws -> AnnexJSON
     func fullEvent(agentID: String, sessionID: String, sequence: Int64) async throws -> AnnexFullEvent
@@ -263,6 +276,19 @@ nonisolated public protocol AnnexTransporting: Sendable {
     /// Accepted window: a capability change that keeps the epoch, made between that pre-socket read and the first
     /// refresh, is missed by that refresh and shows on the next pass.
     func takeConnectCapabilities() async -> AnnexJSON?
+    /// Whether the open socket still answers, within `timeout`, even before its first snapshot. False when there is none
+    /// or it doesn't answer; one that doesn't answer is closed first, so its reconnect starts at once.
+    /// Silence before the first snapshot counts as alive: the answer may be waiting behind the snapshot's download.
+    func probeLiveness(timeout: Duration) async -> Bool
+    /// The phone's current network path. Offline pauses reconnecting; its return, or a move to another
+    /// interface, acts at once instead of waiting for a retry delay or a missed heartbeat.
+    func updateNetworkPath(_ path: AnnexNetworkPathSnapshot) async
+    /// The app is leaving the screen: asks the desktop to hold this phone's events and keep its session for `duration`
+    /// (the desktop's default when nil), even if the socket drops (`backgroundLease` v1). False when it wasn't asked.
+    @discardableResult func beginBackgroundLease(_ duration: Duration?) async -> Bool
+    /// The app is back and the socket may still be open: asks for the events held meanwhile, which arrive as `resumed`.
+    /// False when there is no open connection to continue; its reconnect catches up instead.
+    @discardableResult func resumeForeground() async -> Bool
 }
 
 nonisolated public extension AnnexTransporting {
@@ -284,6 +310,15 @@ nonisolated public extension AnnexTransporting {
     }
     func desktopClientInfo() async -> AnnexPeerClientInfo? { nil }
     func takeConnectCapabilities() async -> AnnexJSON? { nil }
+    /// Not known to be alive.
+    func probeLiveness(timeout: Duration) async -> Bool { false }
+    func updateNetworkPath(_ path: AnnexNetworkPathSnapshot) async {}
+    func connect(resumingFrom point: AnnexResumePoint?) async throws { try await connect() }
+    func read(_ route: AnnexReadRoute, ifNoneMatch etag: String?) async throws -> AnnexConditionalRead {
+        .init(value: try await read(route), etag: nil)
+    }
+    func beginBackgroundLease(_ duration: Duration?) async -> Bool { false }
+    func resumeForeground() async -> Bool { false }
     func fullEvent(agentID: String, sessionID: String, sequence: Int64) async throws -> AnnexFullEvent { throw AnnexTransportError.unsupportedCapability("fullEvents") }
     func agentBuffer(agentID: String) async throws -> AnnexAgentBuffer { throw AnnexTransportError.unsupportedCapability("agent-buffer") }
     func icon(kind: String, id: String, version: String, ifNoneMatch: String? = nil) async throws -> AnnexHTTPResponse { throw AnnexTransportError.unsupportedCapability("iconRefs") }
@@ -327,6 +362,13 @@ nonisolated enum AnnexVoiceHeartbeat {
 }
 
 nonisolated extension AnnexReadRoute {
+    /// Routes worth asking "has this changed?" about: read again on every reconnect or refresh, and small enough to keep.
+    var isConditional: Bool {
+        switch self {
+        case .capabilities, .network, .projects, .agents, .helperRouting, .agentSettings: true
+        default: false
+        }
+    }
     var workflowEpoch: String? {
         switch self {
         case .handoffs(_, _, let epoch), .handoffTargets(_, _, let epoch), .groupRoles(_, let epoch), .groupRoleOutcome(_, _, let epoch): epoch

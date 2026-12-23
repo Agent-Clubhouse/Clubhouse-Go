@@ -82,8 +82,9 @@ import ClubhouseTransport
     nonisolated deinit {
         // Keep owned subtrees alive until a real main-actor task, avoiding the iOS 26.0
         // isolated-deinit task-local runtime bug during UIKit's deferred root destruction.
-        Task { @MainActor [feedback, appTelemetry, feedbackPresenter, store, service, lifecycle, voice, groupCall, rootSettings, terminationCleanup] in
+        Task { @MainActor [feedback, appTelemetry, feedbackPresenter, store, service, lifecycle, voice, groupCall, rootSettings, networkPath, terminationCleanup] in
             terminationCleanup?()
+            networkPath.stop()
             rootSettings.stop()
             groupCall.shutdown()
             voice.shutdown()
@@ -108,6 +109,8 @@ import ClubhouseTransport
     let store: CompanionStore
     let registry: AnnexTransportRegistry
     let lifecycle: CompanionLifecycle
+    /// One monitor for every computer's connection; started with the runtime.
+    private let networkPath: any AnnexNetworkPathMonitoring
     let preferences: CompanionPreferences
     /// Narrowly observed root preferences (#1204); avoids unfiltered `@AppStorage` invalidations.
     let rootSettings: CompanionRootSettings
@@ -188,13 +191,21 @@ import ClubhouseTransport
     func acknowledgeNetworkError() { networkError = nil }
     private var started = false
     private var rediscovering: Set<String> = []
+    /// Hosts whose connection failed while only their saved routes were being tried: they need the nearby search too.
+    private var rediscoverNearby: Set<String> = []
+    /// Hosts that stalled while a search was already running, perhaps one frozen since the app was last open: their
+    /// saved routes are tried again on the current network.
+    private var retrySavedRoutes: Set<String> = []
     private var nextRediscovery: [String: Date] = [:]
     private var syncingNetworkRegistrations = false
     private var reapplyingDeferredNetworkSync = false
     private var deferredNetworkReapplyRequested = false
     private let isProtectedDataAvailable: @MainActor () -> Bool
 
-    init(registry: AnnexTransportRegistry = AnnexTransportRegistry(pairings: KeychainAnnexPairingStore()), persistsDrafts: Bool = true, voice: CompanionVoiceController? = nil, voiceAvailability: CompanionVoiceAvailability? = nil, terminationNotifications: NotificationCenter = .default, isProtectedDataAvailable: (@MainActor () -> Bool)? = nil, rootSettings: CompanionRootSettings? = nil) {
+    init(registry: AnnexTransportRegistry = AnnexTransportRegistry(pairings: KeychainAnnexPairingStore()), persistsDrafts: Bool = true, voice: CompanionVoiceController? = nil, voiceAvailability: CompanionVoiceAvailability? = nil, terminationNotifications: NotificationCenter = .default, isProtectedDataAvailable: (@MainActor () -> Bool)? = nil, rootSettings: CompanionRootSettings? = nil,
+         backgroundTasks: (any CompanionBackgroundTasking)? = nil, graceDuration: Duration = CompanionLifecycle.defaultGraceDuration,
+         lifecycleClock: AnnexClock = .live, networkPath: (any AnnexNetworkPathMonitoring)? = nil) {
+        self.networkPath = networkPath ?? CompanionSystemNetworkPath()
         self.terminationNotifications = terminationNotifications
         self.isProtectedDataAvailable = isProtectedDataAvailable ?? { UIApplication.shared.isProtectedDataAvailable }
         self.rootSettings = rootSettings ?? CompanionRootSettings(defaults: .standard)
@@ -243,14 +254,19 @@ import ClubhouseTransport
         #endif
         self.voiceAvailability = availability
         self.groupCall = Self.makeGroupCall(voice: self.voice, service: service, broker: liveBroker, availability: availability)
-        self.lifecycle = CompanionLifecycle(backgroundTasks: CompanionUIKitBackgroundTasks()) { active in
+        self.lifecycle = CompanionLifecycle(backgroundTasks: backgroundTasks ?? CompanionUIKitBackgroundTasks(),
+                                            graceDuration: graceDuration, clock: lifecycleClock, transition: { active in
             if active {
                 await service.resume()
                 // Only now can a computer be asked again (#1061). Cancelled: the app left before this finished.
                 if !Task.isCancelled { availability.foregrounded(enabledLocally: CompanionVoiceSetting.isEnabled) }
             }
-            else { await service.suspend() }
-        }
+            else {
+                // Inside the grace window the connections still answer, so availability stops only here.
+                availability.suspended()
+                await service.suspend()
+            }
+        }, onGraceStart: { service.beginGrace() }, onWakeFromGrace: { await service.returnFromGrace() })
         #if DEBUG
         if let testState {
             self.store = testState.store
@@ -436,10 +452,8 @@ import ClubhouseTransport
         if voice.keepsConnectionInBackground { backgroundDeferredForVoice = true }
         else { suspendConnections() }
     }
-    private func suspendConnections() {
-        voiceAvailability.suspended()
-        lifecycle.update(.background)
-    }
+    /// After the grace window. The feedback and telemetry pumps stop at once, on the scene phase.
+    private func suspendConnections() { lifecycle.update(.background) }
     func enterForeground() {
         isInBackground = false
         voice.sceneForegrounded()
@@ -459,6 +473,7 @@ import ClubhouseTransport
         #endif
         store.start()
         service.onUnreachable = { [weak self] hostID in Task { await self?.rediscover(hostID: hostID) } }
+        service.onConnectStalled = { [weak self] hostID in Task { await self?.rediscover(hostID: hostID, savedRoutesOnly: true) } }
         service.onRoutes = { [weak self] hostID, routes in
             guard let self else { return }
             Task { try? await self.registry.learnRoutes(hostID: hostID, routes.endpoints) }
@@ -482,12 +497,15 @@ import ClubhouseTransport
                 }
             } catch { self.networkError = CompanionLiveService.readableError(error) }
         }
-        service.prepareResume = { [weak self] in await self?.switchToAnsweringRoutes() ?? [] }
+        networkPath.onChange = { [weak service] path in service?.updateNetworkPath(path) }
+        networkPath.start()
+        service.prepareResume = { [weak self] in await self?.connectCommittedRoutes() ?? [] }
         // An interrupted re-apply, or a sync kept while its computer was busy, retries without
         // waiting for the next unlock or foreground.
         await registry.setDeferredNetworkRetryHandler { [weak self] in
             Task { @MainActor [weak self] in self?.scheduleDeferredNetworkReapply() }
         }
+        await registry.setPhoneLockedCheck { [weak self] in await self?.shouldDeferLockedNetworkSync ?? false }
         defer { isRestoring = false }
         // Captured before the registry is read: a re-pair during the restore makes these registrations stale.
         let restoreSnapshot = service.pairingSnapshot()
@@ -503,14 +521,15 @@ import ClubhouseTransport
             #if DEBUG
             launchKeychainDiagnostic?.restored()
             #endif
-            // Each computer probes its routes and connects on its own: one slow or unreachable computer no longer
-            // holds up the ones after it (#1097). Each registers against the snapshot taken before the registry read,
-            // so a re-pair during the restore still makes its registration stale.
+            // Each computer connects on its own, straight to its saved address: one slow or unreachable computer doesn't
+            // hold up the others (#1097), and only one that doesn't answer soon has its other routes probed. Each
+            // registers against the snapshot taken before the registry read, so a re-pair during the restore still
+            // makes its registration stale.
             await withTaskGroup(of: Void.self) { group in
                 for registration in restored {
                     group.addTask { @MainActor [weak self] in
                         guard let self else { return }
-                        await self.service.register(await self.answeringRoute(for: registration), observedBefore: restoreSnapshot)
+                        await self.service.register(registration, observedBefore: restoreSnapshot, watchesForStall: true)
                     }
                 }
             }
@@ -552,9 +571,11 @@ import ClubhouseTransport
             }
         }
     }
-    /// The desktop at the first of its saved routes that answers with its pinned certificate, so opening
-    /// the app away from home goes straight to Tailscale instead of waiting out the home address.
-    private func answeringRoute(for registration: AnnexTransportRegistry.Registration) async -> AnnexTransportRegistry.Registration {
+    /// The desktop at the first of its saved routes that answers with its pinned certificate, so away from home it
+    /// moves to Tailscale instead of waiting out the home address. `shouldMove` is asked once a better route has
+    /// answered, right before the move is saved: the current one may have connected meanwhile.
+    private func answeringRoute(for registration: AnnexTransportRegistry.Registration, grace: Duration = .milliseconds(300),
+                                shouldMove: @MainActor () -> Bool = { true }) async -> AnnexTransportRegistry.Registration {
         let routes = await registry.routes(for: registration.host.hostID)
         #if DEBUG
         let probe = CompanionSceneTestSupport.probeRoute ?? { try await AnnexTrustProbe.inspect(endpoint: $0) }
@@ -562,11 +583,24 @@ import ClubhouseTransport
         let probe: @Sendable (AnnexEndpoint) async throws -> AnnexCertificatePin = { try await AnnexTrustProbe.inspect(endpoint: $0) }
         #endif
         guard !Task.isCancelled, routes.count > 1,
-              let best = await AnnexRediscovery.firstAnswering(registration.host, routes: routes, probe: probe),
-              !Task.isCancelled, !best.sameAddress(as: registration.host.endpoint) else { return registration }
+              let best = await AnnexRediscovery.firstAnswering(registration.host, routes: routes, grace: grace, probe: probe),
+              !Task.isCancelled, !best.sameAddress(as: registration.host.endpoint), shouldMove() else { return registration }
         return (try? await registry.relocate(hostID: registration.host.hostID, to: best)) ?? registration
     }
-    /// Back in the foreground, maybe on another network: move each desktop to a route that answers.
+    /// Back in the foreground. A move cut short by backgrounding may have saved its new route without connecting it, and
+    /// has retired the transport still installed here: those computers connect on the saved route. This asks only the
+    /// registry, never a computer, so the rest reconnect right away; a route that doesn't answer is replaced per host.
+    private func connectCommittedRoutes() async -> Set<String> {
+        guard !isRestoring else { return [] }
+        let snapshot = service.pairingSnapshot()
+        let committed = await registry.all().filter { !service.hasRegistration($0) && !service.isPairing(hostID: $0.host.hostID) }
+        guard !Task.isCancelled else { return [] }
+        for registration in committed {
+            Task { [service] in await service.register(registration, observedBefore: snapshot, watchesForStall: true) }
+        }
+        return Set(committed.map { $0.host.hostID })
+    }
+    /// Moves every desktop to a route that answers, waiting for all of them. Foregrounding doesn't: see `resume()`.
     // The optional resolver is call-scoped for deterministic route-race tests; production
     // uses the existing pinned route probe and never stores an injected callback.
     func switchToAnsweringRoutes(resolveRoute: (@MainActor (AnnexTransportRegistry.Registration) async -> AnnexTransportRegistry.Registration)? = nil) async -> Set<String> {
@@ -676,18 +710,40 @@ import ClubhouseTransport
             throw error
         }
     }
+    /// Moves one host that is still waiting for its route to another saved route that answers. False when none is better.
+    private func moveToSavedRoute(hostID: String, grace: Duration) async -> Bool {
+        // Captured before the registry is read: a re-pair while routes are probed makes this registration stale.
+        let snapshot = service.pairingSnapshot()
+        guard let registration = await registry.all().first(where: { $0.host.hostID == hostID }) else { return false }
+        let moved = await answeringRoute(for: registration, grace: grace) {
+            service.awaitsRoute(hostID: hostID) && service.isCurrent(snapshot, hostID: hostID)
+        }
+        guard !moved.host.endpoint.sameAddress(as: registration.host.endpoint) else { return false }
+        if !service.hasRegistration(moved) { await service.register(moved, observedBefore: snapshot) }
+        return true
+    }
     /// A paired desktop stopped answering at its saved address, e.g. the Mac was renamed on the network.
     /// Look for it nearby for a few seconds, at most once a minute; it moves only to an address that
-    /// serves the certificate pinned at pairing.
-    private func rediscover(hostID: String) async {
-        guard !rediscovering.contains(hostID),
-              let registration = await registry.all().first(where: { $0.host.hostID == hostID }) else { return }
-        let host = registration.host
+    /// serves the certificate pinned at pairing. `savedRoutesOnly` is for a connection that is merely slow to answer:
+    /// it tries the known routes and leaves the attempt running if none is better.
+    private func rediscover(hostID: String, savedRoutesOnly: Bool = false) async {
+        guard !rediscovering.contains(hostID) else {
+            if savedRoutesOnly { retrySavedRoutes.insert(hostID) } else { rediscoverNearby.insert(hostID) }
+            return
+        }
         rediscovering.insert(hostID)
-        defer { rediscovering.remove(hostID) }
-        // Known routes first (Tailscale away from home): fast, and works off the local network.
-        let moved = await answeringRoute(for: registration)
-        if !moved.host.endpoint.sameAddress(as: host.endpoint) { await service.register(moved); return }
+        defer {
+            rediscovering.remove(hostID)
+            rediscoverNearby.remove(hostID)
+            if retrySavedRoutes.remove(hostID) != nil, service.awaitsRoute(hostID: hostID) {
+                Task { [weak self] in await self?.rediscover(hostID: hostID, savedRoutesOnly: true) }
+            }
+        }
+        // Known routes first (Tailscale away from home): fast, and works off the local network. A stalled route has
+        // already had its head start, so the others wait less for it.
+        if await moveToSavedRoute(hostID: hostID, grace: .milliseconds(savedRoutesOnly ? 100 : 300)) { return }
+        guard !savedRoutesOnly || rediscoverNearby.contains(hostID),
+              let host = await registry.all().first(where: { $0.host.hostID == hostID })?.host else { return }
         guard Date() >= nextRediscovery[hostID, default: .distantPast] else { return }
         defer { nextRediscovery[hostID] = Date().addingTimeInterval(60) }
         let discovery = AnnexDiscovery()
@@ -696,6 +752,7 @@ import ClubhouseTransport
         var tried: Set<AnnexEndpoint> = []
         for _ in 0..<16 {
             try? await Task.sleep(for: .milliseconds(500)) // poll: moving to AnnexDiscovery.states() changes the window (#854)
+            if retrySavedRoutes.remove(hostID) != nil, await moveToSavedRoute(hostID: hostID, grace: .milliseconds(100)) { return }
             let fresh = discovery.discovered.filter { !tried.contains($0.endpoint) }
             tried.formUnion(fresh.map(\.endpoint))
             guard !fresh.isEmpty, let endpoint = await AnnexRediscovery.locate(host, in: fresh, probe: {

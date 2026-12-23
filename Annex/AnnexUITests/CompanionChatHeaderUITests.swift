@@ -1,10 +1,6 @@
 import XCTest
 
 @MainActor final class CompanionChatHeaderUITests: ReliableUITestCase {
-    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
-
     private func openRiver(_ app: XCUIApplication) {
         let row = element(app, "agent-preview-studio-river")
         XCTAssertTrue(scrollUntilExists(row, in: app) && scrollTo(row, in: app))

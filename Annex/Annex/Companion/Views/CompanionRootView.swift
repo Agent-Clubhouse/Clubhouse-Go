@@ -1298,11 +1298,14 @@ struct CompanionHomeView: View {
         let working = Text(counts.workingLabel).foregroundColor(Color(palette.secondaryLabel))
         let attention = Text(counts.attentionLabel).foregroundColor(Color(palette.secondaryLabel))
         let separator = dynamicTypeSize.isAccessibilitySize ? "\n" : " · "
-        let status = Text("\(workingDot) \(working)\(separator)\(attentionDot) \(attention)")
+        let live = Text("\(workingDot) \(working)\(separator)\(attentionDot) \(attention)")
+        let quietDot = Text("●").font(.caption2).foregroundColor(Color(palette.secondaryLabel))
+        let status = counts.isFreshening
+            ? Text("\(live)\(separator)\(quietDot) \(Text(CompanionHomeSummary.fresheningLabel).foregroundColor(Color(palette.secondaryLabel)))") : live
         let text = connection.map {
             Text("\(status)\n\(Text($0).foregroundColor(Color(palette.secondaryLabel)))")
         } ?? status
-        return text.font(.subheadline).accessibilityLabel(([counts.workingLabel, counts.attentionLabel] + [connection].compactMap { $0 }).joined(separator: ", "))
+        return text.font(.subheadline).accessibilityLabel(([counts.workingLabel, counts.attentionLabel] + [counts.isFreshening ? CompanionHomeSummary.fresheningLabel : nil, connection].compactMap { $0 }).joined(separator: ", "))
     }
 
     @ViewBuilder private var needsYou: some View {
@@ -1457,11 +1460,11 @@ struct CompanionHomeView: View {
                 CompanionHomeLinkedProjectRows(group: group, quiet: linkedQuiet(entry),
                     preferences: preferences, parentLines: parentLines, onDismissFinished: dismissFinished,
                     onClearFinished: clearFinished, canOpenFinished: { renderHasAgent($0) })
-                ForEach(entry.members.filter { !$0.host.connection.canOperate }) { member in
+                ForEach(entry.members.filter { !$0.host.showsCurrentWork }) { member in
                     offlineMember(entry, member)
                 }
-            } else if entry.host.connection.canOperate {
-                projectRows(tree: group.tree, projectID: projectID, target: entry.id, parentLines: parentLines)
+            } else if entry.host.showsCurrentWork {
+                projectRows(tree: group.tree, projectID: projectID, target: entry.id, isLoaded: entry.host.hasLoadedCatalog, parentLines: parentLines)
             } else if Self.keepsOfflineCatalog(entry.host), let member = entry.members.first {
                 offlineMember(entry, member)
             } else {
@@ -1606,7 +1609,7 @@ struct CompanionHomeView: View {
         }
     }
 
-    @ViewBuilder private func projectRows(tree: CompanionAgentTree, projectID: String, target: CompanionProjectTarget,
+    @ViewBuilder private func projectRows(tree: CompanionAgentTree, projectID: String, target: CompanionProjectTarget, isLoaded: Bool,
                                           parentLines: [CompanionTarget: String]) -> some View {
         let runs = renderFinished(target)
         CompanionAgentTreeRows(tree: tree, rows: tree.active, preferences: preferences, parentLines: parentLines)
@@ -1615,7 +1618,7 @@ struct CompanionHomeView: View {
                                    onDismissFinished: dismissFinished,
                                    onClearFinished: { clearFinished(target) },
                                    canOpenFinished: { renderHasAgent($0) })
-        if tree.all.isEmpty && runs.isEmpty {
+        if tree.all.isEmpty && runs.isEmpty && isLoaded {
             Text("No agents yet").foregroundStyle(Color(palette.secondaryLabel))
                 .listRowBackground(CompanionCardBackground())
         }
@@ -2122,7 +2125,8 @@ struct CompanionNeedsYouView: View {
     }
 
     private func connectionSummary(in hosts: [CompanionHost]) -> String? {
-        let unavailable = hosts.filter { !$0.connection.canOperate }
+        let unavailable = hosts.filter { !$0.showsCurrentWork }
+        if unavailable.isEmpty, hosts.contains(where: \.isFreshening) { return CompanionHomeSummary.fresheningLabel }
         if unavailable.count == 1 {
             let host = unavailable[0]
             return "\(host.name) \(host.connection.label.lowercased())"
@@ -2716,12 +2720,12 @@ struct CompanionSearchView: View {
     private func agentRow(_ agent: CompanionAgent, parentLine: String?, identifier: String) -> some View {
         let host = store.host(for: agent.id)
         return NavigationLink(value: agent.id) {
-            CompanionAgentListRow(agent: agent, hostTag: host?.connection.canOperate == false ? "Offline" : (store.hosts.count > 1 ? host?.name : nil),
+            CompanionAgentListRow(agent: agent, hostTag: host?.showsCurrentWork == false ? "Offline" : (store.hosts.count > 1 ? host?.name : nil),
                                   detail: store.projectName(for: agent.id), parentLine: parentLine)
         }
         .accessibilityIdentifier(identifier)
         .modifier(CompanionAgentMenu(target: agent.id))
-        .opacity(host?.connection.canOperate == false ? 0.5 : 1)
+        .opacity(host?.showsCurrentWork == false ? 0.5 : 1)
         .listRowBackground(CompanionCardBackground())
     }
 }

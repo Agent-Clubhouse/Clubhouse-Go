@@ -284,15 +284,17 @@ nonisolated private final class URLSessionAnnexWebSocket: AnnexWebSocket, Sendab
         do { try await task.send(.string(text)) }
         catch { throw delegate.connectionFailure.classify(error) }
     }
-    func ping() async throws {
+    func ping() async throws { try await ping(timeout: .seconds(10), closesUnanswered: true) }
+    func ping(timeout: Duration) async throws { try await ping(timeout: timeout, closesUnanswered: false) }
+    private func ping(timeout: Duration, closesUnanswered: Bool) async throws {
         // Counted, not one span per ping: only failed or slow pings reach the ring.
         return try await telemetry.measureRoutine(.ping, slowMs: Self.slowPingMs) {
             let completion = AnnexPingCompletion()
             let deadline = Task { [clock] in
                 do {
-                    try await clock.sleep(.seconds(10))
+                    try await clock.sleep(timeout)
                     completion.resolve(.failure(URLError(.timedOut)))
-                    close()
+                    if closesUnanswered { close() }
                 } catch { }
             }
             defer { deadline.cancel() }
@@ -306,7 +308,7 @@ nonisolated private final class URLSessionAnnexWebSocket: AnnexWebSocket, Sendab
                     }
                 } onCancel: {
                     completion.resolve(.failure(CancellationError()))
-                    close()
+                    if closesUnanswered { close() }
                 }
             } catch {
                 throw delegate.connectionFailure.classify(error)

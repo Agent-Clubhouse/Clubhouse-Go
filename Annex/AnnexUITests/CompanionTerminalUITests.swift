@@ -5,17 +5,6 @@ import UIKit
 /// `stty size`. Nothing reaches a desktop.
 @MainActor
 final class CompanionTerminalUITests: ReliableUITestCase {
-    private func element(_ app: XCUIApplication, _ identifier: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: identifier).firstMatch
-    }
-
-    private func screenshot(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
-
     /// Waits for the terminal's text to contain `text`.
     @discardableResult
     private func waitForOutput(_ output: XCUIElement, containing text: String, timeout: TimeInterval = 10,
@@ -41,7 +30,7 @@ final class CompanionTerminalUITests: ReliableUITestCase {
         waitForOutput(output, containing: "clubhouse %")
         element(app, "terminal-keyboard").tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
-        screenshot(app, "Terminal Done contrast")
+        capture(app, "Terminal Done contrast")
         try app.performAccessibilityAudit(for: .contrast) { issue in
             // Audit the reported navigation control, not selectable ANSI output.
             guard let element = issue.element else { return false }
@@ -63,7 +52,7 @@ final class CompanionTerminalUITests: ReliableUITestCase {
         XCTAssertGreaterThanOrEqual(close.frame.width, 44)
         XCTAssertGreaterThanOrEqual(close.frame.height, 44)
         if ProcessInfo.processInfo.environment["CLUBHOUSE_CAPTURE_SHEET_CHROME"] == "1" {
-            screenshot(app, "Private custom terminal Close contrast")
+            capture(app, "Private custom terminal Close contrast")
         }
         try app.performAccessibilityAudit(for: .contrast) { issue in
             guard let element = issue.element else { return false }
@@ -83,7 +72,7 @@ final class CompanionTerminalUITests: ReliableUITestCase {
         let start = output.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
         let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.92))
         start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
-        screenshot(app, "Terminal swipe-down keyboard dismissal")
+        capture(app, "Terminal swipe-down keyboard dismissal")
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "Dragging terminal output dismisses its input keyboard")
         output.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
@@ -126,7 +115,7 @@ final class CompanionTerminalUITests: ReliableUITestCase {
         app.typeText("\n")
         waitForOutput(output, containing: "command not found: ~|")
 
-        screenshot(app, "Project terminal")
+        capture(app, "Project terminal")
 
         // Long-pressing selects the output for copying.
         output.press(forDuration: 1.2)
@@ -165,7 +154,7 @@ final class CompanionTerminalUITests: ReliableUITestCase {
         waitForOutput(output, containing: "Paste code here")
         let links = element(app, "terminal-links")
         XCTAssertTrue(links.waitForExistence(timeout: 5), "A shown link adds the Links action")
-        screenshot(app, "Terminal with Links action")
+        capture(app, "Terminal with Links action")
         links.tap()
         let open = element(app, "terminal-link-open-0")
         XCTAssertTrue(open.waitForExistence(timeout: 5), "Links offers Open for the address")
@@ -173,7 +162,7 @@ final class CompanionTerminalUITests: ReliableUITestCase {
         let shown = element(app, "terminal-link-text-0")
         XCTAssertTrue((shown.label).hasPrefix("https://claude.example.test/oauth/authorize?code=true&client_id=SYNTH"), "The address is shown as printed: \(shown.label)")
         XCTAssertTrue(shown.label.hasSuffix("SYNTHCHALLENGE0123456789abcdefghijklmnopqrs"), "The whole wrapped address is listed")
-        screenshot(app, "Links sheet")
+        capture(app, "Links sheet")
         open.tap()
         // The in-app browser covers the app; the page itself can't load an invented address, and that's fine.
         // Safari's own bar and Done button (identifier "Close"); the terminal's Done is a different control.
@@ -182,7 +171,7 @@ final class CompanionTerminalUITests: ReliableUITestCase {
         XCTAssertTrue(done.waitForExistence(timeout: 5), "The in-app browser has its Done button")
         XCTAssertEqual(app.state, .runningForeground, "The app stays in the foreground")
         XCTAssertFalse(element(app, "terminal-output").isHittable, "The browser covers the terminal")
-        screenshot(app, "In-app browser")
+        capture(app, "In-app browser")
         done.tap()
         XCTAssertTrue(output.waitForExistence(timeout: 10), "Dismissing the browser returns to the terminal")
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), "The keyboard comes back with the terminal")
@@ -193,7 +182,7 @@ final class CompanionTerminalUITests: ReliableUITestCase {
         app.typeText("echo SYNTH-CODE-1234\n")
         waitForOutput(output, containing: "\nSYNTH-CODE-1234\n")
         XCTAssertFalse((output.value as? String ?? "").contains("new shell"), "No new shell was started")
-        screenshot(app, "Back in the same shell")
+        capture(app, "Back in the same shell")
     }
 
     func testPasteButtonSendsBytesWithKeyboardShownAndHidden() {
@@ -205,14 +194,14 @@ final class CompanionTerminalUITests: ReliableUITestCase {
         let paste = element(app, "terminal-paste")
         XCTAssertTrue(waitFor(paste, NSPredicate(format: "enabled == true"), timeout: 5))
         XCTAssertTrue(paste.isHittable)
-        screenshot(app, "Paste enabled with keyboard")
+        capture(app, "Paste enabled with keyboard")
         paste.tap()
         waitForOutput(output, containing: "INPUT_BYTES=410d420d43")
         element(app, "terminal-keyboard").tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
         UIPasteboard.general.string = "D\nE"
         XCTAssertTrue(paste.isEnabled && paste.isHittable)
-        screenshot(app, "Paste enabled without keyboard")
+        capture(app, "Paste enabled without keyboard")
         paste.tap()
         waitForOutput(output, containing: "INPUT_BYTES=440d45")
         XCTAssertFalse(app.alerts.firstMatch.exists, "System Paste must not ask for clipboard permission")
@@ -224,7 +213,7 @@ final class CompanionTerminalUITests: ReliableUITestCase {
         waitForOutput(output, containing: "clubhouse %")
         UIPasteboard.general.string = "menu\npaste"
         output.press(forDuration: 1.2)
-        screenshot(app, "Terminal long press")
+        capture(app, "Terminal long press")
         let paste = app.menuItems["Paste"]
         XCTAssertTrue(paste.waitForExistence(timeout: 5), "Long-pressing terminal output offers Paste")
         XCTAssertEqual(app.menuItems.matching(identifier: "Paste").count, 1)
@@ -242,7 +231,7 @@ final class CompanionTerminalUITests: ReliableUITestCase {
         let status = element(app, "terminal-status")
         XCTAssertTrue(status.waitForExistence(timeout: 5))
         XCTAssertTrue(status.label.contains("Some text may already have been sent"))
-        screenshot(app, "Refused paste explains partial input")
+        capture(app, "Refused paste explains partial input")
         XCTAssertTrue(element(app, "terminal-paste").isEnabled)
         app.buttons["Dismiss"].tap()
         UIPasteboard.general.string = "fresh"
@@ -269,7 +258,7 @@ final class CompanionTerminalUITests: ReliableUITestCase {
             return sizes.count >= 2 && sizes[0] != sizes[1]
         }, timeout: 10)
         XCTAssertTrue(changed, "Rotating resizes the shell; before: \(portrait), after: \(String(describing: output.value))")
-        screenshot(app, "Terminal in landscape")
+        capture(app, "Terminal in landscape")
     }
 
     func testAgentMenusOpenItsShellAndATerminalAgentShowsItsOwnTerminal() {
@@ -294,7 +283,7 @@ final class CompanionTerminalUITests: ReliableUITestCase {
         waitForOutput(output, containing: "Welcome to Claude Code")
         XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "runs in a terminal on your desktop")).firstMatch.exists)
         XCTAssertTrue(element(app, "terminal-key-interrupt").exists, "The agent's terminal takes input")
-        screenshot(app, "Terminal agent")
+        capture(app, "Terminal agent")
 
         // The chat ⋯ menu opens a shell in the agent's worktree.
         let actions = app.navigationBars.buttons["Conversation actions"]

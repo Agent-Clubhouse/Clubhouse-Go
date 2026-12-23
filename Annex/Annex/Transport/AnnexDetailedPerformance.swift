@@ -14,12 +14,12 @@ nonisolated public struct AnnexDetailedPerformanceRecord: Codable, Sendable {
         case snapshot, chatEvent, status, catalog, grant, network, other
         public init(wireKind: String) {
             self = switch wireKind {
-            case "snapshot": .snapshot
+            case "snapshot", "snapshot:tier1", "snapshot:tier2": .snapshot
             case "chat:event": .chatEvent
             case "agent:status", "agent:completed": .status
-            case "agent:spawned", "agent:deleted", "project-links:changed", "dispatcher:changed": .catalog
+            case "agent:spawned", "agent:deleted", "project-links:changed", "dispatcher:changed", "agent:updated", "project:updated": .catalog
             case "permission:request", "permission:response": .grant
-            case "network:changed": .network
+            case "network:changed", "network:updated": .network
             default: .other
             }
         }

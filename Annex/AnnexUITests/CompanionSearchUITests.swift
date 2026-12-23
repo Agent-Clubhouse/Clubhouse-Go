@@ -1,17 +1,6 @@
 import XCTest
 
 @MainActor final class CompanionSearchUITests: ReliableUITestCase {
-    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
-
-    private func screenshot(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
-
     private func openSearch(_ extra: [String] = []) -> XCUIApplication {
         let app = launchApp(["--companion-preview", "--companion-preview-start-agents"] + extra, attempts: 1)
         XCTAssertTrue(app.navigationBars["Search"].waitForExistence(timeout: 15), "Legacy Agents restoration lands in Search")
@@ -62,7 +51,7 @@ import XCTest
         XCTAssertTrue(river.waitForExistence(timeout: 5) && cedar.exists && maple.exists)
         XCTAssertLessThan(river.frame.minY, cedar.frame.minY)
         XCTAssertLessThan(cedar.frame.minY, maple.frame.minY)
-        screenshot(app, "Recent agents restored newest first")
+        capture(app, "Recent agents restored newest first")
     }
 
     func testTypingStillFindsAgentNamesTasksAndProjects() {
@@ -91,7 +80,7 @@ import XCTest
         XCTAssertTrue(create.exists && create.isHittable)
         XCTAssertGreaterThanOrEqual(create.frame.height, 44)
         XCTAssertTrue(app.buttons["project-terminal"].exists)
-        screenshot(app, "Search project uses the full project page")
+        capture(app, "Search project uses the full project page")
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(app.navigationBars["Search"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.searchFields.firstMatch.value as? String, "Website")
@@ -109,7 +98,7 @@ import XCTest
         XCTAssertTrue(element(app, "desktop-chip-host-preview-laptop").exists)
         XCTAssertTrue(app.buttons["project-new-agent"].exists)
         XCTAssertTrue(element(app, "agent-preview-studio-river").exists)
-        screenshot(app, "Search linked project includes both desktop scopes")
+        capture(app, "Search linked project includes both desktop scopes")
     }
 
     func testSearchAppearanceMatrix() {
@@ -124,7 +113,7 @@ import XCTest
             let app = openSearch(["--companion-preview-search-recents"] + flags)
             XCTAssertTrue(element(app, "search-recent-preview-studio-cedar").waitForExistence(timeout: 5))
             XCTAssertTrue(app.buttons["All"].isHittable)
-            screenshot(app, "Search \(name) resting")
+            capture(app, "Search \(name) resting")
             app.terminate()
         }
     }

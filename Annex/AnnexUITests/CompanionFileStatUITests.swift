@@ -40,8 +40,4 @@ import XCTest
         XCTAssertTrue(app.textViews.matching(NSPredicate(format: "identifier == %@ AND value BEGINSWITH %@",
                                                          "companion-file-source", "Synthetic scratch preview")).firstMatch.waitForExistence(timeout: 5))
     }
-    private func capture(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
-    }
 }

@@ -14,7 +14,7 @@ import Testing
 
     @Test func tableCopiesAsMarkdownThatParsesBackToTheSameTable() throws {
         guard case .table(let table) = CompanionMarkdown.parse(source).blocks.first else { Issue.record("Expected a table"); return }
-        let preview = try #require(CompanionMarkdownBlockPreview(CompanionMarkdownBlockPreview.Content.table(table)))
+        let preview = CompanionMarkdownBlockPreview(CompanionMarkdownBlockPreview.Content.table(table))
         #expect(preview.title == "Table")
         #expect(preview.copyTitle == "Copy table")
         #expect(preview.copyText.contains("**Desktop**"), "Inline styles survive the copy")

@@ -328,7 +328,7 @@ extension Binding where Value == CompanionFeedbackSettingsCapture? {
     private(set) static var fixtureInitialScreenshotSHA: String?
     static func recordFixtureScreenshot(_ png: Data?) {
         guard ProcessInfo.processInfo.arguments.contains("--framebriar-wire-ui-testing") else { return }
-        fixtureInitialScreenshotSHA = png.map { SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() }
+        fixtureInitialScreenshotSHA = png.map { SHA256.hash(data: $0).lowercaseHex }
     }
     private static weak var lastFrozenImage: CGImage?
     private static var deferredPNGEncodes = 0

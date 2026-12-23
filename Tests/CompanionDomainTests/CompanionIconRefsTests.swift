@@ -11,7 +11,7 @@ import Testing
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let store = CompanionIconStore(directory: root)
-        let initial = AnnexEnvelope(type: "snapshot", payload: try #require(ContractFixtures.json("snapshot-icon-refs.json")["value"]))
+        let initial = AnnexEnvelope(type: "snapshot", payload: try ContractFixtures.json("snapshot-icon-refs.json")["value"])
         var catalog = await CompanionIconCatalog().applyingSnapshot(initial, host: "host", store: store)
         #expect(catalog.agents.count == 2 && catalog.projects.count == 1)
         let before = catalog
@@ -204,7 +204,8 @@ extension CompanionIconRefsTests {
         await store.setFetcher(for: "host") { _, _ in .init(status: 200, contentType: "image/png", data: payload, version: version) }
         #expect(await store.image(for: key, points: 32) != nil)
         fields["width"] = .integer(2)
-        key.metadata = try #require(CompanionIconMetadata(.object(fields)))
+        let twoWide = try #require(CompanionIconMetadata(.object(fields)))
+        key.metadata = twoWide
         await store.setReferences([key], for: "host")
         #expect(await store.image(for: key, points: 32) == nil)
         fields["width"] = .integer(256); fields["height"] = .integer(256)

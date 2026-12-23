@@ -1,6 +1,5 @@
 import SwiftUI
 import AVKit
-import ImageIO
 import PDFKit
 import WebKit
 import UniformTypeIdentifiers
@@ -934,7 +933,7 @@ private struct CompanionContentPage: View {
                 .frame(maxHeight: content.kind == "audio" ? 160 : .infinity)
                 .accessibilityIdentifier("companion-media-player")
             Text("Playback starts only when you press Play.").font(.caption).foregroundStyle(.secondary)
-        } else {
+        } else if !loading {
             Text("This format cannot be previewed on this device. Open it on your computer.")
         }
     }
@@ -1035,7 +1034,11 @@ private struct CompanionContentPage: View {
             // down here blanked the player and rebuilt it at 0, paused, with a re-fetch (#1032).
             // Mounted-player dismantle explicitly clears matching playback; the owner's deinit is a fallback.
             guard player == nil else { return }
-            loadID = UUID(); loadedSource = nil; pdf = nil; clearPlayback()
+            // A read or decode still running ends stale, so the page must be free to load again when it returns.
+            // What it already set goes too: a picture still being decoded would read as a format this device can't
+            // show. A finished page keeps its content, because a folder's links are what show the page pushed from it.
+            if loading { content = nil }
+            loadID = UUID(); loading = false; loadedSource = nil; pdf = nil; clearPlayback()
         }
     }
 
@@ -1056,7 +1059,7 @@ private struct CompanionContentPage: View {
         let id = UUID(); loadID = id
         loading = true; error = nil; linkError = nil; content = nil; image = nil; pdf = nil; loadedSource = nil; clearPlayback()
         saving = false; saveArtifact = nil; shareArtifact = nil; exportError = nil
-        defer { loading = false }
+        defer { if loadID == id { loading = false } }
         var ownFile: URL?
         do {
             let value = switch source {
@@ -1069,15 +1072,10 @@ private struct CompanionContentPage: View {
             await loaded(value)
             guard !Task.isCancelled, loadID == id else { return }
             if value.kind == "image", value.mimeType != "image/svg+xml", let bytes = value.bytes {
-                guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),
-                      let bitmap = CompanionImageThumbnail.downsampled(source, maxPixelSize: 2048) else { throw CompanionServiceError.unavailable("The image cannot be decoded safely.") }
-                // Animated GIFs keep their frames (#1031), within CompanionAnimatedImage's memory bound, decoded off the main actor.
-                var animated: UIImage?
-                if CompanionAnimatedImage.isAnimated(bytes) {
-                    animated = await Task.detached(priority: .userInitiated) { CompanionAnimatedImage.decode(bytes, maxPixelSize: 2048) }.value
-                }
+                let decoded = await Task.detached(priority: .userInitiated) { CompanionImageThumbnail.decode(bytes, maxPixelSize: 2048) }.value
                 guard !Task.isCancelled, loadID == id else { return }
-                image = animated ?? CompanionAnimatedImage.still(bitmap, from: bytes)
+                guard let decoded else { throw CompanionServiceError.unavailable("The image cannot be decoded safely.") }
+                image = decoded
             } else if value.kind == "pdf" {
                 pdf = try CompanionPDFPreview.document(for: value)
             } else if ["audio", "video"].contains(value.kind) {

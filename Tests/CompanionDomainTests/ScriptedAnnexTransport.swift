@@ -163,6 +163,43 @@ actor ScriptedAnnexTransport: AnnexTransporting {
         emit(.connection(.connected))
         if let make = snapshotOnConnect { emit(.message(make())) }
     }
+    // Resume and lease.
+    private(set) var resumePoints: [AnnexResumePoint?] = []
+    /// What the next connect that names a point answers with, instead of a snapshot.
+    private var resumptions: [AnnexResumption] = []
+    func resumeNextConnect(_ resumption: AnnexResumption) { resumptions.append(resumption) }
+    func connect(resumingFrom point: AnnexResumePoint?) async throws {
+        resumePoints.append(point)
+        guard point != nil, !resumptions.isEmpty else { return try await connect() }
+        connectCount += 1
+        if provideConnectCapabilities { pendingConnectCaps = capabilitiesDocument }
+        emit(.connection(.connecting))
+        emit(.resumed(resumptions.removeFirst()))
+        emit(.connection(.connected))
+    }
+    private(set) var leases: [Duration?] = []
+    private(set) var foregrounds = 0
+    private var answersProbes = false
+    func setAnswersProbes(_ value: Bool) { answersProbes = value }
+    func probeLiveness(timeout: Duration) async -> Bool { answersProbes }
+    func beginBackgroundLease(_ duration: Duration?) async -> Bool { leases.append(duration); await holdStep("lease"); return true }
+    func resumeForeground() async -> Bool { foregrounds += 1; return true }
+
+    /// Conditional reads: answers queued per route come first, then the route's plain answer with no ETag.
+    private var conditional: [String: [AnnexConditionalRead]] = [:]
+    private(set) var validators: [String?] = []
+    func enqueueRead(_ route: String, _ value: AnnexJSON?, etag: String? = nil) { conditional[route, default: []].append(.init(value: value, etag: etag)) }
+    func discardReads(_ route: String) { conditional[route] = nil }
+    func read(_ route: AnnexReadRoute, ifNoneMatch etag: String?) async throws -> AnnexConditionalRead {
+        let name = Self.key(route)
+        validators.append(etag)
+        guard conditional[name]?.isEmpty == false else { return .init(value: try await read(route), etag: nil) }
+        readRoutes.append(.init(route))
+        let answer = conditional[name]!.removeFirst()
+        if pauseNext.remove(name) != nil { await withCheckedContinuation { paused[name] = $0 } }
+        return answer
+    }
+
     func disconnect() async { disconnectCount += 1; emit(.connection(.disconnected)); await holdStep("disconnect") }
     func emit(_ event: AnnexTransportEvent) { continuation?.yield(event) }
 
@@ -225,6 +262,7 @@ actor ScriptedAnnexTransport: AnnexTransporting {
         case .chatContent: "chatContent"
         case .chatLink: "chatLink"
         case .chatHistory: "chatHistory"
+        case .chatTail: "chatTail"
         case .createOptions: "createOptions"
         case .agentSettings: "agentSettings"
         case .helperRouting: "helperRouting"
@@ -293,6 +331,18 @@ actor ScriptedAnnexTransport: AnnexTransporting {
         }
     }
 
+    /// Icon bytes by id, served as the desktop does: a matching `If-None-Match` gets a 304 without them.
+    private var icons: [String: Data] = [:]
+    private(set) var iconValidators: [String?] = []
+    func setIcon(_ data: Data, id: String) { icons[id] = data }
+    func icon(kind: String, id: String, version: String, ifNoneMatch: String?) async throws -> AnnexHTTPResponse {
+        iconValidators.append(ifNoneMatch)
+        guard let data = icons[id] else { return .init(status: 404, data: Data()) }
+        let etag = "\"\(version)\""
+        guard ifNoneMatch != etag else { return .init(status: 304, data: Data(), etag: etag) }
+        return .init(status: 200, data: data, contentType: "image/png", etag: etag)
+    }
+
     // MARK: Commands
 
     func execute(_ command: AnnexCommand) async throws -> AnnexCommandReceipt {
@@ -341,6 +391,7 @@ struct AnnexReadRouteRecord: Sendable, Equatable {
     var projectID: String?
     var agentID: String?
     var limit: Int?
+    var afterSeq: Int64?
     var cursor: String?
     init(_ route: AnnexReadRoute) {
         name = ScriptedAnnexTransport.key(route)
@@ -350,6 +401,7 @@ struct AnnexReadRouteRecord: Sendable, Equatable {
         case .chatContent(_, let ref, let path): mediaRef = ref; filePath = path
         case .chatLink(_, let link): href = link
         case .chatHistory(_, let session, _, let limit): sessionID = session; self.limit = limit
+        case .chatTail(_, let session, let after, let limit): sessionID = session; afterSeq = after; self.limit = limit
         case .helperRouting(let project, let agent): projectID = project; agentID = agent
         default: break
         }

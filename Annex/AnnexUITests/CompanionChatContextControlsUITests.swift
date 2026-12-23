@@ -3,10 +3,6 @@ import XCTest
 /// Socket-free sample desktop acceptance. Wire execution is independently covered
 /// by CompanionContextWindowServiceTests; the opt-in sample records the real encoder.
 @MainActor final class CompanionChatContextControlsUITests: ReliableUITestCase {
-    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
-
     private func waitValue(_ element: XCUIElement, contains value: String, file: StaticString = #filePath, line: UInt = #line) {
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             (element.value as? String)?.contains(value) == true

@@ -44,8 +44,9 @@ nonisolated struct CompanionHelperQuota: Sendable, Equatable {
     /// The computer's burn-rate projections by window key, from the provider entry. Empty from older computers.
     var projections: [String: [CompanionQuotaProjection]] = [:]
 
+    /// The computer's own pace, between five seconds and a day. A far larger number would crash `Duration.seconds`.
     static func nextRefreshDelay(_ quotas: [Self]) -> Double? {
-        quotas.compactMap(\.refreshAfterSeconds).filter { $0.isFinite && $0 >= 0 }.min().map { max(5, $0) }
+        quotas.compactMap(\.refreshAfterSeconds).filter { $0.isFinite && $0 >= 0 }.min().map { min(max(5, $0), 86_400) }
     }
     /// The server's clock plus elapsed continuous time; the phone's wall clock never determines freshness.
     static func age(asOf: Date?, serverTime: Date?, elapsed: Duration) -> TimeInterval? {

@@ -1,10 +1,6 @@
 import XCTest
 
 @MainActor final class CompanionManagedSpawnUITests: ReliableUITestCase {
-    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
-
     private func open(_ flags: [String] = [], colors: [String: String] = [:], managed: Bool = true) throws -> XCUIApplication {
         let theme = String(decoding: try JSONEncoder().encode(colors), as: UTF8.self)
         let arguments = ["--companion-preview", managed ? "--companion-preview-managed-create" : "--companion-preview-managed-options-only"] + flags
@@ -15,12 +11,7 @@ import XCTest
         return app
     }
 
-    private func capture(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = "Managed new agent — \(name)"
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
+    private func captureState(_ app: XCUIApplication, _ name: String) { capture(app, "Managed new agent — \(name)") }
 
     func testManagedCreationRequiresAnExplicitChoiceAndBlankIsLocal() throws {
         let app = try open(["--companion-preview-light"])
@@ -28,7 +19,7 @@ import XCTest
         XCTAssertFalse(app.buttons["new-agent-create"].isEnabled)
         let instruction = app.staticTexts["Choose Blank or a template to continue."]
         XCTAssertTrue(scrollTo(instruction, in: app, maxSwipes: 4), "An accessible instruction explains the disabled Create action")
-        capture(app, "no selection")
+        captureState(app, "no selection")
         let blank = app.buttons["new-agent-template-blank"]
         XCTAssertTrue(scrollTo(blank, in: app, maxSwipes: 4))
         XCTAssertFalse(blank.isSelected)
@@ -39,7 +30,7 @@ import XCTest
         XCTAssertFalse(element(app, "new-agent-access").exists)
         XCTAssertFalse(element(app, "new-agent-workspace-tools").exists)
         XCTAssertFalse(app.buttons["Customize"].exists)
-        capture(app, "Blank selected")
+        captureState(app, "Blank selected")
     }
 
     func testTemplateOrderingFillsRuntimeAndPlainFieldsStayAvailableWhenManagedIsOff() throws {
@@ -106,15 +97,15 @@ import XCTest
         lead.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(lead.isSelected)
         XCTAssertTrue(app.buttons["new-agent-create"].isEnabled)
-        capture(app, "\(name) templates")
+        captureState(app, "\(name) templates")
         XCTAssertTrue(scrollTo(element(app, "new-agent-kind"), in: app, up: false, maxSwipes: 6))
-        capture(app, "\(name) form")
+        captureState(app, "\(name) form")
         if name == "accessibility XXXL" {
             XCTAssertTrue(scrollTo(app.buttons["new-agent-model"], in: app, maxSwipes: 6))
-            capture(app, "\(name) runtime")
+            captureState(app, "\(name) runtime")
             app.swipeUp()
             XCTAssertTrue(app.buttons["new-agent-model"].isHittable)
-            capture(app, "\(name) model")
+            captureState(app, "\(name) model")
         }
     }
 
@@ -132,7 +123,7 @@ extension CompanionManagedSpawnUITests {
         let context = app.buttons["new-agent-context"]
         XCTAssertTrue(scrollTo(context, in: app, up: false, maxSwipes: 6))
         XCTAssertTrue(context.label.contains("300K"), context.label)
-        capture(app, "Context from template")
+        captureState(app, "Context from template")
         context.tap()
         XCTAssertTrue(app.buttons["1M"].waitForExistence(timeout: 5)); app.buttons["1M"].tap()
         XCTAssertTrue(context.label.contains("1M"))
@@ -141,7 +132,7 @@ extension CompanionManagedSpawnUITests {
         XCTAssertTrue(saved.waitForExistence(timeout: 10))
         XCTAssertTrue(saved.label.contains("Saved Context: 1M"), saved.label)
         XCTAssertTrue(saved.label.contains("not yet confirmed"))
-        capture(app, "saved Context ready card")
+        captureState(app, "saved Context ready card")
     }
 
     private func contextRefusalPreservesTheForm(required: Bool) throws {

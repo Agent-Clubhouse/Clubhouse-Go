@@ -52,7 +52,7 @@ nonisolated struct CompanionRawPath: Hashable, Sendable {
 
     /// Collision-free ASCII encoding of the raw UTF-8 bytes for string-keyed caches.
     var hexKey: String {
-        utf8Bytes.map { String(format: "%02x", $0) }.joined()
+        utf8Bytes.lowercaseHex
     }
 }
 

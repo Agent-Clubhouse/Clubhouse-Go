@@ -103,10 +103,7 @@ import ClubhouseTransport
         CompanionSettledEnvironmentProbe.onHostUpdate = { _ in hostUpdateCount += 1 }
 
         let (window, previous) = try makeKeyWindow()
-        window.rootViewController = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active))
-        window.makeKeyAndVisible()
+        showChat(store, agent, in: window)
         defer {
             CompanionSettledEnvironmentProbe.onHostUpdate = oldHostUpdate
             window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
@@ -337,8 +334,7 @@ import ClubhouseTransport
             window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
         }
 
-        let gotA = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let gotA = await settles(window) {
             return observed?.performanceCounterID == idA && observed?.legibilityWeight == .regular
         }
         XCTAssertTrue(gotA)
@@ -347,8 +343,7 @@ import ClubhouseTransport
 
         directDriver.performanceCounter = counterB
         directDriver.legibilityWeight = .bold
-        let gotB = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let gotB = await settles(window) {
             return observed?.performanceCounterID == idB && observed?.legibilityWeight == .bold
         }
         XCTAssertTrue(gotB)
@@ -379,11 +374,7 @@ import ClubhouseTransport
         CompanionSettledEnvironmentProbe.onHostUpdate = { _ in hostUpdateCount += 1 }
 
         let (window, previous) = try makeKeyWindow()
-        let hostVC = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: dispatcher)
-        }.environment(\.scenePhase, .active))
-        window.rootViewController = hostVC
-        window.makeKeyAndVisible()
+        let hostVC = showChat(store, dispatcher, in: window)
         defer {
             CompanionSettledEnvironmentProbe.onHostUpdate = oldHostUpdate
             window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
@@ -530,11 +521,7 @@ import ClubhouseTransport
         ], sequence: 18_000, reset: true, sessionID: "coalesce-invalidations"))
 
         let (window, previous) = try makeKeyWindow()
-        let host = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active))
-        window.rootViewController = host
-        window.makeKeyAndVisible()
+        let host = showChat(store, agent, in: window)
         defer {
             window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
         }
@@ -581,11 +568,7 @@ import ClubhouseTransport
         var hostUpdates = 0
         CompanionSettledEnvironmentProbe.onHostUpdate = { _ in hostUpdates += 1 }
         let (window, previous) = try makeKeyWindow()
-        let host = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active))
-        window.rootViewController = host
-        window.makeKeyAndVisible()
+        let host = showChat(store, agent, in: window)
         defer {
             CompanionSettledEnvironmentProbe.onHostUpdate = nil
             CompanionPerformance.useTestingLogs(base: nil, detailed: nil)
@@ -661,10 +644,7 @@ import ClubhouseTransport
         CompanionSettledEnvironmentProbe.onHostUpdate = { _ in hostUpdateCount += 1 }
 
         let (window, previous) = try makeKeyWindow()
-        window.rootViewController = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active))
-        window.makeKeyAndVisible()
+        showChat(store, agent, in: window)
         defer {
             CompanionSettledEnvironmentProbe.onHostUpdate = oldHostUpdate
             window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
@@ -772,10 +752,7 @@ import ClubhouseTransport
         CompanionSettledEnvironmentProbe.onHostUpdate = { rev in hostUpdates.append(rev) }
 
         let (window, previous) = try makeKeyWindow()
-        window.rootViewController = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active))
-        window.makeKeyAndVisible()
+        showChat(store, agent, in: window)
         defer {
             CompanionSettledEnvironmentProbe.onHostUpdate = oldHostUpdate
             window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
@@ -1045,11 +1022,7 @@ import ClubhouseTransport
         CompanionSettledEnvironmentProbe.onHostUpdate = { _ in hostUpdates += 1 }
 
         let (window, previous) = try makeKeyWindow()
-        let hostVC = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active))
-        window.rootViewController = hostVC
-        window.makeKeyAndVisible()
+        let hostVC = showChat(store, agent, in: window)
         defer {
             window.endEditing(true)
             CompanionSettledEnvironmentProbe.onHostUpdate = oldHostUpdate
@@ -1161,10 +1134,7 @@ import ClubhouseTransport
         CompanionSettledEnvironmentProbe.onHostUpdate = { _ in hostUpdates += 1 }
 
         let (window, previous) = try makeKeyWindow()
-        window.rootViewController = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active))
-        window.makeKeyAndVisible()
+        showChat(store, agent, in: window)
         defer {
             CompanionSettledEnvironmentProbe.onHostUpdate = oldHostUpdate
             window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()

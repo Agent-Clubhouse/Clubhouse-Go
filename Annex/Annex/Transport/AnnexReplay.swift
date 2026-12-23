@@ -31,9 +31,13 @@ nonisolated public struct AnnexReplayCursor: Sendable {
     private var needsSnapshot = true
     public init() {}
     public mutating func beginConnection() { needsSnapshot = true }
+    /// Continues from an event both sides hold, instead of a snapshot.
+    public mutating func resume(at sequence: Int64) { lastSequence = sequence; needsSnapshot = false }
+    /// Goes back to the last event the consumer applied. Events after it are asked for again.
+    mutating func rewind(to sequence: Int64) { lastSequence = min(sequence, lastSequence ?? sequence) }
     public enum Decision: Equatable, Sendable { case deliver, duplicate, awaitSnapshot, resync(AnnexResyncReason) }
     public mutating func accept(_ envelope: AnnexEnvelope) -> Decision {
-        if envelope.type == "snapshot" {
+        if envelope.isBaseline {
             guard let sequence = envelope.snapshotSequence, sequence >= 0 else { return .resync(.sequenceGap) }
             if !needsSnapshot, let lastSequence {
                 if let nextEpoch = envelope.epoch, let epoch, nextEpoch != epoch { return .resync(.serverRestart) }

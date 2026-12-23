@@ -27,7 +27,6 @@ RULES = [
     ("*.md", DOCS),
     ("docs/*", DOCS),
     ("LICENSE*", DOCS),
-    ("App Icon.png", DOCS),
     (".gitignore", DOCS),
     (".clubhouse/*", DOCS),
     # Scheduled workflows and their scripts; PR lanes never run them.

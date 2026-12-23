@@ -7,19 +7,23 @@ struct CompanionHomeSummary: Equatable, Sendable {
     var needsYou: Int
     var connected: Int
     var desktops: Int
+    var isFreshening: Bool
 
     init(hosts: [CompanionHost], needsYou: Int) {
         // Cached agents on unavailable desktops describe the last snapshot, not live work.
-        working = hosts.filter(\.connection.canOperate).flatMap(\.allAgents).filter { $0.status == .working }.count
+        working = hosts.filter(\.showsCurrentWork).flatMap(\.allAgents).filter { $0.status == .working }.count
         self.needsYou = needsYou
-        connected = hosts.filter(\.connection.canOperate).count
+        connected = hosts.filter(\.showsCurrentWork).count
+        isFreshening = hosts.contains(where: \.isFreshening)
         desktops = hosts.count
     }
 
     var workingLabel: String { "\(working) working" }
     var attentionLabel: String { "\(needsYou) \(needsYou == 1 ? "needs" : "need") you" }
+    /// Quiet, beside the counts: they're from before the reconnect that is under way.
+    static let fresheningLabel = "Updating…"
     var connectionLabel: String? { desktops >= 3 || (desktops > 1 && connected < desktops) ? "\(connected) of \(desktops) computers connected" : nil }
-    var accessibilityLabel: String { ([workingLabel, attentionLabel] + [connectionLabel].compactMap { $0 }).joined(separator: ", ") }
+    var accessibilityLabel: String { ([workingLabel, attentionLabel] + [isFreshening ? Self.fresheningLabel : nil, connectionLabel].compactMap { $0 }).joined(separator: ", ") }
 }
 
 /// Home's launch-lifetime desktop filter. It never mutates the store or command authority.
@@ -141,7 +145,7 @@ struct CompanionHomeProjectActivity: Equatable, Sendable {
     let lastActivity: Date?
 
     init(entry: CompanionProjectEntry, recordedProjectActivity: (CompanionProjectTarget) -> Date?) {
-        let live = entry.members.filter(\.host.connection.canOperate).flatMap(\.project.agents)
+        let live = entry.members.filter(\.host.showsCurrentWork).flatMap(\.project.agents)
             .filter { !CompanionFinishedRuns.hasFinished($0) }
         isRunning = live.contains(where: CompanionHomeLayout.isAwake)
         status = Self.liveStatus(live)
@@ -249,7 +253,7 @@ struct CompanionHomeLayout: Sendable, Equatable {
         }
         var pinned: [CompanionProjectGroup] = [], active: [CompanionProjectGroup] = [], idle: [CompanionProjectGroup] = []
         for entry in ordered {
-            let live = entry.members.filter(\.host.connection.canOperate).flatMap(\.project.agents)
+            let live = entry.members.filter(\.host.showsCurrentWork).flatMap(\.project.agents)
                 .filter { !CompanionFinishedRuns.hasFinished($0) }
             let tree = CompanionAgentTree.build(live, sort: sort, held: hold?.agents[entry.id], lastActivity: agentActivity)
             let running = live.contains(where: isAwake)

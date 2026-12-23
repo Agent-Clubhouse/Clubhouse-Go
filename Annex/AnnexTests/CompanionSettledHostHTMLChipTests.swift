@@ -42,10 +42,7 @@ import ClubhouseTransport
         ], sequence: 4_000, reset: true, sessionID: "disclosure-resize"))
 
         let (window, previous) = try makeKeyWindow()
-        window.rootViewController = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active))
-        window.makeKeyAndVisible()
+        showChat(store, agent, in: window)
         defer {
             window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
         }
@@ -100,11 +97,7 @@ import ClubhouseTransport
         bookmark.position.offset = 0
 
         let (window, previous) = try makeKeyWindow()
-        let host = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active))
-        window.rootViewController = host
-        window.makeKeyAndVisible()
+        let host = showChat(store, agent, in: window)
         let oldHostUpdate = CompanionSettledEnvironmentProbe.onHostUpdate
         var hostUpdates = 0
         CompanionSettledEnvironmentProbe.onHostUpdate = { _ in hostUpdates += 1 }
@@ -286,18 +279,13 @@ import ClubhouseTransport
         defer { CompanionReadingRestoreProbe.stopJumpController = oldStop }
 
         let (window, previous) = try makeKeyWindow(size: CGSize(width: 430, height: 932))
-        let host = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active))
-        window.rootViewController = host
-        window.makeKeyAndVisible()
+        let host = showChat(store, agent, in: window)
         defer {
             window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
         }
 
         let bookmark = store.readingBookmark(for: target)
-        let mounted = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let mounted = await settles(window) {
             return bookmark.viewport.hasInitialized
                 && bookmark.viewport.frames["message:top-html"] != nil
                 && stopJump != nil
@@ -346,8 +334,7 @@ import ClubhouseTransport
         // visibility transition discarded its thumbnail and shrank settled history, then grew it
         // again on re-entry; four chips could exactly cancel a downward reading drag (Refs #1313).
         try XCTUnwrap(stopJump)("message:filler-37", true)
-        let leftViewport = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let leftViewport = await settles(window) {
             return !visibility.isVisible("message:top-html") && !bookmark.viewport.isRestoring
         }
         XCTAssertTrue(leftViewport, "Fixture must actually leave the HTML row offscreen")
@@ -364,8 +351,7 @@ import ClubhouseTransport
         XCTAssertEqual(mock.htmlContentFetchCount, loadedFetchCount, "Offscreen chips must not fetch again")
 
         try XCTUnwrap(stopJump)("message:top-html", false)
-        let returned = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let returned = await settles(window) {
             return visibility.isVisible("message:top-html") && !bookmark.viewport.isRestoring
         }
         XCTAssertTrue(returned)
@@ -402,11 +388,7 @@ import ClubhouseTransport
         ], sequence: 17_000, reset: true, sessionID: "failed-retry"))
 
         let (window, previous) = try makeKeyWindow()
-        let host = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active))
-        window.rootViewController = host
-        window.makeKeyAndVisible()
+        showChat(store, agent, in: window)
         defer {
             window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
         }
@@ -572,10 +554,7 @@ import ClubhouseTransport
         CompanionSettledEnvironmentProbe.onHostUpdate = { _ in hostUpdates += 1 }
 
         let (window, previous) = try makeKeyWindow()
-        window.rootViewController = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active))
-        window.makeKeyAndVisible()
+        showChat(store, agent, in: window)
         defer {
             CompanionContentChipProbe.record = oldChipProbe
             CompanionSettledEnvironmentProbe.onHostUpdate = oldHostUpdate

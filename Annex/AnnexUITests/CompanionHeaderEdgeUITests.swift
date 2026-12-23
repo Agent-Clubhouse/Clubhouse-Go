@@ -4,14 +4,6 @@ import UIKit
 /// The edges around a conversation: the theme wash behind the header and chips (#529), and layout and keyboard
 /// regression guards for the transcript's bottom edge.
 @MainActor final class CompanionHeaderEdgeUITests: ReliableUITestCase {
-    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
-    private func capture(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
-    }
-
     /// Relative luminance of the screenshot pixel at a point in app coordinates.
     private func luminance(_ image: UIImage, at point: CGPoint) -> Double {
         guard let cgImage = image.cgImage else { return -1 }

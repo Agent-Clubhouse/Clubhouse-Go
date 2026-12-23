@@ -32,8 +32,4 @@ import XCTest
         XCTAssertTrue(app.buttons["agent-buffer-refresh"].exists)
         capture(app, "Antigravity CLI uses the read-only desktop buffer")
     }
-    private func capture(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
-    }
 }

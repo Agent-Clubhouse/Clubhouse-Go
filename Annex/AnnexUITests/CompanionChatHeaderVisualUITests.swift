@@ -4,9 +4,6 @@ import XCTest
 @MainActor final class CompanionChatHeaderVisualUITests: ReliableUITestCase {
     private let draft = "Synthetic header draft"
 
-    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
     private func launch(_ flags: [String] = []) -> XCUIApplication {
         let app = launchApp(["--companion-preview", "--companion-preview-header-fixture"] + flags, attempts: 1)
         if flags.contains("--companion-header-pushed") {
@@ -34,7 +31,7 @@ import XCTest
         }
         XCTAssertTrue(centered, "Identity must settle within the existing 1pt screen-centering tolerance in 5s")
     }
-    private func capture(_ app: XCUIApplication, _ name: String) {
+    private func captureSettled(_ app: XCUIApplication, _ name: String) {
         settleIdentity(app, state: "capture \(name)")
         // Synthetic fixture screenshots only.
         let attachment = XCTAttachment(screenshot: app.screenshot())
@@ -70,7 +67,7 @@ import XCTest
             app.buttons["header-fixture-refresh"].tap()
             XCTAssertTrue(app.staticTexts["Conversation needs a refresh"].waitForExistence(timeout: 5))
             XCTAssertTrue(app.buttons["companion-recovery-retry"].isHittable)
-            capture(app, "\(light ? "light" : "dark") refresh required")
+            captureSettled(app, "\(light ? "light" : "dark") refresh required")
         }
     }
 
@@ -79,7 +76,7 @@ import XCTest
             let app = launch([flag] + (light ? ["--companion-header-light"] : []))
             let status = app.staticTexts[title]
             XCTAssertTrue(status.waitForExistence(timeout: 5))
-            capture(app, "\(light ? "light" : "dark") \(title)")
+            captureSettled(app, "\(light ? "light" : "dark") \(title)")
             XCTAssertTrue(app.buttons["companion-recovery-details"].isHittable)
             let hierarchy = XCTAttachment(string: app.debugDescription)
             hierarchy.name = "Recovery \(title) hierarchy"; hierarchy.lifetime = .keepAlways; add(hierarchy)
@@ -89,7 +86,7 @@ import XCTest
     func testLongIdentityIsScreenCenteredAndClearsBothSides() {
         for light in [false, true] {
             let app = launch(["--companion-header-long-name"] + (light ? ["--companion-header-light"] : []))
-            capture(app, "\(light ? "light" : "dark") long identity centered")
+            captureSettled(app, "\(light ? "light" : "dark") long identity centered")
             let identity = app.buttons["companion-chat-header"].frame
             let context = app.buttons["companion-context-usage"].frame
             let leading = app.buttons["header-fixture-menu"].frame
@@ -112,17 +109,17 @@ import XCTest
         let identity = app.buttons["companion-chat-header"]
         XCTAssertTrue(identity.waitForExistence(timeout: 10))
         let before = identity.frame
-        capture(app, "long name portrait before rotation")
+        captureSettled(app, "long name portrait before rotation")
         XCUIDevice.shared.orientation = .landscapeLeft
         XCTAssertTrue(waitFor(app.windows.firstMatch, NSPredicate { _, _ in app.windows.firstMatch.frame.width > app.windows.firstMatch.frame.height }, timeout: 5))
         XCTAssertTrue(waitFor(identity, NSPredicate { _, _ in identity.frame.width > before.width }, timeout: 5), "Landscape gives the name more room")
-        capture(app, "long name landscape")
+        captureSettled(app, "long name landscape")
         XCUIDevice.shared.orientation = .portrait
         XCTAssertTrue(waitFor(app.windows.firstMatch, NSPredicate { _, _ in app.windows.firstMatch.frame.width < app.windows.firstMatch.frame.height }, timeout: 5))
         XCTAssertTrue(waitFor(identity, NSPredicate { _, _ in abs(identity.frame.width - before.width) <= 1 }, timeout: 5),
                       "Portrait again: \(identity.frame.width)pt, was \(before.width)pt")
         XCTAssertEqual(identity.frame.midX, app.frame.midX, accuracy: 1)
-        capture(app, "long name portrait after rotation")
+        captureSettled(app, "long name portrait after rotation")
     }
 
     func testLongIdentityCentersWithAndWithoutBackAtAccessibilitySizes() {
@@ -150,7 +147,7 @@ import XCTest
                     let back = app.navigationBars.buttons.firstMatch
                     XCTAssertLessThanOrEqual(back.frame.maxX + 4, identity.frame.minX)
                 }
-                capture(app, "\(pushed ? "back" : "no back") long name \(largeText ? "AX Large" : "standard")")
+                captureSettled(app, "\(pushed ? "back" : "no back") long name \(largeText ? "AX Large" : "standard")")
                 waitAndTap(identity, until: element(app, "companion-chat-details-name"), attempts: 1)
                 XCTAssertEqual(element(app, "companion-chat-details-name").label,
                                "Alexandria — release coordination and simulator validation")
@@ -174,7 +171,7 @@ import XCTest
             XCTAssertEqual(app.buttons["companion-chat-header"].frame.midX, app.frame.midX, accuracy: 1)
             assertNamePillContrast(app)
             assertAvatarColour(app, theme)
-            capture(app, theme)
+            captureSettled(app, theme)
             app.terminate()
         }
     }
@@ -479,22 +476,22 @@ import XCTest
         let app = launch()
         XCTAssertTrue(app.staticTexts["companion-chat-activity"].exists)
         XCTAssertFalse(element(app, "companion-chat-details").exists)
-        capture(app, "dark Working keyboard down")
+        captureSettled(app, "dark Working keyboard down")
         assertAvatarColour(app, "dark collapsed")
         tapChatStatusBar(in: app)
         let first = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Reading marker 1.")).firstMatch
         XCTAssertTrue(first.wait(for: \.isHittable, toEqual: true, timeout: 5), "Native top must reach the oldest fixture entry")
-        capture(app, "dark Working native top keyboard down")
+        captureSettled(app, "dark Working native top keyboard down")
         focus(app)
-        capture(app, "dark Working keyboard up")
+        captureSettled(app, "dark Working keyboard up")
         let composerTop = assertEditingLayout(app, largeText: false)
         waitAndTap(app.buttons["companion-chat-header"], until: element(app, "companion-chat-details"), attempts: 1)
-        capture(app, "dark Working expanded keyboard up")
+        captureSettled(app, "dark Working expanded keyboard up")
         assertAvatarColour(app, "dark expanded")
         assertDetails(app, longName: false, composerTop: composerTop)
         assertEditingLayout(app, largeText: false)
         waitAndTap(app.buttons["companion-chat-header"], untilGone: element(app, "companion-chat-details"), attempts: 1)
-        capture(app, "dark Working collapsed again keyboard up")
+        captureSettled(app, "dark Working collapsed again keyboard up")
         assertEditingLayout(app, largeText: false)
     }
 
@@ -502,17 +499,17 @@ import XCTest
         let app = launch(["--companion-header-light", "--companion-header-long-name",
                           "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"])
         focus(app)
-        capture(app, "light AX Large long name collapsed keyboard up")
+        captureSettled(app, "light AX Large long name collapsed keyboard up")
         assertAvatarColour(app, "light collapsed")
         let composerTop = assertEditingLayout(app, largeText: true)
         let details = element(app, "companion-chat-details")
         waitAndTap(app.buttons["companion-chat-header"], until: details, attempts: 1)
-        capture(app, "light AX Large long name expanded keyboard up")
+        captureSettled(app, "light AX Large long name expanded keyboard up")
         assertDetails(app, longName: true, composerTop: composerTop)
-        capture(app, "light AX Large long name details scrolled")
+        captureSettled(app, "light AX Large long name details scrolled")
         assertEditingLayout(app, largeText: true)
         waitAndTap(app.buttons["companion-chat-header"], untilGone: details, attempts: 1)
-        capture(app, "light AX Large long name collapsed keyboard up")
+        captureSettled(app, "light AX Large long name collapsed keyboard up")
         assertEditingLayout(app, largeText: true)
     }
 
@@ -524,7 +521,7 @@ import XCTest
         XCUIDevice.shared.orientation = .landscapeLeft
         XCTAssertTrue(waitFor(app.windows.firstMatch, NSPredicate { _, _ in app.windows.firstMatch.frame.width > app.windows.firstMatch.frame.height }, timeout: 5))
         focus(app)
-        capture(app, "landscape keyboard up")
+        captureSettled(app, "landscape keyboard up")
         let hierarchy = XCTAttachment(string: app.debugDescription)
         hierarchy.name = "Landscape keyboard hierarchy"; hierarchy.lifetime = .keepAlways; add(hierarchy)
         let composerTop = assertEditingLayout(app, largeText: false)
@@ -545,7 +542,7 @@ import XCTest
         XCTAssertGreaterThanOrEqual(pixelAligned(details.frame.minY), pixelAligned(navigation.maxY))
         XCTAssertLessThanOrEqual(pixelAligned(details.frame.maxY), pixelAligned(element(app, "companion-composer-region").frame.minY),
                                  "Details end above the composer")
-        capture(app, "portrait again with kept details")
+        captureSettled(app, "portrait again with kept details")
     }
 
 
@@ -568,20 +565,20 @@ import XCTest
     func testIdleFallbackCustomImageVersionAndContextQuota() {
         let app = launch(["--companion-header-idle"])
         XCTAssertFalse(app.staticTexts["companion-chat-activity"].exists)
-        capture(app, "idle fallback")
+        captureSettled(app, "idle fallback")
         for version in 1...2 {
             waitAndTap(app.buttons["header-fixture-menu"], until: app.buttons["header-fixture-image"], attempts: 1)
             waitAndTap(app.buttons["header-fixture-image"], untilGone: app.buttons["header-fixture-image"], attempts: 1)
             XCTAssertTrue(waitFor(app.buttons["header-fixture-menu"],
                                   NSPredicate(format: "value == %@", "Synthetic profile image version \(version)"), timeout: 5))
-            capture(app, "idle synthetic custom image version \(version)")
+            captureSettled(app, "idle synthetic custom image version \(version)")
         }
         waitAndTap(app.buttons["companion-context-usage"], until: element(app, "companion-context-reading-note"), attempts: 1)
         XCTAssertTrue(app.navigationBars["Context and limits"].exists)
-        capture(app, "context and agent plan")
+        captureSettled(app, "context and agent plan")
         XCTAssertTrue(element(app, "plan-limits-preview-studio-claude-code").waitForExistence(timeout: 10))
         XCTAssertFalse(element(app, "plan-limits-preview-studio-codex-cli").exists)
         XCTAssertFalse(app.navigationBars["Plan limits"].exists)
-        capture(app, "agent-scoped plan limits")
+        captureSettled(app, "agent-scoped plan limits")
     }
 }

@@ -19,7 +19,7 @@ struct CompanionHomeLinkedRows: Sendable, Equatable {
         var runs: [CompanionFinishedRun] = []
         var projects: [CompanionProjectTarget] = []
         var seen: Set<CompanionTarget> = []
-        for member in entry.members where member.host.connection.canOperate {
+        for member in entry.members where member.host.showsCurrentWork {
             let memberRuns = finished(member.id).filter { seen.insert($0.target).inserted }
             if !memberRuns.isEmpty { projects.append(member.id) }
             runs.append(contentsOf: memberRuns)

@@ -1191,3 +1191,16 @@ func aRefusedInputIsRecognizedByCodeOrMessage(payload: String, isInputRefusal: B
     #expect(await transport.sent.filter(isReattach) == [.reattachShell(sessionID: "s1", cols: 40, rows: 10), .reattachShell(sessionID: "s1", cols: 40, rows: 10)])
     session.close()
 }
+
+@Test func linesThatLeaveScrollbackAreCounted() {
+    var s = CompanionTerminalScreen(cols: 10, rows: 2)
+    s.feed(String(repeating: "x\r\n", count: 1_001))
+    #expect(s.scrollback.count == CompanionTerminalScreen.scrollbackLimit)
+    #expect(s.droppedLines == 0)
+    s.feed("a\r\nb\r\n")
+    #expect(s.droppedLines == 2)
+    s.feed("\u{1B}c")
+    #expect(s.droppedLines == 2, "A reset keeps the scrollback, so the count stays")
+    s.feed("\u{1B}[3J")
+    #expect(s.droppedLines == 1_002)
+}

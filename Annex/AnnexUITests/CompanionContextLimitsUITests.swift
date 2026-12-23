@@ -2,9 +2,6 @@ import XCTest
 
 /// Synthetic preview inputs exercise the production sheet, quota renderer and settings navigation.
 @MainActor final class CompanionContextLimitsUITests: ReliableUITestCase {
-    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
     private func open(_ flags: [String] = [], unknown: Bool = false) -> XCUIApplication {
         let app = launchApp(["--companion-preview", "--companion-preview-header-fixture", "--companion-context-sheet-fixture"] + flags, attempts: 1)
         let context = app.buttons[unknown ? "companion-context-settings" : "companion-context-usage"]
@@ -26,10 +23,7 @@ import XCTest
         XCTAssertTrue(close.waitForNonExistence(timeout: 5), "Close dismisses the sheet")
         XCTAssertTrue(app.buttons[unknown ? "companion-context-settings" : "companion-context-usage"].waitForExistence(timeout: 5))
     }
-    private func capture(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = "Context and limits — \(name)"; attachment.lifetime = .keepAlways; add(attachment)
-    }
+    private func captureState(_ app: XCUIApplication, _ name: String) { capture(app, "Context and limits — \(name)") }
     private func reveal(_ id: String, in app: XCUIApplication) -> XCUIElement {
         let row = element(app, id)
         XCTAssertTrue(scrollUntilExists(row, in: app, maxSwipes: 5, wait: 1) && scrollTo(row, in: app))
@@ -47,7 +41,7 @@ import XCTest
             let app = open(flags)
             XCTAssertEqual(element(app, "companion-context-token-count").label, "84k of 200k tokens")
             XCTAssertTrue(element(app, "companion-context-reading-note").label.hasPrefix("Reported "))
-            capture(app, "\(name) medium summary")
+            captureState(app, "\(name) medium summary")
             let plan = reveal("plan-limits-preview-studio-claude-code", in: app)
             let weeklyBar = plan.descendants(matching: .any).matching(identifier: "quota-bar-weekly").firstMatch
             let fiveHourBar = plan.descendants(matching: .any).matching(identifier: "quota-bar-fiveHour").firstMatch
@@ -58,7 +52,7 @@ import XCTest
             XCTAssertFalse(element(app, "plan-limits-preview-studio-codex-cli").exists)
             XCTAssertFalse(element(app, "plan-limits-preview-studio-copilot-cli").exists)
             XCTAssertFalse(element(app, "plan-limits-preview-work-claude-code").exists)
-            capture(app, "\(name) own provider windows")
+            captureState(app, "\(name) own provider windows")
             let footer = reveal("companion-context-plan-limits-footer", in: app)
             XCTAssertEqual(footer.label, "Every computer and provider: Settings › Plan limits.")
             dismiss(app)
@@ -72,13 +66,13 @@ import XCTest
         XCTAssertEqual(element(app, "companion-context-reading-note").label, "Report time unknown")
         XCTAssertFalse(element(app, "companion-context-token-count").exists)
         _ = reveal("plan-limits-preview-studio-claude-code", in: app)
-        capture(app, "unknown context with available own plan")
+        captureState(app, "unknown context with available own plan")
         dismiss(app, unknown: true)
         app.terminate()
         let undated = open(["--companion-context-undated"])
         XCTAssertEqual(element(undated, "companion-context-token-count").label, "84k of 200k tokens")
         XCTAssertEqual(element(undated, "companion-context-reading-note").label, "Report time unknown")
-        capture(undated, "known counts without report time")
+        captureState(undated, "known counts without report time")
         dismiss(undated)
     }
 
@@ -88,14 +82,14 @@ import XCTest
         let unavailable = reveal("plan-limits-unavailable-preview-studio", in: app)
         XCTAssertEqual(unavailable.label, "Studio Mac is offline")
         XCTAssertFalse(element(app, "plan-limits-preview-studio-claude-code").exists)
-        capture(app, "offline desktop")
+        captureState(app, "offline desktop")
         dismiss(app)
         app.terminate()
         let unknown = open(["--companion-context-quota-unknown"])
         let plan = reveal("plan-limits-preview-studio-copilot-cli", in: unknown)
         XCTAssertTrue(plan.staticTexts["unknown"].exists || plan.label.lowercased().contains("unknown"), plan.debugDescription)
         XCTAssertFalse(element(unknown, "plan-limits-preview-studio-claude-code").exists)
-        capture(unknown, "own provider unknown quota")
+        captureState(unknown, "own provider unknown quota")
         dismiss(unknown)
     }
 

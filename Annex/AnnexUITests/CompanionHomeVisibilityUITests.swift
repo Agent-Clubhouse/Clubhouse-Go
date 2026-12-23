@@ -37,10 +37,4 @@ import XCTest
         XCTAssertTrue(cedar.waitForExistence(timeout: 5) && cedar.isHittable)
     }
 
-    private func capture(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
 }

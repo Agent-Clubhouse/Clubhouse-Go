@@ -1,10 +1,6 @@
 import XCTest
 
 @MainActor final class CompanionProjectInfoUITests: ReliableUITestCase {
-    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
-
     private func openInfo(linked: Bool) -> XCUIApplication {
         var arguments = ["--companion-preview", "--companion-preview-start-home"]
         if linked { arguments.append("--companion-preview-linked-projects") }
