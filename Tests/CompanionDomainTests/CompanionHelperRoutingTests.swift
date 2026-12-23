@@ -16,7 +16,7 @@ import Testing
         let feature = try #require(caps.helperRouting)
         #expect(feature.modes.contains("preset") && feature.scopes.contains("app"))
         #expect(feature.difficulties == ["easy", "medium", "hard"])
-        #expect(feature.presetLevels == ["minimum", "easy", "medium", "hard", "maximum"])
+        #expect(feature.levels == ["minimum", "easy", "medium", "hard", "maximum"])
         #expect(feature.presetProviders == ["claude-code", "codex-cli", "copilot-cli"])
         #expect(feature.autoCandidates == ["claude-code", "codex-cli", "copilot-cli"])
         #expect(feature.lastResortCandidates == ["copilot-cli"] && feature.copilotAuto == true)

@@ -194,8 +194,6 @@ nonisolated enum CompanionVoiceWire {
         return nil
     }
 
-    static func isVoiceEvent(_ type: String) -> Bool { eventName(type) != nil }
-
     static func event(type: String, payload: AnnexJSON) -> CompanionVoiceEvent? {
         guard let name = eventName(type) else { return nil }
         let session = first(payload, ["sessionId", "sessionID", "session_id", "voiceSessionId"])?.string

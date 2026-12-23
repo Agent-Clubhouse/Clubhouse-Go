@@ -23,16 +23,6 @@ nonisolated public struct AnnexProviderOutcome: Decodable, Sendable, Equatable {
     public let contextTransferred: Bool
     public let nextStart: NextStart
     public let settingsReset: [String]
-
-    /// A contradictory or unsupported response cannot grant a write.
-    /// This says nothing about authentication, quota, skills or full MCP compatibility.
-    public var permitsSave: Bool {
-        canSave && blocked == nil && state == .sleeping && activeProvider == nil
-            && available && availabilityMeaning == "local_cli_only"
-            && instructions == .equivalent && instructionScope == "native_primary_only"
-            && historyRetained && !contextTransferred
-            && !agentId.isEmpty && !provider.isEmpty && !savedProvider.isEmpty
-    }
 }
 
 nonisolated public struct AnnexProviderPreview: Decodable, Sendable, Equatable {
