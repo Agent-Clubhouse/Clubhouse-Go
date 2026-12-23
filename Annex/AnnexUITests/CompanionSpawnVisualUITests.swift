@@ -2,8 +2,8 @@ import XCTest
 
 /// Synthetic old-host creation flow in light and at the largest text size.
 @MainActor final class CompanionSpawnVisualUITests: ReliableUITestCase {
-    private func capture(_ name: String, appearance: String, accessibility: Bool = false) {
-        var arguments = ["--companion-preview", "--companion-preview-\(appearance)"]
+    private func capture(_ name: String, accessibility: Bool = false) {
+        var arguments = ["--companion-preview", "--companion-preview-light"]
         if accessibility { arguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
         let app = launchApp(arguments, attempts: 1)
         let newAgent = app.navigationBars.buttons["New agent"]
@@ -34,6 +34,6 @@ import XCTest
         add(workspaceScreenshot)
     }
 
-    func testLight() { capture("light", appearance: "light") }
-    func testAccessibility() { capture("accessibility XXXL", appearance: "light", accessibility: true) }
+    func testLight() { capture("light") }
+    func testAccessibility() { capture("accessibility XXXL", accessibility: true) }
 }

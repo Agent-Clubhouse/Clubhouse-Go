@@ -1,8 +1,8 @@
 import XCTest
 
 @MainActor final class CompanionAgentSettingsVisualUITests: ReliableUITestCase {
-    private func capture(_ name: String, appearance: String, accessibility: Bool = false) {
-        var arguments = ["--companion-preview", "--companion-preview-\(appearance)"]
+    private func capture(_ name: String, accessibility: Bool = false) {
+        var arguments = ["--companion-preview", "--companion-preview-light"]
         if accessibility { arguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
         let app = launchApp(arguments, attempts: 1)
         let row = app.descendants(matching: .any).matching(identifier: "agent-preview-studio-river").firstMatch
@@ -30,6 +30,6 @@ import XCTest
         XCTAssertTrue(summary.waitForNonExistence(timeout: 5))
     }
 
-    func testLight() { capture("light", appearance: "light") }
-    func testAccessibility() { capture("accessibility XXXL", appearance: "light", accessibility: true) }
+    func testLight() { capture("light") }
+    func testAccessibility() { capture("accessibility XXXL", accessibility: true) }
 }
