@@ -1741,7 +1741,7 @@ struct CompanionHomeView: View {
                 }
             }
         }
-        .disabled(renderState(project) == nil)
+        .disabled(renderState(project) == nil || display == nil && store.pendingProjectStates[project] != nil)
     }
 }
 
