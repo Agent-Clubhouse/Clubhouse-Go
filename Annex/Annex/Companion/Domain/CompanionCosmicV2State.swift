@@ -37,7 +37,6 @@ nonisolated enum CompanionCosmicV2Contract {
     static let modifierTau = 0.18
     static let silenceRaw = 0.04
     static let silenceHoldSeconds = 0.45
-    static let aliveFloor = 0.15
 }
 
 nonisolated enum CompanionCosmicV2Tier: String, CaseIterable, Equatable, Hashable, Sendable {
@@ -339,12 +338,5 @@ nonisolated struct CompanionCosmicV2Clock: Equatable, Sendable {
     @discardableResult
     mutating func step(nowSeconds: Double, input: CompanionVoiceIndicatorInput, connecting: Bool = false) -> StepOutcome {
         step(nowMs: nowSeconds * 1000.0, input: input, connecting: connecting)
-    }
-
-    /// Functional helper matching desktop `stepClock(clock, nowMs, props)`.
-    func stepped(nowMs: Double, input: CompanionVoiceIndicatorInput) -> CompanionCosmicV2Clock {
-        var copy = self
-        _ = copy.step(nowMs: nowMs, input: input)
-        return copy
     }
 }
