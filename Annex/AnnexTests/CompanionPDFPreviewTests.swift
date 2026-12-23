@@ -62,7 +62,7 @@ import PDFKit
 
     private func pdfView(in view: UIView) -> PDFView? {
         if let view = view as? PDFView { return view }
-        return view.subviews.lazy.compactMap { self.pdfView(in: $0) }.first
+        return view.subviews.firstNonNil { self.pdfView(in: $0) }
     }
 
     func testValidPDFOpensFromBytesWithReadableText() throws {
@@ -129,7 +129,7 @@ import PDFKit
     func testPDFKitRoutesURLAndRemoteGoToActionsToSeparateDelegateCallbacks() throws {
         let document = try XCTUnwrap(PDFDocument(data: synthetic(links: true)))
         let actions = try XCTUnwrap(document.page(at: 0)).annotations.compactMap(\.action)
-        let url = try XCTUnwrap(actions.lazy.compactMap { $0 as? PDFActionURL }.first)
+        let url = try XCTUnwrap(actions.firstNonNil { $0 as? PDFActionURL })
         XCTAssertTrue(actions.contains { $0 is PDFActionRemoteGoTo }, "Control: remote action type survives bytes")
         XCTAssertEqual(url.url, web)
         // The parsed remote action had a nil URL on cd49. Its writer/reader/resolution cause is unknown.

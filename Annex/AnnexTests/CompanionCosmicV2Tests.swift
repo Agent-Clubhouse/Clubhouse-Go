@@ -216,15 +216,6 @@ final class CompanionCosmicV2Tests: XCTestCase {
     }
 
     @MainActor
-    private func waitUntil(_ condition: () -> Bool) async throws {
-        for _ in 0..<200 {
-            if condition() { return }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        XCTFail("Condition not met within timeout")
-    }
-
-    @MainActor
     private func makeVoiceController(peer: CompanionMockVoicePeer) -> CompanionVoiceController {
         CompanionVoiceController(
             broker: CompanionMockVoiceBroker(),
@@ -257,11 +248,11 @@ final class CompanionCosmicV2Tests: XCTestCase {
         let window = try mountInWindow(HostedStageFixture(voice: voice, renderState: renderState, controls: controls))
         defer { window.isHidden = true; window.rootViewController = nil }
 
-        try await waitUntil { renderState.running && renderState.clock.realClock > 0 && peer.levelReads > 0 }
+        try await waitUntilMet { renderState.running && renderState.clock.realClock > 0 && peer.levelReads > 0 }
 
         // Scroll off-screen: stays mounted, stops running, suspends clock, stops level polling.
         controls.bottom = true
-        try await waitUntil { !renderState.running }
+        try await waitUntilMet { !renderState.running }
         XCTAssertTrue(renderState.mounted)
         XCTAssertNil(renderState.clock.lastMs)
         let offscreenClock = renderState.clock.realClock
@@ -272,13 +263,13 @@ final class CompanionCosmicV2Tests: XCTestCase {
 
         // Scroll back on-screen: resumes with zero catch-up.
         controls.bottom = false
-        try await waitUntil { renderState.running && renderState.clock.lastMs != nil }
+        try await waitUntilMet { renderState.running && renderState.clock.lastMs != nil }
         XCTAssertLessThan(renderState.clock.realClock - offscreenClock, 0.14)
-        try await waitUntil { peer.levelReads > offscreenPolls }
+        try await waitUntilMet { peer.levelReads > offscreenPolls }
 
         // App backgrounded: pauses and suspends cleanly.
         controls.phase = .background
-        try await waitUntil { !renderState.running }
+        try await waitUntilMet { !renderState.running }
         XCTAssertNil(renderState.clock.lastMs)
         let bgClock = renderState.clock.realClock
         let bgPolls = peer.levelReads
@@ -288,7 +279,7 @@ final class CompanionCosmicV2Tests: XCTestCase {
 
         // App foregrounded: resumes with zero catch-up.
         controls.phase = .active
-        try await waitUntil { renderState.running && renderState.clock.lastMs != nil }
+        try await waitUntilMet { renderState.running && renderState.clock.lastMs != nil }
         XCTAssertLessThan(renderState.clock.realClock - bgClock, 0.14)
     }
 
@@ -309,7 +300,7 @@ final class CompanionCosmicV2Tests: XCTestCase {
         let window = try mountInWindow(HostedStageFixture(voice: voice, renderState: renderState, agent: agent, controls: HostedControls()))
         defer { window.isHidden = true; window.rootViewController = nil; voice.shutdown() }
         // `paletteGeneration` advances when the stage starts its picture read.
-        try await waitUntil { renderState.mounted && renderState.paletteKey != nil && renderState.paletteGeneration > 0 }
+        try await waitUntilMet { renderState.mounted && renderState.paletteKey != nil && renderState.paletteGeneration > 0 }
         try await Task.sleep(for: .milliseconds(350))
         let stageRequests = await requests.count
         XCTAssertEqual(stageRequests, 0, "The stage reads the picture from the local cache only")
@@ -385,7 +376,7 @@ final class CompanionCosmicV2Tests: XCTestCase {
         )
         let startTask = Task { await voice.start(hostID: "fixture", hostName: "Fixture", targetName: "Navi") }
         defer { broker.cancel(); startTask.cancel(); voice.shutdown() }
-        try await waitUntil { voice.phase == .connecting }
+        try await waitUntilMet { voice.phase == .connecting }
 
         XCTAssertEqual(CompanionCosmicV2View.derivedState(for: voice), .think)
         let connectingState = CompanionCosmicV2RenderState(input: makeInput(.idle))
@@ -394,7 +385,7 @@ final class CompanionCosmicV2Tests: XCTestCase {
                 .frame(width: 360, height: 220)
         )
         defer { window.isHidden = true; window.rootViewController = nil }
-        try await waitUntil { connectingState.mounted && connectingState.input.state == .think }
+        try await waitUntilMet { connectingState.mounted && connectingState.input.state == .think }
         XCTAssertEqual(connectingState.input.state, .think)
         // Spec v1.0.0 (#1044): connecting renders the idle swirl + arrival streams (not think's Saturn bands),
         // which then spirals into the rings on listen. The announced state stays "thinking".

@@ -109,8 +109,8 @@ import WebKit
         XCTAssertEqual(bridge as? String, "undefined")
         let previousActions = probe.actionCount
         view.load(URLRequest(url: URL(string: "data:text/html,native-origin-probe-must-not-open")!))
-        let observed = await waitUntil { probe.actionCount > previousActions }
-        XCTAssertTrue(observed, "Collect source-frame origin from WebKit's native navigation metadata")
+        // Collect source-frame origin from WebKit's native navigation metadata.
+        try await waitUntilMet("WebKit asking about the navigation") { probe.actionCount > previousActions }
         let nativeOrigin = try XCTUnwrap(probe.sourceFrame?.securityOrigin)
         XCTAssertEqual(nativeOrigin.host, "")
         XCTAssertEqual(nativeOrigin.protocol, "")

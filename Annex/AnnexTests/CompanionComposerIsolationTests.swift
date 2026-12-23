@@ -30,7 +30,7 @@ import SwiftUI
         await fulfillment(of: [appeared], timeout: 10)
         controller.view.layoutIfNeeded()
         func find(_ view: UIView) -> UITextView? {
-            (view as? UITextView) ?? view.subviews.lazy.compactMap(find).first
+            (view as? UITextView) ?? view.subviews.firstNonNil(find)
         }
         let input = try XCTUnwrap(find(window))
         let keyboardShown = expectation(forNotification: UIResponder.keyboardDidShowNotification, object: nil)
@@ -91,7 +91,7 @@ import SwiftUI
             controller.view.layoutIfNeeded()
         }
         func find(_ view: UIView) -> UITextView? {
-            (view as? UITextView) ?? view.subviews.lazy.compactMap(find).first
+            (view as? UITextView) ?? view.subviews.firstNonNil(find)
         }
         for replacement in ["z", ""] {
             store.drafts[target] = "abcdef"
@@ -136,7 +136,7 @@ import SwiftUI
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil }
         func find(_ view: UIView) -> UITextView? {
-            (view as? UITextView) ?? view.subviews.lazy.compactMap(find).first
+            (view as? UITextView) ?? view.subviews.firstNonNil(find)
         }
         try await Task.sleep(for: .milliseconds(200))
         let input = try XCTUnwrap(find(window))

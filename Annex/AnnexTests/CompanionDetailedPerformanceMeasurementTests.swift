@@ -55,11 +55,11 @@ import ClubhouseTransport
         return sorted.isEmpty ? 0 : sorted[min(sorted.count - 1, Int(Double(sorted.count - 1) * fraction))]
     }
     private func nativeInput(in view: UIView) -> UITextView? {
-        (view as? UITextView) ?? view.subviews.lazy.compactMap { self.nativeInput(in: $0) }.first
+        (view as? UITextView) ?? view.subviews.firstNonNil { self.nativeInput(in: $0) }
     }
     private func transcriptScroll(in view: UIView) -> UIScrollView? {
         if let scroll = view as? UIScrollView, !(scroll is UITextView), scroll.contentSize.height > scroll.bounds.height + 50 { return scroll }
-        return view.subviews.lazy.compactMap { self.transcriptScroll(in: $0) }.first
+        return view.subviews.firstNonNil { self.transcriptScroll(in: $0) }
     }
     private func event(sequence: Int64) -> AnnexJSON {
         .object(["v": .integer(2), "sessionId": .string("measurement-session"), "seq": .integer(sequence),

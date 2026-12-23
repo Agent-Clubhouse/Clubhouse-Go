@@ -561,6 +561,9 @@ jobs:
         shell: bash
         run: |
           mkdir -p TestResults
+          # Says what the app was doing when a test stalls; it only observes, and ends with this step.
+          python3 scripts/ci/sample_stalls.py xcodebuild-hosted.log TestResults/stalls &
+          trap "kill $! 2>/dev/null || true" EXIT
           set +e
           xcodebuild test-without-building \
             -xctestrun "$XCTESTRUN" \

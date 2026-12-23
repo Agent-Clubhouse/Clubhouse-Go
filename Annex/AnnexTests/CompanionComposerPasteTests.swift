@@ -23,7 +23,7 @@ import UIKit
         window.rootViewController = UIHostingController(rootView: Field(hooked: hooked, text: text))
         window.makeKeyAndVisible()
         window.layoutIfNeeded()
-        func find(_ view: UIView) -> UITextView? { (view as? UITextView) ?? view.subviews.lazy.compactMap(find).first }
+        func find(_ view: UIView) -> UITextView? { (view as? UITextView) ?? view.subviews.firstNonNil(find) }
         let textView = try #require(find(window), "SwiftUI's vertical TextField is a UITextView")
         window.layoutIfNeeded()
         return (textView, window)

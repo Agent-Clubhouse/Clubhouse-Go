@@ -1,5 +1,8 @@
 import Foundation
 import Observation
+#if canImport(ClubhouseTransport)
+import ClubhouseTransport
+#endif
 
 /// Shared layout budget; this token does not depend on Markdown rendering.
 nonisolated enum CompanionTranscriptWindow { static let pageSize = 150 }
@@ -159,13 +162,12 @@ struct CompanionReadingPosition: Equatable, Sendable {
 
     /// Waits for a scroll that has no `restoration` of its own, for no longer than a restoration may take. A dropped
     /// or equal `scrollTo(y:)` produces no geometry change, which left the flag set until a touch (#833).
-    func holdForScroll(timeout: Duration = .seconds(CompanionReadingRestoration.maximumDuration)) {
-        guard !isRestoring else { return }
+    @discardableResult func holdForScroll(clock: AnnexClock = .live) -> Task<Void, Never>? {
+        guard !isRestoring else { return nil }
         isRestoring = true
         let hold = UUID()
         scrollHold = hold
-        Task { [weak self] in
-            try? await Task.sleep(for: timeout)
+        return clock.after(.seconds(CompanionReadingRestoration.maximumDuration)) { [weak self] in
             guard let self, scrollHold == hold, restoration == nil || restoration?.outcome != nil else { return }
             isRestoring = false
             restoreOffset = nil

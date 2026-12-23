@@ -118,13 +118,13 @@ import UIKit
         if requireVisible && (view.isHidden || view.alpha == 0) { return nil }
         if let scroll = view as? UIScrollView, !(scroll is UITextView), scroll.bounds.width > 300,
            scroll.contentSize.height > scroll.bounds.height { return scroll }
-        return view.subviews.lazy.compactMap { transcript(in: $0, requireVisible: requireVisible) }.first
+        return view.subviews.firstNonNil { transcript(in: $0, requireVisible: requireVisible) }
     }
 
     private func touchObserver(in view: UIView, requireVisible: Bool = true) -> CompanionReadingTouchObserver.Anchor? {
         if requireVisible && (view.isHidden || view.alpha == 0) { return nil }
         if let anchor = view as? CompanionReadingTouchObserver.Anchor { return anchor }
-        return view.subviews.lazy.compactMap { touchObserver(in: $0, requireVisible: requireVisible) }.first
+        return view.subviews.firstNonNil { touchObserver(in: $0, requireVisible: requireVisible) }
     }
 
     private func probeTranscript(for anchor: CompanionReadingTouchObserver.Anchor?, in window: UIWindow) -> UIScrollView? {
