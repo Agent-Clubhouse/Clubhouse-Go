@@ -10,13 +10,13 @@ import UIKit
             let button = try XCTUnwrap(observed())
             button.retry()
             button.retry() // Before SwiftUI has rendered the disabled state.
-            try await self.waitUntil { service.calls["one"] == 1 && observed()?.retryDisabled == true }
+            try await self.waitUntilMet { service.calls["one"] == 1 && observed()?.retryDisabled == true }
             XCTAssertEqual(service.pendingCount, 1)
             self.capture(window, "Retry is disabled while one reconnect is held")
             service.finishFirst("one")
-            try await self.waitUntil { observed()?.retryDisabled == false }
+            try await self.waitUntilMet { observed()?.retryDisabled == false }
             try XCTUnwrap(observed()).retry()
-            try await self.waitUntil { service.calls["one"] == 2 }
+            try await self.waitUntilMet { service.calls["one"] == 2 }
             XCTAssertEqual(service.pendingCount, 1)
         }
     }
@@ -24,19 +24,19 @@ import UIKit
     func testReportedStateClearsTheLatchAndAnOldCompletionCannotClearANewerAttempt() async throws {
         try await withBanner(hosts: hosts("one")) { store, service, window, observed in
             try XCTUnwrap(observed()).retry()
-            try await self.waitUntil { service.calls["one"] == 1 && observed()?.retryDisabled == true }
+            try await self.waitUntilMet { service.calls["one"] == 1 && observed()?.retryDisabled == true }
             self.report(.reconnecting, hostID: "one", store: store)
-            try await self.waitUntil { observed()?.retryHostIDs.isEmpty == true }
+            try await self.waitUntilMet { observed()?.retryHostIDs.isEmpty == true }
             self.report(.offline, hostID: "one", store: store)
-            try await self.waitUntil { observed()?.retryHostIDs == ["one"] && observed()?.retryDisabled == false }
+            try await self.waitUntilMet { observed()?.retryHostIDs == ["one"] && observed()?.retryDisabled == false }
             try XCTUnwrap(observed()).retry()
-            try await self.waitUntil { service.calls["one"] == 2 && observed()?.retryDisabled == true }
+            try await self.waitUntilMet { service.calls["one"] == 2 && observed()?.retryDisabled == true }
             service.finishFirst("one") // Completion from before the reported connection transitions.
             try await Task.sleep(for: .milliseconds(100))
             XCTAssertTrue(observed()?.retryDisabled == true, "The second held attempt owns the latch")
             XCTAssertEqual(service.pendingCount, 1)
             service.finishFirst("one")
-            try await self.waitUntil { observed()?.retryDisabled == false }
+            try await self.waitUntilMet { observed()?.retryDisabled == false }
         }
     }
 
@@ -47,14 +47,14 @@ import UIKit
             let button = try XCTUnwrap(observed())
             button.retry()
             button.retry()
-            try await self.waitUntil { service.calls["one"] == 1 && service.calls["two"] == 1 && observed()?.retryDisabled == true }
+            try await self.waitUntilMet { service.calls["one"] == 1 && service.calls["two"] == 1 && observed()?.retryDisabled == true }
             XCTAssertNil(service.calls["three"])
             self.report(.offline, hostID: "three", store: store)
-            try await self.waitUntil { observed()?.retryDisabled == false }
+            try await self.waitUntilMet { observed()?.retryDisabled == false }
             let updated = try XCTUnwrap(observed())
             updated.retry()
             updated.retry()
-            try await self.waitUntil { service.calls["three"] == 1 && observed()?.retryDisabled == true }
+            try await self.waitUntilMet { service.calls["three"] == 1 && observed()?.retryDisabled == true }
             XCTAssertEqual(service.calls, ["one": 1, "two": 1, "three": 1])
             XCTAssertEqual(service.pendingCount, 3)
         }
@@ -94,7 +94,7 @@ import UIKit
             store.stop()
             original?.makeKey()
         }
-        try await waitUntil { retryFrame != nil && cardFrame != nil && enabled == true && observed?.retryDisabled == false }
+        try await waitUntilMet { retryFrame != nil && cardFrame != nil && enabled == true && observed?.retryDisabled == false }
 
         // Capture the current enabled style, and isolate its painted pixels without moving its target.
         let candidate = try await measureRetry(window, toggle: toggle, appearance: appearance, style: "candidate",
@@ -105,7 +105,7 @@ import UIKit
 
         // The mounted production callback acquires the real latch. This is not a physical tap or pressed capture.
         try XCTUnwrap(observed).retry()
-        try await waitUntil { service.calls == ["one": 1] && service.pendingCount == 1 && observed?.retryDisabled == true && enabled == false }
+        try await waitUntilMet { service.calls == ["one": 1] && service.pendingCount == 1 && observed?.retryDisabled == true && enabled == false }
         try await Task.sleep(for: .milliseconds(150))
         let disabled = capture(window, "Retry candidate actually disabled, \(appearance.rawValue)")
         XCTAssertEqual(retryFrame, candidate.metrics.hit)
@@ -122,13 +122,13 @@ import UIKit
         XCTAssertEqual(service.pendingCount, 1)
         print("RETRY_STATE \(appearance.rawValue) enabled=true disabled=false->true actualIsEnabled=\(enabled.map(String.init) ?? "nil") calls=\(service.calls) pending=\(service.pendingCount) changedPixels=\(changedPixels) pressed=UNOBSERVED")
         service.finishFirst("one")
-        try await waitUntil { service.pendingCount == 0 && observed?.retryDisabled == false && enabled == true }
+        try await waitUntilMet { service.pendingCount == 0 && observed?.retryDisabled == false && enabled == true }
 
         // Switch only styling. The fixture, window, text size, measurement and complete oracle stay the same.
         toggle.baseline = true
         retryFrame = nil; cardFrame = nil
         // The new style changes geometry; onGeometryChange must supply fresh frames for this layout.
-        try await waitUntil { retryFrame != nil && cardFrame != nil }
+        try await waitUntilMet { retryFrame != nil && cardFrame != nil }
         let baseline = try await measureRetry(window, toggle: toggle, appearance: appearance, style: "fee5cd21 baseline",
                                               retryFrame: { retryFrame }, cardFrame: { cardFrame })
         let old = baseline.metrics
@@ -282,7 +282,7 @@ import UIKit
         var failure: Error?
         do {
             let expected = hosts.filter { !$0.connection.canOperate }.map(\.id)
-            try await waitUntil { observed?.retryHostIDs == expected }
+            try await waitUntilMet { observed?.retryHostIDs == expected }
             try await Task.sleep(for: .milliseconds(150))
             let text = try renderedText(window, "Initial mounted Retry banner")
             XCTAssertTrue(text.contains("Retry"), "The real Retry control must be rendered: \(text)")

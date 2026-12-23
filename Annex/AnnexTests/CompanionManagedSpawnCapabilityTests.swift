@@ -56,11 +56,11 @@ import SwiftUI
         let presented = expectation(description: "The real sheet is presented")
         presenter.present(controller, animated: false) { presented.fulfill() }
         await fulfillment(of: [presented], timeout: 5)
-        try await waitUntil { observed?.optionsLoaded == true && observed?.loading == false }
+        try await waitUntilMet { observed?.optionsLoaded == true && observed?.loading == false }
         if retrying {
             service.failsReads = true
             try XCTUnwrap(observed).selectProject(second)
-            try await waitUntil { observed?.optionsFailed == true && observed?.loading == false }
+            try await waitUntilMet { observed?.optionsFailed == true && observed?.loading == false }
             service.failsReads = false
         }
         let initialReads = service.reads
@@ -68,27 +68,27 @@ import SwiftUI
 
         if retrying {
             try XCTUnwrap(observed).retryOptions()
-            try await waitUntil { service.heldReads[initialReads + 1] != nil && observed?.loading == true }
+            try await waitUntilMet { service.heldReads[initialReads + 1] != nil && observed?.loading == true }
         }
         let switches = retrying ? [first, second] : [second, first, second]
         for (offset, project) in switches.enumerated() {
             try XCTUnwrap(observed).selectProject(project)
-            try await waitUntil { service.heldReads[initialReads + offset + (retrying ? 2 : 1)] != nil && observed?.loading == true }
+            try await waitUntilMet { service.heldReads[initialReads + offset + (retrying ? 2 : 1)] != nil && observed?.loading == true }
         }
         XCTAssertEqual(service.reads, initialReads + 3, "Each actual project switch starts one read")
         service.finishHeldRead(initialReads + 1, name: "obsolete-second")
-        try await waitUntil { service.completedReads.contains(initialReads + 1) }
+        try await waitUntilMet { service.completedReads.contains(initialReads + 1) }
         controller.view.layoutIfNeeded()
         XCTAssertTrue(try XCTUnwrap(observed).loading, "A cancelled same-project completion cannot finish the current read")
         XCTAssertFalse(try XCTUnwrap(observed).optionsLoaded, "Its older options must not replace the current in-flight form")
 
         service.finishHeldRead(initialReads + 3, name: "latest-second")
-        try await waitUntil { observed?.name == "latest-second" && observed?.loading == false }
+        try await waitUntilMet { observed?.name == "latest-second" && observed?.loading == false }
         try XCTUnwrap(observed).setName("edited-second")
         try XCTUnwrap(observed).selectTemplate(.template("helper"))
-        try await waitUntil { observed?.selection == .template("helper") && observed?.name == "edited-second" }
+        try await waitUntilMet { observed?.selection == .template("helper") && observed?.name == "edited-second" }
         service.finishHeldRead(initialReads + 2, name: "obsolete-first")
-        try await waitUntil { service.completedReads.contains(initialReads + 2) }
+        try await waitUntilMet { service.completedReads.contains(initialReads + 2) }
         controller.view.layoutIfNeeded()
         XCTAssertEqual(try XCTUnwrap(observed).name, "edited-second")
         XCTAssertEqual(try XCTUnwrap(observed).selection, .template("helper"))
@@ -147,23 +147,23 @@ import SwiftUI
         presenter.present(controller, animated: false) { presented.fulfill() }
         await fulfillment(of: [presented], timeout: 5)
         controller.view.layoutIfNeeded()
-        try await waitUntil { observed?.optionsLoaded == true && observed?.loading == false }
+        try await waitUntilMet { observed?.optionsLoaded == true && observed?.loading == false }
         XCTAssertEqual(service.reads, 1, "Opening the actual sheet must issue exactly one create-options read")
         try XCTUnwrap(observed).selectTemplate(selection)
-        try await waitUntil { observed?.selection == selection && observed?.createDisabled == false }
+        try await waitUntilMet { observed?.selection == selection && observed?.createDisabled == false }
         XCTAssertEqual(try XCTUnwrap(observed).selection, selection)
         XCTAssertTrue(service.requests.isEmpty)
         let initialReads = service.reads
 
         if switchingProjects {
             try XCTUnwrap(observed).selectProject(.init(hostID: "plain-host", projectID: "plain"))
-            try await waitUntil { service.plainRead != nil && observed?.loading == true }
+            try await waitUntilMet { service.plainRead != nil && observed?.loading == true }
             XCTAssertFalse(try XCTUnwrap(observed).showsUnavailable, "A normal options load must not claim templates disappeared")
             XCTAssertTrue(try XCTUnwrap(observed).createDisabled, "Keep Create blocked during the read")
             XCTAssertFalse(try XCTUnwrap(observed).createHint.contains("no longer offers templates"))
             XCTAssertTrue(service.requests.isEmpty)
             service.finishPlainRead()
-            try await waitUntil { observed?.showsUnavailable == true }
+            try await waitUntilMet { observed?.showsUnavailable == true }
         } else {
             // Keep the same connected host/project and sheet; only managedCreate is withdrawn.
             hosts[0].canCreateManaged = false

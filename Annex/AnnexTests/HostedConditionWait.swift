@@ -32,7 +32,7 @@ extension XCTestCase {
     }
 
     /// `waitForCondition` for a step the rest of the test depends on: also throws, so the test stops there.
-    @MainActor func waitUntil(_ description: String = "condition", timeout: TimeInterval = 5,
+    @MainActor func waitUntilMet(_ description: String = "condition", timeout: TimeInterval = 5,
                               file: StaticString = #filePath, line: UInt = #line,
                               _ condition: @MainActor () -> Bool) async throws {
         var held = false

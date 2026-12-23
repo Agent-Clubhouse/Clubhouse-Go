@@ -58,7 +58,7 @@ import ClubhouseTransport
             }
             try await fixture.window.wait { streamedRowBodies > renderedBefore }
         }
-        try await fixture.settle { pendingDecisionBodies + grantFooterBodies + streamedRowBodies }
+        try await fixture.window.settle { pendingDecisionBodies + grantFooterBodies + streamedRowBodies }
         print("APPROVAL_LAG_2A_STREAM chunks=\(chunkCount) pendingDecisionBodies=\(pendingDecisionBodies) grantFooterBodies=\(grantFooterBodies) streamedRowBodies=\(streamedRowBodies)")
 
         XCTAssertGreaterThan(streamedRowBodies, 0, "The streaming transcript row must actually render")
@@ -74,7 +74,7 @@ import ClubhouseTransport
             fixture.store.apply(.textDelta(fixture.worker, messageID: fixture.streamMessageID, text: " after-tool-\(step)", sequence: fixture.nextSequence()))
             try await fixture.window.wait { streamedRowBodies > renderedBefore }
         }
-        try await fixture.settle { pendingDecisionBodies + grantFooterBodies + streamedRowBodies }
+        try await fixture.window.settle { pendingDecisionBodies + grantFooterBodies + streamedRowBodies }
         print("APPROVAL_LAG_2A_TOOLS pendingDecisionBodies=\(pendingDecisionBodies) grantFooterBodies=\(grantFooterBodies)")
         XCTAssertEqual(pendingDecisionBodies, 0, "Tool updates must not re-evaluate CompanionConversationPendingDecisions")
         XCTAssertEqual(grantFooterBodies, 0, "Tool updates must not re-evaluate CompanionConversationGrantFooter while approval is pending")
@@ -149,7 +149,7 @@ import ClubhouseTransport
             fixture.store.apply(.upsert(fixture.dispatcher, .message(.init(id: "disp-bg-\(batch)", role: .assistant, text: "Background note \(batch)")), sequence: fixture.nextDispatcherSequence()))
             try await fixture.window.wait { streamedRowBodies > renderedBefore }
         }
-        try await fixture.settle { hostedRootUpdates + pendingDecisionBodies + streamedRowBodies }
+        try await fixture.window.settle { hostedRootUpdates + pendingDecisionBodies + streamedRowBodies }
         print("PENDING_DECISIONS_TRACE PHASE=2B_STREAM_END pending=\(pendingDecisionBodies)")
         print("APPROVAL_LAG_2B_STREAM hostedRootUpdates=\(hostedRootUpdates) pendingDecisionBodies=\(pendingDecisionBodies) streamedRowBodies=\(streamedRowBodies)")
 
@@ -163,7 +163,7 @@ import ClubhouseTransport
             fixture.bumpBystanderActivity(step: step)
             try await fixture.turn()
         }
-        try await fixture.settle { hostedRootUpdates }
+        try await fixture.window.settle { hostedRootUpdates }
         print("APPROVAL_LAG_2B_HOSTS hostedRootUpdates=\(hostedRootUpdates)")
         XCTAssertEqual(hostedRootUpdates, 0, "Host catalog updates must not reassign hosting.rootView over the pushed chat")
 
@@ -391,7 +391,7 @@ import ClubhouseTransport
         try await fixture.mountRoot()
         fixture.selectTab(.needsYou)
         try await fixture.window.wait { needsYouContent > 0 && needsYouCards > 0 }
-        try await fixture.settle { needsYouContent + needsYouCards }
+        try await fixture.window.settle { needsYouContent + needsYouCards }
 
         // Part 1: even while Needs you is visible (unpushed), spaced streaming chunks into a needsYou agent must not rebuild it.
         needsYouContent = 0
@@ -402,7 +402,7 @@ import ClubhouseTransport
             }
             try await fixture.turn()
         }
-        try await fixture.settle { needsYouContent + needsYouCards }
+        try await fixture.window.settle { needsYouContent + needsYouCards }
         print("APPROVAL_LAG_2C_VISIBLE needsYouContent=\(needsYouContent) needsYouCards=\(needsYouCards)")
         XCTAssertEqual(needsYouContent, 0, "Visible Needs you must not re-evaluate on streaming text chunks")
         XCTAssertEqual(needsYouCards, 0, "Visible Needs you cards must not re-evaluate on streaming text chunks")
@@ -427,7 +427,7 @@ import ClubhouseTransport
             fixture.bumpBystanderActivity(step: batch)
             try await fixture.window.wait { streamedRowBodies > renderedBefore }
         }
-        try await fixture.settle { needsYouContent + needsYouCards + streamedRowBodies }
+        try await fixture.window.settle { needsYouContent + needsYouCards + streamedRowBodies }
         print("APPROVAL_LAG_2C_PUSHED needsYouContent=\(needsYouContent) needsYouCards=\(needsYouCards) streamedRowBodies=\(streamedRowBodies)")
 
         XCTAssertGreaterThan(streamedRowBodies, 0, "The pushed chat's stream must render")

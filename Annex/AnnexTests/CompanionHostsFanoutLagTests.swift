@@ -156,7 +156,7 @@ import Observation
         try await fixture.window.wait { convBodies > 0 && composerBodies > 0 }
         XCTAssertGreaterThan(convBodies, 0, "Open agent status change must update CompanionConversationView")
         XCTAssertGreaterThan(composerBodies, 0, "Open agent status change must update CompanionConversationComposer")
-        try await fixture.settle { convBodies + composerBodies }
+        try await fixture.window.settle { convBodies + composerBodies }
 
         // Positive control 2: changing the open agent's host connection must still update the open chat and composer.
         convBodies = 0
@@ -166,7 +166,7 @@ import Observation
         XCTAssertGreaterThan(convBodies, 0, "Own host connection change must update CompanionConversationView")
         XCTAssertGreaterThan(composerBodies, 0, "Own host connection change must update CompanionConversationComposer")
         fixture.setOpenHostConnection(.connected)
-        try await fixture.settle { convBodies + composerBodies }
+        try await fixture.window.settle { convBodies + composerBodies }
 
         // Positive control 3: another agent entering needsYou must render otherAgentBanner without rebuilding
         // CompanionConversationView.body unnecessarily, and subsequent bystander ticks must keep rebuilds at 0.
