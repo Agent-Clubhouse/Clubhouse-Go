@@ -666,7 +666,7 @@ import ClubhouseTransport
             invalidator: invalidator,
             viewportVisibility: visibility
         )
-        let vc = CompanionSettledHostViewController(
+        let vc = CompanionSettledHostViewController(.init(
             revision: revision,
             cache: cache,
             store: store,
@@ -674,7 +674,7 @@ import ClubhouseTransport
             frameSink: sink,
             environment: snapshot,
             refs: refs
-        )
+        ))
         defer { vc.teardown(); store.stop() }
 
         // Trigger viewDidLoad + viewDidLayoutSubviews off-window (`window == nil`) at fixed bounds.
@@ -776,7 +776,7 @@ import ClubhouseTransport
             invalidator: invalidator,
             viewportVisibility: visibility
         )
-        let vc = CompanionSettledHostViewController(
+        let vc = CompanionSettledHostViewController(.init(
             revision: revision,
             cache: cache,
             store: store,
@@ -784,7 +784,7 @@ import ClubhouseTransport
             frameSink: sink,
             environment: snapshot,
             refs: refs
-        )
+        ))
         defer { vc.teardown(); store.stop() }
 
         // Lay out off-window, then trigger `noteChildLayoutHeightChanged` -> `scheduleOuterResize()`

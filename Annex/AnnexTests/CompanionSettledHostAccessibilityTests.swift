@@ -115,7 +115,7 @@ import ClubhouseTransport
         }
         try await pump(window, cycles: 35)
         let scrollView = try XCTUnwrap(findScrollView(in: host.view))
-        let visibility = try XCTUnwrap(findSettledHostController(in: host)?.hostingController?.rootView.refs.viewportVisibility)
+        let visibility = try XCTUnwrap(findSettledHostController(in: host)?.hostingController?.rootView.input.refs.viewportVisibility)
         let first = visibility.token(for: "message:far-0"), last = visibility.token(for: "message:far-39")
         XCTAssertTrue(first.isFar, "The first row must be more than a screen above, so its drawing is dropped")
         XCTAssertFalse(last.isFar)

@@ -1474,14 +1474,14 @@ import ClubhouseTransport
                   !bookmark.viewport.frames.isEmpty,
                   bookmark.viewport.frameContentHeight != nil,
                   CompanionReadingMountRegistry.active[viewportKey] != nil,
-                  let visibility = self.findSettledHostController(in: host)?.hostingController?.rootView.refs.viewportVisibility else {
+                  let visibility = self.findSettledHostController(in: host)?.hostingController?.rootView.input.refs.viewportVisibility else {
                 return false
             }
             return bookmark.viewport.frames.keys.contains(where: { visibility.isVisible($0) })
         }
         XCTAssertTrue(initialReady, "Following-mode chat must initialize with frames, content height, and visible entries")
 
-        let visibility = try XCTUnwrap(findSettledHostController(in: host)?.hostingController?.rootView.refs.viewportVisibility)
+        let visibility = try XCTUnwrap(findSettledHostController(in: host)?.hostingController?.rootView.input.refs.viewportVisibility)
         let initialFrameCount = bookmark.viewport.frames.count
         let initialHeight = try XCTUnwrap(bookmark.viewport.frameContentHeight)
         let initiallyVisibleIDs = bookmark.viewport.frames.keys.filter { visibility.isVisible($0) }
@@ -1612,7 +1612,7 @@ import ClubhouseTransport
         }
         XCTAssertTrue(m1Ready, "M1 must initialize and claim the shared viewport")
         let m1InitialToken = try XCTUnwrap(CompanionReadingMountRegistry.active[viewportKey])
-        let m1Sink = try XCTUnwrap(findSettledHostController(in: m1)?.hostingController?.rootView.frameSink)
+        let m1Sink = try XCTUnwrap(findSettledHostController(in: m1)?.hostingController?.rootView.input.frameSink)
 
         // 2. Disappear M1 (removing its view from the window fires `.onDisappear` while keeping
         //    the `UIHostingController` and SwiftUI `@State` alive, just like a full-screen cover).
