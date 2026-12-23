@@ -19,7 +19,7 @@ nonisolated enum CompanionContentReference: Hashable, Sendable, Identifiable {
     private static let locationPattern = try? NSRegularExpression(pattern: #"^(.+?)(?::[0-9]{1,7}(?:(?::|-)[0-9]{1,7})?|#L[0-9]{1,7}(?:-L?[0-9]{1,7})?)$"#)
     /// Precompiled constant patterns for lexical file-path screening (#1223); avoids per-token `.regularExpression` compilation.
     private static let versionPattern = try? NSRegularExpression(pattern: #"^[vV]?\d+(\.\d+)+([-+][0-9A-Za-z.-]+)?$"#)
-    private static let fileNamePattern = try? NSRegularExpression(pattern: #"^[A-Za-z_][\w.-]*[^\/.]\.[A-Za-z][A-Za-z0-9]{1,9}$"#)
+    private static let fileNamePattern = try? NSRegularExpression(pattern: #"^[A-Za-z_][\w.-]*[^\/.]\.[A-Za-z][A-Za-z0-9]{1,9}\z"#)
     private static let extensionPattern = try? NSRegularExpression(pattern: #"[^\\/]\.[A-Za-z][A-Za-z0-9]{0,9}$"#)
     private static let leadingDigitsPattern = try? NSRegularExpression(pattern: #"^\d+[\\/]\d+"#)
     private static let referenceCache = CompanionContentReferenceCache()
@@ -36,7 +36,7 @@ nonisolated enum CompanionContentReference: Hashable, Sendable, Identifiable {
         guard text.contains(".") || text.contains("/") || text.contains("\\") || text.contains("`") || text.contains("]("),
               let regex = filePattern else { return [] }
         let bounded = String(text.prefix(64 * 1024)) as NSString
-        var seen = Set<String>(); var checked = Set<String>(); var result: [Self] = []
+        var seen = Set<String>(); var checked = Set<NSString>(); var result: [Self] = []
         for match in regex.matches(in: bounded as String, range: NSRange(location: 0, length: bounded.length)).prefix(4096) {
             let isLink = match.range(at: 2).location != NSNotFound
             let index = isLink ? 2 : (match.range(at: 1).location != NSNotFound ? 1 : 3)
@@ -47,8 +47,9 @@ nonisolated enum CompanionContentReference: Hashable, Sendable, Identifiable {
                 while value.first == "*" { value.removeFirst() }
                 while let last = value.last, ".,:;!?*".contains(last) { value.removeLast() }
             }
-            // Logs often repeat a path; the same text in the same syntax always gets the same answer.
-            guard checked.insert("\(index)" + value).inserted else { continue }
+            // Logs often repeat a path; the same text in the same syntax always gets the same answer. NSString, because
+            // String treats two spellings of an accented letter as equal and the file name pattern doesn't.
+            guard checked.insert(("\(index)" + value) as NSString).inserted else { continue }
             let reference: Self
             if isLink {
                 guard !linkPaths(value).isEmpty else { continue }
