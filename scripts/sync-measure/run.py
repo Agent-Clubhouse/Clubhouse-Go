@@ -177,11 +177,15 @@ def main():
         booted = sh('xcrun', 'simctl', 'list', 'devices', 'booted'); print(booted, flush=True)
         subprocess.run(['xcrun', 'simctl', 'boot', UDID], capture_output=True); subprocess.check_call(['xcrun', 'simctl', 'bootstatus', UDID, '-b'], stdout=subprocess.DEVNULL)
         sh('xcrun', 'simctl', 'spawn', UDID, 'defaults', 'write', 'com.apple.keyboard.preferences', 'DidShowContinuousPathIntroduction', '-bool', 'YES')
-        subprocess.run(['xcrun', 'simctl', 'uninstall', UDID, BUNDLE], capture_output=True); sh('xcrun', 'simctl', 'install', UDID, str(app))
+        subprocess.run(['xcrun', 'simctl', 'uninstall', UDID, BUNDLE], capture_output=True)
+        sh('xcrun', 'simctl', 'keychain', UDID, 'reset')      # pairings outlive the app: left-over computers would add requests and retries
+        sh('xcrun', 'simctl', 'install', UDID, str(app))
         wait('fixture ready', lambda: (fx / 'ready').exists(), 600)
         agent = ask('fill', host='a', agent=0, count=max(3, round(44 * min(1, SCALE * 4))), bytes=14000)['agent']
         meta['history'] = ask('history', host='a', agent=0); meta['fixture'] = ask('state', host='a'); print(json.dumps(meta), flush=True)
         front(); wait('app hook', lambda: app_rows()); pair('a', A)
+        time.sleep(1); extra = {r['host'] for r in app_rows() if r['k'] == 'host'} - set(host.values())
+        if extra: raise RuntimeError(f'{len(extra)} computers left over from an earlier session')
         plan = {
             'cold': lambda: cold('cold', 24, 0.0), 'cold-rtt60': lambda: cold('cold-rtt60', 24, 0.06),
             'brief': lambda: away('brief', 24, 0.0, 6), 'brief-rtt60': lambda: away('brief-rtt60', 24, 0.06, 6),

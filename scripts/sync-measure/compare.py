@@ -11,7 +11,7 @@ data = {}
 for label in args:
     merged = collections.defaultdict(list)
     for d in sorted((S / 'data').glob(label + '-[0-9]*-[0-9]*')):
-        if not (d / 'meta.json').exists(): continue
+        if not (d / 'meta.json').exists() or (d / 'EXCLUDED').exists(): continue
         meta = json.loads((d / 'meta.json').read_text())
         if meta['label'] != label or meta['scale'] < floor: continue
         for name, ms in load(d)[1].items(): merged[name] += ms
