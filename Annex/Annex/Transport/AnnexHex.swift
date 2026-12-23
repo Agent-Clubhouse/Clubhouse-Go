@@ -1,7 +1,7 @@
 nonisolated extension Sequence where Element == UInt8 {
     /// Two lowercase hexadecimal digits for each byte. Digests, span IDs and cache keys use it, some of them once per
-    /// row or event, so it avoids `String(format:)`, which costs about a microsecond for every byte.
-    public var lowercaseHex: String {
+    /// row or event, so it avoids `String(format:)`, which costs about a microsecond for every byte. Inlinable, or callers in other modules run it unspecialized, ten times slower.
+    @inlinable public var lowercaseHex: String {
         func digit(_ value: UInt8) -> UInt8 { value < 10 ? 48 + value : 87 + value }
         var digits: [UInt8] = []
         digits.reserveCapacity(underestimatedCount * 2)
