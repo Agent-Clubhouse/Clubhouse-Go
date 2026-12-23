@@ -450,7 +450,8 @@ test('Clubhouse Go live E2E desktop fixture', async () => {
                   const count = (await window.evaluate(() => (window as any).clubhouse.annex.getStatus())).connectedCount;
                   if (count === 1) observedAt = Date.now() / 1000;
                   return count;
-                }, { timeout: 20_000 }).toBe(1);
+                // The phone keeps its connection for a 25 s grace window after it goes to the background.
+                }, { timeout: 45_000 }).toBe(1);
               } finally {
                 const connectedCount = (await window.evaluate(() => (window as any).clubhouse.annex.getStatus())).connectedCount;
                 const connections = await electronApp.evaluate(() => (globalThis as any).__phoneConnectionAudit);

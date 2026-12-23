@@ -233,7 +233,7 @@ final class Surface: SyntaxVisitor {
     var values: [String: [String: String]] = [:]
     var sites: [String: [[String: Any]]] = [:]
     let constructors = Set(["CompanionStateLifetime", "CompanionDecisionQueue", "CompanionStore", "CompanionLifecycle"])
-    let callbacks = Set(["onUnreachable", "onRoutes", "prepareResume"])
+    let callbacks = Set(["onUnreachable", "onConnectStalled", "onRoutes", "prepareResume"])
     init(declarations: DeclarationIndex) {
         self.declarations = declarations
         super.init(viewMode: .sourceAccurate)

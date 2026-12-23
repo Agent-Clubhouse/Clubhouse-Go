@@ -60,7 +60,8 @@ import Testing
             let requestID = try #require(item["request"]?["requestId"]?.string)
             var requests = try #require(ContractFixtures.json("snapshot-helper-requests.json")["value"])
             guard case .array(var rows) = requests, case .object(var row) = try #require(rows.first) else { Issue.record("No fixture rows"); return }
-            row["requestId"] = .string(requestID); rows = [.object(row)]; requests = .array(rows)
+            row["requestId"] = .string(requestID)
+        row["expiresAt"] = .string("2099-01-01T00:00:00.000Z"); rows = [.object(row)]; requests = .array(rows)
             await h.transport.emit(h.snapshotEvent(["helperRequests": requests]))
             try await h.waitUntil { h.host?.helperRequests.first?.id == requestID }
             let request = try #require(h.host?.helperRequests.first)

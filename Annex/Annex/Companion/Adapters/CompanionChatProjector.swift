@@ -74,17 +74,34 @@ nonisolated struct CompanionChatProjector {
         // Queue kind must be known before replaying turn_started from a snapshot tail.
         if let caps = snapshot["capabilities"], caps != .null { projection.updateCapabilities(caps) }
         for event in snapshot["events"].arrayValue where projection.sessionID == nil || event["sessionId"]?.string == projection.sessionID { projection.apply(event) }
-        for event in snapshot["pendingPermissions"].arrayValue + snapshot["pendingQuestions"].arrayValue where projection.sessionID == nil || event["sessionId"]?.string == projection.sessionID {
-            projection.apply(event, allowOlderPending: true)
-        }
-        if let caps = snapshot["capabilities"], caps != .null { projection.updateCapabilities(caps) }
-        // The desktop's own fold is authoritative; live events after it fold on top.
-        if let controls = CompanionChatControls(snapshot: snapshot["chatControls"]) { projection.controls = controls }
-        // The desktop's list stands even when the page of events doesn't reach back to commands_available.
-        if case .array? = snapshot["slashCommands"] { projection.slashCommands = CompanionSlashCommand.list(snapshot["slashCommands"]) }
-        projection.applyQueueSnapshot(snapshot)
-        projection.status = status(snapshot["state"]?.string)
+        projection.settle(on: snapshot)
         return projection
+    }
+
+    /// This transcript with the events after it (`chatDelta`), also off the main thread. The last page says how the chat
+    /// stands once they've all happened.
+    @concurrent func appending(_ pages: [AnnexJSON]) async -> Self {
+        var projection = self
+        projection.allowsHistoricalQueueInference = false
+        for page in pages {
+            for event in page["events"].arrayValue where event["sessionId"]?.string == projection.sessionID { projection.apply(event) }
+        }
+        if let last = pages.last { projection.settle(on: last) }
+        return projection
+    }
+
+    /// How the desktop says the chat stands after the events it sent.
+    private mutating func settle(on snapshot: AnnexJSON) {
+        for event in snapshot["pendingPermissions"].arrayValue + snapshot["pendingQuestions"].arrayValue where sessionID == nil || event["sessionId"]?.string == sessionID {
+            apply(event, allowOlderPending: true)
+        }
+        if let caps = snapshot["capabilities"], caps != .null { updateCapabilities(caps) }
+        // The desktop's own fold is authoritative; live events after it fold on top.
+        if let controls = CompanionChatControls(snapshot: snapshot["chatControls"]) { self.controls = controls }
+        // The desktop's list stands even when the page of events doesn't reach back to commands_available.
+        if case .array? = snapshot["slashCommands"] { slashCommands = CompanionSlashCommand.list(snapshot["slashCommands"]) }
+        applyQueueSnapshot(snapshot)
+        status = Self.status(snapshot["state"]?.string)
     }
 
     /// Replays every event loaded so far from a saved session, also off the main thread: each earlier page replays them all.

@@ -6,7 +6,7 @@ extension AnnexReadRoute {
     var localPerformanceEndpoint: AnnexDetailedPerformanceRecord.Endpoint {
         switch self {
         case .projects, .agents: .catalog
-        case .chat, .chatSessions, .chatHistory, .sessions, .transcript: .history
+        case .chat, .chatSessions, .chatHistory, .chatTail, .sessions, .transcript: .history
         case .agentState: .agentState
         default: .other
         }

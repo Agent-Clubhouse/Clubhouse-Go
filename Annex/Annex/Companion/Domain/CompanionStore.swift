@@ -1528,9 +1528,12 @@ import Observation
     }
 
     func canAnswer(_ request: CompanionHelperRequest) -> Bool {
-        guard let host = hosts.first(where: { $0.id == request.hostID }) else { return false }
+        guard !isShutDown, let host = hosts.first(where: { $0.id == request.hostID }),
+              let listed = host.helperRequests.first(where: { $0.id == request.id }) else { return false }
+        // A retained confirmation can outlive its card: neither its copy nor the listed one may have expired (#1280).
+        let now = clock.now()
         return host.connection.canOperate && host.canAnswerHelperRequests && !helperRequestsInFlight.contains(request.slot)
-            && !consumedHelperRequests.contains(request.requestKey) && host.helperRequests.contains { $0.id == request.id }
+            && !consumedHelperRequests.contains(request.requestKey) && !request.isExpired(at: now) && !listed.isExpired(at: now)
     }
 
     func canApprove(_ request: CompanionHelperRequest) -> Bool {
@@ -3143,7 +3146,7 @@ import Observation
                         $0.id == id && $0.controlEpoch == epoch && !$0.isExpired(at: clock.now())
                     }
                 case .helper(let id):
-                    return !host.connection.canOperate || host.helperRequests.contains { $0.id == id }
+                    return !host.connection.canOperate || host.helperRequests.contains { $0.id == id && !$0.isExpired(at: clock.now()) }
                 case .requestUpdate:
                     return !host.connection.canOperate || (host.canUpdateApp && host.appUpdate?.canRequest == true)
                 case .cancelUpdate(let id):

@@ -37,9 +37,10 @@ private func dispose(_ id: String = "hdispose_1", at seconds: TimeInterval = 60,
 }
 
 @MainActor private func makeStore(_ requests: [CompanionHelperRequest], capable: Bool = true, connection: CompanionConnection = .connected,
-                              agents: [CompanionAgent] = [agent("planner"), agent("docs")]) -> (CompanionStore, HelperService) {
+                              agents: [CompanionAgent] = [agent("planner"), agent("docs")],
+                              clock: AnnexManualClock = AnnexManualClock(origin: now)) -> (CompanionStore, HelperService) {
     let service = HelperService()
-    let store = CompanionStore(service: service)
+    let store = CompanionStore(service: service, clock: clock.clock)
     var host = CompanionHost(id: "mac", name: "MacBook", endpoint: "", connection: connection, projects: [.init(id: "p1", name: "P1", agents: agents)])
     host.canAnswerHelperRequests = capable
     host.helperRequests = requests
@@ -170,6 +171,100 @@ private func dispose(_ id: String = "hdispose_1", at seconds: TimeInterval = 60,
         store.apply(.hosts([host]))
         #expect(store.attentionDecisionNotices.isEmpty)
         #expect(service.answers.isEmpty)
+    }
+
+    @Test func aRetainedDecisionIsNotSentOnceTheListedRequestExpires() async {
+        let request = start()
+        let clock = AnnexManualClock(origin: now)
+        let (store, service) = makeStore([request], clock: clock)
+        #expect(store.canAnswer(request) && store.canApprove(request))
+        clock.advance(by: .seconds(3601))
+        #expect(store.hosts[0].helperRequests == [request], "The latest snapshot still carries it")
+        #expect(!store.canAnswer(request) && !store.canApprove(request))
+        await store.answer(request, approve: true)
+        await store.answer(request, approve: false)
+        #expect(service.answers.isEmpty)
+        #expect(store.helperRequestsInFlight.isEmpty)
+    }
+
+    @Test(arguments: [true, false])
+    func aDecisionBeforeExpiryIsSentAndConsumed(_ approve: Bool) async {
+        let request = start()
+        let clock = AnnexManualClock(origin: now)
+        let (store, service) = makeStore([request], clock: clock)
+        var stale = store.hosts
+        clock.advance(by: .seconds(3599))
+        await store.answer(request, approve: approve)
+        #expect(service.answers.map(\.approve) == [approve])
+        // A stale host report can't make it answerable again (#1237).
+        stale[0].helperRequests = [request]
+        store.apply(.hosts(stale))
+        #expect(!store.canAnswer(request))
+        await store.answer(request, approve: approve)
+        #expect(service.answers.count == 1)
+    }
+
+    @Test func aRequestWithoutAnExpiryStaysAnswerable() async {
+        let request = dispose()
+        let clock = AnnexManualClock(origin: now)
+        let (store, service) = makeStore([request], clock: clock)
+        clock.advance(by: .seconds(10_000_000))
+        #expect(store.canAnswer(request))
+        await store.answer(request, approve: true)
+        #expect(service.answers.count == 1)
+    }
+
+    @Test(arguments: [(3_599_999, true), (3_600_000, false), (3_600_001, false)])
+    func answeringExpiresAtTheSameInstantAsTheList(_ milliseconds: Int, _ live: Bool) {
+        let request = start()
+        let clock = AnnexManualClock(origin: now)
+        let (store, _) = makeStore([request], clock: clock)
+        clock.advance(by: .milliseconds(milliseconds))
+        #expect(store.helperRequests(on: store.hosts[0], now: clock.now).isEmpty != live)
+        #expect(store.canAnswer(request) == live)
+    }
+
+    @Test(arguments: [(-1, 3600), (3600, -1)] as [(TimeInterval, TimeInterval)])
+    func eitherTheRetainedOrTheListedExpiryBlocksTheAnswer(_ retained: TimeInterval, _ listed: TimeInterval) async {
+        let (store, service) = makeStore([start(expires: listed)])
+        await store.answer(start(expires: retained), approve: true)
+        await store.answer(start(expires: retained), approve: false)
+        #expect(!store.canAnswer(start(expires: retained)))
+        #expect(service.answers.isEmpty)
+    }
+
+    @Test func aFailedAnswerCanBeRetriedOnlyUntilTheRequestExpires() async {
+        let request = start()
+        let clock = AnnexManualClock(origin: now)
+        let (store, service) = makeStore([request], clock: clock)
+        service.failure = CompanionServiceError.rejected("Wake Planner to approve this start.")
+        await store.answer(request, approve: true)
+        #expect(store.canAnswer(request), "A refusal that consumed nothing can be retried")
+        service.failure = nil
+        clock.advance(by: .seconds(3600))
+        await store.answer(request, approve: true)
+        #expect(!store.canAnswer(request))
+        #expect(service.answers.isEmpty)
+    }
+
+    @Test func expiryRetiresAHelperDecisionsReconnectNotice() async {
+        let request = start()
+        let clock = AnnexManualClock(origin: now)
+        let (store, service) = makeStore([request], connection: .synchronizing, clock: clock)
+        await store.answer(request, approve: true)
+        #expect(store.attentionDecisionNotices.count == 1)
+        clock.advance(by: .seconds(3600))
+        var host = store.hosts[0]
+        host.connection = .connected
+        store.apply(.hosts([host]))
+        #expect(store.attentionDecisionNotices.isEmpty)
+        #expect(service.answers.isEmpty)
+    }
+
+    @Test func aShutDownStoreAnswersNothing() {
+        let (store, _) = makeStore([start()])
+        store.shutdown()
+        #expect(!store.canAnswer(start()))
     }
 
     @Test func encodesTheCommands() throws {

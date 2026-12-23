@@ -5,7 +5,8 @@
 //   GET /trace  -> 200 with a `traceparent` response header in the request's trace
 //   GET /ws     -> RFC 6455 upgrade. Greets with a JSON text frame describing the request,
 //                  then: text "binary" -> binary reply, "mute" -> stop answering pings and
-//                  report each ping as a "got-ping" text frame, any other text -> echoed.
+//                  report each ping as a "got-ping" text frame, "half:<size>" -> the first half of
+//                  one text frame, holding pongs until "rest" sends the remainder, any other text -> echoed.
 //                  Pings are answered with pongs; a close frame is answered and the socket ends.
 // Plain HTTP GET /closes and /endings report the close frames received and how each socket ended.
 // Plain HTTP server (OTLP collector stand-in): POST /ok, /empty, /busy, /bad, /huge, /redirect.
@@ -68,6 +69,7 @@ server.on('upgrade', (req, socket, head) => {
     clientCN: peer?.subject?.CN ?? null, traceparent: req.headers.traceparent ?? null,
   }))));
   let muted = false;
+  let rest; // The unsent half of a frame, then the pongs waiting behind it.
   let sizeSent;
   let sentAt;
   // Bytes that arrived with the upgrade request are the start of the frame stream, not something to drop.
@@ -103,6 +105,7 @@ server.on('upgrade', (req, socket, head) => {
       }
       if (opcode === 0x9) {
         if (muted) socket.write(frame(1, Buffer.from('got-ping')));
+        else if (rest) rest.push(frame(0xA, payload));
         else socket.write(frame(0xA, payload));
         continue;
       }
@@ -122,6 +125,12 @@ server.on('upgrade', (req, socket, head) => {
           const reason = Buffer.alloc(2); reason.writeUInt16BE(1013);
           socket.write(frame(8, reason));
         }
+        else if (/^half:\d+$/.test(text)) {
+          const whole = frame(1, Buffer.alloc(Number(text.split(':')[1]), 'x'));
+          const half = whole.length >> 1;
+          socket.write(whole.subarray(0, half)); rest = [whole.subarray(half)];
+        }
+        else if (text === 'rest') { socket.write(Buffer.concat(rest)); rest = undefined; }
         else if (text === 'mute') { muted = true; socket.write(frame(1, Buffer.from('muted'))); }
         else socket.write(frame(1, payload));
       }
