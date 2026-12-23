@@ -40,8 +40,8 @@ check can't see that, so keep both steps.
 The policy stores a hash of what each `arc_only` and `main_actor_task` class owns: its stored properties and their types,
 weak or unowned storage, property wrappers, macros, base classes, and the properties of value types nested in the class. It
 also stores a hash of each place that builds a decision queue, Store, lifecycle or state lifetime, or that sets
-`CompanionLiveService`'s `onUnreachable`, `onRoutes` or `prepareResume`. Methods, computed properties, comments and
-formatting don't count.
+`CompanionLiveService`'s `onConnectStalled`, `onUnreachable`, `onRoutes` or `prepareResume`. Methods, computed properties,
+comments and formatting don't count.
 
 When one of those changes, the check fails and prints what the class owns now, with its new hash:
 
