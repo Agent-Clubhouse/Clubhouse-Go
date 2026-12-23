@@ -409,7 +409,8 @@ import Testing
         let h = try await start(); defer { h.stop() }
         await h.transport.setAnswersProbes(true)
         h.service.beginGrace()
-        try await h.waitUntil { await h.transport.leases == [nil] }
+        try await h.waitUntil { await h.transport.leases.count == 1 }
+        #expect(await h.transport.leases == [.seconds(30)], "The computer stays locked for as long as this")
         #expect(await h.transport.foregrounds == 0)
         await h.service.returnFromGrace()
         #expect(await h.transport.foregrounds == 1)
@@ -446,7 +447,7 @@ import Testing
         await h.transport.resumeRead("projects")
     }
 
-    /// The window ran out, but not the lease: the new socket continues from the last event applied.
+    /// The window ran out, and the socket with it: the new one continues from the last event applied.
     @Test func aReturnAfterTheWindowContinuesWithoutReading() async throws {
         let h = try await start(); defer { h.stop() }
         await h.transport.enqueueRead("chatHistory", Self.answer(1...2, last: 2, delta: false))

@@ -28,8 +28,11 @@ private actor GraceSocket: AnnexWebSocket {
     }
     /// `client:` frames sent, in order.
     private(set) var clientFrames: [String] = []
+    private(set) var leaseMs: Int64?
     func send(_ data: Data) {
-        if let type = (try? JSONDecoder().decode(AnnexJSON.self, from: data))?["type"]?.string, type.hasPrefix("client:") { clientFrames.append(type) }
+        guard let frame = try? JSONDecoder().decode(AnnexJSON.self, from: data), let type = frame["type"]?.string, type.hasPrefix("client:") else { return }
+        clientFrames.append(type)
+        leaseMs = frame["payload"]?["leaseMs"]?.integer ?? leaseMs
     }
     func ping() async throws {
         pings += 1
@@ -264,6 +267,8 @@ private actor RecordingTransport: AnnexTransporting {
         XCTAssertEqual(frames.prefix(2), ["client:backgrounding", "client:foreground"])
         XCTAssertEqual(frames.last, "client:foreground")
         XCTAssertEqual(count, 1, "No reconnect")
+        let leaseMs = await socket.leaseMs
+        XCTAssertEqual(leaseMs, 30_000, "The computer stays locked for as long as this")
     }
 
     func testAFailedProbeAfterTheWindowReconnectsAtOnce() async throws {

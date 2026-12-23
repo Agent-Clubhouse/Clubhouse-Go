@@ -1844,9 +1844,12 @@ import ClubhouseTransport
 
     // MARK: Background grace window
 
+    /// The computer's "Controlled by" lock lasts as long as the lease, even after the socket closes, so the lease only
+    /// just outlasts the window.
+    static let graceLease: Duration = CompanionLifecycle.defaultGraceDuration + .seconds(5)
     /// The app left, but every connection stays open for a short while. Only work that can wait stops. A desktop that
-    /// can (`backgroundLease`) holds its events, and this phone's place for longer than the window: a return after
-    /// `suspend()` still continues from the last event applied.
+    /// can (`backgroundLease`) holds its events until the return. A return after `suspend()` still names the last event
+    /// applied, with or without a lease.
     func beginGrace() {
         statusRefreshesPaused = true
         for id in Array(trailingStatusRefresh.keys) { armStatusRefresh(hostID: id) }
@@ -1855,7 +1858,7 @@ import ClubhouseTransport
             leaseRequests[id] = Task { [weak self] in
                 await previous?.value
                 guard self?.statusRefreshesPaused == true else { return } // Back, or suspended, already.
-                _ = await transport.beginBackgroundLease(nil)
+                _ = await transport.beginBackgroundLease(Self.graceLease)
             }
         }
         onGraceTransition?(.began)

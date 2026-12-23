@@ -408,13 +408,15 @@ private actor SyncIO: AnnexIO {
         #expect(await f.transport.beginBackgroundLease(nil) == false)
     }
 
-    /// The grace window ran out, so the app closed the socket itself. Within the lease it comes back as the same session.
-    @Test func aReturnAfterSuspendingReattachesTheSameSession() async throws {
+    /// The grace window ran out, so the app closed the socket itself. It comes back as the same session, and continues
+    /// whether or not the lease still stands.
+    @Test(arguments: [true, false]) func aReturnAfterSuspendingReattachesTheSameSession(withinLease: Bool) async throws {
         var f = try await Fixture(); try await f.connect()
         let session = await f.session()
         #expect(await f.transport.beginBackgroundLease(nil))
         await f.transport.disconnect()
-        await f.io.set(openings: [[Self.accepted(session), Self.start()] + (101...104).map { Self.event($0) } + [Self.end(104)]])
+        let accepted = Self.accepted(session).replacing(#""reattachedLease":true"#, with: #""reattachedLease":\#(withinLease)"#)
+        await f.io.set(openings: [[accepted, Self.start()] + (101...104).map { Self.event($0) } + [Self.end(104)]])
         try await f.transport.connect(resumingFrom: .init(epoch: "ep_1", sequence: 100))
         #expect(resumption(try await f.connected())?.events.map(\.seq) == [101, 102, 103, 104])
         let query = await f.io.query(1)
