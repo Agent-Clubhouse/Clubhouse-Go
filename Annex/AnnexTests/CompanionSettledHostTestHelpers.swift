@@ -14,6 +14,49 @@ import ClubhouseTransport
         return (window, previous)
     }
 
+    /// Loads the preview desktop's main chat into `store`.
+    func loadPreviewChat(into store: CompanionStore) async throws -> (target: CompanionTarget, agent: CompanionAgent) {
+        let target = CompanionPreviewService.target
+        let hosts = CompanionPreviewService.hosts(now: .now)
+        store.apply(.hosts(hosts))
+        await store.load(target)
+        return (target, try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target }))
+    }
+
+    /// Shows the real chat screen as `window`'s root.
+    @discardableResult func showChat(_ store: CompanionStore, _ agent: CompanionAgent, in window: UIWindow) -> UIViewController {
+        let host = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }.environment(\.scenePhase, .active))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        return host
+    }
+
+    func attach(_ view: some View, to parent: UIViewController) -> UIViewController {
+        let child = UIHostingController(rootView: view)
+        parent.addChild(child)
+        child.view.frame = parent.view.bounds
+        child.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        parent.view.addSubview(child.view)
+        child.didMove(toParent: parent)
+        return child
+    }
+
+    func detachChild(_ child: UIViewController) {
+        child.willMove(toParent: nil)
+        child.view.removeFromSuperview()
+        child.removeFromParent()
+    }
+
+    /// Lays `window` out until `condition` holds; false if it doesn't within five seconds.
+    func settles(_ window: UIWindow, _ condition: () -> Bool) async -> Bool {
+        await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            return condition()
+        }
+    }
+
     func pump(_ window: UIWindow, cycles: Int = 15, stepMs: Int = 20) async throws {
         for _ in 0..<cycles {
             window.layoutIfNeeded()
@@ -37,6 +80,12 @@ import ClubhouseTransport
             if let found = findScrollView(in: sub) { return found }
         }
         return nil
+    }
+
+    func findTouchAnchor(in view: UIView?) -> CompanionReadingTouchObserver.Anchor? {
+        guard let view else { return nil }
+        if let anchor = view as? CompanionReadingTouchObserver.Anchor { return anchor }
+        return view.subviews.lazy.compactMap { self.findTouchAnchor(in: $0) }.first
     }
 
     func waitForRenderedCenterPixel(

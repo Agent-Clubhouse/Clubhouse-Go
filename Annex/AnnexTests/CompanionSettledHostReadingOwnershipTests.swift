@@ -14,23 +14,14 @@ import ClubhouseTransport
     func testNativeTopArrivalBeforeDeferredFrameCommitDoesNotReclaimArchiveHeaderOffset() async throws {
         let service = NativeTopArchiveHeaderMockService()
         let store = CompanionStore(service: service)
-        let target = CompanionPreviewService.target
-        let hosts = CompanionPreviewService.hosts(now: .now)
-        store.apply(.hosts(hosts))
-        await store.load(target)
-        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+        let (target, agent) = try await loadPreviewChat(into: store)
 
         let (window, previous) = try makeKeyWindow()
-        let host = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active))
-        window.rootViewController = host
-        window.makeKeyAndVisible()
+        showChat(store, agent, in: window)
         defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
 
         let bookmark = store.readingBookmark(for: target)
-        let ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let ready = await settles(window) {
             return bookmark.viewport.hasInitialized && bookmark.viewport.metrics?.isAtTrueBottom == true
         }
         XCTAssertTrue(ready, "Fixture must settle at bottom")
@@ -61,8 +52,7 @@ import ClubhouseTransport
         XCTAssertTrue(restored)
         XCTAssertEqual(bookmark.viewport.restoration?.outcome, .navigation)
 
-        let settled = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let settled = await settles(window) {
             return !bookmark.viewport.isScrollingToTop && scroll.contentSize.height > preHeaderHeight + 20
         }
         XCTAssertTrue(settled, "Native-top and archive-header layout must settle")
@@ -85,26 +75,17 @@ import ClubhouseTransport
     func testNativeTopArrivalClearsOwnershipEvenWhenFrameHeightNeverMatches() async throws {
         let service = NativeTopArchiveHeaderMockService()
         let store = CompanionStore(service: service)
-        let target = CompanionPreviewService.target
-        let hosts = CompanionPreviewService.hosts(now: .now)
-        store.apply(.hosts(hosts))
-        await store.load(target)
-        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+        let (target, agent) = try await loadPreviewChat(into: store)
 
         let oldDefer = CompanionSettledEnvironmentProbe.deferFrameSignalWake
         defer { CompanionSettledEnvironmentProbe.deferFrameSignalWake = oldDefer }
 
         let (window, previous) = try makeKeyWindow()
-        let host = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active))
-        window.rootViewController = host
-        window.makeKeyAndVisible()
+        showChat(store, agent, in: window)
         defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
 
         let bookmark = store.readingBookmark(for: target)
-        let ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let ready = await settles(window) {
             return bookmark.viewport.hasInitialized && bookmark.viewport.metrics?.isAtTrueBottom == true
         }
         XCTAssertTrue(ready)
@@ -113,8 +94,7 @@ import ClubhouseTransport
         // Pause at mid-chat first so `followLatest == false` (`frameSink.shouldNotifySignal == true`)
         // before installing the frame-hold gate and clearing `frameContentHeight`.
         scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: 1200 - scroll.adjustedContentInset.top), animated: false)
-        let paused = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let paused = await settles(window) {
             return !bookmark.position.followsLatest && (bookmark.viewport.metrics?.normalizedOffset ?? 0) > 500
         }
         XCTAssertTrue(paused)
@@ -125,8 +105,7 @@ import ClubhouseTransport
         XCTAssertTrue(scroll.delegate?.scrollViewShouldScrollToTop?(scroll) ?? false)
         XCTAssertTrue(bookmark.viewport.isScrollingToTop)
         scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: -scroll.adjustedContentInset.top), animated: false)
-        let cleared = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let cleared = await settles(window) {
             return !bookmark.viewport.isScrollingToTop && abs(scroll.contentOffset.y + scroll.adjustedContentInset.top) <= 1
         }
         XCTAssertTrue(cleared, "Native-top ownership must clear immediately at offset 0 even when frameContentHeight is nil/mismatched")
@@ -138,8 +117,7 @@ import ClubhouseTransport
         let midOffset: CGFloat = 420
         bookmark.viewport.isInteracting = true
         scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: midOffset - scroll.adjustedContentInset.top), animated: false)
-        let savedMid = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let savedMid = await settles(window) {
             return abs(bookmark.position.offset - Double(midOffset)) <= 2
         }
         bookmark.viewport.isInteracting = false
@@ -150,8 +128,7 @@ import ClubhouseTransport
         let bottomY = max(-scroll.adjustedContentInset.top,
                           scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height)
         scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: bottomY), animated: false)
-        let followedAgain = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let followedAgain = await settles(window) {
             return bookmark.position.followsLatest && bookmark.viewport.metrics?.isAtTrueBottom == true
         }
         XCTAssertTrue(followedAgain, "Auto-follow must work again after native-top clears with mismatched heights")
@@ -164,26 +141,17 @@ import ClubhouseTransport
     func testNativeTopArrivalSamplesZeroPointEightThenZeroUnderHeightMismatchKeepsOffsetZero() async throws {
         let service = NativeTopArchiveHeaderMockService()
         let store = CompanionStore(service: service)
-        let target = CompanionPreviewService.target
-        let hosts = CompanionPreviewService.hosts(now: .now)
-        store.apply(.hosts(hosts))
-        await store.load(target)
-        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+        let (target, agent) = try await loadPreviewChat(into: store)
 
         let oldDefer = CompanionSettledEnvironmentProbe.deferFrameSignalWake
         defer { CompanionSettledEnvironmentProbe.deferFrameSignalWake = oldDefer }
 
         let (window, previous) = try makeKeyWindow()
-        let host = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active))
-        window.rootViewController = host
-        window.makeKeyAndVisible()
+        showChat(store, agent, in: window)
         defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
 
         let bookmark = store.readingBookmark(for: target)
-        let ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let ready = await settles(window) {
             return bookmark.viewport.hasInitialized && bookmark.viewport.metrics?.isAtTrueBottom == true
         }
         XCTAssertTrue(ready)
@@ -192,8 +160,7 @@ import ClubhouseTransport
         // Pause at mid-chat so `followLatest == false` (`frameSink.shouldNotifySignal == true`)
         // before installing the frame-hold gate and loading the archive header.
         scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: 1200 - scroll.adjustedContentInset.top), animated: false)
-        let paused = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let paused = await settles(window) {
             guard !bookmark.position.followsLatest,
                   let metrics = bookmark.viewport.metrics,
                   let frameH = bookmark.viewport.frameContentHeight else { return false }
@@ -211,8 +178,7 @@ import ClubhouseTransport
         service.hasEarlierMessages = true
         await store.load(target, force: true)
         let revision = store.conversation(for: target).historyRevision
-        let headerSynced = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let headerSynced = await settles(window) {
             guard bookmark.viewport.historyRevision == revision,
                   bookmark.viewport.hasInitialized,
                   let metrics = bookmark.viewport.metrics,
@@ -223,8 +189,7 @@ import ClubhouseTransport
 
         // Deliver arrival samples 0.8 -> 0, plus verify defense-in-depth if frameContentHeight lags.
         scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: -scroll.adjustedContentInset.top + 0.8), animated: false)
-        let arrivedFirst = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let arrivedFirst = await settles(window) {
             return !bookmark.viewport.isScrollingToTop
                 && (bookmark.viewport.metrics?.normalizedOffset ?? 99) <= 1
         }
@@ -234,14 +199,12 @@ import ClubhouseTransport
         let coherentHeight = try XCTUnwrap(bookmark.viewport.frameContentHeight)
         bookmark.viewport.frameContentHeight = coherentHeight - 36
         scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: -scroll.adjustedContentInset.top + 0.8), animated: false)
-        let atZeroPointEight = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let atZeroPointEight = await settles(window) {
             return abs((bookmark.viewport.metrics?.normalizedOffset ?? -1) - 0.8) < 0.2
         }
         XCTAssertTrue(atZeroPointEight)
         scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: -scroll.adjustedContentInset.top), animated: false)
-        let arrivedZero = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let arrivedZero = await settles(window) {
             return abs(bookmark.viewport.metrics?.normalizedOffset ?? -1) < 0.2
         }
         XCTAssertTrue(arrivedZero)
@@ -264,11 +227,7 @@ import ClubhouseTransport
     func testNativeTopArrivalUnderHeightMismatchThenUserMoveLetsUserPositionWin() async throws {
         let service = NativeTopArchiveHeaderMockService()
         let store = CompanionStore(service: service)
-        let target = CompanionPreviewService.target
-        let hosts = CompanionPreviewService.hosts(now: .now)
-        store.apply(.hosts(hosts))
-        await store.load(target)
-        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+        let (target, agent) = try await loadPreviewChat(into: store)
 
         let oldDefer = CompanionSettledEnvironmentProbe.deferFrameSignalWake
         var synchronizePosition: (@MainActor (Double) -> Void)?
@@ -282,24 +241,18 @@ import ClubhouseTransport
         }
 
         let (window, previous) = try makeKeyWindow()
-        let host = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active))
-        window.rootViewController = host
-        window.makeKeyAndVisible()
+        showChat(store, agent, in: window)
         defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
 
         let bookmark = store.readingBookmark(for: target)
-        let ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let ready = await settles(window) {
             return bookmark.viewport.hasInitialized && bookmark.viewport.metrics?.isAtTrueBottom == true
         }
         XCTAssertTrue(ready)
         let scroll = try XCTUnwrap(findScrollView(in: window))
 
         scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: 1200 - scroll.adjustedContentInset.top), animated: false)
-        let paused = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let paused = await settles(window) {
             guard !bookmark.position.followsLatest,
                   let metrics = bookmark.viewport.metrics,
                   let frameH = bookmark.viewport.frameContentHeight else { return false }
@@ -314,8 +267,7 @@ import ClubhouseTransport
         service.hasEarlierMessages = true
         await store.load(target, force: true)
         let revision = store.conversation(for: target).historyRevision
-        let headerSynced = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let headerSynced = await settles(window) {
             guard bookmark.viewport.historyRevision == revision,
                   bookmark.viewport.hasInitialized,
                   let metrics = bookmark.viewport.metrics,
@@ -328,22 +280,19 @@ import ClubhouseTransport
         let coherentHeight = try XCTUnwrap(bookmark.viewport.frameContentHeight)
         bookmark.viewport.frameContentHeight = coherentHeight - 36
         scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: -scroll.adjustedContentInset.top + 0.8), animated: false)
-        let arrivedFirst = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let arrivedFirst = await settles(window) {
             return !bookmark.viewport.isScrollingToTop
                 && (bookmark.viewport.metrics?.normalizedOffset ?? 99) <= 1
         }
         XCTAssertTrue(arrivedFirst)
 
         scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: -scroll.adjustedContentInset.top + 0.8), animated: false)
-        let at08 = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let at08 = await settles(window) {
             return abs((bookmark.viewport.metrics?.normalizedOffset ?? -1) - 0.8) < 0.2
         }
         XCTAssertTrue(at08)
         scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: -scroll.adjustedContentInset.top), animated: false)
-        let arrived0 = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let arrived0 = await settles(window) {
             return abs(bookmark.viewport.metrics?.normalizedOffset ?? -1) < 0.2
         }
         XCTAssertTrue(arrived0)
@@ -351,18 +300,13 @@ import ClubhouseTransport
         try await pump(window, cycles: 3)
 
         // User touches and drags down to offset 420 while height lags.
-        func findTouchAnchor(in view: UIView) -> CompanionReadingTouchObserver.Anchor? {
-            if let anchor = view as? CompanionReadingTouchObserver.Anchor { return anchor }
-            return view.subviews.lazy.compactMap(findTouchAnchor).first
-        }
         let touchAnchor = try XCTUnwrap(findTouchAnchor(in: window))
         touchAnchor.touchBegan(at: CGPoint(x: touchAnchor.bounds.midX, y: touchAnchor.bounds.midY))
         let userOffset: CGFloat = 420
         bookmark.viewport.isInteracting = true
         try XCTUnwrap(synchronizePosition)(Double(userOffset))
         scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: userOffset - scroll.adjustedContentInset.top), animated: false)
-        let savedUserMove = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let savedUserMove = await settles(window) {
             return abs(bookmark.position.offset - Double(userOffset)) <= 2
         }
         bookmark.viewport.isInteracting = false
@@ -383,11 +327,7 @@ import ClubhouseTransport
     /// the reader's message in place.
     func testShowEarlierThenTouchFromEmitHookKeepsReadersMessageInPlace() async throws {
         let store = CompanionStore(service: SettledHostMockService())
-        let target = CompanionPreviewService.target
-        let hosts = CompanionPreviewService.hosts(now: .now)
-        store.apply(.hosts(hosts))
-        await store.load(target)
-        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+        let (target, agent) = try await loadPreviewChat(into: store)
         let items: [CompanionTimelineItem] = (0..<200).map { index in
             .message(.init(id: "earlier-\(index)", role: index.isMultiple(of: 2) ? .user : .assistant,
                            text: "Earlier message \(index) with enough words to give distinct row height."))
@@ -408,22 +348,12 @@ import ClubhouseTransport
         }
 
         let (window, previous) = try makeKeyWindow()
-        let host = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active))
-        window.rootViewController = host
-        window.makeKeyAndVisible()
+        showChat(store, agent, in: window)
         defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
-
-        func findTouchAnchor(in view: UIView) -> CompanionReadingTouchObserver.Anchor? {
-            if let anchor = view as? CompanionReadingTouchObserver.Anchor { return anchor }
-            return view.subviews.lazy.compactMap(findTouchAnchor).first
-        }
 
         let bookmark = store.readingBookmark(for: target)
         let readerEntryID = "message:earlier-50"
-        let ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let ready = await settles(window) {
             return bookmark.viewport.hasInitialized
                 && bookmark.viewport.metrics?.isAtTrueBottom == true
                 && stopJump != nil
@@ -436,8 +366,7 @@ import ClubhouseTransport
 
         // Scroll up to the top of the initial 150-entry window (at `message:earlier-50`).
         scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: -scroll.adjustedContentInset.top), animated: false)
-        let atWindowTop = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let atWindowTop = await settles(window) {
             guard !bookmark.position.followsLatest,
                   abs(bookmark.position.offset) <= 1,
                   bookmark.viewport.frames[readerEntryID] != nil,
@@ -468,8 +397,7 @@ import ClubhouseTransport
 
         // Trigger "Show earlier messages"; the emit hook delivers a touch before `.onChange` runs.
         jumpHandler(nil, false)
-        let prepended = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let prepended = await settles(window) {
             return touchedInEmitHook && bookmark.viewport.frames["message:earlier-0"] != nil
         }
         XCTAssertTrue(prepended, "Precondition: Show earlier must prepend earlier-0 and fire the emit-hook touch")
@@ -491,23 +419,14 @@ import ClubhouseTransport
     func testNativeTopArrivalDuringContinuousStreamingClearsOwnershipAndResumesEntryCapture() async throws {
         let service = NativeTopArchiveHeaderMockService()
         let store = CompanionStore(service: service)
-        let target = CompanionPreviewService.target
-        let hosts = CompanionPreviewService.hosts(now: .now)
-        store.apply(.hosts(hosts))
-        await store.load(target)
-        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+        let (target, agent) = try await loadPreviewChat(into: store)
 
         let (window, previous) = try makeKeyWindow()
-        let host = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active))
-        window.rootViewController = host
-        window.makeKeyAndVisible()
+        showChat(store, agent, in: window)
         defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
 
         let bookmark = store.readingBookmark(for: target)
-        let ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let ready = await settles(window) {
             return bookmark.viewport.hasInitialized && bookmark.viewport.metrics?.isAtTrueBottom == true
         }
         XCTAssertTrue(ready)
@@ -528,8 +447,7 @@ import ClubhouseTransport
             await Task.yield()
         }
 
-        let clearedAtTop = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let clearedAtTop = await settles(window) {
             return !bookmark.viewport.isScrollingToTop
                 && abs(scroll.contentOffset.y + scroll.adjustedContentInset.top) <= 1
         }
@@ -538,8 +456,7 @@ import ClubhouseTransport
 
         // Finish stream and verify entry-relative capture resumes once frames match contentHeight.
         store.apply(.upsert(target, .message(.init(id: "reading-helper", role: .assistant, text: accumulated + "\n\nDone.", isStreaming: false, subagentID: "preview-helper")), sequence: nil))
-        let resumedEntry = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let resumedEntry = await settles(window) {
             guard let metrics = bookmark.viewport.metrics, let frameH = bookmark.viewport.frameContentHeight else { return false }
             return abs(metrics.contentHeight - frameH) < 1 && bookmark.position.entryID != nil
         }
@@ -558,23 +475,14 @@ import ClubhouseTransport
         ] {
             let service = NativeTopArchiveHeaderMockService()
             let store = CompanionStore(service: service)
-            let target = CompanionPreviewService.target
-            let hosts = CompanionPreviewService.hosts(now: .now)
-            store.apply(.hosts(hosts))
-            await store.load(target)
-            let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+            let (target, agent) = try await loadPreviewChat(into: store)
 
             let (window, previous) = try makeKeyWindow()
-            let host = UIHostingController(rootView: NavigationStack {
-                CompanionConversationView(store: store, agent: agent)
-            }.environment(\.scenePhase, .active))
-            window.rootViewController = host
-            window.makeKeyAndVisible()
+            showChat(store, agent, in: window)
             defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
 
             let bookmark = store.readingBookmark(for: target)
-            let ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-                window.layoutIfNeeded()
+            let ready = await settles(window) {
                 return bookmark.viewport.hasInitialized && bookmark.viewport.metrics?.isAtTrueBottom == true
             }
             XCTAssertTrue(ready)
@@ -585,8 +493,7 @@ import ClubhouseTransport
 
             // Replace history with a short or empty chat while native-top is pending.
             store.apply(.timeline(target, items: replacementItems, sequence: 999, reset: true, sessionID: "short-\(replacementItems.count)"))
-            let settled = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-                window.layoutIfNeeded()
+            let settled = await settles(window) {
                 return bookmark.viewport.hasInitialized
                     && !bookmark.viewport.isScrollingToTop
                     && bookmark.position.followsLatest
@@ -644,11 +551,7 @@ import ClubhouseTransport
         // plus verification that `isPrewarming: true` never steals active mount ownership.
         let service = NativeTopArchiveHeaderMockService()
         let store = CompanionStore(service: service)
-        let target = CompanionPreviewService.target
-        let hosts = CompanionPreviewService.hosts(now: .now)
-        store.apply(.hosts(hosts))
-        await store.load(target)
-        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+        let (target, agent) = try await loadPreviewChat(into: store)
 
         let settledItems = store.conversation(for: target).items.map { item -> CompanionTimelineItem in
             guard case .message(var message) = item, message.isStreaming else { return item }
@@ -670,20 +573,7 @@ import ClubhouseTransport
             store.stop()
         }
 
-        func attachChild(_ view: some View) -> UIViewController {
-            let child = UIHostingController(rootView: view)
-            rootVC.addChild(child)
-            child.view.frame = rootVC.view.bounds
-            child.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            rootVC.view.addSubview(child.view)
-            child.didMove(toParent: rootVC)
-            return child
-        }
-        func detachChild(_ child: UIViewController) {
-            child.willMove(toParent: nil)
-            child.view.removeFromSuperview()
-            child.removeFromParent()
-        }
+        func attachChild(_ view: some View) -> UIViewController { attach(view, to: rootVC) }
 
         let bookmark = store.readingBookmark(for: target)
         let viewportKey = ObjectIdentifier(bookmark.viewport)
@@ -691,8 +581,7 @@ import ClubhouseTransport
 
         // Mount M1.
         let m1 = attachChild(NavigationStack { CompanionConversationView(store: store, agent: agent) }.environment(\.scenePhase, .active))
-        let m1Ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let m1Ready = await settles(window) {
             return bookmark.viewport.hasInitialized
                 && bookmark.viewport.metrics?.isAtTrueBottom == true
                 && bookmark.viewport.frames[entry] != nil
@@ -751,8 +640,7 @@ import ClubhouseTransport
 
         // Wait until M2 has laid out and paused at the initial yield, then detach M1 so M1's late
         // `.onDisappear` fires AFTER M2's layout/geometry pass.
-        let m2Yielded = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let m2Yielded = await settles(window) {
             return m2PausedAtYield && bookmark.viewport.frameContentHeight != nil && bookmark.viewport.metrics != nil
         }
         XCTAssertTrue(m2Yielded)
@@ -801,11 +689,7 @@ import ClubhouseTransport
     func testLateUnchangedFrameBatchAfterOpeningTouchEmitsNoDuplicateSaveWhileChangedPositionStillRecaptures() async throws {
         let service = NativeTopArchiveHeaderMockService()
         let store = CompanionStore(service: service)
-        let target = CompanionPreviewService.target
-        let hosts = CompanionPreviewService.hosts(now: .now)
-        store.apply(.hosts(hosts))
-        await store.load(target)
-        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+        let (target, agent) = try await loadPreviewChat(into: store)
 
         let settledItems = store.conversation(for: target).items.map { item -> CompanionTimelineItem in
             guard case .message(var message) = item, message.isStreaming else { return item }
@@ -839,15 +723,6 @@ import ClubhouseTransport
         let (window, previous) = try makeKeyWindow()
         defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
 
-        func findTouchAnchor(in view: UIView?) -> CompanionReadingTouchObserver.Anchor? {
-            guard let view else { return nil }
-            if let anchor = view as? CompanionReadingTouchObserver.Anchor { return anchor }
-            for sub in view.subviews {
-                if let found = findTouchAnchor(in: sub) { return found }
-            }
-            return nil
-        }
-
         CompanionSettledEnvironmentProbe.onFrameSinkBind = { sink, _ in boundSink = sink }
         CompanionReadingRestoreProbe.positionController = { t, handler in
             if t == target { synchronizePosition = handler }
@@ -863,14 +738,9 @@ import ClubhouseTransport
             return false
         }
 
-        let host = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active))
-        window.rootViewController = host
-        window.makeKeyAndVisible()
+        showChat(store, agent, in: window)
 
-        let touched = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let touched = await settles(window) {
             return drivePhase != nil
                 && bookmark.viewport.restoration?.outcome == .touch
                 && boundSink != nil
@@ -1009,11 +879,7 @@ import ClubhouseTransport
         // Part 2: hosted following-mode M1 superseded by paused-bookmark M2.
         let service = NativeTopArchiveHeaderMockService()
         let store = CompanionStore(service: service)
-        let target = CompanionPreviewService.target
-        let hosts = CompanionPreviewService.hosts(now: .now)
-        store.apply(.hosts(hosts))
-        await store.load(target)
-        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+        let (target, agent) = try await loadPreviewChat(into: store)
 
         let settledItems = store.conversation(for: target).items.map { item -> CompanionTimelineItem in
             guard case .message(var message) = item, message.isStreaming else { return item }
@@ -1040,28 +906,14 @@ import ClubhouseTransport
             if !boundSinks.contains(where: { $0 === sink }) { boundSinks.append(sink) }
         }
 
-        func attachChild(_ view: some View) -> UIViewController {
-            let child = UIHostingController(rootView: view)
-            rootVC.addChild(child)
-            child.view.frame = rootVC.view.bounds
-            child.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            rootVC.view.addSubview(child.view)
-            child.didMove(toParent: rootVC)
-            return child
-        }
-        func detachChild(_ child: UIViewController) {
-            child.willMove(toParent: nil)
-            child.view.removeFromSuperview()
-            child.removeFromParent()
-        }
+        func attachChild(_ view: some View) -> UIViewController { attach(view, to: rootVC) }
 
         let bookmark = store.readingBookmark(for: target)
         let entry = "message:reading-100"
 
         // Mount M1 in steady-state following mode (`shouldNotifySignal == false`).
         let m1 = attachChild(NavigationStack { CompanionConversationView(store: store, agent: agent) }.environment(\.scenePhase, .active))
-        let m1Ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let m1Ready = await settles(window) {
             return bookmark.viewport.hasInitialized
                 && bookmark.viewport.metrics?.isAtTrueBottom == true
                 && bookmark.viewport.frames[entry] != nil
@@ -1088,8 +940,7 @@ import ClubhouseTransport
         XCTAssertNotEqual(bookmark.viewport.frameContentHeight, 10_023,
                           "Stale M1 layout pass must not overwrite M2's frameContentHeight")
 
-        let arrived = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let arrived = await settles(window) {
             guard bookmark.viewport.hasInitialized,
                   !bookmark.viewport.isRestoring,
                   bookmark.viewport.restoration?.outcome == .arrived,
@@ -1109,11 +960,7 @@ import ClubhouseTransport
     func testSupersededMountTaskPhaseAndTouchCannotCancelOrOverwriteActiveMountsRestoration() async throws {
         let service = NativeTopArchiveHeaderMockService()
         let store = CompanionStore(service: service)
-        let target = CompanionPreviewService.target
-        let hosts = CompanionPreviewService.hosts(now: .now)
-        store.apply(.hosts(hosts))
-        await store.load(target)
-        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+        let (target, agent) = try await loadPreviewChat(into: store)
 
         let settledItems = store.conversation(for: target).items.map { item -> CompanionTimelineItem in
             guard case .message(var message) = item, message.isStreaming else { return item }
@@ -1138,28 +985,7 @@ import ClubhouseTransport
             store.stop()
         }
 
-        func attachChild(_ view: some View) -> UIViewController {
-            let child = UIHostingController(rootView: view)
-            rootVC.addChild(child)
-            child.view.frame = rootVC.view.bounds
-            child.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            rootVC.view.addSubview(child.view)
-            child.didMove(toParent: rootVC)
-            return child
-        }
-        func detachChild(_ child: UIViewController) {
-            child.willMove(toParent: nil)
-            child.view.removeFromSuperview()
-            child.removeFromParent()
-        }
-        func findTouchAnchor(in view: UIView?) -> CompanionReadingTouchObserver.Anchor? {
-            guard let view else { return nil }
-            if let anchor = view as? CompanionReadingTouchObserver.Anchor { return anchor }
-            for sub in view.subviews {
-                if let found = findTouchAnchor(in: sub) { return found }
-            }
-            return nil
-        }
+        func attachChild(_ view: some View) -> UIViewController { attach(view, to: rootVC) }
 
         let bookmark = store.readingBookmark(for: target)
         let viewportKey = ObjectIdentifier(bookmark.viewport)
@@ -1181,15 +1007,13 @@ import ClubhouseTransport
         }
 
         let m1A = attachChild(NavigationStack { CompanionConversationView(store: store, agent: agent) }.environment(\.scenePhase, .active))
-        let m1APaused = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let m1APaused = await settles(window) {
             return continuations.count == 1
         }
         XCTAssertTrue(m1APaused)
 
         let m2A = attachChild(NavigationStack { CompanionConversationView(store: store, agent: agent) }.environment(\.scenePhase, .active))
-        let m2APaused = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let m2APaused = await settles(window) {
             return continuations.count == 2
         }
         XCTAssertTrue(m2APaused)
@@ -1210,8 +1034,7 @@ import ClubhouseTransport
 
         // Resume M2 and verify it arrives cleanly, then clean up Subcase A.
         continuations.removeFirst().resume()
-        let m2AArrived = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let m2AArrived = await settles(window) {
             return bookmark.viewport.hasInitialized && !bookmark.viewport.isRestoring
                 && bookmark.viewport.restoration?.outcome == .arrived
         }
@@ -1239,8 +1062,7 @@ import ClubhouseTransport
         }
 
         let m1B = attachChild(NavigationStack { CompanionConversationView(store: store, agent: agent) }.environment(\.scenePhase, .active))
-        let m1BActive = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let m1BActive = await settles(window) {
             return m1DrivePhase != nil
                 && bookmark.viewport.restoration != nil
                 && bookmark.viewport.isRestoring
@@ -1255,8 +1077,7 @@ import ClubhouseTransport
         // Mount M2 while M1 is still attached and polling inside `restoreReadingPosition`.
         captureM1Phase = false
         let m2B = attachChild(NavigationStack { CompanionConversationView(store: store, agent: agent) }.environment(\.scenePhase, .active))
-        let m2BActive = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let m2BActive = await settles(window) {
             guard let activeToken = CompanionReadingMountRegistry.active[viewportKey],
                   activeToken != m1BToken,
                   let rest = bookmark.viewport.restoration,
@@ -1295,8 +1116,7 @@ import ClubhouseTransport
 
         // Allow M2 to deliver its scroll and verify clean arrival.
         allowDeliver = true
-        let m2BArrived = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let m2BArrived = await settles(window) {
             return bookmark.viewport.hasInitialized
                 && !bookmark.viewport.isRestoring
                 && bookmark.viewport.restoration?.outcome == .arrived
@@ -1343,11 +1163,7 @@ import ClubhouseTransport
         // restoration/geometry/bookmark, whereas an override prewarmer populates its private viewport.
         let service = NativeTopArchiveHeaderMockService()
         let store = CompanionStore(service: service)
-        let target = CompanionPreviewService.target
-        let hosts = CompanionPreviewService.hosts(now: .now)
-        store.apply(.hosts(hosts))
-        await store.load(target)
-        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+        let (target, agent) = try await loadPreviewChat(into: store)
 
         let settledItems = store.conversation(for: target).items.map { item -> CompanionTimelineItem in
             guard case .message(var message) = item, message.isStreaming else { return item }
@@ -1370,20 +1186,7 @@ import ClubhouseTransport
             store.stop()
         }
 
-        func attachChild(_ view: some View) -> UIViewController {
-            let child = UIHostingController(rootView: view)
-            rootVC.addChild(child)
-            child.view.frame = rootVC.view.bounds
-            child.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            rootVC.view.addSubview(child.view)
-            child.didMove(toParent: rootVC)
-            return child
-        }
-        func detachChild(_ child: UIViewController) {
-            child.willMove(toParent: nil)
-            child.view.removeFromSuperview()
-            child.removeFromParent()
-        }
+        func attachChild(_ view: some View) -> UIViewController { attach(view, to: rootVC) }
 
         let bookmark = store.readingBookmark(for: target)
         let viewportKey = ObjectIdentifier(bookmark.viewport)
@@ -1401,8 +1204,7 @@ import ClubhouseTransport
         }
 
         let visibleMount = attachChild(NavigationStack { CompanionConversationView(store: store, agent: agent) }.environment(\.scenePhase, .active))
-        let m1Paused = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let m1Paused = await settles(window) {
             return resumeM1 != nil && bookmark.viewport.restoration != nil
         }
         XCTAssertTrue(m1Paused)
@@ -1428,8 +1230,7 @@ import ClubhouseTransport
         // private viewport while leaving M1's visibly-owned shared viewport untouched.
         let privateBookmark = CompanionReadingBookmark()
         let overridePrewarm = attachChild(CompanionConversationView(store: store, agent: agent, isPrewarming: true, readingBookmarkOverride: privateBookmark).environment(\.scenePhase, .active))
-        let privateReady = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let privateReady = await settles(window) {
             return privateBookmark.viewport.hasInitialized && !privateBookmark.viewport.frames.isEmpty
         }
         XCTAssertTrue(privateReady, "Prewarmer with private readingBookmarkOverride must still populate its private viewport")
@@ -1440,8 +1241,7 @@ import ClubhouseTransport
         detachChild(overridePrewarm)
         resumeM1?.resume()
         resumeM1 = nil
-        let m1Arrived = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let m1Arrived = await settles(window) {
             return bookmark.viewport.hasInitialized && !bookmark.viewport.isRestoring
                 && bookmark.viewport.restoration?.outcome == .arrived
         }
@@ -1492,11 +1292,7 @@ import ClubhouseTransport
         // active vs. superseded `.onDisappear`, and fenced `onAccessibilityFocusInSettled`.
         let service = NativeTopArchiveHeaderMockService()
         let store = CompanionStore(service: service)
-        let target = CompanionPreviewService.target
-        let hosts = CompanionPreviewService.hosts(now: .now)
-        store.apply(.hosts(hosts))
-        await store.load(target)
-        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+        let (target, agent) = try await loadPreviewChat(into: store)
 
         let settledItems = store.conversation(for: target).items.map { item -> CompanionTimelineItem in
             guard case .message(var message) = item, message.isStreaming else { return item }
@@ -1517,20 +1313,7 @@ import ClubhouseTransport
             store.stop()
         }
 
-        func attachChild(_ view: some View) -> UIViewController {
-            let child = UIHostingController(rootView: view)
-            rootVC.addChild(child)
-            child.view.frame = rootVC.view.bounds
-            child.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            rootVC.view.addSubview(child.view)
-            child.didMove(toParent: rootVC)
-            return child
-        }
-        func detachChild(_ child: UIViewController) {
-            child.willMove(toParent: nil)
-            child.view.removeFromSuperview()
-            child.removeFromParent()
-        }
+        func attachChild(_ view: some View) -> UIViewController { attach(view, to: rootVC) }
 
         let bookmark = store.readingBookmark(for: target)
         let viewportKey = ObjectIdentifier(bookmark.viewport)
@@ -1562,8 +1345,7 @@ import ClubhouseTransport
                 CompanionConversationView(store: store, agent: agent, isVisible: true)
             }.environment(\.scenePhase, .active)
         )
-        let m1Ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let m1Ready = await settles(window) {
             return bookmark.viewport.hasInitialized
                 && !bookmark.viewport.frames.isEmpty
                 && (bookmark.viewport.metrics != nil || bookmark.viewport.nativeMetrics != nil)
@@ -1574,8 +1356,7 @@ import ClubhouseTransport
         let m1FocusCallback = try XCTUnwrap(m1SettledVC.onAccessibilityFocusInSettled)
 
         detachChild(managedM1)
-        let m1Released = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let m1Released = await settles(window) {
             return CompanionReadingMountRegistry.active[viewportKey] == nil
         }
         XCTAssertTrue(m1Released, "Managed M1 must release ownership on disappear")
@@ -1609,8 +1390,7 @@ import ClubhouseTransport
                 CompanionConversationView(store: store, agent: agent, isVisible: true)
             }.environment(\.scenePhase, .active)
         )
-        let m1BReady = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let m1BReady = await settles(window) {
             return bookmark.viewport.hasInitialized
                 && !bookmark.viewport.frames.isEmpty
                 && CompanionReadingMountRegistry.active[viewportKey] != nil
@@ -1625,8 +1405,7 @@ import ClubhouseTransport
                 CompanionConversationView(store: store, agent: agent, isVisible: true)
             }.environment(\.scenePhase, .active)
         )
-        let m2Ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let m2Ready = await settles(window) {
             guard let active = CompanionReadingMountRegistry.active[viewportKey], active != m1BToken else {
                 return false
             }
@@ -1655,8 +1434,7 @@ import ClubhouseTransport
                       "Superseded M1B disappear must not clear M2's metrics")
 
         detachChild(managedM2)
-        let m2Released = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let m2Released = await settles(window) {
             return CompanionReadingMountRegistry.active[viewportKey] == nil
         }
         XCTAssertTrue(m2Released)
@@ -1668,11 +1446,7 @@ import ClubhouseTransport
     func testFollowingModeReappearRepublishesFramesHeightAndVisibility() async throws {
         let service = NativeTopArchiveHeaderMockService()
         let store = CompanionStore(service: service)
-        let target = CompanionPreviewService.target
-        let hosts = CompanionPreviewService.hosts(now: .now)
-        store.apply(.hosts(hosts))
-        await store.load(target)
-        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+        let (target, agent) = try await loadPreviewChat(into: store)
 
         let settledItems = store.conversation(for: target).items.map { item -> CompanionTimelineItem in
             guard case .message(var message) = item, message.isStreaming else { return item }
@@ -1687,11 +1461,7 @@ import ClubhouseTransport
         let viewportKey = ObjectIdentifier(bookmark.viewport)
 
         let (window, previous) = try makeKeyWindow()
-        let host = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active))
-        window.rootViewController = host
-        window.makeKeyAndVisible()
+        let host = showChat(store, agent, in: window)
         defer {
             window.isHidden = true
             window.rootViewController = nil
@@ -1699,8 +1469,7 @@ import ClubhouseTransport
             store.stop()
         }
 
-        let initialReady = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let initialReady = await settles(window) {
             guard bookmark.viewport.hasInitialized,
                   !bookmark.viewport.frames.isEmpty,
                   bookmark.viewport.frameContentHeight != nil,
@@ -1725,8 +1494,7 @@ import ClubhouseTransport
         cover.view.backgroundColor = .systemBackground
         host.present(cover, animated: false)
 
-        let disappeared = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let disappeared = await settles(window) {
             return CompanionReadingMountRegistry.active[viewportKey] == nil
         }
         XCTAssertTrue(disappeared, "Presenting a full-screen cover must fire .onDisappear and release ownership")
@@ -1738,8 +1506,7 @@ import ClubhouseTransport
         // Dismiss the cover with zero layout changes.
         cover.dismiss(animated: false)
 
-        let reappeared = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let reappeared = await settles(window) {
             return CompanionReadingMountRegistry.active[viewportKey] != nil
                 && !bookmark.viewport.frames.isEmpty
                 && bookmark.viewport.frameContentHeight != nil
@@ -1791,11 +1558,7 @@ import ClubhouseTransport
         // Part 2: Hosted overlapping dismiss (`M1` disappears -> `M2` claims -> `M1.onAppear` BEFORE `M2.onDisappear`).
         let service = NativeTopArchiveHeaderMockService()
         let store = CompanionStore(service: service)
-        let target = CompanionPreviewService.target
-        let hosts = CompanionPreviewService.hosts(now: .now)
-        store.apply(.hosts(hosts))
-        await store.load(target)
-        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+        let (target, agent) = try await loadPreviewChat(into: store)
 
         let settledItems = store.conversation(for: target).items.map { item -> CompanionTimelineItem in
             guard case .message(var message) = item, message.isStreaming else { return item }
@@ -1841,8 +1604,7 @@ import ClubhouseTransport
                 CompanionConversationView(store: store, agent: agent)
             }.environment(\.scenePhase, .active)
         )
-        let m1Ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let m1Ready = await settles(window) {
             return bookmark.viewport.hasInitialized
                 && !bookmark.viewport.frames.isEmpty
                 && bookmark.viewport.frameContentHeight != nil
@@ -1857,8 +1619,7 @@ import ClubhouseTransport
         m1.beginAppearanceTransition(false, animated: false)
         m1.view.removeFromSuperview()
         m1.endAppearanceTransition()
-        let m1Disappeared = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let m1Disappeared = await settles(window) {
             return CompanionReadingMountRegistry.active[viewportKey] == nil
         }
         XCTAssertTrue(m1Disappeared, "M1 must release ownership on disappear")
@@ -1869,8 +1630,7 @@ import ClubhouseTransport
                 CompanionConversationView(store: store, agent: agent)
             }.environment(\.scenePhase, .active)
         )
-        let m2Ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let m2Ready = await settles(window) {
             guard let active = CompanionReadingMountRegistry.active[viewportKey],
                   active.generation > m1InitialToken.generation else { return false }
             return bookmark.viewport.hasInitialized
@@ -1890,8 +1650,7 @@ import ClubhouseTransport
         container.view.addSubview(m1.view)
         m1.endAppearanceTransition()
 
-        let m1Reclaimed = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let m1Reclaimed = await settles(window) {
             guard let active = CompanionReadingMountRegistry.active[viewportKey],
                   active.generation > m2Token.generation else { return false }
             return !bookmark.viewport.frames.isEmpty
@@ -1928,8 +1687,7 @@ import ClubhouseTransport
         m1.willMove(toParent: nil)
         m1.view.removeFromSuperview()
         m1.removeFromParent()
-        let m1FinalReleased = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
-            window.layoutIfNeeded()
+        let m1FinalReleased = await settles(window) {
             return CompanionReadingMountRegistry.active[viewportKey] == nil
         }
         XCTAssertTrue(m1FinalReleased)
