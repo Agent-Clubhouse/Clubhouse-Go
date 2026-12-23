@@ -346,6 +346,43 @@ import Testing
         #expect(state.frozenStatRevision == nil)
         #expect(state.frozenStatScope == nil)
     }
+
+    @Test func onlyRowsMoreThanAScreenAwayDropTheirDrawing() {
+        let visibility = CompanionTranscriptViewportVisibility()
+        var frames = Dictionary(uniqueKeysWithValues: (0..<10).map { ("row-\($0)", Double($0) * 1_000...Double($0) * 1_000 + 900) })
+        func far() -> [Int] { (0..<10).filter { visibility.token(for: "row-\($0)").isFar } }
+        func visible() -> [Int] { (0..<10).filter { visibility.token(for: "row-\($0)").isVisible } }
+        func scroll(to offset: Double, topInset: Double = 0, bottomInset: Double = 0) {
+            visibility.update(frames: frames, metrics: .init(offset: offset, contentHeight: 9_900, containerHeight: 800,
+                                                             topInset: topInset, bottomInset: bottomInset))
+        }
+        #expect(far().isEmpty, "Rows are drawn until they have been measured")
+
+        // The scroll view shows 5,000...5,800, so rows reaching into 4,200...6,600 stay drawn.
+        scroll(to: 5_000)
+        #expect(far() == [0, 1, 2, 3, 7, 8, 9])
+        #expect(visibility.token(for: "group-card").isFar == false, "A row without its own frame stays drawn")
+
+        // Rows 0 and 1 come back when the reader jumps to the top.
+        scroll(to: 0)
+        #expect(far() == [2, 3, 4, 5, 6, 7, 8, 9])
+        #expect(visible() == [0])
+
+        // Rows behind the bars and the keyboard still count as on screen, even with no room left between them.
+        scroll(to: 5_000, topInset: 100, bottomInset: 500)
+        #expect(far() == [0, 1, 2, 3, 7, 8, 9])
+        #expect(visible() == [5])
+        scroll(to: 0, topInset: 400, bottomInset: 400)
+        #expect(far() == [2, 3, 4, 5, 6, 7, 8, 9])
+        #expect(visible() == [5], "With no room to read in, what you were reading stays marked")
+
+        // A row that lost its frame, and every row after a reset, is drawn again.
+        frames["row-9"] = nil
+        scroll(to: 0)
+        #expect(far() == [2, 3, 4, 5, 6, 7, 8])
+        visibility.reset()
+        #expect(far().isEmpty)
+    }
 }
 
 private final class ParsedByteMeter: @unchecked Sendable {

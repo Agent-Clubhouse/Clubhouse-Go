@@ -309,8 +309,7 @@ extension EnvironmentValues {
             }
             if let metrics = viewport.metrics, let visibility = self.viewportVisibility {
                 let activeFrames = self.pendingFrames ?? viewport.frames
-                let height = max(0, metrics.containerHeight - metrics.topInset - metrics.bottomInset)
-                visibility.update(frames: activeFrames, offset: metrics.normalizedOffset, viewportHeight: height)
+                visibility.update(frames: activeFrames, metrics: metrics)
             }
             if shouldBump {
                 #if DEBUG
@@ -691,6 +690,26 @@ struct CompanionSettledHostedRoot: View {
     }
 }
 
+/// Drops the drawing of rows more than a screen away. The transcript lays out every loaded row so heights stay stable
+/// (#188), and each drawn row keeps its text layers, which reached 100 MB in one long chat (#1100). Unlike a plain
+/// `opacity`, `visualEffect` changes neither layout nor what VoiceOver can reach.
+struct CompanionFarRowDrawing: ViewModifier {
+    @Environment(\.companionEntryViewportVisibility) private var visibility
+
+    func body(content: Content) -> some View {
+        // Read here, not inside the effect: SwiftUI doesn't run the effect again when a value it read changes.
+        content.visualEffect { [isFar = visibility?.isFar == true] row, _ in row.opacity(isFar ? 0 : 1) }
+    }
+}
+
+extension View {
+    /// A context menu for content inside a transcript row. A menu keeps its content's layers whatever is applied
+    /// outside it, so far rows must drop their drawing inside each menu as well (#1100).
+    func companionTranscriptContextMenu(@ViewBuilder menuItems: () -> some View) -> some View {
+        modifier(CompanionFarRowDrawing()).contextMenu(menuItems: menuItems)
+    }
+}
+
 private struct CompanionSettledRowsList: View, Equatable {
     let revision: UInt64
     let cache: CompanionTranscriptSectionCache
@@ -733,6 +752,7 @@ private struct CompanionSettledRowsList: View, Equatable {
                         liveSnapshots: nil
                     )
                     .equatable()
+                    .modifier(CompanionFarRowDrawing())
                     .environment(\.companionEntryViewportVisibility, viewportVisibility.token(for: id))
                     .layoutValue(key: CompanionEntryFrameIDsKey.self, value: row.entry.frameIDs)
                     #if DEBUG
@@ -1350,6 +1370,7 @@ struct CompanionTranscriptTailSection: View, Equatable {
                         liveSnapshots: liveSnapshots
                     )
                     .equatable()
+                    .modifier(CompanionFarRowDrawing())
                     .environment(\.companionEntryViewportVisibility, viewportVisibility.token(for: rowID))
                     .layoutValue(key: CompanionEntryFrameIDsKey.self, value: row.entry.frameIDs)
                     .id(rowID)

@@ -315,15 +315,18 @@ enum CompanionTranscriptSplit {
 // MARK: - Viewport Visibility
 
 /// Per-entry visibility token driven by the outer transcript viewport rather than `.onScrollVisibilityChange`
-/// inside a nested `UIHostingController`. Only HTML chips observe their own row's token, so scrolling causes
-/// zero unrelated row rebuilds.
+/// inside a nested `UIHostingController`. Only HTML chips and `CompanionFarRowDrawing` observe their own row's
+/// token, so scrolling causes zero unrelated row rebuilds.
 @MainActor @Observable final class CompanionEntryVisibilityToken: Equatable {
     // ARC-only teardown; reviewed in docs/isolated-deinit.md.
     nonisolated deinit {}
     var isVisible: Bool
+    /// More than a screen away from the viewport, so its drawing can be dropped. False until a measured frame says so.
+    var isFar: Bool
 
-    init(isVisible: Bool = false) {
+    init(isVisible: Bool = false, isFar: Bool = false) {
         self.isVisible = isVisible
+        self.isFar = isFar
     }
 
     nonisolated static func == (lhs: CompanionEntryVisibilityToken, rhs: CompanionEntryVisibilityToken) -> Bool {
@@ -338,10 +341,11 @@ enum CompanionTranscriptSplit {
     nonisolated deinit {}
     private var tokens: [String: CompanionEntryVisibilityToken] = [:]
     private var visibleIDs: Set<String> = []
+    private var farIDs: Set<String> = []
 
     func token(for entryID: String) -> CompanionEntryVisibilityToken {
         if let existing = tokens[entryID] { return existing }
-        let created = CompanionEntryVisibilityToken(isVisible: visibleIDs.contains(entryID))
+        let created = CompanionEntryVisibilityToken(isVisible: visibleIDs.contains(entryID), isFar: farIDs.contains(entryID))
         tokens[entryID] = created
         return created
     }
@@ -350,18 +354,32 @@ enum CompanionTranscriptSplit {
         visibleIDs.contains(entryID)
     }
 
-    /// Updates visibility from layout-derived row frames and scroll viewport metrics.
+    /// Updates visibility from layout-derived row frames and the scroll view's position.
     /// Returns true if any entry flipped visibility.
     @discardableResult
-    func update(frames: [String: ClosedRange<Double>], offset: Double, viewportHeight: Double, margin: Double = 40) -> Bool {
-        guard viewportHeight > 0, !frames.isEmpty else { return false }
-        let top = offset - margin
-        let bottom = offset + viewportHeight + margin
+    func update(frames: [String: ClosedRange<Double>], metrics: CompanionScrollMetrics, margin: Double = 40) -> Bool {
+        let screen = metrics.containerHeight
+        guard screen > 0, !frames.isEmpty else { return false }
+        let visibleTop = metrics.normalizedOffset
+        let visibleBottom = metrics.offset + screen - metrics.bottomInset
         var next = Set<String>()
-        for (id, range) in frames where range.upperBound > top && range.lowerBound < bottom {
-            next.insert(id)
+        var nextFar = Set<String>()
+        for (id, row) in frames {
+            if row.upperBound > visibleTop - margin && row.lowerBound < visibleBottom + margin {
+                next.insert(id)
+            }
+            // From the whole scroll view: rows also show through the bars, and behind a keyboard while it closes.
+            if row.upperBound < metrics.offset - screen || row.lowerBound > metrics.offset + 2 * screen {
+                nextFar.insert(id)
+            }
         }
-        guard next != visibleIDs else { return false }
+        if nextFar != farIDs {
+            for id in farIDs.subtracting(nextFar) { tokens[id]?.isFar = false }
+            for id in nextFar.subtracting(farIDs) { tokens[id]?.isFar = true }
+            farIDs = nextFar
+        }
+        // With no room between the bars and the keyboard, what you were reading stays marked.
+        guard visibleBottom > visibleTop, next != visibleIDs else { return false }
         let turnedOff = visibleIDs.subtracting(next)
         let turnedOn = next.subtracting(visibleIDs)
         visibleIDs = next
@@ -376,10 +394,13 @@ enum CompanionTranscriptSplit {
             tokens.removeValue(forKey: key)
         }
         visibleIDs.formIntersection(validIDs)
+        farIDs.formIntersection(validIDs)
     }
 
     func reset() {
         for id in visibleIDs { tokens[id]?.isVisible = false }
         visibleIDs.removeAll()
+        for id in farIDs { tokens[id]?.isFar = false }
+        farIDs.removeAll()
     }
 }

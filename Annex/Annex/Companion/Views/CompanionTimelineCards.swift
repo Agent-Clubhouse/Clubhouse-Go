@@ -119,7 +119,7 @@ struct CompanionMessageView: View, Equatable {
             }
         }
         .accessibilityElement(children: .contain)
-        .contextMenu {
+        .companionTranscriptContextMenu {
             Button("Copy message", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.text }
         }
         }
@@ -308,7 +308,7 @@ struct CompanionSentPartView: View {
             .accessibilityLabel(hasLinks ? "Clubhouse" : "Clubhouse: \(part.text)")
             .accessibilityValue(accessibilityMetadata.joined(separator: ", "))
             .accessibilityIdentifier(identifier)
-            .contextMenu { copyMessage }
+            .companionTranscriptContextMenu { copyMessage }
         } else {
             HStack(alignment: .top, spacing: 8) {
                 if let identity {
@@ -336,7 +336,7 @@ struct CompanionSentPartView: View {
                         .accessibilityValue(open ? (["Expanded"] + accessibilityMetadata).joined(separator: ", ") : "Collapsed")
                         .accessibilityHint(open ? "Collapse message" : "Expand message")
                         .accessibilityIdentifier(identifier)
-                        .contextMenu { copyMessage }
+                        .companionTranscriptContextMenu { copyMessage }
                         if open && !part.text.isEmpty {
                             bubble.accessibilityIdentifier("companion-routed-body-\(message.id)-\(index)")
                         }
@@ -351,7 +351,7 @@ struct CompanionSentPartView: View {
                     .accessibilityLabel(hasLinks ? caption : "\(name): \(part.text)")
                     .accessibilityValue(accessibilityMetadata.joined(separator: ", "))
                     .accessibilityIdentifier(identifier)
-                    .contextMenu { copyMessage }
+                    .companionTranscriptContextMenu { copyMessage }
                 }
             }
         }
@@ -375,7 +375,7 @@ struct CompanionSentPartView: View {
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
         .background(Color(palette.tintSoft), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .contextMenu { copyMessage }
+        .companionTranscriptContextMenu { copyMessage }
     }
     private var copyMessage: some View {
         Button("Copy message", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.text }

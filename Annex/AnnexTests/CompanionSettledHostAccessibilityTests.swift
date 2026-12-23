@@ -9,11 +9,7 @@ import ClubhouseTransport
     func testAccessibilityTraversalKeepsSettledActivityBeforeStreamingTailWithoutHostUpdates() async throws {
         // Hosted XCTest does not load the platform AX adapters automatically. Load the
         // simulator's adapters before mounting this direct root (the UI test covers ScrollView).
-        let simulatorRoot = ProcessInfo.processInfo.environment["SIMULATOR_ROOT"] ?? ""
-        for name in ["UIKit", "SwiftUI"] {
-            let bundle = try XCTUnwrap(Bundle(path: simulatorRoot + "/System/Library/AccessibilityBundles/\(name).axbundle"))
-            XCTAssertTrue(bundle.load())
-        }
+        try loadAccessibilityBundles()
         let store = CompanionStore(service: SettledHostMockService())
         let target = CompanionPreviewService.target
         store.apply(.hosts(CompanionPreviewService.hosts(now: .now)))
@@ -94,6 +90,108 @@ import ClubhouseTransport
     }
 
     // MARK: - 5. VoiceOver Focus Scrolling & Settled Frame-Sink Jumps (In-Window + Off-Window)
+
+    /// Rows more than a screen away aren't drawn (`CompanionFarRowDrawing`), but VoiceOver must still be able to reach them.
+    func testRowsFarFromTheScreenAreNotDrawnButStayAccessible() async throws {
+        try loadAccessibilityBundles()
+        let store = CompanionStore(service: CompanionPreviewService())
+        let target = CompanionPreviewService.target
+        store.apply(.hosts(CompanionPreviewService.hosts(now: .now)))
+        await store.load(target)
+        let agent = try XCTUnwrap(store.agent(for: target))
+        store.apply(.timeline(target, items: (0..<40).map { index in
+            .message(.init(id: "far-\(index)", role: index.isMultiple(of: 2) ? .user : .assistant,
+                           text: "Far row \(index) starts here.\nLine two of the row.\nLine three of the row."))
+        }, sequence: 5_000, reset: true, sessionID: "far-rows"))
+
+        let (window, previous) = try makeKeyWindow()
+        let host = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        }.environment(\.scenePhase, .active))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+        }
+        try await pump(window, cycles: 35)
+        let scrollView = try XCTUnwrap(findScrollView(in: host.view))
+        let visibility = try XCTUnwrap(findSettledHostController(in: host)?.hostingController?.rootView.refs.viewportVisibility)
+        let first = visibility.token(for: "message:far-0"), last = visibility.token(for: "message:far-39")
+        XCTAssertTrue(first.isFar, "The first row must be more than a screen above, so its drawing is dropped")
+        XCTAssertFalse(last.isFar)
+        let drawn = drawnRows(in: scrollView)
+        XCTAssertGreaterThan(drawn.near, 0, "Rows on screen are drawn")
+        XCTAssertEqual(drawn.far, 0, "Far rows must release their drawing, not only hide it (#1100)")
+
+        // Row 39 is in the live tail; this walk reaches only the settled rows, with or without the far-row effect.
+        let settled = Set(0..<39)
+        XCTAssertEqual(reachableRows(in: host.view), settled, "VoiceOver must reach every settled row from the bottom")
+
+        scrollView.setContentOffset(CGPoint(x: 0, y: -scrollView.adjustedContentInset.top), animated: false)
+        try await pump(window, cycles: 10)
+        XCTAssertFalse(first.isFar, "Rows are drawn again once the reader is back")
+        XCTAssertTrue(last.isFar)
+        XCTAssertEqual(reachableRows(in: host.view), settled, "VoiceOver must reach every settled row from the top")
+
+        // The drawing has to follow the flags by itself. After a jump, nothing may scroll again to refresh it.
+        let shown = drawnRows(in: scrollView).near
+        let rows = (0..<39).map { visibility.token(for: "message:far-\($0)") }.filter { !$0.isFar }
+        XCTAssertFalse(rows.isEmpty)
+        rows.forEach { $0.isFar = true }
+        try await pump(window, cycles: 10)
+        XCTAssertLessThan(drawnRows(in: scrollView).near, shown, "Rows flagged far while nothing scrolls lose their drawing")
+        rows.forEach { $0.isFar = false }
+        try await pump(window, cycles: 10)
+        XCTAssertEqual(drawnRows(in: scrollView).near, shown, "Rows no longer far are drawn again while nothing scrolls")
+
+        // A keyboard in landscape can leave no room between the bars. Rows still show through them.
+        host.additionalSafeAreaInsets.bottom = window.bounds.height
+        try await pump(window, cycles: 10)
+        XCTAssertLessThanOrEqual(scrollView.bounds.inset(by: scrollView.adjustedContentInset).height, 0, "The fixture must leave no room")
+        XCTAssertTrue(last.isFar, "Still at the top")
+        scrollView.setContentOffset(CGPoint(x: 0, y: scrollView.contentSize.height - scrollView.bounds.height), animated: false)
+        try await pump(window, cycles: 10)
+        XCTAssertFalse(last.isFar, "Rows behind the bars are drawn after a scroll with no room left")
+        XCTAssertTrue(first.isFar)
+    }
+
+    private func reachableRows(in root: UIView) -> Set<Int> {
+        var pending: [NSObject] = [root], visited: Set<ObjectIdentifier> = [], rows: Set<Int> = []
+        while let element = pending.popLast() {
+            guard visited.insert(ObjectIdentifier(element)).inserted else { continue }
+            if let label = element.accessibilityLabel, label.hasPrefix("Far row "), let row = Int(label.split(separator: " ")[2]) { rows.insert(row) }
+            let count = element.accessibilityElementCount()
+            if let children = element.accessibilityElements as? [NSObject], !children.isEmpty {
+                pending += children
+            } else if count > 0 && count != NSNotFound {
+                pending += (0..<count).compactMap { element.accessibilityElement(at: $0) as? NSObject }
+            } else if let view = element as? UIView {
+                pending += view.subviews
+            }
+        }
+        return rows
+    }
+
+    /// SwiftUI builds no accessibility tree in a hosted test until these are loaded.
+    private func loadAccessibilityBundles() throws {
+        let simulatorRoot = ProcessInfo.processInfo.environment["SIMULATOR_ROOT"] ?? ""
+        for name in ["UIKit", "SwiftUI"] {
+            let bundle = try XCTUnwrap(Bundle(path: simulatorRoot + "/System/Library/AccessibilityBundles/\(name).axbundle"))
+            XCTAssertTrue(bundle.load())
+        }
+    }
+
+    /// Counts the layers that hold drawn content, split by whether they lie more than a screen and a half off screen.
+    private func drawnRows(in scrollView: UIScrollView) -> (near: Int, far: Int) {
+        let kept = scrollView.bounds.insetBy(dx: -10_000, dy: -1.5 * scrollView.bounds.height)
+        var near = 0, far = 0, pending: [CALayer] = [scrollView.layer]
+        while let layer = pending.popLast() {
+            pending += layer.sublayers ?? []
+            guard layer.contents != nil else { continue }
+            if kept.intersects(layer.convert(layer.bounds, to: scrollView.layer)) { near += 1 } else { far += 1 }
+        }
+        return (near, far)
+    }
 
     func testVoiceOverFocusInSettledScrollsEnclosingScrollViewAndPausesFollowing() async throws {
         let store = CompanionStore(service: CompanionPreviewService())

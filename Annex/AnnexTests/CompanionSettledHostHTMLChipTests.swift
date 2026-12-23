@@ -17,12 +17,15 @@ import ClubhouseTransport
             "row-50": 5000...5100
         ]
         // Initially scrolled to bottom -> only row-50 is visible.
-        visibility.update(frames: frames, offset: 4500, viewportHeight: 800)
+        func scroll(to offset: Double) {
+            visibility.update(frames: frames, metrics: .init(offset: offset, contentHeight: 5_100, containerHeight: 800))
+        }
+        scroll(to: 4_500)
         XCTAssertFalse(topToken.isVisible)
         XCTAssertTrue(bottomToken.isVisible)
 
         // Scroll up to top -> row-0 flips visible, row-50 flips off.
-        visibility.update(frames: frames, offset: 0, viewportHeight: 800)
+        scroll(to: 0)
         XCTAssertTrue(topToken.isVisible)
         XCTAssertFalse(bottomToken.isVisible)
 
