@@ -24,17 +24,14 @@ import Testing
         let details = CompanionAgentDetails(agent: agent)
         #expect(details.runsOn == "Antigravity CLI")
     }
-    @Test func nativeSessionHistorySupportOverridesOnlyTheProviderFallback() {
+    @Test func nativeSessionHistoryFollowsOnlyWhatTheDesktopReports() {
         var agent = CompanionPreviewService.hosts(now: .now)[0].projects[0].agents[0]
         agent.orchestrator = "antigravity-cli"
+        #expect(!agent.nativeSessionHistoryUnavailable)
+        agent.sessionHistory = .unsupported
         #expect(agent.nativeSessionHistoryUnavailable)
         #expect(agent.nativeSessionHistoryMessage?.contains("Clubhouse chat records") == true)
         agent.sessionHistory = .supported
-        #expect(!agent.nativeSessionHistoryUnavailable)
-        agent.orchestrator = "sample-provider"
-        agent.sessionHistory = .unsupported
-        #expect(agent.nativeSessionHistoryUnavailable)
-        agent.sessionHistory = nil
         #expect(!agent.nativeSessionHistoryUnavailable)
     }
 
@@ -91,7 +88,7 @@ import Testing
 
 @Suite @MainActor struct CompanionAntigravityLiveTests {
     @Test(arguments: ["unsupported", "supported", "missing", "future-value"])
-    func desktopHistoryFlagAndFallbackLeaveClubhouseChatReadable(_ signal: String) async throws {
+    func theHistoryFlagLeavesClubhouseChatReadable(_ signal: String) async throws {
         let h = try await LiveServiceHarness.start(configure: { transport in
             var entry: [String: AnnexJSON] = ["id": .string("agent"), "name": .string("Sample Antigravity"),
                 "status": .string("idle"), "executionMode": .string("chat"), "orchestrator": .string("antigravity-cli")]
@@ -100,7 +97,7 @@ import Testing
         })
         defer { h.stop() }
         let agent = try #require(h.store.agent(for: h.target))
-        #expect(agent.nativeSessionHistoryUnavailable == (signal != "supported"))
+        #expect(agent.nativeSessionHistoryUnavailable == (signal == "unsupported"))
         #expect(agent.sessionHistory?.rawValue == (["supported", "unsupported"].contains(signal) ? signal : nil))
         #expect(!agent.usesReadOnlyAgentBuffer, "ACP chat keeps its chat transport")
         await h.transport.setRead("chat", LiveServiceHarness.chatSnapshot())

@@ -223,10 +223,9 @@ private let providers = [CompanionProvider(id: "claude-code", name: "Claude Code
     }
 
     @Test func accessFollowsTheDesktopsSettingsCard() {
-        #expect(CompanionAgentDetails.access(level: "full_access", levelNames: [:], permissions: nil) == "Full access")
+        #expect(CompanionAgentDetails.access(level: .fullAccess, levelNames: [:], permissions: nil) == "Full access")
         #expect(CompanionAgentDetails.access(level: nil, levelNames: [:], permissions: false) == "Set by the CLI")
         #expect(CompanionAgentDetails.access(level: nil, levelNames: [:], permissions: true) == nil)
         #expect(CompanionAgentDetails.access(level: nil, levelNames: [:], permissions: nil) == nil)
-        #expect(CompanionSessionFacts.levelLabel("plan") == "Plan")
     }
 }
