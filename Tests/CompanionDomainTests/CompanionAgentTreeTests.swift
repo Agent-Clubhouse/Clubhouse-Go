@@ -118,8 +118,11 @@ struct CompanionAgentTreeTests {
         #expect(loaded.expandedFolds == ["sleeping:host-p", "finished:host-p"])
         loaded.pruneAgentCollapse(hosts: [.init(id: "host", name: "Mac", endpoint: "", connection: .offline, projects: [])])
         #expect(loaded.isAgentCollapsed(a.id))
-        loaded.pruneAgentCollapse(hosts: [.init(id: "host", name: "Mac", endpoint: "", connection: .connected,
-                                              projects: [.init(id: "p", name: "App", agents: [a])])])
+        var host = CompanionHost(id: "host", name: "Mac", endpoint: "", connection: .connected, projects: [.init(id: "p", name: "App", agents: [a])])
+        loaded.pruneAgentCollapse(hosts: [host])
+        #expect(loaded.isAgentCollapsed(b.id), "Connected, but its catalog is still on its way")
+        host.hasLoadedCatalog = true
+        loaded.pruneAgentCollapse(hosts: [host])
         let pruned = CompanionPreferences(defaults: defaults)
         #expect(pruned.isAgentCollapsed(a.id) && !pruned.isAgentCollapsed(b.id) && pruned.isAgentCollapsed(other))
         pruned.toggleAgentCollapsed(a.id); pruned.toggleFold("finished:host-p")

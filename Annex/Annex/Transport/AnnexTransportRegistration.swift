@@ -36,6 +36,6 @@ extension AnnexTransportRegistry {
               !server.id.isEmpty, AnnexNetworkRemoval.date(network.pairing.joinedAt) != nil, AnnexNetworkRemoval.date(server.joinedAt) != nil else { return nil }
         let fields = ["content-scope-v1", host.hostID, host.certificatePin.sha256, network.pairing.id, network.pairing.joinedAt, server.id, server.joinedAt]
         let data = Data(fields.map { "\($0.utf8.count):\($0)" }.joined().utf8)
-        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return SHA256.hash(data: data).lowercaseHex
     }
 }

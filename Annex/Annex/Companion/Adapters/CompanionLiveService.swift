@@ -88,8 +88,9 @@ import ClubhouseTransport
     private var lastCatalog: [String: AnnexJSON] = [:]
     /// Status fields from events, by agent, with the order they arrived in. A catalog read re-applies those that arrived
     /// after it began, so a read already in flight can't put back an older status.
-    private var statusPatches: [String: [String: (sequence: UInt64, fields: [String: AnnexJSON])]] = [:]
-    private var statusPatchSequence: UInt64 = 0
+    /// Entity patches are kept the same way, in the same order.
+    private var catalogPatches: [String: CompanionCatalogPatches] = [:]
+    private var catalogPatchSequence: UInt64 = 0
     private var pendingCatalogRebuilds: Set<String> = []
     /// Renewed each time a host starts synchronizing. A refresh marks history readable only for the token it began
     /// with, so an older pass that finishes after a newer resync cannot reopen chat reads for the newer one.
@@ -113,6 +114,14 @@ import ClubhouseTransport
     private var appliedPoints: [String: AnnexResumePoint] = [:]
     /// The latest event applied on arrival rather than queued. It counts once everything queued before it is applied.
     private var unqueuedSequences: [String: Int64] = [:]
+    /// Hosts that have the first tier of a two-tier snapshot and wait for the second (`progressiveSnapshot`).
+    private var pendingTier2: [String: CompanionPendingTier2] = [:]
+    /// Reads the catalog when Tier 2 doesn't come. Normally it follows Tier 1 as soon as the desktop has read the rest.
+    nonisolated static let tier2WaitBound: Duration = .seconds(15)
+    private var tier2Deadlines: [String: Task<Void, Never>] = [:]
+    /// Hosts whose cached catalog began as a Tier 1 with nothing here before it: agents may be missing, so it can't show
+    /// that one is gone.
+    private var partialCatalogs: Set<String> = []
     /// Hosts subscribed or resynchronized since their last baseline: chat events may have been missed.
     private var awaitsBaseline: Set<String> = []
     /// Renewed at each such break, so a history read that spans one knows it.
@@ -1733,7 +1742,8 @@ import ClubhouseTransport
         knownCapabilities.remove(hostID)
         quickCatalog.removeValue(forKey: hostID)
         lastCatalog.removeValue(forKey: hostID)
-        statusPatches.removeValue(forKey: hostID)
+        catalogPatches.removeValue(forKey: hostID)
+        partialCatalogs.remove(hostID)
         pendingCatalogRebuilds.remove(hostID)
         needsCatchUp.remove(hostID)
         buffers = buffers.filter { $0.key.hostID != hostID }
@@ -1974,7 +1984,7 @@ import ClubhouseTransport
         unqueuedSequences.removeValue(forKey: hostID)
         snapshotWork.removeValue(forKey: hostID)
         pendingCatalogRebuilds.remove(hostID)
-        statusPatches.removeValue(forKey: hostID)
+        catalogPatches.removeValue(forKey: hostID)
         completeSnapshotRevision.removeValue(forKey: hostID)
         restFallbackSnapshotRevision.removeValue(forKey: hostID)
         pendingConnectCapabilities.removeValue(forKey: hostID)
@@ -1990,6 +2000,11 @@ import ClubhouseTransport
         refreshAgain.remove(hostID)
         fullRefreshRequested.remove(hostID)
         if catalogRefreshRequired.remove(hostID) != nil { owedCatalogs.insert(hostID) }
+        // Tier 2 comes on the socket its Tier 1 came on, or not at all, so nothing waits for it past this one.
+        if let pending = pendingTier2[hostID] {
+            if !pending.rereadCatalog { owedCatalogs.insert(hostID) }
+            forgetPendingTier2(hostID: hostID)
+        }
         refreshIncludesHelperRead.remove(hostID)
         if let projects = dirtyStatusProjects.removeValue(forKey: hostID) { owedStatusProjects[hostID, default: []].formUnion(projects) }
         resumedPasses.remove(hostID)
@@ -2169,7 +2184,7 @@ import ClubhouseTransport
             retireProjectionReads(hostID: hostID)
         }
         if case .message(let envelope) = event {
-            if envelope.type == "snapshot" {
+            if envelope.isBaseline {
                 let token = projectionOrder[hostID]?.token
                 guard projectionOrder[hostID, default: .init()].admitSnapshot(envelope) else { return }
                 // The desktop counts it as delivered. Until it's applied, there's nowhere to continue from.
@@ -2212,7 +2227,7 @@ import ClubhouseTransport
                 if let sequence = envelope.seq { unqueuedSequences[hostID] = sequence }
                 if eventDrainTasks[hostID] == nil { noteUnqueued(hostID: hostID) }
                 return
-            case "snapshot":
+            case "snapshot", AnnexEnvelope.tier1Type:
                 // These independent headers stay in wire order, ahead of slow icon/catalog work.
                 let epoch = envelope.controlEpoch ?? envelope.epoch
                 let resolved = resolvedGrantRequests[hostID] ?? []
@@ -2221,7 +2236,7 @@ import ClubhouseTransport
                 snapshotEpochs[hostID] = epoch
                 applyAppUpdate(payload["appUpdate"], hostID: hostID)
                 emitHosts()
-                if case .message(let previous)? = pendingEvents[hostID]?.last, previous.type == "snapshot",
+                if case .message(let previous)? = pendingEvents[hostID]?.last, previous.type == "snapshot", envelope.type == "snapshot",
                    Self.canCoalesceSnapshots(previous, envelope) {
                     pendingEvents[hostID]?.removeLast()
                 }
@@ -2230,7 +2245,7 @@ import ClubhouseTransport
         }
         // Transport emits connected before every snapshot, not just on a new socket.
         if case .connection(.connected) = event,
-           case .message(let previous)? = pendingEvents[hostID]?.last, previous.type == "snapshot" { return }
+           case .message(let previous)? = pendingEvents[hostID]?.last, previous.isBaseline { return }
         guard (pendingEvents[hostID]?.count ?? 0) < 256 else {
             subscriptionEnded(hostID: hostID, error: AnnexTransportError.queueOverflow)
             return
@@ -2276,6 +2291,7 @@ import ClubhouseTransport
         if let sequence = unqueuedSequences.removeValue(forKey: hostID) { advanceApplied(to: sequence, hostID: hostID) }
     }
     private func advanceApplied(to sequence: Int64, hostID: String) {
+        if let point = pendingTier2[hostID]?.point, sequence > point.sequence { pendingTier2[hostID]?.point = .init(epoch: point.epoch, sequence: sequence) }
         guard let point = appliedPoints[hostID], sequence > point.sequence else { return }
         appliedPoints[hostID] = .init(epoch: point.epoch, sequence: sequence)
     }
@@ -2552,7 +2568,10 @@ import ClubhouseTransport
                 // Neither needs another full pass; catalog-change events still enqueue follow-ups.
                 // Exception: a connected host with a failed catalog refresh (for example after a manual reconnect
                 // whose invalidateEvents cancelled the retry timer without leaving .connected) still needs a pass (#1349).
-                let staleConnected = hosts[hostID]?.connection == .connected && hosts[hostID]?.catalogRefreshFailed == true
+                // So does one whose Tier 2 was lost: if the next snapshot is refused, nothing else would complete it.
+                let staleConnected = hosts[hostID]?.connection == .connected
+                    && (hosts[hostID]?.catalogRefreshFailed == true
+                        || hosts[hostID]?.freshensQuietly == true && owedCatalogs.contains(hostID))
                 if (hosts[hostID]?.connection == .connected && (!staleConnected || refreshTasks[hostID] != nil)) ||
                     (hosts[hostID]?.connection == .synchronizing && refreshTasks[hostID] != nil) { break }
                 if !staleConnected { beginSynchronizing(hostID: hostID); emitHosts() }
@@ -2606,6 +2625,7 @@ import ClubhouseTransport
             await receive(resumption, hostID: hostID)
         case .resyncRequired(let reason):
             awaitsBaseline.insert(hostID)
+            forgetPendingTier2(hostID: hostID)
             retireRemoteReads(hostID: hostID)
             clearFullReviews(hostID: hostID)
             clearDispatcherVoiceCallActive(hostID: hostID)
@@ -2624,11 +2644,11 @@ import ClubhouseTransport
                 target: envelope.payload?["agentId"]?.string.flatMap { self.target(agentID: $0, hostID: hostID) })
             defer { CompanionDetailedPerformance.endUpdate(detailedUpdate) }
             guard projectionOrder[hostID]?.matches(envelope) != false else {
-                if envelope.type == "snapshot" { signalSnapshotSettled(hostID: hostID) }
+                if envelope.isBaseline { signalSnapshotSettled(hostID: hostID) }
                 return
             }
             guard let payload = envelope.payload else {
-                if envelope.type == "snapshot" {
+                if envelope.isBaseline {
                     completeSnapshotRevision.removeValue(forKey: hostID)
                     scheduleRefresh(hostID: hostID, requireCatalogRead: true)
                     signalSnapshotSettled(hostID: hostID)
@@ -2640,7 +2660,16 @@ import ClubhouseTransport
                 if let snapshot = try? payload.decode(AnnexNetworkSnapshot.self) {
                     await onNetwork?(hostID, snapshot)
                 }
-            case "snapshot":
+            case "network:updated":
+                if let snapshot = try? payload["summary"]?.decode(AnnexNetworkSnapshot.self) { await onNetwork?(hostID, snapshot) }
+            case "agent:updated", "project:updated":
+                applyEntityPatch(payload, type: envelope.type, hostID: hostID)
+            case AnnexEnvelope.tier2Type:
+                await applyTier2(envelope, payload: payload, hostID: hostID)
+            case "snapshot", AnnexEnvelope.tier1Type:
+                // Tier 1 is the same snapshot with only the agents that aren't asleep, and without what Tier 2 brings.
+                let isTier1 = envelope.type == AnnexEnvelope.tier1Type
+                forgetPendingTier2(hostID: hostID)
                 let performanceSnapshotStart = CompanionPerformance.begin(), performanceSnapshotFence = AnnexDiagnosticsCaptureFence.capture()
                 let work = UUID()
                 snapshotWork[hostID] = work
@@ -2648,15 +2677,17 @@ import ClubhouseTransport
                     if snapshotWork[hostID] == work { snapshotWork.removeValue(forKey: hostID) }
                     signalSnapshotSettled(hostID: hostID)
                 }
-                applyGroupProjects(payload["groupProjects"], hostID: hostID)
-                applyProjectLinks(payload, hostID: hostID)
+                if !isTier1 {
+                    applyGroupProjects(payload["groupProjects"], hostID: hostID)
+                    applyProjectLinks(payload, hostID: hostID)
+                }
                 applyDispatcherPresence(payload["dispatcherPresence"], hostID: hostID)
                 if let quick = payload["quickAgents"] { quickCatalog[hostID] = quick }
                 let dispatcherBefore = dispatcherCatalog[hostID]
                 if let dispatcher = payload["dispatcher"] { rememberDispatcher(dispatcher, hostID: hostID) }
                 // A change to its name, look, CLI or model, or its chat waking or sleeping, changes its settings and confirmations.
                 let dispatcherChanged = dispatcherCatalog[hostID] != dispatcherBefore
-                if payload["ptyHost"]?["platform"]?.string == "win32" { windowsHosts.insert(hostID) } else { windowsHosts.remove(hostID) }
+                if !isTier1 { applyPtyHost(payload["ptyHost"], hostID: hostID) }
                 let generation = eventGenerations[hostID]
                 let token = projectionOrder[hostID]?.token
                 let performanceFirstSegment = CompanionPerformance.synchronousActivity(.snapshotApply, since: performanceSnapshotStart)
@@ -2664,12 +2695,14 @@ import ClubhouseTransport
                 guard eventGenerations[hostID] == generation, projectionOrder[hostID]?.token == token, hosts[hostID] != nil else { return }
                 let performanceSnapshotResume = CompanionPerformance.begin()
                 iconCatalog[hostID] = icons
-                hosts[hostID]?.snapshotTruncationNotice = CompanionIconCatalog.omissionNotice(envelope)
+                if !isTier1 { hosts[hostID]?.snapshotTruncationNotice = CompanionIconCatalog.omissionNotice(envelope) }
                 let currentRevision = projectionOrder[hostID]?.snapshotRevision
                 let alreadyCoveredByRest = currentRevision != nil
                     && restFallbackSnapshotRevision[hostID] == currentRevision
                     && hosts[hostID]?.hasLoadedCatalog == true
+                if isTier1, let currentRevision { awaitTier2(of: envelope, payload: payload, revision: currentRevision, hostID: hostID) }
                 if alreadyCoveredByRest {
+                    pendingTier2[hostID]?.rereadCatalog = true
                     // A REST fallback already applied a fresher catalog for this `snapshotRevision` after
                     // the pending-snapshot bound expired; keep those project/agent rows intact while
                     // refreshing icons and snapshot-only metadata (#1210).
@@ -2677,8 +2710,20 @@ import ClubhouseTransport
                         applyCatalog(existingCatalog, hostID: hostID)
                     }
                     catalogRefreshRequired.remove(hostID)
+                } else if isTier1 {
+                    catalogPatches.removeValue(forKey: hostID)
+                    completeSnapshotRevision.removeValue(forKey: hostID)
+                    if !hasCatalogToKeep(hostID: hostID) {
+                        partialCatalogs.insert(hostID)
+                        hosts[hostID]?.hasLoadedCatalog = false
+                    }
+                    applyCatalog(CompanionProgressiveSnapshot.catalog(tier1: payload, over: lastCatalog[hostID]), hostID: hostID)
+                    dirtyStatusProjects.removeValue(forKey: hostID)
+                    lastCatalogPass[hostID] = statusRefreshClock.now()
+                    trailingStatusRefresh.removeValue(forKey: hostID)?.cancel()
                 } else {
-                    statusPatches.removeValue(forKey: hostID)
+                    catalogPatches.removeValue(forKey: hostID)
+                    partialCatalogs.remove(hostID)
                     let completeCatalog = applyCatalog(payload, hostID: hostID)
                     if completeCatalog {
                         if let currentRevision {
@@ -2699,14 +2744,15 @@ import ClubhouseTransport
                 if let requests = payload["helperRequests"] { hosts[hostID]?.helperRequests = Self.helperRequests(from: requests, hostID: hostID).filter { !consumedHelperRequests.contains($0.requestKey) } }
                 hosts[hostID]?.helperRoutingRevision = payload["helperRoutingRevision"]?.string
                 // Sent only after the desktop's one-time migration; without it the phone keeps its own pins.
-                hosts[hostID]?.projectState = CompanionProjectState.map(from: payload["projectState"])
+                // Tier 1 leaves out what the desktop hasn't read yet, so what's here stays.
+                if !isTier1 || payload["projectState"] != nil { hosts[hostID]?.projectState = CompanionProjectState.map(from: payload["projectState"]) }
                 hosts[hostID]?.projectStateRevision = UUID()
                 // Also sent only after the desktop's one-time migration; without it the phone keeps its own finished list.
-                hosts[hostID]?.finishedQuickAgents = CompanionFinishedRun.desktopLists(payload["finishedQuickAgents"], hostID: hostID)
-                hosts[hostID]?.idleDays = Self.idleDays(from: payload["idleDays"])
+                if !isTier1 { hosts[hostID]?.finishedQuickAgents = CompanionFinishedRun.desktopLists(payload["finishedQuickAgents"], hostID: hostID) }
+                if !isTier1 || payload["idleDays"] != nil { hosts[hostID]?.idleDays = Self.idleDays(from: payload["idleDays"]) }
                 if let theme = Self.theme(from: payload["theme"], terminal: payload["terminalColors"]) { hosts[hostID]?.theme = theme }
                 refreshHelperRoutingLabels(hostID: hostID)
-                if let epoch = envelope.controlEpoch, let sequence = envelope.snapshotSequence, !hasQueuedSnapshot(hostID: hostID) {
+                if !isTier1, let epoch = envelope.controlEpoch, let sequence = envelope.snapshotSequence, !hasQueuedSnapshot(hostID: hostID) {
                     appliedPoints[hostID] = .init(epoch: epoch, sequence: sequence)
                 }
                 if let theme = hosts[hostID]?.theme {
@@ -2845,9 +2891,118 @@ import ClubhouseTransport
     }
     private func hasQueuedSnapshot(hostID: String) -> Bool {
         pendingEvents[hostID]?.contains { event in
-            if case .message(let envelope) = event { return envelope.type == "snapshot" }
+            if case .message(let envelope) = event { return envelope.isBaseline }
             return false
         } == true
+    }
+
+    // MARK: Two-tier snapshot and entity patches (`progressiveSnapshot`)
+
+    private func awaitTier2(of envelope: AnnexEnvelope, payload: AnnexJSON, revision: UUID, hostID: String) {
+        guard let id = payload["snapshotId"]?.string, let generation = eventGenerations[hostID] else { return }
+        var pending = CompanionPendingTier2(snapshotID: id, revision: revision, activeIDs: CompanionProgressiveSnapshot.agentIDs(payload["activeAgents"]))
+        if let epoch = envelope.controlEpoch, let sequence = envelope.snapshotSequence { pending.point = .init(epoch: epoch, sequence: sequence) }
+        pendingTier2[hostID] = pending
+        tier2Deadlines[hostID] = statusRefreshClock.timer.after(Self.tier2WaitBound) { [weak self] in
+            guard let self, self.eventGenerations[hostID] == generation, self.pendingTier2[hostID]?.snapshotID == id else { return }
+            self.tier2Deadlines.removeValue(forKey: hostID)
+            self.scheduleRefresh(hostID: hostID, requireCatalogRead: true)
+        }
+    }
+    private func forgetPendingTier2(hostID: String) {
+        pendingTier2.removeValue(forKey: hostID)
+        tier2Deadlines.removeValue(forKey: hostID)?.cancel()
+    }
+
+    /// The rest of the snapshot whose Tier 1 was applied: never over anything that arrived since, and only while that
+    /// Tier 1 is still the latest baseline of this connection. What it leaves out for size stays as it is.
+    private func applyTier2(_ envelope: AnnexEnvelope, payload: AnnexJSON, hostID: String) async {
+        func isAwaited() -> Bool {
+            guard let pending = pendingTier2[hostID], hosts[hostID] != nil else { return false }
+            return pending.snapshotID == payload["snapshotId"]?.string && pending.revision == projectionOrder[hostID]?.snapshotRevision
+        }
+        guard isAwaited(), let generation = eventGenerations[hostID] else { return }
+        let token = projectionOrder[hostID]?.token
+        var icons = iconCatalog[hostID] ?? .init()
+        if payload["iconRefs"] != nil {
+            icons = await icons.applyingSnapshot(envelope, host: hostID, store: iconStore)
+            guard eventGenerations[hostID] == generation, projectionOrder[hostID]?.token == token, isAwaited() else { return }
+            iconCatalog[hostID] = icons
+        }
+        guard let pending = pendingTier2[hostID], let catalog = lastCatalog[hostID] else { return }
+        hosts[hostID]?.snapshotTruncationNotice = CompanionIconCatalog.omissionNotice(envelope)
+        if payload["groupProjects"] != nil {
+            applyGroupProjects(payload["groupProjects"], hostID: hostID)
+        } else if hosts[hostID]?.groupProjects == nil, let retired = retiredGroupProjects[hostID] {
+            hosts[hostID]?.groupProjects = retired.groups
+            hosts[hostID]?.groupProjectsError = retired.error
+        }
+        retiredGroupProjects.removeValue(forKey: hostID)
+        if payload["projectLinks"] != nil { applyProjectLinks(payload, hostID: hostID) }
+        if payload["ptyHost"] != nil { applyPtyHost(payload["ptyHost"], hostID: hostID) }
+        if payload["finishedQuickAgents"] != nil {
+            hosts[hostID]?.finishedQuickAgents = CompanionFinishedRun.desktopLists(payload["finishedQuickAgents"], hostID: hostID)
+        }
+        if var theme = Self.theme(from: payload["theme"]) {
+            // It comes without the terminal's colors, which belong to the theme already here if that is the same one.
+            if let current = hosts[hostID]?.theme {
+                theme.terminalSource = current.terminalSource
+                if theme != current { theme.terminalSource = nil }
+            }
+            hosts[hostID]?.theme = theme
+        }
+        if let theme = hosts[hostID]?.theme { appearanceCache.remember(hostID: hostID, theme: theme, icons: icons) }
+
+        let hasAgents: Bool
+        if case .object? = payload["sleepingAgents"] { hasAgents = true } else { hasAgents = pending.rereadCatalog }
+        var completed = CompanionProgressiveSnapshot.completing(catalog, with: payload, pending: pending)
+        if !pending.rereadCatalog { completed = catalogPatches[hostID]?.applied(to: completed) ?? completed }
+        if case .object(var object) = completed, let orchestrators = payload["orchestrators"] {
+            object["orchestrators"] = orchestrators
+            completed = .object(object)
+        }
+        if hasAgents { partialCatalogs.remove(hostID) }
+        forgetPendingTier2(hostID: hostID)
+        if applyCatalog(completed, hostID: hostID), hasAgents {
+            completeSnapshotRevision[hostID] = pending.revision
+            // A read asked for since, such as for a new agent, is still owed.
+            if !catalogRefreshRequired.contains(hostID) {
+                settleOwedCatalog(hostID: hostID)
+                snapshotRepairedCatalog(hostID: hostID)
+            }
+        } else {
+            scheduleRefresh(hostID: hostID, requireCatalogRead: true)
+        }
+        if !hasQueuedSnapshot(hostID: hostID) { appliedPoints[hostID] = pending.point }
+        emitHosts()
+    }
+
+    /// One agent or project as it is now, or gone. A patch this version can't read leaves the catalog to be read.
+    private func applyEntityPatch(_ payload: AnnexJSON, type: String, hostID: String) {
+        guard let patch = CompanionEntityPatch(type: type, payload: payload), let catalog = lastCatalog[hostID] else {
+            scheduleRefresh(hostID: hostID, requireCatalogRead: true)
+            return
+        }
+        catalogPatchSequence += 1
+        catalogPatches[hostID, default: .init()].note(patch, sequence: catalogPatchSequence)
+        lastCatalog[hostID] = patch.applied(to: catalog)
+        switch patch.entity {
+        case .agent(_, let id):
+            if let row = patch.row, case .object(var dispatcher)? = dispatcherCatalog[hostID], dispatcher["agent"]?["id"]?.string == id {
+                dispatcher["agent"] = row
+                dispatcherCatalog[hostID] = .object(dispatcher)
+            }
+        case .project(let id):
+            // Nil until the desktop shares its pins; the phone keeps its own until then.
+            guard let states = hosts[hostID]?.projectState else { break }
+            hosts[hostID]?.projectState?[id] = patch.row.flatMap { CompanionProjectState.patched($0, was: states[id]) }
+            hosts[hostID]?.projectStateRevision = UUID()
+        }
+        scheduleCatalogRebuild(hostID: hostID)
+    }
+
+    private func applyPtyHost(_ value: AnnexJSON?, hostID: String) {
+        if value?["platform"]?.string == "win32" { windowsHosts.insert(hostID) } else { windowsHosts.remove(hostID) }
     }
 
     private func signalSnapshotSettled(hostID: String) {
@@ -2961,6 +3116,7 @@ import ClubhouseTransport
                 }
                 capabilities[hostID] = newCapabilities
                 if let epoch = newCapabilities?.epoch { hosts[hostID]?.controlEpoch = epoch }
+                hosts[hostID]?.freshensQuietly = newCapabilities?.supportsProgressiveSnapshot == true
                 hosts[hostID]?.canUpdateApp = newCapabilities?.supportsAppUpdate == true
                 hosts[hostID]?.canCheckAppUpdate = newCapabilities?.supportsAppUpdateCheck == true
                 reconcileUpdateOutcome(hostID: hostID)
@@ -3064,7 +3220,10 @@ import ClubhouseTransport
             let snapshotRevision = projectionOrder[hostID]?.snapshotRevision
             // Only skip REST `projects` + `agents` once a complete WebSocket snapshot (or prior REST fallback)
             // has already covered this exact `snapshotRevision` and no caller/event requires a REST pass (#1210).
-            let snapshotCoversCatalog = !forceCatalogRead
+            // Tier 1 has all it takes to work with this computer, and Tier 2 brings the rest.
+            let tier1CoversCatalog = !forceCatalogRead && !catalogRefreshRequired.contains(hostID)
+                && snapshotRevision != nil && pendingTier2[hostID]?.revision == snapshotRevision
+            let snapshotCoversCatalog = tier1CoversCatalog || !forceCatalogRead
                 && !catalogRefreshRequired.contains(hostID)
                 && hosts[hostID]?.hasLoadedCatalog == true
                 && snapshotRevision != nil
@@ -3077,7 +3236,7 @@ import ClubhouseTransport
                 lastCatalogPass[hostID] = statusRefreshClock.now()
                 trailingStatusRefresh.removeValue(forKey: hostID)?.cancel()
                 dirtyStatusProjects.removeValue(forKey: hostID)
-                let patchMark = statusPatchSequence
+                let patchMark = catalogPatchSequence
                 AnnexPerformanceIngress.shared.restRefresh()
                 do {
                     let rawProjects = try await transport.read(.projects)
@@ -3092,12 +3251,10 @@ import ClubhouseTransport
                        (forceCatalogRead || !hasPendingSnapshot(hostID: hostID) || hosts[hostID]?.hasLoadedCatalog != true || timedOutPendingSnapshot) {
                         catalogRefreshRequired.remove(hostID)
                         // Status events that arrived during the read are newer than it; older ones it already reflects.
-                        let newer = (statusPatches[hostID] ?? [:]).filter { $0.value.sequence > patchMark }
-                        statusPatches[hostID] = newer
                         var catalog = Self.catalog(projects: projects, read: read, keeping: lastCatalog[hostID], quickAgents: quickCatalog[hostID])
-                        for (agentID, patch) in newer.sorted(by: { $0.value.sequence < $1.value.sequence }) {
-                            catalog = Self.patching(catalog, agentID: agentID, fields: patch.fields) ?? catalog
-                        }
+                        catalog = catalogPatches[hostID]?.applied(to: catalog, after: patchMark) ?? catalog
+                        settlePatches(read, through: patchMark, hostID: hostID)
+                        if read.firstFailure == nil { partialCatalogs.remove(hostID) }
                         applyCatalog(catalog, hostID: hostID)
                         catalogError = read.firstFailure
                         // Record that a fresher REST catalog already covered this stalled `snapshotRevision` so a
@@ -3114,6 +3271,12 @@ import ClubhouseTransport
                     guard hasCatalogToKeep(hostID: hostID), !Self.refusesAccess(error) else { throw error }
                     catalogError = error
                 }
+            }
+            if tier1CoversCatalog {
+                // Usable now. Chat statuses and the Dispatcher's helper requests follow.
+                hosts[hostID]?.connection = .connected
+                endReconnectPresentation(hostID: hostID)
+                emitHosts()
             }
             let helperReadToken: UUID? = (needsCatchUp.contains(hostID) && newCapabilities?.supportsDispatcherHelpers == true) ? UUID() : nil
             if let helperReadToken { helperPermissionReads[hostID] = helperReadToken }
@@ -3208,7 +3371,7 @@ import ClubhouseTransport
         guard let transport = transports[hostID], let generation = eventGenerations[hostID], !isSuspended else { return }
         let refreshToken = projectionOrder[hostID]?.token
         let snapshotRevision = projectionOrder[hostID]?.snapshotRevision
-        let patchMark = statusPatchSequence
+        let patchMark = catalogPatchSequence
         do {
             let targetProjects = projectIDs.map { AnnexJSON.object(["id": .string($0)]) }
             let read = try await Self.readAgents(targetProjects, transport: transport)
@@ -3247,11 +3410,8 @@ import ClubhouseTransport
             }
             if let quick = quickCatalog[hostID] { catalogObject["quickAgents"] = quick }
             var catalog = AnnexJSON.object(catalogObject)
-            let newer = (statusPatches[hostID] ?? [:]).filter { $0.value.sequence > patchMark }
-            statusPatches[hostID] = newer
-            for (agentID, patch) in newer.sorted(by: { $0.value.sequence < $1.value.sequence }) {
-                catalog = Self.patching(catalog, agentID: agentID, fields: patch.fields) ?? catalog
-            }
+            catalog = catalogPatches[hostID]?.applied(to: catalog, after: patchMark) ?? catalog
+            settlePatches(read, through: patchMark, agents: refreshedAgentIDs, hostID: hostID)
             applyCatalog(catalog, hostID: hostID)
             // Projects that couldn't be read keep their rows, and a full pass retries them (#1349).
             if let error = read.firstFailure { recordCatalogFailure(error, hostID: hostID) }
@@ -3267,6 +3427,18 @@ import ClubhouseTransport
             recordCatalogFailure(error, hostID: hostID)
             emitHosts()
         }
+    }
+
+    /// Patches a read already reflects. While Tier 2 is on its way, those of agents the read left out are still needed:
+    /// it may have been built before them.
+    private func settlePatches(_ read: AgentsRead, through mark: UInt64, agents: Set<String>? = nil, hostID: String) {
+        guard pendingTier2[hostID] != nil, agents != nil || read.firstFailure != nil else {
+            if agents == nil { pendingTier2[hostID]?.rereadCatalog = true }
+            catalogPatches[hostID]?.settle(through: mark)
+            return
+        }
+        pendingTier2[hostID]?.rereadProjects.formUnion(read.agents.keys)
+        catalogPatches[hostID]?.settle(through: mark, agents: agents ?? CompanionProgressiveSnapshot.agentIDs(.object(read.agents)))
     }
 
     /// Enough concurrent per-project reads to hide round trips without crowding the desktop or the phone's connection pool.
@@ -3540,7 +3712,7 @@ import ClubhouseTransport
     private func rememberExit(_ payload: AnnexJSON, hostID: String) {
         guard payload["kind"]?.string == "quick", let agentID = payload["id"]?.string else { return }
         // The exit is newer than any status patch a catalog read in flight would re-apply, and ends any detailed status.
-        statusPatches[hostID]?.removeValue(forKey: agentID)
+        catalogPatches[hostID]?.forgetStatus(agentID: agentID)
         var fields: [String: AnnexJSON] = ["status": payload["status"] ?? .string("completed"), "detailedStatus": payload["detailedStatus"] ?? .null]
         if let code = payload["exitCode"] { fields["exitCode"] = code }
         if let quick = quickCatalog[hostID], let patched = Self.patching(projectLists: quick, agentID: agentID, fields: fields) {
@@ -3601,7 +3773,7 @@ import ClubhouseTransport
             projects += host.projects.filter { !incoming.contains($0.id) }
         }
         host.projects = projects
-        if complete { host.hasLoadedCatalog = true }
+        if complete, !partialCatalogs.contains(hostID) { host.hasLoadedCatalog = true }
         host.dispatcher = dispatcherState(hostID: hostID, icons: agentIcons, meta: payload["agentsMeta"])
         if case .object(let orchestrators)? = payload["orchestrators"] {
             host.providers = orchestrators.map { id, value in
@@ -3760,17 +3932,14 @@ import ClubhouseTransport
         for key in Self.statusFields { if let value = payload[key] { fields[key] = value } }
         // An event without a detailed status has none, as a catalog row without one does; don't keep the old one.
         if payload["detailedStatus"] == nil { fields["detailedStatus"] = .null }
-        statusPatchSequence += 1
-        statusPatches[hostID, default: [:]][agentID] = (statusPatchSequence, fields)
+        catalogPatchSequence += 1
+        catalogPatches[hostID, default: .init()].note(status: fields, agentID: agentID, sequence: catalogPatchSequence)
         if let quick = quickCatalog[hostID] { quickCatalog[hostID] = Self.patching(projectLists: quick, agentID: agentID, fields: fields)?.value ?? quick }
         let isDispatcher = dispatcherCatalog[hostID]?["agent"]?["id"]?.string == agentID
         guard var catalog = lastCatalog[hostID] else { return nil }
         // A snapshot's per-agent meta would otherwise put back the detailed status this event cleared.
-        if case .object(var object) = catalog, case .object(var meta)? = object["agentsMeta"], case .object(var entry)? = meta[agentID] {
-            if let detail = fields["detailedStatus"], detail != .null { entry["detailedStatus"] = detail } else { entry.removeValue(forKey: "detailedStatus") }
-            meta[agentID] = .object(entry); object["agentsMeta"] = .object(meta); catalog = .object(object)
-            lastCatalog[hostID] = catalog
-        }
+        catalog = CompanionProgressiveSnapshot.patchingMeta(catalog, agentID: agentID, status: fields)
+        lastCatalog[hostID] = catalog
         let patched = Self.patchingDetailed(catalog, agentID: agentID, fields: fields)
         if let patched { lastCatalog[hostID] = patched.value }
         guard patched != nil || isDispatcher else { return nil }

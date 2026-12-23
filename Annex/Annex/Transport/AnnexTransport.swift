@@ -89,6 +89,11 @@ public actor AnnexTransport: AnnexTransporting {
     /// The last sequences sent out on `events()` and as terminal output, which a resume must neither skip nor repeat.
     private var deliveredSequence: Int64?
     private var terminalSequence: Int64?
+    /// This socket asked for a cold snapshot in two tiers. Without it their frames mean nothing here.
+    private var socketIsProgressive = false
+    /// The Tier 1 this socket's events count from, until its Tier 2 completes it. Meanwhile there is no `resumeBase`:
+    /// continuing from an event would skip Tier 2 for good, so a socket lost in between starts from both again.
+    private var awaitedTier2: String?
     /// `client:backgrounding` went out on this socket and `client:foreground` hasn't.
     private var isParked = false
     private var leaseIsAcknowledged = false
@@ -242,7 +247,7 @@ public actor AnnexTransport: AnnexTransporting {
         forgetDocuments(keepingCapabilities: true)
         let oldSocket = socket; socket = nil
         socketControlEpoch = nil
-        endResumeExchange(); isParked = false
+        endResumeExchange(); isParked = false; awaitedTier2 = nil
         fullEventReviews.removeAll()
         serverClient = nil
         capabilities = nil
@@ -914,6 +919,8 @@ public actor AnnexTransport: AnnexTransporting {
                 socketUsesIconRefs = (connectingAs?.iconRefs?.version ?? 0) >= 1
                 var query = [URLQueryItem(name: "client", value: "mobile")]
                 if socketUsesIconRefs { query.append(URLQueryItem(name: "iconRefs", value: "1")) }
+                socketIsProgressive = connectingAs?.supportsProgressiveSnapshot == true
+                if socketIsProgressive { query.append(URLQueryItem(name: "progressive", value: "1")) }
                 if connectingAs?.supportsSocketResume == true || connectingAs?.supportsBackgroundLease == true {
                     query.append(URLQueryItem(name: "sessionId", value: syncSessionID))
                 }
@@ -931,7 +938,7 @@ public actor AnnexTransport: AnnexTransporting {
                     throw AnnexTransportError.disconnected
                 }
                 socket = newSocket; socketOpens += 1
-                isParked = false; leaseIsAcknowledged = false
+                isParked = false; leaseIsAcknowledged = false; awaitedTier2 = nil
                 try await sendTelemetryHello(on: newSocket, attemptID: attemptID, controlAvailable: connectingAs?.controlAvailable == true, generation: current)
                 cursor.beginConnection()
                 awaitingFirstSnapshot = true
@@ -955,7 +962,7 @@ public actor AnnexTransport: AnnexTransporting {
                 capabilities = nil
                 forgetDocuments(keepingCapabilities: true)
                 socketControlEpoch = nil
-                endResumeExchange(); isParked = false
+                endResumeExchange(); isParked = false; awaitedTier2 = nil
                 let oldSocket = socket; socket = nil; await oldSocket?.close()
                 guard current == generation && !Task.isCancelled else { return }
                 if let terminal = terminalError(error) {
@@ -1020,8 +1027,8 @@ public actor AnnexTransport: AnnexTransporting {
         // Any open socket: one still waiting for its first snapshot is healthy too, and may be mid-download.
         guard let socket else { return false }
         let current = generation, opened = socketOpens
-        // Unset until the first snapshot, and again once the connection ends.
-        let loading = connectedSince == nil, resuming = resumeExchange != nil
+        // Unset until the first snapshot, and again once the connection ends. Most of a two-tier one comes after that.
+        let loading = connectedSince == nil || awaitedTier2 != nil, resuming = resumeExchange != nil
         // Not the caller's task: a caller that stops caring about the answer must not cost a healthy connection.
         let ping = Task { try await socket.ping(timeout: timeout) }
         do { try await ping.value }
@@ -1039,7 +1046,7 @@ public actor AnnexTransport: AnnexTransporting {
     /// Whether a surviving socket is being sent, or was while it was asked, what `client:foreground` called for. One
     /// that hasn't answered that either is as silent as any other.
     private func isCatchingUp(sinceResuming resuming: Bool) -> Bool {
-        awaitingFirstSnapshot || resumeExchange.map(\.isAnswered) ?? resuming
+        awaitingFirstSnapshot || awaitedTier2 != nil || resumeExchange.map(\.isAnswered) ?? resuming
     }
 
     /// Hello/ack is itself capability negotiation. Old hosts ignore unknown
@@ -1231,7 +1238,7 @@ public actor AnnexTransport: AnnexTransporting {
         case .snapshotFollows(let epoch):
             endResumeExchange()
             try await awaitSnapshotInstead(epoch: epoch, socketSurvived: exchange.socketSurvived, generation: current)
-            return envelope.type != "snapshot"
+            return !envelope.isBaseline
         }
     }
 
@@ -1265,6 +1272,7 @@ public actor AnnexTransport: AnnexTransporting {
         telemetry.record(.replay, event: .gap)
         cursor.beginConnection()
         awaitingFirstSnapshot = true
+        awaitedTier2 = nil
         if socketSurvived {
             guard epoch == nil || epoch == socketControlEpoch else { throw AnnexTransportError.disconnected }
             emit(.resyncRequired(.replayGap))
@@ -1347,7 +1355,7 @@ public actor AnnexTransport: AnnexTransporting {
         }
         let performanceDecodeEnd = DispatchTime.now().uptimeNanoseconds
         envelope.performanceReceipt = AnnexDetailedPerformanceAdmission.receipt(bytes: data.count, receivedNanoseconds: performanceDecodeStart, decodedNanoseconds: performanceDecodeEnd)
-        if envelope.type == "snapshot" {
+        if envelope.isBaseline || envelope.type == AnnexEnvelope.tier2Type {
             AnnexPerformanceIngress.shared.snapshotDecoded(bytes: data.count, nanoseconds: performanceDecodeEnd - performanceDecodeStart)
         }
         if envelope.type == "telemetry:hello:ack" {
@@ -1359,6 +1367,18 @@ public actor AnnexTransport: AnnexTransporting {
             return
         }
         if resumeExchange != nil, try await advanceResume(with: envelope, bytes: data.count, generation: current) { return }
+        if !socketIsProgressive, envelope.type == AnnexEnvelope.tier1Type || envelope.type == AnnexEnvelope.tier2Type { return }
+        if envelope.type == AnnexEnvelope.tier2Type {
+            // It completes one Tier 1 and has no place among the events, which kept coming since. Any other is an old one.
+            guard let awaited = awaitedTier2, envelope.payload?["snapshotId"]?.string == awaited else { return }
+            awaitedTier2 = nil
+            rememberResumeBase()
+            envelope.iconReferencesEnabled = socketUsesIconRefs
+            envelope.controlEpoch = socketControlEpoch
+            if telemetry.isEnabled { envelope.diagnosticBinding = telemetryBinding }
+            emit(.message(envelope))
+            return
+        }
         // The socket is authenticated and REST commands still work. Give a later broadcast time to
         // supply the missing snapshot before reconnecting; repeated errors do not extend the grace.
         if awaitingFirstSnapshot, envelope.type == "error", !Self.isTerminalFrame(envelope),
@@ -1369,12 +1389,17 @@ public actor AnnexTransport: AnnexTransporting {
                 snapshotFailure.finish(throwing: URLError(.timedOut))
             }
         }
-        if envelope.type == "snapshot" {
+        if envelope.isBaseline {
             let diagnostic = telemetry.begin(.websocket)
             diagnostic.event(.snapshot); diagnostic.number(.snapshotBytes, Double(data.count)); diagnostic.end()
             guard let seq = envelope.snapshotSequence, seq >= 0,
                   envelope.epoch == nil || envelope.epoch == capabilities?.epoch else {
                 throw AnnexTransportError.malformedResponse
+            }
+            if envelope.type == AnnexEnvelope.tier1Type {
+                guard envelope.payload?["snapshotId"]?.string?.isEmpty == false else { throw AnnexTransportError.malformedResponse }
+                // It names the desktop run it is from, which must be the one this socket is bound to.
+                guard envelope.payload?["epoch"]?.string == socketControlEpoch else { throw AnnexTransportError.disconnected }
             }
             try checkSnapshotMachine(envelope.payload?["machine"])
         }
@@ -1399,10 +1424,10 @@ public actor AnnexTransport: AnnexTransporting {
             requestSnapshotReplay = true
             telemetry.record(.replay, event: .gap)
             emit(.resyncRequired(reason))
-            if envelope.type != "snapshot" { throw AnnexTransportError.disconnected }
+            if !envelope.isBaseline { throw AnnexTransportError.disconnected }
         case .deliver: break
         }
-        if envelope.type == "snapshot" {
+        if envelope.isBaseline {
             if awaitingFirstSnapshot && droppedBeforeSnapshot {
                 awaitingInitialReplay = true
                 // Bound only replay startup after a valid snapshot. A slow first
@@ -1416,7 +1441,8 @@ public actor AnnexTransport: AnnexTransporting {
             }
             if awaitingFirstSnapshot { connectedSince = clock.now() }
             awaitingFirstSnapshot = false
-            rememberResumeBase()
+            awaitedTier2 = envelope.type == AnnexEnvelope.tier1Type ? envelope.payload?["snapshotId"]?.string : nil
+            if awaitedTier2 == nil { rememberResumeBase() } else { resumeBase = nil }
             snapshotFailureDeadline?.cancel(); snapshotFailureDeadline = nil
             connectionDiagnostic?.event(.connected); connectionDiagnostic?.end(); connectionDiagnostic = nil
             transition(.connected)
@@ -1430,18 +1456,18 @@ public actor AnnexTransport: AnnexTransporting {
             if let seq = envelope.seq { terminalSequence = seq }
             emitTerminal(.frame(envelope)); return
         }
-        if envelope.type == "snapshot" {
+        if envelope.isBaseline {
             envelope.iconReferencesEnabled = socketUsesIconRefs
             envelope.controlEpoch = socketControlEpoch
         }
         if telemetry.isEnabled { envelope.diagnosticBinding = telemetryBinding }
-        if envelope.type == "snapshot" {
+        if envelope.isBaseline {
             deliveredSequence = cursor.lastSequence
             // A new baseline: another desktop run numbers its events from the start.
             terminalSequence = cursor.lastSequence
         } else if let seq = envelope.seq { deliveredSequence = seq }
         emit(.message(envelope))
-        if envelope.type == "snapshot", requestSnapshotReplay, let seq = cursor.lastSequence {
+        if envelope.isBaseline, requestSnapshotReplay, let seq = cursor.lastSequence {
             var replay: [String: AnnexJSON] = ["type": .string("replay"), "since": .integer(seq)]
             if let capabilities { replay["type"] = .string("mobile:replay"); replay["epoch"] = .string(capabilities.epoch) }
             telemetry.record(.replay, event: .replayRequested)

@@ -451,7 +451,11 @@ import ClubhouseTransport
         preferences.recordOpenedAgent(b)
         preferences.pruneRecentAgents(hosts: [host("a", connection: .reconnecting)])
         #expect(preferences.recentAgents == [b, a])
-        preferences.pruneRecentAgents(hosts: [host("a")])
+        var catalog = host("a")
+        preferences.pruneRecentAgents(hosts: [catalog])
+        #expect(preferences.recentAgents == [b, a], "Connected, but its catalog is still on its way")
+        catalog.hasLoadedCatalog = true
+        preferences.pruneRecentAgents(hosts: [catalog])
         #expect(preferences.recentAgents == [b], "Only a's authoritative catalog removed its agent")
         #expect(CompanionPreferences(defaults: defaults).recentAgents == [b])
     }
