@@ -108,7 +108,7 @@ struct CompanionFeedbackRenewalFixture: View {
 
         func evidence() throws -> String {
             let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
-            func digest(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+            func digest(_ data: Data) -> String { SHA256.hash(data: data).lowercaseHex }
             let scope = model.client.configuration.storageScope
             let preferences = [CompanionFeedback.shakePreferenceKey, CompanionFeedback.shakeScreenshotPreferenceKey,
                                CompanionScreenshotFeedback.preferenceKey].map { defaults.bool(forKey: $0) }

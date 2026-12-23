@@ -89,7 +89,7 @@ import Observation
         let now = clock.now()
         var nextBadge = 0
         var nextDispatcherBadge = 0
-        for host in rawHosts where host.connection.canOperate {
+        for host in rawHosts where host.showsCurrentWork {
             for agent in host.allAgents where agent.status.needsYou {
                 nextBadge += 1
             }

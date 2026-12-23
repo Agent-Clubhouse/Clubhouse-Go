@@ -6,13 +6,15 @@ nonisolated public enum AnnexJSON: Codable, Sendable, Equatable {
     case object([String: AnnexJSON]), array([AnnexJSON]), null
     public init(from decoder: Decoder) throws {
         let c = try decoder.singleValueContainer()
+        // The commonest kinds come first, because every wrong guess throws and that is most of the cost of a frame.
+        // Whole numbers have to come before Double, which would round them.
         if c.decodeNil() { self = .null }
-        else if let v = try? c.decode(Bool.self) { self = .bool(v) }
-        else if let v = try? c.decode(Int64.self) { self = .integer(v) }
-        else if let v = try? c.decode(Double.self) { self = .number(v) }
         else if let v = try? c.decode(String.self) { self = .string(v) }
         else if let v = try? c.decode([String: AnnexJSON].self) { self = .object(v) }
-        else { self = .array(try c.decode([AnnexJSON].self)) }
+        else if let v = try? c.decode(Int64.self) { self = .integer(v) }
+        else if let v = try? c.decode(Bool.self) { self = .bool(v) }
+        else if let v = try? c.decode([AnnexJSON].self) { self = .array(v) }
+        else { self = .number(try c.decode(Double.self)) }
     }
     public func encode(to encoder: Encoder) throws {
         var c = encoder.singleValueContainer()
@@ -80,9 +82,13 @@ nonisolated public struct AnnexEnvelope: Codable, Sendable, Equatable {
         self.oldestAvailable = oldestAvailable; self.lastSeq = lastSeq; self.fromSeq = fromSeq
         self.toSeq = toSeq; self.count = count; self.epoch = epoch; self.tc = tc
     }
+    /// What a connection's events count from: a whole snapshot, or the first of the two tiers sent in its place.
+    public var isBaseline: Bool { type == "snapshot" || type == Self.tier1Type }
+    /// The two-tier snapshot's frames (`progressiveSnapshot` v1). See AnnexSync.swift.
+    public static let tier1Type = "snapshot:tier1", tier2Type = "snapshot:tier2"
     public var snapshotSequence: Int64? { lastSeq ?? payload?["lastSeq"]?.integer }
     public var snapshotTruncated: AnnexSnapshotTruncation? {
-        guard type == "snapshot", let value = payload?["snapshotTruncated"] else { return nil }
+        guard type == "snapshot" || type == Self.tier2Type, let value = payload?["snapshotTruncated"] else { return nil }
         return try? value.decode(AnnexSnapshotTruncation.self)
     }
     public var replayUpperBound: Int64? { toSeq ?? payload?["toSeq"]?.integer }

@@ -1,6 +1,7 @@
 import SwiftUI
 import WebKit
 import CryptoKit
+import ClubhouseTransport
 
 /// Transient, bounded snapshots. No source or WebKit instance survives a render.
 @MainActor enum CompanionHTMLThumbnail {
@@ -21,7 +22,7 @@ import CryptoKit
         foregroundAdmissions += 1
     }
     static func key(path: String, source: String, dark: Bool) -> String {
-        CompanionRawPath(path).hexKey + ":" + String(dark) + ":" + SHA256.hash(data: Data(source.utf8)).map { String(format: "%02x", $0) }.joined()
+        CompanionRawPath(path).hexKey + ":" + String(dark) + ":" + SHA256.hash(data: Data(source.utf8)).lowercaseHex
     }
     static func remember(_ bytes: Data, for key: String) {
         guard bytes.count <= 64 * 1024 else { return }

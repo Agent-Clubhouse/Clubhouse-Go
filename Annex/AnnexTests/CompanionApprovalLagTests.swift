@@ -1586,7 +1586,6 @@ import ClubhouseTransport
     }
 }
 
-
 // MARK: - Synthetic 500+ item busy-agent fixture
 
 @MainActor private final class BusyApprovalService: CompanionService {

@@ -62,7 +62,7 @@ nonisolated public struct AnnexNetworkMember: Codable, Sendable, Equatable {
             throw AnnexTransportError.identityMismatch
         }
         let pin = try AnnexCertificatePin(sha256: certFingerprint)
-        let actual = SHA256.hash(data: der).map { String(format: "%02x", $0) }.joined()
+        let actual = SHA256.hash(data: der).lowercaseHex
         guard pin.sha256 == actual else { throw AnnexTransportError.identityMismatch }
         return pin
     }

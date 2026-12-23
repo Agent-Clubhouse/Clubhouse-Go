@@ -18,7 +18,8 @@ nonisolated public extension AnnexCapabilities {
         public let defaultLeaseMs: Int?
         public let maxLeaseMs: Int?
     }
-    /// `progressiveSnapshot`: decoded, not used yet.
+    /// `progressiveSnapshot`: a cold snapshot in two frames. The first has what the first screen shows; the second, sent
+    /// once the desktop has read the rest, completes it. Later changes to one agent or project come as patches.
     struct ProgressiveSnapshot: Decodable, Sendable, Equatable {
         public let version: Int
         public let patches: [String]?
@@ -35,6 +36,7 @@ nonisolated public extension AnnexCapabilities {
     var supportsChatDelta: Bool { (chatDelta?.version ?? 0) >= 1 }
     var supportsSocketResume: Bool { (wsResume?.version ?? 0) >= 1 }
     var supportsBackgroundLease: Bool { (backgroundLease?.version ?? 0) >= 1 }
+    var supportsProgressiveSnapshot: Bool { (progressiveSnapshot?.version ?? 0) >= 1 }
 }
 
 /// A read that may say "nothing changed since the ETag you sent".
@@ -125,8 +127,9 @@ nonisolated struct AnnexResumeExchange: Sendable {
     mutating func accept(_ envelope: AnnexEnvelope, bytes count: Int, live: AnnexReplayCursor) throws -> Step {
         switch (envelope.type, phase) {
         case ("replay:gap", _): return .snapshotFollows(epoch: envelope.epoch)
-        case ("snapshot", .offered) where !socketSurvived: return .snapshotFollows(epoch: envelope.epoch)
-        case ("snapshot", .accepted), ("snapshot", .replaying): throw Violation()
+        case (_, .offered) where envelope.isBaseline && !socketSurvived:
+            return .snapshotFollows(epoch: envelope.epoch ?? (envelope.type == AnnexEnvelope.tier1Type ? envelope.payload?["epoch"]?.string : nil))
+        case (_, .accepted) where envelope.isBaseline, (_, .replaying) where envelope.isBaseline: throw Violation()
         case ("resume:ok", .offered) where !socketSurvived:
             guard let payload = envelope.payload, payload["epoch"]?.string == epoch, payload["sessionId"]?.string == sessionID,
                   covers(from: payload["fromSeq"]?.integer, to: payload["toSeq"]?.integer, after: sinceSequence) else { throw Violation() }

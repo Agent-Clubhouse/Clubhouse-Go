@@ -85,6 +85,13 @@ struct CompanionHost: Identifiable, Sendable, Equatable {
     var projectLinksError: String?
     /// Set only after a complete catalog from this desktop. Unknown agents remain loading until then.
     var hasLoadedCatalog = false
+    /// The desktop sends the first screen ahead of the rest (`progressiveSnapshot` v1), so a reconnect is over almost at
+    /// once and what was loaded keeps showing meanwhile.
+    var freshensQuietly = false
+    /// What's shown is from before the connection now being restored. Nothing can be sent until it is.
+    var isFreshening: Bool { freshensQuietly && hasLoadedCatalog && connection.isRecovering }
+    /// Its agents and requests are listed as current: live, or just being checked again.
+    var showsCurrentWork: Bool { connection.canOperate || isFreshening }
     /// Set while synchronizing, once this connection's capabilities are read and applied: chat history can be read
     /// before the rest of the catalog arrives. It never permits a command; `connection.canOperate` still gates those.
     var historyReadable = false
