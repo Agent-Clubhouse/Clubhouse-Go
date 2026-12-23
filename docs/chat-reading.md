@@ -61,11 +61,11 @@ These are medians from the existing lag benchmark; [all alternating samples](htt
 Run the same workload on current code:
 
 ```sh
-swift build -c release --build-tests -Xswiftc -enable-testing -Xswiftc -DDEBUG
+swift build -c release --build-tests -j 4 -Xswiftc -enable-testing -Xswiftc -DDEBUG
 CLUBHOUSE_PROFILE_LONG_CHAT=1 swift test -c release --skip-build -Xswiftc -enable-testing -Xswiftc -DDEBUG --filter CompanionLongChatPerformanceTests
 ```
 
-`-DDEBUG` keeps the optimiser on and only brings in the fixtures the package tests share. The test prints a `LONG_CHAT` line for 1,000 and for 5,000 items.
+`-DDEBUG` keeps the optimiser on and brings in the fixtures the package tests share. It also turns on the app's debug-only checks, which are negligible in the timed parts. The test prints a `LONG_CHAT` line for 1,000 and for 5,000 items. Its `timeline200Ms` includes slicing the growing reply's Markdown on every chunk, which the live chat does off the main thread, so compare it only with other runs of this test.
 
 ### Store cost per streamed chunk (#1098)
 
