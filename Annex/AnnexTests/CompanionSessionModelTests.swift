@@ -1,6 +1,5 @@
 import XCTest
 import SwiftUI
-import Vision
 @testable import ClubhouseGo
 
 @MainActor private final class SessionModelSettingsService: CompanionService {
@@ -160,18 +159,12 @@ import Vision
             scroll.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
             window.layoutIfNeeded()
             try await Task.sleep(for: .milliseconds(150))
-            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-            }
+            let image = window.render()
             let attachment = XCTAttachment(image: image)
             attachment.name = "\(stage)-\(Int(offset))"
             attachment.lifetime = .keepAlways
             add(attachment)
-            let request = VNRecognizeTextRequest()
-            request.recognitionLevel = .accurate
-            request.usesLanguageCorrection = false
-            try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([request])
-            result += request.results?.compactMap { $0.topCandidates(1).first?.string } ?? []
+            result += try ScreenText.lines(in: image)
         }
         let recognized = XCTAttachment(string: result.joined(separator: "\n"))
         recognized.name = "\(stage) - recognized text"
