@@ -22,7 +22,10 @@ struct CompanionTerminalText {
                          fontSize: CGFloat, showCursor: Bool) -> Bool {
         let newLook = Look(colors: colors, fontSize: fontSize), newLines = screen.renderedLines(showCursor: showCursor)
         let oldLines = lines, gone = screen.droppedLines - droppedLines
-        guard newLook != look || newLines != oldLines else { return false }
+        guard newLook != look || newLines != oldLines else {
+            droppedLines = screen.droppedLines  // The same lines can still have scrolled, as with `yes`.
+            return false
+        }
         var kept = 0
         defer {
             // Kept lines stay as they were: two spellings of an accented letter are equal but differ in length.

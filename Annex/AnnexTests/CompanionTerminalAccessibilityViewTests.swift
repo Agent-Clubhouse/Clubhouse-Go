@@ -87,6 +87,16 @@ import UIKit
             view.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
             return view
         }
+        // Text is compared as Swift strings: a kept line may still have the other spelling of an accented letter.
+        struct Run: Equatable { let text: String; let style: NSDictionary }
+        func runs(_ view: UITextView) -> [Run] {
+            let storage = view.textStorage
+            var runs: [Run] = []
+            storage.enumerateAttributes(in: NSRange(location: 0, length: storage.length)) { style, range, _ in
+                runs.append(Run(text: storage.attributedSubstring(from: range).string, style: style as NSDictionary))
+            }
+            return runs
+        }
         var screen = CompanionTerminalScreen(cols: 30, rows: 8), text = CompanionTerminalText()
         let edited = textView(), colors = CompanionDesktopTheme.clubhouse.terminal
         let numbered = (0..<1_100).map { "line \($0)\r\n" }.joined()
@@ -104,11 +114,13 @@ import UIKit
             let full = textView()
             var fresh = CompanionTerminalText()
             _ = fresh.update(full, to: screen, colors: colors, fontSize: 12, showCursor: true)
-            #expect(edited.text == full.text, "\(step.name)")
+            #expect(runs(edited) == runs(full), "\(step.name)")
             #expect(abs(edited.sizeThatFits(edited.bounds.size).height - full.sizeThatFits(full.bounds.size).height) < 4, "\(step.name)")
-            #expect(!text.update(edited, to: screen, colors: colors, fontSize: 12, showCursor: true), "Nothing changed after \(step.name)")
+            let changedAgain = text.update(edited, to: screen, colors: colors, fontSize: 12, showCursor: true)
+            #expect(!changedAgain, "Nothing changed after \(step.name)")
         }
-        #expect(text.update(edited, to: screen, colors: colors, fontSize: 14, showCursor: true), "A new size redraws everything")
+        let resized = text.update(edited, to: screen, colors: colors, fontSize: 14, showCursor: true)
+        #expect(resized, "A new size redraws everything")
         #expect((edited.textStorage.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)?.pointSize == 14)
     }
 
