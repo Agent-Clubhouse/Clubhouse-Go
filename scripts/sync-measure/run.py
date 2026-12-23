@@ -207,6 +207,8 @@ def main():
                 meta['remaining'] = todo[at:]; print('SESSION-SPLIT', label, 'remaining:', *todo[at:], flush=True); break
             run = plan[name]
             if int(sh('df', '-g', '/System/Volumes/Data').split()[-6]) < 25: raise RuntimeError('LOW DISK')
+            settle = time.time() + 120      # booting and seeding raise the load; timings above 40 would only need a rerun
+            while os.getloadavg()[0] > 32 and time.time() < settle and SCALE >= 1: time.sleep(2)
             print(time.strftime('%H:%M:%S'), name, 'load', round(os.getloadavg()[0]), flush=True); run()
         meta['history_end'] = ask('history', host='a', agent=0); status = 0
     finally:
