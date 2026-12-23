@@ -6,13 +6,15 @@ nonisolated public enum AnnexJSON: Codable, Sendable, Equatable {
     case object([String: AnnexJSON]), array([AnnexJSON]), null
     public init(from decoder: Decoder) throws {
         let c = try decoder.singleValueContainer()
+        // The commonest kinds come first, because every wrong guess throws and that is most of the cost of a frame.
+        // Whole numbers have to come before Double, which would round them.
         if c.decodeNil() { self = .null }
-        else if let v = try? c.decode(Bool.self) { self = .bool(v) }
-        else if let v = try? c.decode(Int64.self) { self = .integer(v) }
-        else if let v = try? c.decode(Double.self) { self = .number(v) }
         else if let v = try? c.decode(String.self) { self = .string(v) }
         else if let v = try? c.decode([String: AnnexJSON].self) { self = .object(v) }
-        else { self = .array(try c.decode([AnnexJSON].self)) }
+        else if let v = try? c.decode(Int64.self) { self = .integer(v) }
+        else if let v = try? c.decode(Bool.self) { self = .bool(v) }
+        else if let v = try? c.decode([AnnexJSON].self) { self = .array(v) }
+        else { self = .number(try c.decode(Double.self)) }
     }
     public func encode(to encoder: Encoder) throws {
         var c = encoder.singleValueContainer()
