@@ -443,7 +443,7 @@ import ClubhouseTransport
         resolved.resolution = .denied
         store.apply(.upsert(target, .approval(resolved), sequence: 2))
         service.responseGate?.resume()
-        await task.value
+        _ = await task.value
         guard case .approval(let final) = store.conversation(for: target).items[0] else { Issue.record("Expected approval"); return }
         #expect(final.resolution == .denied)
     }
