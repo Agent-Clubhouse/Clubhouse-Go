@@ -68,7 +68,8 @@ struct CompanionTerminalOutputTracker: Sendable {
 
     /// How long to wait before looking at new output, `since` seconds after the last announcement.
     static func delay(since: TimeInterval?) -> TimeInterval {
-        max(settle, interval - (since ?? interval))
+        // Negative when the clock was set back; that must not hold the announcement up past one interval.
+        max(settle, interval - max(0, since ?? interval))
     }
 
     /// The longest to wait for VoiceOver to report that it finished, before the next announcement may go.

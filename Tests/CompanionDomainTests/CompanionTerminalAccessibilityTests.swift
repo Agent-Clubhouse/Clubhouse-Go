@@ -126,4 +126,5 @@ private let advance = 0.6
     #expect(CompanionTerminalOutputTracker.delay(since: 0) == 3)
     #expect(CompanionTerminalOutputTracker.delay(since: 1) == 2)
     #expect(CompanionTerminalOutputTracker.delay(since: 60) == 1)
+    #expect(CompanionTerminalOutputTracker.delay(since: -3600) == CompanionTerminalOutputTracker.interval, "The clock was set back")
 }
