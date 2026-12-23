@@ -51,9 +51,12 @@ import ClubhouseTransport
 
     /// Lays `window` out until `condition` holds; false if it doesn't within five seconds.
     func settles(_ window: UIWindow, _ condition: () -> Bool) async -> Bool {
-        await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while true {
             window.layoutIfNeeded()
-            return condition()
+            if condition() { return true }
+            guard ContinuousClock.now < deadline else { return false }
+            try? await Task.sleep(for: .milliseconds(20))
         }
     }
 
