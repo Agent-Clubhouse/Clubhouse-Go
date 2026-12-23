@@ -168,7 +168,7 @@ import SwiftUI
             service.failsReads = true
             hosts[0].canControl = false
             store.apply(.hosts(hosts))
-            try await waitUntil { observed?.optionsFailed == true && observed?.loading == false }
+            try await waitUntilMet { observed?.optionsFailed == true && observed?.loading == false }
         }
         try await Task.sleep(for: .milliseconds(250))
         scroll(window, toBottom: false)
