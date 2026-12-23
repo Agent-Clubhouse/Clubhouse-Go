@@ -177,26 +177,10 @@ nonisolated struct CompanionConversations: Sendable {
         }
     }
 
-    #if DEBUG
-    /// Negative-control test seam (#1252), scoped to individual `CompanionConversationState`
-    /// instances so parallel suites never observe another test's 2-pass override.
-    private static var structuralStreamingBypassDisabledStates: Set<ObjectIdentifier> = []
-    func setStructuralStreamingBypassDisabled(_ disabled: Bool) {
-        let id = ObjectIdentifier(self)
-        if disabled { Self.structuralStreamingBypassDisabledStates.insert(id) }
-        else { Self.structuralStreamingBypassDisabledStates.remove(id) }
-    }
-    #endif
-
     var snapshot: CompanionConversation { _ = revision; return value ?? .init() }
     var liveRevision: UInt64 { revision }
     var transcriptSnapshot: CompanionConversation {
-        #if DEBUG
-        if Self.structuralStreamingBypassDisabledStates.contains(ObjectIdentifier(self)) { _ = revision }
-        else { _ = structuralRevision }
-        #else
         _ = structuralRevision
-        #endif
         return value ?? .init()
     }
 
