@@ -299,7 +299,7 @@ final class PreviewFeedbackTransport: HTTPTransport, @unchecked Sendable {
     nonisolated func recordSave(_ items: [QueuedFeedback]) {
         let records = items.map { item in
             ["id": item.feedback.id.uuidString.lowercased(),
-             "sha256": item.feedback.screenshotPNG.map { SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() } ?? "none"]
+             "sha256": item.feedback.screenshotPNG.map { SHA256.hash(data: $0).lowercaseHex } ?? "none"]
         }
         lock.withLock { saves.append(contentsOf: records) }
     }
@@ -330,7 +330,7 @@ final class PreviewFeedbackTransport: HTTPTransport, @unchecked Sendable {
             CGImageDestinationAddImage(destination, image, nil)
             CGImageDestinationFinalize(destination)
         }
-        var evidence: [String: Any] = ["sha256": SHA256.hash(data: png).map { String(format: "%02x", $0) }.joined(),
+        var evidence: [String: Any] = ["sha256": SHA256.hash(data: png).lowercaseHex,
                 "bytes": png.count, "samplePNG": (output as Data).base64EncodedString()]
         // Small synthetic editor fixtures expose the exact PUT body, without bloating screen captures.
         if let image = UIImage(data: png)?.cgImage, image.width <= 1024, image.height <= 1024 {

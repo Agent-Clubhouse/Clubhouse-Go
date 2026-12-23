@@ -26,6 +26,7 @@
                 Transport/AnnexNetworkPath.swift,
                 Transport/AnnexSync.swift,
                 Transport/AnnexHTTPValidation.swift,
+                Transport/AnnexHex.swift,
                 Transport/AnnexClientInfoLock.swift,
                 Transport/AnnexClock.swift,
                 Transport/AnnexBoundedDownload.swift,

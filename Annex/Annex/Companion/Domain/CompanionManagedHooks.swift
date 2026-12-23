@@ -2,6 +2,9 @@ import Foundation
 #if canImport(CryptoKit)
 import CryptoKit
 #endif
+#if canImport(ClubhouseTransport)
+import ClubhouseTransport
+#endif
 
 /// Bounds of the managed-hook review route. All but `deviceReviewBytes` are the computer's own limits.
 nonisolated enum CompanionManagedHookLimits {
@@ -422,7 +425,7 @@ nonisolated struct CompanionManagedHookText: Equatable, Sendable {
 }
 
 nonisolated enum CompanionManagedHookDigest {
-    static func sha256(_ data: Data) -> String { hash(data).map { String(format: "%02x", $0) }.joined() }
+    static func sha256(_ data: Data) -> String { hash(data).lowercaseHex }
 
     #if canImport(CryptoKit)
     private static func hash(_ data: Data) -> [UInt8] { Array(SHA256.hash(data: data)) }

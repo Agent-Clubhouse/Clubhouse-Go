@@ -5,6 +5,9 @@ import Darwin
 #else
 import Glibc
 #endif
+#if canImport(ClubhouseTransport)
+import ClubhouseTransport
+#endif
 
 /// Private UUID snapshots only. Reads pin a regular file without following links; cleanup preserves edits/replacements.
 nonisolated struct CompanionHTMLTemporaryCopy: Sendable {
@@ -90,5 +93,5 @@ nonisolated struct CompanionHTMLTemporaryCopy: Sendable {
         guard data.count == before.st_size, fstat(descriptor, &after) == 0, Stamp(before) == Stamp(after) else { throw URLError(.cannotOpenFile) }
         return (data, Stamp(before))
     }
-    private static func digest(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+    private static func digest(_ data: Data) -> String { SHA256.hash(data: data).lowercaseHex }
 }
