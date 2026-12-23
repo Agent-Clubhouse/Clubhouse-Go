@@ -911,7 +911,7 @@ private actor LiveTestTransport: AnnexTransporting {
         #expect(store.agent(for: target)?.status == .stopped)
     }
 
-    @Test func contentRootsComeFromEachChatSnapshotAndTheHostsPlatform() async throws {
+    @Test func fileLinkRulesComeFromEachChatSnapshotAndTheHostsPlatform() async throws {
         let transport = LiveTestTransport()
         var history = snapshot("session", text: "Hi")
         if case .object(var fields) = history { fields["contentAnyPath"] = .bool(true); history = .object(fields) }
