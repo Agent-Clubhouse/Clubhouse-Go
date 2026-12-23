@@ -3198,6 +3198,11 @@ import Observation
         retiredSleepConfirmations = keeping(retiredSleepConfirmations)
         dispatcherRecoveryPreparing = keeping(dispatcherRecoveryPreparing)
         dispatcherRecoveryUnknown = keeping(dispatcherRecoveryUnknown)
+        // Reviewed requests hold the command they were about.
+        fullReviews = keeping(fullReviews)
+        fetchedReviews = keeping(fetchedReviews)
+        removeFullReviewNotices { $0.hostID == hostID }
+        transcriptExpansions = transcriptExpansions.filter { $0.key.target.hostID != hostID }
         helperRequestsInFlight = helperRequestsInFlight.filter { !isThisHost($0) }
         consumedHelperRequests = consumedHelperRequests.filter { !isThisHost($0) }
         grantRequestsInFlight = grantRequestsInFlight.filter { !isThisHost($0) }

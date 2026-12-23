@@ -41,12 +41,15 @@ import Testing
         // "mac" is a prefix of "mac-mini": neither computer may be matched by the other's name.
         let forgotten = "mac", kept = "mac-mini"
         store.apply(.hosts([host(forgotten), host(kept)]))
+        let review = try #require(CompanionEventReference(event: .object(["sessionId": .string("s"), "seq": .integer(1)])))
         for id in [forgotten, kept] {
             store.setDraft("Draft for \(id)", for: target(id))
             store.attachmentDrafts[target(id)] = [image("\(id)-image")]
             store.reportAttachmentProblem("Problem on \(id)", target: target(id))
             store.setDraft("Wake \(id)", for: target(id, "asleep"))
+            store.fullReviews[target(id)] = ["request": .init(reference: review, digest: "d")]
         }
+        let expansions = [forgotten, kept].map { store.transcriptExpansion(for: target($0)) }
         // A send to each sleeping agent is still in flight; a refusal would normally put its draft back.
         let first = Task { await store.sendDraft(to: target(forgotten, "asleep")) }
         while service.pending.count < 1 { await Task.yield() }
@@ -62,6 +65,9 @@ import Testing
         #expect(store.notices[.operation(target(kept))] == "Problem on \(kept)")
         #expect(!store.notices.contains { if case .operation(let chat) = $0 { chat != target(kept) } else { false } })
         #expect(store.pendingCommands == [target(kept, "asleep")], "The other computer's send keeps its lock")
+        #expect(Set(store.fullReviews.keys) == [target(kept)])
+        #expect(store.transcriptExpansion(for: target(forgotten)) !== expansions[0], "Open rows are forgotten too")
+        #expect(store.transcriptExpansion(for: target(kept)) === expansions[1])
         #expect(CompanionLocalDrafts(defaults: defaults).load() == [target(kept): "Draft for \(kept)"])
 
         for continuation in service.pending { continuation.resume(throwing: CompanionServiceError.rejected("Refused")) }
