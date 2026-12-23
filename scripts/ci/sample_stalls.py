@@ -49,19 +49,14 @@ def app_process(processes: list[str]) -> str | None:
 
 
 def stacks_of(app: str) -> str:
-    """One second of the app's stacks, or why there are none. Some runners let only root look at another process."""
-    problems = []
-    for prefix in ((), ("sudo", "-n")):
-        try:
-            done = subprocess.run((*prefix, "sample", app, "1", "-mayDie", "-file", "/dev/stdout"),
-                                  capture_output=True, timeout=60)
-        except (OSError, subprocess.TimeoutExpired) as error:
-            problems.append(str(error))
-            continue
-        if b"Call graph" in done.stdout:
-            return done.stdout.decode(errors="replace")
-        problems.append(f"exit {done.returncode}: {done.stderr.decode(errors='replace').strip()}")
-    return "No stacks.\n" + "\n".join(problems)
+    """One second of the app's stacks, or why there are none. A busy runner can need most of a minute to name them."""
+    try:
+        done = subprocess.run(("sample", app, "1", "-mayDie", "-file", "/dev/stdout"), capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return f"No stacks.\n{error}"
+    if b"Call graph" in done.stdout:
+        return done.stdout.decode(errors="replace")
+    return f"No stacks.\nexit {done.returncode}: {done.stderr.decode(errors='replace').strip()}"
 
 
 def record(test: str, quiet: float, destination: Path) -> None:
