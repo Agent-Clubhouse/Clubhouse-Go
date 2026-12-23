@@ -41,7 +41,7 @@ import ClubhouseTransport
             CompanionConversationView(store: fixture.store, agent: agent)
         }.environment(\.scenePhase, .active))
 
-        try await fixture.wait { pendingDecisionBodies > 0 && grantFooterBodies > 0 && streamedRowBodies > 0 }
+        try await fixture.window.wait { pendingDecisionBodies > 0 && grantFooterBodies > 0 && streamedRowBodies > 0 }
         try await fixture.settleHeaderBeforeMeasuring { pendingDecisionBodies + grantFooterBodies + streamedRowBodies }
 
         pendingDecisionBodies = 0
@@ -56,7 +56,7 @@ import ClubhouseTransport
                 let seq = fixture.nextSequence()
                 fixture.store.apply(.textDelta(fixture.worker, messageID: fixture.streamMessageID, text: " token-\(batch)-\(chunk)", sequence: seq))
             }
-            try await fixture.wait { streamedRowBodies > renderedBefore }
+            try await fixture.window.wait { streamedRowBodies > renderedBefore }
         }
         try await fixture.settle { pendingDecisionBodies + grantFooterBodies + streamedRowBodies }
         print("APPROVAL_LAG_2A_STREAM chunks=\(chunkCount) pendingDecisionBodies=\(pendingDecisionBodies) grantFooterBodies=\(grantFooterBodies) streamedRowBodies=\(streamedRowBodies)")
@@ -72,7 +72,7 @@ import ClubhouseTransport
             let renderedBefore = streamedRowBodies
             fixture.store.apply(.upsert(fixture.worker, .tool(.init(id: "tool-stream-\(step)", name: "Read", summary: "Read \(step)", output: "ok", state: .completed, kind: .read)), sequence: fixture.nextSequence()))
             fixture.store.apply(.textDelta(fixture.worker, messageID: fixture.streamMessageID, text: " after-tool-\(step)", sequence: fixture.nextSequence()))
-            try await fixture.wait { streamedRowBodies > renderedBefore }
+            try await fixture.window.wait { streamedRowBodies > renderedBefore }
         }
         try await fixture.settle { pendingDecisionBodies + grantFooterBodies + streamedRowBodies }
         print("APPROVAL_LAG_2A_TOOLS pendingDecisionBodies=\(pendingDecisionBodies) grantFooterBodies=\(grantFooterBodies)")
@@ -83,7 +83,7 @@ import ClubhouseTransport
         var updated = fixture.approval
         updated.summary = "Updated approval summary"
         fixture.store.apply(.upsert(fixture.worker, .approval(updated), sequence: fixture.nextSequence()))
-        try await fixture.wait { pendingDecisionBodies > 0 }
+        try await fixture.window.wait { pendingDecisionBodies > 0 }
         XCTAssertGreaterThan(pendingDecisionBodies, 0, "Updating the pending approval must refresh the tray")
     }
 
@@ -120,12 +120,12 @@ import ClubhouseTransport
         try await fixture.mountRoot()
         // Open Dispatcher, then open the waiting worker via the same navigation.open path as otherAgentBanner.
         fixture.selectTab(.dispatcher)
-        try await fixture.wait { fixture.store.selection == fixture.dispatcher }
+        try await fixture.window.wait { fixture.store.selection == fixture.dispatcher }
         try await fixture.turn()
 
         print("PENDING_DECISIONS_TRACE PHASE=2B_PUSH_START")
         fixture.openAgent(fixture.worker)
-        try await fixture.wait {
+        try await fixture.window.wait {
             fixture.navigation?.wrappedValue.tab == .dispatcher
                 && fixture.navigation?.wrappedValue.paths[.dispatcher] == [.agent(fixture.worker)]
                 && pendingDecisionBodies > 0
@@ -147,7 +147,7 @@ import ClubhouseTransport
                 fixture.store.apply(.textDelta(fixture.worker, messageID: fixture.streamMessageID, text: " d\(batch)-\(chunk)", sequence: fixture.nextSequence()))
             }
             fixture.store.apply(.upsert(fixture.dispatcher, .message(.init(id: "disp-bg-\(batch)", role: .assistant, text: "Background note \(batch)")), sequence: fixture.nextDispatcherSequence()))
-            try await fixture.wait { streamedRowBodies > renderedBefore }
+            try await fixture.window.wait { streamedRowBodies > renderedBefore }
         }
         try await fixture.settle { hostedRootUpdates + pendingDecisionBodies + streamedRowBodies }
         print("PENDING_DECISIONS_TRACE PHASE=2B_STREAM_END pending=\(pendingDecisionBodies)")
@@ -197,7 +197,7 @@ import ClubhouseTransport
         XCTAssertEqual(fixture.service.respondedApprovals.count, 1)
 
         fixture.pop(tab: .dispatcher)
-        try await fixture.wait { fixture.navigation?.wrappedValue.paths[.dispatcher]?.isEmpty == true }
+        try await fixture.window.wait { fixture.navigation?.wrappedValue.paths[.dispatcher]?.isEmpty == true }
     }
 
     func test2bHostedStateAndLifetimeReleaseAfterDispatcherOpenAndUnmount() async throws {
@@ -304,9 +304,9 @@ import ClubhouseTransport
                 weakHostedState = st
                 togglePresented = p
             })
-            try await fixture.wait { togglePresented != nil }
+            try await fixture.window.wait { togglePresented != nil }
             togglePresented?.wrappedValue = true
-            try await fixture.wait { weakHostedState?.isPresented == true && weakLifetime != nil }
+            try await fixture.window.wait { weakHostedState?.isPresented == true && weakLifetime != nil }
             // Exercise committed actions before unmounting.
             weakHostedState?.actions.selectDesktop(fixture.hostID)
             _ = weakHostedState?.actions.setPath([.agent(fixture.worker)])
@@ -390,7 +390,7 @@ import ClubhouseTransport
 
         try await fixture.mountRoot()
         fixture.selectTab(.needsYou)
-        try await fixture.wait { needsYouContent > 0 && needsYouCards > 0 }
+        try await fixture.window.wait { needsYouContent > 0 && needsYouCards > 0 }
         try await fixture.settle { needsYouContent + needsYouCards }
 
         // Part 1: even while Needs you is visible (unpushed), spaced streaming chunks into a needsYou agent must not rebuild it.
@@ -409,7 +409,7 @@ import ClubhouseTransport
 
         // Part 2: push the agent chat from Needs you (tapping a prompt into chat) and stream + mutate hosts.
         fixture.push(.agent(fixture.worker), on: .needsYou)
-        try await fixture.wait {
+        try await fixture.window.wait {
             fixture.navigation?.wrappedValue.paths[.needsYou] == [.agent(fixture.worker)]
                 && needsYouFrozen
                 && streamedRowBodies > 0
@@ -425,7 +425,7 @@ import ClubhouseTransport
                 fixture.store.apply(.textDelta(fixture.worker, messageID: fixture.streamMessageID, text: " push\(batch)-\(chunk)", sequence: fixture.nextSequence()))
             }
             fixture.bumpBystanderActivity(step: batch)
-            try await fixture.wait { streamedRowBodies > renderedBefore }
+            try await fixture.window.wait { streamedRowBodies > renderedBefore }
         }
         try await fixture.settle { needsYouContent + needsYouCards + streamedRowBodies }
         print("APPROVAL_LAG_2C_PUSHED needsYouContent=\(needsYouContent) needsYouCards=\(needsYouCards) streamedRowBodies=\(streamedRowBodies)")
@@ -436,7 +436,7 @@ import ClubhouseTransport
 
         // Pop back: Needs you must thaw and refresh immediately.
         fixture.pop(tab: .needsYou)
-        try await fixture.wait { !needsYouFrozen && needsYouContent > 0 }
+        try await fixture.window.wait { !needsYouFrozen && needsYouContent > 0 }
         XCTAssertGreaterThan(needsYouContent, 0, "Popping back to Needs you must thaw and refresh it")
     }
 
@@ -1516,10 +1516,10 @@ import ClubhouseTransport
         switch entry {
         case .dispatcherBanner:
             fixture.selectTab(.dispatcher)
-            try await fixture.wait { fixture.store.selection == fixture.dispatcher }
+            try await fixture.window.wait { fixture.store.selection == fixture.dispatcher }
         case .needsYou:
             fixture.selectTab(.needsYou)
-            try await fixture.wait { needsYouCards > 0 }
+            try await fixture.window.wait { needsYouCards > 0 }
         }
         try await fixture.turn()
 
@@ -1532,10 +1532,10 @@ import ClubhouseTransport
         switch entry {
         case .dispatcherBanner:
             fixture.openAgent(fixture.worker)
-            try await fixture.wait { fixture.navigation?.wrappedValue.paths[.dispatcher] == [.agent(fixture.worker)] && pendingDecisionBodies > 0 }
+            try await fixture.window.wait { fixture.navigation?.wrappedValue.paths[.dispatcher] == [.agent(fixture.worker)] && pendingDecisionBodies > 0 }
         case .needsYou:
             fixture.push(.agent(fixture.worker), on: .needsYou)
-            try await fixture.wait { fixture.navigation?.wrappedValue.paths[.needsYou] == [.agent(fixture.worker)] && needsYouFrozen && pendingDecisionBodies > 0 }
+            try await fixture.window.wait { fixture.navigation?.wrappedValue.paths[.needsYou] == [.agent(fixture.worker)] && needsYouFrozen && pendingDecisionBodies > 0 }
         }
 
         // Reset body counters after entry mount to count steady-state streaming overhead.
@@ -1558,7 +1558,7 @@ import ClubhouseTransport
                 fixture.store.apply(.upsert(fixture.worker, .tool(.init(id: "live-tool-\(batch)", name: "Bash", summary: "Run step \(batch)", output: "ok \(batch)", state: .completed, kind: .execute)), sequence: fixture.nextSequence()))
                 fixture.bumpBystanderActivity(step: batch)
             }
-            try await fixture.wait { streamedRowBodies > renderedBefore }
+            try await fixture.window.wait { streamedRowBodies > renderedBefore }
         }
         let streamStats = streamSampler.stop()
 
@@ -1573,7 +1573,7 @@ import ClubhouseTransport
         // Back out to the origin screen.
         let originTab: CompanionTab = entry == .dispatcherBanner ? .dispatcher : .needsYou
         fixture.pop(tab: originTab)
-        try await fixture.wait { fixture.navigation?.wrappedValue.paths[originTab]?.isEmpty == true }
+        try await fixture.window.wait { fixture.navigation?.wrappedValue.paths[originTab]?.isEmpty == true }
         try await fixture.turn()
 
         let totalStats = sampler.stop()
@@ -1586,66 +1586,6 @@ import ClubhouseTransport
     }
 }
 
-// MARK: - Main-thread CADisplayLink hitch sampler
-
-@MainActor private final class MainThreadHitchSampler: NSObject {
-    struct Summary {
-        let callbacks: Int
-        let hitchMS: Double
-        let maxGapMS: Double
-        let p95GapMS: Double
-        let droppedFrames: Int
-    }
-
-    private var link: CADisplayLink?
-    private var previous: CFTimeInterval = 0
-    private var gapsMS: [Double] = []
-    private var hitchMS: Double = 0
-    private var droppedFrames = 0
-
-    nonisolated deinit {}
-
-    func start() {
-        gapsMS.removeAll()
-        hitchMS = 0
-        droppedFrames = 0
-        let displayLink = CADisplayLink(target: self, selector: #selector(tick(_:)))
-        displayLink.preferredFramesPerSecond = 60
-        link = displayLink
-        previous = CACurrentMediaTime()
-        displayLink.add(to: .main, forMode: .common)
-    }
-
-    @objc private func tick(_ displayLink: CADisplayLink) {
-        let now = CACurrentMediaTime()
-        let gapMS = max(0, (now - previous) * 1_000)
-        previous = now
-        gapsMS.append(gapMS)
-        let nominalMS = 1_000.0 / 60.0
-        if gapMS > nominalMS + 5.0 {
-            hitchMS += (gapMS - nominalMS)
-        }
-        droppedFrames += max(0, Int((gapMS / nominalMS).rounded()) - 1)
-    }
-
-    func stop() -> Summary {
-        let now = CACurrentMediaTime()
-        let tailGapMS = max(0, (now - previous) * 1_000)
-        gapsMS.append(tailGapMS)
-        let nominalMS = 1_000.0 / 60.0
-        if tailGapMS > nominalMS + 5.0 {
-            hitchMS += (tailGapMS - nominalMS)
-        }
-        droppedFrames += max(0, Int((tailGapMS / nominalMS).rounded()) - 1)
-        link?.invalidate()
-        link = nil
-        let sorted = gapsMS.sorted()
-        let maxGap = sorted.last ?? 0
-        let p95Index = sorted.isEmpty ? 0 : min(sorted.count - 1, Int(Double(sorted.count - 1) * 0.95))
-        return Summary(callbacks: gapsMS.count, hitchMS: hitchMS, maxGapMS: maxGap,
-                       p95GapMS: sorted.isEmpty ? 0 : sorted[p95Index], droppedFrames: droppedFrames)
-    }
-}
 
 // MARK: - Synthetic 500+ item busy-agent fixture
 
@@ -1783,7 +1723,7 @@ import ClubhouseTransport
         CompanionHomeBuildProbe.navigation = { [weak self] binding in self?.navigation = binding }
         mount(CompanionRootView(store: store, preferences: preferences, onPair: {}, onSettings: {})
             .environment(\.scenePhase, .active))
-        try await wait { self.navigation != nil }
+        try await window.wait { self.navigation != nil }
         try await turn()
     }
 
@@ -1832,33 +1772,9 @@ import ClubhouseTransport
         window.layoutIfNeeded()
     }
 
-    func wait(timeout: Duration = .seconds(10), _ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + timeout
-        while !condition() {
-            if ContinuousClock.now >= deadline {
-                XCTFail("Condition not met within \(timeout)")
-                return
-            }
-            window.layoutIfNeeded()
-            try await Task.sleep(for: .milliseconds(16))
-        }
-    }
-
     func settleHeaderBeforeMeasuring(counter: () -> Int) async throws {
         let agent = try XCTUnwrap(store.agent(for: worker))
         try await HostedHeaderSettlement.wait(in: window, target: worker, title: agent.displayName, counter: counter)
-    }
-
-    func settle(counter: () -> Int) async throws {
-        var last = counter(), quiet = 0
-        for _ in 0..<120 {
-            window.layoutIfNeeded()
-            try await Task.sleep(for: .milliseconds(16))
-            let current = counter()
-            if current == last { quiet += 1 } else { quiet = 0; last = current }
-            if quiet >= 8 { return }
-        }
-        XCTFail("Mounted approval fixture never reached a quiet rendering boundary")
     }
 
     func close() {

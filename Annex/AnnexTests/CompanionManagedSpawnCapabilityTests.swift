@@ -197,12 +197,6 @@ import Vision
         for child in view.subviews { self.scroll(child, toBottom: toBottom) }
     }
 
-    private func waitUntil(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
-        _ = try XCTUnwrap(condition() ? true : nil, "The real hosted sheet must reach the requested state", file: file, line: line)
-    }
-
     private func renderedText(_ window: UIWindow, choice: String) throws -> String {
         let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
             window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)

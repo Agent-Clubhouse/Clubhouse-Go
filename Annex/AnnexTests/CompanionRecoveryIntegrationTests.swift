@@ -44,13 +44,6 @@ import UIKit
         if let originalKeyWindow { XCTAssertTrue(originalKeyWindow.isKeyWindow) }
         if let bodyError { throw bodyError }
     }
-    private func waitUntil(_ description: String, _ predicate: () -> Bool) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while !predicate(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
-        let satisfied = predicate()
-        XCTAssertTrue(satisfied, description)
-        if !satisfied { throw PrerequisiteFailure(reason: description) }
-    }
     /// A passive fixture onChange acknowledges the changed input; it never writes the sheet's State.
     /// This control must finish before a target/visibility change can establish identity-driven dismissal.
     private func presentedDetailsSurvivesClearedSeed(_ scene: CompanionRecoveryFixtureScene, in window: UIWindow) async throws -> UIViewController {

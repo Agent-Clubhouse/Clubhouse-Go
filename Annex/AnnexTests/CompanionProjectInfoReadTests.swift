@@ -82,14 +82,6 @@ import Vision
         XCTAssertEqual(service.pending.count, 2, "Rendering a reply must not start a read loop")
     }
 
-    private func waitUntil(_ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while !condition(), ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        _ = try XCTUnwrap(condition() ? true : nil, "The sheet must advance its real async read path")
-    }
-
     private func renderedText(_ window: UIWindow, stage: String) async throws -> String {
         window.layoutIfNeeded()
         try await Task.sleep(for: .milliseconds(150))

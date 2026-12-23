@@ -309,15 +309,6 @@ import Vision
         if let failure { throw failure }
     }
 
-    private func waitUntil(_ predicate: () -> Bool) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while !predicate(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
-        guard predicate() else {
-            XCTFail("The actual hosted banner must reach the requested state")
-            throw NSError(domain: "Retry latch fixture", code: 1)
-        }
-    }
-
     private func renderedText(_ window: UIWindow, _ name: String) throws -> String {
         let image = capture(window, name)
         let request = VNRecognizeTextRequest()

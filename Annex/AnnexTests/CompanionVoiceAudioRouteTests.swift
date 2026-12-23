@@ -403,17 +403,6 @@ import XCTest
         }
     }
 
-    private func waitUntil(
-        timeoutIterations: Int = 100,
-        _ condition: () -> Bool
-    ) async throws {
-        for _ in 0..<timeoutIterations {
-            if condition() { return }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTFail("Timed out waiting for hosted view condition")
-    }
-
     func testHostedRouteControlExposesSpeakerButtonAndVisibleSystemRoutePicker() async throws {
         let backend = FakeAudioBackend()
         let (controller, _, _) = await makeLiveController(backend: backend)
