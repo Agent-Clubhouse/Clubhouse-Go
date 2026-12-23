@@ -85,10 +85,7 @@ import SwiftUI
         window.layoutIfNeeded()
         try await Task.sleep(for: .milliseconds(150))
         let image = window.render()
-        let attachment = XCTAttachment(image: image)
-        attachment.name = "443 \(stage)"
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        attach(image, named: "443 \(stage)")
         return try ScreenText.lines(in: image).joined(separator: "\n")
     }
 

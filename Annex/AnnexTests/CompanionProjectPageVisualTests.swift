@@ -147,10 +147,7 @@ import ClubhouseTransport
             let image = UIGraphicsImageRenderer(bounds: hosting.view.bounds).image { _ in
                 hosting.view.drawHierarchy(in: hosting.view.bounds, afterScreenUpdates: true)
             }
-            let attachment = XCTAttachment(image: image)
-            attachment.name = "442 Project page - \(name)"
-            attachment.lifetime = .keepAlways
-            add(attachment)
+            attach(image, named: "442 Project page - \(name)")
             XCTAssertEqual(store.projectEntry(containing: project)?.members.count, 2)
             store.shutdown()
             defaults.removePersistentDomain(forName: suite)
@@ -217,10 +214,7 @@ import ClubhouseTransport
         try await Task.sleep(for: .milliseconds(200))
         window.layoutIfNeeded()
         let image = window.render()
-        let attachment = XCTAttachment(image: image)
-        attachment.name = "442 \(stage)"
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        attach(image, named: "442 \(stage)")
         return try ScreenText.lines(in: image).joined(separator: "\n")
     }
 

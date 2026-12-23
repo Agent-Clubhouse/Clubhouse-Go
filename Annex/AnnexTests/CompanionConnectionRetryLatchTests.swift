@@ -313,10 +313,7 @@ import UIKit
     }
 
     @discardableResult private func attach(_ image: UIImage, _ name: String) -> UIImage {
-        let attachment = XCTAttachment(image: image)
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        attach(image, named: name)
         return image
     }
 }

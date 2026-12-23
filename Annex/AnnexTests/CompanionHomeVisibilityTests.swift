@@ -788,7 +788,7 @@ import ClubhouseTransport
         func renderedText() throws -> String { try ScreenText.joined(in: window.render()) }
 
         func capture(_ name: String) {
-            let attachment = XCTAttachment(image: window.render()); attachment.name = name; attachment.lifetime = .keepAlways
+            let attachment = XCTAttachment.screenshot(window.render(), named: name)
             XCTContext.runActivity(named: name) { $0.add(attachment) }
         }
 
@@ -881,9 +881,8 @@ import ClubhouseTransport
     func capture(_ name: String) { attach(window.render(), name) }
 
     private func attach(_ image: UIImage, _ name: String, text: String? = nil) {
-        let pixels = XCTAttachment(image: image); pixels.name = name; pixels.lifetime = .keepAlways
         XCTContext.runActivity(named: name) { activity in
-            activity.add(pixels)
+            activity.add(.screenshot(image, named: name))
             guard let text else { return }
             let words = XCTAttachment(string: text); words.name = name + " OCR"; words.lifetime = .keepAlways
             activity.add(words)

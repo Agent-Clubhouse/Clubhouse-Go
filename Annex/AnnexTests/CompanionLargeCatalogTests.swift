@@ -37,8 +37,7 @@ import ClubhouseTransport
         XCTAssertEqual(store.projectEntries.count, 376)
         let revision = store.projectCatalogRevision
         let image = window.render()
-        let attachment = XCTAttachment(image: image); attachment.name = "Generated large catalog Home — 8 desktops, 384 projects, 7680 agents"
-        attachment.lifetime = .keepAlways; add(attachment)
+        attach(image, named: "Generated large catalog Home — 8 desktops, 384 projects, 7680 agents")
         XCTAssertEqual(store.projectCatalogRevision, revision, "Rendering and eager menus only read the cache")
 
         hosts[0].connection = .offline

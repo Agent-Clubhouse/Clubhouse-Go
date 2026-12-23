@@ -702,8 +702,7 @@ extension CompanionNetworkTests {
             try await Task.sleep(for: .milliseconds(100))
         } while ContinuousClock.now < deadline
         if ready != nil { print("RENDER_OCR \(text): passesMS=\(passes) totalMS=\(elapsedMS(since: start))") }
-        let attachment = XCTAttachment(image: try XCTUnwrap(image))
-        attachment.name = "Actual mounted root — \(text)"; attachment.lifetime = .keepAlways; add(attachment)
+        attach(try XCTUnwrap(image), named: "Actual mounted root — \(text)")
         XCTAssertTrue(recognized.contains(text), "Expected visible \(text); OCR: \(recognized)")
     }
 
@@ -741,8 +740,7 @@ extension CompanionNetworkTests {
 
     private func recognizedText(in window: UIWindow) throws -> String {
         let image = window.render()
-        let attachment = XCTAttachment(image: image)
-        attachment.name = "Actual mounted root — restoring"; attachment.lifetime = .keepAlways; add(attachment)
+        attach(image, named: "Actual mounted root — restoring")
         return try ScreenText.joined(in: image)
     }
 

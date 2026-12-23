@@ -35,3 +35,20 @@ extension UIWindow {
         UIGraphicsImageRenderer(bounds: bounds).image { _ in drawHierarchy(in: bounds, afterScreenUpdates: true) }
     }
 }
+
+extension XCTAttachment {
+    /// A render kept with the results for a person to look at. A JPEG, because encoding a whole window as PNG takes the
+    /// main thread eight times as long and the results held 200 MB of them.
+    static func screenshot(_ image: UIImage, named name: String) -> XCTAttachment {
+        let attachment = XCTAttachment(image: image, quality: .medium)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        return attachment
+    }
+}
+
+extension XCTestCase {
+    func attach(_ image: UIImage, named name: String) {
+        add(.screenshot(image, named: name))
+    }
+}

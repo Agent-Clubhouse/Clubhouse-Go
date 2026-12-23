@@ -58,10 +58,7 @@ import SwiftUI
         hosting.view.layoutIfNeeded()
 
         let image = window.render()
-        let attachment = XCTAttachment(image: image)
-        attachment.name = attachmentName
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        attach(image, named: attachmentName)
 
         let text = try ScreenText.joined(in: image)
 
@@ -108,10 +105,7 @@ import SwiftUI
 
         func capture(_ name: String) throws -> String {
             let image = window.render()
-            let attachment = XCTAttachment(image: image)
-            attachment.name = name
-            attachment.lifetime = .keepAlways
-            add(attachment)
+            attach(image, named: name)
             return try ScreenText.joined(in: image)
         }
 
