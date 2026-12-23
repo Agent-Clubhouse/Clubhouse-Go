@@ -239,6 +239,21 @@ nonisolated enum CompanionContentReference: Hashable, Sendable, Identifiable {
     }
 }
 
+nonisolated extension String {
+    /// Byte for byte, where `hasPrefix` treats two spellings of an accented letter as the same. A memory compare is
+    /// tens of times faster than walking both `utf8` views, and this runs for every message on every redraw.
+    func hasExactPrefix(_ prefix: String) -> Bool {
+        guard utf8.count >= prefix.utf8.count else { return false }
+        let same: Bool?? = utf8.withContiguousStorageIfAvailable { text in
+            prefix.utf8.withContiguousStorageIfAvailable { prefix in
+                guard let base = text.baseAddress, let other = prefix.baseAddress else { return prefix.isEmpty }
+                return memcmp(base, other, prefix.count) == 0
+            }
+        }
+        return (same ?? nil) ?? utf8.starts(with: prefix.utf8)
+    }
+}
+
 /// Bounded LRU per-item cache of `CompanionContentReference.references(in:)` results (#1223).
 /// Stores only Sendable value entries behind an `NSLock` so settled transcript rows are scanned once
 /// rather than on every streaming update; exact UTF-8 byte equality guards against same-ID text reuse
@@ -309,7 +324,7 @@ nonisolated final class CompanionContentReferenceCache: @unchecked Sendable {
         if let cached = lock.withLock({ () -> [CompanionContentReference]? in
             guard var existing = entries[key],
                   existing.text.utf8.count == text.utf8.count,
-                  existing.text.utf8.elementsEqual(text.utf8),
+                  text.hasExactPrefix(existing.text),
                   Self.sameReferences(existing.images, images) else { return nil }
             accessClock &+= 1
             existing.lastAccess = accessClock

@@ -256,6 +256,29 @@ import Testing
         #expect(narrow.flatMap(\.blocks) == wide.flatMap(\.blocks))
     }
 
+    @Test func theLeastRecentlyReadMessageMakesRoom() {
+        let cache = CompanionStreamingRenderCache(maxEntries: 3), counter = StreamWorkCounter()
+        func parses(_ id: String) -> Bool {
+            let before = counter.snapshot.parsed
+            _ = CompanionStreamWork.$record.withValue({ counter.record($0) }) { cache.document(messageID: id, text: "Text of \(id).", streaming: false) }
+            return counter.snapshot.parsed > before
+        }
+        #expect(["a", "b", "c"].allSatisfy(parses))
+        #expect(!parses("a"), "Reading a message again makes it the newest")
+        #expect(parses("d"))
+        #expect(!parses("a") && !parses("c") && !parses("d"))
+        #expect(parses("b"), "It was the oldest when the fourth one arrived")
+    }
+
+    @Test func prefixesAreComparedByteForByte() {
+        #expect("caf\u{E9} text".hasExactPrefix("caf\u{E9}") && "same".hasExactPrefix("same") && "x".hasExactPrefix(""))
+        #expect(!"caf\u{E9}".hasExactPrefix("cafe\u{301}") && !"cafe\u{301}".hasExactPrefix("caf\u{E9}"))
+        #expect("cafe\u{301}".hasExactPrefix("cafe"), "A prefix may end inside a character")
+        #expect(!"short".hasExactPrefix("shorter") && !"".hasExactPrefix("a") && "".hasExactPrefix(""))
+        let bridged = NSString(string: "caf\u{E9} \u{1F44D} text") as String
+        #expect(bridged.hasExactPrefix("caf\u{E9} \u{1F44D}") && !bridged.hasExactPrefix("caf\u{E9} \u{1F44E}"))
+    }
+
     @Test func settledTranscriptWalksDoNotEvictTheLiveParseFrontier() async throws {
         try await offCooperativePool("settled-frontier") {
             let cache = CompanionStreamingRenderCache(maxBytes: 1_048_576, maxEntries: 2)

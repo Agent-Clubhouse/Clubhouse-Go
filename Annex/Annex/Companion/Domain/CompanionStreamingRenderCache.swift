@@ -11,7 +11,7 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
     nonisolated deinit {}
     private let lock: NSLock = NSLock()
     private var entries: [String: Entry] = [:]
-    private var order: [String] = []
+    private var accessClock: UInt64 = 0
     private var retainedBytes = 0
     private let maxBytes: Int
     private let maxEntries: Int
@@ -45,7 +45,8 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
         lock.withLock {
             var entry = entries.removeValue(forKey: id) ?? Entry()
             retainedBytes -= entry.cost
-            order.removeAll { $0 == id }
+            accessClock &+= 1
+            entry.lastAccess = accessClock
             let result = body(&entry)
             // The multiplier charges source plus rendered strings/attributes and slice copies;
             // explicit per-block overhead also bounds a source containing many tiny blocks.
@@ -53,20 +54,23 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
                 + (entry.document.blocks.count + entry.settled.count + entry.slices.count) * 128
             if entry.cost <= maxBytes && maxEntries > 0 {
                 var admitted = true
-                while !order.isEmpty && (entries.count >= maxEntries || retainedBytes + entry.cost > maxBytes) {
+                while !entries.isEmpty && (entries.count >= maxEntries || retainedBytes + entry.cost > maxBytes) {
                     // A transcript walks settled rows before its live tail. Those reads must
                     // not evict the active stream on every frame. If only streams remain,
                     // decline a settled insertion rather than displacing a live parse frontier.
-                    let candidate = order.first { entries[$0]?.streaming != true }
-                        ?? (entry.streaming == true ? order.first : nil)
-                    guard let oldest = candidate else { admitted = false; break }
-                    order.removeAll { $0 == oldest }
-                    retainedBytes -= entries.removeValue(forKey: oldest)?.cost ?? 0
+                    let candidate = oldest { $0.streaming != true } ?? (entry.streaming == true ? oldest { _ in true } : nil)
+                    guard let candidate else { admitted = false; break }
+                    retainedBytes -= entries.removeValue(forKey: candidate)?.cost ?? 0
                 }
-                if admitted { entries[id] = entry; order.append(id); retainedBytes += entry.cost }
+                if admitted { entries[id] = entry; retainedBytes += entry.cost }
             }
             return result
         }
+    }
+
+    /// The least recently read entry. Called under `lock`, and only to make room.
+    private func oldest(where isCandidate: (Entry) -> Bool) -> String? {
+        entries.lazy.filter { isCandidate($0.value) }.min { $0.value.lastAccess < $1.value.lastAccess }?.key
     }
 
     private struct Entry {
@@ -80,6 +84,7 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
         var slices: [CompanionMessageSlice] = []
         var referenceDependent: Bool = false
         var cost: Int = 0
+        var lastAccess: UInt64 = 0
 
         mutating func render(_ text: String, streaming nextStreaming: Bool, revision nextRevision: CompanionStreamRevision? = nil) -> CompanionMarkdownDocument {
             defer { revision = nextRevision }
@@ -92,9 +97,9 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
                 appending = revision?.isExtended(by: nextRevision) ?? false
             } else {
                 CompanionStreamWork.record?(.scannedBytes(source.utf8.count))
-                if streaming == nextStreaming && source.utf8.elementsEqual(text.utf8) { return document }
+                if streaming == nextStreaming && source.utf8.count == text.utf8.count && text.hasExactPrefix(source) { return document }
                 CompanionStreamWork.record?(.scannedBytes(source.utf8.count))
-                appending = text.utf8.count >= source.utf8.count && text.utf8.starts(with: source.utf8)
+                appending = text.hasExactPrefix(source)
             }
             if !appending {
                 settled = []; settledBytes = 0; referenceDependent = false
