@@ -5,13 +5,6 @@ import XCTest
         app.staticTexts["home-summary"]
     }
 
-    private func capture(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
-
     func testSubtitleUpdatesAfterAgentAndConnectionReports() {
         let app = launchApp(["--companion-preview", "--companion-preview-home-summary-controls"], attempts: 1)
         let counts = subtitle(app)

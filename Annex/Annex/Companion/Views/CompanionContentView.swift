@@ -1034,7 +1034,11 @@ private struct CompanionContentPage: View {
             // down here blanked the player and rebuilt it at 0, paused, with a re-fetch (#1032).
             // Mounted-player dismantle explicitly clears matching playback; the owner's deinit is a fallback.
             guard player == nil else { return }
-            loadID = UUID(); loadedSource = nil; pdf = nil; clearPlayback()
+            // A read or decode still running ends stale, so the page must be free to load again when it returns.
+            // What it already set goes too: a picture still being decoded would read as a format this device can't
+            // show. A finished page keeps its content, because a folder's links are what show the page pushed from it.
+            if loading { content = nil }
+            loadID = UUID(); loading = false; loadedSource = nil; pdf = nil; clearPlayback()
         }
     }
 
@@ -1055,7 +1059,7 @@ private struct CompanionContentPage: View {
         let id = UUID(); loadID = id
         loading = true; error = nil; linkError = nil; content = nil; image = nil; pdf = nil; loadedSource = nil; clearPlayback()
         saving = false; saveArtifact = nil; shareArtifact = nil; exportError = nil
-        defer { loading = false }
+        defer { if loadID == id { loading = false } }
         var ownFile: URL?
         do {
             let value = switch source {

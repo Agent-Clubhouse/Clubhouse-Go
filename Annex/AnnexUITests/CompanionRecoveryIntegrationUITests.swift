@@ -2,9 +2,6 @@ import XCTest
 
 /// Actual row/Details interaction and deduplication; service call counts live in hosted integration tests.
 @MainActor final class CompanionRecoveryIntegrationUITests: ReliableUITestCase {
-    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
     /// Runs one synthetic fixture action from its list sheet.
     private func fixture(_ app: XCUIApplication, _ action: String) {
         let button = app.buttons["recovery-fixture-\(action)"]
@@ -21,12 +18,7 @@ import XCTest
         XCTAssertFalse(app.staticTexts["Conversation unavailable"].exists)
         XCTAssertFalse(element(app, "companion-empty-conversation").exists)
     }
-    private func capture(_ app: XCUIApplication, _ state: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = "Recovery synthetic \(Int(app.frame.width))pt — \(state)"
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
+    private func captureState(_ app: XCUIApplication, _ state: String) { capture(app, "Recovery synthetic \(Int(app.frame.width))pt — \(state)") }
 
     /// Status rows (recovery, and the wrong-machine notice in the same place) start below the floating identity.
     private func assertClearOfHeader(_ text: XCUIElement, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
@@ -42,12 +34,12 @@ import XCTest
         XCTAssertFalse(app.buttons["companion-recovery-retry"].exists, "Progress offers no retry")
         assertClearOfHeader(app.staticTexts["Refreshing conversation…"], in: app)
         assertNoLargeRecovery(app)
-        capture(app, "compact first-load progress")
+        captureState(app, "compact first-load progress")
         fixture(app, "fail")
         XCTAssertTrue(app.staticTexts["Conversation refresh failed"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.buttons["companion-recovery-retry"].label, "Refresh conversation")
         assertNoLargeRecovery(app)
-        capture(app, "history failure")
+        captureState(app, "history failure")
         fixture(app, "next-success")
         let details = app.buttons["companion-recovery-details"]
         assertMinimumTarget(details, "Details")
@@ -56,16 +48,16 @@ import XCTest
         let explanation = element(app, "companion-recovery-explanation")
         XCTAssertTrue(explanation.label.contains("Synthetic history failure.\nThe response was incomplete.\nNo real desktop was contacted."))
         XCTAssertTrue(explanation.label.contains("Target: alpha on recovery-one."))
-        capture(app, "full failure Details")
+        captureState(app, "full failure Details")
         let retry = app.buttons["companion-recovery-detail-retry"]
         XCTAssertTrue(scrollTo(retry, in: app, maxSwipes: 3), "Details offers the retry")
-        capture(app, "full failure Details retry visible")
+        captureState(app, "full failure Details retry visible")
         assertMinimumTarget(retry, "Details retry")
         waitAndTap(retry, untilGone: explanation, attempts: 1)
         XCTAssertTrue(details.waitForNonExistence(timeout: 5), "Clean connected history success removes recovery")
         XCTAssertTrue(app.buttons["Read earlier messages in archive"].exists)
         XCTAssertTrue(element(app, "companion-composer").isHittable)
-        capture(app, "recovered transcript")
+        captureState(app, "recovered transcript")
     }
 
     func testConnectionBannerAppearanceMatrixAndReadableXXXL() {
@@ -90,7 +82,7 @@ import XCTest
             XCTAssertTrue(retry.isHittable)
             assertMinimumTarget(retry, "Retry")
             assertMinimumTarget(app.buttons["companion-recovery-details"], "Details")
-            capture(app, "connection banner \(name)")
+            captureState(app, "connection banner \(name)")
             app.terminate()
         }
     }
@@ -109,21 +101,21 @@ import XCTest
         XCTAssertEqual(retry.label, "Retry connection")
         XCTAssertTrue(retry.isHittable)
         assertMinimumTarget(retry, "Retry")
-        capture(app, "AX warning and connection retry")
+        captureState(app, "AX warning and connection retry")
         retry.tap() // Synthetic reconnect records intent; no invented connection success follows.
         XCTAssertTrue(app.staticTexts["Fixture One isn't connected"].exists)
         waitAndTap(app.buttons["companion-recovery-details"], until: element(app, "companion-recovery-explanation"), attempts: 1)
         var explanation = element(app, "companion-recovery-explanation")
         XCTAssertTrue(explanation.label.contains("Synthetic connection failure."))
         XCTAssertTrue(explanation.label.contains("Synthetic history failure."), "The conversation error survives the connection failure")
-        capture(app, "AX full connection and history Details")
+        captureState(app, "AX full connection and history Details")
         waitAndTap(app.navigationBars.buttons["Close"], untilGone: explanation, attempts: 1)
         fixture(app, "progress")
         XCTAssertTrue(app.staticTexts["Reconnecting…"].waitForExistence(timeout: 5))
         XCTAssertFalse(retry.exists, "Automatic recovery offers no retry")
         XCTAssertTrue(warning.exists, "Operation warnings remain separate during automatic recovery")
         assertNoLargeRecovery(app)
-        capture(app, "AX reconnecting")
+        captureState(app, "AX reconnecting")
         fixture(app, "select-gamma")
         XCTAssertTrue(app.buttons["companion-chat-header"].waitForExistence(timeout: 5))
         XCTAssertTrue(waitFor(app.buttons["companion-chat-header"], NSPredicate(format: "label BEGINSWITH %@", "Gamma"), timeout: 5))

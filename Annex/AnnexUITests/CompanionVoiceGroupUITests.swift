@@ -4,10 +4,6 @@ import XCTest
 /// voice broker (`--voice-mock`): no computer, provider or audio. A 1:1 call adds Atlas in place, then ends all.
 @MainActor
 final class CompanionVoiceGroupUITests: ReliableUITestCase {
-    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
-
     /// The Group calls switch: under the Voice switch, off by default, shown only while Voice is on. Restores what it changed.
     func testGroupCallsToggleSitsUnderVoiceAndNeedsIt() {
         let app = launchApp(["--companion-preview", "--companion-preview-start-home", "--companion-preview-dispatcher"], attempts: 1)

@@ -6,10 +6,6 @@ import Vision
 /// draws the chat surface itself, with no band or dividing line, and the final transcript line rests whole
 /// and legible above the footer with the keyboard down, up and dismissed.
 @MainActor final class CompanionComposerFooterSurfaceUITests: ReliableUITestCase {
-    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
-
     private struct Frames {
         var footer: CGRect
         var composer: CGRect

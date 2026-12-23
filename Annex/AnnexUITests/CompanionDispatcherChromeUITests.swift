@@ -4,10 +4,6 @@ import XCTest
 /// The shared glass recipes and principal clearance shipped in #739/#778; keep
 /// their geometry and native actions covered after #787/#791's composer changes.
 @MainActor final class CompanionDispatcherChromeUITests: ReliableUITestCase {
-    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
-
     private func checkChrome(_ app: XCUIApplication, name: String) {
         let identity = app.buttons["companion-chat-header"]
         XCTAssertTrue(identity.isHittable)

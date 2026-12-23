@@ -1,13 +1,6 @@
 import XCTest
 
 @MainActor final class CompanionToolbarUITests: ReliableUITestCase {
-    private func capture(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
-
     private func checkToolbars(_ appearance: String, flags: [String]) {
         let app = launchApp(["--companion-preview", "--companion-preview-start-home"] + flags, allowance: 360, attempts: 1)
         let settings = app.buttons["Settings"]

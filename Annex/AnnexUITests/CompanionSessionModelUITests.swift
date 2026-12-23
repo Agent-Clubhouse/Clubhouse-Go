@@ -2,17 +2,8 @@ import XCTest
 
 /// Preview presentation only; no provider CLI or real desktop is contacted.
 @MainActor final class CompanionSessionModelUITests: ReliableUITestCase {
-    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
-
     private func text(_ app: XCUIApplication, _ label: String) -> XCUIElement {
         app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)).firstMatch
-    }
-
-    private func capture(_ app: XCUIApplication, _ name: String) {
-        let shot = XCTAttachment(screenshot: app.screenshot())
-        shot.name = name; shot.lifetime = .keepAlways; add(shot)
     }
 
     func testPermissionsAndEffortOrderingDoNotChangeWhenModelsDiffer() {

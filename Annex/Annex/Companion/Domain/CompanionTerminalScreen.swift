@@ -44,6 +44,8 @@ struct CompanionTerminalScreen: Sendable {
     private(set) var rows: Int
     private(set) var grid: [[Cell]]
     private(set) var scrollback: [[Cell]] = []
+    /// How many of the oldest lines have been removed from scrollback, so a view can tell which lines moved up.
+    private(set) var droppedLines = 0
     private(set) var cursorRow = 0
     private(set) var cursorCol = 0
     /// The window title from OSC 0 or 2.
@@ -294,7 +296,8 @@ struct CompanionTerminalScreen: Sendable {
 
     private mutating func pushScrollback<S: Sequence>(_ lines: S) where S.Element == [Cell] {
         scrollback.append(contentsOf: lines)
-        if scrollback.count > Self.scrollbackLimit { scrollback.removeFirst(scrollback.count - Self.scrollbackLimit) }
+        let extra = scrollback.count - Self.scrollbackLimit
+        if extra > 0 { scrollback.removeFirst(extra); droppedLines += extra }
     }
 
     // MARK: Control sequences
@@ -441,7 +444,7 @@ struct CompanionTerminalScreen: Sendable {
             for row in 0..<cursorRow { grid[row] = blankRow }
             eraseLine(1)
         case 2: grid = Array(repeating: blankRow, count: rows)
-        case 3: scrollback = []
+        case 3: droppedLines += scrollback.count; scrollback = []
         default: break
         }
     }
@@ -482,9 +485,9 @@ struct CompanionTerminalScreen: Sendable {
 
     /// RIS: a fresh screen, keeping the size and scrollback.
     private mutating func reset() {
-        let history = scrollback, targets = linkTargets, ids = linkIDs
+        let history = scrollback, dropped = droppedLines, targets = linkTargets, ids = linkIDs
         self = CompanionTerminalScreen(cols: cols, rows: rows)
-        scrollback = history; linkTargets = targets; linkIDs = ids
+        scrollback = history; droppedLines = dropped; linkTargets = targets; linkIDs = ids
     }
 
     // MARK: Output

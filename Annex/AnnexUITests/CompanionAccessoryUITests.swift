@@ -1,13 +1,6 @@
 import XCTest
 
 @MainActor final class CompanionAccessoryUITests: ReliableUITestCase {
-    private func capture(_ app: XCUIApplication, _ name: String) {
-        let shot = XCTAttachment(screenshot: app.screenshot())
-        shot.name = name
-        shot.lifetime = .keepAlways
-        add(shot)
-    }
-
     func testReviewAndSortShareReadableTextAcrossAppearances() {
         let variants: [(String, [String])] = [
             ("light", ["--companion-preview-light"]),

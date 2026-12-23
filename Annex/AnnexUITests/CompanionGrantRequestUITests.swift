@@ -14,13 +14,6 @@ import XCTest
         return app
     }
 
-    private func attach(_ app: XCUIApplication, _ name: String) {
-        let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = name
-        screenshot.lifetime = .keepAlways
-        add(screenshot)
-    }
-
     private func button(_ identifier: String, _ label: String, in app: XCUIApplication) -> XCUIElement {
         app.buttons.matching(identifier: identifier).matching(NSPredicate(format: "label == %@", label)).firstMatch
     }
@@ -55,7 +48,7 @@ import XCTest
             let end = origin.withOffset(CGVector(dx: bounds.midX, dy: bounds.minY + bounds.height * 0.2))
             start.press(forDuration: 0.05, thenDragTo: end)
         }
-        attach(app, "Grant request: unreachable chat answer")
+        capture(app, "Grant request: unreachable chat answer")
         let hierarchy = XCTAttachment(string: app.debugDescription)
         hierarchy.name = "Grant request chat hierarchy"; hierarchy.lifetime = .keepAlways; add(hierarchy)
         XCTAssertTrue(answer.isHittable && pixelContains(visibleBounds(), answer.frame),
@@ -98,7 +91,7 @@ import XCTest
         XCTAssertFalse(app.buttons["grant-request-open-chat"].exists, "Chat does not link to itself")
         let allow = button("grant-request-allow", "Allow once", in: app)
         revealChatAnswer(allow, in: app)
-        attach(app, "Grant request: answer in chat")
+        capture(app, "Grant request: answer in chat")
         waitAndTap(allow, untilGone: allow)
         XCTAssertTrue(card.waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Deny"].exists && app.buttons["Allow once"].exists, "Answering the grant does not answer the CLI approval")
@@ -181,7 +174,7 @@ import XCTest
         XCTAssertTrue(scope.staticTexts["app-update-working-agents"].firstMatch.exists)
         XCTAssertFalse(scope.buttons["grant-request-allow"].firstMatch.exists, "Updates never offer a generic or lasting Allow")
         XCTAssertTrue(allow.isEnabled)
-        attach(app, "Grant request: desktop update mode in chat")
+        capture(app, "Grant request: desktop update mode in chat")
         waitAndTap(allow, untilGone: allow)
         XCTAssertTrue(card.waitForNonExistence(timeout: 5))
         returnToNeedsYouAfterAnswer(in: app)
@@ -222,7 +215,7 @@ import XCTest
         let allowOnce = button("grant-request-allow", "Allow once", in: app)
         XCTAssertTrue(scrollTo(allowOnce, in: app), "A call takes Allow once")
         XCTAssertTrue(app.staticTexts["Allow runs this one call when it tries again. Its permissions stay as they are."].exists)
-        attach(app, "Grant request: held call")
+        capture(app, "Grant request: held call")
         waitAndTap(allowOnce, untilGone: call, "Allow once answers the call and its row goes")
 
         // The agent asking for itself: a lasting Allow or Decline, never Allow once.
@@ -231,7 +224,7 @@ import XCTest
         XCTAssertTrue(button("grant-request-allow", "Allow", in: app).exists, "A grant takes a lasting Allow")
         XCTAssertFalse(button("grant-request-allow", "Allow once", in: app).exists)
         XCTAssertTrue(app.staticTexts["Allow adds this to its Clubhouse permissions, where you can remove it later."].exists)
-        attach(app, "Grant request: lasting ask")
+        capture(app, "Grant request: lasting ask")
         let decline = app.buttons.matching(identifier: "grant-request-decline").firstMatch
         XCTAssertTrue(scrollTo(decline, in: app))
         waitAndTap(decline, untilGone: ask, "Decline answers the ask and its row goes")

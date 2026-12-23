@@ -84,7 +84,6 @@ final class CompanionLiveE2ETests: ReliableUITestCase {
     }
 
     private func any(_ app: XCUIApplication) -> XCUIElementQuery { app.descendants(matching: .any) }
-    private func element(_ app: XCUIApplication, _ identifier: String) -> XCUIElement { any(app).matching(identifier: identifier).firstMatch }
     private func projectHeader(_ app: XCUIApplication) -> XCUIElement {
         any(app).matching(NSPredicate(format: "identifier BEGINSWITH 'open-project-' AND label == %@", "Open \(projectName)")).firstMatch
     }
@@ -102,13 +101,6 @@ final class CompanionLiveE2ETests: ReliableUITestCase {
         app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
     }
     private func composer(_ app: XCUIApplication) -> XCUIElement { element(app, "companion-composer") }
-
-    private func screenshot(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
 
     /// SwiftUI may call an offscreen caption hittable. Drag inside the transcript, above the composer dock.
     private func bringRoutedCaptionIntoView(_ caption: XCUIElement, in app: XCUIApplication) {
@@ -407,7 +399,7 @@ final class CompanionLiveE2ETests: ReliableUITestCase {
         let builder = revealAgent(app, builderID)
         XCTAssertTrue(builder.label.contains("Builder"), builder.label)
         XCTAssertTrue(agentRow(app, echoID).exists, "Both fixture agents are listed")
-        screenshot(app, "Home paired with the fixture desktop")
+        capture(app, "Home paired with the fixture desktop")
 
         openAwakeChat(app, echoID)
         send(app, "hello")
@@ -432,7 +424,7 @@ final class CompanionLiveE2ETests: ReliableUITestCase {
         deny.tap()
         closeApprovalReview(app, resolution: "Denied")
         XCTAssertTrue(waitForMore(denials, than: before), "The answer must reach the desktop after the reconnect")
-        screenshot(app, "Chat after a foreground reconnect")
+        capture(app, "Chat after a foreground reconnect")
     }
 
     /// Chat streaming, then approvals: Deny, Allow, Always allow, and a structured question.
@@ -449,7 +441,7 @@ final class CompanionLiveE2ETests: ReliableUITestCase {
         send(app, "tool")
         let deny = approvalReview(app).buttons["Deny"]
         XCTAssertTrue(deny.waitForExistence(timeout: 30), "The desktop's permission request must show")
-        screenshot(app, "Live approval")
+        capture(app, "Live approval")
         deny.tap()
         closeApprovalReview(app, resolution: "Denied")
         XCTAssertTrue(waitForMore(denials, than: before), "Deny must reach the CLI")
@@ -482,7 +474,7 @@ final class CompanionLiveE2ETests: ReliableUITestCase {
         let closeReview = app.buttons["companion-approval-review-close"]
         waitAndTap(closeReview, untilGone: closeReview)
         XCTAssertTrue(waitForMore(rules, than: rulesBefore), "Always allow must send the rule to the CLI")
-        screenshot(app, "Always allow reached the CLI")
+        capture(app, "Always allow reached the CLI")
 
         send(app, "ask")
         answerSQLiteQuestion(app)
@@ -503,7 +495,7 @@ final class CompanionLiveE2ETests: ReliableUITestCase {
         let echoed = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'echo:picture' AND label CONTAINS 'images:1:image/png'")).firstMatch
         XCTAssertTrue(echoed.waitForExistence(timeout: 30), "The CLI must receive the uploaded image")
         XCTAssertTrue(app.buttons.matching(identifier: "companion-message-image").firstMatch.exists, "The sent message shows its image")
-        screenshot(app, "Image upload echoed by the CLI")
+        capture(app, "Image upload echoed by the CLI")
     }
 
     /// The composer's model and level menus switch the live session.
@@ -530,7 +522,7 @@ final class CompanionLiveE2ETests: ReliableUITestCase {
         plan.tap()
         let header = element(app, "companion-chat-header")
         XCTAssertTrue(waitFor(header, NSPredicate(format: "label CONTAINS 'Plan'"), timeout: 30), "The header shows the new level: \(header.label)")
-        screenshot(app, "Model and level switched")
+        capture(app, "Model and level switched")
 
         // Back to Ask first, so later tests still get permission prompts.
         let ask = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Ask first'")).firstMatch
@@ -572,7 +564,7 @@ final class CompanionLiveE2ETests: ReliableUITestCase {
         create.tap()
         let created = element(app, "companion-created-agent")
         XCTAssertTrue(created.waitForExistence(timeout: 30), "The desktop must create the agent")
-        screenshot(app, "Durable agent created on the desktop")
+        capture(app, "Durable agent created on the desktop")
         let sheet = app.navigationBars["New agent"]
         for close in [app.buttons["Done"], sheet.buttons["Cancel"]] where sheet.exists && close.exists { close.tap() }
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 10), "The New agent sheet closes")
@@ -600,7 +592,7 @@ final class CompanionLiveE2ETests: ReliableUITestCase {
         XCTAssertTrue(waitFor(element(app, "agent-color-amber"), NSPredicate(format: "selected == true"), timeout: 20),
                       "The desktop must apply the new colour")
         XCTAssertFalse(element(app, "agent-settings-error").exists, "The desktop accepted every change")
-        screenshot(app, "New agent's settings")
+        capture(app, "New agent's settings")
         waitAndTap(app.buttons["Done"], untilGone: nameSetting)
         if !row("\(name)-renamed").waitForExistence(timeout: 20) { expandFold(fold, revealing: row("\(name)-renamed"), in: app) }
         XCTAssertTrue(row("\(name)-renamed").waitForExistence(timeout: 20), "Home shows the name the desktop now has")
@@ -635,7 +627,7 @@ final class CompanionLiveE2ETests: ReliableUITestCase {
         app.terminate()
         app = try launchPaired()
         openProjectMenu(app, until: app.buttons["Unpin from Home"])
-        screenshot(app, "Pin kept by the desktop")
+        capture(app, "Pin kept by the desktop")
         app.buttons["Unpin from Home"].tap()
 
         openProjectMenu(app, until: app.buttons["Mark inactive"])
@@ -650,7 +642,7 @@ final class CompanionLiveE2ETests: ReliableUITestCase {
         if !awake { XCTAssertTrue(fold.waitForExistence(timeout: 20), "The desktop must keep the inactive mark") }
         revealProject(app)
         openProjectMenu(app, until: app.buttons["Mark active"])
-        screenshot(app, "Inactive mark kept by the desktop")
+        capture(app, "Inactive mark kept by the desktop")
         app.buttons["Mark active"].tap()
         XCTAssertTrue(fold.waitForNonExistence(timeout: 20), "Mark active brings the project back")
         openProjectMenu(app, until: app.buttons["Mark inactive"])
@@ -679,7 +671,7 @@ final class CompanionLiveE2ETests: ReliableUITestCase {
         waitAndTap(header, until: app.buttons["project-terminal"], timeout: 15, "The project page opens")
         let finished = any(app).matching(NSPredicate(format: "identifier BEGINSWITH 'finished-' AND label CONTAINS 'crash'")).firstMatch
         XCTAssertTrue(scrollUntilExists(finished, in: app, maxSwipes: 6, wait: 10), "The finished quick agent must be listed from the desktop")
-        screenshot(app, "Finished quick agent")
+        capture(app, "Finished quick agent")
         scrollTo(finished, in: app)
         finished.swipeLeft()
         let dismiss = app.buttons["Dismiss"]
@@ -722,7 +714,7 @@ final class CompanionLiveE2ETests: ReliableUITestCase {
         }, timeout: 20)
         XCUIDevice.shared.orientation = .portrait
         XCTAssertTrue(resized, "Rotating must resize the desktop's pty: \(String(describing: output.value))")
-        screenshot(app, "Project terminal")
+        capture(app, "Project terminal")
         waitAndTap(app.buttons["terminal-done"], untilGone: output, timeout: 10, "Done closes the shell")
 
         backToHome(app)
@@ -734,7 +726,7 @@ final class CompanionLiveE2ETests: ReliableUITestCase {
         waitForOutput("dir=Builder")
         app.typeText("echo \"br=$(git branch --show-current)\"\n")
         waitForOutput("br=Builder/standby")
-        screenshot(app, "Agent worktree terminal")
+        capture(app, "Agent worktree terminal")
         waitAndTap(app.buttons["terminal-done"], untilGone: output, timeout: 10)
     }
 
@@ -765,7 +757,7 @@ final class CompanionLiveE2ETests: ReliableUITestCase {
         let row = revealAgent(app, echoID)
         XCTAssertTrue(waitFor(row, NSPredicate(format: "label CONTAINS 'Sleeping'"), timeout: 30),
                       "An agent that slept while the phone was away must read Sleeping after it comes back: \(row.label)")
-        screenshot(app, "Home after an agent slept while the phone was away")
+        capture(app, "Home after an agent slept while the phone was away")
     }
     /// Runs after the existing tests: the Dispatcher is disabled until this point so test0's idle rules still hold.
     func test9aDispatcherPhoneSwitchDesktopChangesAndReplay() throws {
@@ -792,7 +784,7 @@ final class CompanionLiveE2ETests: ReliableUITestCase {
         try dispatcherFixture("setEnabled", ["enabled": true])
         XCTAssertTrue(row.waitForExistence(timeout: 30), "dispatcher:changed and its snapshot must add the row")
         XCTAssertLessThan(row.frame.minY, projectHeader(app).frame.minY, "Dispatcher is pinned above projects")
-        screenshot(app, "Dispatcher enabled on desktop while phone connected")
+        capture(app, "Dispatcher enabled on desktop while phone connected")
         try dispatcherFixture("setEnabled", ["enabled": false])
         XCTAssertTrue(row.waitForNonExistence(timeout: 30))
 
@@ -849,7 +841,7 @@ final class CompanionLiveE2ETests: ReliableUITestCase {
         }
         XCTAssertTrue(frames.contains { $0["type"] as? String == "dispatcher:changed" && $0["replayed"] as? Bool == true },
                       "The actual desktop replay buffer must retain Dispatcher changes")
-        screenshot(app, "Dispatcher after phone reconnect")
+        capture(app, "Dispatcher after phone reconnect")
     }
 
     func test9bDispatcherChatSettingsSleepWakeAndResume() throws {
@@ -902,7 +894,7 @@ final class CompanionLiveE2ETests: ReliableUITestCase {
         for field in ["model", "runtime", "access", "freeAgentMode"] {
             XCTAssertTrue(hidden.contains { $0["setting"] as? String == field }, "Desktop explicitly marks \(field) notHonored")
         }
-        screenshot(app, "Real Dispatcher settings while awake")
+        capture(app, "Real Dispatcher settings while awake")
         // A lazy summary may already be offscreen; only the sheet-owned Done proves dismissal.
         let done = app.buttons["Done"]
         waitAndTap(done, untilGone: done, attempts: 1)
@@ -925,7 +917,7 @@ final class CompanionLiveE2ETests: ReliableUITestCase {
         send(app, "ask")
         answerSQLiteQuestion(app)
         XCTAssertTrue(waitForMore(replies, than: before), "The resumed Dispatcher's answer round trip reaches the CLI")
-        screenshot(app, "Dispatcher resumed after phone reconnect")
+        capture(app, "Dispatcher resumed after phone reconnect")
     }
 
     func test9cAgentDispatcherSwitchesAndRealMCPDelivery() throws {
@@ -975,7 +967,7 @@ final class CompanionLiveE2ETests: ReliableUITestCase {
         let avatar = element(app, avatarID)
         XCTAssertTrue(avatar.exists, "A real routed sender has its avatar")
         XCTAssertEqual(avatar.label, "Dispatcher avatar")
-        screenshot(app, "Real MCP delivery from Dispatcher")
+        capture(app, "Real MCP delivery from Dispatcher")
         let frames = try XCTUnwrap(try dispatcherFixture("wire", ["since": checkpoint]) as? [[String: Any]])
         let deliveredEvent = try XCTUnwrap(frames.compactMap { frame -> [String: Any]? in
             guard let sequence = frame["seq"] as? Int, sequence > checkpoint,
@@ -1010,12 +1002,12 @@ final class CompanionLiveE2ETests: ReliableUITestCase {
         XCTAssertTrue((long.value as? String)?.hasPrefix("Expanded") == true, "Helper contents start visible without opening a card")
         XCTAssertTrue(longBody.exists)
         XCTAssertTrue(long.label.hasSuffix(": \(longText)"), "Expanding preserves the complete delivered text")
-        screenshot(app, "Real long routed delivery expanded")
+        capture(app, "Real long routed delivery expanded")
         bringRoutedCaptionIntoView(long, in: app)
         long.tap()
         XCTAssertTrue(waitFor(long, NSPredicate(format: "value == 'Collapsed'"), timeout: 15))
         XCTAssertFalse(longBody.exists)
-        screenshot(app, "Real long routed delivery collapsed")
+        capture(app, "Real long routed delivery collapsed")
 
         backToHome(app)
         try dispatcherFixture("mcp", ["agentId": id, "target": "echo", "tool": "sleep_agent", "args": ["force": true]])
@@ -1079,7 +1071,7 @@ final class CompanionLiveE2ETests: ReliableUITestCase {
         XCTAssertEqual((body["behavior"] as? [String: Any])?["value"] as? String, "thorough")
         XCTAssertFalse(element(app, "agent-settings-error").exists)
         XCTAssertFalse(element(app, "dispatcher-settings-save-error").exists)
-        screenshot(app, "Dispatcher settings saved on real desktop")
+        capture(app, "Dispatcher settings saved on real desktop")
         waitAndTap(app.buttons["Done"], untilGone: element(app, "agent-settings-summary"))
         // Persona and Clubhouse Mode were retired (Clubhouse #2901); the phone never sends them, so they aren't checked here.
         for fields: [String: Any] in [["name": "renamed"], ["color": "blue"], ["emoji": "X"], ["orchestration": ["orchestrate": true]]] {
@@ -1157,7 +1149,7 @@ final class CompanionLiveE2ETests: ReliableUITestCase {
         let saved = try XCTUnwrap(try dispatcherFixture("policy", ["agentId": helperID]) as? [String: Any])
         XCTAssertEqual((saved["policy"] as? [String: Any])?["connectToDispatcher"] as? Bool, false)
         XCTAssertFalse(connect.exists)
-        screenshot(app, "Genuine helper hides Dispatcher connection after a true request resolves false")
+        capture(app, "Genuine helper hides Dispatcher connection after a true request resolves false")
     }
 
     /// Real TLS/WS evidence and actual avatar pixels, separately from the scripted CLI flows.
@@ -1247,7 +1239,7 @@ final class CompanionLiveE2ETests: ReliableUITestCase {
                 if counts[color, default: 0] > (color == "ink" ? 10 : 400) { return }
                 sleep(1); counts = try sample(target, project: project, half: half)
             }
-            screenshot(app, "Unexpected \(color) avatar pixels")
+            capture(app, "Unexpected \(color) avatar pixels")
             XCTFail("Avatar should draw \(color), saw \(counts)")
         }
         try painted(dispatcherRow(app), "red")
@@ -1255,7 +1247,7 @@ final class CompanionLiveE2ETests: ReliableUITestCase {
         var audit = try waitState { downloads($0).count == 3 }
         try assertEvidence(audit); try assertReferences(audit)
         try painted(agentRow(app, echoID), "red"); try painted(projectHeader(app), "red", project: true)
-        screenshot(app, "Real PNG agent and project icons")
+        capture(app, "Real PNG agent and project icons")
 
         let count = downloads(audit).count, connects = (audit["connects"] as? [Any])?.count ?? 0
         app.terminate(); app = try launchPaired(allowance: 600)
@@ -1293,7 +1285,7 @@ final class CompanionLiveE2ETests: ReliableUITestCase {
             } else {
                 try painted(agentRow(app, echoID), color); try painted(projectHeader(app), color, project: true)
             }
-            screenshot(app, "Real \(image) avatars")
+            capture(app, "Real \(image) avatars")
         }
         let beforeRemoval = downloads(audit).count
         try dispatcherFixture("iconsRemove")
@@ -1308,6 +1300,6 @@ final class CompanionLiveE2ETests: ReliableUITestCase {
         XCTAssertEqual(downloads(audit).count, beforeRemoval)
         XCTAssertNotNil(refs(audit, "agents")[try XCTUnwrap(audit["dispatcherId"] as? String)], "Removal preserves the Dispatcher's own association")
         try assertEvidence(audit)
-        screenshot(app, "Removed real icons fall back to initials")
+        capture(app, "Removed real icons fall back to initials")
     }
 }

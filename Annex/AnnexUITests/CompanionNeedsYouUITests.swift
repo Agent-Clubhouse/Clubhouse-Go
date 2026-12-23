@@ -23,7 +23,7 @@ import XCTest
         scrollUntilExists(request, in: app, up: false)
         XCTAssertTrue(request.exists, "The reachable desktop's request remains in the flat list")
         XCTAssertFalse(app.staticTexts["All caught up"].exists)
-        attach(app, "Needs you with one offline desktop")
+        capture(app, "Needs you with one offline desktop")
     }
 
     func testNoReachableDesktopsQualifiesEmptyStateAndCombinesRetryTargets() {
@@ -32,7 +32,7 @@ import XCTest
         XCTAssertTrue(empty.waitForExistence(timeout: 10))
         XCTAssertEqual(empty.label, "No requests to show")
         XCTAssertGreaterThan(empty.frame.height, 60, "The full AccessibilityL title must wrap, rather than truncate or shrink to one line on the narrow iPhone")
-        attach(app, "Needs you unavailable empty state — AccessibilityL")
+        capture(app, "Needs you unavailable empty state — AccessibilityL")
         let title = app.staticTexts["needs-you-connection-title"]
         XCTAssertTrue(revealNoticeElement(title, in: app))
         XCTAssertEqual(title.label, "Studio Mac and Travel MacBook aren't connected")
@@ -44,7 +44,7 @@ import XCTest
         assertMinimumTarget(retry, "Retry disconnected computers")
         XCTAssertFalse(app.staticTexts["Cached offline request"].exists)
         XCTAssertFalse(app.staticTexts["All caught up"].exists)
-        attach(app, "Needs you combined unavailable desktops — AccessibilityL")
+        capture(app, "Needs you combined unavailable desktops — AccessibilityL")
     }
 
     func testConnectionInProgressShowsUnknownWithoutDuplicateRetry() {
@@ -56,7 +56,7 @@ import XCTest
                        "No Retry is offered while either desktop is already connecting, regardless of inherited identifiers")
         XCTAssertFalse(app.staticTexts["Cached offline request"].exists)
         XCTAssertFalse(app.staticTexts["All caught up"].exists)
-        attach(app, "Needs you while desktops reconnect")
+        capture(app, "Needs you while desktops reconnect")
     }
 
     func testBothOnlineCanShowKnownEmptyState() {
@@ -99,14 +99,8 @@ import XCTest
         hierarchy.name = "Needs you reveal failure — accessibility hierarchy"
         hierarchy.lifetime = .keepAlways
         add(hierarchy)
-        attach(app, "Needs you reveal failure")
+        capture(app, "Needs you reveal failure")
         return false
     }
 
-    private func attach(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
 }

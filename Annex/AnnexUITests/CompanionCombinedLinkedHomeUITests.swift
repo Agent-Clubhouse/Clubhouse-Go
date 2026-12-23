@@ -5,19 +5,12 @@ import Vision
     private let arguments = ["--companion-preview", "--companion-preview-combined-linked-home"]
     private let foldID = "fold-quiet-link:combined-home"
 
-    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
-
     private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
         XCTAssertTrue(scrollUntilExists(element, in: app) && scrollTo(element, in: app))
         XCTAssertTrue(element.isHittable)
     }
 
-    private func capture(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = "536 \(name)"; attachment.lifetime = .keepAlways; add(attachment)
-    }
+    private func captureState(_ app: XCUIApplication, _ name: String) { capture(app, "536 \(name)") }
 
     private func assertFullOriginVisible(_ name: String, in row: XCUIElement, app: XCUIApplication) throws {
         // Hittability alone permits a partially clipped AX row. Bring the whole row
@@ -118,14 +111,14 @@ import Vision
             XCTAssertTrue(river.label.contains("River") && river.label.contains("Travel MacBook"))
             if name == "XXXL" {
                 try assertFullOriginVisible("Travel MacBook with a long desktop name", in: river, app: app)
-                capture(app, "full untruncated long origin and unclipped row XXXL")
+                captureState(app, "full untruncated long origin and unclipped row XXXL")
             }
             let willow = element(app, "agent-combined-1-helper")
             reveal(willow, in: app)
             XCTAssertTrue(willow.label.contains("Willow") && willow.label.contains("Travel MacBook"))
             XCTAssertTrue((willow.value as? String)?.contains("Helper of River") == true)
             XCTAssertLessThan(river.frame.minY, willow.frame.minY)
-            capture(app, "combined active origin badges \(name)")
+            captureState(app, "combined active origin badges \(name)")
             let cedar = element(app, "agent-combined-0-root")
             reveal(cedar, in: app)
             XCTAssertTrue(cedar.label.contains("Cedar") && cedar.label.contains("Studio Mac"))
@@ -140,7 +133,7 @@ import Vision
             XCTAssertTrue(fold.label.contains("1 sleeping") && fold.label.contains("3 finished quick agents"))
             XCTAssertEqual(fold.value as? String, "Collapsed")
             assertMinimumTarget(fold, "Combined quiet fold")
-            capture(app, "one collapsed quiet section \(name)")
+            captureState(app, "one collapsed quiet section \(name)")
             fold.tap()
             let juniper = element(app, "agent-combined-2-sleeper")
             reveal(juniper, in: app)
@@ -149,7 +142,7 @@ import Vision
             reveal(ash, in: app)
             XCTAssertTrue(ash.label.contains("Ash") && ash.label.contains("Archive Mac"))
             XCTAssertTrue(scrollUntilExists(app.buttons["finished-clear-all"], in: app))
-            capture(app, "expanded quiet origins \(name)")
+            captureState(app, "expanded quiet origins \(name)")
             app.terminate()
         }
     }
@@ -176,7 +169,7 @@ import Vision
         reveal(juniper, in: app)
         XCTAssertTrue(juniper.label.contains("Juniper"))
         XCTAssertFalse(juniper.label.contains("Archive Mac"))
-        capture(app, "quiet-only single desktop scope has no redundant badges")
+        captureState(app, "quiet-only single desktop scope has no redundant badges")
     }
 
     func testOfflineDisclosureKeepsCachedRowsNonActionable() {
@@ -191,7 +184,7 @@ import Vision
         XCTAssertTrue(cached.label.contains("cached on Offline Mac"))
         XCTAssertFalse(cached.isEnabled)
         XCTAssertFalse(element(app, "agent-combined-3-root").exists)
-        capture(app, "offline cached disclosure remains separate and non-actionable")
+        captureState(app, "offline cached disclosure remains separate and non-actionable")
     }
 
     func testSameMachineLinkedCopiesKeepProjectOriginsInAllAndStudioScope() {
@@ -203,7 +196,7 @@ import Vision
         XCTAssertTrue(studio.label.contains("Studio Mac · Clubhouse"))
         reveal(docs, in: app)
         XCTAssertTrue(docs.label.contains("Studio Mac · Docs"))
-        capture(app, "same-machine linked copies retain project origin in All")
+        captureState(app, "same-machine linked copies retain project origin in All")
         let chip = app.buttons["desktop-chip-host-preview-studio"]
         XCTAssertTrue(scrollTo(chip, in: app, up: false)); chip.tap()
         XCTAssertTrue(chip.isSelected)
@@ -217,7 +210,7 @@ import Vision
         let sleeping = element(app, "agent-preview-studio-juniper")
         reveal(sleeping, in: app)
         XCTAssertTrue(sleeping.label.contains("Studio Mac · Clubhouse"), "Expanded quiet rows keep the same project attribution")
-        capture(app, "same-machine scope retains project origins in active and quiet rows")
+        captureState(app, "same-machine scope retains project origins in active and quiet rows")
     }
 
     func testDismissThenClearAffectOnlyRetainedRunsAcrossMachines() {
@@ -240,6 +233,6 @@ import Vision
         let juniper = element(app, "agent-combined-2-sleeper")
         reveal(juniper, in: app)
         XCTAssertTrue(juniper.label.contains("Archive Mac"), "Clearing finished history keeps the sleeping agent and its origin")
-        capture(app, "one quiet fold keeps sleeping rows after Dismiss and Clear")
+        captureState(app, "one quiet fold keeps sleeping rows after Dismiss and Clear")
     }
 }

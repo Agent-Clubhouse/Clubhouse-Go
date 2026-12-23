@@ -15,10 +15,6 @@ import XCTest
         XCTAssertTrue(scrollTo(link, in: app, maxSwipes: 3))
         waitAndTap(link, until: app.segmentedControls["companion-markdown-file-mode"])
     }
-    private func screenshot(_ app: XCUIApplication, name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
-    }
 
     func testPreviewSourceAndCopyRawMarkdown() {
         let app = launchApp(["--companion-preview", "--companion-preview-content-acceptance", "--companion-preview-markdown-files"], attempts: 1)
@@ -29,12 +25,12 @@ import XCTest
         XCTAssertFalse(app.textViews["companion-markdown-file-source"].exists)
         XCTAssertTrue(app.staticTexts["companion-markdown-file-truncated"].exists)
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "companion-markdown-file-image-placeholder").firstMatch.exists)
-        screenshot(app, name: "Markdown Preview")
+        capture(app, "Markdown Preview")
         waitAndTap(picker.buttons["Source"], until: app.textViews["companion-markdown-file-source"])
         let source = app.textViews["companion-markdown-file-source"]
         XCTAssertEqual(source.value as? String, raw)
         XCTAssertTrue(app.staticTexts["companion-markdown-file-truncated"].exists)
-        screenshot(app, name: "Exact Markdown Source")
+        capture(app, "Exact Markdown Source")
         app.buttons["companion-markdown-file-copy"].tap()
         app.buttons["companion-preview-done"].tap()
         let composer = app.descendants(matching: .any).matching(identifier: "companion-composer").firstMatch

@@ -56,7 +56,7 @@ import UIKit
         let appearance = flags.contains("--companion-header-latte") ? "Latte"
             : flags.contains("--companion-header-mocha") ? "Mocha"
             : flags.contains("--companion-header-light") ? "Light" : "Dark"
-        capture(app, "composer \(landscape ? "landscape" : "portrait") \(appearance) \(flags.contains("UICTContentSizeCategoryAccessibilityXXXL") ? "XXXL" : "standard")")
+        captureScreen(app, "composer \(landscape ? "landscape" : "portrait") \(appearance) \(flags.contains("UICTContentSizeCategoryAccessibilityXXXL") ? "XXXL" : "standard")")
         waitAndTap(controls, until: app.buttons["companion-permissions-menu"], attempts: 1)
         let permissions = app.buttons["companion-permissions-menu"]
         let entryTitle = permissions.label
@@ -64,9 +64,9 @@ import UIKit
         let context = ([permissions.label, permissions.value as? String ?? ""]
                        + permissions.staticTexts.allElementsBoundByIndex.map(\.label)).joined(separator: " · ")
         print("PERMISSION_MENU_CONTEXT \(context)")
-        capture(app, "native permissions entry \(appearance)")
+        captureScreen(app, "native permissions entry \(appearance)")
         waitAndTap(permissions, until: app.buttons["companion-level-plan"], attempts: 1)
-        capture(app, "expanded permissions \(appearance)")
+        captureScreen(app, "expanded permissions \(appearance)")
         let menu = app.collectionViews.firstMatch
         let backButtons = menu.buttons.matching(NSPredicate(format: "identifier == %@", "")).allElementsBoundByIndex
         let firstRows = menu.buttons.matching(identifier: "companion-level-plan").allElementsBoundByIndex
@@ -226,7 +226,7 @@ import UIKit
         }
         let keyboard = visibleKeyboardFrame(app)
         if requiresKeyboard && keyboard == nil {
-            capture(app, "missing portrait keyboard")
+            captureScreen(app, "missing portrait keyboard")
             XCTFail("Standard portrait containment requires a visible software keyboard: \(app.debugDescription)")
         }
         // Native menus can dismiss the keyboard in landscape and at accessibility sizes.
@@ -267,7 +267,7 @@ import UIKit
                       "The whole selected level stays visible inside the native pane")
     }
 
-    private func capture(_ app: XCUIApplication, _ state: String) {
+    private func captureScreen(_ app: XCUIApplication, _ state: String) {
         let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         screenshot.name = "Permission menu \(state)"; screenshot.lifetime = .keepAlways; add(screenshot)
         let hierarchy = XCTAttachment(string: app.debugDescription)
@@ -303,7 +303,7 @@ import UIKit
                 print("PERMISSION_GEOMETRY state=portrait-\(name) level=\(level.id) pane=\(pane) row=\(row.frame)")
             }
             if app.frame.height < 800 { XCTAssertGreaterThanOrEqual(pane.maxY - full.frame.maxY, 8, "Default SE retains a real bottom margin") }
-            capture(app, "portrait \(name)")
+            captureScreen(app, "portrait \(name)")
             confirmFullAccess(app)
             app.terminate()
         }
@@ -325,7 +325,7 @@ import UIKit
                 print("PERMISSION_GEOMETRY state=XLarge-\(name) level=\(level.id) pane=\(pane) row=\(row.frame)")
             }
             if app.frame.height < 800 { XCTAssertGreaterThanOrEqual(pane.maxY - full.frame.maxY, 8, "XLarge SE retains a real bottom margin") }
-            capture(app, "XLarge portrait \(name)")
+            captureScreen(app, "XLarge portrait \(name)")
             confirmFullAccess(app)
             app.terminate()
         }
@@ -340,7 +340,7 @@ import UIKit
         XCTAssertTrue(app.staticTexts["\(agentName) will edit files and run commands without asking you first."].exists,
                       "The confirmation retains the safety meaning omitted from compact visual subtitles")
         XCTAssertTrue(confirmation.isHittable)
-        capture(app, "Full access consequence confirmation")
+        captureScreen(app, "Full access consequence confirmation")
         confirmation.tap()
         XCTAssertTrue(app.staticTexts["Preview only. This action does not contact a desktop."].waitForExistence(timeout: 5))
         let composer = app.descendants(matching: .any).matching(identifier: "companion-composer").firstMatch
@@ -356,7 +356,7 @@ import UIKit
         XCTAssertTrue(app.staticTexts["\(agentName) will decide for itself what needs your approval."].exists,
                       "Auto retains its approval consequence when compact visual subtitles are omitted")
         XCTAssertTrue(confirmation.isHittable)
-        capture(app, "Auto consequence confirmation")
+        captureScreen(app, "Auto consequence confirmation")
         confirmation.tap()
         XCTAssertTrue(app.staticTexts["Preview only. This action does not contact a desktop."].waitForExistence(timeout: 5))
         let composer = app.descendants(matching: .any).matching(identifier: "companion-composer").firstMatch
@@ -380,7 +380,7 @@ import UIKit
                 XCTAssertGreaterThanOrEqual(row.frame.height, 57, "Roomy editing retains the native subtitle line")
             }
         }
-        capture(editing, "editing visual descriptions \(shortPhone ? "short" : "roomy")")
+        captureScreen(editing, "editing visual descriptions \(shortPhone ? "short" : "roomy")")
         editing.terminate()
 
         let reading = launchApp(["--companion-preview", "--companion-preview-header-fixture", "--companion-header-light"], attempts: 1)
@@ -394,7 +394,7 @@ import UIKit
             assertFullText(row, expected: level.fullLabel)
             XCTAssertGreaterThanOrEqual(row.frame.height, 57, "Keyboard-down presentation retains every native subtitle line")
         }
-        capture(reading, "keyboard down visual descriptions")
+        captureScreen(reading, "keyboard down visual descriptions")
     }
 
     private func permissionScrollDistance(row: CGRect?, pane: CGRect) -> CGFloat? {
@@ -436,7 +436,7 @@ import UIKit
             }
             guard step < 8 else { break }
             guard let distance = permissionScrollDistance(row: frame, pane: pane) else {
-                capture(app, "non-navigable permission row")
+                captureScreen(app, "non-navigable permission row")
                 XCTFail("A permission row must expose safe geometry and be actionable when fully visible")
                 return
             }
@@ -459,7 +459,7 @@ import UIKit
             let row = app.buttons["companion-level-\(level.id)"]
             reveal(row, in: app, accessibility: false)
             assertFullText(row, expected: level.fullLabel)
-            if level.id == "plan" || level.id == "full_access" { capture(app, "landscape \(level.id)") }
+            if level.id == "plan" || level.id == "full_access" { captureScreen(app, "landscape \(level.id)") }
         }
         confirmFullAccess(app)
     }
@@ -473,7 +473,7 @@ import UIKit
             reveal(row, in: app, accessibility: true)
             assertFullText(row, expected: level.fullLabel)
             if level.id == "plan" || level.id == "full_access" {
-                capture(app, "XXXL portrait \(level.id)")
+                captureScreen(app, "XXXL portrait \(level.id)")
             }
         }
         confirmFullAccess(app)

@@ -35,7 +35,7 @@ import XCTest
                     return abs(summary.frame.minY - top) <= 24
                         && summary.frame.minY < visible.maxY && summary.frame.maxY > top
                 }, timeout: 5), "Original request \(index) jumps to the grouped summary: \(summary.frame), \(transcript.frame)")
-                if index == 2 { capture(app, "\(name) later-member jump and grouped summary") }
+                if index == 2 { captureState(app, "\(name) later-member jump and grouped summary") }
                 swipeToNextQuestion(in: app)
             }
             XCTAssertEqual(show.value as? String, "3 of 3 waiting · Question")
@@ -48,7 +48,7 @@ import XCTest
             XCTAssertTrue(waitFor(nav, NSPredicate { _, _ in nav.frame.minY > app.frame.height * 0.30 }, timeout: 5),
                           "Question review initially uses its medium detent")
             let mediumTop = nav.frame.minY
-            capture(app, "\(name) medium question sheet")
+            captureState(app, "\(name) medium question sheet")
             // Drag the actual sheet's upper edge, rather than scrolling its answer content.
             let edge = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.midX, dy: mediumTop - 12))
             edge.press(forDuration: 0.1, thenDragTo: edge.withOffset(CGVector(dx: 0, dy: -app.frame.height * 0.40)), withVelocity: .slow, thenHoldForDuration: 0)
@@ -61,7 +61,7 @@ import XCTest
             XCTAssertTrue(scrollTo(submit, in: app))
             XCTAssertTrue(submit.isEnabled && submit.isHittable, "The answerable request keeps its real answer controls")
             XCTAssertFalse(review.staticTexts["desktop-answer-complete"].exists)
-            capture(app, "\(name) large question sheet with answer enabled")
+            captureState(app, "\(name) large question sheet with answer enabled")
             // Opening, jumping, selecting and dismissing do not submit an answer.
             close.tap()
             XCTAssertTrue(close.waitForNonExistence(timeout: 5))
@@ -82,8 +82,5 @@ import XCTest
                     withVelocity: .slow, thenHoldForDuration: 0.1)
     }
 
-    private func capture(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = "Desktop questions — \(name)"; attachment.lifetime = .keepAlways; add(attachment)
-    }
+    private func captureState(_ app: XCUIApplication, _ name: String) { capture(app, "Desktop questions — \(name)") }
 }
