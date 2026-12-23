@@ -34,3 +34,11 @@ for name in dict.fromkeys(n for m in data.values() for n in m):
         cells = [cell(data[l][name], key, unit) for l in args]
         if any(c not in ('-', 'not run', '0.0 / 0.0') for c in cells): print(f"| {title}{f', {unit}' if unit and unit != '%' else ''} | " + ' | '.join(cells) + ' |')
 print('\nSessions used:', *(used or ['none']), sep='\n- '); print('\nExcluded:', *(excluded or ['none']), sep='\n- ')
+print('''
+Method notes:
+- Every ref runs the same scenarios in the same order, all with a 60 ms round trip added. No-delay runs were dropped: 60 ms is closer to a real phone.
+- Exception: deadpath-event (a network change is reported to the app) runs only on refs that can receive it, so not on BEFORE. Compare BEFORE's deadpath with deadpath on the other refs.
+- Only full sessions that passed the clean-Keychain check are used; the rest are listed above as excluded.
+- Timings use trials at load 40 or below; bytes and counts use every trial that finished.
+- Each ref runs in two parts, split after brief-dead, each starting from a fresh chat history. History grows with every trial, so compare chat sizes across refs, not across scenarios.
+- Simulator only: iOS does not suspend the app here, the delay is simulated, the network change is injected and the agents are synthetic. Snapshots compress far better than real ones; compare raw snapshot size.''')

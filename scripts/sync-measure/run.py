@@ -208,8 +208,10 @@ def main():
                 except (OSError, ValueError): pass
             return found
         for at, name in enumerate(todo):
-            # Share the slot: hand it over between scenarios after 20 minutes, and queue the rest again.
-            if at and time.time() - meta['started'] > 1200 and others_waiting():
+            # Every ref is measured in the same two parts, each from a fresh chat history: up to brief-dead, then the rest.
+            # That also hands the UI slot over between them. A part named on the command line may still be split if others wait.
+            fixed = not wanted and name == 'deadpath'
+            if fixed or (wanted and at and time.time() - meta['started'] > 1200 and others_waiting()):
                 meta['remaining'] = todo[at:]; print('SESSION-SPLIT', label, 'remaining:', *todo[at:], flush=True); break
             run = plan[name]
             if int(sh('df', '-g', '/System/Volumes/Data').split()[-6]) < 25: raise RuntimeError('LOW DISK')
