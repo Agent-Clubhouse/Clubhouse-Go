@@ -2,39 +2,50 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
+import ClubhouseTransport
 import Testing
 @testable import CompanionDomain
 
 @MainActor struct CompanionConversationDefectTests {
     private let revision = UUID()
 
-    private func expired(_ viewport: CompanionReadingViewport) async throws {
-        for _ in 0..<2_000 where viewport.isRestoring { try await Task.sleep(for: .milliseconds(1)) }
-    }
+    private let limit = Duration.seconds(CompanionReadingRestoration.maximumDuration)
 
-    @Test func aScrollThatNeverLandsStopsHoldingAfterItsBound() async throws {
-        let viewport = CompanionReadingViewport()
-        viewport.holdForScroll(timeout: .milliseconds(20))
+    @Test func aScrollThatNeverLandsStopsHoldingAfterItsBound() async {
+        let viewport = CompanionReadingViewport(), time = AnnexManualClock()
+        let hold = viewport.holdForScroll(clock: time.clock)
         viewport.restoreOffset = 40
         #expect(viewport.isRestoring)
-        try await expired(viewport)
+        await time.waitForSleeper(due: limit)
+        time.advance(by: limit)
+        await hold?.value
         #expect(!viewport.isRestoring && viewport.restoreOffset == nil)
         #expect(!viewport.preserveBookmarkUntilUserAction, "Saving and following resume without a touch")
     }
 
-    @Test func anExpiredHoldLeavesALaterRestoreAlone() async throws {
-        let viewport = CompanionReadingViewport()
-        viewport.holdForScroll(timeout: .milliseconds(20))
+    @Test func anExpiredHoldLeavesALaterRestoreAlone() async {
+        let viewport = CompanionReadingViewport(), time = AnnexManualClock()
+        let first = viewport.holdForScroll(clock: time.clock)
         // A bounded restoration took over; it has its own deadline.
         viewport.restoration = CompanionReadingRestoration(revision: revision, startedAt: 0)
-        try await Task.sleep(for: .milliseconds(80))
+        await time.waitForSleeper(due: limit)
+        time.advance(by: limit)
+        await first?.value
         #expect(viewport.isRestoring)
         viewport.finishRestoration(.arrived)
-        viewport.holdForScroll(timeout: .milliseconds(20))
+
+        let earlier = viewport.holdForScroll(clock: time.clock)
+        await time.waitForSleeper(due: limit)
+        time.advance(by: limit / 2)
         viewport.finishRestoration(.arrived)
-        viewport.holdForScroll(timeout: .seconds(60))
-        try await Task.sleep(for: .milliseconds(80))
+        let later = viewport.holdForScroll(clock: time.clock)
+        await time.waitForSleeper(due: limit)
+        time.advance(by: limit / 2)
+        await earlier?.value
         #expect(viewport.isRestoring, "An earlier hold's deadline does not end this one")
+        time.advance(by: limit / 2)
+        await later?.value
+        #expect(!viewport.isRestoring)
     }
 
     @Test func onlyDecisionsNotYetAnnouncedAreAnnounced() {
