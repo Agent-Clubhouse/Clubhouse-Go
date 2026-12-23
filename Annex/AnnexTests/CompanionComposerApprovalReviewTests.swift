@@ -434,8 +434,7 @@ import ClubhouseTransport
         print("RENDER_WAIT label=\(label) elapsed=\(started.duration(to: .now)) found=\(recognized.contains(label)) ocrPolls=\(polls)")
         if !recognized.contains(label) {
             // Keep the evidence: an async fulfillment failure alone records no line, OCR or image.
-            let attachment = XCTAttachment(image: image)
-            attachment.name = "Rendered window without \(label)"; attachment.lifetime = .keepAlways; add(attachment)
+            attach(image, named: "Rendered window without \(label)")
         }
         XCTAssertTrue(recognized.contains(label), "The mounted native Menu label updates after a genuine change: expected \(label); OCR: \(recognized)",
                       file: file, line: line)

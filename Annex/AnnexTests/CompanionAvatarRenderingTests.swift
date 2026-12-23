@@ -94,10 +94,7 @@ import ClubhouseTransport
                 image = snapshot(hosting.view)
             }
             XCTAssertGreaterThan(image.size.width, 0, "\(appearance) must render both row and sender")
-            let attachment = XCTAttachment(image: image)
-            attachment.name = "Dispatcher custom \(appearance.lowercased()): pinned row and sender"
-            attachment.lifetime = .keepAlways
-            add(attachment)
+            attach(image, named: "Dispatcher custom \(appearance.lowercased()): pinned row and sender")
         }
     }
 

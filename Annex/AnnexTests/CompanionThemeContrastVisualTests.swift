@@ -46,10 +46,7 @@ import SwiftUI
             let image = UIGraphicsImageRenderer(bounds: hosting.view.bounds).image { _ in
                 hosting.view.drawHierarchy(in: hosting.view.bounds, afterScreenUpdates: true)
             }
-            let attachment = XCTAttachment(image: image)
-            attachment.name = "432 Theme contrast - \(name)"
-            attachment.lifetime = .keepAlways
-            add(attachment)
+            attach(image, named: "432 Theme contrast - \(name)")
         }
     }
 }

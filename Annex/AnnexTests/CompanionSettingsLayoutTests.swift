@@ -34,10 +34,7 @@ import SwiftUI
         hosting.view.layoutIfNeeded()
 
         let image = window.render()
-        let attachment = XCTAttachment(image: image)
-        attachment.name = "1202 group calls toggle SE AX5"
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        attach(image, named: "1202 group calls toggle SE AX5")
 
         let text = try ScreenText.joined(in: image)
         let normalized = text.replacingOccurrences(of: "- ", with: "")

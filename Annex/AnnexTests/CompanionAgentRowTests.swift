@@ -126,12 +126,9 @@ import SwiftUI
             let left = 56 * image.scale
             let crop = try XCTUnwrap(full.cropping(to: CGRect(x: left, y: 0,
                 width: CGFloat(full.width) - left, height: CGFloat(full.height))))
-            let croppedPixels = XCTAttachment(image: UIImage(cgImage: crop, scale: image.scale, orientation: .up))
-            croppedPixels.name = "573 permission row label crop \(name)"; croppedPixels.lifetime = .keepAlways
-            add(croppedPixels)
+            attach(UIImage(cgImage: crop, scale: image.scale, orientation: .up), named: "573 permission row label crop \(name)")
             let text = try ScreenText.joined(in: UIImage(cgImage: crop))
-            let pixels = XCTAttachment(image: image); pixels.name = "573 permission row \(name)"; pixels.lifetime = .keepAlways
-            add(pixels)
+            attach(image, named: "573 permission row \(name)")
             let words = XCTAttachment(string: text); words.name = "573 permission row OCR \(name)"; words.lifetime = .keepAlways
             add(words)
             XCTAssertTrue(text.contains("Needs permission") && text.contains("Edit"), text)
@@ -258,10 +255,7 @@ import SwiftUI
             let image = UIGraphicsImageRenderer(bounds: hosting.view.bounds).image { _ in
                 hosting.view.drawHierarchy(in: hosting.view.bounds, afterScreenUpdates: true)
             }
-            let attachment = XCTAttachment(image: image)
-            attachment.name = "434 Agent rows - \(name)"
-            attachment.lifetime = .keepAlways
-            add(attachment)
+            attach(image, named: "434 Agent rows - \(name)")
         }
         let standard = UIHostingController(rootView: CompanionAgentListRow(agent: unknown).dynamicTypeSize(.large))
             .sizeThatFits(in: CGSize(width: 320, height: CGFloat.greatestFiniteMagnitude))

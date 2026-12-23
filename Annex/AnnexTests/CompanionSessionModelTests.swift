@@ -162,10 +162,7 @@ import SwiftUI
             window.layoutIfNeeded()
             try await Task.sleep(for: .milliseconds(150))
             let image = window.render()
-            let attachment = XCTAttachment(image: image)
-            attachment.name = "\(stage)-\(Int(offset))"
-            attachment.lifetime = .keepAlways
-            add(attachment)
+            attach(image, named: "\(stage)-\(Int(offset))")
             result += try ScreenText.lines(in: image)
         }
         let recognized = XCTAttachment(string: result.joined(separator: "\n"))

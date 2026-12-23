@@ -72,9 +72,7 @@ import SwiftUI
             }
         }
         let image = window.render()
-        let attachment = XCTAttachment(image: image)
-        attachment.name = "536 hosted All \(quietOnly ? "expanded quiet" : "active") \(type.isAccessibilitySize ? "AX5" : "standard")"
-        attachment.lifetime = .keepAlways; add(attachment)
+        attach(image, named: "536 hosted All \(quietOnly ? "expanded quiet" : "active") \(type.isAccessibilitySize ? "AX5" : "standard")")
     }
 
     private func renderedText(_ window: UIWindow) throws -> String {

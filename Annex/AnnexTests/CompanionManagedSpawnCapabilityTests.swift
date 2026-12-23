@@ -198,10 +198,7 @@ import SwiftUI
 
     private func renderedText(_ window: UIWindow, choice: String) throws -> String {
         let image = window.render()
-        let attachment = XCTAttachment(image: image)
-        attachment.name = "Managed \(choice) capability withdrawn while sheet stays open"
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        attach(image, named: "Managed \(choice) capability withdrawn while sheet stays open")
         return try ScreenText.joined(in: image)
     }
 }

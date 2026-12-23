@@ -48,10 +48,7 @@ import SwiftUI
         hosting.view.layoutIfNeeded()
 
         let image = window.render()
-        let attachment = XCTAttachment(image: image)
-        attachment.name = attachmentName
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        attach(image, named: attachmentName)
 
         let text = try ScreenText.joined(in: image)
         return (fitted, text)

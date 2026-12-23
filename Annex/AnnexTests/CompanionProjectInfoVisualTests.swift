@@ -53,10 +53,7 @@ import ClubhouseTransport
             let image = UIGraphicsImageRenderer(bounds: hosting.view.bounds).image { _ in
                 hosting.view.drawHierarchy(in: hosting.view.bounds, afterScreenUpdates: true)
             }
-            let attachment = XCTAttachment(image: image)
-            attachment.name = "443 Project info - \(name)"
-            attachment.lifetime = .keepAlways
-            add(attachment)
+            attach(image, named: "443 Project info - \(name)")
             XCTAssertEqual(service.readCount, 1, "The visible connected member uses one existing read; offline members do not read")
             store.shutdown()
         }
