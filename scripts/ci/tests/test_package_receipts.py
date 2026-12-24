@@ -33,7 +33,7 @@ class PackageReceiptTests(unittest.TestCase):
             result = subprocess.run(["/bin/bash", "-c", script], cwd=root, env=env, text=True, capture_output=True)
             self.assertEqual((root / "actual-argv.txt").read_text().splitlines(),
                              ["test", *(["--enable-code-coverage"] if coverage == "true" else []),
-                              "--xunit-output", "swift-package-results.xml"])
+                              "--disable-index-store", "--xunit-output", "swift-package-results.xml"])
             log = (root / "swift-package-tests.log").read_text()
             self.assertIn("inert stdout receipt probe", log)
             self.assertIn("inert stderr receipt probe", log)
