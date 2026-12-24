@@ -117,7 +117,7 @@ import XCTest
         capture(app, "Project linked unshared changes unavailable")
     }
 
-    func testLinkedToolbarOldHostsRetainPerCopyStateFallback() {
+    func testLinkedToolbarWithoutSharedStateKeepsPerCopyState() {
         let app = openProject(linked: true)
         stateMenu(app, showing: "Studio Mac")
         waitAndTap(app.buttons["Studio Mac"], until: app.buttons["Pin to top of Home"], attempts: 1)
@@ -137,7 +137,7 @@ import XCTest
         stateMenu(app, showing: "Studio Mac")
         waitAndTap(app.buttons["Studio Mac"], until: app.buttons["Mark inactive"], attempts: 1)
         XCTAssertTrue(app.buttons["Pin to top of Home"].isEnabled)
-        capture(app, "Project old-host per-copy state fallback")
+        capture(app, "Project per-copy state")
     }
 
 }

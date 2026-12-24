@@ -18,7 +18,6 @@ private func entries(_ projects: [(String, [CompanionAgent])]) -> [CompanionProj
     return host.projects.map { CompanionProjectEntry(host: host, project: $0) }
 }
 
-private func key(_ project: String) -> String { CompanionProjectOrdering.key(.init(hostID: "mac", projectID: project)) }
 
 struct CompanionHomeSummaryTests {
     @Test func unavailableDesktopsCachedWorkingAgentsDoNotCountAsLiveWork() {
@@ -79,9 +78,9 @@ struct CompanionHomeSummaryTests {
 }
 
 /// Project activity as Home computes it: the newest agent activity in the project.
-private func layout(_ entries: [CompanionProjectEntry], sort: CompanionProjectSort = .recent, rule: CompanionIdleRule = .init(),
-                    hold: CompanionListHold? = nil) -> CompanionHomeLayout {
-    CompanionHomeLayout.build(entries, sort: sort, customOrder: [], rule: rule, now: now, hold: hold,
+private func layout(_ entries: [CompanionProjectEntry], sort: CompanionProjectSort = .recent,
+                    shared: [String: CompanionProjectState] = [:], hold: CompanionListHold? = nil) -> CompanionHomeLayout {
+    CompanionHomeLayout.build(entries, sort: sort, customOrder: [], hold: hold, shared: { shared[$0.projectID] },
                               projectActivity: { target in entries.first { $0.id == target }?.project.agents.compactMap(\.lastActivity).max() },
                               agentActivity: \.lastActivity)
 }
@@ -139,79 +138,51 @@ struct CompanionPinTests {
     @Test func pinnedProjectsGoFirstInSortOrder() {
         let list = entries([("a", [agent("x", project: "a", activity: ago(minutes: 1))]), ("b", [agent("y", project: "b", activity: ago(minutes: 2))]),
                             ("c", [agent("z", project: "c", activity: ago(minutes: 3))])])
-        let result = layout(list, rule: .init(pinned: [key("c"), key("b")]))
+        let result = layout(list, shared: ["c": .init(pinned: true), "b": .init(pinned: true)])
         #expect(result.projects.map(\.entry.project.id) == ["b", "c", "a"])
         #expect(result.projects.map(\.isPinned) == [true, true, false])
     }
 
     @Test func pinnedProjectIsNeverIdle() {
         let list = entries([("old", [agent("x", .sleeping, project: "old", activity: ago(days: 60))])])
-        #expect(layout(list, rule: .init(pinned: [key("old")], inactive: [key("old")])).idle.isEmpty)
+        #expect(layout(list, shared: ["old": .init(pinned: true, inactive: true, idle: true)]).idle.isEmpty)
     }
 
-    @MainActor @Test func pinsPersistAndBlockMarkingInactive() throws {
-        let defaults = try #require(UserDefaults(suiteName: "companion-pins-\(UUID().uuidString)"))
+    /// Pins, idle marks and finished runs used to be kept on the phone too. An update clears them.
+    @MainActor @Test func listsAnOlderVersionKeptOnThePhoneAreRemoved() throws {
+        let name = "companion-old-lists-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let old = ["companion.pinnedProjects", "companion.inactiveProjects", "companion.projectActivity", "companion.idleDays",
+                   "clubhouse.companion.finished.v1"]
+        for key in old { defaults.set("old", forKey: key) }
+        defaults.set(["mac\u{1F}a"], forKey: "companion.projectOrder")
         let preferences = CompanionPreferences(defaults: defaults)
-        preferences.togglePinned(key("a"))
-        preferences.markInactive(key("a"))
-        #expect(preferences.inactiveProjects.isEmpty)
-        let reloaded = CompanionPreferences(defaults: defaults)
-        #expect(reloaded.pinnedProjects == [key("a")])
-        #expect(key("a") == "mac\u{1F}a")
-        reloaded.togglePinned(key("a"))
-        #expect(CompanionPreferences(defaults: defaults).pinnedProjects.isEmpty)
+        #expect(old.allSatisfy { defaults.object(forKey: $0) == nil })
+        #expect(preferences.projectOrder == ["mac\u{1F}a"], "Your own project order stays on the phone")
     }
 }
 
-struct CompanionIdleRuleTests {
-    private let rule = CompanionIdleRule()
-
-    @Test func idleAfterTheWindowWithNothingAwake() {
-        #expect(rule.isIdle("p", running: false, lastActivity: ago(days: 8), now: now))
-        #expect(!rule.isIdle("p", running: false, lastActivity: ago(days: 6), now: now))
-        #expect(!rule.isIdle("p", running: true, lastActivity: ago(days: 30), now: now))
-        // No activity yet is active, as on the desktop.
-        #expect(!rule.isIdle("p", running: false, lastActivity: nil, now: now))
-    }
-
-    @Test func windowChoicesAndNever() {
-        #expect(CompanionIdleRule.dayChoices == [3, 7, 14, 30, 0])
-        #expect(CompanionIdleRule(days: 3).isIdle("p", running: false, lastActivity: ago(days: 4), now: now))
-        #expect(!CompanionIdleRule(days: 30).isIdle("p", running: false, lastActivity: ago(days: 29), now: now))
-        #expect(!CompanionIdleRule(days: 0).isIdle("p", running: false, lastActivity: ago(days: 400), now: now))
-    }
-
-    @Test func manualMarkIsIdleAtOnceButAwakeAgentsKeepItInView() {
-        let marked = CompanionIdleRule(inactive: ["p"])
-        #expect(marked.isIdle("p", running: false, lastActivity: now, now: now))
-        #expect(CompanionIdleRule(days: 0, inactive: ["p"]).isIdle("p", running: false, lastActivity: nil, now: now))
-        #expect(!marked.isIdle("p", running: true, lastActivity: now, now: now))
-    }
-
-    @Test func layoutFoldsIdleProjectsInOrder() {
+struct CompanionIdleFoldingTests {
+    @Test func idleProjectsFoldInOrderUnlessAnAgentIsAwake() {
         let list = entries([("busy", [agent("w", .working, project: "busy", activity: ago(days: 20))]),
                             ("stale", [agent("s", .sleeping, project: "stale", activity: ago(days: 20))]),
                             ("fresh", [agent("f", .sleeping, project: "fresh", activity: ago(days: 1))]),
                             ("staler", [agent("t", .completed, project: "staler", activity: ago(days: 40))])])
-        let result = layout(list)
+        let shared: [String: CompanionProjectState] = ["busy": .init(idle: true), "stale": .init(idle: true), "fresh": .init(), "staler": .init(idle: true)]
+        let result = layout(list, shared: shared)
         #expect(result.projects.map(\.entry.project.id) == ["busy", "fresh"])
         #expect(result.idle.map(\.entry.project.id) == ["stale", "staler"])
         #expect(result.idle.allSatisfy { $0.isIdle })
+        // A project's menu asks the same question as the list.
+        #expect(list.filter { entry in CompanionHomeLayout.isIdle(entry) { shared[$0.projectID] } }.map(\.project.id) == ["stale", "staler"])
     }
 
-    @MainActor @Test func markActiveClearsTheMarkAndCountsAsActivity() throws {
-        let defaults = try #require(UserDefaults(suiteName: "companion-idle-\(UUID().uuidString)"))
-        let preferences = CompanionPreferences(defaults: defaults)
-        #expect(preferences.idleDays == 7)
-        preferences.markInactive(key("p"))
-        preferences.markInactive(key("p"))
-        #expect(CompanionPreferences(defaults: defaults).inactiveProjects == [key("p")])
-        preferences.markActive(key("p"), at: now)
-        let reloaded = CompanionPreferences(defaults: defaults)
-        #expect(reloaded.inactiveProjects.isEmpty)
-        #expect(reloaded.projectActivity[key("p")] == now)
-        reloaded.idleDays = 0
-        #expect(CompanionPreferences(defaults: defaults).idleRule.days == 0)
+    @Test func aFinishedQuickAgentDoesNotKeepAProjectAwake() {
+        var failed = agent("q", .failed, project: "p", quick: true)
+        #expect(layout(entries([("p", [failed])]), shared: ["p": .init(idle: true)]).idle.isEmpty)
+        failed.hasExited = true
+        #expect(layout(entries([("p", [failed])]), shared: ["p": .init(idle: true)]).idle.count == 1)
     }
 }
 
@@ -262,7 +233,7 @@ struct CompanionHomeRecentSessionTests {
         let snapshot = layout(original).hold
         let changed = entries([("p1", [agent("a", .approval, activity: now), agent("b", activity: ago(minutes: 1)), agent("new", .working, activity: now)])])
         var projectReads = 0, agentReads = 0
-        let result = CompanionHomeLayout.build(changed, sort: .recent, customOrder: [], rule: .init(), now: now, hold: snapshot,
+        let result = CompanionHomeLayout.build(changed, sort: .recent, customOrder: [], hold: snapshot,
             shared: { _ in .init() }, projectActivity: { _ in projectReads += 1; return now },
             agentActivity: { _ in agentReads += 1; return now })
         #expect(projectReads == 0 && agentReads == 0, "A held Recent order must not rescan activity to sort")

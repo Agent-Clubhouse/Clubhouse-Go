@@ -134,7 +134,7 @@ import Testing
         for value in Self.damaged(try #require(payload["projectState"]), depth: 3) { _ = CompanionProjectState.map(from: value) }
         for value in Self.damaged(try #require(payload["theme"]), depth: 2) { _ = CompanionLiveService.theme(from: value, terminal: payload["terminalColors"]) }
         for value in Self.wrongTypes { _ = CompanionLiveService.idleDays(from: value) }
-        // Not sent (an older desktop) is nil, so the phone keeps its own state; an empty object is an empty one.
+        // Not sent yet is nil; an empty object is an empty one.
         #expect(CompanionFinishedRun.desktopLists(nil, hostID: "h") == nil && CompanionProjectState.map(from: nil) == nil)
         #expect(CompanionFinishedRun.desktopLists(.object([:]), hostID: "h") == [:])
         for agent in (payload["agents"]?["proj_app"]).arrayValue {

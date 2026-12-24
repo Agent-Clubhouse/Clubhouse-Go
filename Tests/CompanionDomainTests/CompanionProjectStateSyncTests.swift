@@ -84,21 +84,40 @@ struct CompanionProjectStateDecodingTests {
     }
 }
 
+@MainActor struct CompanionIdleSettingTests {
+    /// The phone has no idle setting of its own: "Fold idle projects" on the computer decides what folds here.
+    @Test func changingTheIdleSettingOnTheComputerRefoldsHome() async throws {
+        let h = try await LiveServiceHarness.start()
+        defer { h.stop() }
+        let project = h.target.projectID
+        func idleProjects() -> [String] {
+            CompanionHomeLayout.build(h.store.projectEntries, sort: .custom, customOrder: [], shared: h.store.sharedProjectState,
+                                      projectActivity: { _ in nil }, agentActivity: { _ in nil }).idle.map(\.entry.project.id)
+        }
+        // Its agent sleeps: a project with an awake agent never folds.
+        let agents: AnnexJSON = .object([project: .array([.object(["id": .string("agent"), "name": .string("Agent"), "status": .string("sleeping")])])])
+        // The same quiet project under each setting: 7 days, 30 days, then never.
+        for (days, idle) in [(7, true), (30, false), (7, true), (0, false)] {
+            await h.transport.emit(h.snapshotEvent(["agents": agents, "idleDays": .integer(Int64(days)), "projectState": .object([project: .object([
+                "lastActivityAt": .integer(1_800_000_000_000), "pinned": .bool(false), "inactive": .bool(false), "idle": .bool(idle)])])]))
+            try await h.waitUntil { h.host?.idleDays == days }
+            #expect(idleProjects() == (idle ? [project] : []), "\(days) days")
+        }
+    }
+}
+
 struct CompanionSharedLayoutTests {
-    private func layout(shared: [String: CompanionProjectState]?, rule: CompanionIdleRule = .init(),
-                        agents: [String: [CompanionAgent]] = [:]) -> CompanionHomeLayout {
+    private func layout(shared: [String: CompanionProjectState]?, agents: [String: [CompanionAgent]] = [:]) -> CompanionHomeLayout {
         var h = host()
         h.projects = h.projects.map { var p = $0; p.agents = agents[$0.id] ?? []; return p }
         let entries = h.projects.map { CompanionProjectEntry(host: h, project: $0) }
-        return CompanionHomeLayout.build(entries, sort: .custom, customOrder: [], rule: rule, now: now,
-                                         shared: { shared?[$0.project.id] ?? (shared == nil ? nil : .init()) },
+        return CompanionHomeLayout.build(entries, sort: .custom, customOrder: [],
+                                         shared: { shared?[$0.projectID] ?? (shared == nil ? nil : .init()) },
                                          projectActivity: { _ in nil }, agentActivity: { _ in nil })
     }
 
-    @Test func sharedStateReplacesLocalPinsAndIdle() {
-        // The phone's own pin and mark on "a" are ignored once the desktop shares its state.
-        let local = CompanionIdleRule(pinned: ["mac\u{1F}a"], inactive: ["mac\u{1F}b"])
-        let result = layout(shared: ["c": .init(pinned: true), "a": .init(inactive: true, idle: true)], rule: local)
+    @Test func pinnedProjectsComeFirstAndIdleOnesFold() {
+        let result = layout(shared: ["c": .init(pinned: true), "a": .init(inactive: true, idle: true)])
         #expect(result.projects.map(\.entry.project.id) == ["c", "b"])
         #expect(result.projects.map(\.isPinned) == [true, false])
         #expect(result.idle.map(\.entry.project.id) == ["a"])
@@ -115,10 +134,10 @@ struct CompanionSharedLayoutTests {
         #expect(layout(shared: ["a": .init(inactive: true, idle: true)], agents: ["a": [working]]).idle.isEmpty)
     }
 
-    @Test func withoutSharedStateTheLocalRuleApplies() {
-        let result = layout(shared: nil, rule: .init(pinned: ["mac\u{1F}b"], inactive: ["mac\u{1F}c"]))
-        #expect(result.projects.map(\.entry.project.id) == ["b", "a"])
-        #expect(result.idle.map(\.entry.project.id) == ["c"])
+    @Test func beforeTheDesktopSendsAnyStateNothingIsPinnedOrIdle() {
+        let result = layout(shared: nil)
+        #expect(result.projects.map(\.entry.project.id) == ["a", "b", "c"])
+        #expect(result.idle.isEmpty && !result.projects.contains(where: \.isPinned))
     }
 }
 
@@ -129,11 +148,11 @@ struct CompanionSharedLayoutTests {
         return store
     }
 
-    @Test func sharedOnlyWithTheCapabilityAndAfterMigration() {
+    @Test func stateIsReadOnceTheDesktopSendsIt() {
         #expect(store(host(sync: true, state: ["a": .init(pinned: true)])).sharedProjectState(target("a"))?.pinned == true)
         #expect(store(host(sync: true, state: [:])).sharedProjectState(target("b")) == .init(), "A project the desktop hasn't listed yet is plain")
-        #expect(store(host(sync: false, state: ["a": .init(pinned: true)])).sharedProjectState(target("a")) == nil, "No capability: keep local pins")
-        #expect(store(host(sync: true, state: nil)).sharedProjectState(target("a")) == nil, "Before migration: keep local pins")
+        #expect(store(host(sync: false, state: ["a": .init(pinned: true)])).sharedProjectState(target("a"))?.pinned == true, "Reading pins needs no control")
+        #expect(store(host(sync: true, state: nil)).sharedProjectState(target("a")) == nil, "Before its one-time migration there is nothing to show")
     }
 
     @Test func pinShowsAtOnceThenTheDesktopConfirms() async throws {
@@ -169,9 +188,9 @@ struct CompanionSharedLayoutTests {
         #expect(store.sharedProjectState(target("b")) == .init(lastActivity: now))
     }
 
-    @Test func nothingIsSentWhenTheDesktopKeepsNoSharedState() async {
+    @Test func nothingIsSentBeforeTheDesktopHasSentAnyState() async {
         let service = ProjectStateService()
-        let store = store(host(sync: false), service: service)
+        let store = store(host(state: nil), service: service)
         await store.setProject(target("a"), pinned: true)
         #expect(service.sent.isEmpty)
     }
@@ -212,30 +231,28 @@ struct CompanionSharedLayoutTests {
     private func store(_ hosts: [CompanionHost], service: ProjectStateService = .init()) -> CompanionStore {
         let store = CompanionStore(service: service); store.apply(.hosts(hosts)); return store
     }
-    private func layout(_ store: CompanionStore, rule: CompanionIdleRule = .init()) -> CompanionHomeLayout {
-        .build(store.projectEntries, sort: .custom, customOrder: [], rule: rule,
-               shared: { store.sharedProjectState($0.id) }, projectActivity: { _ in nil }, agentActivity: { _ in nil })
+    private func layout(_ store: CompanionStore) -> CompanionHomeLayout {
+        .build(store.projectEntries, sort: .custom, customOrder: [],
+               shared: store.sharedProjectState, projectActivity: { _ in nil }, agentActivity: { _ in nil })
     }
 
-    @Test func capableGroupUsesOneReplicaInsteadOfUnioningStalePinsAndNeverUsesLocalPrefs() throws {
+    @Test func capableGroupUsesOneReplicaInsteadOfUnioningStalePins() throws {
         var h = hosts()
         h[1].projectState?["copy"] = .init(pinned: true, linked: true)
         let store = store(h)
-        let keys = Set(h.map { CompanionProjectOrdering.key(.init(hostID: $0.id, projectID: "copy")) })
-        let result = layout(store, rule: .init(pinned: keys, inactive: keys))
+        let result = layout(store)
         #expect(result.projects.count == 1 && !result.projects[0].isPinned && !result.projects[0].isIdle)
         #expect(store.sharedProjectState(.init(hostID: "second", projectID: "copy"))?.pinned == false)
         // Desktop resolves explicit clocks and legacy ANY-pinned/ALL-inactive. The phone must not
-        // undo that decision by unioning another replica or applying remembered renderer preferences.
+        // undo that decision by unioning another replica.
     }
 
-    @Test func unlinkedCopiesKeepPerCopyValuesAndLocalFallback() {
+    @Test func unlinkedCopiesKeepPerCopyValues() {
         var h = hosts(state: .init())
         h[1].projectState?["copy"] = .init(pinned: true)
         #expect(layout(store(h)).projects.first?.isPinned == true)
         for i in h.indices { h[i].projectState = nil }
-        let local = CompanionIdleRule(pinned: [CompanionProjectOrdering.key(.init(hostID: "second", projectID: "copy"))])
-        #expect(layout(store(h), rule: local).projects.first?.isPinned == true)
+        #expect(layout(store(h)).projects.first?.isPinned == false)
     }
 
     @Test func pinSendsOnceToConnectedCapableCopyAndShowsOptimisticGroupState() async throws {
@@ -299,11 +316,11 @@ struct CompanionSharedLayoutTests {
         #expect(service.sent.isEmpty)
     }
 
-    @Test func splitKeepsDesktopValuesWithoutRestoringOldLocalPreferences() {
+    @Test func splitKeepsDesktopValues() {
         var h = hosts(state: .init(pinned: true, linked: true)); let store = store(h)
         for i in h.indices { h[i].projectLinks = .init(projectLinks: []); h[i].projectState?["copy"]?.linked = false }
         store.apply(.hosts(h))
-        let result = layout(store, rule: .init(inactive: Set(h.map { CompanionProjectOrdering.key(.init(hostID: $0.id, projectID: "copy")) })))
+        let result = layout(store)
         #expect(result.projects.count == 2 && result.projects.allSatisfy(\.isPinned) && result.idle.isEmpty)
     }
 

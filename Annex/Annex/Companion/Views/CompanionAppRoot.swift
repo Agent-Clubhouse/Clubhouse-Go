@@ -271,12 +271,10 @@ import ClubhouseTransport
         if let testState {
             self.store = testState.store
         } else {
-            self.store = CompanionStore(service: service, draftPersistence: persistsDrafts ? CompanionLocalDrafts() : nil,
-                                        finishedPersistence: persistsDrafts ? CompanionLocalFinished() : nil)
+            self.store = CompanionStore(service: service, draftPersistence: persistsDrafts ? CompanionLocalDrafts() : nil)
         }
         #else
-        self.store = CompanionStore(service: service, draftPersistence: persistsDrafts ? CompanionLocalDrafts() : nil,
-                                    finishedPersistence: persistsDrafts ? CompanionLocalFinished() : nil)
+        self.store = CompanionStore(service: service, draftPersistence: persistsDrafts ? CompanionLocalDrafts() : nil)
         #endif
         #if DEBUG
         CompanionSceneTestSupport.didCreateRuntime?(self)
@@ -770,7 +768,6 @@ import ClubhouseTransport
         try await registry.remove(hostID: hostID)
         // Before the service reports the computer gone, while its unsent messages can still be found.
         store.discardUnsent(hostID: hostID)
-        store.discardFinished(hostID: hostID)
         sessionHosts.remove(hostID)
         restoredHostIDs?.remove(hostID)
         service.remove(hostID: hostID)
@@ -1037,7 +1034,7 @@ struct CompanionSettingsSheet: View {
                     }
                 }
             }
-        } message: { Text("This removes access from this device. Unsent messages and attachments for it, and its finished list, are discarded. Computer trust remains until you disconnect this device in computer settings or stop Annex for a session-only pairing. Running agents are unaffected.") }
+        } message: { Text("This removes access from this device. Unsent messages and attachments for it are discarded. Computer trust remains until you disconnect this device in computer settings or stop Annex for a session-only pairing. Running agents are unaffected.") }
         .confirmationDialog("End this session pairing?", isPresented: Binding(get: { hostToEnd != nil }, set: { if !$0 { hostToEnd = nil } }), titleVisibility: .visible) {
             if let host = hostToEnd {
                 Button("End session pairing", role: .destructive) {

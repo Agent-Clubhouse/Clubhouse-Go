@@ -1207,7 +1207,6 @@ struct CompanionHomeView: View {
         let hosts = values.hosts, catalog = values.catalog
         let attention = values.attention.filter { scoped.contains($0.agent.id) }
         let shown = layout.projects + (preferences.idleExpanded ? layout.idle : [])
-        var states = values.states
         var terminals: [CompanionTerminalScope: CompanionTerminalAvailability] = [:]
         var wakeProjects: Set<CompanionProjectTarget> = []
         var dispatcherActivity: [CompanionTarget: CompanionCapturedActivity] = [:]
@@ -1217,10 +1216,7 @@ struct CompanionHomeView: View {
             if let agent = host.dispatcherAgent { dispatcherActivity[agent.id] = .init(date: store.lastActivity(of: agent)) }
         }
         for group in shown {
-            let full = catalog.entry(containing: group.id) ?? group.entry
             for member in group.entry.members {
-                states[member.id] = .init(state: values.states[member.id]?.state,
-                    lastActivity: full.isLinked ? nil : store.lastActivity(for: member.id))
                 terminals[.project(member.id)] = terminal?.availability(.project(member.id)) ?? .hidden
                 if renderCanWake(member) { wakeProjects.insert(member.id) }
             }
@@ -1251,7 +1247,7 @@ struct CompanionHomeView: View {
             catalog: catalog, layout: layout, attention: attention,
             rowContext: .init(hostNames: Dictionary(hosts.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first }),
                 impliedHostID: scoped.impliedHostID, projectAccessDefaults: store.projectAccessDefaults, agentAccessDefaults: store.agentAccessDefaults),
-            finished: values.finished, finishedError: values.finishedError, states: states, linkedStates: values.linkedStates,
+            finished: values.finished, finishedError: values.finishedError, states: values.states, linkedStates: values.linkedStates,
             projectActivity: values.projectActivity, dispatcherActivity: dispatcherActivity, agents: Set(hosts.flatMap(\.allAgents).map(\.id)),
             settings: settings, wake: wake, terminal: terminals, wakeProjects: wakeProjects)
     }
@@ -1370,13 +1366,11 @@ struct CompanionHomeView: View {
                                                 customOrder: preferences.projectOrder, lastActivity: projectActivity)
     }
 
-    /// Recorded catalog/turn activity, or the last time the project was marked active here.
-    /// Agent and chat activity, plus the project's own activity: the desktop's when it shares project state,
-    /// otherwise the last time it was marked active here.
+    /// Recorded catalog and turn activity, plus the project's own from its desktop.
     private func projectActivity(_ target: CompanionProjectTarget) -> Date? {
         if let display { return display.projectActivity[target] }
         if let contentValues { return contentValues.projectActivity[target] }
-        let marked = renderState(target).map(\.lastActivity) ?? preferences.projectActivity[CompanionProjectOrdering.key(target)]
+        let marked = renderState(target)?.lastActivity
         let agents = renderHosts.first { $0.id == target.hostID }?.projects.first { $0.id == target.projectID }?.agents ?? []
         // Recorded catalog/turn times are stable between reports; per-tool chat timestamps churn.
         return ([marked] + agents.flatMap { [$0.lastActivity, $0.turnStartedAt] })
@@ -1389,7 +1383,7 @@ struct CompanionHomeView: View {
         CompanionHomeBuildProbe.record?(.layout)
         #endif
         return CompanionHomeLayout.build(listedEntries, sort: preferences.projectSort, customOrder: preferences.projectOrder,
-                                  rule: preferences.idleRule, hold: heldScope == desktopSelection && heldSort == preferences.projectSort ? hold : nil, shared: { renderState($0.id) },
+                                  hold: heldScope == desktopSelection && heldSort == preferences.projectSort ? hold : nil, shared: renderState,
                                   projectActivity: projectActivity, agentActivity: store.lastActivity(of:))
     }
 
@@ -1648,11 +1642,9 @@ struct CompanionHomeView: View {
         }
     }
 
-    /// The idle window the folded projects use: their desktop's when it shares project state, else this phone's.
+    /// The idle window the folded projects use, which is their desktop's.
     private func idleFooter(_ idle: [CompanionProjectGroup]) -> String {
-        let windows = Set(idle.map { group in
-            renderState(group.id) != nil ? group.entry.host.idleDays : preferences.idleDays
-        })
+        let windows = Set(idle.map(\.entry.host.idleDays))
         guard windows.count == 1, let days = windows.first ?? nil else { return "No recent activity, or marked inactive." }
         return days > 0 ? "No activity for \(days) days, or marked inactive." : "Marked inactive."
     }
@@ -1661,25 +1653,23 @@ struct CompanionHomeView: View {
     @ViewBuilder private func projectContextMenuItems(_ group: CompanionProjectGroup) -> some View {
         let entry = group.entry
         let catalogEntry = renderCatalog.entry(containing: entry.id) ?? entry
-        CompanionProjectMenuItems(store: store, preferences: preferences, entry: catalogEntry,
+        CompanionProjectMenuItems(store: store, entry: catalogEntry,
             canWake: entry.members.contains { renderCanWake($0) },
             capturedDisplay: display?.states[entry.id],
             onWake: { beginProjectAction(.wake, entry: entry) }, onInfo: { infoProject = entry.id })
         if let menu = sharedLinkedStateMenu(catalogEntry, isIdle: group.isIdle) {
             menu
         } else if entry.isLinked {
-            // Old hosts retain their per-copy state and days-idle rule.
+            // No copy carries the group's shared state, so each keeps its own.
             ForEach(entry.members) { member in
                 let single = CompanionProjectEntry(host: member.host, project: member.project)
                 let state = renderState(member.id)
                 Menu(machineLabel(entry, member)) {
                     projectMenuItems(.init(entry: single,
-                        isPinned: state?.pinned ?? preferences.pinnedProjects.contains(single.orderKey),
-                        isIdle: state?.idle ?? preferences.idleRule.isIdle(single.orderKey,
-                            running: member.host.connection.canOperate && member.project.agents.contains(where: CompanionHomeLayout.isAwake),
-                            lastActivity: projectActivity(member.id), now: Date()), tree: group.tree), expectedLinkID: catalogEntry.linkID)
+                        isPinned: state?.pinned == true, isIdle: CompanionHomeLayout.isIdle(single, shared: renderState), tree: group.tree),
+                        expectedLinkID: catalogEntry.linkID)
                 }
-                .disabled(state != nil && !member.host.connection.canOperate)
+                .disabled(!member.host.connection.canOperate)
             }
         } else if catalogEntry.isLinked { projectMenuItems(group) }
         if entry.members.contains(where: { renderTerminal(.project($0.id)).isShown }) {
@@ -1731,29 +1721,27 @@ struct CompanionHomeView: View {
     }
 
     private func projectMenuItems(_ group: CompanionProjectGroup, expectedLinkID: String? = nil) -> some View {
-        let key = group.entry.orderKey, project = group.id
-        let shared = renderState(project)
-        let isMarked = shared?.inactive ?? preferences.inactiveProjects.contains(key)
-        func change(local: @escaping () -> Void, remote: @escaping () async -> Void) {
+        let project = group.id
+        func change(_ send: @escaping () async -> Void) {
             guard let current = store.resolveProjectActionEntry(containing: project, expectedLinkID: expectedLinkID ?? group.entry.linkID),
                   store.linkedProjectState(current) == nil else { return }
-            if store.sharedProjectState(project) == nil { withAnimation(reduceMotion ? nil : .snappy) { local() } }
-            else { Task { await remote() } }
+            Task { await send() }
         }
         return Group {
             Button(group.isPinned ? "Unpin project" : "Pin project", systemImage: group.isPinned ? "pin.slash" : "pin") {
-                change(local: { preferences.togglePinned(key) }, remote: { await store.setProject(project, pinned: !group.isPinned) })
+                change { await store.setProject(project, pinned: !group.isPinned) }
             }
-            if group.isIdle || isMarked {
+            if group.isIdle || renderState(project)?.inactive == true {
                 Button("Mark active", systemImage: "sun.max") {
-                    change(local: { preferences.markActive(key) }, remote: { await store.setProject(project, inactive: false) })
+                    change { await store.setProject(project, inactive: false) }
                 }
             } else if !group.isPinned {
                 Button("Mark inactive", systemImage: "moon.zzz") {
-                    change(local: { preferences.markInactive(key) }, remote: { await store.setProject(project, inactive: true) })
+                    change { await store.setProject(project, inactive: true) }
                 }
             }
         }
+        .disabled(renderState(project) == nil)
     }
 }
 

@@ -376,6 +376,15 @@ import Testing
         #expect(far() == [2, 3, 4, 5, 6, 7, 8, 9])
         #expect(visible() == [5], "With no room to read in, what you were reading stays marked")
 
+        // A layout meanwhile still passes the last position that had room, which is no longer where the transcript is.
+        visibility.coveredMetrics = .init(offset: 0, contentHeight: 9_900, containerHeight: 800, topInset: 400, bottomInset: 400)
+        scroll(to: 5_000)
+        #expect(far() == [2, 3, 4, 5, 6, 7, 8, 9])
+        #expect(visible() == [5])
+        visibility.coveredMetrics = nil
+        scroll(to: 5_000)
+        #expect(far() == [0, 1, 2, 3, 7, 8, 9])
+
         // A row that lost its frame, and every row after a reset, is drawn again.
         frames["row-9"] = nil
         scroll(to: 0)

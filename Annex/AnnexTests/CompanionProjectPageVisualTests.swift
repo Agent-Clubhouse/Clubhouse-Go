@@ -4,19 +4,19 @@ import ClubhouseTransport
 @testable import ClubhouseGo
 
 @MainActor final class CompanionProjectPageVisualTests: XCTestCase {
-    func testCapturedLegacyStateMenuDoesNotMutateAfterUnlinking() async throws {
-        for shared in [false, true] { try await assertStateMenuAction(.unlink, shared: shared) }
+    func testCapturedPerCopyStateMenuDoesNotMutateAfterUnlinking() async throws {
+        try await assertStateMenuAction(.unlink)
     }
 
-    func testCapturedLegacyStateMenuStillRefusesRelinkingAndMigration() async throws {
+    func testCapturedPerCopyStateMenuStillRefusesRelinkingAndMigration() async throws {
         for transition in [StateMenuTransition.relink, .migrate] {
-            for shared in [false, true] { try await assertStateMenuAction(transition, shared: shared) }
+            try await assertStateMenuAction(transition)
         }
     }
 
-    func testCurrentSingleAndLegacyStateMenusKeepTheirLocalOrSharedPolicy() async throws {
-        for transition in [StateMenuTransition.currentSingle, .currentLegacy] {
-            for shared in [false, true] { try await assertStateMenuAction(transition, shared: shared) }
+    func testCurrentSingleAndPerCopyStateMenusSendTheirChange() async throws {
+        for transition in [StateMenuTransition.currentSingle, .currentPerCopy] {
+            try await assertStateMenuAction(transition)
         }
     }
 
@@ -30,7 +30,7 @@ import ClubhouseTransport
         XCTAssertEqual(observed, 2, "Both unexpected callbacks are counted cleanly with no expectation crash")
     }
 
-    private enum StateMenuTransition { case unlink, relink, migrate, currentSingle, currentLegacy }
+    private enum StateMenuTransition { case unlink, relink, migrate, currentSingle, currentPerCopy }
 
     private func observeRemoteCallbacks(expectedCount: Int, schedule: (@escaping @MainActor () -> Void) -> Void) async throws -> Int {
         var count = 0
@@ -47,7 +47,7 @@ import ClubhouseTransport
         return count
     }
 
-    private func assertStateMenuAction(_ transition: StateMenuTransition, shared: Bool) async throws {
+    private func assertStateMenuAction(_ transition: StateMenuTransition) async throws {
         let store = CompanionStore(service: CompanionPreviewService())
         let references: [AnnexProjectLinks.Reference] = ["first", "second"].map { .init(machine: $0, projectId: "copy") }
         var hosts = ["first", "second"].map { id in
@@ -55,7 +55,7 @@ import ClubhouseTransport
                                      projects: [.init(id: "copy", name: "Synthetic project", agents: [])])
             host.canControl = true
             host.projectLinks = .init(projectLinks: transition == .currentSingle ? [] : [.init(id: "original-link", projects: references)])
-            host.projectState = shared ? ["copy": .init()] : nil
+            host.projectState = ["copy": .init()]
             return host
         }
         store.apply(.hosts(hosts))
@@ -63,13 +63,9 @@ import ClubhouseTransport
         let group = try XCTUnwrap(store.projectEntry(containing: target))
         XCTAssertEqual(group.isLinked, transition != .currentSingle)
         let member = try XCTUnwrap(group.members.first { $0.id == target })
-        let suite = "project-menu-identity-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        let preferences = CompanionPreferences(defaults: defaults, systemDeviceName: "Tests")
-        defer { store.shutdown(); defaults.removePersistentDomain(forName: suite) }
-        let menu = CompanionSingleProjectStateMenuItems(store: store, preferences: preferences,
+        defer { store.shutdown() }
+        let menu = CompanionSingleProjectStateMenuItems(store: store,
             entry: .init(host: member.host, project: member.project), legacyLinkID: group.linkID)
-        let key = CompanionProjectOrdering.key(target)
         for index in hosts.indices {
             switch transition {
             case .unlink: hosts[index].projectLinks = .init(projectLinks: [])
@@ -77,24 +73,13 @@ import ClubhouseTransport
             case .migrate:
                 hosts[index].canControl = true
                 hosts[index].projectState = ["copy": .init(linked: true)]
-            case .currentSingle, .currentLegacy: break
+            case .currentSingle, .currentPerCopy: break
             }
         }
         store.apply(.hosts(hosts))
-        let permitsChange = transition == .currentSingle || transition == .currentLegacy
-        let expectedLocal = permitsChange && !shared ? 2 : 0
-        let expectedRemote = permitsChange && shared ? 2 : 0
-        var localChanges = 0
-        let remoteChanges = try await observeRemoteCallbacks(expectedCount: expectedRemote) { record in
-            menu.change(local: { localChanges += 1; preferences.togglePinned(key) }, remote: { record() })
-            menu.change(local: { localChanges += 1; preferences.markInactive(key) }, remote: { record() })
-        }
-        XCTAssertEqual(localChanges, expectedLocal, "\(transition), shared=\(shared)")
-        XCTAssertEqual(remoteChanges, expectedRemote, "\(transition), shared=\(shared)")
-        if !permitsChange {
-            XCTAssertTrue(preferences.pinnedProjects.isEmpty)
-            XCTAssertTrue(preferences.inactiveProjects.isEmpty)
-        }
+        let expected = transition == .currentSingle || transition == .currentPerCopy ? 1 : 0
+        let sent = try await observeRemoteCallbacks(expectedCount: expected) { record in menu.change { record() } }
+        XCTAssertEqual(sent, expected, "\(transition)")
     }
 
     func testProjectPageVisualMatrix() async throws {

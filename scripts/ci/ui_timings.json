@@ -286,7 +286,7 @@
    "testLight": [21.8, 6, 19.3, 21.8, 21.8, 0.0],
    "testUnsharedGroupShowsDisabledSharedControlsAndExplains": [19.2, 7, 17.7, 19.2, 20.0, 0.0],
    "testMocha": [16.2, 7, 15.9, 16.2, 16.5, 0.0],
-   "testOldHostDaysIdleMemberOffersMarkActiveWithoutAnExplicitInactiveMark": [22.7, 7, 20.2, 22.7, 23.2, 0.0],
+   "testIdleCopyOffersMarkActiveWithoutAnExplicitInactiveMark": [22.7, 7, 20.2, 22.7, 23.2, 0.0],
    "testPartiallyOfflineGroupCanPinThroughItsConnectedCopy": [27.5, 7, 26.9, 27.5, 29.3, 0.0]
   },
   "CompanionLinkedProjectUITests": {
@@ -416,7 +416,7 @@
    "testAllRequiresAnExplicitWakeMachineAndASelectedDesktopActsDirectly": [52.2, 44, 45.1, 52.2, 58.4, 0.0],
    "testAllTerminalChoosesOneMachineAndOpensOnlyItsShell": [32.8, 43, 28.0, 32.8, 35.1, 0.0],
    "testLinkedToolbarUnsharedGroupDisablesSharedChangesAndShowsConnectionHint": [21.4, 44, 18.7, 21.4, 26.8, 0.0],
-   "testLinkedToolbarOldHostsRetainPerCopyStateFallback": [44.1, 43, 40.9, 44.1, 47.5, 0.0],
+   "testLinkedToolbarWithoutSharedStateKeepsPerCopyState": [44.1, 43, 40.9, 44.1, 47.5, 0.0],
    "testLinkedToolbarUsesSharedPinAndInactiveEvenInASelectedDesktopScope": [36.7, 43, 33.2, 36.7, 37.8, 0.0],
    "testSingleProjectMenuKeepsPinInactiveAndReadOnlyInfo": [35.3, 100, 31.1, 35.3, 39.7, 0.0]
   },
@@ -496,7 +496,7 @@
    "testLatte": [29.1, 7, 28.3, 29.1, 30.3, 0.0],
    "testLight": [29.4, 9, 27.2, 29.4, 30.4, 0.0],
    "testMocha": [28.8, 8, 27.0, 28.8, 30.9, 0.0],
-   "testPhoneAndIdleSettingsKeepTheirSavedValuesAcrossNavigation": [29.9, 8, 26.7, 29.9, 35.6, 0.0]
+   "testPhoneNameKeepsItsSavedValueAcrossNavigation": [29.9, 8, 26.7, 29.9, 35.6, 0.0]
   },
   "CompanionSlashCommandUITests": {
    "testKeyboardMovesAndPicksAndADismissedWordStaysClosed": [120.1, 7, 117.6, 120.1, 131.3, 0.0],
@@ -790,9 +790,9 @@
   "CompanionProjectInfoReadTests/testOpenInfoSheetRejectsLateDefaultsAfterReconnectAndDisplaysFreshReply": {"n": 79, "p50": 6.19, "p75": 7.124},
   "CompanionProjectInfoReadTests/testUnknownAndUnsupportedProjectsOfferNoInfoReadAdmission": {"n": 79, "p50": 0.003, "p75": 0.004},
   "CompanionProjectInfoVisualTests/testProjectInfoVisualMatrix": {"n": 79, "p50": 3.79, "p75": 4.428},
-  "CompanionProjectPageVisualTests/testCapturedLegacyStateMenuDoesNotMutateAfterUnlinking": {"n": 79, "p50": 0.236, "p75": 0.245},
-  "CompanionProjectPageVisualTests/testCapturedLegacyStateMenuStillRefusesRelinkingAndMigration": {"n": 79, "p50": 0.439, "p75": 0.448},
-  "CompanionProjectPageVisualTests/testCurrentSingleAndLegacyStateMenusKeepTheirLocalOrSharedPolicy": {"n": 79, "p50": 0.235, "p75": 0.245},
+  "CompanionProjectPageVisualTests/testCapturedPerCopyStateMenuDoesNotMutateAfterUnlinking": {"n": 79, "p50": 0.236, "p75": 0.245},
+  "CompanionProjectPageVisualTests/testCapturedPerCopyStateMenuStillRefusesRelinkingAndMigration": {"n": 79, "p50": 0.439, "p75": 0.448},
+  "CompanionProjectPageVisualTests/testCurrentSingleAndPerCopyStateMenusSendTheirChange": {"n": 79, "p50": 0.235, "p75": 0.245},
   "CompanionProjectPageVisualTests/testMachineActionAvailabilityNeverTreatsASelectedOfflineDesktopAsOperable": {"n": 79, "p50": 0.002, "p75": 0.003},
   "CompanionProjectPageVisualTests/testProjectPageVisualMatrix": {"n": 79, "p50": 4.612, "p75": 5.368},
   "CompanionProjectPageVisualTests/testRemovingSelectedDesktopReconcilesToAllAndKeepsRemainingAgentsVisible": {"n": 79, "p50": 5.409, "p75": 6.284},

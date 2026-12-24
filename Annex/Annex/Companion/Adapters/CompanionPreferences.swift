@@ -18,10 +18,6 @@ import UIKit
         static let lastDispatcherHost = "companion.lastDispatcherHostID"
         static let lastHost = "companion.lastHostID"
         static let deviceName = "companion.deviceName"
-        static let pinnedProjects = "companion.pinnedProjects"
-        static let inactiveProjects = "companion.inactiveProjects"
-        static let projectActivity = "companion.projectActivity"
-        static let idleDays = "companion.idleDays"
         static let idleExpanded = "companion.idleExpanded"
         static let collapsedAgents = "companion.collapsedAgents"
         static let expandedFolds = "companion.expandedFolds"
@@ -80,16 +76,6 @@ import UIKit
     var lastDispatcherHostID: String? { didSet { if oldValue != lastDispatcherHostID { defaults.set(lastDispatcherHostID, forKey: Key.lastDispatcherHost) } } }
     /// What desktops call this phone, as typed. Starts as the system name and is saved once edited.
     var deviceName: String { didSet { defaults.set(deviceName, forKey: Key.deviceName) } }
-    /// Projects pinned to the top of Home, by `CompanionProjectEntry.orderKey`.
-    var pinnedProjects: [String] { didSet { defaults.set(pinnedProjects, forKey: Key.pinnedProjects) } }
-    /// Projects marked inactive here. They stay in the idle section until marked active.
-    var inactiveProjects: [String] { didSet { defaults.set(inactiveProjects, forKey: Key.inactiveProjects) } }
-    /// When a project was last marked active here, which counts as activity for the idle rule.
-    var projectActivity: [String: Date] {
-        didSet { defaults.set(projectActivity.mapValues(\.timeIntervalSince1970), forKey: Key.projectActivity) }
-    }
-    /// Days without activity before an unpinned project folds into "N idle projects"; 0 is never.
-    var idleDays: Int { didSet { defaults.set(idleDays, forKey: Key.idleDays) } }
     /// Whether the "N idle projects" section is open.
     var idleExpanded: Bool { didSet { defaults.set(idleExpanded, forKey: Key.idleExpanded) } }
 
@@ -135,14 +121,12 @@ import UIKit
         projectOrder = defaults.stringArray(forKey: Key.projectOrder) ?? []
         lastHostID = defaults.string(forKey: Key.lastHost)
         lastDispatcherHostID = (defaults.object(forKey: Key.lastDispatcherHost) as? String).flatMap { $0.isEmpty ? nil : $0 }
-        pinnedProjects = defaults.stringArray(forKey: Key.pinnedProjects) ?? []
-        inactiveProjects = defaults.stringArray(forKey: Key.inactiveProjects) ?? []
-        projectActivity = ((defaults.dictionary(forKey: Key.projectActivity) as? [String: Double]) ?? [:]).mapValues(Date.init(timeIntervalSince1970:))
-        idleDays = (defaults.object(forKey: Key.idleDays) as? Int) ?? CompanionIdleRule.defaultDays
         idleExpanded = defaults.bool(forKey: Key.idleExpanded)
         collapsedAgentKeys = Set(defaults.stringArray(forKey: Key.collapsedAgents) ?? [])
         expandedFolds = Set(defaults.stringArray(forKey: Key.expandedFolds) ?? [])
-        defaults.removeObject(forKey: "companion.startScreen")
+        // Pins, idle projects and finished runs are the desktop's now.
+        for key in ["companion.startScreen", "companion.pinnedProjects", "companion.inactiveProjects", "companion.projectActivity",
+                    "companion.idleDays", "clubhouse.companion.finished.v1"] { defaults.removeObject(forKey: key) }
         defaults.removeObject(forKey: "companion.htmlRemoteGrants.v1") // Remote-content permissions that no build could use.
         if defaults.string(forKey: Key.lastTab) == "agents" { defaults.set(lastTab.rawValue, forKey: Key.lastTab) }
     }
@@ -169,26 +153,6 @@ import UIKit
     func setProjectOrder(_ visible: [String]) {
         let hidden = projectOrder.filter { !visible.contains($0) }
         projectOrder = visible + hidden
-    }
-
-    var idleRule: CompanionIdleRule { .init(days: idleDays, pinned: Set(pinnedProjects), inactive: Set(inactiveProjects)) }
-
-    func isPinned(_ key: String) -> Bool { pinnedProjects.contains(key) }
-
-    func togglePinned(_ key: String) {
-        if isPinned(key) { pinnedProjects.removeAll { $0 == key } } else { pinnedProjects.append(key) }
-    }
-
-    /// Folds a project into the idle section now, until it is marked active. Pinned projects can't be (unpin first).
-    func markInactive(_ key: String) {
-        guard !isPinned(key), !inactiveProjects.contains(key) else { return }
-        inactiveProjects.append(key)
-    }
-
-    /// Brings a project out of the idle section: clears a mark, and counts as activity now.
-    func markActive(_ key: String, at date: Date = Date()) {
-        inactiveProjects.removeAll { $0 == key }
-        projectActivity[key] = date
     }
 
     func refreshAppearanceCache() {

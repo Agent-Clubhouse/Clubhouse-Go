@@ -218,13 +218,13 @@ private actor LiveTestTransport: AnnexTransporting {
             if let list { payload["finishedQuickAgents"] = .object(["project": .array(list)]) }
             return .message(.init(type: "snapshot", payload: .object(payload)))
         }
-        // Not migrated yet: the field is absent, so the phone keeps its own list.
+        // Not migrated yet: the field is absent.
         await transport.emit(snapshot(nil))
         try await waitUntil { store.hosts.first?.canControl == true && store.hosts.first?.projects.isEmpty == false }
-        #expect(!store.sharesFinished(project))
+        #expect(store.hosts.first?.finishedQuickAgents == nil)
 
         await transport.emit(snapshot([entry("q2", at: 1_800_000_060_000), entry("q1", at: 1_800_000_000_000)]))
-        try await waitUntil { store.sharesFinished(project) }
+        try await waitUntil { store.hosts.first?.finishedQuickAgents != nil }
         #expect(store.finished(in: project).map(\.target.agentID) == ["q2", "q1"])
 
         await transport.setNextResult(.object(["projectId": .string("project"), "finishedQuickAgents": .array([entry("q1", at: 1_800_000_000_000)])]))
