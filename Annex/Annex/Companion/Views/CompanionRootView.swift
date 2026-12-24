@@ -856,17 +856,8 @@ struct CompanionHomeView: View {
     @State private var desktopSelection: CompanionDesktopSelection = .all
     @State private var expandedOfflineHosts: Set<String> = []
     @State private var observedConnectedAt: [String: Date] = [:]
-    private struct ProjectAction: Identifiable {
-        let project: CompanionProjectTarget
-        let selection: CompanionDesktopSelection
-        let action: CompanionProjectMachineAction
-        var id: CompanionProjectTarget { project }
-    }
     @State private var infoProject: CompanionProjectTarget?
-    @State private var choosingProjectAction: ProjectAction?
-    @State private var pendingProjectChoice: (CompanionProjectMachineAction, CompanionProjectTarget)?
-    @State private var wakingProject: CompanionProjectTarget?
-    @State private var pendingProjectWake: (target: CompanionTarget, message: String, choice: CompanionWakeChoice)?
+    @State private var projectActions = CompanionProjectActionFlow()
     @State private var finishedActionError: String?
     /// Recent peers keep their order for the entire Home tab session, including pushed routes.
     @State private var hold: CompanionListHold?
@@ -992,16 +983,7 @@ struct CompanionHomeView: View {
         .sheet(item: $infoProject) { target in
             CompanionProjectInfoSheet(store: store, project: target)
         }
-        .sheet(item: $choosingProjectAction, onDismiss: completeProjectChoice) { launch in
-            CompanionProjectMachineChooser(store: store, project: launch.project, selection: launch.selection,
-                                           action: launch.action, screen: .home) { target in
-                pendingProjectChoice = (launch.action, target)
-                choosingProjectAction = nil
-            }
-        }
-        .sheet(item: $wakingProject, onDismiss: completeProjectWake) { target in
-            CompanionWakeSheet(store: store, project: target) { pendingProjectWake = ($0, $1, $2) }
-        }
+        .modifier(CompanionProjectActionSheets(store: store, flow: $projectActions, screen: .home))
     }
 
     private var visibleContent: some View {
@@ -1673,34 +1655,8 @@ struct CompanionHomeView: View {
         return menu
     }
 
-    private func beginProjectAction(_ action: CompanionProjectMachineAction, entry rendered: CompanionProjectEntry) {
-        guard let entry = store.resolveProjectActionEntry(containing: rendered.id, expectedLinkID: rendered.linkID,
-                                                         hostID: desktopSelection.hostID),
-              entry.members.contains(where: { action.isAvailable($0, store: store, terminal: terminal) }) else { return }
-        if entry.isLinked {
-            choosingProjectAction = .init(project: entry.id, selection: desktopSelection, action: action)
-        } else if let target = entry.members.first?.id { performProjectAction(action, on: target) }
-    }
-
-    private func completeProjectChoice() {
-        guard let (action, target) = pendingProjectChoice else { return }
-        pendingProjectChoice = nil
-        performProjectAction(action, on: target)
-    }
-
-    private func performProjectAction(_ action: CompanionProjectMachineAction, on target: CompanionProjectTarget) {
-        guard let member = store.projectEntry(containing: target)?.members.first(where: { $0.id == target }),
-              action.isAvailable(member, store: store, terminal: terminal) else { return }
-        switch action {
-        case .terminal: terminal?.open(.project(target))
-        case .wake: wakingProject = target
-        }
-    }
-
-    private func completeProjectWake() {
-        guard let wake = pendingProjectWake else { return }
-        pendingProjectWake = nil
-        Task { await store.wake(wake.target, message: wake.message, choice: wake.choice) }
+    private func beginProjectAction(_ action: CompanionProjectMachineAction, entry: CompanionProjectEntry) {
+        projectActions.begin(action, entry: entry, selection: desktopSelection, store: store, terminal: terminal)
     }
 
     private func projectMenuItems(_ group: CompanionProjectGroup, expectedLinkID: String? = nil) -> some View {

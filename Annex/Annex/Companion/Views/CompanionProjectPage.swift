@@ -10,10 +10,7 @@ struct CompanionProjectPage: View {
     @State private var hold: [CompanionTarget]?
     @State private var desktop: CompanionDesktopSelection
     @State private var showingInfo = false
-    @State private var choosingMachine: CompanionProjectMachineAction?
-    @State private var pendingChoice: (CompanionProjectMachineAction, CompanionProjectTarget)?
-    @State private var wakingProject: CompanionProjectTarget?
-    @State private var pendingWake: (target: CompanionTarget, message: String, choice: CompanionWakeChoice)?
+    @State private var actions = CompanionProjectActionFlow()
     @State private var finishedActionError: String?
     @Environment(\.companionPalette) private var palette
     @Environment(\.companionTerminal) private var terminal
@@ -66,15 +63,7 @@ struct CompanionProjectPage: View {
             }
         }
         .sheet(isPresented: $showingInfo) { CompanionProjectInfoSheet(store: store, project: project) }
-        .sheet(item: $choosingMachine, onDismiss: completeMachineChoice) { action in
-            CompanionProjectMachineChooser(store: store, project: project, selection: desktop, action: action) { target in
-                pendingChoice = (action, target)
-                choosingMachine = nil
-            }
-        }
-        .sheet(item: $wakingProject, onDismiss: completeWake) { project in
-            CompanionWakeSheet(store: store, project: project) { pendingWake = ($0, $1, $2) }
-        }
+        .modifier(CompanionProjectActionSheets(store: store, flow: $actions, screen: .project))
         .onChange(of: desktop) { _, _ in hold = nil }
         .companionTelemetryScreen(.project)
     }
@@ -193,34 +182,8 @@ struct CompanionProjectPage: View {
         }
     }
 
-    private func begin(_ action: CompanionProjectMachineAction, entry rendered: CompanionProjectEntry) {
-        guard let entry = store.resolveProjectActionEntry(containing: rendered.id, expectedLinkID: rendered.linkID),
-              scopedMembers(entry).contains(where: { action.isAvailable($0, store: store, terminal: terminal) }) else { return }
-        let members = scopedMembers(entry)
-        if entry.isLinked && (desktop == .all || members.count > 1) { choosingMachine = action }
-        else if let target = members.first?.id { perform(action, on: target) }
-    }
-
-    private func completeMachineChoice() {
-        guard let (action, target) = pendingChoice else { return }
-        pendingChoice = nil
-        perform(action, on: target)
-    }
-
-    private func perform(_ action: CompanionProjectMachineAction, on target: CompanionProjectTarget) {
-        guard let member = store.projectEntry(containing: target)?.members.first(where: { $0.id == target }),
-              action.isAvailable(member, store: store, terminal: terminal) else { return }
-        switch action {
-        case .terminal: terminal?.open(.project(target))
-        case .wake: wakingProject = target
-        }
-    }
-
-    private func completeWake() {
-        guard let wake = pendingWake else { return }
-        pendingWake = nil
-        // Open the conversation only after the Wake sheet is fully dismissed (the existing iOS focus fix).
-        Task { await store.wake(wake.target, message: wake.message, choice: wake.choice) }
+    private func begin(_ action: CompanionProjectMachineAction, entry: CompanionProjectEntry) {
+        actions.begin(action, entry: entry, selection: desktop, store: store, terminal: terminal)
     }
 
     private func dismissFinished(_ run: CompanionFinishedRun) {
@@ -393,6 +356,71 @@ enum CompanionProjectMachineAction: String, Identifiable {
         case .terminal: return terminal?.availability(.project(member.id)).isAvailable == true
         case .wake: return !store.sleepingAgents(in: member.id).isEmpty
         }
+    }
+}
+
+/// Opens a project's terminal or its Wake sheet, asking which computer first when several in `selection` have it.
+/// Home and the project page each keep one, and present it with `CompanionProjectActionSheets`.
+struct CompanionProjectActionFlow {
+    struct Question: Identifiable {
+        let project: CompanionProjectTarget
+        let selection: CompanionDesktopSelection
+        let action: CompanionProjectMachineAction
+        var id: CompanionProjectTarget { project }
+    }
+    fileprivate var question: Question?
+    fileprivate var answer: (action: CompanionProjectMachineAction, project: CompanionProjectTarget)?
+    fileprivate var wakingProject: CompanionProjectTarget?
+    fileprivate var wake: (target: CompanionTarget, message: String, choice: CompanionWakeChoice)?
+
+    /// `rendered` may be out of date, so the project is looked up again before anything opens.
+    @MainActor mutating func begin(_ action: CompanionProjectMachineAction, entry rendered: CompanionProjectEntry,
+                                   selection: CompanionDesktopSelection, store: CompanionStore, terminal: CompanionTerminalAction?) {
+        guard let entry = store.resolveProjectActionEntry(containing: rendered.id, expectedLinkID: rendered.linkID, hostID: selection.hostID),
+              entry.members.contains(where: { action.isAvailable($0, store: store, terminal: terminal) }) else { return }
+        if entry.isLinked { question = .init(project: entry.id, selection: selection, action: action) }
+        else if let target = entry.members.first?.id { perform(action, on: target, store: store, terminal: terminal) }
+    }
+
+    @MainActor fileprivate mutating func perform(_ action: CompanionProjectMachineAction, on target: CompanionProjectTarget,
+                                                 store: CompanionStore, terminal: CompanionTerminalAction?) {
+        guard let member = store.projectEntry(containing: target)?.members.first(where: { $0.id == target }),
+              action.isAvailable(member, store: store, terminal: terminal) else { return }
+        switch action {
+        case .terminal: terminal?.open(.project(target))
+        case .wake: wakingProject = target
+        }
+    }
+}
+
+/// The flow's two sheets. Each result waits until its sheet is fully dismissed: iOS loses the keyboard focus of
+/// whatever opens before that.
+struct CompanionProjectActionSheets: ViewModifier {
+    let store: CompanionStore
+    @Binding var flow: CompanionProjectActionFlow
+    let screen: AnnexUIAction.Screen
+    @Environment(\.companionTerminal) private var terminal
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(item: $flow.question) {
+                guard let answer = flow.answer else { return }
+                flow.answer = nil
+                flow.perform(answer.action, on: answer.project, store: store, terminal: terminal)
+            } content: { question in
+                CompanionProjectMachineChooser(store: store, project: question.project, selection: question.selection,
+                                               action: question.action, screen: screen) { target in
+                    flow.answer = (question.action, target)
+                    flow.question = nil
+                }
+            }
+            .sheet(item: $flow.wakingProject) {
+                guard let wake = flow.wake else { return }
+                flow.wake = nil
+                Task { await store.wake(wake.target, message: wake.message, choice: wake.choice) }
+            } content: { project in
+                CompanionWakeSheet(store: store, project: project) { flow.wake = ($0, $1, $2) }
+            }
     }
 }
 
