@@ -25,7 +25,8 @@ import common  # noqa: E402
 import results  # noqa: E402
 
 PROJECT, SCHEME = "Annex/Annex.xcodeproj", "ClubhouseGo"
-XCODE_FLAGS = ["CODE_SIGNING_ALLOWED=NO", "ASSETCATALOG_COMPILER_SKIP_MIGRATION_CHECK=YES", "-quiet"]
+XCODE_FLAGS = ["CODE_SIGNING_ALLOWED=NO", "ASSETCATALOG_COMPILER_SKIP_MIGRATION_CHECK=YES",
+               "COMPILER_INDEX_STORE_ENABLE=NO", "-quiet"]
 BUILD_TIMEOUT, TEST_TIMEOUT, SWIFT_TIMEOUT = 30 * 60, 25 * 60, 20 * 60
 
 
@@ -117,7 +118,7 @@ def swift_keys(src, keys):
     names = [k.split(":", 1)[1] for k in keys if common.kind_of(k) == "swift"]
     if names:
         pattern = "|".join(re.escape(n) for n in names)
-        code, output = run(["swift", "test", "--filter", pattern], src, SWIFT_TIMEOUT)
+        code, output = run(["swift", "test", "--disable-index-store", "--filter", pattern], src, SWIFT_TIMEOUT)
         failing = results.swift_failures(output) if code is not None else {}
         for name in names:
             key = f"swift:{name}"
@@ -126,8 +127,9 @@ def swift_keys(src, keys):
             out[key] = "error" if code is None or not ran else ("fail" if key in failing or (code != 0 and not failing) else "pass")
     lane_commands = {
         "lane:vendor-check": [["scripts/verify-framebriar-vendor.sh"]],
-        "lane:swift-test": [["swift", "test"]],
-        "lane:coverage-ratchet": [["swift", "test", "--enable-code-coverage"], ["scripts/coverage.sh", "--skip-tests", "--check"]],
+        "lane:swift-test": [["swift", "test", "--disable-index-store"]],
+        "lane:coverage-ratchet": [["swift", "test", "--enable-code-coverage", "--disable-index-store"],
+                                   ["scripts/coverage.sh", "--skip-tests", "--check"]],
     }
     for key, commands in lane_commands.items():
         if key not in keys:
