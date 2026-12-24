@@ -225,7 +225,7 @@ final class FeedbackTriggersUITests: ReliableUITestCase {
             let renewal = app.buttons["feedback-enrollment"]
             try revealFeedbackRow(renewal, in: app, title: "Feedback options")
             XCTAssertTrue(renewal.isHittable)
-            XCTAssertGreaterThanOrEqual(renewal.frame.height, 44)
+            assertMinimumTarget(renewal, "Feedback enrollment")
             renewal.tap()
             XCTAssertTrue(app.navigationBars["Feedback enrollment"].waitForExistence(timeout: 5))
             if wholePath {
