@@ -45,18 +45,6 @@ nonisolated struct CompanionSessionFacts: Sendable, Equatable {
     var levelNames: [String: String] = [:]
     /// The MCP servers the CLI loaded. Nil when the runtime doesn't report them.
     var mcpServers: [CompanionMCPServer]?
-
-    /// The desktop's names for its five permission levels (`PERMISSION_LEVEL_LABELS`).
-    static func levelLabel(_ level: String) -> String {
-        switch level {
-        case "plan": "Plan"
-        case "ask": "Ask first"
-        case "auto_edit": "Auto-accept edits"
-        case "auto": "Auto"
-        case "full_access": "Full access"
-        default: level
-        }
-    }
 }
 
 /// The branch against main, as the Changes card's one line. Counts only: the desktop never sends file names here.
@@ -143,7 +131,7 @@ struct CompanionAgentDetails: Equatable {
         } else if let saved = agent.access {
             access = liveLevel.map { $0 != saved ? "\($0.label) now, starts at \(saved.label)" : $0.label } ?? saved.label
         } else {
-            access = Self.access(level: liveLevel?.rawValue, levelNames: session?.levelNames ?? [:], permissions: settings.flatMap { $0.options.orchestrator(orchestrator)?.permissions })
+            access = Self.access(level: liveLevel, levelNames: session?.levelNames ?? [:], permissions: settings.flatMap { $0.options.orchestrator(orchestrator)?.permissions })
         }
         autoSleep = settings.map { $0.idleSleepApplies ? $0.autoSleepSummary : "Doesn't sleep in a terminal" }
         branch = workspace?.branch ?? agent.branch
@@ -154,10 +142,10 @@ struct CompanionAgentDetails: Equatable {
         hasWorkspace = workspace != nil
     }
 
-    /// The exact live Access level when known; unknown values do not imply a level.
+    /// The live Access level when known, by the provider's own name for it if it has one.
     /// `permissions` is whether the CLI takes Clubhouse's levels; nil when the phone doesn't know.
-    static func access(level: String?, levelNames: [String: String], permissions: Bool?) -> String? {
-        if let level { return levelNames[level] ?? CompanionSessionFacts.levelLabel(level) }
+    static func access(level: CompanionPermissionLevel?, levelNames: [String: String], permissions: Bool?) -> String? {
+        if let level { return levelNames[level.rawValue] ?? level.label }
         if permissions == false { return "Set by the CLI" }
         return nil
     }
