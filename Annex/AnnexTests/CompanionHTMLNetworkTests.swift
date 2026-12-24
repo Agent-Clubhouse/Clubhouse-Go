@@ -26,14 +26,6 @@ import Network
         view = nil
     }
 
-    private func eventually(_ predicate: () -> Bool, timeout: TimeInterval = 3) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if predicate() { return true }
-            try? await Task.sleep(for: .milliseconds(25))
-        }
-        return predicate()
-    }
     private func probes(_ trap: CompanionHTMLNetworkTrap) -> String {
         """
         <h1>Synthetic native network probe</h1><script>
@@ -132,7 +124,7 @@ import Network
         let positiveBudget: TimeInterval = 15
         let warmupStart = Date()
         try await ruleProbe("<script>fetch('\(control.http)/warmup').catch(()=>{});</script>", applyingRules: false)
-        let warmed = await eventually({ control.snapshot.paths.contains("/warmup") && self.view?.isLoading == false }, timeout: positiveBudget)
+        let warmed = await eventually(timeout: .seconds(positiveBudget)) { control.snapshot.paths.contains("/warmup") && self.view?.isLoading == false }
         recordPositiveControl(control, phase: "warmup", elapsed: Date().timeIntervalSince(warmupStart))
         guard warmed else {
             XCTFail("WebKit native warm-up is inconclusive; observed paths: \(control.snapshot.paths.sorted()). No denial claim is allowed.")
@@ -143,7 +135,7 @@ import Network
         let url = URL(string: "\(CompanionHTMLPreviewPolicy.scheme)://\(UUID().uuidString)/document")!
         try await loadRuleProbe(probes(control), url: url, view: positiveView, coordinator: positiveCoordinator)
         let expected = Set(["/fetch", "/xhr", "/image", "/font", "/socket"])
-        let reached = await eventually({ Set(control.snapshot.paths).isSuperset(of: expected) }, timeout: positiveBudget)
+        let reached = await eventually(timeout: .seconds(positiveBudget)) { Set(control.snapshot.paths).isSuperset(of: expected) }
         recordPositiveControl(control, phase: "five-route control", elapsed: Date().timeIntervalSince(positiveStart))
         XCTAssertTrue(reached, "WebKit positive control did not reach every native trap; blocking proof is inconclusive. Missing: \(expected.subtracting(control.snapshot.paths).sorted()); observed: \(control.snapshot.paths.sorted())")
         guard reached else { return }

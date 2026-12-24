@@ -524,11 +524,6 @@ import Observation
     func conversation(for target: CompanionTarget) -> CompanionConversation { conversationState(for: target).snapshot }
     func transcriptConversation(for target: CompanionTarget) -> CompanionConversation { conversationState(for: target).transcriptSnapshot }
     func liveConversationRevision(for target: CompanionTarget) -> UInt64 { conversationState(for: target).liveRevision }
-    #if DEBUG
-    func setStructuralStreamingBypassDisabled(_ disabled: Bool, for target: CompanionTarget) {
-        conversationState(for: target).setStructuralStreamingBypassDisabled(disabled)
-    }
-    #endif
     func canOperate(_ target: CompanionTarget) -> Bool {
         !isShutDown && !dispatcherRecoveryUnknown.contains(target) && !hasPendingExecutionPolicyUpdate(target) && settingsMutationOwners[target] == nil && !sleepRequests.contains(target) && !hasPendingProviderAction(target) && hostMetadata(for: target)?.connection.canOperate == true && !conversationDecisions(for: target).requiresResync && !conversationDecisions(for: target).isLoading
     }
@@ -2804,7 +2799,8 @@ import Observation
     }
     private func changeProjectState(_ project: CompanionProjectTarget, to change: (CompanionProjectState) -> CompanionProjectState,
                                     send: (String) async throws -> CompanionProjectState) async {
-        guard let current = sharedProjectState(project) else { return }
+        // One change at a time, as for a linked group: overlapping answers could undo a newer change.
+        guard let current = sharedProjectState(project), pendingProjectStates[project] == nil else { return }
         guard host(for: .init(hostID: project.hostID, projectID: project.projectID, agentID: ""))?.connection.canOperate == true else {
             notices[.projectState] = "Reconnect to your computer to change this project."
             return
@@ -3178,7 +3174,7 @@ import Observation
         notices.removeAll { key, _ in
             switch key {
             case .operation(let target): target.hostID == hostID
-            case .dispatcher(let host), .appUpdate(let host), .appUpdateCheck(let host): host == hostID
+            case .dispatcher(let host), .dispatcherReset(let host), .appUpdate(let host), .appUpdateCheck(let host): host == hostID
             case .helperAnswer(let slot), .grantAnswer(let slot): isThisHost(slot)
             default: false
             }
@@ -3197,6 +3193,14 @@ import Observation
         retiredSleepConfirmations = keeping(retiredSleepConfirmations)
         dispatcherRecoveryPreparing = keeping(dispatcherRecoveryPreparing)
         dispatcherRecoveryUnknown = keeping(dispatcherRecoveryUnknown)
+        // An unanswered start or create holds its prompt, and would block starting one on every other computer.
+        if uncertainSpawnRequest?.project.hostID == hostID { acknowledgeReviewedSpawn() }
+        if uncertainCreateRequest?.project.hostID == hostID { acknowledgeReviewedCreate() }
+        // Reviewed requests hold the command they were about.
+        fullReviews = keeping(fullReviews)
+        fetchedReviews = keeping(fetchedReviews)
+        removeFullReviewNotices { $0.hostID == hostID }
+        transcriptExpansions = transcriptExpansions.filter { $0.key.target.hostID != hostID }
         helperRequestsInFlight = helperRequestsInFlight.filter { !isThisHost($0) }
         consumedHelperRequests = consumedHelperRequests.filter { !isThisHost($0) }
         grantRequestsInFlight = grantRequestsInFlight.filter { !isThisHost($0) }

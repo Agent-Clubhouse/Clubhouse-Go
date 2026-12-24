@@ -20,6 +20,7 @@ nonisolated enum CompanionSessionHistorySupport: String, Sendable, Equatable { c
 extension CompanionAgent {
     var nativeSessionHistoryUnavailable: Bool {
         if let sessionHistory { return sessionHistory == .unsupported }
+        // The desktop doesn't send `sessionHistory` for quick agents.
         return orchestrator == "antigravity-cli"
     }
     var nativeSessionHistoryMessage: String? {

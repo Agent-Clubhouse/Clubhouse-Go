@@ -365,7 +365,8 @@ struct CompanionSingleProjectStateMenuItems: View {
                 }
             }
         }
-        .disabled(state == nil || !entry.host.connection.canOperate)
+        .disabled(state == nil || !entry.host.connection.canOperate
+            || capturedDisplay == nil && store.pendingProjectStates[entry.id] != nil)
     }
 
     func change(_ send: @escaping () async -> Void) {

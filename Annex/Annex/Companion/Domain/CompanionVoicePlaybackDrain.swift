@@ -77,8 +77,6 @@ import ClubhouseTransport
     let monitorInterval: Duration
     let lookBack: Duration
     #if DEBUG
-    /// Negative-control seam: skips the audio-heard gate so tests can prove they fail if drain fires before audio is heard.
-    var bypassAudioHeardGateForTesting = false
     /// Whether the live playback-drain monitor task is currently active (clears when stopped or exited).
     var isMonitoringForTesting: Bool { !monitorBox.isIdle }
     /// Whether the armed goodbye drain-poll task is currently active (clears after `onDrain` completes).
@@ -135,12 +133,7 @@ import ClubhouseTransport
         let current = generation
         armedSessionID = sessionID
         // A goodbye heard just before (or as) the event arrived counts; the quiet window starts at arming either way.
-        let heardBefore = lastAudibleAt.map { self.clock.monotonicNow() - $0 <= Self.seconds(lookBack) + 1e-6 } ?? false
-        #if DEBUG
-        audioHeard = bypassAudioHeardGateForTesting || heardBefore
-        #else
-        audioHeard = heardBefore
-        #endif
+        audioHeard = lastAudibleAt.map { self.clock.monotonicNow() - $0 <= Self.seconds(lookBack) + 1e-6 } ?? false
         quietSince = nil
         deltaCount = 0
 

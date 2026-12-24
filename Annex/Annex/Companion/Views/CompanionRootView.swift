@@ -7,7 +7,6 @@ struct CompanionRootView: View {
     @Environment(\.companionVoiceReturn) private var voiceReturn
     #if DEBUG
     @Environment(\.companionLayoutProbe) private var layoutProbe
-    @Environment(\.companionContentPreviewUsesLocalPresentation) private var contentPreviewUsesLocalPresentation
     @Environment(\.companionContentPresenterProbe) private var contentPresenterProbe
     @Environment(\.companionMediaLoadProbe) private var mediaLoadProbe
     #endif
@@ -335,18 +334,10 @@ struct CompanionRootView: View {
         let reviewBinding = $review
         let terminalBinding = $terminal
         let contentPreviewBinding = $contentPreview
-        let usesRootContentPreview: Bool = {
-            #if DEBUG
-            return !contentPreviewUsesLocalPresentation
-            #else
-            return true
-            #endif
-        }()
         let bridge = rootActionBridgeLifetime.value
         bridge.update(
             store: store,
             preferences: preferences,
-            usesRootContentPreview: usesRootContentPreview,
             openAgent: { target in
                 var current = navigationBinding.wrappedValue
                 current.open(target, hosts: store.hosts, projects: store.projectEntries)
@@ -403,13 +394,6 @@ struct CompanionRootView: View {
     }
 
     private func makeDispatcherHostedSnapshot() -> CompanionDispatcherHostedSnapshot {
-        let usesLocalPreview: Bool = {
-            #if DEBUG
-            return contentPreviewUsesLocalPresentation
-            #else
-            return false
-            #endif
-        }()
         let probeMask: UInt64 = {
             #if DEBUG
             var mask: UInt64 = 0
@@ -438,7 +422,6 @@ struct CompanionRootView: View {
                                                metadata: navigation.dispatcherHostID.flatMap { store.hostMetadata(forHostID: $0) }),
             helperLabels: store.helperRoutingLabelsByHost,
             dispatcherTitle: navigation.dispatcherTitle(metadata: navigation.dispatcherHostID.flatMap { store.hostMetadata(forHostID: $0) }),
-            usesLocalContentPreview: usesLocalPreview,
             voiceReturnKey: voiceReturn.map { .init(voiceID: ObjectIdentifier($0.voice), callID: $0.callID, presentationID: $0.presentationID, name: $0.name) },
             debugProbeIdentity: probeMask
         )
@@ -1741,7 +1724,7 @@ struct CompanionHomeView: View {
                 }
             }
         }
-        .disabled(renderState(project) == nil)
+        .disabled(renderState(project) == nil || display == nil && store.pendingProjectStates[project] != nil)
     }
 }
 

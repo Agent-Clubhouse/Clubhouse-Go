@@ -753,7 +753,6 @@
   "CompanionHomeVisibilityTests/testMountedAgentMenuMissingEnvironmentHidesItemsAfterPositiveControl": {"n": 79, "p50": 11.375, "p75": 13.661},
   "CompanionHomeVisibilityTests/testMountedFrozenAgentMenuRendersCapturedItemsAfterLiveAuthorityChanges": {"n": 79, "p50": 17.575, "p75": 19.627},
   "CompanionHomeVisibilityTests/testMountedLiveAgentMenuRendersAvailabilityChanges": {"n": 79, "p50": 16.174, "p75": 18.902},
-  "CompanionHomeVisibilityTests/testPushedHomeKeepsLayoutStableAcross100RenderedChunksWithinSnapshotBudgetAndReturnsFresh": {"n": 79, "p50": 17.101, "p75": 18.754},
   "CompanionHomeVisibilityTests/testPushedHomeRouteFreezesAllRowsDuring100RenderedChunksAndPopKeepsTheSession": {"n": 79, "p50": 17.317, "p75": 19.629},
   "CompanionHomeVisibilityTests/testRecentOrderStaysWhileVisibleThenRefreshesOnReturn": {"n": 79, "p50": 8.298, "p75": 9.295},
   "CompanionHomeVisibilityTests/testSortScopeAndPinIdleChangesResetOrMoveOnlyTheirIntendedSections": {"n": 79, "p50": 7.988, "p75": 9.032},

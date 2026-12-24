@@ -153,7 +153,7 @@ extension CompanionIconRefsTests {
         await store.setReferences([key], for: "host"); await replies.set(await replies.response, held: true)
         await store.setFetcher(for: "host") { _, _ in await replies.fetch() }
         let task = Task { await store.image(for: key, points: 32) }
-        for _ in 0..<1000 { if await replies.gate != nil { break }; try await Task.sleep(for: .milliseconds(1)) }
+        try await waitUntil { await replies.gate != nil }
         await store.setReferences([], for: "host"); await replies.release()
         #expect(await task.value == nil)
         #expect(await store.image(for: key, points: 32) == nil)
@@ -246,7 +246,7 @@ extension CompanionIconRefsTests {
         await replies.set(await replies.response, held: true)
         await store.setFetcher(for: "route") { _, _ in await replies.fetch() }
         let task = Task { await store.image(for: key, points: 32) }
-        for _ in 0..<1000 { if await replies.gate != nil { break }; try await Task.sleep(for: .milliseconds(1)) }
+        try await waitUntil { await replies.gate != nil }
         #expect(await store.insert(body, for: key))
         await replies.release()
         #expect(await task.value != nil)

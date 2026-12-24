@@ -382,9 +382,6 @@ import Testing
             Harness.chatEvent("s2", sequence: 2, type: "agent_message", data: ["messageId": .string("retried"), "text": .string("Fresh s2")])
         ])
         await h.transport.setRead("chat", fresh)
-        // The new session's start also reads its starting model in the background. Unanswered, that read fails and asks
-        // for a host resync whenever it finishes before the reread begins.
-        await h.transport.setRead("chatHistory", fresh)
         let load = Task { await h.store.load(h.target, force: true) }
         try await h.waitUntil { await h.transport.isReadPaused("chat") }
         await h.transport.emit(.message(.init(type: "chat:event", payload: .object([

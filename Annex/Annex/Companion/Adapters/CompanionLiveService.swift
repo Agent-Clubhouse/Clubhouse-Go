@@ -579,19 +579,19 @@ import ClubhouseTransport
                     projection = current
                     base = chatBases[target]
                 }
+                if chatBreaks[target.hostID] != chatBreak { projection.controls.awaitingStartModel = false }
                 // Live events received while HTTP was in flight are applied after its snapshot.
                 let buffered = takeBufferedChat(for: target)
                 var needsRefresh = false
-                var startedDuringRead = false
                 var installedOrder = projectionOrder[target.hostID, default: .init()]
                 var appliedHostSequence = observedBeforeRead
                 installedOrder.installHistory(projection.sessionID, target: target, observedBeforeRead: observedBeforeRead)
                 for (event, hostSequence) in buffered {
                     if event["sessionId"]?.string == projection.sessionID {
-                        let previousStart = projection.sessionStartSequence
                         projection.allowsHistoricalQueueInference = false
                         projection.apply(event)
-                        if projection.sessionStartSequence != previousStart { startedDuringRead = true }
+                        // A start in the buffer waits for its model again, but the missed event may have named it.
+                        if chatBreaks[target.hostID] != chatBreak { projection.controls.awaitingStartModel = false }
                         if let hostSequence {
                             appliedHostSequence = appliedHostSequence.map { max($0, hostSequence) } ?? hostSequence
                         }
@@ -616,14 +616,16 @@ import ClubhouseTransport
                 emitHosts()
                 // Whether it can be woken isn't part of what the desktop compares.
                 if isReadOnly, snapshot == nil { Task { [weak self] in await self?.refreshWakePermission(for: target) } }
-                if startedDuringRead { scheduleStartModelRefresh(for: target, projection: projection) }
                 return .init(items: projection.items, hasEarlierMessages: hasEarlierMessages, lastSequence: projection.lastSequence, sessionID: projection.sessionID,
                              contentRoots: contentRoots,
                              capabilities: availableCapabilities(projection.capabilities, target: target))
             } catch {
                 guard historyGenerations[target] == generation, projectionOrder[target.hostID]?.token == hostToken else { throw CancellationError() }
                 let pending = takeBufferedChat(for: target)
-                for (event, hostSequence) in pending { project(event, target: target, hostSequence: hostSequence) }
+                for (event, hostSequence) in pending {
+                    project(event, target: target, hostSequence: hostSequence)
+                    if chatBreaks[target.hostID] != chatBreak { projections[target]?.controls.awaitingStartModel = false }
+                }
                 if error is CompanionHistoryReadChanged { throw error }
                 // Kept apart so the store can read once more; its text is the generic one shown today.
                 if case .rejected(409, "chat_read_changed", _)? = error as? AnnexTransportError {
@@ -2322,18 +2324,19 @@ import ClubhouseTransport
     /// Events of this chat were missed, so whatever follows isn't continuous with what it shows now.
     private func breakChat(_ target: CompanionTarget) {
         chatBreaks[target.hostID] = UUID()
+        projections[target]?.controls.awaitingStartModel = false
         guard chatBases[target] != nil, chatBases[target]?.beforeBreak == nil else { return }
         chatBases[target]?.beforeBreak = projections[target]
     }
     private func breakChats(hostID: String) {
         chatBreaks[hostID] = UUID()
-        for target in Array(chatBases.keys) where target.hostID == hostID { breakChat(target) }
+        for target in Array(projections.keys) where target.hostID == hostID { breakChat(target) }
     }
 
     /// A replay with skips doesn't say whose events are missing, so no chat can continue: each is read whole again, open
     /// ones as soon as the host is back.
     private func rereadChats(hostID: String) {
-        chatBreaks[hostID] = UUID()
+        breakChats(hostID: hostID)
         chatBases = chatBases.filter { $0.key.hostID != hostID }
         clearFullReviews(hostID: hostID)
         emit(.resyncRequired(hostID: hostID))
@@ -2759,7 +2762,7 @@ import ClubhouseTransport
             case "chat:event":
                 guard let agentID = payload["agentId"]?.string, let event = payload["event"] else { return }
                 guard let target = target(agentID: agentID, hostID: hostID) else {
-                    for target in Array(chatBases.keys) where target.hostID == hostID && target.agentID == agentID { breakChat(target) }
+                    for target in Array(projections.keys) where target.hostID == hostID && target.agentID == agentID { breakChat(target) }
                     return
                 }
                 if buffers[target] == nil {
@@ -2783,7 +2786,7 @@ import ClubhouseTransport
             case "frame:omitted":
                 // Agent text too long for a frame. The chat's next read has it, if it starts from before here.
                 if payload["originalType"]?.string == "chat:event", let agentID = payload["agentId"]?.string {
-                    for target in Array(chatBases.keys) where target.hostID == hostID && target.agentID == agentID { breakChat(target) }
+                    for target in Array(projections.keys) where target.hostID == hostID && target.agentID == agentID { breakChat(target) }
                     chatBreaks[hostID] = UUID()
                 }
             case "agent:spawned":
@@ -3585,49 +3588,6 @@ import ClubhouseTransport
         emitHosts()
     }
 
-    private func scheduleStartModelRefresh(for target: CompanionTarget, projection: CompanionChatProjector) {
-        guard !isSuspended, capabilities[target.hostID] != nil,
-              eventGenerations[target.hostID] != nil,
-              let generation = reviewGenerations[target.hostID], let historyGeneration = historyGenerations[target],
-              projection.controls.startModel == nil, let session = projection.sessionID,
-              let startSequence = projection.sessionStartSequence else { return }
-        Task { [weak self] in
-            await self?.refreshStartModel(for: target, sessionID: session, startSequence: startSequence,
-                                         connectionGeneration: generation, historyGeneration: historyGeneration)
-        }
-    }
-
-    private func refreshStartModel(for target: CompanionTarget, sessionID: String, startSequence: Int,
-                                   connectionGeneration: UUID, historyGeneration: UUID) async {
-        guard !isSuspended, reviewGenerations[target.hostID] == connectionGeneration, let transport = transports[target.hostID],
-              historyGenerations[target] == historyGeneration,
-              let previous = projections[target], previous.sessionID == sessionID,
-              previous.sessionStartSequence == startSequence, previous.controls.startModel == nil else { return }
-        do {
-            let snapshot = try await transport.read(.chatHistory(agentID: target.agentID, sessionID: nil, beforeSeq: nil, limit: 1))
-            guard !isSuspended, reviewGenerations[target.hostID] == connectionGeneration, historyGenerations[target] == historyGeneration,
-                  hosts[target.hostID]?.agent(for: target) != nil,
-                  var projection = projections[target], projection.sessionID == sessionID,
-                  projection.sessionStartSequence == startSequence, projection.controls.startModel == nil else { return }
-            guard snapshot["sessionId"]?.string == sessionID, !snapshot["readOnly"].boolValue else {
-                emit(.resyncRequired(hostID: target.hostID))
-                return
-            }
-            guard let startModel = CompanionChatControls(snapshot: snapshot["chatControls"])?.startModel else { return }
-            // Only the full-session baseline is needed; a tail page must not replace newer live model/list events.
-            projection.controls.startModel = startModel
-            projections[target] = projection
-            updateAgent(target, projection: projection)
-            emitHosts()
-        } catch is CancellationError {
-        } catch {
-            guard !isSuspended, reviewGenerations[target.hostID] == connectionGeneration, historyGenerations[target] == historyGeneration,
-                  projections[target]?.sessionID == sessionID, projections[target]?.sessionStartSequence == startSequence else { return }
-            emit(.resyncRequired(hostID: target.hostID))
-        }
-    }
-
-
     /// The desktop's live state wins over the projection's last status. Without a live chat session the agent is
     /// asleep or finished (its chat's own stopped or failed end is kept); one running outside chat keeps its status.
     static func reconcile(_ projection: inout CompanionChatProjector, with state: LiveState) {
@@ -3835,8 +3795,6 @@ import ClubhouseTransport
         // Its start (with the capabilities) may have arrived before the agent was listed, so re-read the snapshot.
         if let session = projection.sessionID, session != oldSession, readOnly.remove(target) != nil {
             Task { _ = try? await history(for: target) }
-        } else if event["type"]?.string == "session_started" {
-            scheduleStartModelRefresh(for: target, projection: projection)
         }
         let changed = updateAgent(target, projection: projection)
         CompanionDetailedPerformance.expectApplication(performanceReceipt?.ordinal)
