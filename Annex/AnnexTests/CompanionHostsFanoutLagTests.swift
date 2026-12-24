@@ -624,9 +624,8 @@ import Observation
         )
     }
 
-    /// Home "last seen" currency proof: a connected host that receives a receipt-only `.hosts` report at T1
-    /// and goes offline at T2 renders `seen just now` (T2 - T1 < 30 s), whereas an identical side-by-side
-    /// control Home that receives no report at T1 renders `seen 1m ago` (T2 - T0 >= 30 s, still using T0).
+    /// A receipt-only `.hosts` report counts as seeing the computer: one that got it and then went offline reads
+    /// `seen just now`, while the same Home without the report still reads `seen 1m ago`, from when it was mounted.
     func testHomeOfflineLastSeenUsesReceiptOnlyReportTimestampOverInitialMount() async throws {
         let suiteA = "home-last-seen-with-report-\(UUID().uuidString)"
         let suiteB = "home-last-seen-without-report-\(UUID().uuidString)"
@@ -738,17 +737,18 @@ import Observation
             defaultsB.removePersistentDomain(forName: suiteB)
         }
 
+        var stamp = Date(timeIntervalSinceNow: -45)
         // Give each Home its own full-height window so neither lazy List is clipped below the fold.
         windowA.rootViewController = UIHostingController(
             rootView: NavigationStack {
-                CompanionHomeView(store: storeWithReport, preferences: preferencesA, onPair: {}, onSettings: {}, onNewAgent: { _, _ in })
+                CompanionHomeView(store: storeWithReport, preferences: preferencesA, onPair: {}, onSettings: {}, onNewAgent: { _, _ in }, now: { stamp })
             }
             .companionTheme(.clubhouse)
             .environment(\.scenePhase, .active)
         )
         windowB.rootViewController = UIHostingController(
             rootView: NavigationStack {
-                CompanionHomeView(store: storeWithoutReport, preferences: preferencesB, onPair: {}, onSettings: {}, onNewAgent: { _, _ in })
+                CompanionHomeView(store: storeWithoutReport, preferences: preferencesB, onPair: {}, onSettings: {}, onNewAgent: { _, _ in }, now: { stamp })
             }
             .companionTheme(.clubhouse)
             .environment(\.scenePhase, .active)
@@ -764,17 +764,8 @@ import Observation
         windowA.layoutIfNeeded()
         windowB.layoutIfNeeded()
 
-        // T0: both Homes recorded initial observedConnectedAt on mount.
-        // CompanionFinishedRun.ago rounds at 30 s (< 30 s -> "just now", >= 30 s -> "1m ago")
-        // using real wall-clock Date() inside CompanionHomeView.observeConnectedHosts.
-        let t0 = ContinuousClock.now
-
-        // T1 = T0 + 16 s: send a receipt-only report ONLY to storeWithReport; send nothing to storeWithoutReport.
-        while t0.duration(to: .now) < .seconds(16) {
-            try await Task.sleep(for: .milliseconds(250))
-            windowA.layoutIfNeeded()
-            windowB.layoutIfNeeded()
-        }
+        // Both Homes stamped their computers as seen at mount, 45 s ago. Now a receipt-only report reaches only one of them.
+        stamp = Date()
         hostsWithReport[1].projectStateRevision = UUID()
         hostsWithReport[1].appUpdateRevision = UUID()
         storeWithReport.apply(.hosts(hostsWithReport))
@@ -784,12 +775,7 @@ import Observation
             try await Task.sleep(for: .milliseconds(30))
         }
 
-        // T2 = T0 + 31.5 s: T2 - T0 >= 31.5 s (>= 30 s -> "1m ago"), T2 - T1 <= 15.5 s (< 30 s -> "just now").
-        while t0.duration(to: .now) < .milliseconds(31_500) {
-            try await Task.sleep(for: .milliseconds(250))
-            windowA.layoutIfNeeded()
-            windowB.layoutIfNeeded()
-        }
+        // `CompanionFinishedRun.ago` rounds at 30 s: "just now" below it, "1m ago" from it.
         hostsWithReport[1].connection = .offline
         hostsWithoutReport[1].connection = .offline
         storeWithReport.apply(.hosts(hostsWithReport))
@@ -810,11 +796,11 @@ import Observation
 
         XCTAssertTrue(
             renderedWithReport.contains("Workstation A offline, seen just now"),
-            "Receipt-only report at T1 must advance last-seen to T1 (expected 'seen just now', got '\(renderedWithReport)')"
+            "A receipt-only report must advance last-seen (expected 'seen just now', got '\(renderedWithReport)')"
         )
         XCTAssertTrue(
             renderedWithoutReport.contains("Workstation B offline, seen 1m ago"),
-            "Negative control: without a report at T1, last-seen must stay at T0 (expected 'seen 1m ago', got '\(renderedWithoutReport)')"
+            "Negative control: without a report, last-seen must stay at the mount (expected 'seen 1m ago', got '\(renderedWithoutReport)')"
         )
     }
 

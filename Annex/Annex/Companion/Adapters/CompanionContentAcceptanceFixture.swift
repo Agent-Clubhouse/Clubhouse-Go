@@ -58,46 +58,46 @@ import UniformTypeIdentifiers
     static var history: CompanionHistory {
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-html-chat") {
             return .init(items: [.message(.init(id: "html-chat-acceptance", role: .assistant,
-                text: "Synthetic HTML files: `a-cdn-chart.html`, `b-web-font-image.html`, `c-inline-report.html`, `d-agent-dashboard.html`."))], contentRoots: .init(anyPath: true))
+                text: "Synthetic HTML files: `a-cdn-chart.html`, `b-web-font-image.html`, `c-inline-report.html`, `d-agent-dashboard.html`."))], fileLinkRules: .init(anyPath: true))
         }
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-archive-media") {
             return .init(items: [.message(.init(id: "archive-media-acceptance", role: .assistant,
-                text: "Synthetic files: `sample.zip`, `paths.zip`, `limited.zip`, `sample.wav`, `sample.mp4`, `partial.wav`, `invalid.wav`."))], contentRoots: .init(anyPath: true))
+                text: "Synthetic files: `sample.zip`, `paths.zip`, `limited.zip`, `sample.wav`, `sample.mp4`, `partial.wav`, `invalid.wav`."))], fileLinkRules: .init(anyPath: true))
         }
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-bare-file-stat") {
             return .init(items: [.message(.init(id: "sample-bare-file-stat", role: .assistant,
-                text: "Sample bare file:\n\n\(barePath)"))], contentRoots: .init(anyPath: true))
+                text: "Sample bare file:\n\n\(barePath)"))], fileLinkRules: .init(anyPath: true))
         }
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-file-stat") {
             return .init(items: [.message(.init(id: "sample-file-stat", role: .assistant,
-                text: "Sample files: sample.md and missing.md. Version v0.43.0-beta.10."))], contentRoots: .init(anyPath: true))
+                text: "Sample files: sample.md and missing.md. Version v0.43.0-beta.10."))], fileLinkRules: .init(anyPath: true))
         }
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-structured-files") {
             return .init(items: [.message(.init(id: "structured-file-acceptance", role: .assistant,
-                text: "Sample files: `sample.swift`, `sample.json`, `sample.csv`, `partial.json`, `budget.swift`."))], contentRoots: .init(anyPath: true))
+                text: "Sample files: `sample.swift`, `sample.json`, `sample.csv`, `partial.json`, `budget.swift`."))], fileLinkRules: .init(anyPath: true))
         }
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-artifact-export") {
             return .init(items: [
                 .message(.init(id: "artifact-export-acceptance", role: .assistant,
                               text: "Synthetic original files: `\(homePDF)` and `\(exportImage)`."))
-            ], contentRoots: .init(anyPath: true))
+            ], fileLinkRules: .init(anyPath: true))
         }
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-markdown-files") {
             return .init(items: [
                 .message(.init(id: "markdown-file-acceptance", role: .assistant,
                               text: "Markdown: `\(markdownPath)` and `phone-notes.markdown` and `phone-notes.mdx`. [Line](\(markdownPath):4)."))
-            ], contentRoots: .init(anyPath: true))
+            ], fileLinkRules: .init(anyPath: true))
         }
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-local-links") {
             return .init(items: [
                 .message(.init(id: "local-links-acceptance", role: .assistant,
                               text: "Local links: [file](\(linkHref)), [missing](\(missingLink)), [folder](\(folderHref)), [big folder](\(truncatedHref)), [private](\(notAllowedLink)). Paths: `\(codeSpanFile)`, `\(codeSpanFolder)`."))
-            ], contentRoots: .init(anyPath: true))
+            ], fileLinkRules: .init(anyPath: true))
         }
         return .init(items: [
             .message(.init(id: "content-acceptance", role: .assistant,
                           text: "Synthetic scratch files: `\(homeText)`, `\(temporaryText)`, `\(homePDF)`."))
-        ], contentRoots: .init(paths: ["/Users/river/clubhouse"], anyPath: true))
+        ], fileLinkRules: .init(anyPath: true))
     }
     /// The desktop's chat-link answers for the links above and the entries of the folders it lists.
     static func resolve(_ href: String) -> CompanionLinkTarget {

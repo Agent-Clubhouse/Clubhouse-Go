@@ -446,7 +446,7 @@ import ClubhouseTransport
         let previewRequest = CompanionRootContentPreviewRequest(
             reference: .file("README.md"),
             target: target,
-            archiveRoots: nil,
+            archiveLinkRules: nil,
             loaded: { _ in }
         )
         let voice = CompanionVoiceController(
@@ -549,7 +549,7 @@ import ClubhouseTransport
         let previewRequest = CompanionRootContentPreviewRequest(
             reference: .file("README.md"),
             target: target,
-            archiveRoots: nil,
+            archiveLinkRules: nil,
             loaded: { _ in }
         )
         let voice = CompanionVoiceController(
@@ -696,7 +696,7 @@ import ClubhouseTransport
         let previewRequest = CompanionRootContentPreviewRequest(
             reference: .file("README.md"),
             target: target,
-            archiveRoots: nil,
+            archiveLinkRules: nil,
             loaded: { _ in }
         )
 
@@ -1032,7 +1032,7 @@ import ClubhouseTransport
         let previewRequest = CompanionRootContentPreviewRequest(
             reference: .file("README.md"),
             target: target,
-            archiveRoots: nil,
+            archiveLinkRules: nil,
             loaded: { _ in }
         )
         let voice = CompanionVoiceController(

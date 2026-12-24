@@ -8,19 +8,19 @@ import Testing
     @Test func onlyLiteralTrueEnablesAnyPath() {
         let variants: [AnnexJSON?] = [nil, .bool(false), .null, .string("true"), .integer(1), .array([]), .object([:])]
         for value in variants {
+            // The folder list older phones read never widens what is offered.
             var fields: [String: AnnexJSON] = ["contentRoots": .array([.string("/a/proj")])]
             fields["contentAnyPath"] = value
-            let roots = CompanionLiveService.contentRoots(from: .object(fields), windows: false)
-            #expect(!roots.anyPath)
-            #expect(CompanionContentReference.file("/a/proj/x.txt").isOffered(roots: roots))
-            #expect(!CompanionContentReference.file("/a/project/x.txt").isOffered(roots: roots))
-            #expect(!CompanionContentReference.file("/tmp/out.pdf").isOffered(roots: roots))
-            #expect(CompanionContentReference.file("../out.txt").isOffered(roots: roots))
+            let rules = CompanionFileLinkRules.from(snapshot: .object(fields), windows: false)
+            #expect(!rules.anyPath)
+            #expect(!CompanionContentReference.file("/a/proj/x.txt").isOffered(rules: rules))
+            #expect(!CompanionContentReference.file("/tmp/out.pdf").isOffered(rules: rules))
+            #expect(CompanionContentReference.file("../out.txt").isOffered(rules: rules))
         }
-        let roots = CompanionLiveService.contentRoots(from: .object(["contentAnyPath": .bool(true)]), windows: false)
-        #expect(roots.anyPath && roots.paths.isEmpty)
-        #expect(CompanionContentReference.file("/tmp/out.pdf").isOffered(roots: roots))
-        #expect(CompanionContentReference.offered([.file("/tmp/out.pdf")], richContentAvailable: false, roots: roots).isEmpty)
+        let rules = CompanionFileLinkRules.from(snapshot: .object(["contentAnyPath": .bool(true)]), windows: false)
+        #expect(rules.anyPath)
+        #expect(CompanionContentReference.file("/tmp/out.pdf").isOffered(rules: rules))
+        #expect(CompanionContentReference.offered([.file("/tmp/out.pdf")], richContentAvailable: false, rules: rules).isEmpty)
     }
 
     @Test func anyPathKeepsExplicitCandidateGuardsAndDiscoveryScope() {
@@ -28,21 +28,19 @@ import Testing
                      "/\\server/share/a.txt", "\\/server/share/a.txt", "\\\\?\\C:\\a.txt", "\\\\.\\pipe\\a.txt",
                      "https://example.test/a.pdf", "smb://server/a.pdf", "file:///tmp/a.pdf", "~someone/a.pdf", "~"]
         for windows in [false, true] {
-            let roots = CompanionContentRoots(windows: windows, anyPath: true)
-            for path in paths { #expect(!CompanionContentReference.file(path).isOffered(roots: roots)) }
-            #expect(CompanionContentReference.file(String(repeating: "x", count: 1024)).isOffered(roots: roots))
+            let rules = CompanionFileLinkRules(windows: windows, anyPath: true)
+            for path in paths { #expect(!CompanionContentReference.file(path).isOffered(rules: rules)) }
+            #expect(CompanionContentReference.file(String(repeating: "x", count: 1024)).isOffered(rules: rules))
             // JS's path length is UTF-16 units, not Swift grapheme clusters.
-            #expect(!CompanionContentReference.file(String(repeating: "😀", count: 513)).isOffered(roots: roots))
+            #expect(!CompanionContentReference.file(String(repeating: "😀", count: 513)).isOffered(rules: rules))
         }
-        let posix = CompanionContentRoots(anyPath: true)
+        let posix = CompanionFileLinkRules(anyPath: true)
         for path in ["/net", "/net/host/a.txt", "/tmp/../net/host/a.txt", "/net/../tmp/a.txt"] {
-            #expect(!CompanionContentReference.file(path).isOffered(roots: posix))
+            #expect(!CompanionContentReference.file(path).isOffered(rules: posix))
         }
         let text = "`/tmp/a.pdf` `C:\\outside\\a.pdf` `~/a.pdf` [file](file:///tmp/a.pdf) [web](https://example.test/a.pdf)"
         #expect(CompanionContentReference.files(in: text) == [.file("/tmp/a.pdf"), .file("C:\\outside\\a.pdf"), .file("~/a.pdf"), .link("file:///tmp/a.pdf")])
-        #expect(CompanionContentReference.file("C:\\outside\\a.pdf").isOffered(roots: .init(windows: true, anyPath: true)))
-        #expect(CompanionContentReference.file("c:/proj/a.txt").isOffered(roots: .init(paths: ["C:\\Proj"], windows: true)))
-        #expect(!CompanionContentReference.file("/A/Proj/a.txt").isOffered(roots: .init(paths: ["/a/proj"])))
+        #expect(CompanionContentReference.file("C:\\outside\\a.pdf").isOffered(rules: .init(windows: true, anyPath: true)))
     }
 
     @Test func desktopHomeScratchFilesAreDiscoveredButRequireAnyPath() {
@@ -52,11 +50,11 @@ import Testing
         #expect(CompanionContentReference.files(in: text) == references)
         for windows in [false, true] {
             #expect(CompanionContentReference.offered(references, richContentAvailable: true,
-                roots: .init(windows: windows, anyPath: true)) == references)
+                rules: .init(windows: windows, anyPath: true)) == references)
             #expect(CompanionContentReference.offered(references, richContentAvailable: true,
-                roots: .init(paths: ["/"], windows: windows)).isEmpty)
+                rules: .init(windows: windows)).isEmpty)
             #expect(CompanionContentReference.offered(references, richContentAvailable: false,
-                roots: .init(windows: windows, anyPath: true)).isEmpty)
+                rules: .init(windows: windows, anyPath: true)).isEmpty)
         }
         #expect(!CompanionContentReference.isHomeRelative("~another/file.txt"))
     }
@@ -64,19 +62,19 @@ import Testing
     @Test func unchangedContractPagesAlreadyReportAnyPath() throws {
         for name in ["chat-snapshot.json", "chat-snapshot-sleeping.json", "chat-page.json"] {
             let snapshot = try ContractFixtures.body(name)
-            #expect(CompanionLiveService.contentRoots(from: snapshot, windows: false).anyPath)
+            #expect(CompanionFileLinkRules.from(snapshot: snapshot, windows: false).anyPath)
         }
     }
 }
 
 @MainActor private final class ContentParityService: CompanionService {
-    var policies: [CompanionTarget: CompanionContentRoots] = [:]
+    var policies: [CompanionTarget: CompanionFileLinkRules] = [:]
     var fetched: [CompanionContentReference] = []
     var resolved: [String] = []
     var holdNextHistory = false
     var heldHistory: CheckedContinuation<Void, Never>?
     func history(for target: CompanionTarget) async -> CompanionHistory {
-        let result = CompanionHistory(items: [], contentRoots: policies[target] ?? .init())
+        let result = CompanionHistory(items: [], fileLinkRules: policies[target] ?? .init())
         if holdNextHistory {
             holdNextHistory = false
             await withCheckedContinuation { heldHistory = $0 }
@@ -113,15 +111,15 @@ import Testing
         await store.load(target, force: true)
         _ = try await store.content(reference, target: target)
         await #expect(throws: CompanionServiceError.self) {
-            try await store.content(reference, target: target, contentRoots: .init())
+            try await store.content(reference, target: target, fileLinkRules: .init())
         }
         service.policies[target] = .init()
         await store.load(target, force: true)
-        _ = try await store.content(reference, target: target, contentRoots: .init(anyPath: true))
+        _ = try await store.content(reference, target: target, fileLinkRules: .init(anyPath: true))
         for gates in [host("studio", rich: false), host("studio", connection: .offline)] {
             store.apply(.hosts([gates]))
             await #expect(throws: CompanionServiceError.self) {
-                try await store.content(reference, target: target, contentRoots: .init(anyPath: true))
+                try await store.content(reference, target: target, fileLinkRules: .init(anyPath: true))
             }
         }
         #expect(service.fetched == [reference, reference])
@@ -138,17 +136,17 @@ import Testing
             await store.load(other)
             await #expect(throws: CompanionServiceError.self) { try await store.content(.file("/tmp/out.pdf"), target: other) }
         }
-        service.policies[target] = .init(paths: ["/a/proj"])
+        service.policies[target] = .init()
         await store.load(target, force: true)
-        #expect(!store.contentRoots(for: target).anyPath)
+        #expect(!store.fileLinkRules(for: target).anyPath)
         await #expect(throws: CompanionServiceError.self) { try await store.content(.file("/tmp/out.pdf"), target: target) }
-        _ = try await store.content(.file("/a/proj/x.txt"), target: target)
+        _ = try await store.content(.file("src/x.txt"), target: target)
         service.policies[target] = .init(anyPath: true)
         await store.load(target, force: true)
         _ = try await store.content(.file("/tmp/out.pdf"), target: target)
-        #expect(service.fetched == [.file("/tmp/out.pdf"), .file("/a/proj/x.txt"), .file("/tmp/out.pdf")])
+        #expect(service.fetched == [.file("/tmp/out.pdf"), .file("src/x.txt"), .file("/tmp/out.pdf")])
         store.apply(.hosts([host("other")]))
-        #expect(store.contentRoots(for: target) == .init(), "Removing a conversation makes its old hint inactive")
+        #expect(store.fileLinkRules(for: target) == .init(), "Removing a conversation makes its old hint inactive")
     }
 
     @Test func obsoleteHistoryCannotRestoreAnyPath() async throws {
@@ -173,7 +171,7 @@ import Testing
         await store.load(target, force: true)
         held.resume()
         await oldLoad.value
-        #expect(!store.contentRoots(for: target).anyPath)
+        #expect(!store.fileLinkRules(for: target).anyPath)
         await #expect(throws: CompanionServiceError.self) { try await store.content(.file("/tmp/out.pdf"), target: target) }
         #expect(service.fetched.isEmpty)
     }
@@ -185,17 +183,17 @@ import Testing
         await store.load(target)
         let live = store.conversation(for: target)
         await #expect(throws: CompanionServiceError.self) {
-            try await store.content(.file("/tmp/out.pdf"), target: target, contentRoots: .init())
+            try await store.content(.file("/tmp/out.pdf"), target: target, fileLinkRules: .init())
         }
-        #expect(store.contentRoots(for: target).anyPath && store.conversation(for: target) == live)
+        #expect(store.fileLinkRules(for: target).anyPath && store.conversation(for: target) == live)
         service.policies[target] = .init()
         await store.load(target, force: true)
-        _ = try await store.content(.file("/tmp/out.pdf"), target: target, contentRoots: .init(anyPath: true))
-        #expect(!store.contentRoots(for: target).anyPath)
+        _ = try await store.content(.file("/tmp/out.pdf"), target: target, fileLinkRules: .init(anyPath: true))
+        #expect(!store.fileLinkRules(for: target).anyPath)
         for gates in [host("studio", rich: false), host("studio", connection: .offline)] {
             store.apply(.hosts([gates]))
             await #expect(throws: CompanionServiceError.self) {
-                try await store.content(.file("/tmp/out.pdf"), target: target, contentRoots: .init(anyPath: true))
+                try await store.content(.file("/tmp/out.pdf"), target: target, fileLinkRules: .init(anyPath: true))
             }
         }
         #expect(service.fetched == [.file("/tmp/out.pdf")])
@@ -342,19 +340,19 @@ import Testing
         await h.store.load(h.target)
         let live = h.store.conversation(for: h.target)
         let archive = try h.store.archive(for: h.target, sessionID: "old")
-        #expect(!archive.contentRoots.anyPath)
+        #expect(!archive.fileLinkRules.anyPath)
         let first = LiveServiceHarness.chatSnapshot(session: "old", fields: ["readOnly": .bool(true),
-            "capabilities": .null, "contentAnyPath": .bool(true), "contentRoots": .array([.string("/archive")]), "nextBeforeSeq": .integer(10)])
+            "capabilities": .null, "contentAnyPath": .bool(true), "nextBeforeSeq": .integer(10)])
         await h.transport.setRead("chatHistory", first)
         await archive.loadEarlier()
-        #expect(archive.contentRoots == .init(paths: ["/archive"], anyPath: true))
+        #expect(archive.fileLinkRules == .init(anyPath: true))
         await h.transport.failRead("chatHistory", .disconnected)
         await archive.loadEarlier()
-        #expect(archive.contentRoots.anyPath && archive.nextBeforeSequence == 10 && archive.error != nil)
+        #expect(archive.fileLinkRules.anyPath && archive.nextBeforeSequence == 10 && archive.error != nil)
         await h.transport.setRead("chatHistory", LiveServiceHarness.chatSnapshot(session: "old", fields: ["readOnly": .bool(true), "capabilities": .null]))
         await archive.loadEarlier()
-        #expect(archive.error == nil && archive.contentRoots == .init())
-        #expect(h.store.contentRoots(for: h.target).anyPath && h.store.conversation(for: h.target) == live)
+        #expect(archive.error == nil && archive.fileLinkRules == .init())
+        #expect(h.store.fileLinkRules(for: h.target).anyPath && h.store.conversation(for: h.target) == live)
         // Reading the archive did not replace the service's live command session either.
         _ = try await h.service.send(.init(target: h.target, text: "current", clientCommandID: "current-command", isSteering: false))
         #expect(await h.transport.executed.last?.kind == .send(agentID: "agent", sessionID: "s1", text: "current", delivery: .auto))
@@ -367,15 +365,13 @@ import Testing
         await h.transport.emit(h.snapshotEvent(["ptyHost": .object(["platform": .string("win32")])]))
         try await h.waitUntil {
             await h.store.load(h.target, force: true)
-            return h.store.contentRoots(for: h.target).windows
+            return h.store.fileLinkRules(for: h.target).windows
         }
-        await h.transport.setRead("chatHistory", LiveServiceHarness.chatSnapshot(session: "old", fields: [
-            "contentAnyPath": .bool(false), "contentRoots": .array([.string("C:\\Archive")])]))
+        await h.transport.setRead("chatHistory", LiveServiceHarness.chatSnapshot(session: "old", fields: ["contentAnyPath": .bool(false)]))
         let archive = try h.store.archive(for: h.target, sessionID: "old")
         await archive.loadEarlier()
-        #expect(archive.contentRoots == .init(paths: ["C:\\Archive"], windows: true))
-        #expect(CompanionContentReference.file("c:/archive/a.pdf").isOffered(roots: archive.contentRoots))
-        #expect(!CompanionContentReference.file("D:\\outside\\a.pdf").isOffered(roots: archive.contentRoots))
-        #expect(h.store.contentRoots(for: h.target).anyPath)
+        #expect(archive.fileLinkRules == .init(windows: true))
+        #expect(!CompanionContentReference.file("D:\\outside\\a.pdf").isOffered(rules: archive.fileLinkRules))
+        #expect(h.store.fileLinkRules(for: h.target).anyPath)
     }
 }

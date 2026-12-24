@@ -25,7 +25,7 @@ nonisolated struct CompanionChatBase: Sendable {
     /// The desktop's last sequence, which can be past the last event it sent: some events aren't for this phone.
     var sequence: Int
     var hasEarlierMessages: Bool
-    var contentRoots: CompanionContentRoots
+    var fileLinkRules: CompanionFileLinkRules
     var isReadOnly: Bool
     var etag: String?
     var mark: Mark

@@ -680,7 +680,7 @@ import ClubhouseTransport
     nonisolated deinit {}
     func history(for target: CompanionTarget) async throws -> CompanionHistory {
         historyReads += 1
-        return .init(items: [.message(.init(id: "cached-message", role: .assistant, text: "A cached reply", timestamp: Date()))], lastSequence: 1, sessionID: "cached", contentRoots: .init(paths: ["/tmp/cached"]))
+        return .init(items: [.message(.init(id: "cached-message", role: .assistant, text: "A cached reply", timestamp: Date()))], lastSequence: 1, sessionID: "cached", fileLinkRules: .init(anyPath: true))
     }
     func settings(for target: CompanionTarget) async throws -> CompanionAgentSettings {
         settingsReads += 1

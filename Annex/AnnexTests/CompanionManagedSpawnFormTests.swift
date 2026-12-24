@@ -1,3 +1,4 @@
+import ClubhouseTransport
 import XCTest
 @testable import ClubhouseGo
 

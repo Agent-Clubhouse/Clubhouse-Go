@@ -195,14 +195,14 @@ enum CompanionFileStatResponse {
 struct CompanionFileStatScope: Hashable, Sendable {
     var target: CompanionTarget
     var sessionID: String?
-    var roots: CompanionContentRoots
+    var rules: CompanionFileLinkRules
     var epoch: String?
     var trust: UUID
     var context: CompanionFileStatContext
 }
 struct CompanionFileStatContext: Hashable, Sendable {
     var sessionID: String?
-    var roots = CompanionContentRoots()
+    var rules = CompanionFileLinkRules()
     var loaded = false
 }
 struct CompanionFileStatWork: Sendable {
