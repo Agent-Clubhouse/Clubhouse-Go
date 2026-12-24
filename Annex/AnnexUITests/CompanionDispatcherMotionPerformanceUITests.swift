@@ -21,7 +21,6 @@ import XCTest
         let launch = launcher(app)
         XCTAssertTrue(launch.waitForExistence(timeout: 15))
         XCTAssertTrue(launch.wait(for: \.isHittable, toEqual: true, timeout: 10))
-        // Native transforms can round 44pt down by one representable CGFloat; no pixel tolerance.
         assertMinimumTarget(launch, "Dispatcher")
         XCTAssertGreaterThan(launch.frame.midX, app.tabBars.buttons["Search"].frame.maxX,
                              "The benchmark opens the native trailing slot, never a similarly named row")
