@@ -205,6 +205,19 @@ final class CompanionTerminalUITests: ReliableUITestCase {
         XCTAssertFalse(app.alerts.firstMatch.exists, "System Paste must not ask for clipboard permission")
     }
 
+    func testPasteTurnsOffWhenTheShellExits() {
+        let app = launchApp(["--companion-preview"])
+        let output = openProjectTerminal(app)
+        waitForOutput(output, containing: "clubhouse %")
+        UIPasteboard.general.string = "too late"
+        let paste = element(app, "terminal-paste")
+        XCTAssertTrue(waitFor(paste, NSPredicate(format: "enabled == true"), timeout: 5))
+        app.typeText("exit\n")
+        waitForOutput(output, containing: "logout")
+        XCTAssertTrue(waitFor(paste, NSPredicate(format: "enabled == false"), timeout: 5), "There is no shell left to paste into")
+        capture(app, "Paste after the shell exits")
+    }
+
     func testLongPressOffersPasteAndSendsBytes() {
         let app = launchApp(["--companion-preview", "--companion-preview-terminal-input-audit"])
         let output = openProjectTerminal(app)
