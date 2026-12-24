@@ -86,16 +86,10 @@ import UIKit
         app.buttons["settings-close"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForNonExistence(timeout: 5))
     }
-    func testPhoneAndIdleSettingsKeepTheirSavedValuesAcrossNavigation() {
+    func testPhoneNameKeepsItsSavedValueAcrossNavigation() {
         let app = open()
-        let idle = app.buttons["settings-idle-projects"]
-        XCTAssertTrue(scrollTo(idle, in: app, maxSwipes: 8))
-        waitAndTap(idle, until: app.navigationBars["Fold idle projects"])
-        app.buttons["Never"].tap()
-        app.navigationBars.buttons.firstMatch.tap()
-        XCTAssertTrue(idle.label.contains("Never"))
         let name = app.buttons["settings-phone-name"]
-        XCTAssertTrue(scrollTo(name, in: app))
+        XCTAssertTrue(scrollTo(name, in: app, maxSwipes: 8))
         let field = app.textFields["companion.deviceName"]
         waitAndTap(name, until: field)
         field.tap()

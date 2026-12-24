@@ -30,7 +30,6 @@ struct CompanionCapturedActivity: Equatable { let date: Date? }
 /// Optional display input for the existing menu bodies. Nil keeps every non-Home caller live.
 struct CompanionProjectMenuDisplay: Equatable {
     let state: CompanionProjectState?
-    var lastActivity: Date? = nil
     var canChange = false
     var connectionHint: String? = nil
 }

@@ -378,9 +378,13 @@ import Testing
 
         // Hold first read with stale s1; the store's automatic reread will receive fresh s2.
         await h.transport.holdNextRead("chat", returning: Harness.chatSnapshot(session: "s1"))
-        await h.transport.setRead("chat", Harness.chatSnapshot(session: "s2", events: [
+        let fresh = Harness.chatSnapshot(session: "s2", events: [
             Harness.chatEvent("s2", sequence: 2, type: "agent_message", data: ["messageId": .string("retried"), "text": .string("Fresh s2")])
-        ]))
+        ])
+        await h.transport.setRead("chat", fresh)
+        // The new session's start also reads its starting model in the background. Unanswered, that read fails and asks
+        // for a host resync whenever it finishes before the reread begins.
+        await h.transport.setRead("chatHistory", fresh)
         let load = Task { await h.store.load(h.target, force: true) }
         try await h.waitUntil { await h.transport.isReadPaused("chat") }
         await h.transport.emit(.message(.init(type: "chat:event", payload: .object([

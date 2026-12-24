@@ -59,26 +59,6 @@ struct CompanionHomeScope: Sendable {
     }
 }
 
-/// The desktop sidebar's idle rule (Clubhouse `projectActivity.ts`), applied on this phone only.
-/// A project is idle when it's unpinned, no agent in it is awake, and it has had no activity for
-/// `days` days. A project marked inactive is idle at once, until it is marked active, though an awake
-/// agent still keeps it in view. `days` 0 is never. A project with no activity yet is active.
-struct CompanionIdleRule: Sendable, Equatable {
-    static let defaultDays = 7
-    static let dayChoices = [3, 7, 14, 30, 0]
-
-    var days = defaultDays
-    var pinned: Set<String> = []
-    var inactive: Set<String> = []
-
-    func isIdle(_ key: String, running: Bool, lastActivity: Date?, now: Date) -> Bool {
-        if pinned.contains(key) || running { return false }
-        if inactive.contains(key) { return true }
-        guard days > 0, let lastActivity else { return false }
-        return now.timeIntervalSince(lastActivity) > Double(days) * 86_400
-    }
-}
-
 /// One project's pins, mark and idle flag, as the desktop shares them (`projectState` v1). `idle` is the
 /// desktop's own rule, so the phone uses it as sent instead of working it out.
 struct CompanionProjectState: Sendable, Equatable {
@@ -224,8 +204,7 @@ struct CompanionListHold: Sendable, Equatable {
 }
 
 /// Home's project list, as in the desktop sidebar: pinned projects first, then the rest in the chosen
-/// sort, then everything idle folded into one "N idle projects" section. A project whose desktop shares its
-/// state (`shared`) takes its pin and idle flag from there; the rest follow this phone's `rule`.
+/// sort, then everything idle folded into one "N idle projects" section. Pins and idle flags are the desktop's (`shared`).
 struct CompanionHomeLayout: Sendable, Equatable {
     var projects: [CompanionProjectGroup]
     var idle: [CompanionProjectGroup]
@@ -236,9 +215,9 @@ struct CompanionHomeLayout: Sendable, Equatable {
                      agents: Dictionary(all.map { ($0.id, ($0.agents + $0.sleeping + $0.finishedQuick).map(\.id)) }, uniquingKeysWith: { first, _ in first }))
     }
 
-    static func build(_ entries: [CompanionProjectEntry], sort: CompanionProjectSort, customOrder: [String], rule: CompanionIdleRule,
-                      now: Date = Date(), hold: CompanionListHold? = nil,
-                      shared: (CompanionProjectEntry) -> CompanionProjectState? = { _ in nil },
+    static func build(_ entries: [CompanionProjectEntry], sort: CompanionProjectSort, customOrder: [String],
+                      hold: CompanionListHold? = nil,
+                      shared: (CompanionProjectTarget) -> CompanionProjectState? = { _ in nil },
                       projectActivity: (CompanionProjectTarget) -> Date?, agentActivity: (CompanionAgent) -> Date?) -> Self {
         var ordered: [CompanionProjectEntry]
         if sort == .recent, let hold {
@@ -253,38 +232,27 @@ struct CompanionHomeLayout: Sendable, Equatable {
         }
         var pinned: [CompanionProjectGroup] = [], active: [CompanionProjectGroup] = [], idle: [CompanionProjectGroup] = []
         for entry in ordered {
-            let live = entry.members.filter(\.host.showsCurrentWork).flatMap(\.project.agents)
-                .filter { !CompanionFinishedRuns.hasFinished($0) }
+            let live = liveAgents(entry)
             let tree = CompanionAgentTree.build(live, sort: sort, held: hold?.agents[entry.id], lastActivity: agentActivity)
-            let running = live.contains(where: isAwake)
-            let capable = entry.members.filter { $0.host.canControl }
-            let orderedSources = capable.filter { $0.host.connection.canOperate } + capable.filter { !$0.host.connection.canOperate }
-            let linked = entry.isLinked ? orderedSources.compactMap { member -> CompanionProjectState? in
-                let state = shared(.init(host: member.host, project: member.project))
-                return state?.linked == true ? state : nil
-            }.first : nil
-            let states = entry.members.map { member in
-                let single = CompanionProjectEntry(host: member.host, project: member.project)
-                let state = shared(single)
-                let pinned = linked?.pinned ?? state?.pinned ?? rule.pinned.contains(single.orderKey)
-                let idle: Bool
-                if let linked {
-                    // Raw idle remains per machine; shared inactive applies to every copy.
-                    // Unreported copies never borrow this phone's old preferences.
-                    idle = !running && (linked.inactive || state?.idle == true)
-                } else {
-                    idle = state.map { $0.idle && !running }
-                        ?? rule.isIdle(single.orderKey, running: running, lastActivity: projectActivity(single.id), now: now)
-                }
-                return (pinned: pinned, idle: idle)
-            }
-            let isPinned = states.contains { $0.pinned }
-            let isIdle = !isPinned && states.allSatisfy { $0.idle }
+            let states = entry.members.map { shared($0.id) }
+            let isPinned = states.contains { $0?.pinned == true }
+            let isIdle = isIdle(states, running: live.contains(where: isAwake))
             let group = CompanionProjectGroup(entry: entry, isPinned: isPinned, isIdle: isIdle,
                                               tree: tree, liveStatus: CompanionHomeProjectActivity.liveStatus(live))
             if isPinned { pinned.append(group) } else if isIdle { idle.append(group) } else { active.append(group) }
         }
         return .init(projects: pinned + active, idle: idle)
+    }
+
+    private static func liveAgents(_ entry: CompanionProjectEntry) -> [CompanionAgent] {
+        entry.members.filter(\.host.showsCurrentWork).flatMap(\.project.agents).filter { !CompanionFinishedRuns.hasFinished($0) }
+    }
+    /// Whether a project folds as idle: its desktop says so for every copy, none is pinned, and nothing in it is awake.
+    static func isIdle(_ entry: CompanionProjectEntry, shared: (CompanionProjectTarget) -> CompanionProjectState?) -> Bool {
+        isIdle(entry.members.map { shared($0.id) }, running: liveAgents(entry).contains(where: isAwake))
+    }
+    private static func isIdle(_ states: [CompanionProjectState?], running: Bool) -> Bool {
+        !running && states.allSatisfy { $0.map { $0.idle && !$0.pinned } ?? false }
     }
 
     /// Running in any way, idle between turns included: the desktop's `running`.

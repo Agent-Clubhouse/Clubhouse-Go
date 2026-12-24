@@ -51,12 +51,6 @@ struct CompanionSettingsSections: View {
         }
         Section(CompanionDeviceKind.current.sectionTitle) {
             NavigationLink {
-                CompanionIdleProjectSettings(store: store, preferences: preferences)
-            } label: {
-                CompanionSettingsRowLabel("Fold idle projects", symbol: "moon", tone: .secondary,
-                    value: preferences.idleDays == 0 ? "Never" : "After \(preferences.idleDays) days")
-            }.accessibilityIdentifier("settings-idle-projects")
-            NavigationLink {
                 Form {
                     Section {
                         CompanionDeviceNameField(preferences: preferences)
@@ -87,29 +81,6 @@ struct CompanionSettingsSections: View {
                 CompanionSettingsRowLabel("Direct connection", symbol: "network", tone: .info)
             }
         }
-    }
-}
-
-private struct CompanionIdleProjectSettings: View {
-    @Bindable var store: CompanionStore
-    @Bindable var preferences: CompanionPreferences
-    var body: some View {
-        Form {
-            Section {
-                Picker("Fold idle projects after", selection: Binding(get: { preferences.idleDays }, set: {
-                    if $0 != preferences.idleDays { CompanionUIActions.record(.selectBehavior, on: .settings) }
-                    preferences.idleDays = $0
-                })) {
-                    ForEach(CompanionIdleRule.dayChoices, id: \.self) { days in
-                        Text(days == 0 ? "Never" : "\(days) days").tag(days)
-                    }
-                }.pickerStyle(.inline)
-            } footer: {
-                let shared = store.hosts.filter(\.sharesProjectState).map(\.name)
-                Text("Unpinned projects with no running agent and no activity for this long fold into one idle section. Kept on this device."
-                    + (shared.isEmpty ? "" : " \(shared.formatted(.list(type: .and))) \(shared.count == 1 ? "shares its" : "share their") pins and idle projects, and \(shared.count == 1 ? "uses its" : "use their") own setting."))
-            }
-        }.navigationTitle("Fold idle projects").navigationBarTitleDisplayMode(.inline)
     }
 }
 

@@ -9,8 +9,12 @@ nonisolated enum CompanionChatActivity {
         let currentToolName: String?
         let approvals: [CompanionApproval]
         init(items: [CompanionTimelineItem]) {
+            self.init(items: items, approvals: items.compactMap { if case .approval(let value) = $0 { value } else { nil } })
+        }
+        /// For a change that can't touch an approval: reads back only as far as the running tool or your last message.
+        init(items: [CompanionTimelineItem], approvals: [CompanionApproval]) {
             currentToolName = CompanionChatActivity.currentTool(in: items)?.name
-            approvals = items.compactMap { if case .approval(let value) = $0 { value } else { nil } }
+            self.approvals = approvals
         }
     }
     /// "1:05 · Run swift test" while working; "Working" bridges tool gaps on desktops without turn timing.

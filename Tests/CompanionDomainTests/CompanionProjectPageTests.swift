@@ -35,86 +35,28 @@ private func host(_ agents: [CompanionAgent], connection: CompanionConnection = 
         #expect(!CompanionFinishedRuns.hasFinished(durable))
     }
 
-    @Test func runsAreNewestFirstAndScopedToTheirProject() {
-        var runs = CompanionFinishedRuns()
-        runs.observe([host([quick("older", finishedAgo: 600), quick("newest", finishedAgo: 5), quick("elsewhere", projectID: "other"),
-                            quick("working", status: .working, exited: false, exitCode: nil)])], now: now)
-        #expect(runs.runs(in: project).map(\.target.agentID) == ["newest", "older"])
-        #expect(runs.runs(in: .init(hostID: "host", projectID: "other")).map(\.target.agentID) == ["elsewhere"])
-        #expect(runs.runs(in: .init(hostID: "other-host", projectID: "project")).isEmpty)
-        // A later run lands at the top, an earlier one in its place.
-        runs.record(quick("middle", finishedAgo: 100), now: now)
-        #expect(runs.runs(in: project).map(\.target.agentID) == ["newest", "middle", "older"])
+    private func merged(_ agents: [CompanionAgent]) -> [CompanionFinishedRun] {
+        CompanionFinishedRuns.merged(desktop: [], exited: agents, dismissed: [], now: now)
+    }
+
+    @Test func runsAreNewestFirst() {
+        let agents = [quick("older", finishedAgo: 600), quick("newest", finishedAgo: 5), quick("middle", finishedAgo: 100)]
+        #expect(merged(agents).map(\.target.agentID) == ["newest", "middle", "older"])
     }
 
     @Test func aRunIsStampedWhenItExitedAndNeverInTheFuture() {
-        var runs = CompanionFinishedRuns()
-        runs.record(quick("a", finishedAgo: 120), now: now)
-        runs.record(quick("b", finishedAgo: nil), now: now)
-        runs.record(quick("c", finishedAgo: -600), now: now)
-        let stamps = Dictionary(uniqueKeysWithValues: runs.runs.map { ($0.target.agentID, $0.completedAt) })
+        let runs = merged([quick("a", finishedAgo: 120), quick("b", finishedAgo: nil), quick("c", finishedAgo: -600)])
+        let stamps = Dictionary(uniqueKeysWithValues: runs.map { ($0.target.agentID, $0.completedAt) })
         #expect(stamps["a"] == now.addingTimeInterval(-120))
         #expect(stamps["b"] == now && stamps["c"] == now)
     }
 
-    @Test func eachProjectKeepsTheDesktopsFiftyNewest() {
-        var runs = CompanionFinishedRuns()
-        for index in 0..<55 { runs.record(quick("run-\(index)", finishedAgo: TimeInterval(1000 - index)), now: now) }
-        runs.record(quick("other", projectID: "other"), now: now)
-        let kept = runs.runs(in: project)
-        #expect(kept.count == CompanionFinishedRuns.maximumPerProject)
-        #expect(kept.first?.target.agentID == "run-54" && kept.last?.target.agentID == "run-5")
-        #expect(runs.runs(in: .init(hostID: "host", projectID: "other")).count == 1)
-    }
-
-    @Test func dismissedRunsStayGoneWhileTheDesktopStillListsThem() {
-        var runs = CompanionFinishedRuns()
-        let snapshot = [host([quick("a"), quick("b")])]
-        runs.observe(snapshot, now: now)
-        runs.dismiss(.init(hostID: "host", projectID: "project", agentID: "a"))
-        #expect(runs.runs(in: project).map(\.target.agentID) == ["b"])
-        let changed = runs.observe(snapshot, now: now)
-        #expect(!changed)
-        #expect(runs.runs(in: project).map(\.target.agentID) == ["b"])
-    }
-
-    @Test func clearAllEmptiesOnlyThatProject() {
-        var runs = CompanionFinishedRuns()
-        let snapshot = [host([quick("a"), quick("b"), quick("c", projectID: "other")])]
-        runs.observe(snapshot, now: now)
-        runs.clear(project)
-        #expect(runs.runs(in: project).isEmpty)
-        #expect(runs.runs(in: .init(hostID: "host", projectID: "other")).count == 1)
-        let changed = runs.observe(snapshot, now: now)
-        #expect(!changed, "Cleared runs don't come back")
-    }
-
-    @Test func theDismissedListIsBounded() {
-        var runs = CompanionFinishedRuns()
-        for index in 0..<(CompanionFinishedRuns.maximumDismissed + 10) {
-            runs.dismiss(.init(hostID: "host", projectID: "project", agentID: "\(index)"))
-        }
-        #expect(runs.dismissed.count == CompanionFinishedRuns.maximumDismissed)
-        #expect(runs.dismissed.first?.agentID == "10")
-    }
-
-    @Test func aLaterReportAddsTheExitCode() {
-        var runs = CompanionFinishedRuns()
-        runs.record(quick("a", status: .failed, exitCode: nil), now: now)
-        #expect(runs.runs.first?.detail == "Stopped with an error")
-        let updated = runs.record(quick("a", status: .failed, exitCode: 3), now: now)
-        #expect(updated && runs.runs.first?.exitCode == 3)
-        let again = runs.record(quick("a", status: .failed, exitCode: 4), now: now)
-        #expect(!again && runs.runs.first?.exitCode == 3, "The first code reported stays")
-    }
-
     @Test func rowsUseTheDesktopsWording() {
-        func run(_ agent: CompanionAgent) -> CompanionFinishedRun {
-            var runs = CompanionFinishedRuns(); runs.record(agent, now: now); return runs.runs[0]
-        }
+        func run(_ agent: CompanionAgent) -> CompanionFinishedRun { merged([agent])[0] }
         #expect(run(quick("a", exitCode: 0)).detail == "Finished")
         #expect(run(quick("a", status: .failed, exitCode: 137)).detail == "Exited with code 137")
         #expect(run(quick("a", status: .stopped, exitCode: nil)).detail == "Cancelled")
+        #expect(run(quick("a", status: .failed, exitCode: nil)).detail == "Stopped with an error")
         #expect(run(quick("a", mission: "Ship it")).title == "Ship it")
         #expect(run(quick("brave-otter", mission: "")).title == "brave-otter", "No mission shows the name")
         #expect(run(quick("a", status: .failed, exitCode: 1)).failed && !run(quick("a")).failed)
@@ -127,14 +69,6 @@ private func host(_ agents: [CompanionAgent], connection: CompanionConnection = 
     @Test(arguments: agoCases)
     func agoMatchesTheDesktop(seconds: TimeInterval, text: String) {
         #expect(CompanionFinishedRun.ago(now.addingTimeInterval(-seconds), now: now) == text)
-    }
-
-    @Test func runsSurviveARoundTripThroughStorage() throws {
-        var runs = CompanionFinishedRuns()
-        runs.observe([host([quick("a"), quick("b", status: .failed, exitCode: 1)])], now: now)
-        runs.dismiss(.init(hostID: "host", projectID: "project", agentID: "b"))
-        let decoded = try JSONDecoder().decode(CompanionFinishedRuns.self, from: JSONEncoder().encode(runs))
-        #expect(decoded == runs)
     }
 }
 
@@ -188,41 +122,7 @@ private func host(_ agents: [CompanionAgent], connection: CompanionConnection = 
     }
 }
 
-@MainActor private final class MemoryFinished: CompanionFinishedPersistence {
-    var stored: CompanionFinishedRuns?
-    var saves = 0
-    func load() -> CompanionFinishedRuns? { stored }
-    func save(_ runs: CompanionFinishedRuns) { stored = runs; saves += 1 }
-}
-
 @Suite @MainActor struct CompanionProjectPageStoreTests {
-    @Test func hostUpdatesRecordFinishedRunsAndPersistThem() async {
-        let persistence = MemoryFinished()
-        let store = CompanionStore(service: ProjectPageService(), finishedPersistence: persistence)
-        store.apply(.hosts([host([quick("a", finishedAgo: 30), quick("running", status: .working, exited: false, exitCode: nil)])]))
-        #expect(store.finished(in: project).map(\.target.agentID) == ["a"])
-        #expect(persistence.stored?.runs.map(\.target.agentID) == ["a"])
-        // An unchanged catalog doesn't write again.
-        let saves = persistence.saves
-        store.apply(.hosts([host([quick("a", finishedAgo: 30)])]))
-        #expect(persistence.saves == saves)
-
-        await store.dismissFinished(.init(hostID: "host", projectID: "project", agentID: "a"))
-        #expect(store.finished(in: project).isEmpty)
-        let relaunched = CompanionStore(service: ProjectPageService(), finishedPersistence: persistence)
-        relaunched.apply(.hosts([host([quick("a", finishedAgo: 30)])]))
-        #expect(relaunched.finished(in: project).isEmpty, "A dismissal is remembered across launches")
-    }
-
-    @Test func runsOutliveTheDesktopForgettingTheAgent() async {
-        let store = CompanionStore(service: ProjectPageService())
-        store.apply(.hosts([host([quick("a")])]))
-        store.apply(.hosts([host([])]))
-        #expect(store.finished(in: project).map(\.target.agentID) == ["a"])
-        await store.clearFinished(in: project)
-        #expect(store.finished(in: project).isEmpty)
-    }
-
     @Test func sleepingAgentsAreTheProjectsDurableOnesAsleep() {
         let store = CompanionStore(service: ProjectPageService())
         func durable(_ id: String, _ status: CompanionAgentStatus) -> CompanionAgent {

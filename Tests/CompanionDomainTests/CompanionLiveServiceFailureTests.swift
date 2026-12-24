@@ -218,7 +218,7 @@ import Testing
         }
         defer { harness.stop() }
         await harness.transport.emit(harness.snapshotEvent(["projectState": .object(["project": .object(["pinned": .bool(false)])])]))
-        try await harness.waitUntil { harness.host?.sharesProjectState == true }
+        try await harness.waitUntil { harness.host?.projectState != nil }
 
         await harness.transport.enqueue(.completed(.object(["pinned": .bool(true), "idle": .bool(false)])))
         let pinned = try await harness.service.setProject(harness.project, pinned: true, clientCommandID: "pin")
