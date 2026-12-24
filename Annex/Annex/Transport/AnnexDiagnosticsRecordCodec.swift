@@ -9,24 +9,27 @@ nonisolated public enum AnnexDiagnosticsRecordCodec {
     public static func lines(_ data: Data, maximum: Int = 256, consume: (Data) throws -> Void) throws {
         guard data.count <= chunkBytes, data.last == 10 else { throw AnnexDiagnosticsFailure.corrupt }
         var start = data.startIndex, count = 0
-        for index in data.indices {
-            guard index - start <= recordBytes else { throw AnnexDiagnosticsFailure.oversized }
-            if data[index] == 10 {
-                guard count < maximum, index > start else { throw AnnexDiagnosticsFailure.oversized }
-                try consume(data.subdata(in: start..<index)); count += 1; start = index + 1
+        while start < data.endIndex {
+            // `memchr`, because walking `Data` byte by byte took over half of an export.
+            let offset = start - data.startIndex
+            let length = data.withUnsafeBytes { bytes -> Int? in
+                guard let line = bytes.baseAddress.map({ $0 + offset }) else { return nil }
+                return memchr(line, 10, min(bytes.count - offset, recordBytes + 1)).map { line.distance(to: $0) }
             }
+            guard let length, count < maximum, length > 0 else { throw AnnexDiagnosticsFailure.oversized }
+            try consume(data.subdata(in: start..<start + length)); count += 1; start += length + 1
         }
     }
     private struct Version: Decodable { let v: UInt16 }
     public static func decode(_ bytes: Data) throws -> AnnexDetailedPerformanceRecord {
         guard bytes.count <= recordBytes else { throw AnnexDiagnosticsFailure.oversized }
-        let version: Version
-        do { version = try JSONDecoder().decode(Version.self, from: bytes) }
-        catch { throw AnnexDiagnosticsFailure.corrupt }
-        guard version.v == 3 else { throw AnnexDiagnosticsFailure.unsupportedSchema }
         let value: AnnexDetailedPerformanceRecord
         do { value = try JSONDecoder().decode(AnnexDetailedPerformanceRecord.self, from: bytes) }
-        catch { throw AnnexDiagnosticsFailure.corrupt }
+        catch {
+            // Another version need not decode as this one, so ask what it is before calling it corrupt.
+            guard let version = try? JSONDecoder().decode(Version.self, from: bytes), version.v != 3 else { throw AnnexDiagnosticsFailure.corrupt }
+            throw AnnexDiagnosticsFailure.unsupportedSchema
+        }
         guard value.schema == 3 else { throw AnnexDiagnosticsFailure.unsupportedSchema }
         guard value.unixMilliseconds >= 0, value.unixMilliseconds <= 253_402_300_799_999 else { throw AnnexDiagnosticsFailure.corrupt }
         switch value.payload {
