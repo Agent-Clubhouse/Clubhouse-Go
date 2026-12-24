@@ -519,7 +519,7 @@ func heldAttachReplyHasNoDeadlineAndReconnectAutomaticallyAttachesAgain() async 
     let channel = CompanionLiveTerminalChannel(transport: transport, scope: .agentPTY(target))
     let session = CompanionTerminalSession(scope: .agentPTY(target), title: "PTY", channel: channel)
     session.start()
-    for _ in 0..<1000 where await transport.sent.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+    try await waitUntil { await !transport.sent.isEmpty }
     #expect(await transport.sent == [.attach(agentID: "agent")])
     let started = ContinuousClock.now
     try await Task.sleep(for: .seconds(35))
@@ -528,13 +528,12 @@ func heldAttachReplyHasNoDeadlineAndReconnectAutomaticallyAttachesAgain() async 
     print("Held PTY ack: send completed, session still connecting after \(ContinuousClock.now - started); no ack timeout/outcome-unknown")
     await transport.connection(.reconnecting(attempt: 1, delaySeconds: 1))
     await transport.connection(.connected)
-    for _ in 0..<1000 where await transport.sent.count < 2 { try await Task.sleep(for: .milliseconds(5)) }
+    try await waitUntil { await transport.sent.count >= 2 }
     #expect(await transport.sent == [.attach(agentID: "agent"), .attach(agentID: "agent")])
     let plain = String(repeating: String(repeating: "x", count: 120) + "\r\n", count: 10_229)
     let renderStarted = ContinuousClock.now
     await transport.push("pty:attach:ack", .object(["agentId": .string("agent"), "buffer": .string(plain), "cols": .integer(120), "rows": .integer(40)]))
-    for _ in 0..<1000 where session.state != .running { try await Task.sleep(for: .milliseconds(5)) }
-    #expect(session.state == .running)
+    try await waitUntil { session.state == .running }
     #expect(!session.screen.plainText().isEmpty)
     print("Plain attach \(plain.utf8.count) bytes applied to real session/screen in \(ContinuousClock.now - renderStarted)")
     session.close()
@@ -546,19 +545,15 @@ func heldAttachReplyHasNoDeadlineAndReconnectAutomaticallyAttachesAgain() async 
     let channel = CompanionLiveTerminalChannel(transport: transport, scope: .agentPTY(target))
     let session = CompanionTerminalSession(scope: .agentPTY(target), title: "PTY", channel: channel)
     session.start()
-    for _ in 0..<1000 where await transport.sent.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+    try await waitUntil { await !transport.sent.isEmpty }
     await transport.push("error", .object(["op": .string("pty:attach"), "agentId": .string("agent"), "message": .string("agent_not_running")]))
-    for _ in 0..<1000 {
-        if case .failed = session.state { break }
-        try await Task.sleep(for: .milliseconds(5))
-    }
-    guard case .failed = session.state else { Issue.record("Expected explicit terminal failure"); return }
+    try await waitUntil("an explicit terminal failure") { if case .failed = session.state { true } else { false } }
     await transport.connection(.reconnecting(attempt: 1, delaySeconds: 1))
     await transport.connection(.connected)
     await settle()
     #expect(await transport.sent.count == 1)
     session.restart()
-    for _ in 0..<1000 where await transport.sent.count < 2 { try await Task.sleep(for: .milliseconds(5)) }
+    try await waitUntil { await transport.sent.count >= 2 }
     #expect(await transport.sent.count == 2)
     session.close()
 }

@@ -73,13 +73,6 @@ private actor ChatControlsTransport: AnnexTransporting {
                                         verifiedHostID: "aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa",
                                         verifiedCertificatePin: AnnexCertificatePin(sha256: String(repeating: "ab", count: 32))), alias: "Studio", transport: transport)
     }
-    private func eventually(_ condition: () async -> Bool) async -> Bool {
-        for _ in 0..<200 {
-            if await condition() { return true }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return false
-    }
     @Test func authenticatedNetworkEventAndEveryReconnectReadReachMembership() async throws {
         let service = CompanionLiveService()
         let transport = NetworkServiceTransport(offersNetwork: true, network: view())
@@ -1165,13 +1158,6 @@ private actor RefusingPairingStore: AnnexPairingStore {
 /// AppRoot pair() and the membership-sync "changed" loop both reach voice before the new transport is installed.
 /// A same-pairing relocation and another desktop's re-pair leave the call alone.
 @MainActor final class CompanionVoiceRepairRuntimeTests: XCTestCase {
-    private func eventually(_ condition: () async -> Bool) async -> Bool {
-        for _ in 0..<300 {
-            if await condition() { return true }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return false
-    }
 
     func testRuntimeRepairEndsVoiceButRelocateAndOtherDesktopsKeepIt() async throws {
         let a = try AnnexClientIdentity.ephemeral(), b = try AnnexClientIdentity.ephemeral()
@@ -1390,13 +1376,6 @@ private struct TaggedRuntimeSocket: AnnexWebSocket {
 /// F1: a re-pair that the registry commits but whose pair() is cancelled before the service installs it.
 /// The real runtime, registry, transports and live voice broker; the desktop records every voice request's bearer.
 @MainActor final class CompanionVoiceRepairCancelRuntimeTests: XCTestCase {
-    private func eventually(_ condition: () async -> Bool) async -> Bool {
-        for _ in 0..<300 {
-            if await condition() { return true }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return false
-    }
 
     func testCancelledRepairAfterCommitNeverSendsTheNewBearerForTheOldSession() async throws {
         let a = try AnnexClientIdentity.ephemeral()

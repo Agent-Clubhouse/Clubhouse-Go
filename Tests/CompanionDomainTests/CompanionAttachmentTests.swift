@@ -401,9 +401,9 @@ private actor AttachmentTransport: AnnexTransporting {
         store.start()
         defer { store.stop(); service.remove(hostID: target.hostID) }
         await service.register(.init(host: host, alias: "Fixture", transport: transport))
-        for _ in 0..<200 where store.hosts.first?.connection != .connected { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitUntil { store.hosts.first?.connection == .connected }
         await store.load(target)
-        for _ in 0..<200 where store.attachmentLimits(for: target) == nil { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitUntil { store.attachmentLimits(for: target) != nil }
         #expect(store.attachmentLimits(for: target)?.imageTypes == ["image/png", "image/jpeg"])
 
         let image = CompanionImageAttachment(bytes: .init(Data([1, 2, 3])), mimeType: "image/png", width: 1, height: 1)

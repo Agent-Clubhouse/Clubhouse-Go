@@ -669,7 +669,7 @@ private actor LiveTestTransport: AnnexTransporting {
             "id": .string("quick-1"), "kind": .string("quick"), "status": .string("completed")]))))
         await transport.releaseAgentsReads()
         try await waitUntil { await transport.agentsWaiting == false }
-        for _ in 0..<200 where store.agent(for: quick)?.status != .completed { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitUntil { store.agent(for: quick)?.status == .completed }
         try await Task.sleep(for: .milliseconds(150))
         #expect(store.agent(for: quick)?.status == .completed, "Neither the older patch nor its tool error comes back")
     }
@@ -709,7 +709,6 @@ private actor LiveTestTransport: AnnexTransporting {
         await store.load(target)
         let expected: CompanionAgentStatus = state == "waiting_input" ? .waiting : .approval
         try await waitUntil { store.agent(for: target)?.status == expected }
-        #expect(store.agent(for: target)?.status == expected)
         await transport.emit(.message(.init(type: "agent:status", payload: .object(["id": .string("agent"), "status": .string("running")]))))
         await transport.emit(chat(event("session", sequence: 2, text: "after-status")))
         try await waitUntil { store.conversation(for: target).items.contains(where: { $0.id == "message:after-status" }) == true }

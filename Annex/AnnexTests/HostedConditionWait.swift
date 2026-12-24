@@ -62,6 +62,18 @@ extension XCTestCase {
     }
 }
 
+/// Whether an async `condition` holds before `timeout`, checked every 10 ms, for tests that report the answer themselves.
+/// The limit is generous because hosted runners stall for seconds; a wait that succeeds returns right away.
+func eventually(timeout: Duration = .seconds(20), isolation: isolated (any Actor)? = #isolation,
+                _ condition: () async -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now + timeout
+    while !(await condition()) {
+        guard ContinuousClock.now < deadline, !Task.isCancelled else { return await condition() }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    return true
+}
+
 private struct ConditionNotMet: Error { let description: String }
 
 /// Polls a main-actor condition until it holds, the deadline passes, or the waiting task is cancelled. A one-shot
