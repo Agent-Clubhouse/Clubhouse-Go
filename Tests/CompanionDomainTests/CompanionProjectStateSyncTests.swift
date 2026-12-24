@@ -170,6 +170,23 @@ struct CompanionSharedLayoutTests {
         #expect(store.notices[.projectState] == nil)
     }
 
+    @Test func aSecondChangeWaitsForTheFirstToBeAnswered() async throws {
+        let service = ProjectStateService()
+        service.holds = true
+        let store = store(host(), service: service)
+        let first = Task { await store.setProject(target("a"), inactive: true) }
+        while service.gate == nil { await Task.yield() }
+        service.holds = false // the first change is already held; a second one that got through would be answered
+        await store.setProject(target("a"), pinned: true)
+        #expect(service.sent == ["inactive:a:true"])
+        #expect(store.sharedProjectState(target("a"))?.inactive == true, "The change on its way is still shown")
+        service.release()
+        await first.value
+        await store.setProject(target("a"), pinned: true)
+        #expect(service.sent == ["inactive:a:true", "pinned:a:true"] && store.pendingProjectStates.isEmpty)
+        #expect(store.sharedProjectState(target("a"))?.pinned == true)
+    }
+
     @Test func refusalRollsBackAndExplains() async {
         let service = ProjectStateService()
         service.failure = .rejected(CompanionAgentCommandError.message(code: "project_pinned", message: nil) ?? "")
