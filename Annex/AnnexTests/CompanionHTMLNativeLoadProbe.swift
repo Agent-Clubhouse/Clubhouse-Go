@@ -4,6 +4,7 @@ import WebKit
 @testable import ClubhouseGo
 
 /// Test-only native readiness and timing. Never changes configuration, bridges, policy or the UI delegate.
+/// While it waits for a load, the app's setup limit is off.
 @MainActor final class CompanionHTMLNativeLoadProbe: NSObject, WKNavigationDelegate {
     let coordinator: CompanionHTMLSandbox.Coordinator
     private weak var view: WKWebView?
@@ -22,7 +23,7 @@ import WebKit
     private(set) var maximumReadinessGap = Duration.zero
     private(set) var readinessTicks = 0
     /// How long a page may take to load before the test gives up. Hosted runners have needed over 15 s (#1144); CI stops a
-    /// test at 120 s, so a stuck load still fails here, with this probe's diagnostics.
+    /// test at 120 s, so a single stuck page still fails here, with this probe's diagnostics.
     private static let loadBudget = Duration.seconds(45)
     private var notedAdmission = false
     private var notedServing = false
