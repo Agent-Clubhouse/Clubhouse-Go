@@ -113,7 +113,7 @@ final class FeedbackDiagnosticsWireUITests: ReliableUITestCase {
         XCTAssertNil((snapshot["reports"] as? [[String: Any]])?.first?["diagnostics"])
         XCTAssertEqual(snapshot["initialScreenshotSHA"] as? String, (snapshot["media"] as? [[String: Any]])?.last?["sha256"] as? String)
 
-        _ = app.navigationBars["Send feedback"].waitForExistence(timeout: 2.5)
+        waitOutShakeDebounce()
         app.buttons["fixture-shake"].tap()
         XCTAssertTrue(app.navigationBars["Send feedback"].waitForExistence(timeout: 5))
         _ = revealComposerElement(app.descendants(matching: .any)["framebriar-attachment"], in: app)

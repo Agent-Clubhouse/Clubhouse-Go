@@ -28,7 +28,7 @@ final class FramebriarShakeUITests: ReliableUITestCase {
         XCTAssertFalse(app.buttons["Submit reviewed feedback"].exists)
         remove.tap()
         materializeFeedbackAttachmentRegion(in: app)
-        XCTAssertFalse(attachment.waitForExistence(timeout: 1))
+        XCTAssertTrue(attachment.waitForNonExistence(timeout: 5))
         XCTAssertFalse(remove.exists)
         let chooseScreenshot = app.buttons["Add screenshot"]
         scrollUntilExists(chooseScreenshot, in: app, maxSwipes: 3, wait: 0.5)
@@ -66,8 +66,7 @@ final class FramebriarShakeUITests: ReliableUITestCase {
         XCTAssertTrue(app.staticTexts["Another presentation"].waitForExistence(timeout: 5), "Closing feedback returns to the underlying sheet")
         app.buttons["Close"].tap()
         XCTAssertTrue(shake.waitForExistence(timeout: 5))
-        // A presentation boundary has a two-second debounce; wait through that intentional interval.
-        _ = app.navigationBars["Send feedback"].waitForExistence(timeout: 2.5)
+        waitOutShakeDebounce()
         shake.tap()
         XCTAssertTrue(app.navigationBars["Send feedback"].waitForExistence(timeout: 5))
         app.buttons["Cancel"].tap()
@@ -97,7 +96,7 @@ final class FramebriarShakeUITests: ReliableUITestCase {
         XCTAssertTrue(shake.waitForExistence(timeout: 5))
         XCTAssertTrue(counters.label.hasPrefix("Queued: 0"), "Cancel must not queue: \(counters.label)")
 
-        _ = composer.waitForExistence(timeout: 2.5)
+        waitOutShakeDebounce()
         shake.tap()
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
         XCTAssertTrue(app.descendants(matching: .any)["framebriar-attachment"].waitForExistence(timeout: 5))
@@ -133,7 +132,7 @@ final class FramebriarShakeUITests: ReliableUITestCase {
         waitForExpectations(timeout: 5)
         app.buttons["Close"].tap()
         XCTAssertTrue(shake.waitForExistence(timeout: 5))
-        _ = composer.waitForExistence(timeout: 2.5)
+        waitOutShakeDebounce()
         shake.tap()
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
         materializeFeedbackAttachmentRegion(in: app)

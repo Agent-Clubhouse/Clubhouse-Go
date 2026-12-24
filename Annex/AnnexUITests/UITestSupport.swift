@@ -7,6 +7,18 @@ extension XCUIApplication {
     }
 }
 
+extension XCUIElement {
+    // These replace XCTest's versions for every UI test. XCTest's sleep for a second before they look even once, so
+    // waiting for something that had already happened always cost that second: about 14% of the suite on hosted runners.
+    func waitForExistence(timeout: TimeInterval) -> Bool {
+        exists || wait(for: \.exists, toEqual: true, timeout: timeout)
+    }
+
+    func waitForNonExistence(timeout: TimeInterval) -> Bool {
+        !exists || wait(for: \.exists, toEqual: false, timeout: timeout)
+    }
+}
+
 @MainActor extension XCTestCase {
     /// The first element of any type with this accessibility identifier.
     func element(_ app: XCUIApplication, _ identifier: String) -> XCUIElement {
@@ -20,6 +32,9 @@ extension XCUIApplication {
         screenshot.lifetime = .keepAlways
         add(screenshot)
     }
+
+    /// Feedback ignores a shake for two seconds after another screen opens or closes.
+    func waitOutShakeDebounce() { Thread.sleep(forTimeInterval: 2.5) }
 }
 
 /// Primitives for hosted macOS runners, where an element lookup can take 15–20 s, a launch 90 s, and a tap or
