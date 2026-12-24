@@ -98,7 +98,7 @@ import XCTest
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
         assertMinimumTarget(toggle, "Claude and GPT models", width: 0)
         toggle.tap()
-        XCTAssertTrue(waitFor(antigravity, NSPredicate { _, _ in (try? self.descendantText(antigravity))?.contains("100% used") == true }, timeout: 5))
+        XCTAssertTrue(waitFor(antigravity, NSPredicate { _, _ in (try? self.descendantText(antigravity))?.contains("100% used") == true }, timeout: Self.pinnedReviewReadinessBudget))
         let expandedText = try descendantText(antigravity)
         for text in ["Claude and GPT models", "100% used (Limit reached)", "Gemini Models", "Weekly", "Daily", "Hourly", "4% used", "25% used", "unknown"] {
             XCTAssertTrue(expandedText.contains(text), "Plan limits must retain \(text): \(expandedText)")
