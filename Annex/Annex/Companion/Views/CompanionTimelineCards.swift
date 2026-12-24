@@ -944,7 +944,7 @@ struct CompanionApprovalActions: View {
             persistentOptions
         }
         .disabled(!canRespond)
-        .confirmationDialog(confirming.map { "\($0.label)?" } ?? "", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
+        .confirmationDialog(confirming.map { "\($0.label)?" } ?? "", isPresented: $confirming.isPresent(),
                             titleVisibility: .visible, presenting: confirming) { option in
             Button(option.label) { respond(option) }
         } message: { option in

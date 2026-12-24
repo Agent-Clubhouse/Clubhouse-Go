@@ -305,7 +305,6 @@ struct CompanionAgentSettingsForm: View {
     @State private var emojiDraft = ""
     @State private var dispatcherDrafts = CompanionDispatcherSettingsDrafts()
     @State private var dispatcherLoadError: String?
-    @State private var confirmAccess = false
     @State private var pendingAccess: CompanionPermissionLevel?
     @State private var policyDrafts = CompanionExecutionPolicyDrafts()
     @State private var pendingPolicy: (drafts: CompanionExecutionPolicyDrafts, policy: CompanionExecutionPolicy)?
@@ -398,18 +397,9 @@ struct CompanionAgentSettingsForm: View {
             }
             // On the form, not the section: a Form drops sections scrolled out of view.
             .onDisappear { if isDispatcher { store.leaveDispatcherReset() } }
-            .confirmationDialog("Use \(pendingAccess?.label ?? "elevated Access")?", isPresented: $confirmAccess, titleVisibility: .visible) {
-                Button("Use \(pendingAccess?.label ?? "elevated Access")", role: .destructive) {
-                    if let pendingAccess { save(.init(access: pendingAccess), control: .confirm) }
-                    pendingAccess = nil
-                }
-                Button("Cancel", role: .cancel) {
-                    AnnexTelemetry.shared.recordAction(screen: .agentSettings, control: .cancel)
-                    pendingAccess = nil
-                }
-            } message: {
-                Text(settings?.access?.choices.first { $0.id == pendingAccess }?.description ?? "")
-            }
+            .companionAccessConfirmation($pendingAccess, choices: settings?.access?.choices) {
+                save(.init(access: $0), control: .confirm)
+            } onCancel: { AnnexTelemetry.shared.recordAction(screen: .agentSettings, control: .cancel) }
             .confirmationDialog("Apply execution policy?", isPresented: $confirmPolicy, titleVisibility: .visible) {
                 Button("Apply policy", role: .destructive) {
                     if let pendingPolicy { submitPolicy(pendingPolicy.drafts, using: pendingPolicy.policy) }
@@ -672,7 +662,6 @@ struct CompanionAgentSettingsForm: View {
                         if accessNeedsConfirmation(level, saved: access) {
                             AnnexTelemetry.shared.recordAction(screen: .agentSettings, control: .selectAccess)
                             pendingAccess = level
-                            confirmAccess = true
                         } else { save(.init(access: level)) }
                     })) {
                         if !access.choices.contains(where: { $0.id == access.value }) {

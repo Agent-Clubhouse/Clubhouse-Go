@@ -1021,7 +1021,7 @@ struct CompanionSettingsSheet: View {
             })
             .companionTelemetryScreen(.settings)
         }
-        .confirmationDialog("Forget \(hostToForget?.name ?? "computer")?", isPresented: Binding(get: { hostToForget != nil }, set: { if !$0 { hostToForget = nil } }), titleVisibility: .visible) {
+        .confirmationDialog("Forget \(hostToForget?.name ?? "computer")?", isPresented: $hostToForget.isPresent(), titleVisibility: .visible) {
             if let host = hostToForget {
                 Button("Forget computer", role: .destructive) {
                     CompanionUIActions.record(.confirm, on: .desktopSettings)
@@ -1035,7 +1035,7 @@ struct CompanionSettingsSheet: View {
                 }
             }
         } message: { Text("This removes access from this device. Unsent messages and attachments for it are discarded. Computer trust remains until you disconnect this device in computer settings or stop Annex for a session-only pairing. Running agents are unaffected.") }
-        .confirmationDialog("End this session pairing?", isPresented: Binding(get: { hostToEnd != nil }, set: { if !$0 { hostToEnd = nil } }), titleVisibility: .visible) {
+        .confirmationDialog("End this session pairing?", isPresented: $hostToEnd.isPresent(), titleVisibility: .visible) {
             if let host = hostToEnd {
                 Button("End session pairing", role: .destructive) {
                     CompanionUIActions.record(.confirm, on: .desktopSettings)

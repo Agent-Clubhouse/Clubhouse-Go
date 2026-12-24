@@ -289,7 +289,7 @@ struct CompanionConversationComposer: View {
         .modifier(CompanionVoiceProbeModifier(availability: voiceStart?.availability,
                                               hostID: store.isDispatcher(target) ? target.hostID : nil,
                                               watched: connection == .connected))
-        .confirmationDialog(pendingLevel.map { "Switch to \($0.label)?" } ?? "", isPresented: Binding(get: { pendingLevel != nil }, set: { if !$0 { pendingLevel = nil } }),
+        .confirmationDialog(pendingLevel.map { "Switch to \($0.label)?" } ?? "", isPresented: $pendingLevel.isPresent(),
                             titleVisibility: .visible, presenting: pendingLevel) { level in
             Button("Switch to \(level.label)") { Task { await store.setLevel(level, target: target) } }
         } message: { level in

@@ -184,7 +184,7 @@ struct CompanionPreviewRoot: View {
                     .companionTelemetryScreen(.settings)
                 }
                 .confirmationDialog("Forget \(desktopToForget?.name ?? "computer")?",
-                    isPresented: Binding(get: { desktopToForget != nil }, set: { if !$0 { desktopToForget = nil } }),
+                    isPresented: $desktopToForget.isPresent(),
                     titleVisibility: .visible) {
                     Button("Forget computer", role: .destructive) {
                         CompanionUIActions.record(.confirm, on: .desktopSettings)

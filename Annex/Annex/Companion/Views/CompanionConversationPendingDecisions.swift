@@ -88,7 +88,7 @@ struct CompanionConversationPendingDecisions: View, Equatable {
         }
         .onChange(of: [naturalRowsHeight, maximumHeight, captionLineHeight], initial: true) { updateReviewOnly() }
         .onChange(of: usesTightAccessibilityRows) { updateReviewOnly() }
-        .sheet(isPresented: Binding(get: { review != nil }, set: { if !$0 { review = nil } })) {
+        .sheet(isPresented: $review.isPresent()) {
             CompanionComposerApprovalReviewSheet(store: store, target: target, selection: $review)
                 .environment(\.companionRootContentPreview, nil)
         }
