@@ -112,32 +112,6 @@ import ClubhouseTransport
         print("DRAFT832_COST legacyWrites=\(legacy.writes) legacyEncodedBytes=\(legacy.bytes) journalWrites=\(typing.writes) journalEncodedBytes=\(typing.bytes) totalWrites=\(compacted.writes) totalEncodedBytes=\(compacted.bytes)")
     }
 
-    @Test func finishedRunsRoundTrip() throws {
-        let (defaults, name) = try suite()
-        defer { defaults.removePersistentDomain(forName: name) }
-        let store = CompanionLocalFinished(defaults: defaults)
-        #expect(store.load() == nil)
-        var runs = CompanionFinishedRuns()
-        var agent = CompanionAgent(id: first, name: "brave-otter", subtitle: "Fix the build", status: .failed, model: nil, capabilities: [],
-                                   isQuick: true, hasExited: true, exitCode: 2)
-        agent.lastActivity = Date(timeIntervalSince1970: 1_800_000_000)
-        let recorded = runs.record(agent, now: Date(timeIntervalSince1970: 1_800_000_100))
-        #expect(recorded)
-        runs.dismiss(second)
-        store.save(runs)
-        let loaded = try #require(CompanionLocalFinished(defaults: defaults).load())
-        #expect(loaded == runs)
-        #expect(loaded.runs.first?.detail == "Exited with code 2")
-        #expect(loaded.dismissed == [second])
-    }
-
-    @Test func unreadableFinishedRunsLoadAsNone() throws {
-        let (defaults, name) = try suite()
-        defer { defaults.removePersistentDomain(forName: name) }
-        defaults.set(Data("{\"runs\": 3}".utf8), forKey: "clubhouse.companion.finished.v1")
-        #expect(CompanionLocalFinished(defaults: defaults).load() == nil)
-    }
-
     @Test func withoutABundleIdentifierALaunchCountsAsFresh() throws {
         let (defaults, name) = try suite()
         defer { defaults.removePersistentDomain(forName: name) }

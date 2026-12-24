@@ -331,16 +331,11 @@ import ClubhouseTransport
                         hosts[index].projectState = Dictionary(uniqueKeysWithValues: hosts[index].projects.map { ($0.id, CompanionProjectState(linked: true)) })
                     }
                 }
-                if ProcessInfo.processInfo.arguments.contains("--companion-preview-linked-state-local-idle") {
-                    let idleActivity = Date().addingTimeInterval(-30 * 86_400)
+                if ProcessInfo.processInfo.arguments.contains("--companion-preview-linked-state-idle-copy") {
                     for project in hosts[0].projects.indices {
-                        for agent in hosts[0].projects[project].agents.indices {
-                            hosts[0].projects[project].agents[agent].status = .sleeping
-                            hosts[0].projects[project].agents[agent].lastActivity = idleActivity
-                            if hosts[0].projects[project].agents[agent].turnStartedAt != nil {
-                                hosts[0].projects[project].agents[agent].turnStartedAt = idleActivity
-                            }
-                        }
+                        let id = hosts[0].projects[project].id
+                        hosts[0].projectState?[id] = .init(idle: true)
+                        for agent in hosts[0].projects[project].agents.indices { hosts[0].projects[project].agents[agent].status = .sleeping }
                     }
                 }
                 if ProcessInfo.processInfo.arguments.contains("--companion-preview-linked-state-partially-offline") ||
@@ -391,26 +386,26 @@ import ClubhouseTransport
         }
 
     }
-    #if DEBUG
-    // Synthetic shared-state fixture only; never selected by pairing or compiled into Release.
+    // The lists a real desktop keeps. The in-app demo uses these too, so its pins and Dismiss work.
     func setProject(_ project: CompanionProjectTarget, pinned: Bool, clientCommandID: String) async throws -> CompanionProjectState {
-        try previewLinkedProjectState(project, pinned: pinned)
+        try previewProjectState(project, pinned: pinned)
     }
     func setProject(_ project: CompanionProjectTarget, inactive: Bool, clientCommandID: String) async throws -> CompanionProjectState {
-        try previewLinkedProjectState(project, inactive: inactive)
+        try previewProjectState(project, inactive: inactive)
     }
-    private func previewLinkedProjectState(_ project: CompanionProjectTarget, pinned: Bool? = nil, inactive: Bool? = nil) throws -> CompanionProjectState {
-        guard ProcessInfo.processInfo.arguments.contains("--companion-preview-linked-project-state"),
-              let index = sentHosts.firstIndex(where: { $0.id == project.hostID }),
-              sentHosts[index].connection.canOperate, sentHosts[index].canControl,
-              let current = sentHosts[index].projectState?[project.projectID] else { throw previewError }
+    // The sample computers send no finished list, so there is none to return.
+    func dismissFinishedQuick(_ target: CompanionTarget, clientCommandID: String) async throws -> [CompanionFinishedRun] { [] }
+    func clearFinishedQuick(_ project: CompanionProjectTarget, clientCommandID: String) async throws -> [CompanionFinishedRun] { [] }
+    private func previewProjectState(_ project: CompanionProjectTarget, pinned: Bool? = nil, inactive: Bool? = nil) throws -> CompanionProjectState {
+        guard let index = sentHosts.firstIndex(where: { $0.id == project.hostID }),
+              sentHosts[index].connection.canOperate else { throw previewError }
+        let current = sentHosts[index].projectState?[project.projectID] ?? .init()
         if inactive == true && current.pinned { throw CompanionServiceError.rejected("Unpin this project before marking it inactive.") }
         let next = current.with(pinned: pinned, inactive: inactive)
         sentHosts[index].projectState?[project.projectID] = next
         continuation?.yield(.hosts(sentHosts))
         return next
     }
-    #endif
 
     static var previewProjectLinks: AnnexProjectLinks {
         var projects: [AnnexProjectLinks.Reference] = [
@@ -626,6 +621,9 @@ import ClubhouseTransport
             controls.context = .init(effectiveTokens: 258_400)
             hosts[0].dispatcher?.agent?.chatControls = controls
             hosts[0].dispatcher?.agent?.contextUsage = .init(used: 99_000, size: 300_000)
+        }
+        for index in hosts.indices {
+            hosts[index].projectState = Dictionary(uniqueKeysWithValues: hosts[index].projects.map { ($0.id, CompanionProjectState()) })
         }
         #if DEBUG
         return CompanionAntigravityPreview.applying(to: hosts)

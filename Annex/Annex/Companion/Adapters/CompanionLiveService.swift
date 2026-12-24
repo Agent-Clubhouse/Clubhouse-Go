@@ -2711,11 +2711,11 @@ import ClubhouseTransport
                 // Only the WebSocket snapshot lists helper requests; a REST refresh keeps the last list.
                 if let requests = payload["helperRequests"] { hosts[hostID]?.helperRequests = Self.helperRequests(from: requests, hostID: hostID).filter { !consumedHelperRequests.contains($0.requestKey) } }
                 hosts[hostID]?.helperRoutingRevision = payload["helperRoutingRevision"]?.string
-                // Sent only after the desktop's one-time migration; without it the phone keeps its own pins.
+                // Sent only once the desktop has set up its shared lists; until then nothing is pinned or idle.
                 // Tier 1 leaves out what the desktop hasn't read yet, so what's here stays.
                 if !isTier1 || payload["projectState"] != nil { hosts[hostID]?.projectState = CompanionProjectState.map(from: payload["projectState"]) }
                 hosts[hostID]?.projectStateRevision = UUID()
-                // Also sent only after the desktop's one-time migration; without it the phone keeps its own finished list.
+                // Sent on the same condition; until then only quick agents seen exiting are listed.
                 if !isTier1 { hosts[hostID]?.finishedQuickAgents = CompanionFinishedRun.desktopLists(payload["finishedQuickAgents"], hostID: hostID) }
                 if !isTier1 || payload["idleDays"] != nil { hosts[hostID]?.idleDays = Self.idleDays(from: payload["idleDays"]) }
                 if let theme = Self.theme(from: payload["theme"], terminal: payload["terminalColors"]) { hosts[hostID]?.theme = theme }
@@ -2961,7 +2961,7 @@ import ClubhouseTransport
                 dispatcherCatalog[hostID] = .object(dispatcher)
             }
         case .project(let id):
-            // Nil until the desktop shares its pins; the phone keeps its own until then.
+            // Nil until the desktop shares its pins: there is nothing to patch yet.
             guard let states = hosts[hostID]?.projectState else { break }
             hosts[hostID]?.projectState?[id] = patch.row.flatMap { CompanionProjectState.patched($0, was: states[id]) }
             hosts[hostID]?.projectStateRevision = UUID()

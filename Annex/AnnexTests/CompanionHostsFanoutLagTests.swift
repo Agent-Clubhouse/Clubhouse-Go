@@ -533,43 +533,36 @@ import Observation
         XCTAssertGreaterThan(composerBodies, 0, "Host connection change must update open chat composer")
     }
 
-    /// Home idle-sorting currency proof: a legacy project (no desktop `projectState.idle`) whose only agent's
-    /// last activity crosses the idle threshold stays active until a receipt-only `.hosts` report arrives
-    /// (negative control), then moves into the rendered `layout.idle` section when only `projectStateRevision`
-    /// and `appUpdateRevision` rotate.
-    func testHomeLegacyProjectMovesToIdleOnReceiptOnlyReportAfterCrossingThreshold() async throws {
+    /// Home moves a project into the rendered `layout.idle` section when a report changes only its desktop's idle flag.
+    func testHomeMovesAProjectToIdleWhenItsDesktopReportsIt() async throws {
         let suite = "home-idle-currency-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let preferences = CompanionPreferences(defaults: defaults, systemDeviceName: "Synthetic device")
-        preferences.idleDays = 3
         preferences.projectSort = .recent
 
         let service = FanoutService()
         let store = CompanionStore(service: service)
-        let hostID = "legacy-idle-host"
-        let projectID = "legacy-proj"
+        let hostID = "idle-host"
+        let projectID = "idle-project"
         let agentTarget = CompanionTarget(hostID: hostID, projectID: projectID, agentID: "sleeper")
-        let thresholdSeconds = Double(preferences.idleDays) * 86_400
-        let lastActivity = Date().addingTimeInterval(-(thresholdSeconds - 2.0))
 
         var hosts = [
             CompanionHost(
                 id: hostID,
-                name: "Legacy Workstation",
+                name: "Workstation",
                 endpoint: "",
                 connection: .connected,
                 projects: [
                     CompanionProject(
                         id: projectID,
-                        name: "Legacy Project",
+                        name: "Project",
                         agents: [
                             CompanionAgent(
                                 id: agentTarget,
                                 name: "Sleeper",
                                 subtitle: "Resting",
                                 status: .sleeping,
-                                capabilities: [.chat],
-                                lastActivity: lastActivity
+                                capabilities: [.chat]
                             )
                         ]
                     )
@@ -577,8 +570,8 @@ import Observation
                 hasLoadedCatalog: true
             )
         ]
-        // Legacy desktop: no desktop-owned projectState so Home applies preferences.idleRule.isIdle(..., now: Date()).
-        hosts[0].projectState = nil
+        hosts[0].canControl = true
+        hosts[0].projectState = [projectID: .init()]
         store.apply(.hosts(hosts))
 
         var latestLayout: CompanionHomeLayout?
@@ -611,33 +604,11 @@ import Observation
         try await window.wait { latestLayout != nil }
         XCTAssertTrue(
             latestLayout?.projects.contains(where: { $0.entry.project.id == projectID }) == true,
-            "Legacy project inside idle threshold must start in active projects"
+            "The project must start in active projects"
         )
-        XCTAssertTrue(latestLayout?.idle.isEmpty == true, "Legacy project inside idle threshold must not start idle")
+        XCTAssertTrue(latestLayout?.idle.isEmpty == true, "The project must not start idle")
 
-        // Cross the idle threshold without sending any host report.
-        while Date().timeIntervalSince(lastActivity) <= thresholdSeconds + 0.5 {
-            try await Task.sleep(for: .milliseconds(100))
-            window.layoutIfNeeded()
-        }
-
-        // Negative control: without a report, Home's rendered layout stays active (old state).
-        for _ in 0..<8 {
-            window.layoutIfNeeded()
-            try await Task.sleep(for: .milliseconds(30))
-        }
-        XCTAssertTrue(
-            latestLayout?.projects.contains(where: { $0.entry.project.id == projectID }) == true,
-            "Negative control: without a .hosts report, Home must keep the previous active classification"
-        )
-        XCTAssertTrue(
-            latestLayout?.idle.isEmpty == true,
-            "Negative control: without a .hosts report, legacy project must not yet move to idle"
-        )
-
-        // Deliver a receipt-only report (only projectStateRevision and appUpdateRevision rotate).
-        hosts[0].projectStateRevision = UUID()
-        hosts[0].appUpdateRevision = UUID()
+        hosts[0].projectState = [projectID: .init(idle: true)]
         store.apply(.hosts(hosts))
 
         try await window.wait {
@@ -645,11 +616,11 @@ import Observation
         }
         XCTAssertTrue(
             latestLayout?.idle.contains(where: { $0.entry.project.id == projectID }) == true,
-            "Receipt-only .hosts report after crossing threshold must move legacy project to idle"
+            "A report that the project is idle must move it to idle"
         )
         XCTAssertFalse(
             latestLayout?.projects.contains(where: { $0.entry.project.id == projectID }) == true,
-            "Legacy project must leave the active projects list once classified idle"
+            "The project must leave the active list once idle"
         )
     }
 

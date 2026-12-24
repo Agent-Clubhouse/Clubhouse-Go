@@ -110,7 +110,6 @@
     "Annex/Annex/Companion/Adapters/CompanionHelperRoutingDecoding.swift",
     "Annex/Annex/Companion/Adapters/CompanionHostProjectionOrder.swift",
     "Annex/Annex/Companion/Adapters/CompanionLocalDrafts.swift",
-    "Annex/Annex/Companion/Adapters/CompanionLocalFinished.swift",
     "Annex/Annex/Companion/Adapters/CompanionManagedHooksDecoding.swift",
     "Annex/Annex/Companion/Adapters/CompanionManagedHooksSample.swift",
     "Annex/Annex/Companion/Adapters/CompanionPreferences.swift",
