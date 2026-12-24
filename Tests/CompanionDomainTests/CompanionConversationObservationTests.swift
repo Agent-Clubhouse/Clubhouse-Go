@@ -177,6 +177,33 @@ import Testing
         #expect(store.fileStatContexts[b] == contexts && store.fileStatContexts[a]?.sessionID == "a")
     }
 
+    @Test func toolUpsertsKeepControlsEqualToAFullProjection() {
+        let store = CompanionStore(service: CompanionPreviewService())
+        defer { store.stop() }
+        func tool(_ id: String, _ name: String, _ state: CompanionTool.State) -> CompanionTimelineItem {
+            .tool(.init(id: id, name: name, summary: name, state: state))
+        }
+        let approval = CompanionApproval(id: "approval", toolName: "Command", summary: "Run", options: [])
+        store.apply(.timeline(a, items: [tool("early", "Early", .running), .message(.init(id: "user", role: .user, text: "Go")),
+            .approval(approval), .message(.init(id: "same", role: .assistant, text: "One", isStreaming: true)),
+            .message(.init(id: "same", role: .assistant, text: "Two"))], sequence: 1, reset: true, sessionID: "a"))
+        let latest = store.conversationState(for: a).latestMessageAt
+        // What the activity line names after each change: the newest running tool since your last message.
+        let events: [(CompanionTimelineItem, String?)] = [
+            (tool("early", "Renamed", .running), nil), (tool("first", "First", .running), "First"),
+            (tool("second", "Second", .running), "Second"), (tool("second", "Second", .completed), "First"),
+            (tool("first", "First again", .running), "First again"), (tool("first", "First again", .failed), nil)
+        ]
+        for (step, event) in events.enumerated() {
+            store.apply(.upsert(a, event.0, sequence: step + 2))
+            let chrome = store.conversationChrome(for: a)
+            #expect(chrome == CompanionConversationChrome(store.conversation(for: a)))
+            #expect(chrome.activity.currentToolName == event.1)
+        }
+        #expect(store.conversationChrome(for: a).decisionItems == [.approval(approval)])
+        #expect(store.conversationState(for: a).latestMessageAt == latest)
+    }
+
     @Test func duplicateMessageIDsUseTheFullProjectionForCorrectStreamingState() {
         let store = CompanionStore(service: CompanionPreviewService())
         defer { store.stop() }
