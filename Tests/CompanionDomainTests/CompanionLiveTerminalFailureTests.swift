@@ -85,7 +85,7 @@ private actor FailingTerminalTransport: AnnexTransporting {
         await transport.push("pty:spawn-shell:ack", .object(["sessionId": .string("s1")]))
         await transport.endStream()
         #expect(await first(events, 2) == [.opened(cwd: nil, snapshot: nil, cols: nil, rows: nil), .connectionLost])
-        for _ in 0..<1000 where await transport.subscriptions < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitUntil { await transport.subscriptions >= 2 }
         #expect(await transport.subscriptions == 2)
         await channel.close()
     }

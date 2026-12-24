@@ -264,7 +264,7 @@ import Testing
         await service.register(.init(host: try Harness.trustedHost(), alias: "Fixture", transport: transport))
         await transport.emit(.connection(.connecting))
         for attempt in 1...4 { await transport.emit(.connection(.reconnecting(attempt: attempt, delaySeconds: 1))) }
-        for _ in 0..<1000 where store.hosts.first?.connection != .offline { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitUntil { store.hosts.first?.connection == .offline }
         let host = try #require(store.hosts.first)
         #expect(host.connection == .offline && host.lastSeen == seen)
         #expect(host.connectionLabel(now: seen.addingTimeInterval(7200)) == "Offline · last seen 2h ago")
