@@ -164,7 +164,7 @@ final class CompanionVoiceUITests: ReliableUITestCase {
                         abs(frame.width - start.width), abs(frame.height - start.height))
             samples += 1
             // Every query holds the app's main thread. Back to back on a hosted runner, they kept the reply from streaming.
-            Thread.sleep(forTimeInterval: 0.2)
+            Thread.sleep(forTimeInterval: 0.5)
         }
         let attachment = XCTAttachment(string: "stage=\(start) samples=\(samples) worst=\(worst)")
         attachment.lifetime = .keepAlways; add(attachment)

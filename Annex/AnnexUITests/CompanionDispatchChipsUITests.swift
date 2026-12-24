@@ -13,8 +13,8 @@ import UIKit
         XCTAssertTrue(navi.waitForExistence(timeout: 15) && echo.exists)
         XCTAssertEqual(navi.label, "Navi")
         XCTAssertEqual(echo.label, "Echo")
-        XCTAssertTrue(navi.isHittable && navi.frame.height >= 44)
-        XCTAssertTrue(echo.isHittable && echo.frame.height >= 44)
+        XCTAssertTrue(navi.isHittable); assertMinimumTarget(navi, "Navi")
+        XCTAssertTrue(echo.isHittable); assertMinimumTarget(echo, "Echo")
         XCTAssertFalse(app.buttons["dispatcher-desktop-switcher"].exists)
         // #529 reverses #444's no-gear rule: Settings stays reachable beside expanded chips.
         let settings = app.buttons["dispatcher-settings"]
