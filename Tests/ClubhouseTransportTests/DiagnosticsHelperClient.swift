@@ -42,6 +42,10 @@ struct DiagnosticsHelperClient {
     }
     func stop() {
         try? input.fileHandleForWriting.close()
+        // The helper exits when its input closes, and in a coverage run it writes its profile on the way out. Killed halfway
+        // through, it leaves a corrupt profile that fails the whole run, so only a helper that hangs is killed.
+        let deadline = Date().addingTimeInterval(10)
+        while process.isRunning, Date() < deadline { usleep(5_000) }
         if process.isRunning { kill(process.processIdentifier, SIGKILL) }
         process.waitUntilExit(); try? output.fileHandleForReading.close()
     }
