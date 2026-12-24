@@ -153,7 +153,7 @@ import ClubhouseTransport
     /// Monotonic per-host sequence bumped whenever `dispatcherVoiceCallActive` is updated or cleared,
     /// so an in-flight capabilities read or initial `connectCaps` cannot clobber a newer WebSocket event.
     private var dispatcherVoiceUpdateSequence: [String: UInt64] = [:]
-    /// Hosts whose snapshot says `ptyHost.platform == "win32"`, for matching content roots.
+    /// Hosts whose snapshot says `ptyHost.platform == "win32"`, for reading Windows paths.
     private var windowsHosts: Set<String> = []
     /// Lightweight references from the last complete snapshot; REST catalog refreshes reuse these.
     private var iconCatalog: [String: CompanionIconCatalog] = [:]
@@ -550,17 +550,17 @@ import ClubhouseTransport
                 guard projectionOrder[target.hostID]?.canInstallHistory(projection.sessionID, target: target, since: chatRevision) != false else {
                     throw CompanionHistoryReadChanged(message: "The conversation changed while loading. Refresh to synchronize its current session.")
                 }
-                let hasEarlierMessages: Bool, contentRoots: CompanionContentRoots
+                let hasEarlierMessages: Bool, fileLinkRules: CompanionFileLinkRules
                 if case .page(let page, _) = read {
                     hasEarlierMessages = page["truncated"].boolValue
                 } else { hasEarlierMessages = start?.base.hasEarlierMessages ?? false }
-                if let snapshot { contentRoots = Self.contentRoots(from: snapshot, windows: windowsHosts.contains(target.hostID)) }
-                else { contentRoots = start?.base.contentRoots ?? .init() }
+                if let snapshot { fileLinkRules = CompanionFileLinkRules.from(snapshot: snapshot, windows: windowsHosts.contains(target.hostID)) }
+                else { fileLinkRules = start?.base.fileLinkRules ?? .init() }
                 var base: CompanionChatBase?
                 if let deltaEpoch, let session = projection.sessionID, snapshot == nil || snapshot?["epoch"]?.string == deltaEpoch {
                     base = .init(epoch: deltaEpoch, sessionID: session,
                                  sequence: max(projection.lastSequence, snapshot?["lastSeq"]?.integer.flatMap(Int.init(exactly:)) ?? start?.base.sequence ?? 0),
-                                 hasEarlierMessages: hasEarlierMessages, contentRoots: contentRoots, isReadOnly: isReadOnly, etag: etag, mark: .init(projection),
+                                 hasEarlierMessages: hasEarlierMessages, fileLinkRules: fileLinkRules, isReadOnly: isReadOnly, etag: etag, mark: .init(projection),
                                  // Events between this answer and the connection's new baseline reached neither.
                                  beforeBreak: chatBreaks[target.hostID] == chatBreak ? nil : projection)
                 }
@@ -617,7 +617,7 @@ import ClubhouseTransport
                 // Whether it can be woken isn't part of what the desktop compares.
                 if isReadOnly, snapshot == nil { Task { [weak self] in await self?.refreshWakePermission(for: target) } }
                 return .init(items: projection.items, hasEarlierMessages: hasEarlierMessages, lastSequence: projection.lastSequence, sessionID: projection.sessionID,
-                             contentRoots: contentRoots,
+                             fileLinkRules: fileLinkRules,
                              capabilities: availableCapabilities(projection.capabilities, target: target))
             } catch {
                 guard historyGenerations[target] == generation, projectionOrder[target.hostID]?.token == hostToken else { throw CancellationError() }
@@ -3725,10 +3725,6 @@ import ClubhouseTransport
         agent.chatControls = projection.flatMap { chatControls($0, target: target) }
         agent.slashCommands = projection.flatMap { slashCommands($0, target: target) }
         return agent
-    }
-    /// Each snapshot replaces the content hints. Missing or malformed any-path is false, including in archives.
-    nonisolated static func contentRoots(from snapshot: AnnexJSON, windows: Bool) -> CompanionContentRoots {
-        CompanionContentRoots.from(snapshot: snapshot, windows: windows)
     }
     /// A project's name and identity. The desktop's `displayName` overrides its `name`.
     nonisolated static func project(_ value: AnnexJSON, id: String, agents: [CompanionAgent], icon: CompanionIconReference?) -> CompanionProject {

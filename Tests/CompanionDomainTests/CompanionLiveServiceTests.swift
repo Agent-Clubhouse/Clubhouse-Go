@@ -910,10 +910,10 @@ private actor LiveTestTransport: AnnexTransporting {
         #expect(store.agent(for: target)?.status == .stopped)
     }
 
-    @Test func contentRootsComeFromEachChatSnapshotAndTheHostsPlatform() async throws {
+    @Test func fileLinkRulesComeFromEachChatSnapshotAndTheHostsPlatform() async throws {
         let transport = LiveTestTransport()
         var history = snapshot("session", text: "Hi")
-        if case .object(var fields) = history { fields["contentRoots"] = .array([.string("C:\\Proj")]); history = .object(fields) }
+        if case .object(var fields) = history { fields["contentAnyPath"] = .bool(true); history = .object(fields) }
         await transport.setHistory(history)
         let (_, store) = try await setup(transport)
         try await waitUntil { store.hosts.first?.connection == .connected }
@@ -923,13 +923,12 @@ private actor LiveTestTransport: AnnexTransporting {
             "ptyHost": .object(["platform": .string("win32")])
         ]))))
         // The snapshot frame is handled asynchronously; reload until it has been seen.
-        try await waitUntil { await store.load(target, force: true); return store.contentRoots(for: target).windows }
-        #expect(store.contentRoots(for: target) == .init(paths: ["C:\\Proj"], windows: true))
-        #expect(store.contentRoots(for: target).covers("c:/proj/a.txt"))
-        // An older desktop omits the field: relative paths only.
+        try await waitUntil { await store.load(target, force: true); return store.fileLinkRules(for: target).windows }
+        #expect(store.fileLinkRules(for: target) == .init(windows: true, anyPath: true))
+        // Rich chat content turned off: relative paths only.
         await transport.setHistory(snapshot("session", text: "Hi"))
         await store.load(target, force: true)
-        #expect(store.contentRoots(for: target).paths.isEmpty)
+        #expect(!store.fileLinkRules(for: target).anyPath)
         store.stop()
     }
 

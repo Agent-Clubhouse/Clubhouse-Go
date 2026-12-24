@@ -40,6 +40,6 @@ import ClubhouseTransport
         // A non-advancing cursor must never trap the user in an endless load loop.
         let cursor = next.flatMap { value in value > 0 && (before == nil || value < before!) ? value : nil }
         return .init(items: projection.items, nextBeforeSequence: cursor,
-                     contentRoots: CompanionContentRoots.from(snapshot: snapshot, windows: windows))
+                     fileLinkRules: CompanionFileLinkRules.from(snapshot: snapshot, windows: windows))
     }
 }

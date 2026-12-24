@@ -411,10 +411,10 @@ import ClubhouseTransport
         let relay = CompanionOpenURLRelay(scope: scope)
         let ref = CompanionContentReference.file("/workspace/report.txt")
         let rawKey = CompanionRawPath(ref.id)
-        let roots = CompanionContentRoots(paths: ["/workspace"])
+        let rules = CompanionFileLinkRules(anyPath: true)
 
         // 1. Start load #1 and wait until it suspends inside `gated.content(...)`.
-        relay.startLoadDetails(ref, store: store, archiveRoots: roots, expectedScope: scope)
+        relay.startLoadDetails(ref, store: store, archiveLinkRules: rules, expectedScope: scope)
         for _ in 0..<40 where gated.pendingCount < 1 {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -424,7 +424,7 @@ import ClubhouseTransport
 
         // 2. Clear details (rotates `detailsEpoch`, cancels task #1) and start replacement load #2 while load #1 is still suspended.
         relay.clearDetails()
-        relay.startLoadDetails(ref, store: store, archiveRoots: roots, expectedScope: scope)
+        relay.startLoadDetails(ref, store: store, archiveLinkRules: rules, expectedScope: scope)
         for _ in 0..<40 where gated.pendingCount < 2 {
             try await Task.sleep(for: .milliseconds(10))
         }

@@ -85,7 +85,7 @@ private let mediaRef = String(repeating: "b", count: 64) + ".png"
         #expect(CompanionContentReference.hintRowID(in: rows, richContentAvailable: false) == "tool:t")
         #expect(CompanionContentReference.hintRowID(in: rows, richContentAvailable: true) == nil)
         #expect(CompanionContentReference.hintRowID(in: [rows[1], rows[3]], richContentAvailable: false) == nil)
-        // A row with only an absolute path had nothing to offer, since the roots are empty while the setting is off.
+        // A row with only an absolute path had nothing to offer, since the rules are empty while the setting is off.
         let absolute: CompanionTimelineRow = .item(.message(.init(id: "4", role: .assistant, text: "Wrote `/tmp/x.txt`")))
         #expect(CompanionContentReference.hintRowID(in: [rows[0], absolute], richContentAvailable: false) == rows[0].id)
     }
@@ -153,9 +153,9 @@ private let mediaRef = String(repeating: "b", count: 64) + ".png"
     @Test func deniedLocalLinksExplainTheRefusalWithoutResolvingOrReading() async {
         for rich in [false, true] {
             let (store, service) = store(rich: rich, canControl: true)
-            let roots = CompanionContentRoots(anyPath: !rich)
+            let rules = CompanionFileLinkRules(anyPath: !rich)
             let error = await message {
-                _ = try await store.content(.link("/outside-secret.md"), target: target, contentRoots: roots)
+                _ = try await store.content(.link("/outside-secret.md"), target: target, fileLinkRules: rules)
             }
             #expect(error?.contains(rich ? "This conversation can't preview that file" : "Rich chat content is off on Studio Mac") == true)
             #expect(service.resolved.isEmpty && service.fetched.isEmpty)

@@ -809,7 +809,7 @@ import ClubhouseTransport
         items.append(.tool(.init(id: "tool-1-search", name: "Search for reconnect", summary: "reconnect", output: "12 matches in 4 files", state: .completed, kind: .search)))
         items.append(.tool(.init(id: "tool-1-read", name: "Read file", summary: "Reconnect.swift", output: "Read 88 lines.", state: .completed,
                     kind: .read, location: "Sources/Companion/Reconnect.swift")))
-        items.append(.tool(.init(id: "tool-2", name: "swift test --filter ConversationTests", summary: "", output: "8 tests passed. No failures.\nLog: `/Users/river/clubhouse/.build/test.log` (`/tmp/scratch.txt` stays unlinked)", state: .completed,
+        items.append(.tool(.init(id: "tool-2", name: "swift test --filter ConversationTests", summary: "", output: "8 tests passed. No failures.\nLog: `/Users/river/clubhouse/.build/test.log`", state: .completed,
                     kind: .execute, hasChanges: true)))
         items.append(.message(.init(id: "agent-2", role: .assistant, text: "The draft now stays with its agent while the desktop reconnects. A missed event triggers a history refresh before another command can be sent.\n\n```swift\nlet target = ConversationTarget(\n    host: studio,\n    project: clubhouse,\n    agent: river\n)\n```", timestamp: Date().addingTimeInterval(-60))))
         items.append(.message(.init(id: "agent-3", role: .assistant, text: Self.statusReply, timestamp: Date().addingTimeInterval(-30))))
@@ -838,7 +838,14 @@ import ClubhouseTransport
             .init(id: "reject-once-2", label: "Deny", kind: .rejectOnce)
         ]
         items.append(.approval(.init(id: "approval-2", toolName: "Write", summary: "Docs/Companion.md", title: "Edit Docs/Companion.md", options: editOptions)))
-        return CompanionHistory(items: items, contentRoots: CompanionContentRoots(paths: ["/Users/river/clubhouse"]))
+        return CompanionHistory(items: items, fileLinkRules: Self.fileLinkRules)
+    }
+    /// Absolute paths are links, as on a current desktop, except in the link tests, which check that a refused one explains itself.
+    private static var fileLinkRules: CompanionFileLinkRules {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--mobile-links-ui-testing") { return .init() }
+        #endif
+        return .init(anyPath: true)
     }
     /// Exercises block Markdown: a heading, a GFM table with aligned columns, and a task list.
     static let statusReply = """
