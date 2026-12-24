@@ -618,20 +618,16 @@ func locallyStoppedInputShowsRefusalWithoutReconnect(code: String) async {
     let channel = CompanionLiveTerminalChannel(transport: transport, scope: scope)
     let session = CompanionTerminalSession(scope: scope, title: "A", channel: channel)
     session.start()
-    for _ in 0..<1000 where await transport.sent.isEmpty { await Task.yield() }
+    try await waitUntil { await !transport.sent.isEmpty }
     // An early output mode is covered by outputSeq but absent from a shortened screen-only buffer.
     await transport.push("pty:data", .object(["agentId": .string("a"), "data": .string("\u{1B}[?2004h"), "outputSeq": .integer(8)]))
     await transport.push("pty:attach:ack", .object(["agentId": .string("a"), "buffer": .string("ready"), "outputSeq": .integer(13)]))
-    for _ in 0..<1000 where session.state != .running { await Task.yield() }
+    try await waitUntil { session.state == .running }
     #expect(!session.screen.bracketedPaste, "Missing mode cannot be inferred from a rendered screen")
     await transport.push("pty:data", .object(["agentId": .string("a"), "data": .string("\u{1B}[?2004h"), "outputSeq": .integer(21)]))
-    for _ in 0..<1000 where !session.screen.bracketedPaste { await Task.yield() }
-    #expect(session.screen.bracketedPaste, "A subsequent mode change still works")
+    try await waitUntil("a subsequent mode change to work") { session.screen.bracketedPaste }
     session.paste("x\ny")
-    for _ in 0..<1000 {
-        if await transport.sent.contains(.input(id: "a", data: "\u{1B}[200~x\ry\u{1B}[201~")) { break }
-        await Task.yield()
-    }
+    try await waitUntil { await transport.sent.contains(.input(id: "a", data: "\u{1B}[200~x\ry\u{1B}[201~")) }
     #expect(await transport.sent.last == .input(id: "a", data: "\u{1B}[200~x\ry\u{1B}[201~"))
     session.close()
 }

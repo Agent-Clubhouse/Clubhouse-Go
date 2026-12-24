@@ -832,7 +832,7 @@ extension CompanionStoreTests {
         #expect(persistence.saveCount == 0)
     }
 
-    @Test func fiftyKeystrokesSaveOnceAfterTheLastPause() async {
+    @Test func fiftyKeystrokesSaveOnceAfterTheLastPause() async throws {
         let persistence = TestDraftPersistence()
         let clock = AnnexManualClock()
         let store = CompanionStore(service: TestCompanionService(), draftPersistence: persistence, clock: clock.clock)
@@ -848,7 +848,7 @@ extension CompanionStoreTests {
         for _ in 0..<10 { await Task.yield() }
         #expect(persistence.saveCount == 0)
         clock.advance(by: .milliseconds(1))
-        for _ in 0..<100 where persistence.saveCount == 0 { await Task.yield() }
+        try await waitUntil { persistence.saveCount > 0 }
         #expect(persistence.saveCount == 1)
         #expect(persistence.values[target] == String(repeating: "🙂", count: 50))
         store.flushDrafts()

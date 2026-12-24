@@ -468,8 +468,7 @@ enum CommitCancel: String, CaseIterable, Sendable {
         // A registration of the OLD pairing still in flight when the pairing starts (e.g. a sync pass).
         let gate = RegistrationGate()
         let staleRegister = Task { @MainActor in await service.register(old, beforeIconWork: { await gate.hold() }) }
-        for _ in 0..<200 where !(await gate.isWaiting) { await Task.yield() }
-        #expect(await gate.isWaiting)
+        try await waitUntil { await gate.isWaiting }
         let before = await oldIO.sent
         #expect(before.allSatisfy { $0.authorization == "Bearer old-bearer" })
         #expect(before.contains { $0.method == "POST" } && before.contains { $0.method == "GET" })
