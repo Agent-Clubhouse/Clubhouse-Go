@@ -63,7 +63,7 @@ struct CompanionHomeScopeTests {
         machine.projects[0].agents[0].isQuick = true
         machine.projects[0].agents[0].hasExited = true
         let entry = CompanionProjectEntry(host: machine, project: machine.projects[0])
-        let layout = CompanionHomeLayout.build([entry], sort: .recent, customOrder: [], rule: .init(),
+        let layout = CompanionHomeLayout.build([entry], sort: .recent, customOrder: [],
                                                projectActivity: { _ in nil }, agentActivity: { _ in nil })
         #expect((layout.projects + layout.idle).allSatisfy { $0.tree.all.isEmpty })
     }

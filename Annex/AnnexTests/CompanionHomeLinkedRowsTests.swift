@@ -23,7 +23,7 @@ import SwiftUI
         let preferences = CompanionPreferences(defaults: defaults, systemDeviceName: "Synthetic test")
         let entry = try XCTUnwrap(store.projectEntries.first)
         XCTAssertTrue(entry.isLinked, "This is the actual linked entry routed to CompanionHomeLinkedProjectRows")
-        var group = try XCTUnwrap(CompanionHomeLayout.build([entry], sort: .recent, customOrder: [], rule: .init(),
+        var group = try XCTUnwrap(CompanionHomeLayout.build([entry], sort: .recent, customOrder: [],
             projectActivity: { _ in Date() }, agentActivity: store.lastActivity(of:)).projects.first)
         let quiet = CompanionHomeLinkedRows(entry: entry, finished: store.finished(in:))
         if quietOnly {

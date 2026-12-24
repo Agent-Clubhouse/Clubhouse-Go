@@ -60,7 +60,7 @@ struct CompanionHomeProjectActivityTests {
             #expect(activity(members).status == .sleeping)
             let group = entry(members)
             let layout = CompanionHomeLayout.build([group], sort: .recent, customOrder: [],
-                rule: .init(inactive: Set(members.map { CompanionProjectEntry(host: $0.host, project: $0.project).orderKey })),
+                shared: { _ in .init(inactive: true, idle: true) },
                 projectActivity: { _ in nil }, agentActivity: \.lastActivity)
             #expect(layout.projects.isEmpty)
             #expect(layout.idle.count == 1)
@@ -74,7 +74,7 @@ struct CompanionHomeProjectActivityTests {
     @Test func anOfflineScopeStillShowsItsRecentProjectPlaceholderWithoutExpandingIdle() {
         let offline = member("Laptop", status: .working, connection: .offline)
         let group = CompanionProjectEntry(host: offline.host, project: offline.project)
-        let layout = CompanionHomeLayout.build([group], sort: .recent, customOrder: [], rule: .init(),
+        let layout = CompanionHomeLayout.build([group], sort: .recent, customOrder: [],
             projectActivity: { _ in nil }, agentActivity: \.lastActivity)
         #expect(layout.projects.map(\.id) == [group.id])
         #expect(layout.projects[0].tree.all.isEmpty)

@@ -42,13 +42,13 @@ import XCTest
         XCTAssertFalse(hint.isEnabled)
         capture(app, "Linked group needs a capable connected desktop")
     }
-    func testOldHostDaysIdleMemberOffersMarkActiveWithoutAnExplicitInactiveMark() {
-        let app = launchApp(["--companion-preview", "--companion-preview-linked-projects", "--companion-preview-linked-state-local-idle"], attempts: 1)
+    func testIdleCopyOffersMarkActiveWithoutAnExplicitInactiveMark() {
+        let app = launchApp(["--companion-preview", "--companion-preview-linked-projects", "--companion-preview-linked-state-idle-copy"], attempts: 1)
         openMenu(app, showing: app.buttons["Studio Mac"])
         waitAndTap(app.buttons["Studio Mac"], until: app.buttons["Mark active"], attempts: 1)
         XCTAssertTrue(app.buttons["Pin project"].exists)
         XCTAssertTrue(app.buttons["Mark active"].isEnabled)
-        capture(app, "Old-host days-idle copy offers Mark active")
+        capture(app, "Idle copy offers Mark active")
     }
 
 }

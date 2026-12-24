@@ -229,6 +229,10 @@ nonisolated struct CompanionConversations: Sendable {
                 if nextChrome.assistantStreams[id] != streaming { nextChrome.assistantStreams[id] = streaming }
             default: break
             }
+        } else if case .tool? = update, value != nil, let next {
+            // One tool changes the count and the current tool; messages, approvals and questions stay as they were.
+            nextChrome = .init(next, preservingItems: chrome)
+            nextChrome.activity = .init(items: next.items, approvals: chrome.activity.approvals)
         } else {
             nextChrome = .init(next ?? .init())
             nextLatest = next.flatMap { Self.latestMessageTime(in: $0.items) }

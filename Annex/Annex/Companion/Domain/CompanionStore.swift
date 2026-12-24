@@ -272,16 +272,14 @@ import Observation
     private var remoteWorkflowOwners: [CompanionRemoteWorkflow: UUID] = [:]
     private struct PendingPolicyUpdate { let commandID: String; let epoch: String }
     private var pendingPolicyUpdates: [CompanionTarget: PendingPolicyUpdate] = [:]
-    /// Quick agents that exited, until dismissed: each project's "Finished, waiting on you".
-    private(set) var finishedRuns = CompanionFinishedRuns() {
-        didSet { finishedPersistence?.save(finishedRuns) }
-    }
     /// Pin and inactive changes sent to a desktop, shown until it confirms them.
     private(set) var pendingProjectStates: [CompanionProjectTarget: CompanionProjectState] = [:]
     private var pendingLinkedProjectStates: [String: CompanionProjectState] = [:]
     private var linkedProjectStateSources: [String: CompanionProjectTarget] = [:]
     /// Finished runs dismissed or cleared on a desktop, hidden until it confirms.
     private(set) var pendingFinishedRemovals: Set<CompanionTarget> = []
+    /// Finished runs removed from here. The catalog may still list an exited agent for a minute; this keeps it from coming back.
+    private var dismissedFinished: Set<CompanionTarget> = []
     private var fetchedReviews: [CompanionTarget: [String: CompanionFullReview]] = [:]
     var fullReviews: [CompanionTarget: [String: CompanionFullReview]] = [:]
     @ObservationIgnored private let service: any CompanionService
@@ -290,7 +288,6 @@ import Observation
     @ObservationIgnored private var draftsNeedSaving = false
     @ObservationIgnored private var draftEditTarget: CompanionTarget?
     @ObservationIgnored private var didRestoreDrafts = false
-    @ObservationIgnored private let finishedPersistence: (any CompanionFinishedPersistence)?
     @ObservationIgnored private var listeningTask: Task<Void, Never>?
     private var isShutDown = false
     @ObservationIgnored private var sendRequests: [String: CompanionSendRequest] = [:]
@@ -333,14 +330,11 @@ import Observation
     @ObservationIgnored private var remoteImages: [String: CompanionImageBytes] = [:]
     @ObservationIgnored private var remoteImageOrder: [String] = []
 
-    init(service: any CompanionService, draftPersistence: (any CompanionDraftPersistence)? = nil,
-         finishedPersistence: (any CompanionFinishedPersistence)? = nil, clock: AnnexClock = .live) {
+    init(service: any CompanionService, draftPersistence: (any CompanionDraftPersistence)? = nil, clock: AnnexClock = .live) {
         self.service = service
         self.clock = clock
         self.draftPersistence = draftPersistence
-        self.finishedPersistence = finishedPersistence
         self.drafts = draftPersistence?.load() ?? [:]
-        self.finishedRuns = finishedPersistence?.load() ?? .init()
         self.didRestoreDrafts = true
     }
 
@@ -2601,35 +2595,29 @@ import Observation
 
     // MARK: Project page (#158)
 
-    /// The project's "Finished, waiting on you", newest first: the desktop's list when it shares one (#167), else this phone's.
+    /// The project's "Finished, waiting on you", newest first.
     func finished(in project: CompanionProjectTarget) -> [CompanionFinishedRun] {
-        guard let host = hosts.first(where: { $0.id == project.hostID }), host.sharesFinishedQuick else { return finishedRuns.runs(in: project) }
+        guard let host = hosts.first(where: { $0.id == project.hostID }) else { return [] }
         let exited = host.projects.first { $0.id == project.projectID }?.agents ?? []
         return CompanionFinishedRuns.merged(desktop: host.finishedQuickAgents?[project.projectID] ?? [], exited: exited,
-                                            dismissed: finishedRuns.dismissed, now: Date())
+                                            dismissed: dismissedFinished, now: Date())
             .filter { !pendingFinishedRemovals.contains($0.target) }
     }
-    /// The project's desktop keeps the finished list, so Dismiss and Clear all change it there.
-    func sharesFinished(_ project: CompanionProjectTarget) -> Bool {
-        hosts.first { $0.id == project.hostID }?.sharesFinishedQuick == true
-    }
-    /// Dismisses a run: on its desktop when it shares the list (gone at once, back with the reason if the desktop refuses).
+    /// Dismisses a run on its desktop: gone at once, back with the reason if the desktop refuses.
     func dismissFinished(_ target: CompanionTarget) async {
         let project = CompanionProjectTarget(hostID: target.hostID, projectID: target.projectID)
         await changeFinished(project, removing: [target]) { [service] id in
             try await service.dismissFinishedQuick(target, clientCommandID: id)
-        } local: { $0.dismiss(target) }
+        }
     }
     /// The desktop's "Clear all", for one project.
     func clearFinished(in project: CompanionProjectTarget) async {
-        let shown = finished(in: project).map(\.target)
-        await changeFinished(project, removing: shown) { [service] id in
+        await changeFinished(project, removing: finished(in: project).map(\.target)) { [service] id in
             try await service.clearFinishedQuick(project, clientCommandID: id)
-        } local: { $0.clear(project) }
+        }
     }
     private func changeFinished(_ project: CompanionProjectTarget, removing targets: [CompanionTarget],
-                                send: (String) async throws -> [CompanionFinishedRun], local: (inout CompanionFinishedRuns) -> Void) async {
-        guard sharesFinished(project) else { local(&finishedRuns); return }
+                                send: (String) async throws -> [CompanionFinishedRun]) async {
         guard hosts.first(where: { $0.id == project.hostID })?.connection.canOperate == true else {
             notices[.finished] = "Reconnect to your computer to change its finished list."
             return
@@ -2642,8 +2630,7 @@ import Observation
             if let index = hosts.firstIndex(where: { $0.id == project.hostID }), hosts[index].finishedQuickAgents != nil {
                 hosts[index].finishedQuickAgents?[project.projectID] = confirmed
             }
-            // The catalog may still list an exited agent for a minute; this keeps it from coming back.
-            local(&finishedRuns)
+            dismissedFinished.formUnion(targets)
         } catch {
             notices[.finished] = error.localizedDescription
         }
@@ -2709,7 +2696,7 @@ import Observation
         return try await service.diff(of: file, in: project)
     }
     /// A project's pins, mark and idle flag when its desktop shares them, with any change still on its way.
-    /// Nil when this phone keeps its own (the desktop hasn't moved its pins over yet).
+    /// Nil until the desktop has sent some: nothing is pinned or idle, and neither can be changed.
     func sharedProjectState(_ project: CompanionProjectTarget) -> CompanionProjectState? {
         let own = rawProjectState(project)
         guard let entry = projectEntry(containing: project), let group = linkedProjectState(entry) else { return own }
@@ -2724,8 +2711,8 @@ import Observation
         return state
     }
     private func rawProjectState(_ project: CompanionProjectTarget) -> CompanionProjectState? {
-        guard let host = hosts.first(where: { $0.id == project.hostID }), host.sharesProjectState else { return nil }
-        return pendingProjectStates[project] ?? host.projectState?[project.projectID] ?? .init()
+        guard let host = hosts.first(where: { $0.id == project.hostID }), let states = host.projectState else { return nil }
+        return pendingProjectStates[project] ?? states[project.projectID] ?? .init()
     }
     /// One capable replica supplies the group's shared values; never union stale replicas.
     private func linkedProjectStateSource(_ entry: CompanionProjectEntry, connectedOnly: Bool = false) -> CompanionProjectMember? {
@@ -3041,8 +3028,6 @@ import Observation
                     notices[.operation(target)] = "Sleep didn't complete; check the computer."
                 }
             }
-            var runs = finishedRuns
-            if runs.observe(hosts, now: Date()) { finishedRuns = runs }
         case .timeline(let target, let incoming, let sequence, let reset, let sessionID, _):
             let replacesTimeline = reset || conversation(for: target).sessionID != sessionID
             if replacesTimeline { clearFullReviews(target) }
@@ -3223,14 +3208,6 @@ import Observation
         appUpdateChecksAlreadyRunning[hostID] = nil
         dispatcherSwitching.remove(hostID)
         dispatcherResetting.remove(hostID)
-    }
-
-    /// "Forget computer" also drops that computer's saved "Finished, waiting on you" list, with the same explicit-Forget-only
-    /// rule as `discardUnsent`. The list is saved on this device, so it would otherwise come back on pairing again (#823).
-    func discardFinished(hostID: String) {
-        var runs = finishedRuns
-        runs.removeAll(hostID: hostID)
-        if runs != finishedRuns { finishedRuns = runs }
     }
 
     /// Compare listed identities once per host. Status broadcasts never scan every cached conversation,
