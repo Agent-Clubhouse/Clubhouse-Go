@@ -579,6 +579,7 @@ import ClubhouseTransport
                     projection = current
                     base = chatBases[target]
                 }
+                if chatBreaks[target.hostID] != chatBreak { projection.controls.awaitingStartModel = false }
                 // Live events received while HTTP was in flight are applied after its snapshot.
                 let buffered = takeBufferedChat(for: target)
                 var needsRefresh = false
@@ -2318,18 +2319,19 @@ import ClubhouseTransport
     /// Events of this chat were missed, so whatever follows isn't continuous with what it shows now.
     private func breakChat(_ target: CompanionTarget) {
         chatBreaks[target.hostID] = UUID()
+        projections[target]?.controls.awaitingStartModel = false
         guard chatBases[target] != nil, chatBases[target]?.beforeBreak == nil else { return }
         chatBases[target]?.beforeBreak = projections[target]
     }
     private func breakChats(hostID: String) {
         chatBreaks[hostID] = UUID()
-        for target in Array(chatBases.keys) where target.hostID == hostID { breakChat(target) }
+        for target in Array(projections.keys) where target.hostID == hostID { breakChat(target) }
     }
 
     /// A replay with skips doesn't say whose events are missing, so no chat can continue: each is read whole again, open
     /// ones as soon as the host is back.
     private func rereadChats(hostID: String) {
-        chatBreaks[hostID] = UUID()
+        breakChats(hostID: hostID)
         chatBases = chatBases.filter { $0.key.hostID != hostID }
         clearFullReviews(hostID: hostID)
         emit(.resyncRequired(hostID: hostID))
@@ -2755,7 +2757,7 @@ import ClubhouseTransport
             case "chat:event":
                 guard let agentID = payload["agentId"]?.string, let event = payload["event"] else { return }
                 guard let target = target(agentID: agentID, hostID: hostID) else {
-                    for target in Array(chatBases.keys) where target.hostID == hostID && target.agentID == agentID { breakChat(target) }
+                    for target in Array(projections.keys) where target.hostID == hostID && target.agentID == agentID { breakChat(target) }
                     return
                 }
                 if buffers[target] == nil {
@@ -2779,7 +2781,7 @@ import ClubhouseTransport
             case "frame:omitted":
                 // Agent text too long for a frame. The chat's next read has it, if it starts from before here.
                 if payload["originalType"]?.string == "chat:event", let agentID = payload["agentId"]?.string {
-                    for target in Array(chatBases.keys) where target.hostID == hostID && target.agentID == agentID { breakChat(target) }
+                    for target in Array(projections.keys) where target.hostID == hostID && target.agentID == agentID { breakChat(target) }
                     chatBreaks[hostID] = UUID()
                 }
             case "agent:spawned":

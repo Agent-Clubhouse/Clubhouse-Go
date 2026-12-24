@@ -113,7 +113,7 @@ nonisolated struct CompanionChatControls: Sendable, Equatable {
     /// The model this run started with, folded as the desktop folds it.
     var startModel: String?
     /// The run's start is known but not its model yet: the next model reported is the one it started with.
-    /// False when the phone missed the start, so a later model is never taken for the first.
+    /// False once the phone may have missed an event, so a later model is never taken for the first.
     var awaitingStartModel = false
     /// The session runs the provider's default model and hasn't named it yet ("Default model").
     var modelUnknown = false

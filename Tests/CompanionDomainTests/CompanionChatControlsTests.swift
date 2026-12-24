@@ -72,12 +72,12 @@ struct CompanionChatControlsFoldingTests {
             controls.apply(type: "model_changed", data: json(#"{"modelId":"sonnet"}"#))
             #expect(controls.model == "sonnet" && controls.startModel == "haiku")
         }
-        var unnamed = try #require(CompanionChatControls(snapshot: json(#"{"model":null,"startModel":null}"#)))
+        var unnamed = try #require(CompanionChatControls(snapshot: json(#"{"model":"haiku","startModel":null}"#)))
         unnamed.apply(type: "session_info", data: json(#"{"model":"opus"}"#))
-        #expect(unnamed.startModel == "opus", "The desktop's snapshot can also be waiting for the first model")
-        var unknown = try #require(CompanionChatControls(snapshot: json(#"{"model":"sonnet","startModel":null}"#)))
+        #expect(unnamed.startModel == "opus", "A restarted session still shows its last model until it names its own")
+        var unknown = try #require(CompanionChatControls(snapshot: json(#"{"model":"sonnet"}"#)))
         unknown.apply(type: "model_changed", data: json(#"{"modelId":"opus"}"#))
-        #expect(unknown.startModel == nil, "A model with no known start stays that way")
+        #expect(unknown.startModel == nil, "A desktop that sent no start model hasn't said there is none yet")
 
         var projector = CompanionChatProjector()
         projector.sessionID = "s1"
@@ -612,8 +612,9 @@ private actor ControlsTransport: AnnexTransporting {
         defer { harness.stop() }
         let before = await harness.transport.readRoutes.count
         for event in [
+            // As the desktop sends them: a start names no model, and the info after it does.
             LiveServiceHarness.chatEvent(session, sequence: 2, type: "session_started", data: [
-                "model": .string("sonnet"), "capabilities": .object(["chat": .bool(true), "modelSwitch": .string("live")])
+                "capabilities": .object(["chat": .bool(true), "modelSwitch": .string("live")])
             ]),
             LiveServiceHarness.chatEvent(session, sequence: 3, type: "session_info", data: [
                 "model": .string("sonnet"), "models": try #require(controls("sonnet", "sonnet")["models"])
@@ -628,6 +629,33 @@ private actor ControlsTransport: AnnexTransporting {
         #expect(live.modelDifference(savedModel: "claude-sonnet-5-5", savedLabel: "Sonnet") ==
             .init(sessionLabel: "Opus", savedLabel: "Sonnet"))
         #expect(await harness.transport.readRoutes.count == before, "The events say it all; nothing is read")
+    }
+
+    /// The model named after a gap may not be the first: the phone may have missed that one.
+    @Test(arguments: ["none", "omitted", "skipped", "survived", "restart"])
+    func aGapBeforeTheFirstModelLeavesTheStartModelUnknown(gap: String) async throws {
+        let harness = try await start()
+        defer { harness.stop() }
+        try await emit(LiveServiceHarness.chatEvent("s1", sequence: 2, type: "session_started", data: [:]), to: harness)
+        switch gap {
+        case "omitted":
+            await harness.transport.emit(.message(.init(type: "frame:omitted", payload: .object([
+                "originalType": .string("chat:event"), "agentId": .string("agent")
+            ]))))
+        case "skipped", "survived":
+            await harness.transport.emit(.resumed(.init(epoch: "epoch", sinceSequence: 1, lastSequence: 1, socketSurvived: true,
+                                                        skippedEvents: gap == "skipped")))
+        case "restart":
+            await harness.transport.emit(.resyncRequired(.serverRestart))
+        default: break
+        }
+        let changed = LiveServiceHarness.chatEvent("s1", sequence: 4, type: "model_changed", data: ["modelId": .string("sonnet")])
+        await harness.transport.emit(.message(.init(type: "chat:event", payload: .object([
+            "agentId": .string("agent"), "event": changed
+        ]))))
+        try await harness.waitUntil { harness.store.agent(for: harness.target)?.chatControls?.model == "sonnet" }
+        #expect(harness.store.agent(for: harness.target)?.chatControls?.startModel ==
+            (["none", "survived"].contains(gap) ? "sonnet" : nil))
     }
 
     @Test func aRestartBufferedDuringAHistoryReadSetsTheStartModel() async throws {

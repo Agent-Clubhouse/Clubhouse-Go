@@ -11,7 +11,7 @@ nonisolated extension CompanionChatControls {
         self.init()
         model = json["model"]?.string
         startModel = json["startModel"]?.string
-        awaitingStartModel = model == nil && startModel == nil
+        awaitingStartModel = json["startModel"] == .null
         modelUnknown = json["modelUnknown"].boolValue
         effort = json["effort"]?.string
         effortIsDefault = json["effortIsDefault"].boolValue
