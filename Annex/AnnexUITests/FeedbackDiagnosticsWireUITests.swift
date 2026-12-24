@@ -695,44 +695,8 @@ final class FeedbackDiagnosticsWireUITests: ReliableUITestCase {
         return (image.width, image.height, bytes)
     }
 
-    @MainActor func testEditorPinchZoomOnHostCapturedScreen() throws {
-        let app = launch()
-        menu(app)
-        let canvas = editor(app)
-        func capture(_ name: String) throws -> (Int, Int, [UInt8]) {
-            let shot = canvas.screenshot()
-            let attachment = XCTAttachment(screenshot: shot)
-            attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
-            let cg = try XCTUnwrap(UIImage(data: shot.pngRepresentation)?.cgImage)
-            var pixels = [UInt8](repeating: 0, count: cg.width * cg.height * 4)
-            let context = try XCTUnwrap(CGContext(data: &pixels, width: cg.width, height: cg.height,
-                bitsPerComponent: 8, bytesPerRow: cg.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-            context.draw(cg, in: CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
-            return (cg.width, cg.height, pixels)
-        }
-        let beforeAX = canvas.value as? String ?? "", before = try capture("before-pinch")
-        XCTAssertTrue(beforeAX.hasSuffix("100% zoom"))
-        canvas.pinch(withScale: 2, velocity: 2)
-        let after = try capture("after-pinch"), afterAX = canvas.value as? String ?? ""
-        XCTAssertEqual(before.0, after.0); XCTAssertEqual(before.1, after.1)
-        let changed = zip(before.2, after.2).filter { $0 != $1 }.count
-        let evidence: [String: Any] = ["beforeAX": beforeAX, "afterAX": afterAX,
-            "width": before.0, "height": before.1, "changedChannels": changed, "channels": before.2.count]
-        print("PINCH_EVIDENCE \(evidence)")
-        let attachment = XCTAttachment(data: try JSONSerialization.data(withJSONObject: evidence, options: [.sortedKeys, .prettyPrinted]), uniformTypeIdentifier: "public.json")
-        attachment.name = "pinch-pixel-evidence"; attachment.lifetime = .keepAlways; add(attachment)
-        expectation(for: NSPredicate(format: "NOT value ENDSWITH ' 100% zoom'"), evaluatedWith: canvas)
-        waitForExpectations(timeout: 5)
-        XCTAssertGreaterThan(changed, 0, "Zoom must change rendered pixels independently of the AX value")
-        canvas.doubleTap()
-        expectation(for: NSPredicate(format: "value ENDSWITH '100% zoom'"), evaluatedWith: canvas)
-        waitForExpectations(timeout: 5)
-        app.buttons["framebriar-editor-cancel"].tap()
-        app.buttons["Cancel"].tap()
-        XCTAssertEqual((try wire(app)["reports"] as? [Any])?.count, 0)
-    }
-
+    // These cover what this app uploads. Framebriar's UI tests cover zoom, clearing edits and the editor's controls at
+    // large text sizes; its CI doesn't run them, so run its harness when refreshing the vendored copy.
     @MainActor func testEditorUploadsFourInksAndDestructiveOpaqueRedaction() throws {
         let app = launch(image: true)
         settings(app); testDraft(app)
@@ -774,27 +738,6 @@ final class FeedbackDiagnosticsWireUITests: ReliableUITestCase {
             }
         }
         XCTAssertEqual((snapshot["captures"] as? [Any])?.count, 1, "Editing never recaptures frozen diagnostics")
-    }
-
-    @MainActor func testEditorClearRestoresOriginalPixelsBeforeFirstSend() throws {
-        let app = launch(image: true)
-        settings(app); testDraft(app)
-        var canvas = editor(app)
-        app.buttons["Redact"].tap()
-        mark(canvas, from: CGPoint(x: 0.2, y: 0.2), to: CGPoint(x: 0.8, y: 0.8))
-        finishEditor(app)
-        canvas = editor(app)
-        XCTAssertTrue((canvas.value as? String ?? "").hasPrefix("1 mark"))
-        app.buttons["framebriar-editor-clear"].tap()
-        let confirm = app.buttons["framebriar-editor-clear-confirm"].firstMatch
-        XCTAssertTrue(confirm.waitForExistence(timeout: 5)); confirm.tap()
-        XCTAssertTrue((canvas.value as? String ?? "").hasPrefix("0 marks"))
-        finishEditor(app)
-        sendAndClose(app); closeSettings(app)
-        let (_, _, pixels) = try uploadedPixels(wire(app))
-        for i in stride(from: 0, to: pixels.count, by: 4) {
-            XCTAssertEqual(Array(pixels[i..<i + 4]), [255, 0, 255, 255], "Clear restores every original magenta pixel")
-        }
     }
 
     @MainActor func testExcludeEditedScreenshotSendsNoMediaAndReincludeKeepsImage() throws {
@@ -887,24 +830,6 @@ final class FeedbackDiagnosticsWireUITests: ReliableUITestCase {
         XCTAssertTrue(canvas.waitForExistence(timeout: 10), "Tapping the visible attachment must open the editor at largest type")
         let after = XCTAttachment(screenshot: app.screenshot()); after.name = "largest-type-editor"; after.lifetime = .keepAlways; add(after)
         guard canvas.exists else { return }
-        app.buttons["framebriar-editor-cancel"].tap()
-        app.buttons["Cancel"].tap()
-        XCTAssertEqual((try wire(app)["reports"] as? [Any])?.count, 0)
-    }
-
-    @MainActor func testEditorControlsReachableAtAccessibilitySize() throws {
-        let app = launchApp(["--framebriar-shake-ui-testing", "--framebriar-wire-ui-testing", "--framebriar-wire-image", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"])
-        XCTAssertTrue(app.buttons["fixture-feedback-menu"].waitForExistence(timeout: 10))
-        menu(app)
-        let canvas = editor(app)
-        XCTAssertGreaterThan(canvas.frame.height, 80)
-        for id in ["framebriar-editor-cancel", "framebriar-editor-undo", "framebriar-editor-done", "framebriar-editor-clear"] {
-            XCTAssertTrue(app.buttons[id].exists)
-            XCTAssertTrue(app.frame.contains(app.buttons[id].frame), "\(id) must fit on screen")
-        }
-        for tool in ["Move", "Pen", "Redact"] { XCTAssertTrue(app.buttons[tool].isHittable); app.buttons[tool].tap() }
-        app.buttons["Pen"].tap()
-        for color in ["red", "yellow", "blue", "white"] { XCTAssertTrue(app.buttons["framebriar-editor-ink-\(color)"].isHittable) }
         app.buttons["framebriar-editor-cancel"].tap()
         app.buttons["Cancel"].tap()
         XCTAssertEqual((try wire(app)["reports"] as? [Any])?.count, 0)

@@ -26,7 +26,6 @@ struct CompanionDispatcherHostedSnapshot: Equatable {
     var dispatcherTheme: CompanionDesktopTheme = .clubhouse
     var helperLabels: [String: CompanionHelperRouting.Labels] = [:]
     var dispatcherTitle: String = CompanionDispatcher.name
-    var usesLocalContentPreview = false
     var voiceReturnKey: VoiceReturnKey? = nil
     var debugProbeIdentity: UInt64 = 0
 }
@@ -76,7 +75,6 @@ struct CompanionDispatcherHostedDebugProbes {
     var dispatcherTheme: CompanionDesktopTheme = .clubhouse
     var helperLabels: [String: CompanionHelperRouting.Labels] = [:]
     var dispatcherTitle: String = CompanionDispatcher.name
-    var usesLocalContentPreview: Bool = false
     var voiceReturnKey: CompanionDispatcherHostedSnapshot.VoiceReturnKey? = nil
     var debugProbeIdentity: UInt64 = 0
 
@@ -205,8 +203,7 @@ struct CompanionDispatcherHostedDebugProbes {
     }
 
     var rootContentPreview: CompanionRootContentPreviewAction? {
-        guard !usesLocalContentPreview,
-              actions.rootContentPreview != nil,
+        guard actions.rootContentPreview != nil,
               let expectedPreviewToken = rootContentPreviewToken else { return nil }
         let expectedRootToken = activeRootToken
         return CompanionRootContentPreviewAction(
@@ -287,7 +284,7 @@ struct CompanionDispatcherHostedDebugProbes {
             terminalToken = nil
         }
 
-        if !snapshot.usesLocalContentPreview && actions.rootContentPreview != nil {
+        if actions.rootContentPreview != nil {
             if rootContentPreviewToken == nil { rootContentPreviewToken = UUID() }
         } else {
             rootContentPreviewToken = nil
@@ -334,7 +331,6 @@ struct CompanionDispatcherHostedDebugProbes {
         if dispatcherTheme != snapshot.dispatcherTheme { dispatcherTheme = snapshot.dispatcherTheme }
         if helperLabels != snapshot.helperLabels { helperLabels = snapshot.helperLabels }
         if dispatcherTitle != snapshot.dispatcherTitle { dispatcherTitle = snapshot.dispatcherTitle }
-        if usesLocalContentPreview != snapshot.usesLocalContentPreview { usesLocalContentPreview = snapshot.usesLocalContentPreview }
         if voiceReturnKey != snapshot.voiceReturnKey { voiceReturnKey = snapshot.voiceReturnKey }
         if debugProbeIdentity != snapshot.debugProbeIdentity { debugProbeIdentity = snapshot.debugProbeIdentity }
     }

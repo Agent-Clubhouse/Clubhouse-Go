@@ -90,7 +90,6 @@ struct CompanionRootActionHandlers {
         store: AnyObject? = nil,
         preferences: AnyObject? = nil,
         scopeID: UUID? = nil,
-        usesRootContentPreview: Bool = true,
         openAgent: @escaping @MainActor (CompanionTarget) -> Void,
         settingsCanOpen: @escaping @MainActor (CompanionTarget) -> Bool,
         settingsOpen: @escaping @MainActor (CompanionTarget) -> Void,
@@ -123,11 +122,7 @@ struct CompanionRootActionHandlers {
             activeVoiceToken = nil
         }
 
-        if usesRootContentPreview {
-            if activeRootContentPreviewToken == nil { activeRootContentPreviewToken = UUID() }
-        } else {
-            activeRootContentPreviewToken = nil
-        }
+        if activeRootContentPreviewToken == nil { activeRootContentPreviewToken = UUID() }
 
         let preservedVoiceShow: () -> Void = activeVoiceToken != nil ? handlers.voiceReturnShow : {}
         handlers = CompanionRootActionHandlers(

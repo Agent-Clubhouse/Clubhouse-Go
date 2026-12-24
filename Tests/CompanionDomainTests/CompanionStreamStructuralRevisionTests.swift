@@ -187,26 +187,6 @@ import Testing
             }
             #expect(woke, "Unchanged-text replacement must not assume CompanionStreamingDeltaFeeder will emit a receipt")
         }
-
-        // 8. State-scoped negative control affects only its own CompanionStore/target, never another store.
-        do {
-            let otherStore = CompanionStore(service: CompanionPreviewService())
-            defer {
-                store.setStructuralStreamingBypassDisabled(false, for: target)
-                otherStore.stop()
-            }
-            let base = seedBase()
-            otherStore.apply(.timeline(target, items: [.message(base)], sequence: 1, reset: true, sessionID: "s-other"))
-            store.setStructuralStreamingBypassDisabled(true, for: target)
-            let disabledWoke = track({ _ = store.transcriptConversation(for: target) }) {
-                store.apply(.textDelta(target, messageID: "m-p1", text: " x", sequence: seq + 1))
-            }
-            let otherWoke = track({ _ = otherStore.transcriptConversation(for: target) }) {
-                otherStore.apply(.textDelta(target, messageID: "m-p1", text: " x", sequence: 2))
-            }
-            #expect(disabledWoke, "Disabled state must wake transcriptSnapshot on delta")
-            #expect(!otherWoke, "Disabling bypass on one conversation state must never affect another store/state")
-        }
     }
 
     /// Fail-safe schema guard: fails if a new stored property is added to `CompanionMessage` without

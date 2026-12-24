@@ -188,9 +188,6 @@ extension EnvironmentValues {
     /// controllers (settled transcript history) can bridge `\.openURL` without invalidating rows (Refs #1313).
     @Entry var companionOpenURLRelay: CompanionOpenURLRelay? = nil
     #if DEBUG
-    /// Negative-control seam (#1058): keep previews on the local conversation sheet, as before the fix.
-    /// Never set by the app.
-    @Entry var companionContentPreviewUsesLocalPresentation = false
     /// Test-only observation of the mounted conversation's content presenter. Absent in Release builds.
     @Entry var companionContentPresenterProbe: (@MainActor (CompanionTarget, CompanionContentPresenter) -> Void)? = nil
     #endif

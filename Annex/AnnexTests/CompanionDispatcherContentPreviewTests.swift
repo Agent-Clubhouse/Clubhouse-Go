@@ -20,7 +20,6 @@ import AVKit
         let churn: RootChurn
         let store: CompanionStore
         let preferences: CompanionPreferences
-        let usesLocalPresentation: Bool
         let presenterProbe: @MainActor (CompanionTarget, CompanionContentPresenter) -> Void
         let mediaProbe: CompanionMediaLoadProbe
 
@@ -31,7 +30,6 @@ import AVKit
                               pairedHostIDs: Set(store.hosts.map(\.id)), externalLaunchReady: true)
                 .background(Color.clear.opacity(Double(tick % 2) * 0.001))
                 .environment(\.scenePhase, .active)
-                .environment(\.companionContentPreviewUsesLocalPresentation, usesLocalPresentation)
                 .environment(\.companionContentPresenterProbe, presenterProbe)
                 .environment(\.companionMediaLoadProbe, mediaProbe)
         }
@@ -77,7 +75,7 @@ import AVKit
         return (service, store, preferences, hosts)
     }
 
-    private func runLifecycle(usesLocalPresentation: Bool) async throws -> LifecycleOutcome {
+    private func runLifecycle() async throws -> LifecycleOutcome {
         let clip = try await steadyClip()
         let (service, store, preferences, initialHosts) = try await makeDispatcherStore(clip: clip)
         let dispatcherTarget = CompanionPreviewService.dispatcherTarget
@@ -88,7 +86,6 @@ import AVKit
             if case .playable = outcome { playableCount += 1 }
         })
         let host = HostedRoot(churn: churn, store: store, preferences: preferences,
-                              usesLocalPresentation: usesLocalPresentation,
                               presenterProbe: { target, presenter in
                                   if target == dispatcherTarget { capturedPresenter = presenter }
                               },
@@ -156,7 +153,7 @@ import AVKit
     }
 
     func testDispatcherRootOwnedPreviewSurvivesRootBodyEvaluationsAndRotation() async throws {
-        let outcome = try await runLifecycle(usesLocalPresentation: false)
+        let outcome = try await runLifecycle()
         CompanionMediaRouteHarness.attach("rootOwned: \(outcome)", name: "#1058 root-owned lifecycle", to: self)
         XCTAssertEqual(outcome.readsBefore, 1)
         XCTAssertEqual(outcome.readsAfter, 1, "Root-owned Dispatcher preview must not re-fetch across 20 root evaluations")
@@ -167,17 +164,6 @@ import AVKit
         XCTAssertEqual(outcome.missingPlayerSamples, 0, "The player must stay mounted throughout")
     }
 
-    func testNegativeControlLocalDispatcherPreviewRebuildsUnderRootBodyChurn() async throws {
-        let outcome = try await runLifecycle(usesLocalPresentation: true)
-        CompanionMediaRouteHarness.attach("localControl: \(outcome)", name: "#1058 local negative control", to: self)
-        let disrupted = outcome.readsAfter > outcome.readsBefore
-            || outcome.playableAfter > outcome.playableBefore
-            || outcome.playerIdentityChanged
-            || outcome.controllerIdentityChanged
-            || outcome.missingPlayerSamples > 0
-        XCTAssertTrue(disrupted, "Negative control must reproduce preview reload/rebuild when sheet lives inside CompanionDispatcherPresentation: \(outcome)")
-    }
-
     func testDispatcherRootOwnedPreviewDismissesWhenRichContentTurnsOff() async throws {
         let clip = try await steadyClip()
         let (service, store, preferences, initialHosts) = try await makeDispatcherStore(clip: clip)
@@ -185,7 +171,6 @@ import AVKit
         let churn = RootChurn()
         var capturedPresenter: CompanionContentPresenter?
         let host = HostedRoot(churn: churn, store: store, preferences: preferences,
-                              usesLocalPresentation: false,
                               presenterProbe: { target, presenter in
                                   if target == dispatcherTarget { capturedPresenter = presenter }
                               },

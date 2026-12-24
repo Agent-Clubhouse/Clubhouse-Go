@@ -51,11 +51,6 @@ struct CompanionConversationView: View, Equatable {
     @Environment(\.companionAgentSettings) private var agentSettings
     @Environment(\.companionSendFeedback) private var sendFeedback
     @Environment(\.companionVoiceReturn) private var voiceReturn
-    #if DEBUG
-    @Environment(\.companionVoiceReturnForcesStackedPlacement) private var forcesStackedVoiceReturn
-    #else
-    private let forcesStackedVoiceReturn = false
-    #endif
 
     // Parent switchers can observe another desktop's arrivals. Identical inputs must not
     // rebuild this chat; its own Observation, State and environment updates still do.
@@ -128,7 +123,7 @@ struct CompanionConversationView: View, Equatable {
         let voiceReturn = !isPrewarming && (isVisible ?? true) ? self.voiceReturn : nil
         let placement = CompanionVoiceReturnPlacement(active: voiceReturn != nil, available: available,
             compactHeight: verticalSizeClass == .compact, capsuleHeight: voiceReturnBarHeight,
-            footerExceedsStack: footerExceedsVoiceStack, forcesStacked: forcesStackedVoiceReturn)
+            footerExceedsStack: footerExceedsVoiceStack)
         let footerMaximumHeight = max(44, available.height - placement.reservedHeight)
         let layout = placement.beside ? AnyLayout(HStackLayout(alignment: .bottom, spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
         return layout {

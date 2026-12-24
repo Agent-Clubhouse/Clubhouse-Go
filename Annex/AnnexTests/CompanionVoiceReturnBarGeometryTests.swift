@@ -12,10 +12,9 @@ import SwiftUI
         let chat: Chat
         let landscape: Bool
         let size: DynamicTypeSize
-        var forcesStacked = false
         var description: String {
             let text = size == .large ? "default text" : size == .accessibility3 ? "AX XL" : size == .accessibility5 ? "AX XXXL" : "\(size)"
-            return "\(chat.rawValue) \(landscape ? "landscape" : "portrait") \(text)\(forcesStacked ? " c5686b68-stacked" : "")"
+            return "\(chat.rawValue) \(landscape ? "landscape" : "portrait") \(text)"
         }
     }
     struct Measurement {
@@ -42,7 +41,6 @@ import SwiftUI
         var minimized = true
         var target: CompanionTarget?
         var size: DynamicTypeSize = .large
-        var forcesStacked = false
     }
     private struct RootFixture: View {
         let voice: CompanionVoiceController
@@ -57,7 +55,6 @@ import SwiftUI
                                              target: $flags.target, minimized: $flags.minimized,
                                              availability: availability))
                 .environment(\.companionLayoutProbe, CompanionLayoutProbe { frames.values[$0] = $1; frames.seen.insert($0) })
-                .environment(\.companionVoiceReturnForcesStackedPlacement, flags.forcesStacked)
                 .dynamicTypeSize(flags.size)
         }
     }
@@ -82,7 +79,6 @@ import SwiftUI
                                          target: $flags.target, minimized: $flags.minimized,
                                              availability: availability))
             .environment(\.companionLayoutProbe, CompanionLayoutProbe { frames.values[$0] = $1; frames.seen.insert($0) })
-            .environment(\.companionVoiceReturnForcesStackedPlacement, flags.forcesStacked)
             .dynamicTypeSize(flags.size)
         }
     }
@@ -130,7 +126,6 @@ import SwiftUI
         // Lay out at the other text size first: switching size afterwards makes every mounted view
         // report a fresh frame, so nothing from the navigation transition is measured.
         flags.size = configuration.size == .large ? .accessibility3 : .large
-        flags.forcesStacked = configuration.forcesStacked
         let voice = CompanionVoiceController(broker: CompanionMockVoiceBroker(), makePeer: { CompanionMockVoicePeer() },
                                              audio: CompanionMockVoiceAudio(), pathMonitor: CompanionMockVoicePath(),
                                              disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion))
@@ -246,19 +241,6 @@ import SwiftUI
     func testPushedPortraitLargestText() async throws { try await run(.pushed, landscape: false, .accessibility5) }
     func testPushedLandscapeLargestText() async throws { try await run(.pushed, landscape: true, .accessibility5) }
 
-    /// Negative control: c5686b68's placement (capsule always stacked below the footer) in the reported
-    /// configuration must overlap the composer, proving these frames catch the #1041 defect.
-    func testNegativeControlStackedPlacementOverlapsComposerInLandscapeAccessibilityXL() async throws {
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        defer { scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) }
-        let measurement = try await measure(.init(chat: .pushed, landscape: true, size: .accessibility3, forcesStacked: true))
-        let composer = try XCTUnwrap(measurement.controls.first { $0.0 == "companion-composer-region" }?.1)
-        print("RETURN_BAR_GEOMETRY \(measurement.summary)")
-        CompanionMediaRouteHarness.attach(measurement.summary, name: "c5686b68 stacked placement negative control", to: self)
-        XCTAssertTrue(measurement.pill.intersects(composer),
-                      "c5686b68's stacked capsule overlaps the composer in true landscape at AX XL: pill=\(measurement.pill) composer=\(composer)")
-    }
-
     func testPlacementStacksOnlyWhenTheFooterFitsAboveTheCapsule() {
         let size = CGSize(width: 402, height: 700)
         let fits = CompanionVoiceReturnPlacement(active: true, available: size, compactHeight: false, capsuleHeight: 64, footerExceedsStack: false)
@@ -277,8 +259,5 @@ import SwiftUI
         XCTAssertTrue(landscape.beside); XCTAssertEqual(landscape.reservedHeight, 0); XCTAssertEqual(landscape.capsuleMaximumWidth, 375)
         let idle = CompanionVoiceReturnPlacement(active: false, available: size, compactHeight: true, capsuleHeight: 64, footerExceedsStack: true)
         XCTAssertFalse(idle.beside); XCTAssertEqual(idle.reservedHeight, 0)
-        let baseline = CompanionVoiceReturnPlacement(active: true, available: size, compactHeight: true, capsuleHeight: 64,
-                                                     footerExceedsStack: true, forcesStacked: true)
-        XCTAssertFalse(baseline.beside); XCTAssertEqual(baseline.reservedHeight, 64)
     }
 }

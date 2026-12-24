@@ -732,7 +732,6 @@ import ClubhouseTransport
         bridge.update(
             store: storeA,
             preferences: prefsA,
-            usesRootContentPreview: true,
             openAgent: { _ in logA.append("openAgent") },
             settingsCanOpen: { _ in true },
             settingsOpen: { _ in logA.append("settings") },
@@ -801,7 +800,6 @@ import ClubhouseTransport
         bridge.update(
             store: storeB,
             preferences: prefsB,
-            usesRootContentPreview: true,
             openAgent: { _ in logB.append("openAgent") },
             settingsCanOpen: { _ in true },
             settingsOpen: { _ in logB.append("settings") },
@@ -860,30 +858,18 @@ import ClubhouseTransport
         ])
         logB.removeAll()
 
-        // Toggling usesRootContentPreview off and back on must retire the prior rootContentPreviewAction.
+        // SwiftUI keeps an action that is equal to the new one, so the kept action must reach the newest handler (#1275).
         bridge.update(
-            store: storeB, preferences: prefsB, usesRootContentPreview: false,
-            openAgent: { _ in }, settingsCanOpen: { _ in false }, settingsOpen: { _ in }, settingsOpenDetails: { _ in },
-            wakeChoices: { _ in [] }, wake: { _, _ in }, openReview: { _ in },
-            terminalAvailability: { _ in .hidden }, terminalOpen: { _ in },
-            rootContentPreviewOpen: { _ in logB.append("previewOpen-later") },
-            rootContentPreviewDismiss: { _ in logB.append("previewDismiss-later") }
-        )
-        XCTAssertNil(bridge.rootContentPreviewAction)
-        bridge.update(
-            store: storeB, preferences: prefsB, usesRootContentPreview: true,
+            store: storeB, preferences: prefsB,
             openAgent: { _ in }, settingsCanOpen: { _ in false }, settingsOpen: { _ in }, settingsOpenDetails: { _ in logB.append("details-later") },
             wakeChoices: { _ in [] }, wake: { _, _ in }, openReview: { _ in },
             terminalAvailability: { _ in .hidden }, terminalOpen: { _ in },
             rootContentPreviewOpen: { _ in logB.append("previewOpen-later") },
             rootContentPreviewDismiss: { _ in logB.append("previewDismiss-later") }
         )
-        previewB.open(previewRequest)
-        previewB.dismissForTarget(target)
-        XCTAssertTrue(logB.isEmpty, "Toggling rootContentPreview off/on must retire earlier wrappers")
         XCTAssertEqual(settingsB, bridge.settingsAction)
         settingsB.openDetails?(target)
-        XCTAssertEqual(logB, ["details-later"], "An action SwiftUI keeps because it is equal must open details as the new one does")
+        XCTAssertEqual(logB, ["details-later"])
         logB.removeAll()
 
         // Part 2: CompanionDispatcherHostedState — retained Voice A and Scope A actions must NEVER retarget Voice B or Scope B.
