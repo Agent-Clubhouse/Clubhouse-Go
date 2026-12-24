@@ -21,6 +21,9 @@ import WebKit
     private(set) var sourceFrame: WKFrameInfo?
     private(set) var maximumReadinessGap = Duration.zero
     private(set) var readinessTicks = 0
+    /// How long a page may take to load before the test gives up. Hosted runners have needed over 15 s (#1144); CI stops a
+    /// test at 120 s, so a stuck load still fails here, with this probe's diagnostics.
+    private static let loadBudget = Duration.seconds(45)
     private var notedAdmission = false
     private var notedServing = false
 
@@ -44,15 +47,18 @@ import WebKit
         attachment.name = name; attachment.lifetime = .keepAlways
         XCTContext.runActivity(named: name) { $0.add(attachment) }
     }
-    func waitForFinish(timeout: Duration = .seconds(15), file: StaticString = #filePath, line: UInt = #line) async throws {
-        try await wait(finish: true, requireActive: true, timeout: timeout, file: file, line: line)
+    func waitForFinish(file: StaticString = #filePath, line: UInt = #line) async throws {
+        try await wait(finish: true, requireActive: true, file: file, line: line)
     }
     /// A deliberately runaway guest cannot finish; require its native commit before observing its budget.
-    func waitForCommit(requireActive: Bool = true, timeout: Duration = .seconds(15), file: StaticString = #filePath, line: UInt = #line) async throws {
-        try await wait(finish: false, requireActive: requireActive, timeout: timeout, file: file, line: line)
+    func waitForCommit(requireActive: Bool = true, file: StaticString = #filePath, line: UInt = #line) async throws {
+        try await wait(finish: false, requireActive: requireActive, file: file, line: line)
     }
-    private func wait(finish: Bool, requireActive: Bool, timeout: Duration, file: StaticString, line: UInt) async throws {
-        let deadline = clock.now.advanced(by: timeout)
+    private func wait(finish: Bool, requireActive: Bool, file: StaticString, line: UInt) async throws {
+        // These tests need a loaded page; how fast WebKit starts isn't what they check. So the app's 15 s setup limit is
+        // off while they wait. `testNeverCommittingPageStopsAtBoundedSetupDeadline` covers that limit and never waits here.
+        coordinator.setupWatchdog?.cancel()
+        let deadline = clock.now.advanced(by: Self.loadBudget)
         var previous = clock.now
         defer { record(finish ? "finish" : "commit") }
         while true {
