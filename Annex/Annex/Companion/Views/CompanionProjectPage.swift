@@ -359,7 +359,8 @@ enum CompanionProjectMachineAction: String, Identifiable {
     }
 }
 
-/// Opens a project's terminal or its Wake sheet, asking which computer first when several in `selection` have it.
+/// Opens a project's terminal or its Wake sheet, asking which computer first when `selection` holds
+/// more than one copy of it.
 /// Home and the project page each keep one, and present it with `CompanionProjectActionSheets`.
 struct CompanionProjectActionFlow {
     struct Question: Identifiable {
