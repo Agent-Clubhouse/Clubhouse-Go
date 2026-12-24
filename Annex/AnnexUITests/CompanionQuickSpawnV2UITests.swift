@@ -38,5 +38,8 @@ import XCTest
             XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
             XCTAssertTrue(access.label.contains("Computer default"))
         }
+        access.tap(); app.buttons["Full access"].tap()
+        waitAndTap(app.buttons["Use Full access"], untilGone: app.buttons["Use Full access"], attempts: 1)
+        XCTAssertTrue(access.label.contains("Full access"), "Confirming raises Access to the level that was asked about: \(access.label)")
     }
 }
