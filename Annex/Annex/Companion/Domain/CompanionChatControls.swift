@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(ClubhouseTransport)
+import ClubhouseTransport
+#endif
 
 // The desktop composer's level, model and effort pills (`Composer.tsx` `LevelPill`, `ModelPill`, `EffortPill`), from the
 // chat snapshot's `chatControls` and the session's own events. See `docs/mobile-control-v1.md` → Chat controls.
@@ -87,11 +90,7 @@ nonisolated struct CompanionChatModel: Identifiable, Sendable, Equatable {
 }
 
 /// What to send as the effort with `chat.setModel`.
-nonisolated enum CompanionEffortChoice: Sendable, Equatable {
-    case set(String)
-    /// The provider's own default; only offered with `effortDefault`.
-    case providerDefault
-}
+typealias CompanionEffortChoice = AnnexCommand.Effort
 
 /// Read-only context facts reported by the live session, separate from the saved launch setting and phone history.
 nonisolated struct CompanionChatContext: Sendable, Equatable {

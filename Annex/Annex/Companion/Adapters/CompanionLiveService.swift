@@ -911,12 +911,7 @@ import ClubhouseTransport
         let session = try session(for: target)
         let before = projections[target]?.effortsSequence ?? 0
         let switching = projections[target]?.controls.model != model
-        let wire: AnnexCommand.Effort? = switch effort {
-        case .set(let value)?: .set(value)
-        case .providerDefault?: .providerDefault
-        case nil: nil
-        }
-        let receipt = try await execute(.setModel(agentID: target.agentID, sessionID: session, model: model, effort: wire), id: clientCommandID, hostID: target.hostID)
+        let receipt = try await execute(.setModel(agentID: target.agentID, sessionID: session, model: model, effort: effort), id: clientCommandID, hostID: target.hostID)
         // The new model's efforts come with its `session_info`; until then the old list doesn't apply.
         guard switching, receipt.result?["changed"] != .bool(false), projections[target]?.sessionID == session,
               (projections[target]?.effortsSequence ?? 0) <= before else { return }
@@ -1053,7 +1048,7 @@ import ClubhouseTransport
         let create = AnnexAgentCreate(projectID: request.project.projectID, name: request.name, color: request.color, orchestrator: request.orchestrator,
                                       model: request.model, useWorktree: request.useWorktree, mcpIDs: request.mcpIDs,
                                       orchestration: orchestration, access: request.access?.rawValue, managedSelection: managedSelection,
-                                      contextWindow: request.contextWindow.map { if case .set(let value) = $0 { .set(value) } else { .clear } })
+                                      contextWindow: request.contextWindow)
         let receipt = try await execute(.create(create), id: request.clientCommandID, hostID: request.project.hostID)
         guard let agentID = receipt.result?["agentId"]?.string else { throw CompanionServiceError.uncertain("The computer created the agent but didn't say which one. Check its agent list.") }
         await refresh(hostID: request.project.hostID, forceCatalogRead: true)
@@ -1268,9 +1263,8 @@ import ClubhouseTransport
         guard (request.isAppUpdate && answer == .allowOnce) == (updateMode != nil) else {
             throw CompanionServiceError.rejected("Choose Restart now or When idle before allowing an update.")
         }
-        guard let wire = AnnexCommand.GrantAnswer(rawValue: answer.rawValue) else { throw CompanionServiceError.rejected(CompanionGrantRequestError.message(code: "", message: nil)) }
         if request.isAppUpdate, answer == .allowOnce { requestedUpdateVersions[request.hostID] = request.update?.version }
-        let receipt = try await execute(.answerGrant(requestID: request.id, answer: wire, updateMode: updateMode), id: clientCommandID, hostID: request.hostID, validateReceipt: false)
+        let receipt = try await execute(.answerGrant(requestID: request.id, answer: answer, updateMode: updateMode), id: clientCommandID, hostID: request.hostID, validateReceipt: false)
         guard capabilities[request.hostID]?.epoch == request.controlEpoch else {
             throw CompanionServiceError.rejected("The computer connection changed. Refresh and review the current request before answering.")
         }
