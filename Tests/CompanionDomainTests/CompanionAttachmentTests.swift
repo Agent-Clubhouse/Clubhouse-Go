@@ -144,8 +144,6 @@ private var cameraMetadata: [CFString: Any] { [
     var uploadOutcomes: [Outcome] = []
     var sent: [CompanionSendRequest] = []
     var sendOutcomes: [Outcome] = []
-    func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
-    func history(for target: CompanionTarget) async throws -> CompanionHistory { .init(items: []) }
     func upload(_ image: CompanionImageAttachment, target: CompanionTarget) async throws -> String {
         uploads.append(image)
         if !uploadOutcomes.isEmpty, case .reject(let error) = uploadOutcomes.removeFirst() { throw error }
@@ -156,10 +154,6 @@ private var cameraMetadata: [CFString: Any] { [
         if !sendOutcomes.isEmpty, case .reject(let error) = sendOutcomes.removeFirst() { throw error }
         return .init(clientCommandID: request.clientCommandID)
     }
-    func cancel(_ target: CompanionTarget, clientCommandID: String) async throws {}
-    func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws {}
-    func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { .init(clientCommandID: request.clientCommandID) }
-    func reconnect(hostID: String) async {}
 }
 
 @Suite @MainActor struct CompanionAttachmentStoreTests {

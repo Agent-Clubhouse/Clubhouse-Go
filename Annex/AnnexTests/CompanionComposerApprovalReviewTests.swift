@@ -497,9 +497,7 @@ import ClubhouseTransport
     private var waiting: CheckedContinuation<Void, Never>?
     var hasHeldResponse: Bool { waiting != nil }
 
-    func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
     func history(for target: CompanionTarget) async throws -> CompanionHistory { .init(items: [], lastSequence: 0) }
-    func reconnect(hostID: String) async {}
     func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt {
         commands.append("send"); throw CompanionServiceError.unavailable("Synthetic service")
     }

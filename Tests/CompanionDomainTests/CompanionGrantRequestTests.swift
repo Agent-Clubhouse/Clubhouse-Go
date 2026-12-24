@@ -10,13 +10,6 @@ import Testing
     var answers: [(id: String, answer: CompanionGrantRequest.Answer, commandID: String)] = []
     var updateModes: [AnnexUpdateMode?] = []
     var failures: [Error] = []
-    func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
-    func history(for target: CompanionTarget) async throws -> CompanionHistory { .init(items: []) }
-    func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { .init(clientCommandID: request.clientCommandID) }
-    func cancel(_ target: CompanionTarget, clientCommandID: String) async throws {}
-    func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws {}
-    func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { .init(clientCommandID: request.clientCommandID) }
-    func reconnect(hostID: String) async {}
     func answerGrantRequest(_ request: CompanionGrantRequest, answer: CompanionGrantRequest.Answer, clientCommandID: String) async throws {
         answers.append((request.id, answer, clientCommandID))
         if !failures.isEmpty { throw failures.removeFirst() }

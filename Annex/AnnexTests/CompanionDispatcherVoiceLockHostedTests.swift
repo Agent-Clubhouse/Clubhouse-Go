@@ -524,7 +524,6 @@ private final class VoiceLockReturnPress: UIPress {
     var answeredApprovals: [String] = []
     var answeredQuestions: [String] = []
 
-    func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
     func history(for target: CompanionTarget) async throws -> CompanionHistory {
         .init(
             items: [],
@@ -533,13 +532,11 @@ private final class VoiceLockReturnPress: UIPress {
             capabilities: [.chat, .steer, .queue, .approve, .answer, .images, .slashCommands]
         )
     }
-    func reconnect(hostID: String) async {}
     func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt {
         sent.append(request)
         return .init(clientCommandID: request.clientCommandID)
     }
     func upload(_ image: CompanionImageAttachment, target: CompanionTarget) async throws -> String { image.id }
-    func cancel(_ target: CompanionTarget, clientCommandID: String) async throws {}
     func sleepAgent(_ target: CompanionTarget, clientCommandID: String) async throws {}
     func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt {
         throw CompanionServiceError.unavailable("Synthetic service")

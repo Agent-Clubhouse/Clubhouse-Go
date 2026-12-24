@@ -5,13 +5,7 @@ import ClubhouseTransport
 
 @MainActor private final class StubService: CompanionService {
     var responses: [String] = []
-    func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
-    func history(for target: CompanionTarget) async throws -> CompanionHistory { .init(items: []) }
-    func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { .init(clientCommandID: request.clientCommandID) }
-    func cancel(_ target: CompanionTarget, clientCommandID: String) async throws {}
     func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws { responses.append("\(approvalID):\(optionID)") }
-    func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { .init(clientCommandID: request.clientCommandID) }
-    func reconnect(hostID: String) async {}
 }
 
 private func agent(_ id: String, _ status: CompanionAgentStatus, host: String = "mac", project: String = "p1") -> CompanionAgent {

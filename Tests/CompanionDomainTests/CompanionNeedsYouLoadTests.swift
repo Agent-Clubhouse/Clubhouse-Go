@@ -9,7 +9,6 @@ import Testing
     var mostAtOnce: [String: Int] = [:]
     let started = AsyncStream<Void>.makeStream()
 
-    func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
     func history(for target: CompanionTarget) async throws -> CompanionHistory {
         reads.append(target)
         return try await withCheckedThrowingContinuation { continuation in
@@ -22,11 +21,6 @@ import Testing
         guard let target = replies.keys.first(where: { $0.agentID == agentID }) else { return }
         replies.removeValue(forKey: target)?.resume(returning: .init(items: []))
     }
-    func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { .init(clientCommandID: request.clientCommandID) }
-    func cancel(_ target: CompanionTarget, clientCommandID: String) async throws {}
-    func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws {}
-    func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { .init(clientCommandID: request.clientCommandID) }
-    func reconnect(hostID: String) async {}
 }
 
 @Suite(.timeLimit(.minutes(1))) @MainActor struct CompanionNeedsYouLoadTests {

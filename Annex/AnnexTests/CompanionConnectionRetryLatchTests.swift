@@ -386,7 +386,6 @@ private struct RetryGeometryHost: View {
         pending.removeAll()
         for continuation in held { continuation.resume() }
     }
-    func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
     func history(for target: CompanionTarget) async throws -> CompanionHistory { throw CompanionServiceError.unavailable("Fixture only") }
     func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { throw CompanionServiceError.unavailable("Fixture only") }
     func cancel(_ target: CompanionTarget, clientCommandID: String) async throws { throw CompanionServiceError.unavailable("Fixture only") }

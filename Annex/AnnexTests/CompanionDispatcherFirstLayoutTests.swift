@@ -678,7 +678,6 @@ import ClubhouseTransport
     var settingsReads = 0
     var contentReads = 0
     nonisolated deinit {}
-    func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
     func history(for target: CompanionTarget) async throws -> CompanionHistory {
         historyReads += 1
         return .init(items: [.message(.init(id: "cached-message", role: .assistant, text: "A cached reply", timestamp: Date()))], lastSequence: 1, sessionID: "cached", contentRoots: .init(paths: ["/tmp/cached"]))
@@ -698,7 +697,6 @@ import ClubhouseTransport
     func cancel(_ target: CompanionTarget, clientCommandID: String) async throws { XCTFail("No cancel during warmup") }
     func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws { XCTFail("No answer during warmup") }
     func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { XCTFail("No spawn during warmup"); return .init(clientCommandID: request.clientCommandID) }
-    func reconnect(hostID: String) async {}
 }
 
 @MainActor private final class DispatcherWarmupScrollView: UIScrollView {

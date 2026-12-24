@@ -330,7 +330,7 @@ struct DirectBridgeEnvironmentWrapper: View {
     }
 }
 
-@MainActor final class SettledHostMockService: CompanionService {
+@MainActor final class SettledHostMockService: PreviewBackedService {
     nonisolated deinit {}
     let preview = CompanionPreviewService()
     var confirmedPaths: [String] = []
@@ -368,15 +368,9 @@ struct DirectBridgeEnvironmentWrapper: View {
         sentTexts.append(request.text)
         return try await preview.send(request)
     }
-    func cancel(_ target: CompanionTarget, clientCommandID: String) async throws { try await preview.cancel(target, clientCommandID: clientCommandID) }
-    func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws {
-        try await preview.respond(to: approvalID, optionID: optionID, target: target, clientCommandID: clientCommandID)
-    }
-    func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { try await preview.spawn(request) }
-    func reconnect(hostID: String) async {}
 }
 
-@MainActor final class GatedContentMockService: CompanionService {
+@MainActor final class GatedContentMockService: PreviewBackedService {
     nonisolated deinit {}
     let preview = CompanionPreviewService()
     private var continuations: [CheckedContinuation<CompanionContent, Error>] = []
@@ -397,7 +391,6 @@ struct DirectBridgeEnvironmentWrapper: View {
     }
 
     func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
-    func history(for target: CompanionTarget) async throws -> CompanionHistory { try await preview.history(for: target) }
     func statFiles(_ paths: [String], target: CompanionTarget) async throws -> Set<String> { Set(paths) }
     func resolveLink(_ href: String, target: CompanionTarget) async throws -> CompanionLinkTarget { .file(path: href, name: href, kind: "text", size: 42) }
     func content(_ reference: CompanionContentReference, target: CompanionTarget) async throws -> CompanionContent {
@@ -408,16 +401,9 @@ struct DirectBridgeEnvironmentWrapper: View {
             continuations.append(continuation)
         }
     }
-    func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { try await preview.send(request) }
-    func cancel(_ target: CompanionTarget, clientCommandID: String) async throws { try await preview.cancel(target, clientCommandID: clientCommandID) }
-    func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws {
-        try await preview.respond(to: approvalID, optionID: optionID, target: target, clientCommandID: clientCommandID)
-    }
-    func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { try await preview.spawn(request) }
-    func reconnect(hostID: String) async {}
 }
 
-@MainActor final class NativeTopArchiveHeaderMockService: CompanionService {
+@MainActor final class NativeTopArchiveHeaderMockService: PreviewBackedService {
     nonisolated deinit {}
     let preview = CompanionPreviewService(showsReadingScenario: true)
     var hasEarlierMessages = false
@@ -428,11 +414,4 @@ struct DirectBridgeEnvironmentWrapper: View {
         history.hasEarlierMessages = hasEarlierMessages
         return history
     }
-    func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { try await preview.send(request) }
-    func cancel(_ target: CompanionTarget, clientCommandID: String) async throws { try await preview.cancel(target, clientCommandID: clientCommandID) }
-    func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws {
-        try await preview.respond(to: approvalID, optionID: optionID, target: target, clientCommandID: clientCommandID)
-    }
-    func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { try await preview.spawn(request) }
-    func reconnect(hostID: String) async {}
 }

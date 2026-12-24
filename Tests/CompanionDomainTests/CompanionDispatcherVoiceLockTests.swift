@@ -742,19 +742,15 @@ private func samplePNGAttachment(id: String = "img-1") -> CompanionImageAttachme
     var sent: [CompanionSendRequest] = []
     var onSend: (@MainActor () async throws -> Void)?
 
-    func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
     func history(for target: CompanionTarget) async throws -> CompanionHistory { .init(items: [], lastSequence: 0) }
-    func reconnect(hostID: String) async {}
     func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt {
         sent.append(request)
         if let onSend { try await onSend() }
         return .init(clientCommandID: request.clientCommandID)
     }
     func upload(_ image: CompanionImageAttachment, target: CompanionTarget) async throws -> String { image.id }
-    func cancel(_ target: CompanionTarget, clientCommandID: String) async throws {}
     func sleepAgent(_ target: CompanionTarget, clientCommandID: String) async throws {}
     func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt {
         throw CompanionServiceError.unavailable("Synthetic service")
     }
-    func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws {}
 }
