@@ -658,6 +658,31 @@ private actor ControlsTransport: AnnexTransporting {
             (["none", "survived"].contains(gap) ? "sonnet" : nil))
     }
 
+    /// The same gap while the chat is being read: the start waits in the buffer until the read ends, however it ends.
+    @Test(arguments: [false, true])
+    func aGapDuringAHistoryReadLeavesTheStartModelUnknown(readFails: Bool) async throws {
+        let harness = try await start()
+        defer { harness.stop() }
+        await harness.transport.setRead("chat", LiveServiceHarness.chatSnapshot(fields: ["chatControls": controls("opus", "opus")]))
+        if readFails { await harness.transport.failRead("chat", .rejected(status: 500, code: "failed")) }
+        await harness.transport.pauseNextRead("chat")
+        let loading = Task { try await harness.service.history(for: harness.target) }
+        try await harness.waitUntil { await harness.transport.isReadPaused("chat") }
+        let started = LiveServiceHarness.chatEvent("s1", sequence: 2, type: "session_started", data: [:])
+        let changed = LiveServiceHarness.chatEvent("s1", sequence: 4, type: "model_changed", data: ["modelId": .string("sonnet")])
+        for message in [
+            AnnexEnvelope(type: "chat:event", payload: .object(["agentId": .string("agent"), "event": started])),
+            .init(type: "frame:omitted", payload: .object(["originalType": .string("chat:event"), "agentId": .string("agent")])),
+            .init(type: "chat:event", payload: .object(["agentId": .string("agent"), "event": changed]))
+        ] { await harness.transport.emit(.message(message)) }
+        await harness.transport.emit(.connection(.connecting))
+        try await harness.waitUntil { harness.host?.connection == .connecting }
+        await harness.transport.resumeRead("chat")
+        #expect((try? await loading.value) == nil ? readFails : !readFails)
+        try await harness.waitUntil { harness.store.agent(for: harness.target)?.chatControls?.model == "sonnet" }
+        #expect(harness.store.agent(for: harness.target)?.chatControls?.startModel == nil)
+    }
+
     @Test func aRestartBufferedDuringAHistoryReadSetsTheStartModel() async throws {
         let harness = try await start()
         defer { harness.stop() }

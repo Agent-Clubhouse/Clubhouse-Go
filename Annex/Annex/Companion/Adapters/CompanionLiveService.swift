@@ -590,6 +590,8 @@ import ClubhouseTransport
                     if event["sessionId"]?.string == projection.sessionID {
                         projection.allowsHistoricalQueueInference = false
                         projection.apply(event)
+                        // A start in the buffer waits for its model again, but the missed event may have named it.
+                        if chatBreaks[target.hostID] != chatBreak { projection.controls.awaitingStartModel = false }
                         if let hostSequence {
                             appliedHostSequence = appliedHostSequence.map { max($0, hostSequence) } ?? hostSequence
                         }
@@ -620,7 +622,10 @@ import ClubhouseTransport
             } catch {
                 guard historyGenerations[target] == generation, projectionOrder[target.hostID]?.token == hostToken else { throw CancellationError() }
                 let pending = takeBufferedChat(for: target)
-                for (event, hostSequence) in pending { project(event, target: target, hostSequence: hostSequence) }
+                for (event, hostSequence) in pending {
+                    project(event, target: target, hostSequence: hostSequence)
+                    if chatBreaks[target.hostID] != chatBreak { projections[target]?.controls.awaitingStartModel = false }
+                }
                 if error is CompanionHistoryReadChanged { throw error }
                 // Kept apart so the store can read once more; its text is the generic one shown today.
                 if case .rejected(409, "chat_read_changed", _)? = error as? AnnexTransportError {
