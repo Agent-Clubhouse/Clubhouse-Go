@@ -205,20 +205,6 @@ extension CompanionOrchestration {
     }
 }
 
-extension AnnexOrchestrationPatch {
-    init(_ change: CompanionOrchestrationChange) {
-        func field<T>(_ value: CompanionOrchestrationChange.Field<T>?) -> Field<T>? {
-            switch value {
-            case .set(let v): .set(v)
-            case .clear: .clear
-            case nil: nil
-            }
-        }
-        self.init(orchestrate: field(change.orchestrate), access: field(change.access), control: field(change.control), maxHelpers: field(change.maxHelpers),
-                  crossProjectHelpers: field(change.crossProjectHelpers), connectToDispatcher: field(change.connectToDispatcher), autoHelpers: field(change.autoHelpers))
-    }
-}
-
 extension CompanionAgentWorkspace {
     /// The settings route's `details` (#157). Anything missing or of the wrong type is left out.
     init(json: AnnexJSON) {
@@ -238,24 +224,10 @@ extension CompanionAgentWorkspace {
 
 extension AnnexAgentUpdate {
     init(agentID: String, change: CompanionSettingsChange) {
-        func clearable(_ value: CompanionSettingsChange.Clearable?) -> Clearable? {
-            switch value {
-            case .set(let text): .set(text)
-            case .clear: .clear
-            case nil: nil
-            }
-        }
-        let idle: IdleSleep? = switch change.idleSleep {
-        case .inherit: .inherit
-        case .never: .never
-        case .minutes(let minutes): .minutes(minutes)
-        case nil: nil
-        }
-        self.init(agentID: agentID, name: change.name, color: change.color, emoji: clearable(change.emoji), orchestrator: change.orchestrator,
-                  model: change.model, contextWindow: clearable(change.contextWindow), runtime: change.runtime.flatMap(Runtime.init(rawValue:)),
-                  idleSleep: idle,
-                  orchestration: change.orchestration.map(AnnexOrchestrationPatch.init), access: change.access?.rawValue,
-                  sandbox: clearable(change.sandbox), approvalPolicy: clearable(change.approvalPolicy), expectedState: change.expectedState)
+        self.init(agentID: agentID, name: change.name, color: change.color, emoji: change.emoji, orchestrator: change.orchestrator,
+                  model: change.model, contextWindow: change.contextWindow, runtime: change.runtime.flatMap(Runtime.init(rawValue:)),
+                  idleSleep: change.idleSleep, orchestration: change.orchestration, access: change.access?.rawValue,
+                  sandbox: change.sandbox, approvalPolicy: change.approvalPolicy, expectedState: change.expectedState)
     }
 }
 

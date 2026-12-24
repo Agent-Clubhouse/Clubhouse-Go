@@ -82,10 +82,10 @@ private func settingsJSON(orchestration: String?) -> String {
         #expect(CompanionOrchestration.controlHelp("unknown", agentName: "x") == nil)
     }
 
-    @Test func changesConvertToAPatchAndShowBeforeTheDesktopAnswers() {
-        let change = CompanionOrchestrationChange(orchestrate: .set(true), access: .clear, maxHelpers: .set(2))
+    @Test func changesAreSentAsTheyAreAndShowBeforeTheDesktopAnswers() {
+        let change = AnnexOrchestrationPatch(orchestrate: .set(true), access: .clear, maxHelpers: .set(2))
         let update = AnnexAgentUpdate(agentID: "a", change: .init(orchestration: change))
-        #expect(update == AnnexAgentUpdate(agentID: "a", orchestration: .init(orchestrate: .set(true), access: .clear, maxHelpers: .set(2))))
+        #expect(update == AnnexAgentUpdate(agentID: "a", orchestration: change))
         #expect(CompanionSettingsChange(orchestration: .init()).isEmpty, "An empty orchestration change is no change")
         #expect(!CompanionSettingsChange(orchestration: .init(control: .clear)).isEmpty)
 

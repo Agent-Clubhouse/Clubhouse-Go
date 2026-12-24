@@ -273,17 +273,7 @@ struct CompanionHelperRequest: Identifiable, Sendable, Equatable {
 struct CompanionGrantRequest: Identifiable, Sendable, Equatable {
     enum Kind: String, Sendable { case call, grant }
     /// The answers the desktop takes for a request. Offer exactly those the request lists.
-    enum Answer: String, Sendable, CaseIterable {
-        case allowOnce = "allow_once", allowLasting = "allow_lasting", decline
-        var label: String {
-            switch self {
-            case .allowOnce: "Allow once"
-            case .allowLasting: "Allow"
-            case .decline: "Decline"
-            }
-        }
-        var allows: Bool { self != .decline }
-    }
+    typealias Answer = AnnexCommand.GrantAnswer
     /// The desktop's request id (`grant_…`).
     var id: String
     var hostID: String
@@ -324,6 +314,17 @@ struct CompanionGrantRequest: Identifiable, Sendable, Equatable {
     var allowAnswer: Answer? { answers.first(where: \.allows) }
     var canDecline: Bool { answers.contains(.decline) }
     func isExpired(at now: Date) -> Bool { expiresAt.map { $0 <= now } ?? false }
+}
+
+nonisolated extension AnnexCommand.GrantAnswer {
+    var label: String {
+        switch self {
+        case .allowOnce: "Allow once"
+        case .allowLasting: "Allow"
+        case .decline: "Decline"
+        }
+    }
+    var allows: Bool { self != .decline }
 }
 
 /// The desktop's `/mobile/capabilities.attachments`.

@@ -103,9 +103,8 @@ private func ask(_ id: String = "grant_ask", at seconds: TimeInterval = 60) -> C
         for item in try ContractFixtures.cases("commands/grant.answer.json") {
             let request = try #require(item["request"])
             let answer = try #require(request["answer"]?.string.flatMap(CompanionGrantRequest.Answer.init(rawValue:)), "\(item["name"]?.string ?? "")")
-            let wire = try #require(AnnexCommand.GrantAnswer(rawValue: answer.rawValue))
             let command = AnnexCommand(commandID: try #require(request["commandId"]?.string), epoch: try #require(request["epoch"]?.string),
-                                       kind: .answerGrant(requestID: try #require(request["requestId"]?.string), answer: wire,
+                                       kind: .answerGrant(requestID: try #require(request["requestId"]?.string), answer: answer,
                                                           updateMode: request["updateMode"]?.string.flatMap(AnnexUpdateMode.init(rawValue:))))
             #expect(try JSONDecoder().decode(AnnexJSON.self, from: command.encoded()) == request)
         }
