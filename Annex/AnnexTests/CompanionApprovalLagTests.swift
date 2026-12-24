@@ -526,7 +526,7 @@ import ClubhouseTransport
                 openAgent: { _ in _ = strongCycle },
                 settingsCanOpen: { _ in false },
                 settingsOpen: { _ in },
-                settingsOpenDetails: nil,
+                settingsOpenDetails: { _ in },
                 wakeChoices: { _ in [] },
                 wake: { _, _ in },
                 openReview: { _ in },
@@ -863,7 +863,7 @@ import ClubhouseTransport
         // Toggling usesRootContentPreview off and back on must retire the prior rootContentPreviewAction.
         bridge.update(
             store: storeB, preferences: prefsB, usesRootContentPreview: false,
-            openAgent: { _ in }, settingsCanOpen: { _ in false }, settingsOpen: { _ in }, settingsOpenDetails: nil,
+            openAgent: { _ in }, settingsCanOpen: { _ in false }, settingsOpen: { _ in }, settingsOpenDetails: { _ in },
             wakeChoices: { _ in [] }, wake: { _, _ in }, openReview: { _ in },
             terminalAvailability: { _ in .hidden }, terminalOpen: { _ in },
             rootContentPreviewOpen: { _ in logB.append("previewOpen-later") },
@@ -880,8 +880,11 @@ import ClubhouseTransport
         )
         previewB.open(previewRequest)
         previewB.dismissForTarget(target)
+        XCTAssertTrue(logB.isEmpty, "Toggling rootContentPreview off/on must retire earlier wrappers")
+        XCTAssertEqual(settingsB, bridge.settingsAction)
         settingsB.openDetails?(target)
-        XCTAssertTrue(logB.isEmpty, "Toggling rootContentPreview or openDetails off/on must retire earlier wrappers")
+        XCTAssertEqual(logB, ["details-later"], "An action SwiftUI keeps because it is equal must open details as the new one does")
+        logB.removeAll()
 
         // Part 2: CompanionDispatcherHostedState — retained Voice A and Scope A actions must NEVER retarget Voice B or Scope B.
         let hosted = CompanionDispatcherHostedState()
@@ -963,6 +966,24 @@ import ClubhouseTransport
         hostedVoiceB.show()
         XCTAssertEqual(hostedLogB, ["voiceB"])
         hostedLogB.removeAll()
+
+        // Details withdrawn and supplied again in one scope: the kept action is equal, so it must still open them (#1275).
+        for details in [nil, { _ in hostedLogA.append("details-later") }] as [(@MainActor (CompanionTarget) -> Void)?] {
+            var changed = actionsA
+            changed.settings = .init(canOpen: { _ in true }, open: { _ in }, openDetails: details)
+            hosted.apply(
+                snapshot,
+                store: storeA,
+                preferences: prefsA,
+                voiceReturn: .init(voice: voice, name: "Call B", callID: callBID, presentationID: presB, show: {}),
+                actions: changed,
+                debugProbes: .init()
+            )
+            XCTAssertEqual(hostedSettingsA, hosted.settingsAction)
+            hostedSettingsA.openDetails?(target)
+        }
+        XCTAssertEqual(hostedLogA, ["details-later"])
+        hostedLogA.removeAll()
 
         // Switch hosted state to Scope B (storeB / prefsB): all 7 retained Scope A actions must become no-ops.
         let actionsB = CompanionDispatcherHostedActions(

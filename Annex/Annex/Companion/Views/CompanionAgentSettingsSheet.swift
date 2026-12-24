@@ -63,7 +63,7 @@ struct CompanionSleepControl: View {
 struct CompanionAgentSettingsAction: Equatable {
     let canOpen: @MainActor (CompanionTarget) -> Bool
     let open: @MainActor (CompanionTarget) -> Void
-    /// Agent details, for any agent. Nil hides the menu item.
+    /// Agent details, for any agent. Nil hides the menu item, as in Review.
     let openDetails: (@MainActor (CompanionTarget) -> Void)?
     private let identity: CompanionActionIdentity
 
@@ -87,7 +87,7 @@ struct CompanionAgentSettingsAction: Equatable {
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.identity == rhs.identity && (lhs.openDetails == nil) == (rhs.openDetails == nil)
+        lhs.identity == rhs.identity
     }
 }
 
