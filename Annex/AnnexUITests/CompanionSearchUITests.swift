@@ -14,7 +14,7 @@ import XCTest
         let cedar = element(app, "agent-preview-studio-cedar")
         let river = element(app, "agent-preview-studio-river")
         XCTAssertTrue(river.waitForExistence(timeout: 5))
-        XCTAssertGreaterThanOrEqual(app.buttons["Working"].frame.height, 44, "Filters need a full-size touch target")
+        assertMinimumTarget(app.buttons["Working"], "Working filter")
         app.buttons["Working"].tap()
         XCTAssertTrue(cedar.waitForExistence(timeout: 5))
         XCTAssertFalse(river.exists)
