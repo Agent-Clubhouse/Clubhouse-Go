@@ -49,8 +49,7 @@ final class CompanionTerminalUITests: ReliableUITestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
         let close = element(app, "terminal-done")
         XCTAssertEqual(close.label, "Close")
-        XCTAssertGreaterThanOrEqual(close.frame.width, 44)
-        XCTAssertGreaterThanOrEqual(close.frame.height, 44)
+        assertMinimumTarget(close, "Close")
         if ProcessInfo.processInfo.environment["CLUBHOUSE_CAPTURE_SHEET_CHROME"] == "1" {
             capture(app, "Private custom terminal Close contrast")
         }
@@ -135,8 +134,7 @@ final class CompanionTerminalUITests: ReliableUITestCase {
         for identifier in keys.map({ "terminal-key-\($0)" }) + ["terminal-paste", "terminal-keyboard"] {
             let key = element(app, identifier)
             XCTAssertTrue(key.exists, "The key bar offers \(identifier)")
-            XCTAssertGreaterThanOrEqual(key.frame.width, 44, "\(identifier) is \(key.frame.size)")
-            XCTAssertGreaterThanOrEqual(key.frame.height, 44, "\(identifier) is \(key.frame.size)")
+            assertMinimumTarget(key, identifier)
         }
     }
 

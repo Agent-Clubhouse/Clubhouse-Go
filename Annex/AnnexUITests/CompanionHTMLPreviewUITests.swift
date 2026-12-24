@@ -73,7 +73,7 @@ import CryptoKit
             XCTAssertTrue(card.waitForExistence(timeout: 10)); XCTAssertTrue(revealChatChip(card, in: app))
             let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Preview of c-inline-report.html"), object: card)
             XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed)
-            XCTAssertGreaterThanOrEqual(card.frame.height, 44)
+            assertMinimumTarget(card, "HTML card")
             capture(app, "Rendered HTML card \(extra.joined(separator: " "))")
             tapChatChip(card, until: app.segmentedControls["companion-html-mode"], in: app)
             XCTAssertTrue(app.webViews.firstMatch.staticTexts["Self-contained report"].waitForExistence(timeout: 10))
@@ -96,8 +96,7 @@ import CryptoKit
             let info = app.buttons["companion-html-info"]
             XCTAssertTrue(info.exists)
             XCTAssertEqual(info.label, "HTML preview information and actions")
-            XCTAssertGreaterThanOrEqual(info.frame.width, 44)
-            XCTAssertGreaterThanOrEqual(info.frame.height, 44)
+            assertMinimumTarget(info, "HTML preview information")
             let contentHeight = app.windows.firstMatch.frame.maxY - app.navigationBars["c-inline-report.html"].frame.maxY - 34
             XCTAssertGreaterThanOrEqual(page.frame.height / contentHeight, 0.85)
             capture(app, "Compact HTML preview \(extra.isEmpty ? "default" : "XXXL")")

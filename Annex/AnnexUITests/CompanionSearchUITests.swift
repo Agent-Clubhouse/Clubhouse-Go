@@ -78,7 +78,7 @@ import XCTest
         XCTAssertTrue(app.navigationBars["Website"].exists)
         let create = app.buttons["project-new-agent"]
         XCTAssertTrue(create.exists && create.isHittable)
-        XCTAssertGreaterThanOrEqual(create.frame.height, 44)
+        assertMinimumTarget(create, "New agent")
         XCTAssertTrue(app.buttons["project-terminal"].exists)
         capture(app, "Search project uses the full project page")
         app.navigationBars.buttons.firstMatch.tap()

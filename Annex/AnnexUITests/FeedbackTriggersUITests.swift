@@ -235,7 +235,7 @@ final class FeedbackTriggersUITests: ReliableUITestCase {
             try revealFeedbackRow(renewal, in: app, title: "Feedback options")
             print("RENEWAL_TARGET cycle=\(cycle) AX=\(largeText) label=\(renewal.label) frame=\(renewal.frame) hittable=\(renewal.isHittable)")
             XCTAssertTrue(renewal.isHittable)
-            XCTAssertGreaterThanOrEqual(renewal.frame.height, 44)
+            assertMinimumTarget(renewal, "Feedback enrollment")
             renewal.tap()
             XCTAssertTrue(app.navigationBars["Feedback enrollment"].waitForExistence(timeout: 5))
             let invitation = app.secureTextFields["Invitation"]
