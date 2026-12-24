@@ -22,9 +22,7 @@ import ClubhouseTransport
 
         let (window, previous) = try makeKeyWindow()
         showChat(store, agent, in: window)
-        defer {
-            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
-        }
+        defer { close(window, restoring: previous, stopping: store) }
 
         let bookmark = store.readingBookmark(for: target)
         try await pump(window, cycles: 30)
@@ -59,9 +57,7 @@ import ClubhouseTransport
 
         let (window, previous) = try makeKeyWindow(size: CGSize(width: 430, height: 932))
         showChat(store, agent, in: window)
-        defer {
-            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
-        }
+        defer { close(window, restoring: previous, stopping: store) }
 
         let bookmark = store.readingBookmark(for: target)
         try await pump(window, cycles: 25)
@@ -149,9 +145,7 @@ import ClubhouseTransport
         let host = UIHostingController(rootView: SettledEnvironmentTestWrapper(driver: driver, store: store, agent: agent))
         window.rootViewController = host
         window.makeKeyAndVisible()
-        defer {
-            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
-        }
+        defer { close(window, restoring: previous, stopping: store) }
 
         let bookmark = store.readingBookmark(for: target)
         try await pump(window, cycles: 30)
@@ -214,7 +208,7 @@ import ClubhouseTransport
         let host = showChat(store, agent, in: window)
         defer {
             CompanionReadingRestoreProbe.stopJumpController = oldStopJump
-            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+            close(window, restoring: previous, stopping: store)
         }
 
         let bookmark = store.readingBookmark(for: target)
@@ -262,9 +256,7 @@ import ClubhouseTransport
 
         let (window, previous) = try makeKeyWindow()
         let hostVC = showChat(store, agent, in: window)
-        defer {
-            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
-        }
+        defer { close(window, restoring: previous, stopping: store) }
 
         let bookmark = store.readingBookmark(for: target)
         try await pump(window, cycles: 30)
@@ -323,9 +315,7 @@ import ClubhouseTransport
 
         let (window, previous) = try makeKeyWindow(size: CGSize(width: 430, height: 932))
         let host = showChat(store, agent, in: window)
-        defer {
-            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
-        }
+        defer { close(window, restoring: previous, stopping: store) }
 
         try await pump(window, cycles: 25)
         let settledVC = try XCTUnwrap(findSettledHostController(in: host))
@@ -371,11 +361,6 @@ import ClubhouseTransport
             if let nav = vc as? UINavigationController { return nav }
             return vc.children.firstNonNil(findNavController)
         }
-        func findSettledVC(_ vc: UIViewController?) -> CompanionSettledHostViewController? {
-            guard let vc else { return nil }
-            if let settled = vc as? CompanionSettledHostViewController { return settled }
-            return vc.children.firstNonNil(findSettledVC)
-        }
         func tapNavigationBarControl(in bar: UINavigationBar, matchingLabel: String? = nil, leadingFallback: Bool = false) -> Bool {
             if let label = matchingLabel {
                 if let control = findControls(bar).first(where: { isShown($0) && $0.accessibilityLabel == label }) {
@@ -410,7 +395,7 @@ import ClubhouseTransport
             let barControls = findControls(bar).filter(isShown)
             XCTAssertFalse(barControls.isEmpty, "\(phase): navigation bar controls must stay visible")
             if expectSettledMounted {
-                let settled = try XCTUnwrap(findSettledVC(root), "\(phase): settled host VC must be mounted")
+                let settled = try XCTUnwrap(findSettledHostController(in: root), "\(phase): settled host VC must be mounted")
                 XCTAssertNotNil(settled.parent, "\(phase): settled host VC must keep UIKit parent containment")
                 XCTAssertTrue(settled.hostingController?.parent === settled, "\(phase): child hosting VC must keep UIKit parent containment")
                 XCTAssertNil(settled.navigationController, "\(phase): settled host VC must not link to ancestor UINavigationController")
@@ -456,7 +441,7 @@ import ClubhouseTransport
         // 2. Late history load -> mounts CompanionSettledHostViewController
         await store.load(target)
         let loaded = await settles(window) {
-            return findSettledVC(root)?.hostingController != nil
+            return findSettledHostController(in: root)?.hostingController != nil
         }
         XCTAssertTrue(loaded)
         try assertBarHealthy(in: window, root: root, expectedTitle: agent.displayName, expectSettledMounted: true, phase: "after load")
@@ -469,7 +454,7 @@ import ClubhouseTransport
         }
         store.apply(.timeline(target, items: approvals, sequence: 1_000_000, reset: false, sessionID: "nav-reg"))
         let tornDown = await settles(window) {
-            return findSettledVC(root) == nil
+            return findSettledHostController(in: root) == nil
         }
         XCTAssertTrue(tornDown, "Approvals timeline must tear down settled host")
         try assertBarHealthy(in: window, root: root, expectedTitle: agent.displayName, expectSettledMounted: false, phase: "after approvals teardown")
@@ -485,7 +470,7 @@ import ClubhouseTransport
         let remounted = await settles(window) {
             return bookmark.viewport.hasInitialized
                 && bookmark.viewport.historyRevision == remountedRevision
-                && findSettledVC(root)?.hostingController != nil
+                && findSettledHostController(in: root)?.hostingController != nil
         }
         XCTAssertTrue(remounted)
         // Allow one render after the history task completes so `splitState` anchors the idle tail start.
@@ -501,7 +486,7 @@ import ClubhouseTransport
         let updatesBeforePromote = hostUpdateCount
         store.apply(.upsert(target, .message(.init(id: "nav-live", role: .assistant, text: "Streaming chunk 1 finished.", isStreaming: false)), sequence: 1_000_003))
         let promoted = await settles(window) {
-            return hostUpdateCount > updatesBeforePromote && findSettledVC(root)?.hostingController != nil
+            return hostUpdateCount > updatesBeforePromote && findSettledHostController(in: root)?.hostingController != nil
         }
         XCTAssertTrue(promoted, "Quiet-settle promotion must update the settled host")
         try assertBarHealthy(in: window, root: root, expectedTitle: agent.displayName, expectSettledMounted: true, phase: "after quiet-settle promotion")
@@ -574,7 +559,7 @@ import ClubhouseTransport
         await pushedStore.load(pushedTarget)
         let pushedMounted = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
             pushedWindow.layoutIfNeeded()
-            guard findSettledVC(pushedRoot)?.hostingController != nil,
+            guard findSettledHostController(in: pushedRoot)?.hostingController != nil,
                   let nav = findNavController(pushedRoot),
                   nav.viewControllers.count >= 2,
                   nav.transitionCoordinator == nil else {
@@ -838,10 +823,7 @@ import ClubhouseTransport
         let host = showChat(store, agent, in: window)
         defer {
             CompanionSettledEnvironmentProbe.onFrameSinkBind = oldBind
-            window.isHidden = true
-            window.rootViewController = nil
-            previous?.makeKey()
-            store.stop()
+            close(window, restoring: previous, stopping: store)
         }
         CompanionSettledEnvironmentProbe.onFrameSinkBind = { sink, _ in boundSink = sink }
 

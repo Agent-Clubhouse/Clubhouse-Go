@@ -18,7 +18,7 @@ import ClubhouseTransport
 
         let (window, previous) = try makeKeyWindow()
         showChat(store, agent, in: window)
-        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+        defer { close(window, restoring: previous, stopping: store) }
 
         let bookmark = store.readingBookmark(for: target)
         let ready = await settles(window) {
@@ -82,7 +82,7 @@ import ClubhouseTransport
 
         let (window, previous) = try makeKeyWindow()
         showChat(store, agent, in: window)
-        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+        defer { close(window, restoring: previous, stopping: store) }
 
         let bookmark = store.readingBookmark(for: target)
         let ready = await settles(window) {
@@ -148,7 +148,7 @@ import ClubhouseTransport
 
         let (window, previous) = try makeKeyWindow()
         showChat(store, agent, in: window)
-        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+        defer { close(window, restoring: previous, stopping: store) }
 
         let bookmark = store.readingBookmark(for: target)
         let ready = await settles(window) {
@@ -242,7 +242,7 @@ import ClubhouseTransport
 
         let (window, previous) = try makeKeyWindow()
         showChat(store, agent, in: window)
-        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+        defer { close(window, restoring: previous, stopping: store) }
 
         let bookmark = store.readingBookmark(for: target)
         let ready = await settles(window) {
@@ -349,7 +349,7 @@ import ClubhouseTransport
 
         let (window, previous) = try makeKeyWindow()
         showChat(store, agent, in: window)
-        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+        defer { close(window, restoring: previous, stopping: store) }
 
         let bookmark = store.readingBookmark(for: target)
         let readerEntryID = "message:earlier-50"
@@ -423,7 +423,7 @@ import ClubhouseTransport
 
         let (window, previous) = try makeKeyWindow()
         showChat(store, agent, in: window)
-        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+        defer { close(window, restoring: previous, stopping: store) }
 
         let bookmark = store.readingBookmark(for: target)
         let ready = await settles(window) {
@@ -479,7 +479,7 @@ import ClubhouseTransport
 
             let (window, previous) = try makeKeyWindow()
             showChat(store, agent, in: window)
-            defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+            defer { close(window, restoring: previous, stopping: store) }
 
             let bookmark = store.readingBookmark(for: target)
             let ready = await settles(window) {
@@ -553,13 +553,7 @@ import ClubhouseTransport
         let store = CompanionStore(service: service)
         let (target, agent) = try await loadPreviewChat(into: store)
 
-        let settledItems = store.conversation(for: target).items.map { item -> CompanionTimelineItem in
-            guard case .message(var message) = item, message.isStreaming else { return item }
-            message.isStreaming = false
-            return .message(message)
-        }
-        store.apply(.timeline(target, items: settledItems, sequence: 81_000, reset: true,
-                              sessionID: store.conversation(for: target).sessionID))
+        finishStreaming(store, target, sequence: 81_000)
 
         let (window, previous) = try makeKeyWindow()
         let rootVC = UIViewController()
@@ -567,10 +561,7 @@ import ClubhouseTransport
         window.makeKeyAndVisible()
         defer {
             CompanionReadingRestoreProbe.beforeHistoryResume = nil
-            window.isHidden = true
-            window.rootViewController = nil
-            previous?.makeKey()
-            store.stop()
+            close(window, restoring: previous, stopping: store)
         }
 
         func attachChild(_ view: some View) -> UIViewController { attach(view, to: rootVC) }
@@ -691,13 +682,7 @@ import ClubhouseTransport
         let store = CompanionStore(service: service)
         let (target, agent) = try await loadPreviewChat(into: store)
 
-        let settledItems = store.conversation(for: target).items.map { item -> CompanionTimelineItem in
-            guard case .message(var message) = item, message.isStreaming else { return item }
-            message.isStreaming = false
-            return .message(message)
-        }
-        store.apply(.timeline(target, items: settledItems, sequence: 82_000, reset: true,
-                              sessionID: store.conversation(for: target).sessionID))
+        finishStreaming(store, target, sequence: 82_000)
 
         let bookmark = store.readingBookmark(for: target)
         bookmark.position = .init(followsLatest: false, entryID: "message:reading-90",
@@ -721,7 +706,7 @@ import ClubhouseTransport
         }
 
         let (window, previous) = try makeKeyWindow()
-        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+        defer { close(window, restoring: previous, stopping: store) }
 
         CompanionSettledEnvironmentProbe.onFrameSinkBind = { sink, _ in boundSink = sink }
         CompanionReadingRestoreProbe.positionController = { t, handler in
@@ -881,13 +866,7 @@ import ClubhouseTransport
         let store = CompanionStore(service: service)
         let (target, agent) = try await loadPreviewChat(into: store)
 
-        let settledItems = store.conversation(for: target).items.map { item -> CompanionTimelineItem in
-            guard case .message(var message) = item, message.isStreaming else { return item }
-            message.isStreaming = false
-            return .message(message)
-        }
-        store.apply(.timeline(target, items: settledItems, sequence: 83_000, reset: true,
-                              sessionID: store.conversation(for: target).sessionID))
+        finishStreaming(store, target, sequence: 83_000)
 
         var boundSinks: [CompanionLayoutFrameSink] = []
         let oldBind = CompanionSettledEnvironmentProbe.onFrameSinkBind
@@ -897,10 +876,7 @@ import ClubhouseTransport
         window.makeKeyAndVisible()
         defer {
             CompanionSettledEnvironmentProbe.onFrameSinkBind = oldBind
-            window.isHidden = true
-            window.rootViewController = nil
-            previous?.makeKey()
-            store.stop()
+            close(window, restoring: previous, stopping: store)
         }
         CompanionSettledEnvironmentProbe.onFrameSinkBind = { sink, _ in
             if !boundSinks.contains(where: { $0 === sink }) { boundSinks.append(sink) }
@@ -962,13 +938,7 @@ import ClubhouseTransport
         let store = CompanionStore(service: service)
         let (target, agent) = try await loadPreviewChat(into: store)
 
-        let settledItems = store.conversation(for: target).items.map { item -> CompanionTimelineItem in
-            guard case .message(var message) = item, message.isStreaming else { return item }
-            message.isStreaming = false
-            return .message(message)
-        }
-        store.apply(.timeline(target, items: settledItems, sequence: 84_000, reset: true,
-                              sessionID: store.conversation(for: target).sessionID))
+        finishStreaming(store, target, sequence: 84_000)
 
         let oldBeforeResume = CompanionReadingRestoreProbe.beforeHistoryResume
         let oldDeliver = CompanionReadingRestoreProbe.deliver
@@ -979,10 +949,7 @@ import ClubhouseTransport
         defer {
             CompanionReadingRestoreProbe.beforeHistoryResume = oldBeforeResume
             CompanionReadingRestoreProbe.deliver = oldDeliver
-            window.isHidden = true
-            window.rootViewController = nil
-            previous?.makeKey()
-            store.stop()
+            close(window, restoring: previous, stopping: store)
         }
 
         func attachChild(_ view: some View) -> UIViewController { attach(view, to: rootVC) }
@@ -1165,13 +1132,7 @@ import ClubhouseTransport
         let store = CompanionStore(service: service)
         let (target, agent) = try await loadPreviewChat(into: store)
 
-        let settledItems = store.conversation(for: target).items.map { item -> CompanionTimelineItem in
-            guard case .message(var message) = item, message.isStreaming else { return item }
-            message.isStreaming = false
-            return .message(message)
-        }
-        store.apply(.timeline(target, items: settledItems, sequence: 85_000, reset: true,
-                              sessionID: store.conversation(for: target).sessionID))
+        finishStreaming(store, target, sequence: 85_000)
 
         let oldBeforeResume = CompanionReadingRestoreProbe.beforeHistoryResume
         let (window, previous) = try makeKeyWindow()
@@ -1180,10 +1141,7 @@ import ClubhouseTransport
         window.makeKeyAndVisible()
         defer {
             CompanionReadingRestoreProbe.beforeHistoryResume = oldBeforeResume
-            window.isHidden = true
-            window.rootViewController = nil
-            previous?.makeKey()
-            store.stop()
+            close(window, restoring: previous, stopping: store)
         }
 
         func attachChild(_ view: some View) -> UIViewController { attach(view, to: rootVC) }
@@ -1294,24 +1252,13 @@ import ClubhouseTransport
         let store = CompanionStore(service: service)
         let (target, agent) = try await loadPreviewChat(into: store)
 
-        let settledItems = store.conversation(for: target).items.map { item -> CompanionTimelineItem in
-            guard case .message(var message) = item, message.isStreaming else { return item }
-            message.isStreaming = false
-            return .message(message)
-        }
-        store.apply(.timeline(target, items: settledItems, sequence: 87_000, reset: true,
-                              sessionID: store.conversation(for: target).sessionID))
+        finishStreaming(store, target, sequence: 87_000)
 
         let (window, previous) = try makeKeyWindow()
         let rootVC = UIViewController()
         window.rootViewController = rootVC
         window.makeKeyAndVisible()
-        defer {
-            window.isHidden = true
-            window.rootViewController = nil
-            previous?.makeKey()
-            store.stop()
-        }
+        defer { close(window, restoring: previous, stopping: store) }
 
         func attachChild(_ view: some View) -> UIViewController { attach(view, to: rootVC) }
 
@@ -1448,13 +1395,7 @@ import ClubhouseTransport
         let store = CompanionStore(service: service)
         let (target, agent) = try await loadPreviewChat(into: store)
 
-        let settledItems = store.conversation(for: target).items.map { item -> CompanionTimelineItem in
-            guard case .message(var message) = item, message.isStreaming else { return item }
-            message.isStreaming = false
-            return .message(message)
-        }
-        store.apply(.timeline(target, items: settledItems, sequence: 88_000, reset: true,
-                              sessionID: store.conversation(for: target).sessionID))
+        finishStreaming(store, target, sequence: 88_000)
 
         let bookmark = store.readingBookmark(for: target)
         bookmark.position.followsLatest = true
@@ -1462,12 +1403,7 @@ import ClubhouseTransport
 
         let (window, previous) = try makeKeyWindow()
         let host = showChat(store, agent, in: window)
-        defer {
-            window.isHidden = true
-            window.rootViewController = nil
-            previous?.makeKey()
-            store.stop()
-        }
+        defer { close(window, restoring: previous, stopping: store) }
 
         let initialReady = await settles(window) {
             guard bookmark.viewport.hasInitialized,
@@ -1560,13 +1496,7 @@ import ClubhouseTransport
         let store = CompanionStore(service: service)
         let (target, agent) = try await loadPreviewChat(into: store)
 
-        let settledItems = store.conversation(for: target).items.map { item -> CompanionTimelineItem in
-            guard case .message(var message) = item, message.isStreaming else { return item }
-            message.isStreaming = false
-            return .message(message)
-        }
-        store.apply(.timeline(target, items: settledItems, sequence: 89_000, reset: true,
-                              sessionID: store.conversation(for: target).sessionID))
+        finishStreaming(store, target, sequence: 89_000)
 
         final class ManualAppearanceContainer: UIViewController {
             override var shouldAutomaticallyForwardAppearanceMethods: Bool { false }
@@ -1576,12 +1506,7 @@ import ClubhouseTransport
         let container = ManualAppearanceContainer()
         window.rootViewController = container
         window.makeKeyAndVisible()
-        defer {
-            window.isHidden = true
-            window.rootViewController = nil
-            previous?.makeKey()
-            store.stop()
-        }
+        defer { close(window, restoring: previous, stopping: store) }
 
         func attachChild(_ view: some View) -> UIViewController {
             let child = UIHostingController(rootView: view)

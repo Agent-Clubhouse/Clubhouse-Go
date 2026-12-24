@@ -30,10 +30,7 @@ import ClubhouseTransport
         let oldProbe = CompanionSettledEnvironmentProbe.onHostUpdate
         defer {
             CompanionSettledEnvironmentProbe.onHostUpdate = oldProbe
-            window.isHidden = true
-            window.rootViewController = nil
-            previous?.makeKey()
-            store.stop()
+            close(window, restoring: previous, stopping: store)
         }
         try await pump(window, cycles: 30)
         XCTAssertNotNil(findSettledHostController(in: host))
@@ -105,14 +102,8 @@ import ClubhouseTransport
         }, sequence: 5_000, reset: true, sessionID: "far-rows"))
 
         let (window, previous) = try makeKeyWindow()
-        let host = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active))
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        defer {
-            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
-        }
+        let host = showChat(store, agent, in: window)
+        defer { close(window, restoring: previous, stopping: store) }
         try await pump(window, cycles: 35)
         let scrollView = try XCTUnwrap(findScrollView(in: host.view))
         let visibility = try XCTUnwrap(findSettledHostController(in: host)?.hostingController?.rootView.input.refs.viewportVisibility)
@@ -207,14 +198,8 @@ import ClubhouseTransport
         store.apply(.timeline(target, items: items, sequence: 5_000, reset: true, sessionID: "vo-scroll"))
 
         let (window, previous) = try makeKeyWindow()
-        let host = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active))
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        defer {
-            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
-        }
+        let host = showChat(store, agent, in: window)
+        defer { close(window, restoring: previous, stopping: store) }
 
         try await pump(window, cycles: 35)
         let settledVC = try XCTUnwrap(findSettledHostController(in: host))
@@ -257,14 +242,8 @@ import ClubhouseTransport
         store.apply(.timeline(target, items: items, sequence: 12_000, reset: true, sessionID: "vo-insets"))
 
         let (window, previous) = try makeKeyWindow(size: CGSize(width: 430, height: 932))
-        let host = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active))
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        defer {
-            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
-        }
+        let host = showChat(store, agent, in: window)
+        defer { close(window, restoring: previous, stopping: store) }
 
         let bookmark = store.readingBookmark(for: target)
         try await pump(window, cycles: 30)
@@ -318,11 +297,7 @@ import ClubhouseTransport
     /// 3. A general non-pan `scrolledUp` move must also fence any older held shifted batch.
     func testVoiceOverRevealAndNonPanScrollUpSurviveHeldShiftedBatchWhileVisibleRowKeepsCompensation() async throws {
         let store = CompanionStore(service: SettledHostMockService())
-        let target = CompanionPreviewService.target
-        let hosts = CompanionPreviewService.hosts(now: .now)
-        store.apply(.hosts(hosts))
-        await store.load(target)
-        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+        let (target, agent) = try await loadPreviewChat(into: store)
 
         let items: [CompanionTimelineItem] = (0..<45).map { index in
             .message(.init(
@@ -347,12 +322,8 @@ import ClubhouseTransport
         }
 
         let (window, previous) = try makeKeyWindow(size: CGSize(width: 430, height: 932))
-        let host = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active))
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+        let host = showChat(store, agent, in: window)
+        defer { close(window, restoring: previous, stopping: store) }
 
         let bookmark = store.readingBookmark(for: target)
         let ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
@@ -516,11 +487,7 @@ import ClubhouseTransport
     /// the scroll view back away from the focused row.
     func testVoiceOverOffscreenRevealBelowAndAboveStayVisibleWhileStreamingEveryFrame() async throws {
         let store = CompanionStore(service: SettledHostMockService())
-        let target = CompanionPreviewService.target
-        let hosts = CompanionPreviewService.hosts(now: .now)
-        store.apply(.hosts(hosts))
-        await store.load(target)
-        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+        let (target, agent) = try await loadPreviewChat(into: store)
 
         var items: [CompanionTimelineItem] = (0..<44).map { index in
             .message(.init(
@@ -542,12 +509,8 @@ import ClubhouseTransport
         defer { CompanionReadingRestoreProbe.stopJumpController = oldStop }
 
         let (window, previous) = try makeKeyWindow(size: CGSize(width: 430, height: 932))
-        let host = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active))
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+        let host = showChat(store, agent, in: window)
+        defer { close(window, restoring: previous, stopping: store) }
 
         let bookmark = store.readingBookmark(for: target)
         let ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
@@ -584,43 +547,6 @@ import ClubhouseTransport
         }
         defer { CompanionReadingRestoreProbe.deliver = oldDeliver }
 
-        @MainActor final class DisplayLinkStreamer: NSObject {
-            var remaining: Int
-            let onTick: @MainActor () -> Void
-            var link: CADisplayLink?
-            var continuation: CheckedContinuation<Void, Never>?
-            init(frames: Int, onTick: @escaping @MainActor () -> Void) {
-                self.remaining = frames
-                self.onTick = onTick
-            }
-            @objc func step(_ sender: CADisplayLink) {
-                guard remaining > 0 else {
-                    finish()
-                    return
-                }
-                remaining -= 1
-                onTick()
-                if remaining == 0 {
-                    finish()
-                }
-            }
-            func runToCompletion() async {
-                guard remaining > 0 else { return }
-                await withCheckedContinuation { continuation in
-                    self.continuation = continuation
-                    let dl = CADisplayLink(target: self, selector: #selector(step(_:)))
-                    dl.add(to: .main, forMode: .common)
-                    self.link = dl
-                }
-            }
-            func finish() {
-                link?.invalidate()
-                link = nil
-                let cont = continuation
-                continuation = nil
-                cont?.resume()
-            }
-        }
 
         var tailText = "Streaming tail start."
         func streamOnDisplayLink(frames: Int, afterFrames triggerAfter: Int, action: @escaping @MainActor () -> Void) async {
@@ -716,11 +642,7 @@ import ClubhouseTransport
     func testVoiceOverRevealStraightFromFollowingMountDoesNotSnapBackToBottomWhileStreamingEveryFrame() async throws {
         let service = SettledHostMockService()
         let store = CompanionStore(service: service)
-        let target = CompanionPreviewService.target
-        let hosts = CompanionPreviewService.hosts(now: .now)
-        store.apply(.hosts(hosts))
-        await store.load(target)
-        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+        let (target, agent) = try await loadPreviewChat(into: store)
 
         var items: [CompanionTimelineItem] = (0..<36).map { index in
             .message(.init(
@@ -735,18 +657,9 @@ import ClubhouseTransport
         store.apply(.timeline(target, items: items, sequence: 65_000, reset: true, sessionID: "vo-fresh-stream"))
 
         let (window, previous) = try makeKeyWindow()
-        let host = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active))
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+        let host = showChat(store, agent, in: window)
+        defer { close(window, restoring: previous, stopping: store) }
 
-        func findSettledVC(_ vc: UIViewController?) -> CompanionSettledHostViewController? {
-            guard let vc else { return nil }
-            if let settled = vc as? CompanionSettledHostViewController { return settled }
-            return vc.children.firstNonNil(findSettledVC)
-        }
 
         let bookmark = store.readingBookmark(for: target)
         let ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
@@ -754,12 +667,12 @@ import ClubhouseTransport
             return bookmark.viewport.hasInitialized
                 && bookmark.position.followsLatest
                 && bookmark.viewport.metrics?.isAtTrueBottom == true
-                && findSettledVC(host)?.hostingController != nil
+                && findSettledHostController(in: host)?.hostingController != nil
                 && bookmark.viewport.frames["message:vo-fresh-8"] != nil
         }
         XCTAssertTrue(ready, "Freshly mounted chat must start following at the true bottom with NO preparatory jump")
         let scroll = try XCTUnwrap(findScrollView(in: window))
-        let settledVC = try XCTUnwrap(findSettledVC(host))
+        let settledVC = try XCTUnwrap(findSettledHostController(in: host))
         let childView = try XCTUnwrap(settledVC.hostingController?.view)
 
         let aboveID = "message:vo-fresh-8"
@@ -790,49 +703,12 @@ import ClubhouseTransport
             CompanionReadingOpeningProbe.record = oldOpening
         }
 
-        @MainActor final class FreshDisplayLinkStreamer: NSObject {
-            var remaining: Int
-            let onTick: @MainActor () -> Void
-            var link: CADisplayLink?
-            var continuation: CheckedContinuation<Void, Never>?
-            init(frames: Int, onTick: @escaping @MainActor () -> Void) {
-                self.remaining = frames
-                self.onTick = onTick
-            }
-            @objc func step(_ sender: CADisplayLink) {
-                guard remaining > 0 else {
-                    finish()
-                    return
-                }
-                remaining -= 1
-                onTick()
-                if remaining == 0 {
-                    finish()
-                }
-            }
-            func runToCompletion() async {
-                guard remaining > 0 else { return }
-                await withCheckedContinuation { continuation in
-                    self.continuation = continuation
-                    let dl = CADisplayLink(target: self, selector: #selector(step(_:)))
-                    dl.add(to: .main, forMode: .common)
-                    self.link = dl
-                }
-            }
-            func finish() {
-                link?.invalidate()
-                link = nil
-                let cont = continuation
-                continuation = nil
-                cont?.resume()
-            }
-        }
 
         var seq = 65_010
         var tailText = "Fresh streaming tail start."
         var ticked = 0
         var didReveal = false
-        let streamer = FreshDisplayLinkStreamer(frames: 24) {
+        let streamer = DisplayLinkStreamer(frames: 24) {
             ticked += 1
             if ticked == 1 {
                 openingSamples.removeAll()
@@ -879,11 +755,7 @@ import ClubhouseTransport
     func testVoiceOverRevealTallRowAlignsTopAndRefocusWhileTopAlignedDoesNotMove() async throws {
         let service = SettledHostMockService()
         let store = CompanionStore(service: service)
-        let target = CompanionPreviewService.target
-        let hosts = CompanionPreviewService.hosts(now: .now)
-        store.apply(.hosts(hosts))
-        await store.load(target)
-        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+        let (target, agent) = try await loadPreviewChat(into: store)
 
         var items: [CompanionTimelineItem] = (0..<12).map { index in
             .message(.init(id: "vo-tall-top-\(index)", role: index.isMultiple(of: 2) ? .user : .assistant,
@@ -905,30 +777,21 @@ import ClubhouseTransport
         defer { CompanionReadingRestoreProbe.stopJumpController = oldStop }
 
         let (window, previous) = try makeKeyWindow()
-        let host = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: agent)
-        }.environment(\.scenePhase, .active))
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+        let host = showChat(store, agent, in: window)
+        defer { close(window, restoring: previous, stopping: store) }
 
-        func findSettledVC(_ vc: UIViewController?) -> CompanionSettledHostViewController? {
-            guard let vc else { return nil }
-            if let settled = vc as? CompanionSettledHostViewController { return settled }
-            return vc.children.firstNonNil(findSettledVC)
-        }
 
         let bookmark = store.readingBookmark(for: target)
         let ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
             window.layoutIfNeeded()
             return bookmark.viewport.hasInitialized
                 && stopJump != nil
-                && findSettledVC(host)?.hostingController != nil
+                && findSettledHostController(in: host)?.hostingController != nil
                 && bookmark.viewport.frames["message:vo-tall-row"] != nil
         }
         XCTAssertTrue(ready)
         let scroll = try XCTUnwrap(findScrollView(in: window))
-        let settledVC = try XCTUnwrap(findSettledVC(host))
+        let settledVC = try XCTUnwrap(findSettledHostController(in: host))
         let childView = try XCTUnwrap(settledVC.hostingController?.view)
         let jumpHandler = try XCTUnwrap(stopJump)
 
@@ -998,47 +861,7 @@ import ClubhouseTransport
     ///    `hasInitializedMount` becomes true) must still capture the live position on resume so subsequent
     ///    streaming chunks never jump to 0.
     func testVoiceOverFocusAlreadyVisibleSettledRowFromFollowingMountKeepsPositionAndCompensates() async throws {
-        @MainActor final class VisibleFocusDisplayLinkStreamer: NSObject {
-            var remaining: Int
-            let onTick: @MainActor () -> Void
-            var link: CADisplayLink?
-            var continuation: CheckedContinuation<Void, Never>?
-            init(frames: Int, onTick: @escaping @MainActor () -> Void) {
-                self.remaining = frames
-                self.onTick = onTick
-            }
-            @objc func step(_ sender: CADisplayLink) {
-                guard remaining > 0 else {
-                    finish()
-                    return
-                }
-                remaining -= 1
-                onTick()
-                if remaining == 0 { finish() }
-            }
-            func runToCompletion() async {
-                guard remaining > 0 else { return }
-                await withCheckedContinuation { continuation in
-                    self.continuation = continuation
-                    let dl = CADisplayLink(target: self, selector: #selector(step(_:)))
-                    dl.add(to: .main, forMode: .common)
-                    self.link = dl
-                }
-            }
-            func finish() {
-                link?.invalidate()
-                link = nil
-                let cont = continuation
-                continuation = nil
-                cont?.resume()
-            }
-        }
 
-        func findSettledVC(_ vc: UIViewController?) -> CompanionSettledHostViewController? {
-            guard let vc else { return nil }
-            if let settled = vc as? CompanionSettledHostViewController { return settled }
-            return vc.children.firstNonNil(findSettledVC)
-        }
 
         func makeItems(prefix: String) -> [CompanionTimelineItem] {
             var items: [CompanionTimelineItem] = (0..<34).map { index in
@@ -1070,23 +893,15 @@ import ClubhouseTransport
         do {
             let service = SettledHostMockService()
             let store = CompanionStore(service: service)
-            let target = CompanionPreviewService.target
-            let hosts = CompanionPreviewService.hosts(now: .now)
-            store.apply(.hosts(hosts))
-            await store.load(target)
-            let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+            let (target, agent) = try await loadPreviewChat(into: store)
             let items = makeItems(prefix: "vo-vis")
             service.customHistoryItems = items
             service.customHistorySessionID = "vo-vis-1"
             store.apply(.timeline(target, items: items, sequence: 70_000, reset: true, sessionID: "vo-vis-1"))
 
             let (window, previous) = try makeKeyWindow()
-            let host = UIHostingController(rootView: NavigationStack {
-                CompanionConversationView(store: store, agent: agent)
-            }.environment(\.scenePhase, .active))
-            window.rootViewController = host
-            window.makeKeyAndVisible()
-            defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+            let host = showChat(store, agent, in: window)
+            defer { close(window, restoring: previous, stopping: store) }
 
             let bookmark = store.readingBookmark(for: target)
             let visibleID = "message:vo-vis-32"
@@ -1095,12 +910,12 @@ import ClubhouseTransport
                 return bookmark.viewport.hasInitialized
                     && bookmark.position.followsLatest
                     && bookmark.viewport.metrics?.isAtTrueBottom == true
-                    && findSettledVC(host)?.hostingController != nil
+                    && findSettledHostController(in: host)?.hostingController != nil
                     && bookmark.viewport.frames[visibleID] != nil
             }
             XCTAssertTrue(ready, "Case 1: freshly mounted chat must start following at bottom")
             let scroll = try XCTUnwrap(findScrollView(in: window))
-            let settledVC = try XCTUnwrap(findSettledVC(host))
+            let settledVC = try XCTUnwrap(findSettledHostController(in: host))
             let childView = try XCTUnwrap(settledVC.hostingController?.view)
 
             let offsetBefore = Double(scroll.contentOffset.y + scroll.adjustedContentInset.top)
@@ -1123,7 +938,7 @@ import ClubhouseTransport
             var tailText = "Streaming tail start."
             var ticked = 0
             var didScroll = true
-            let streamer = VisibleFocusDisplayLinkStreamer(frames: 24) {
+            let streamer = DisplayLinkStreamer(frames: 24) {
                 ticked += 1
                 if ticked == 1 {
                     let el = makeVisibleElement(frame: visibleFrame, in: childView, window: window)
@@ -1158,23 +973,15 @@ import ClubhouseTransport
         do {
             let service = SettledHostMockService()
             let store = CompanionStore(service: service)
-            let target = CompanionPreviewService.target
-            let hosts = CompanionPreviewService.hosts(now: .now)
-            store.apply(.hosts(hosts))
-            await store.load(target)
-            let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+            let (target, agent) = try await loadPreviewChat(into: store)
             var items = makeItems(prefix: "vo-comp")
             service.customHistoryItems = items
             service.customHistorySessionID = "vo-comp-2"
             store.apply(.timeline(target, items: items, sequence: 71_000, reset: true, sessionID: "vo-comp-2"))
 
             let (window, previous) = try makeKeyWindow()
-            let host = UIHostingController(rootView: NavigationStack {
-                CompanionConversationView(store: store, agent: agent)
-            }.environment(\.scenePhase, .active))
-            window.rootViewController = host
-            window.makeKeyAndVisible()
-            defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+            let host = showChat(store, agent, in: window)
+            defer { close(window, restoring: previous, stopping: store) }
 
             let bookmark = store.readingBookmark(for: target)
             let visibleID = "message:vo-comp-32"
@@ -1183,12 +990,12 @@ import ClubhouseTransport
                 return bookmark.viewport.hasInitialized
                     && bookmark.position.followsLatest
                     && bookmark.viewport.metrics?.isAtTrueBottom == true
-                    && findSettledVC(host)?.hostingController != nil
+                    && findSettledHostController(in: host)?.hostingController != nil
                     && bookmark.viewport.frames[visibleID] != nil
             }
             XCTAssertTrue(ready)
             let scroll = try XCTUnwrap(findScrollView(in: window))
-            let settledVC = try XCTUnwrap(findSettledVC(host))
+            let settledVC = try XCTUnwrap(findSettledHostController(in: host))
             let childView = try XCTUnwrap(settledVC.hostingController?.view)
 
             let offsetBefore = Double(scroll.contentOffset.y + scroll.adjustedContentInset.top)
@@ -1244,11 +1051,7 @@ import ClubhouseTransport
         do {
             let service = SettledHostMockService()
             let store = CompanionStore(service: service)
-            let target = CompanionPreviewService.target
-            let hosts = CompanionPreviewService.hosts(now: .now)
-            store.apply(.hosts(hosts))
-            await store.load(target)
-            let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+            let (target, agent) = try await loadPreviewChat(into: store)
             let items = makeItems(prefix: "vo-yield")
             service.customHistoryItems = items
             service.customHistorySessionID = "vo-yield-3"
@@ -1272,12 +1075,8 @@ import ClubhouseTransport
             }
 
             let (window, previous) = try makeKeyWindow()
-            let host = UIHostingController(rootView: NavigationStack {
-                CompanionConversationView(store: store, agent: agent)
-            }.environment(\.scenePhase, .active))
-            window.rootViewController = host
-            window.makeKeyAndVisible()
-            defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+            let host = showChat(store, agent, in: window)
+            defer { close(window, restoring: previous, stopping: store) }
 
             let bookmark = store.readingBookmark(for: target)
             let visibleID = "message:vo-yield-32"
@@ -1286,7 +1085,7 @@ import ClubhouseTransport
                 return enteredYield
                     && !bookmark.viewport.hasInitialized
                     && bookmark.viewport.metrics?.isAtTrueBottom == true
-                    && findSettledVC(host)?.hostingController != nil
+                    && findSettledHostController(in: host)?.hostingController != nil
                     && bookmark.viewport.frames[visibleID] != nil
             }
             XCTAssertTrue(pausedInYield, "Case 3: must pause inside initial .task yield with default uninitialized bookmark")
@@ -1294,7 +1093,7 @@ import ClubhouseTransport
             XCTAssertEqual(bookmark.position.offset, 0, accuracy: 0.5, "Precondition: bookmark must still be default (offset == 0) during initial yield")
 
             let scroll = try XCTUnwrap(findScrollView(in: window))
-            let settledVC = try XCTUnwrap(findSettledVC(host))
+            let settledVC = try XCTUnwrap(findSettledHostController(in: host))
             let childView = try XCTUnwrap(settledVC.hostingController?.view)
             let offsetBefore = Double(scroll.contentOffset.y + scroll.adjustedContentInset.top)
             XCTAssertGreaterThan(offsetBefore, 500)
@@ -1315,7 +1114,7 @@ import ClubhouseTransport
 
             var seq = 72_010
             var tailText = "Streaming tail start."
-            let streamer = VisibleFocusDisplayLinkStreamer(frames: 24) {
+            let streamer = DisplayLinkStreamer(frames: 24) {
                 seq += 1
                 tailText += "\n\nCase 3 streamed chunk \(seq) growing tail every frame."
                 store.apply(.upsert(target, .message(.init(id: "vo-yield-live", role: .user, text: tailText)), sequence: seq))

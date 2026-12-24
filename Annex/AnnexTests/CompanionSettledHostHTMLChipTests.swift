@@ -46,9 +46,7 @@ import ClubhouseTransport
 
         let (window, previous) = try makeKeyWindow()
         showChat(store, agent, in: window)
-        defer {
-            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
-        }
+        defer { close(window, restoring: previous, stopping: store) }
 
         let bookmark = store.readingBookmark(for: target)
         try await pump(window, cycles: 25)
@@ -106,7 +104,7 @@ import ClubhouseTransport
         CompanionSettledEnvironmentProbe.onHostUpdate = { _ in hostUpdates += 1 }
         defer {
             CompanionSettledEnvironmentProbe.onHostUpdate = oldHostUpdate
-            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+            close(window, restoring: previous, stopping: store)
         }
         try await pump(window, cycles: 30)
         let settled = try XCTUnwrap(findSettledHostController(in: host))
@@ -218,7 +216,7 @@ import ClubhouseTransport
             CompanionContentChipProbe.record = oldChipProbe
             CompanionSettledEnvironmentProbe.onSettledRow = oldEnvProbe
             CompanionSettledEnvironmentProbe.onSettledImageTile = oldImageProbe
-            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+            close(window, restoring: previous, stopping: store)
         }
 
         for _ in 0..<80 where openHTMLChip == nil || openImageTile == nil || openExternalLink == nil {
@@ -283,9 +281,7 @@ import ClubhouseTransport
 
         let (window, previous) = try makeKeyWindow(size: CGSize(width: 430, height: 932))
         let host = showChat(store, agent, in: window)
-        defer {
-            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
-        }
+        defer { close(window, restoring: previous, stopping: store) }
 
         let bookmark = store.readingBookmark(for: target)
         let mounted = await settles(window) {
@@ -392,9 +388,7 @@ import ClubhouseTransport
 
         let (window, previous) = try makeKeyWindow()
         showChat(store, agent, in: window)
-        defer {
-            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
-        }
+        defer { close(window, restoring: previous, stopping: store) }
 
         let bookmark = store.readingBookmark(for: target)
         try await pump(window, cycles: 25)
@@ -561,7 +555,7 @@ import ClubhouseTransport
         defer {
             CompanionContentChipProbe.record = oldChipProbe
             CompanionSettledEnvironmentProbe.onHostUpdate = oldHostUpdate
-            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+            close(window, restoring: previous, stopping: store)
         }
 
         try await pump(window, cycles: 35)
