@@ -171,6 +171,7 @@ jobs:
             ARCHS=arm64 \
             CODE_SIGNING_ALLOWED=NO \
             ASSETCATALOG_COMPILER_SKIP_MIGRATION_CHECK=YES \
+            COMPILER_INDEX_STORE_ENABLE=NO \
             -quiet
 
       - name: Check reviewed deinit field-affinity policy
