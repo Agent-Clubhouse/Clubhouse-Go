@@ -50,6 +50,7 @@ final class FramebriarShakeUITests: ReliableUITestCase {
         app.buttons["Cancel"].tap()
         app.buttons["Close"].tap()
         XCTAssertTrue(shake.waitForExistence(timeout: 5))
+        waitOutShakeDebounce() // Otherwise this shake is ignored even if the switch does nothing.
         shake.tap()
         XCTAssertFalse(app.navigationBars["Send feedback"].waitForExistence(timeout: 2.5))
         waitAndTap(app.buttons["Settings"], until: app.navigationBars["Fixture settings"], timeout: 5)

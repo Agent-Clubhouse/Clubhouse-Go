@@ -106,6 +106,7 @@ import UIKit
             "--companion-preview-keep-preferences", "--ui-testing-fast"]
         app.launch()
         XCTAssertTrue(app.navigationBars["Clubhouse"].waitForExistence(timeout: 15))
+        XCTAssertTrue(otherAgent.waitForExistence(timeout: 15), "Home lists the agents before the launcher's absence means anything")
         XCTAssertTrue(app.buttons["companion-dispatcher-launch"].waitForNonExistence(timeout: 15))
         // Existing cold-launch mirroring may change the legacy host before that report arrives.
         // Set H after removal: cleared D gives Laptop/Echo, while stale Studio D would give Navi.

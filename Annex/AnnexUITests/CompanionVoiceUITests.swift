@@ -205,8 +205,11 @@ final class CompanionVoiceUITests: ReliableUITestCase {
         for _ in 0..<8 where !(anchor.exists && anchor.isHittable) { transcript.swipeDown(velocity: .fast) }
         XCTAssertTrue(waitFor(anchor, NSPredicate(format: "isHittable == true"), timeout: 5), "Scrolled back to the first line")
         let held = anchor.frame
-        // More text arrives while the person reads: their place holds.
-        XCTAssertTrue(text(app, containing: "Line 6:").waitForExistence(timeout: 15))
+        // More text arrives while the person reads: their place holds. Wait for a line that isn't there yet.
+        guard let next = (4...15).lazy.map({ self.text(app, containing: "Line \($0):") }).first(where: { !$0.exists }) else {
+            return XCTFail("The reply must still be streaming while the person reads")
+        }
+        XCTAssertTrue(next.waitForExistence(timeout: 15))
         XCTAssertLessThanOrEqual(abs(anchor.frame.minY - held.minY), 1, "Reading position holds while following is paused")
         XCTAssertLessThanOrEqual(abs(element(app, "voice-avatar").frame.minY - stage.minY), 1)
         // Full transcript, one tap away; the call carries on.

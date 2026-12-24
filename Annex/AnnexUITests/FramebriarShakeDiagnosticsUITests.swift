@@ -38,10 +38,12 @@ final class FramebriarShakeDiagnosticsUITests: ReliableUITestCase {
         XCTAssertTrue(shake.waitForExistence(timeout: 5))
 
         // Turning shake off from the prompt is honored.
+        waitOutShakeDebounce()
         shake.tap()
         XCTAssertTrue(prompt.waitForExistence(timeout: 5))
         prompt.buttons["Turn off shake"].tap()
         XCTAssertTrue(shake.waitForExistence(timeout: 5))
+        waitOutShakeDebounce() // Otherwise this shake is ignored even if the switch does nothing.
         shake.tap()
         XCTAssertFalse(prompt.waitForExistence(timeout: 2))
         let toggle = app.switches["Shake to open feedback"]
