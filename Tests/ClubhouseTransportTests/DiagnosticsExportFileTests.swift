@@ -154,6 +154,14 @@ struct DiagnosticsExportFileTests {
     func aRecordThatDoesNotDecodeSaysWhetherItsVersionIsWhy(json: String, failure: AnnexDiagnosticsFailure) {
         #expect(throws: failure) { try AnnexDiagnosticsRecordCodec.decode(Data(json.utf8)) }
     }
+    @Test func aRecordOfAnotherVersionIsRefusedEvenWhenItDecodes() throws {
+        var record = AnnexDetailedPerformanceRecord(session: .random(), captureGeneration: .random(), payload: .frames(.init()))
+        record.sequence = 1
+        #expect(try AnnexDiagnosticsRecordCodec.decode(JSONEncoder().encode(record)).schema == 3)
+        record.schema = 4
+        let other = try JSONEncoder().encode(record)
+        #expect(throws: AnnexDiagnosticsFailure.unsupportedSchema) { try AnnexDiagnosticsRecordCodec.decode(other) }
+    }
     @Test func extraRecordsAtMaximumOrdinalAreRejectedBeforeArithmetic() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
