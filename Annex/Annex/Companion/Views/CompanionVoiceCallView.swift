@@ -63,8 +63,6 @@ extension EnvironmentValues {
     @Entry var companionVoiceReturn: CompanionVoiceReturnAffordance? = nil
     /// Mounted layout tests read the unclipped window frames of the return capsule and the controls it must clear.
     @Entry var companionLayoutProbe: CompanionLayoutProbe? = nil
-    /// Negative-control seam: always stack the capsule below the footer, as c5686b68 did. Never set by the app.
-    @Entry var companionVoiceReturnForcesStackedPlacement = false
     #if DEBUG
     /// Observes the mounted `CompanionVoiceRouteControl` Speaker button action in hosted tests.
     @Entry var companionVoiceRouteToggleProbe: (@MainActor (@escaping @MainActor () -> Void) -> Void)? = nil
@@ -1197,11 +1195,10 @@ struct CompanionVoiceReturnPlacement: Equatable {
     static let minimumBesideWidth: CGFloat = 680
 
     /// `footerExceedsStack`: the footer's content is taller than `available.height - capsuleHeight`.
-    init(active: Bool, available: CGSize, compactHeight: Bool, capsuleHeight: CGFloat, footerExceedsStack: Bool,
-         forcesStacked: Bool = false) {
+    init(active: Bool, available: CGSize, compactHeight: Bool, capsuleHeight: CGFloat, footerExceedsStack: Bool) {
         let fitsStacked = !compactHeight && !footerExceedsStack
         let roomBeside = compactHeight || available.width >= Self.minimumBesideWidth
-        beside = active && !forcesStacked && !fitsStacked && roomBeside
+        beside = active && !fitsStacked && roomBeside
         reservedHeight = active && !beside ? capsuleHeight : 0
         capsuleMaximumWidth = beside ? min(420, max(132, available.width * 0.5)) : nil
     }

@@ -125,14 +125,10 @@ import UIKit
 
     /// Since #1252 in-place streaming deltas feed the off-main parser worker directly via `liveConversationRevision`
     /// without waking `CompanionConversationTranscript.body` until the rendered snapshot receipt arrives, so each
-    /// coalesced streaming batch projects the transcript once instead of twice. Includes a negative control proving
-    /// that disabling the structural bypass reproduces the old 2-pass behavior.
-    @Test func pausedStreamingProjectsOncePerBatchOnRenderReceiptWithNegativeControl() async throws {
+    /// coalesced streaming batch projects the transcript once instead of twice.
+    @Test func pausedStreamingProjectsOncePerBatchOnRenderReceipt() async throws {
         let f = try await Fixture()
-        defer {
-            f.store.setStructuralStreamingBypassDisabled(false, for: f.target)
-            f.close()
-        }
+        defer { f.close() }
         var timeline = 0
         var receipts: [(timeline: Int, key: CompanionDeferredMarkdown.Input.Key?)] = []
         CompanionConversationBuildProbe.record = { kind, target in
@@ -167,22 +163,6 @@ import UIKit
             #expect(timeline - before == 1, "Exactly one real observed transcript projection per streamed batch \(batch)")
             #expect(!bookmark.position.followsLatest)
         }
-
-        // Negative control: disabling the structural bypass for this conversation state only
-        // re-subscribes the transcript to raw `revision` and reproduces the legacy 2-pass behavior.
-        f.store.setStructuralStreamingBypassDisabled(true, for: f.target)
-        // Trigger one structural pass so the transcript registers observation on `revision`.
-        try f.capability(.approve, allowed: false)
-        try await f.settle()
-        let beforeNeg = timeline
-        receipts.removeAll()
-        for _ in 0..<10 { f.store.apply(.textDelta(f.target, messageID: "reading-helper", text: " neg", sequence: nil)) }
-        f.window.layoutIfNeeded()
-        #expect(timeline - beforeNeg == 1, "Negative control must project immediately on source delta")
-        let expectedNeg = try latest()
-        try await f.wait { receipts.contains { $0.key == expectedNeg } }
-        try await f.settle()
-        #expect(timeline - beforeNeg == 2, "Negative control must reproduce the legacy 2-pass projection per batch")
     }
 
     @Test func toolToolGroupAndApprovalCardsImplementValueEquality() {

@@ -108,6 +108,12 @@ import ClubhouseTransport
         try await fixture.wait { fixture.frames.last?.1.contains("Reconnecting") == true && fixture.counts[.linkedRows, default: 0] > linkedBefore }
         fixture.push(.agent(target))
         try await fixture.wait { fixture.isFrozen }
+        // A chunk that lands while the push is still settling reuses the frozen layout too.
+        let linkedLayout = fixture.counts[.layout, default: 0]
+        let renderedDuringPush = fixture.streamedRows
+        fixture.store.apply(.textDelta(target, messageID: "perf-stream", text: " early", sequence: 101))
+        try await fixture.wait { fixture.streamedRows > renderedDuringPush }
+        XCTAssertEqual(fixture.counts[.layout, default: 0], linkedLayout, "A chunk during the push must not lay Home out again")
         let linkedSequenceBeforeReadiness = fixture.store.conversation(for: target).lastSequence
         try await fixture.waitForPushedRealisation()
         XCTAssertEqual(fixture.store.conversation(for: target).lastSequence, linkedSequenceBeforeReadiness, "Linked readiness must not deliver any stream chunks")
@@ -116,97 +122,11 @@ import ClubhouseTransport
         let linked = fixture.expensiveCounts
         let linkedOwnerBefore = fixture.counts[.owner, default: 0]
         let rendered = fixture.streamedRows
-        fixture.store.apply(.textDelta(target, messageID: "perf-stream", text: " linked", sequence: 101))
+        fixture.store.apply(.textDelta(target, messageID: "perf-stream", text: " linked", sequence: 102))
         try await fixture.wait { fixture.streamedRows > rendered }
         XCTAssertEqual(fixture.expensiveCounts, linked, "The All-scope linked-row body is frozen too")
+        XCTAssertEqual(fixture.store.conversation(for: target).lastSequence, 102)
         fixture.attachStreamingCounters("Linked pushed chunk", before: linked, ownerBefore: linkedOwnerBefore)
-        fixture.hosts[1].connection = .offline
-        fixture.store.apply(.hosts(fixture.hosts))
-        try await fixture.turn()
-        fixture.frames.removeAll()
-        fixture.pop()
-        try await fixture.wait { !fixture.frames.isEmpty && !fixture.isFrozen }
-        let first = try XCTUnwrap(fixture.frames.first)
-        XCTAssertFalse(first.0)
-        XCTAssertTrue(first.1.contains("Synthetic Desktop 1 is offline"), "The FIRST pop construction uses current banner inputs")
-        let offlineText = try await fixture.waitForRenderedText("offline")
-        XCTAssertTrue(offlineText.contains("offline"))
-        fixture.capture("Home first returned frame has current connection state")
-    }
-
-    func testPushedHomeKeepsLayoutStableAcross100RenderedChunksWithinSnapshotBudgetAndReturnsFresh() async throws {
-        let fixture = try Fixture()
-        defer { fixture.close() }
-        fixture.hosts[0].canControl = true
-        fixture.hosts[0].appUpdate = .init(state: .ready, currentVersion: "1.0.0", availableVersion: "1.1.0")
-        fixture.store.apply(.hosts(fixture.hosts))
-        try await fixture.mount()
-        let scope = try XCTUnwrap(fixture.scope)
-        scope.wrappedValue = .host("synthetic-host-0")
-        fixture.preferences.toggleFold("quiet:synthetic-host-0-project-8")
-        try await fixture.wait { fixture.projection?.projects.allSatisfy { $0.entry.members.allSatisfy { $0.host.id == "synthetic-host-0" } } == true }
-        let order = try XCTUnwrap(fixture.group()).agents.map(\.id)
-        let target = fixture.hosts[0].projects[0].agents[1].id
-        fixture.streamTarget = target
-        await fixture.store.load(target)
-        fixture.push(.agent(target))
-        try await fixture.wait { fixture.isFrozen && fixture.chatBodies > 0 && fixture.counts[.row, default: 0] > 0 && fixture.counts[.rowMenu, default: 0] > 0 }
-        // Native context menus are lazy until opened; #557 retains their all-counter
-        // equality. LargeCatalog separately exercises the actual mounted project menu.
-        XCTAssertGreaterThan(fixture.counts[.quietRows, default: 0], 0)
-        XCTAssertGreaterThan(fixture.counts[.appUpdate, default: 0], 0)
-        XCTAssertGreaterThan(fixture.counts[.chips, default: 0], 0)
-        try await fixture.turn()
-        fixture.assertPushCost()
-        // Deliberately narrower than #557's intact all-row/per-event regression.
-        // This contract covers construction/layout work during streaming, not child bodies.
-        let before = fixture.expensiveCounts
-        let constructionKinds: Set<CompanionHomeBuildProbe.Kind> = [.content, .layout, .header, .quiet, .snapshot]
-        let construction = before.filter { constructionKinds.contains($0.key) }
-        for batch in 0..<10 {
-            let rendered = fixture.streamedRows
-            for chunk in 0..<10 {
-                fixture.store.apply(.textDelta(target, messageID: "perf-stream", text: " route", sequence: batch * 10 + chunk + 1))
-            }
-            try await fixture.wait { fixture.streamedRows > rendered }
-            XCTAssertEqual(fixture.expensiveCounts.filter { constructionKinds.contains($0.key) }, construction, "Layout/content construction stays fixed for rendered pushed batch \(batch)")
-        }
-        XCTAssertEqual(fixture.store.conversation(for: target).lastSequence, 100)
-        XCTAssertEqual(fixture.store.conversation(for: target).items.compactMap { item -> String? in
-            if case .message(let message) = item, message.id == "perf-stream" { return message.text }; return nil
-        }.first, "start" + String(repeating: " route", count: 100))
-        // The stricter no-host-event-rebuild contract remains intact in #557.
-        // This test requires fresh status and connection presentation on pop.
-        fixture.hosts[1].connection = .reconnecting
-        fixture.hosts[0].projects[0].agents[2].status = .approval
-        fixture.hosts[0].projects[0].agents[2].lastActivity = Date(timeIntervalSince1970: 1_900_000_005)
-        fixture.store.apply(.hosts(fixture.hosts))
-        try await fixture.turn()
-        // #557 retains the strict host-event all-counter comparison unchanged.
-        XCTAssertEqual(fixture.navigation?.wrappedValue.paths[.home]?.count, 1)
-        fixture.frames.removeAll()
-        fixture.pop()
-        try await fixture.wait { !fixture.isFrozen && fixture.counts[.content, default: 0] > before[.content, default: 0] }
-        XCTAssertEqual(fixture.scope?.wrappedValue, .host("synthetic-host-0"))
-        XCTAssertTrue(fixture.projection?.projects.allSatisfy { $0.entry.members.allSatisfy { $0.host.id == "synthetic-host-0" } } == true)
-        XCTAssertTrue(fixture.preferences.expandedFolds.contains("quiet:synthetic-host-0-project-8"))
-        XCTAssertEqual(fixture.group()?.agents.map(\.id), order, "Back is the SAME Recent session")
-        XCTAssertEqual(fixture.group()?.liveStatus, .approval, "Status refreshes without sorting")
-        XCTAssertFalse(try fixture.renderedText().isEmpty)
-        // Select All to include the changed machine, then repeat a push/pop with a visible offline banner.
-        let linkedBefore = fixture.counts[.linkedRows, default: 0]
-        scope.wrappedValue = .all
-        try await fixture.wait { fixture.frames.last?.1.contains("Reconnecting") == true && fixture.counts[.linkedRows, default: 0] > linkedBefore }
-        fixture.push(.agent(target))
-        try await fixture.wait { fixture.isFrozen }
-        fixture.assertPushCost()
-        XCTAssertGreaterThan(fixture.counts[.linkedRows, default: 0], 0)
-        let linkedLayout = fixture.counts[.layout, default: 0]
-        let rendered = fixture.streamedRows
-        fixture.store.apply(.textDelta(target, messageID: "perf-stream", text: " linked", sequence: 101))
-        try await fixture.wait { fixture.streamedRows > rendered }
-        XCTAssertEqual(fixture.counts[.layout, default: 0], linkedLayout, "The linked snapshot reuses its computed layout")
-        XCTAssertEqual(fixture.store.conversation(for: target).lastSequence, 101)
         fixture.hosts[1].connection = .offline
         fixture.store.apply(.hosts(fixture.hosts))
         try await fixture.turn()

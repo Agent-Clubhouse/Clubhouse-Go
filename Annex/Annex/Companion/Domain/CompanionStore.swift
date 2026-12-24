@@ -524,11 +524,6 @@ import Observation
     func conversation(for target: CompanionTarget) -> CompanionConversation { conversationState(for: target).snapshot }
     func transcriptConversation(for target: CompanionTarget) -> CompanionConversation { conversationState(for: target).transcriptSnapshot }
     func liveConversationRevision(for target: CompanionTarget) -> UInt64 { conversationState(for: target).liveRevision }
-    #if DEBUG
-    func setStructuralStreamingBypassDisabled(_ disabled: Bool, for target: CompanionTarget) {
-        conversationState(for: target).setStructuralStreamingBypassDisabled(disabled)
-    }
-    #endif
     func canOperate(_ target: CompanionTarget) -> Bool {
         !isShutDown && !dispatcherRecoveryUnknown.contains(target) && !hasPendingExecutionPolicyUpdate(target) && settingsMutationOwners[target] == nil && !sleepRequests.contains(target) && !hasPendingProviderAction(target) && hostMetadata(for: target)?.connection.canOperate == true && !conversationDecisions(for: target).requiresResync && !conversationDecisions(for: target).isLoading
     }

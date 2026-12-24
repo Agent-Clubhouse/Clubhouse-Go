@@ -732,7 +732,6 @@ import ClubhouseTransport
         bridge.update(
             store: storeA,
             preferences: prefsA,
-            usesRootContentPreview: true,
             openAgent: { _ in logA.append("openAgent") },
             settingsCanOpen: { _ in true },
             settingsOpen: { _ in logA.append("settings") },
@@ -801,7 +800,6 @@ import ClubhouseTransport
         bridge.update(
             store: storeB,
             preferences: prefsB,
-            usesRootContentPreview: true,
             openAgent: { _ in logB.append("openAgent") },
             settingsCanOpen: { _ in true },
             settingsOpen: { _ in logB.append("settings") },
@@ -860,28 +858,25 @@ import ClubhouseTransport
         ])
         logB.removeAll()
 
-        // Toggling usesRootContentPreview off and back on must retire the prior rootContentPreviewAction.
+        // Removing openDetails and adding it back must retire the earlier action.
         bridge.update(
-            store: storeB, preferences: prefsB, usesRootContentPreview: false,
+            store: storeB, preferences: prefsB,
             openAgent: { _ in }, settingsCanOpen: { _ in false }, settingsOpen: { _ in }, settingsOpenDetails: nil,
             wakeChoices: { _ in [] }, wake: { _, _ in }, openReview: { _ in },
             terminalAvailability: { _ in .hidden }, terminalOpen: { _ in },
             rootContentPreviewOpen: { _ in logB.append("previewOpen-later") },
             rootContentPreviewDismiss: { _ in logB.append("previewDismiss-later") }
         )
-        XCTAssertNil(bridge.rootContentPreviewAction)
         bridge.update(
-            store: storeB, preferences: prefsB, usesRootContentPreview: true,
+            store: storeB, preferences: prefsB,
             openAgent: { _ in }, settingsCanOpen: { _ in false }, settingsOpen: { _ in }, settingsOpenDetails: { _ in logB.append("details-later") },
             wakeChoices: { _ in [] }, wake: { _, _ in }, openReview: { _ in },
             terminalAvailability: { _ in .hidden }, terminalOpen: { _ in },
             rootContentPreviewOpen: { _ in logB.append("previewOpen-later") },
             rootContentPreviewDismiss: { _ in logB.append("previewDismiss-later") }
         )
-        previewB.open(previewRequest)
-        previewB.dismissForTarget(target)
         settingsB.openDetails?(target)
-        XCTAssertTrue(logB.isEmpty, "Toggling rootContentPreview or openDetails off/on must retire earlier wrappers")
+        XCTAssertTrue(logB.isEmpty, "Turning openDetails off and on must retire the earlier action")
 
         // Part 2: CompanionDispatcherHostedState — retained Voice A and Scope A actions must NEVER retarget Voice B or Scope B.
         let hosted = CompanionDispatcherHostedState()

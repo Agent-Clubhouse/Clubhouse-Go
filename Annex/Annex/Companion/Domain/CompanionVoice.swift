@@ -539,11 +539,6 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     /// Whether playback is currently suspended on this phone (non-live or interrupted/on hold).
     private var isPlaybackPaused: Bool { phase != .live || isInterrupted }
     #if DEBUG
-    /// Negative-control seam forwarded to the drain detector. Never set in production.
-    var bypassPlaybackDrainAudioHeardGateForTesting: Bool {
-        get { drainDetector?.bypassAudioHeardGateForTesting ?? false }
-        set { drainDetector?.bypassAudioHeardGateForTesting = newValue }
-    }
     /// Active clock-sleeping tasks owned by this controller (heartbeat, connect deadline, live drain monitor,
     /// armed drain poll). Because each active task holds at most one `AnnexManualClock` sleeper,
     /// `clock.sleeperCount == expectedClockSleeperCountForTesting` holds iff every active loop has finished
