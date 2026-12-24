@@ -11,6 +11,7 @@ nonisolated extension CompanionChatControls {
         self.init()
         model = json["model"]?.string
         startModel = json["startModel"]?.string
+        awaitingStartModel = model == nil && startModel == nil
         modelUnknown = json["modelUnknown"].boolValue
         effort = json["effort"]?.string
         effortIsDefault = json["effortIsDefault"].boolValue
@@ -39,7 +40,7 @@ nonisolated extension CompanionChatControls {
         switch type {
         case "session_started":
             context = nil
-            startModel = nil
+            startModel = data["model"]?.string; awaitingStartModel = startModel == nil
             model = data["model"]?.string ?? model; modelUnknown = false
             level = data["level"]?.string.flatMap(CompanionPermissionLevel.init(rawValue:)) ?? level
             models = []; efforts = []; levelNames = [:]; awaitingEfforts = false
@@ -48,6 +49,7 @@ nonisolated extension CompanionChatControls {
             // `model: null` means the provider's default, not yet named.
             if let value = data["model"], value.string != model { context = nil }
             if let value = data["model"] { model = value.string; modelUnknown = value == .null }
+            if let model = data["model"]?.string { fillStartModel(model) }
             if let limits = data["contextLimits"] { context = CompanionChatContext(json: limits) }
             if data["models"] != nil { models = Self.models(data["models"]) }
             if data["efforts"] != nil { efforts = Self.efforts(data["efforts"]); awaitingEfforts = false }
@@ -56,6 +58,7 @@ nonisolated extension CompanionChatControls {
         case "model_changed":
             guard let id = data["modelId"]?.string else { return }
             model = id; modelUnknown = false
+            fillStartModel(id)
             context = nil
             effort = data["effort"]?.string; effortIsDefault = data["effortIsDefault"].boolValue; effortReported = true
         case "mode_changed":
@@ -69,6 +72,11 @@ nonisolated extension CompanionChatControls {
             }
         default: break
         }
+    }
+
+    private mutating func fillStartModel(_ model: String) {
+        guard awaitingStartModel else { return }
+        startModel = model; awaitingStartModel = false
     }
 
     private static func models(_ value: AnnexJSON?) -> [CompanionChatModel] {
