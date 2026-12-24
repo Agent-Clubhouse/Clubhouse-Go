@@ -547,7 +547,6 @@ import ClubhouseTransport
         }
         defer { CompanionReadingRestoreProbe.deliver = oldDeliver }
 
-
         var tailText = "Streaming tail start."
         func streamOnDisplayLink(frames: Int, afterFrames triggerAfter: Int, action: @escaping @MainActor () -> Void) async {
             tailText = "Streaming tail start."
@@ -660,7 +659,6 @@ import ClubhouseTransport
         let host = showChat(store, agent, in: window)
         defer { close(window, restoring: previous, stopping: store) }
 
-
         let bookmark = store.readingBookmark(for: target)
         let ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
             window.layoutIfNeeded()
@@ -702,7 +700,6 @@ import ClubhouseTransport
             CompanionReadingRestoreProbe.deliver = oldDeliver
             CompanionReadingOpeningProbe.record = oldOpening
         }
-
 
         var seq = 65_010
         var tailText = "Fresh streaming tail start."
@@ -779,7 +776,6 @@ import ClubhouseTransport
         let (window, previous) = try makeKeyWindow()
         let host = showChat(store, agent, in: window)
         defer { close(window, restoring: previous, stopping: store) }
-
 
         let bookmark = store.readingBookmark(for: target)
         let ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
@@ -861,8 +857,6 @@ import ClubhouseTransport
     ///    `hasInitializedMount` becomes true) must still capture the live position on resume so subsequent
     ///    streaming chunks never jump to 0.
     func testVoiceOverFocusAlreadyVisibleSettledRowFromFollowingMountKeepsPositionAndCompensates() async throws {
-
-
         func makeItems(prefix: String) -> [CompanionTimelineItem] {
             var items: [CompanionTimelineItem] = (0..<34).map { index in
                 .message(.init(
