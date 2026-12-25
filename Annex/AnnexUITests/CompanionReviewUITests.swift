@@ -3,7 +3,7 @@ import XCTest
 /// Review on the preview desktop: each page is an agent's full chat, a horizontal swipe moves between agents
 /// and never answers anything, and approvals use the chat's own controls.
 @MainActor
-final class CompanionReviewUITests: XCTestCase {
+final class CompanionReviewUITests: ReliableUITestCase {
     /// From Home: every awake agent on connected desktops, in desktop order, each page a full chat.
     func testHomeOpensReviewOnEveryAwakeAgent() {
         continueAfterFailure = false
@@ -84,7 +84,17 @@ final class CompanionReviewUITests: XCTestCase {
         // Needs you only drops Birch, who is on screen, and lands on River, the only one waiting.
         app.descendants(matching: .any).matching(identifier: "review-filter-needs-you").firstMatch.tap()
         XCTAssertTrue(waitFor(title, label: "River, 1 of 1"), "Needs you only must keep only agents that need you")
+        let needsYou = app.descendants(matching: .any).matching(identifier: "review-filter-needs-you").firstMatch
+        let sleeping = app.descendants(matching: .any).matching(identifier: "review-filter-sleeping").firstMatch
+        assertMinimumTarget(needsYou, "Needs you only filter")
+        assertMinimumTarget(sleeping, "Sleeping filter")
         capture(app, "Review with Needs you only")
+
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(waitFor(app, NSPredicate { _, _ in app.frame.width > app.frame.height }, timeout: 10))
+        XCTAssertTrue(needsYou.isHittable && sleeping.isHittable, "The header must not cover the filters in landscape")
+        capture(app, "Review filters in landscape")
     }
 
     /// A deliberate horizontal swipe across the chat's top, clear of the composer and the transcript's wide tables.

@@ -364,7 +364,31 @@ struct CompanionGlassBanner<Trailing: View>: View {
     }
 }
 
-/// A horizontally scrolling row of filter chips. Chips are content, not glass.
+/// The look of every chip: a capsule filled with the tint when selected, and at least 44 pt tall to tap.
+/// Chips are content, not glass.
+private struct CompanionChipLook: ViewModifier {
+    let selected: Bool
+    var ground: CompanionRGB?
+    @Environment(\.companionPalette) private var palette
+    func body(content: Content) -> some View {
+        content
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(Color(selected ? palette.onTint : palette.label))
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .frame(minHeight: 44)
+            .background(Color(selected ? palette.tint : ground ?? palette.card), in: Capsule())
+            .contentShape(Capsule())
+    }
+}
+
+extension View {
+    /// For a chip button's label. `ground` fills an unselected chip, which otherwise looks like a card.
+    func companionChip(selected: Bool, ground: CompanionRGB? = nil) -> some View {
+        modifier(CompanionChipLook(selected: selected, ground: ground))
+    }
+}
+
+/// A horizontally scrolling row of filter chips.
 struct CompanionChips<Value: Hashable>: View {
     let options: [(Value, String)]
     @Binding var selection: Value
@@ -375,10 +399,7 @@ struct CompanionChips<Value: Hashable>: View {
                 ForEach(Array(options.enumerated()), id: \.offset) { _, option in
                     let (value, label) = option
                     Button { selection = value } label: {
-                        Text(label).font(.subheadline.weight(.medium))
-                            .padding(.horizontal, 14).frame(minHeight: 34)
-                            .foregroundStyle(selection == value ? Color(palette.onTint) : Color(palette.label))
-                            .background(selection == value ? Color(palette.tint) : Color(palette.fill), in: Capsule())
+                        Text(label).companionChip(selected: selection == value, ground: palette.fill)
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(selection == value ? .isSelected : [])

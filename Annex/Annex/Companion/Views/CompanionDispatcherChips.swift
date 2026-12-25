@@ -71,10 +71,7 @@ struct CompanionDispatcherSwitcher<Content: View>: View {
                                         Circle().fill(Color(selectedHostID == desktop.id ? palette.onTint : palette.tint)).frame(width: 7, height: 7).accessibilityHidden(true)
                                     }
                                 }
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(Color(selectedHostID == desktop.id ? palette.onTint : palette.label))
-                                .padding(.horizontal, 12).padding(.vertical, 7).frame(minHeight: 44)
-                                .background(Color(selectedHostID == desktop.id ? palette.tint : palette.card), in: Capsule())
+                                .companionChip(selected: selectedHostID == desktop.id)
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(label(desktop))
