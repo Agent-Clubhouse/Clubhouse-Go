@@ -67,10 +67,10 @@ nonisolated struct CompanionQuotaBar: Identifiable, Sendable, Equatable {
 
     static func windowKind(_ name: String) -> WindowKind {
         switch name {
-        case "weekly", "week": .init(label: "Weekly", limitName: "weekly limit", windowDuration: weeklyWindowSeconds)
-        case "5h", "fiveHour", "five_hour": .init(label: "5-hour", limitName: "5-hour limit", windowDuration: fiveHourWindowSeconds)
-        case "daily", "1d", "24h": .init(label: "Daily", limitName: "daily limit", windowDuration: daySeconds)
-        case "hourly": .init(label: "Hourly", limitName: "hourly limit", windowDuration: hourSeconds)
+        case "weekly", "week": return .init(label: "Weekly", limitName: "weekly limit", windowDuration: weeklyWindowSeconds)
+        case "5h", "fiveHour", "five_hour": return .init(label: "5-hour", limitName: "5-hour limit", windowDuration: fiveHourWindowSeconds)
+        case "daily", "1d", "24h": return .init(label: "Daily", limitName: "daily limit", windowDuration: daySeconds)
+        case "hourly": return .init(label: "Hourly", limitName: "hourly limit", windowDuration: hourSeconds)
         default:
             if let unit = name.last, ["m", "h", "d"].contains(unit),
                let count = Int(name.dropLast()), count > 0, String(count) == String(name.dropLast()) {
