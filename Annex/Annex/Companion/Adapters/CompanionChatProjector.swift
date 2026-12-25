@@ -242,12 +242,15 @@ nonisolated struct CompanionChatProjector {
                 // Keep the latest cut input and output separately, without retaining every streaming preview.
                 cutEvents.removeAll { $0.event["type"] == cut.event["type"] }; cutEvents.append(cut)
             }
-            upsert(.tool(.init(id: toolID, name: data["title"]?.string ?? data["toolName"]?.string ?? old?.name ?? "Tool activity",
-                               summary: Self.inputSummary(data["rawInput"]) ?? old?.summary ?? "", output: combined, state: state, images: images,
-                               kind: data["kind"]?.string.map { CompanionTool.Kind(rawValue: $0) ?? .other } ?? old?.kind,
-                               location: data["locations"].arrayValue.first?["path"]?.string ?? old?.location,
-                               hasChanges: changes, awaitsApproval: rawStatus.map { $0 == "pending" } ?? old?.awaitsApproval ?? false,
-                               exitCode: exitCode, subagentID: data["subagentId"]?.string ?? old?.subagentID, cutEvents: cutEvents)))
+            let name = data["title"]?.string ?? data["toolName"]?.string ?? old?.name ?? "Tool activity"
+            let summary = Self.inputSummary(data["rawInput"]) ?? old?.summary ?? ""
+            let kind: CompanionTool.Kind? = data["kind"]?.string.map { CompanionTool.Kind(rawValue: $0) ?? .other } ?? old?.kind
+            let location = data["locations"].arrayValue.first?["path"]?.string ?? old?.location
+            let awaitsApproval = rawStatus.map { $0 == "pending" } ?? old?.awaitsApproval ?? false
+            let subagentID = data["subagentId"]?.string ?? old?.subagentID
+            upsert(.tool(CompanionTool(id: toolID, name: name, summary: summary, output: combined, state: state, images: images,
+                                       kind: kind, location: location, hasChanges: changes, awaitsApproval: awaitsApproval,
+                                       exitCode: exitCode, subagentID: subagentID, cutEvents: cutEvents)))
         case "permission_request":
             guard let approval = Self.approval(from: event) else { return }
             upsert(.approval(approval))
