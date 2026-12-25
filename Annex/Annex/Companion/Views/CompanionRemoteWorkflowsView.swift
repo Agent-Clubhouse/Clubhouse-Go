@@ -4,7 +4,7 @@ import ClubhouseTransport
 @MainActor private func runRemoteTask(_ error: Binding<String?>, clearOnSuccess: Bool = true, _ work: @escaping @MainActor () async throws -> Void) {
     Task {
         do { try await work(); if clearOnSuccess { error.wrappedValue = nil } }
-        catch { error.wrappedValue = error.localizedDescription }
+        catch let caught { error.wrappedValue = caught.localizedDescription }
     }
 }
 
