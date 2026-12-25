@@ -97,11 +97,11 @@ struct CompanionFileExportDocument: FileDocument {
     static var readableContentTypes: [UTType] { CompanionFileExport.supportedContentTypes }
     static var writableContentTypes: [UTType] { CompanionFileExport.supportedContentTypes }
     let bytes: Data
-    let contentType: UTType
+    let saveContentType: UTType
 
     init(file: CompanionFileExport) {
         bytes = file.bytes
-        contentType = file.contentType
+        saveContentType = file.saveContentType
     }
 
     init(configuration: ReadConfiguration) throws {
@@ -109,11 +109,15 @@ struct CompanionFileExportDocument: FileDocument {
             throw CompanionContentError.unavailable("This file's bytes aren't available.")
         }
         self.bytes = bytes
-        contentType = configuration.contentType
+        saveContentType = CompanionFileExport.saveContentType(for: configuration.contentType)
     }
 
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        guard configuration.contentType == contentType else {
+        try fileWrapper(for: configuration.contentType)
+    }
+
+    func fileWrapper(for requestedType: UTType) throws -> FileWrapper {
+        guard requestedType == saveContentType, Self.writableContentTypes.contains(requestedType) else {
             throw CompanionContentError.unavailable("Save this file in its original format.")
         }
         return FileWrapper(regularFileWithContents: bytes)
@@ -134,7 +138,7 @@ struct CompanionFileShareView: UIViewControllerRepresentable {
         let configuration = UIActivityItemsConfiguration(itemProviders: [provider])
         let controller = UIActivityViewController(activityItemsConfiguration: configuration)
         controller.completionWithItemsHandler = { [completed] _, _, _, error in
-            let message = error?.localizedDescription
+            let message = CompanionFileExport.failureMessage(error)
             Task { @MainActor in completed(message) }
         }
         return controller
@@ -162,12 +166,9 @@ struct CompanionFileExportBar: View {
         }
         .buttonStyle(.bordered)
         .fileExporter(isPresented: $showingExporter, document: saving.map(CompanionFileExportDocument.init(file:)),
-                      contentType: saving?.contentType ?? .data, defaultFilename: saving?.filename) { result in
+                      contentType: saving?.saveContentType ?? .data, defaultFilename: saving?.filename) { result in
             if case .failure(let error) = result {
-                let error = error as NSError
-                if error.domain != NSCocoaErrorDomain || error.code != NSUserCancelledError {
-                    exportError = error.localizedDescription
-                }
+                exportError = CompanionFileExport.failureMessage(error)
             }
         }
         .onChange(of: showingExporter) { _, presented in if !presented { saving = nil } }

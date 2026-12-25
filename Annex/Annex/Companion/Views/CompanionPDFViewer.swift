@@ -98,10 +98,19 @@ struct CompanionPDFViewer: View {
                 try await Task.sleep(for: .milliseconds(250))
                 let hits = try await CompanionPDFSearch.find(query, in: bytes)
                 var matches: [PDFSelection] = []
+                var pageLengths: [Int: Int] = [:]
                 for hit in hits {
                     if matches.count.isMultiple(of: 12) { await Task.yield() }
                     try Task.checkCancellation()
-                    guard let page = document.page(at: hit.page),
+                    // Hits come from a separate document. Validate before either PDFKit
+                    // lookup, which can raise an Objective-C exception for stale offsets.
+                    guard hit.pageIndex >= 0, hit.pageIndex < document.pageCount,
+                          let page = document.page(at: hit.pageIndex) else { continue }
+                    let length = pageLengths[hit.pageIndex] ?? (page.string?.utf16.count ?? 0)
+                    pageLengths[hit.pageIndex] = length
+                    guard hit.range.location != NSNotFound, hit.range.location >= 0,
+                          hit.range.length > 0, hit.range.length <= Int.max - hit.range.location,
+                          NSMaxRange(hit.range) <= length,
                           let selection = page.selection(for: hit.range) else { continue }
                     selection.color = .systemYellow.withAlphaComponent(0.45)
                     matches.append(selection)
@@ -191,8 +200,7 @@ private final class CompanionPDFPageView: PDFView {
         let fit = scaleFactorForSizeToFit
         guard fit.isFinite, fit > 0 else { return }
         let minimum = fit * CompanionPDFViewerModel.minimumZoomFactor
-        let factor = CompanionPDFViewerModel.maximumZoomFactor
-        let maximum = max(factor, fit * factor)
+        let maximum = fit * CompanionPDFViewerModel.maximumZoomFactor
         // Setting explicit bounds disables PDFKit's autoScales. Keep following fit on
         // rotation if the reader hasn't zoomed in, and never reset an active pinch.
         guard minScaleFactor != minimum || maxScaleFactor != maximum else { return }
@@ -222,7 +230,7 @@ private final class CompanionPDFPageView: PDFView {
 
 private nonisolated enum CompanionPDFSearch {
     struct Hit: Sendable {
-        let page: Int
+        let pageIndex: Int
         let range: NSRange
     }
 
@@ -253,7 +261,7 @@ private nonisolated enum CompanionPDFSearch {
                 }
                 for match in matches.prefix(remaining) {
                     guard match.numberOfTextRanges(on: page) > 0 else { continue }
-                    hits.append(Hit(page: index, range: match.range(at: 0, on: page)))
+                    hits.append(Hit(pageIndex: index, range: match.range(at: 0, on: page)))
                 }
             }
             if hits.count > CompanionPDFViewerModel.matchLimit { break }

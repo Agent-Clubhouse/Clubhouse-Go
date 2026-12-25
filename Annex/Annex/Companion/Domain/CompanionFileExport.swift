@@ -15,11 +15,29 @@ struct CompanionFileExport: Identifiable, Sendable {
     let contentType: UTType
     let filename: String
 
+    /// SwiftUI needs a literal writable type. Share keeps the more specific type,
+    /// and the save fallback changes neither the suggested filename nor the bytes.
+    var saveContentType: UTType { Self.saveContentType(for: contentType) }
+
+    static func saveContentType(for type: UTType) -> UTType {
+        if supportedContentTypes.contains(type) { return type }
+        return type.conforms(to: .text) ? .plainText : .data
+    }
+
+    nonisolated static func failureMessage(_ error: Error?) -> String? {
+        guard let error = error as NSError? else { return nil }
+        if error.domain == NSCocoaErrorDomain, error.code == NSUserCancelledError { return nil }
+        return error.localizedDescription
+    }
+
     init(content: CompanionContent) throws {
         guard !content.tooLarge, !content.truncated, content.folder == nil, content.kind != "folder",
               (content.size ?? 0) <= CompanionContent.maximumPreviewBytes,
               (content.bytes?.count ?? 0) <= CompanionContent.maximumPreviewBytes else {
             throw CompanionContentError.unavailable("Use a complete file up to 8 MiB to preview, save or share.")
+        }
+        if let data = content.bytes, let size = content.size, size >= 0, data.count != size {
+            throw CompanionContentError.unavailable("The loaded bytes don't match the file size. Open it on your computer.")
         }
 
         switch content.kind {
@@ -41,20 +59,38 @@ struct CompanionFileExport: Identifiable, Sendable {
         default:
             let name = Self.safeName(content.name)
             let ext = (name as NSString).pathExtension.lowercased()
-            if let text = content.text {
+            let inferred = Self.type(for: ext, conformingTo: .data) ?? .data
+            let type: UTType
+            if let text = content.text, content.kind == "text" || content.bytes == nil {
                 guard !text.isEmpty, text.utf8.count <= CompanionContent.maximumPreviewBytes else {
                     throw CompanionContentError.unavailable("Use a nonempty text file up to 8 MiB to preview, save or share.")
                 }
                 bytes = Data(text.utf8)
-                contentType = Self.textType(for: ext, mimeType: content.mimeType)
+                type = Self.textType(for: ext, mimeType: content.mimeType)
             } else {
                 guard let data = content.bytes, !data.isEmpty else {
                     throw CompanionContentError.unavailable("This file's contents aren't available. Open it on your computer.")
                 }
                 bytes = data
-                contentType = Self.type(for: ext, conformingTo: .data) ?? .data
+                type = inferred
             }
-            filename = name
+
+            // Quick Look uses the URL extension independently of the share type. Never
+            // let an unverified filename or MIME claim opt a payload into an image viewer.
+            if inferred.conforms(to: .image) || inferred == .svg {
+                let candidate = CompanionContent(kind: "image", name: name, bytes: bytes)
+                if let verified = try? CompanionArtifactExport(content: candidate) {
+                    contentType = verified.contentType
+                    filename = Self.safeName(verified.filename)
+                    return
+                }
+            } else if inferred != .pdf || bytes.starts(with: "%PDF-".utf8) {
+                contentType = type
+                filename = name
+                return
+            }
+            contentType = .data
+            filename = Self.safeName(name, replacingExtension: "bin")
         }
     }
 

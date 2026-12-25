@@ -4,6 +4,8 @@ import UniformTypeIdentifiers
 @testable import CompanionDomain
 
 @Suite struct CompanionFileViewerPhase3BTests {
+    private let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6hx8AAAAASUVORK5CYII=")
+
     @Test func pageNumbersClampAndZoomStartsAtFit() {
         var model = CompanionPDFViewerModel()
         #expect(model.pageIndicatorLabel.isEmpty)
@@ -71,7 +73,7 @@ import UniformTypeIdentifiers
     }
 
     @Test func artifactsUseDetectedFormatsAndRejectSpoofedBytes() throws {
-        let png = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6hx8AAAAASUVORK5CYII="))
+        let png = try #require(self.png)
         let fixtures: [(String, String, Data, UTType, String)] = [
             ("image", "image/jpeg", png, .png, "report.png"),
             ("image", "image/svg+xml", Data("<svg/>".utf8), .svg, "report.svg"),
@@ -87,6 +89,75 @@ import UniformTypeIdentifiers
         for kind in ["pdf", "image"] {
             expectUnavailable(.init(kind: kind, name: "spoof", bytes: Data("fake".utf8), text: "fallback"))
         }
+    }
+
+    @Test func saveTypesAreLiteralWritableMembersAndPreserveOriginalPayloads() throws {
+        let bytes = Data([0, 1, 255])
+        let fixtures: [(CompanionContent, UTType)] = [
+            (.init(kind: "text", name: "main.swift", text: "let x = 1"), .plainText),
+            (.init(kind: "text", name: "readme.md", text: "# Title"), .plainText),
+            (.init(kind: "text", name: "tool.py", text: "pass"), .plainText),
+            (.init(kind: "audio", name: "track.mp3", mimeType: "audio/mpeg", bytes: bytes), .data),
+            (.init(kind: "video", name: "clip.mp4", mimeType: "video/mp4", bytes: bytes), .data),
+            (.init(kind: "other", name: "files.zip", bytes: bytes), .data),
+            (.init(kind: "text", name: "items.json", text: "{}"), .json),
+            (.init(kind: "text", name: "items.csv", text: "a,b"), .commaSeparatedText),
+            (.init(kind: "text", name: "items.tsv", text: "a\tb"), .tabSeparatedText),
+            (.init(kind: "pdf", name: "book.pdf", bytes: Data("%PDF-1.7".utf8)), .pdf),
+            (.init(kind: "image", name: "photo.png", bytes: try #require(png)), .png),
+            (.init(kind: "image", name: "art.svg", mimeType: "image/svg+xml", bytes: Data("<svg/>".utf8)), .svg),
+            (.init(kind: "other", name: "blob.bin", bytes: bytes), .data)
+        ]
+        for (content, expected) in fixtures {
+            let file = try CompanionFileExport(content: content)
+            #expect(CompanionFileExport.supportedContentTypes.contains(file.saveContentType))
+            #expect(file.saveContentType == expected)
+            #expect(file.filename == content.name)
+            #expect(file.bytes == (content.bytes ?? Data((content.text ?? "").utf8)))
+        }
+    }
+
+    @Test func cancellationIsSilentButOtherExportErrorsAreReported() {
+        #expect(CompanionFileExport.failureMessage(nil) == nil)
+        let cancel = NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError)
+        #expect(CompanionFileExport.failureMessage(cancel) == nil)
+        for error in [NSError(domain: "Other", code: NSUserCancelledError), CocoaError(.fileWriteUnknown) as NSError] {
+            #expect(CompanionFileExport.failureMessage(error) == error.localizedDescription)
+        }
+    }
+
+    @Test func unverifiedExtensionsCannotChooseQuickLookArtifactFormats() throws {
+        let bytes = Data("fake".utf8)
+        for name in ["notes.pdf", "notes.PDF", "notes.png", "notes.jpg", "notes.svg"] {
+            let file = try CompanionFileExport(content: .init(kind: "other", name: name, mimeType: "image/svg+xml", bytes: bytes))
+            #expect(file.contentType == .data)
+            #expect(file.filename == "notes.bin")
+            #expect(file.bytes == bytes)
+        }
+        let text = try CompanionFileExport(content: .init(kind: "text", name: "notes.pdf", text: "fake"))
+        #expect(text.filename == "notes.bin")
+        let pdf = try CompanionFileExport(content: .init(kind: "other", name: "notes.pdf", bytes: Data("%PDF-1.7".utf8)))
+        #expect(pdf.contentType == .pdf)
+        #expect(pdf.filename == "notes.pdf")
+        let image = try CompanionFileExport(content: .init(kind: "other", name: "notes.jpg", bytes: try #require(png)))
+        #expect(image.contentType == .png)
+        #expect(image.filename == "notes.png")
+    }
+
+    @Test func declaredSizeAndKindDetermineWhichPayloadCanBeExported() throws {
+        let bytes = Data([0, 255, 2])
+        for size in [0, 2, 4] {
+            expectUnavailable(.init(kind: "other", name: "file.bin", size: size, bytes: bytes, text: "fallback"))
+        }
+        expectUnavailable(.init(kind: "pdf", name: "a.pdf", size: 42, bytes: Data("%PDF-1.7".utf8)))
+        expectUnavailable(.init(kind: "image", name: "a.png", size: 1, bytes: try #require(png)))
+        for size in [-1, bytes.count] {
+            let file = try CompanionFileExport(content: .init(kind: "other", name: "a.bin", size: size, bytes: bytes, text: "fallback"))
+            #expect(file.bytes == bytes)
+        }
+        let text = try CompanionFileExport(content: .init(kind: "text", name: "a.txt", bytes: bytes, text: "exact"))
+        #expect(text.bytes == Data("exact".utf8))
+        expectUnavailable(.init(kind: "other", name: "empty.bin", bytes: Data(), text: "fallback"))
     }
 
     @Test func mediaUsesValidatedMIMEAndSize() throws {
