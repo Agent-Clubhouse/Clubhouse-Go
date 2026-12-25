@@ -464,8 +464,8 @@ import UIKit
         guard ownsRecording, force || (now >= coalescedStarted && now - coalescedStarted >= coalescingNanoseconds) else { return }
         coalescedStarted = now
         if frameCounts.callbacks > 0 { emit(.frames(frameCounts), target: CompanionPerformance.visibleTarget, external: false); frameCounts = .init() }
-        if typing.count > 0 || typing.unmeasuredInputs > 0 { emit(.interaction(typing), target: CompanionPerformance.visibleTarget, external: false); typing = AnnexDetailedPerformanceRecord.Interaction(.typing) }
-        if scroll.count > 0 || scroll.unmeasuredInputs > 0 { emit(.interaction(scroll), target: CompanionPerformance.visibleTarget, external: false); scroll = AnnexDetailedPerformanceRecord.Interaction(.scroll) }
+        if typing.count > 0 || typing.unmeasuredInputs > 0 { emit(.interaction(typing), target: CompanionPerformance.visibleTarget, external: false); typing = AnnexDetailedPerformanceRecord.InputLatency(.typing) }
+        if scroll.count > 0 || scroll.unmeasuredInputs > 0 { emit(.interaction(scroll), target: CompanionPerformance.visibleTarget, external: false); scroll = AnnexDetailedPerformanceRecord.InputLatency(.scroll) }
     }
     private static func finishPendingInputs() {
         if typingStart != nil { typing.unmeasuredInputs &+= typingInputs }
@@ -510,7 +510,7 @@ import UIKit
         buffer = .init(limits: .main); labels.removeAll(); phaseJoinsDropped = 0; salt = nil; captureGeneration = nil; session = .random()
         sessionOrigin = now; externalActivity = 0; armedActivity = 0; lastExternal = 0
         lastRedrawHandle = nil; lastRedrawRevision = 0
-        coalescedStarted = 0; frameCounts = .init(); typing = AnnexDetailedPerformanceRecord.Interaction(.typing); scroll = AnnexDetailedPerformanceRecord.Interaction(.scroll)
+        coalescedStarted = 0; frameCounts = .init(); typing = AnnexDetailedPerformanceRecord.InputLatency(.typing); scroll = AnnexDetailedPerformanceRecord.InputLatency(.scroll)
         typingStart = nil; scrollStart = nil; typingInputs = 0; scrollInputs = 0
         lastUsage = nil; lastMainCPU = 0; lastSample = 0
     }
