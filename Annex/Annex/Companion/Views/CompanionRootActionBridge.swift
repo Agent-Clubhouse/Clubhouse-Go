@@ -78,11 +78,11 @@ struct CompanionActionScopeState {
         return changed
     }
 
-    mutating func syncToken(_ token: inout UUID?, active: Bool) {
+    mutating func syncToken(_ keyPath: WritableKeyPath<Self, UUID?>, active: Bool) {
         if active {
-            if token == nil { token = UUID() }
+            if self[keyPath: keyPath] == nil { self[keyPath: keyPath] = UUID() }
         } else {
-            token = nil
+            self[keyPath: keyPath] = nil
         }
     }
 
@@ -250,7 +250,7 @@ struct CompanionActionScopeState {
         rootContentPreviewDismiss: @escaping @MainActor (CompanionTarget) -> Void
     ) {
         actionScope.updateRootScope(store: store, preferences: preferences, scopeID: scopeID)
-        actionScope.syncToken(&actionScope.rootContentPreviewToken, active: true)
+        actionScope.syncToken(\.rootContentPreviewToken, active: true)
         if actionScope.voiceToken == nil { voiceReturnShow = {} }
         bridgedActions = CompanionDispatcherHostedActions(
             openAgent: openAgent,

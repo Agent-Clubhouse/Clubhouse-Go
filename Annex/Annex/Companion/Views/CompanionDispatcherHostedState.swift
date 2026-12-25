@@ -129,10 +129,10 @@ struct CompanionDispatcherHostedDebugProbes {
                actions: CompanionDispatcherHostedActions,
                debugProbes: CompanionDispatcherHostedDebugProbes) {
         actionScope.updateRootScope(store: store, preferences: preferences, scopeID: scopeID)
-        actionScope.syncToken(&actionScope.settingsToken, active: actions.settings != nil)
-        actionScope.syncToken(&actionScope.wakeToken, active: actions.wake != nil)
-        actionScope.syncToken(&actionScope.terminalToken, active: actions.terminal != nil)
-        actionScope.syncToken(&actionScope.rootContentPreviewToken, active: actions.rootContentPreview != nil)
+        actionScope.syncToken(\.settingsToken, active: actions.settings != nil)
+        actionScope.syncToken(\.wakeToken, active: actions.wake != nil)
+        actionScope.syncToken(\.terminalToken, active: actions.terminal != nil)
+        actionScope.syncToken(\.rootContentPreviewToken, active: actions.rootContentPreview != nil)
         actionScope.syncVoice(from: voiceReturn)
 
         self.actions = actions
