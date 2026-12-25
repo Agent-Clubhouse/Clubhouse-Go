@@ -122,7 +122,7 @@ nonisolated struct CompanionConversations: Sendable {
         let isLoaded: Bool
         let error: String?
         let hasEarlierMessages: Bool
-        let lastSequence: Int
+        let lastSequence: Int?
         let requiresResync: Bool
         let sessionID: String?
         let itemCount: Int
