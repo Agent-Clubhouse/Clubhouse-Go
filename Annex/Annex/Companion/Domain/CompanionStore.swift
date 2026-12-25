@@ -1537,10 +1537,6 @@ import Observation
                                           label: "\(approve ? request.approveLabel : "Decline") for \(request.helperName)") { return }
         guard canAnswer(request), !approve || canApprove(request) else { return }
         let listed = hosts.first(where: { $0.id == request.hostID })?.helperRequests.first(where: { $0.id == request.id })
-        var consumed = request
-        if let listed {
-            consumed.expiresAt = CompanionConsumedHelperRequests.mergedExpiry(request.expiresAt, listed.expiresAt)
-        }
         dismissDecisionNotice(hostID: request.hostID, action: action, target: request.agentTarget)
         let force = approve && request.kind == .dispose && request.dispose?.workAtRisk == true
         helperRequestsInFlight.insert(request.slot)
@@ -1550,12 +1546,12 @@ import Observation
             try await service.answerHelperRequest(request, approve: approve, force: force, clientCommandID: UUID().uuidString)
             // The desktop's next snapshot drops it too; mark this request instance consumed and drop it now
             // so a stale buffered host report cannot make it answerable again (#1237).
-            consumedHelperRequests.record(consumed, at: clock.now())
+            consumedHelperRequests.record(request, listed: listed, at: clock.now())
             if let index = hosts.firstIndex(where: { $0.id == request.hostID }) {
                 hosts[index].helperRequests.removeAll { $0.id == request.id }
             }
         } catch let error as CompanionHelperRequestConsumed {
-            consumedHelperRequests.record(consumed, at: clock.now())
+            consumedHelperRequests.record(request, listed: listed, at: clock.now())
             notices[.helperRequestRefused] = error.message
             if let index = hosts.firstIndex(where: { $0.id == request.hostID }) { hosts[index].helperRequests.removeAll { $0.id == request.id } }
         } catch {

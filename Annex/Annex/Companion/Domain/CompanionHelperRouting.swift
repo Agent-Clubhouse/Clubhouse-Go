@@ -105,7 +105,10 @@ nonisolated struct CompanionConsumedHelperRequests: Sendable, Equatable {
         let requestKey: String
         let hostID: String
         let recordedAt: Date
+        /// Used only to prefer already-expired entries during cap eviction; `retainUntil` governs pruning.
         let expiresAt: Date?
+        /// Earliest time this tombstone may be pruned; merging never shortens it.
+        let retainUntil: Date
     }
 
     static let defaultClockSkewMargin: TimeInterval = 300 // 5 minutes
@@ -140,21 +143,25 @@ nonisolated struct CompanionConsumedHelperRequests: Sendable, Equatable {
         return !isPrunable(entry, at: now)
     }
 
-    mutating func record(_ request: CompanionHelperRequest, at now: Date) {
+    mutating func record(_ request: CompanionHelperRequest, listed: CompanionHelperRequest? = nil, at now: Date) {
         prune(at: now)
         guard maxPerHost > 0 else { return }
         let key = request.requestKey
+        let incomingExpiresAt = listed.map { Self.mergedExpiresAt(request.expiresAt, $0.expiresAt) } ?? request.expiresAt
         if let existing = entries[key] {
+            let incomingRetainUntil = retainDeadline(for: request.expiresAt, listed: listed?.expiresAt, hasListed: listed != nil, at: existing.recordedAt)
             entries[key] = Entry(
                 requestKey: key,
                 hostID: existing.hostID,
                 recordedAt: existing.recordedAt,
-                expiresAt: Self.mergedExpiry(existing.expiresAt, request.expiresAt)
+                expiresAt: Self.mergedExpiresAt(existing.expiresAt, incomingExpiresAt),
+                retainUntil: max(existing.retainUntil, incomingRetainUntil)
             )
             return
         }
+        let retainUntil = retainDeadline(for: request.expiresAt, listed: listed?.expiresAt, hasListed: listed != nil, at: now)
         let hostID = request.hostID
-        let entry = Entry(requestKey: key, hostID: hostID, recordedAt: now, expiresAt: request.expiresAt)
+        let entry = Entry(requestKey: key, hostID: hostID, recordedAt: now, expiresAt: incomingExpiresAt, retainUntil: retainUntil)
         guard !isPrunable(entry, at: now) else { return }
         entries[key] = entry
         var hostKeys = keysByHost[hostID] ?? []
@@ -197,6 +204,7 @@ nonisolated struct CompanionConsumedHelperRequests: Sendable, Equatable {
         guard !entries.isEmpty else { return }
         var emptyHosts: [String] = []
         for (hostID, var hostKeys) in keysByHost {
+            let originalCount = hostKeys.count
             hostKeys.removeAll { key in
                 guard let entry = entries[key] else { return true }
                 if isPrunable(entry, at: now) {
@@ -207,7 +215,7 @@ nonisolated struct CompanionConsumedHelperRequests: Sendable, Equatable {
             }
             if hostKeys.isEmpty {
                 emptyHosts.append(hostID)
-            } else {
+            } else if hostKeys.count != originalCount {
                 keysByHost[hostID] = hostKeys
             }
         }
@@ -216,7 +224,20 @@ nonisolated struct CompanionConsumedHelperRequests: Sendable, Equatable {
         }
     }
 
-    static func mergedExpiry(_ lhs: Date?, _ rhs: Date?) -> Date? {
+    private func retainDeadline(for expiresAt: Date?, at anchor: Date) -> Date {
+        if let expiresAt {
+            return expiresAt.addingTimeInterval(clockSkewMargin)
+        }
+        return anchor.addingTimeInterval(retention)
+    }
+
+    private func retainDeadline(for requestExpiry: Date?, listed listedExpiry: Date?, hasListed: Bool, at anchor: Date) -> Date {
+        let primary = retainDeadline(for: requestExpiry, at: anchor)
+        guard hasListed else { return primary }
+        return max(primary, retainDeadline(for: listedExpiry, at: anchor))
+    }
+
+    private static func mergedExpiresAt(_ lhs: Date?, _ rhs: Date?) -> Date? {
         switch (lhs, rhs) {
         case (let a?, let b?): max(a, b)
         case (nil, _), (_, nil): nil
@@ -224,10 +245,7 @@ nonisolated struct CompanionConsumedHelperRequests: Sendable, Equatable {
     }
 
     private func isPrunable(_ entry: Entry, at now: Date) -> Bool {
-        if let expiresAt = entry.expiresAt {
-            return now >= expiresAt.addingTimeInterval(clockSkewMargin)
-        }
-        return now >= entry.recordedAt.addingTimeInterval(retention)
+        now >= entry.retainUntil
     }
 }
 

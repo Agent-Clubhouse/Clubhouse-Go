@@ -226,6 +226,44 @@ private func snapshotHelperJSON(
         #expect(tombstones.contains(incoming.requestKey))
     }
 
+    @Test(arguments: [(false, true), (true, false)])
+    func mixingNilAndTwentyFourHourExpiryNeverShortensRetention(requestHasExpiry: Bool, listedHasExpiry: Bool) {
+        let dayExpiry = baseNow.addingTimeInterval(86_400)
+        var tombstones = CompanionConsumedHelperRequests(clockSkewMargin: 300, retention: 3600, maxPerHost: 256)
+        let request = makeStart("day-listed", expiresAt: requestHasExpiry ? dayExpiry : nil)
+        let listed = makeStart("day-listed", expiresAt: listedHasExpiry ? dayExpiry : nil)
+        tombstones.record(request, listed: listed, at: baseNow)
+
+        // Must survive past 60m + 1s and up to dayExpiry + 299s, then prune at dayExpiry + 300s.
+        tombstones.prune(at: baseNow.addingTimeInterval(3601))
+        #expect(tombstones.contains(request.requestKey))
+        tombstones.prune(at: dayExpiry.addingTimeInterval(299))
+        #expect(tombstones.contains(request.requestKey))
+        tombstones.prune(at: dayExpiry.addingTimeInterval(300))
+        #expect(tombstones.isEmpty)
+
+        // Same invariant across duplicate record calls in either order.
+        tombstones.record(request, at: baseNow)
+        tombstones.record(listed, at: baseNow.addingTimeInterval(100))
+        tombstones.prune(at: baseNow.addingTimeInterval(3601))
+        #expect(tombstones.contains(request.requestKey))
+        tombstones.prune(at: dayExpiry.addingTimeInterval(299))
+        #expect(tombstones.contains(request.requestKey))
+        tombstones.prune(at: dayExpiry.addingTimeInterval(300))
+        #expect(tombstones.isEmpty)
+    }
+
+    @Test func duplicateNilExpiryRecordDoesNotExtendRetentionPastFirstRecord() {
+        var tombstones = CompanionConsumedHelperRequests(clockSkewMargin: 300, retention: 3600, maxPerHost: 256)
+        let request = makeDispose("dup-nil-same", expiresAt: nil)
+        tombstones.record(request, at: baseNow)
+        tombstones.record(request, at: baseNow.addingTimeInterval(2000))
+        tombstones.prune(at: baseNow.addingTimeInterval(3599))
+        #expect(tombstones.contains(request.requestKey))
+        tombstones.prune(at: baseNow.addingTimeInterval(3600))
+        #expect(tombstones.isEmpty)
+    }
+
     @Test func zeroMaxPerHostStoresNothing() {
         var tombstones = CompanionConsumedHelperRequests(maxPerHost: 0)
         tombstones.record(makeStart("r1"), at: baseNow)
@@ -323,6 +361,42 @@ private func snapshotHelperJSON(
         #expect(store.hosts[0].helperRequests.isEmpty)
         #expect(!store.canAnswer(listed))
     }
+
+    @Test(arguments: [true, false])
+    func mixingNilAndTwentyFourHourExpiryNeverShortensRetentionInStore(requestHasExpiry: Bool) async {
+        let dayExpiry = baseNow.addingTimeInterval(86_400)
+        let clock = AnnexManualClock(origin: baseNow)
+        let service = TombstoneRecordingService()
+        let store = CompanionStore(service: service, clock: clock.clock)
+        let request = makeStart("day-mix", expiresAt: requestHasExpiry ? dayExpiry : nil)
+        let listed = makeStart("day-mix", expiresAt: requestHasExpiry ? nil : dayExpiry)
+        let staleHost = makeHost(requests: [listed])
+        store.apply(.hosts([staleHost]))
+
+        await store.answer(request, approve: true)
+        #expect(service.answers.count == 1)
+
+        // Past 60m + 1s: tombstone must still block stale host reports.
+        clock.advance(by: .seconds(3601))
+        store.apply(.hosts([staleHost]))
+        #expect(store.hosts[0].helperRequests.isEmpty)
+        #expect(!store.canAnswer(listed))
+
+        // Still kept at dayExpiry + 299s.
+        clock.advance(by: .seconds(86_400 + 299 - 3601))
+        store.apply(.hosts([staleHost]))
+        #expect(store.hosts[0].helperRequests.isEmpty)
+        #expect(!store.canAnswer(listed))
+
+        // Pruned at dayExpiry + 300s (and when the listed copy carries dayExpiry, expiry still blocks it).
+        clock.advance(by: .seconds(1))
+        store.apply(.hosts([staleHost]))
+        #expect(store.hosts[0].helperRequests == [listed])
+        if !requestHasExpiry {
+            #expect(store.attentionItems(now: clock.now).isEmpty)
+            #expect(!store.canAnswer(listed))
+        }
+    }
 }
 
 @MainActor @Suite struct CompanionHelperRequestTombstoneServiceTests {
@@ -411,5 +485,49 @@ private func snapshotHelperJSON(
             try await h.service.answerHelperRequest(forgedCopy, approve: true, force: false, clientCommandID: "c1")
         } == "This helper request has expired.")
         #expect(await h.transport.executed.isEmpty)
+    }
+
+    @Test(arguments: [true, false])
+    func mixingNilAndTwentyFourHourExpiryNeverShortensRetentionInLiveService(callerHasExpiry: Bool) async throws {
+        let dayExpiry = baseNow.addingTimeInterval(86_400)
+        let clock = AnnexManualClock(origin: baseNow)
+        let h = try await startHarness(clock: clock)
+        defer { h.stop() }
+        let payload = snapshotHelperJSON(id: "hstart_day_mix", expiresAt: callerHasExpiry ? nil : dayExpiry)
+        await h.transport.emit(h.snapshotEvent(["helperRequests": .array([payload])]))
+        try await h.waitUntil { h.host?.helperRequests.first?.id == "hstart_day_mix" }
+        let listed = try #require(h.host?.helperRequests.first)
+        let callerCopy = makeStart("hstart_day_mix", hostID: LiveServiceHarness.hostID, expiresAt: callerHasExpiry ? dayExpiry : nil)
+
+        await h.transport.enqueue(.completed())
+        try await h.service.answerHelperRequest(callerCopy, approve: true, force: false, clientCommandID: "c1")
+        try await h.waitUntil { h.host?.helperRequests.isEmpty == true }
+
+        // Past 60m + 1s: still filtered out and rejected as already answered.
+        clock.advance(by: .seconds(3601))
+        await h.transport.emit(h.snapshotEvent(["helperRequests": .array([payload])]))
+        try await h.refreshCatalog()
+        #expect(h.host?.helperRequests.isEmpty == true)
+        #expect(await serviceErrorText {
+            try await h.service.answerHelperRequest(listed, approve: true, force: false, clientCommandID: "c2")
+        } == "This helper request has already been answered.")
+        #expect(await h.transport.executed.count == 1)
+
+        // Still kept at dayExpiry + 299s.
+        clock.advance(by: .seconds(86_400 + 299 - 3601))
+        await h.transport.emit(h.snapshotEvent(["helperRequests": .array([payload])]))
+        try await h.refreshCatalog()
+        #expect(h.host?.helperRequests.isEmpty == true)
+
+        // Pruned at dayExpiry + 300s.
+        clock.advance(by: .seconds(1))
+        await h.transport.emit(h.snapshotEvent(["helperRequests": .array([payload])]))
+        try await h.waitUntil { h.host?.helperRequests.first?.id == "hstart_day_mix" }
+        if !callerHasExpiry {
+            #expect(await serviceErrorText {
+                try await h.service.answerHelperRequest(listed, approve: true, force: false, clientCommandID: "c3")
+            } == "This helper request has expired.")
+        }
+        #expect(await h.transport.executed.count == 1)
     }
 }
