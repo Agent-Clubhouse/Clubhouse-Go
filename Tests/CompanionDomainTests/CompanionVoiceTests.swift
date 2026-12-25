@@ -1161,9 +1161,6 @@ import Testing
     private func record(_ ids: [String] = ["s1", "s2"]) -> CompanionVoiceCallRecord {
         .init(hostID: "host-a", sessionIDs: ids, outcome: .ended(.hangup))
     }
-    private func until(_ condition: () -> Bool) async {
-        for _ in 0..<200 where !condition() { await Task.yield() }
-    }
 
     /// The shipped source sends nothing and shows no card.
     @Test func theUnavailableSourceDoesNothing() async {
@@ -1174,22 +1171,21 @@ import Testing
         #expect(afterCall.transcript == .notLoaded)
     }
 
-    @Test func readsTheLastSessionsSummaryUntilWritten() async {
+    @Test func readsTheLastSessionsSummaryUntilWritten() async throws {
         let source = CompanionMockVoiceSummarySource()
         source.summaryResults = [.status(.pending), .status(.written("Done."))]
         let afterCall = CompanionVoiceAfterCall(source: source, clock: clock.clock)
         afterCall.callFinalized(record())
-        await until { afterCall.card?.summary == .pending }
+        try await waitUntil { afterCall.card?.summary == .pending }
         #expect(source.summaryReads == ["s2"])
         await clock.waitForSleepers()
         clock.advance(by: CompanionVoiceAfterCall.summaryReadInterval)
-        await until { afterCall.card?.summary == .written("Done.") }
-        #expect(afterCall.card?.summary == .written("Done."))
+        try await waitUntil { afterCall.card?.summary == .written("Done.") }
         #expect(source.summaryReads == ["s2", "s2"])
     }
 
     /// Bounded: after the last read it says unavailable and stops; it never resubmits anything.
-    @Test func aSummaryThatStaysPendingEndsUnavailableAfterBoundedReads() async {
+    @Test func aSummaryThatStaysPendingEndsUnavailableAfterBoundedReads() async throws {
         let source = CompanionMockVoiceSummarySource()
         source.summaryResults = [.status(.pending)]
         let afterCall = CompanionVoiceAfterCall(source: source, clock: clock.clock)
@@ -1198,28 +1194,26 @@ import Testing
             await clock.waitForSleepers()
             clock.advance(by: CompanionVoiceAfterCall.summaryReadInterval)
         }
-        await until { afterCall.card?.summary == .unavailable }
-        #expect(afterCall.card?.summary == .unavailable)
+        try await waitUntil { afterCall.card?.summary == .unavailable }
         #expect(source.summaryReads.count == CompanionVoiceAfterCall.summaryReads)
     }
 
-    @Test func sessionGoneShowsGoneAndBlocksTheTranscript() async {
+    @Test func sessionGoneShowsGoneAndBlocksTheTranscript() async throws {
         let source = CompanionMockVoiceSummarySource()
         source.summaryResults = [.fail(.sessionGone)]
         let afterCall = CompanionVoiceAfterCall(source: source, clock: clock.clock)
         afterCall.callFinalized(record())
-        await until { afterCall.card?.summary == .gone }
-        #expect(afterCall.card?.summary == .gone)
+        try await waitUntil { afterCall.card?.summary == .gone }
         await afterCall.loadTranscript()
         #expect(source.transcriptReads.isEmpty)
     }
 
-    @Test func transcriptPagesFollowTheOpaqueCursorAndStop() async {
+    @Test func transcriptPagesFollowTheOpaqueCursorAndStop() async throws {
         let source = CompanionMockVoiceSummarySource.scenario()
         source.summaryResults = [.status(.unavailable)]
         let afterCall = CompanionVoiceAfterCall(source: source, clock: clock.clock)
         afterCall.callFinalized(record())
-        await until { afterCall.card?.summary == .unavailable }
+        try await waitUntil { afterCall.card?.summary == .unavailable }
         // The transcript stays readable when there's no summary.
         await afterCall.loadTranscript()
         await afterCall.loadTranscript()
@@ -1244,12 +1238,12 @@ import Testing
     }
 
     /// Closing the card forgets it; a late read for the old card can't bring it back.
-    @Test func clearForgetsAndFencesLateReads() async {
+    @Test func clearForgetsAndFencesLateReads() async throws {
         let source = CompanionMockVoiceSummarySource()
         source.summaryResults = [.status(.pending), .status(.written("late"))]
         let afterCall = CompanionVoiceAfterCall(source: source, clock: clock.clock)
         afterCall.callFinalized(record())
-        await until { afterCall.card?.summary == .pending }
+        try await waitUntil { afterCall.card?.summary == .pending }
         afterCall.clear()
         clock.advance(by: CompanionVoiceAfterCall.summaryReadInterval)
         for _ in 0..<20 { await Task.yield() }
@@ -1267,7 +1261,7 @@ import Testing
     }
 
     /// Wiring: the controller's single finalization drives exactly one card for the call's last session.
-    @Test func theControllerFinalizationDrivesOneCard() async {
+    @Test func theControllerFinalizationDrivesOneCard() async throws {
         let source = CompanionMockVoiceSummarySource()
         source.summaryResults = [.status(.written("ok"))]
         let controller = CompanionVoiceController(
@@ -1279,7 +1273,7 @@ import Testing
         controller.handle(.ended(.hangup, sessionID: "mock-session-1"), hostID: "host-a")
         // A late duplicate end for the same call doesn't finalize again or start another read.
         controller.handle(.ended(.hangup, sessionID: "mock-session-1"), hostID: "host-a")
-        await until { controller.afterCall.card?.summary == .written("ok") }
+        try await waitUntil { controller.afterCall.card?.summary == .written("ok") }
         #expect(controller.afterCall.card?.sessionID == "mock-session-1")
         #expect(source.summaryReads == ["mock-session-1"])
         // Close (End on a finished call) forgets the card.

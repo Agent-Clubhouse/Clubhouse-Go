@@ -239,7 +239,8 @@ jobs:
           coverage=--enable-code-coverage
           [ "$COVERAGE" = false ] && coverage=
           set +e
-          swift test $coverage --xunit-output swift-package-results.xml 2>&1 | tee swift-package-tests.log
+          # Nothing reads the editor index; writing it cost 5% of the compile's CPU time.
+          swift test $coverage --disable-index-store --xunit-output swift-package-results.xml 2>&1 | tee swift-package-tests.log
           statuses=("${PIPESTATUS[@]}")
           set -e
           # Preserve the test's own failure if the receipt writer also fails.
@@ -318,6 +319,7 @@ jobs:
             ARCHS=arm64 \
             CODE_SIGNING_ALLOWED=NO \
             ASSETCATALOG_COMPILER_SKIP_MIGRATION_CHECK=YES \
+            COMPILER_INDEX_STORE_ENABLE=NO \
             COMPILATION_CACHE_ENABLE_CACHING=YES \
             COMPILATION_CACHE_CAS_PATH="$GITHUB_WORKSPACE/CompilationCache" \
             -quiet

@@ -384,14 +384,6 @@ import WebKit
         XCTAssertEqual(hung?.retired, true)
         XCTAssertLessThan(started.duration(to: .now), .seconds(20), "The render budget must not extend a hung launch")
     }
-    private func eventually(_ predicate: () -> Bool) async -> Bool {
-        let deadline = Date().addingTimeInterval(2)
-        while Date() < deadline {
-            if predicate() { return true }
-            try? await Task.sleep(for: .milliseconds(20))
-        }
-        return predicate()
-    }
     private func mount(_ model: ThumbnailRequestHarness, references: [CompanionContentReference]) throws -> UIWindow {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)

@@ -21,11 +21,11 @@ import UIKit
         if name == "accessibility XXXL" { capture(app, "451 Desktop identity - \(name)") }
         let retry = app.buttons["desktop-connection-retry"]
         XCTAssertTrue(scrollTo(retry, in: app, maxSwipes: 10))
-        XCTAssertTrue(retry.isEnabled && retry.isHittable && retry.frame.height >= 44)
+        XCTAssertTrue(retry.isEnabled && retry.isHittable); assertMinimumTarget(retry, "Retry")
         print("SETTINGS_LAYOUT \(name) retry=\(retry.frame) hittable=\(retry.isHittable)")
         let forget = app.buttons["desktop-connection-forget"]
         XCTAssertTrue(scrollTo(forget, in: app))
-        XCTAssertTrue(forget.isEnabled && forget.isHittable && forget.frame.height >= 44)
+        XCTAssertTrue(forget.isEnabled && forget.isHittable); assertMinimumTarget(forget, "Forget")
         print("SETTINGS_LAYOUT \(name) forget=\(forget.frame) hittable=\(forget.isHittable)")
         capture(app, "451 Desktop detail - \(name)")
         app.navigationBars.buttons.firstMatch.tap()

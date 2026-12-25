@@ -63,19 +63,20 @@ import Vision
                 .filter { !$0.isEmpty }.joined(separator: " ")
         }
         let expected = ["River", "Working", "Synthetic linked project task", name].map(normalized)
+        let screen = app.frame, rowFrame = row.frame // Read once: every read asks the app.
         var boxes: [[String: Any]] = []
         var boundsToCheck: [CGRect] = []
         let lines = (request.results ?? []).compactMap { observation -> (String, CGRect)? in
             guard let text = observation.topCandidates(1).first?.string else { return nil }
             let box = observation.boundingBox
-            let frame = CGRect(x: app.frame.minX + box.minX * app.frame.width,
-                               y: app.frame.minY + (1 - box.maxY) * app.frame.height,
-                               width: box.width * app.frame.width, height: box.height * app.frame.height)
+            let frame = CGRect(x: screen.minX + box.minX * screen.width,
+                               y: screen.minY + (1 - box.maxY) * screen.height,
+                               width: box.width * screen.width, height: box.height * screen.height)
             // Vision can merge the sibling helper chevron and avatar into a pseudo-word.
             // Attribute by the fixture's real text, then check every accepted box strictly.
             let candidate = normalized(text)
-            let accepted = row.frame.intersects(frame) && !candidate.isEmpty && expected.contains { (" " + $0 + " ").contains(" " + candidate + " ") }
-            let checksBounds = accepted || row.frame.contains(CGPoint(x: frame.midX, y: frame.midY))
+            let accepted = rowFrame.intersects(frame) && !candidate.isEmpty && expected.contains { (" " + $0 + " ").contains(" " + candidate + " ") }
+            let checksBounds = accepted || rowFrame.contains(CGPoint(x: frame.midX, y: frame.midY))
             if checksBounds { boundsToCheck.append(frame) }
             boxes.append(["text": text, "normalized": candidate, "accepted": accepted,
                           "checksBounds": checksBounds,

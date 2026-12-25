@@ -20,13 +20,6 @@ import ClubhouseTransport
         func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { .init(clientCommandID: request.clientCommandID) }
         func reconnect(hostID: String) async {}
     }
-    private func eventually(_ condition: () -> Bool) async -> Bool {
-        for _ in 0..<800 {
-            if condition() { return true }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return condition()
-    }
     func testMountedMissingChipRechecksAfterWriteCompletesWithoutRemounting() async throws {
         let service = Service(), target = CompanionPreviewService.target
         let store = CompanionStore(service: service)

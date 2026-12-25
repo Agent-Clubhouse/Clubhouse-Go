@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(ClubhouseTransport)
+import ClubhouseTransport
+#endif
 
 // A durable agent's orchestration policy: the desktop's Orchestrate card in Agent details and its Helpers settings
 // (`helper-model.ts`, `OrchestrationFields.tsx`). Shapes follow `docs/mobile-control-v1.md` → Orchestration.
@@ -79,18 +82,7 @@ nonisolated struct CompanionOrchestration: Sendable, Equatable {
     var maxHelpersRange: ClosedRange<Int> { 1...max(1, maxHelpersCap, maxHelpers) }
 }
 
-/// The orchestration fields a phone changes, sending only what changed. `clear` goes back to the default.
-nonisolated struct CompanionOrchestrationChange: Sendable, Equatable {
-    enum Field<Value: Sendable & Equatable>: Sendable, Equatable { case set(Value), clear }
-    var orchestrate: Field<Bool>?
-    var access: Field<String>?
-    var control: Field<String>?
-    var maxHelpers: Field<Int>?
-    var crossProjectHelpers: Field<Bool>?
-    var connectToDispatcher: Field<Bool>?
-    var autoHelpers: Field<Bool>?
-    var isEmpty: Bool { self == .init() }
-
+nonisolated extension AnnexOrchestrationPatch {
     /// The policy after this change, for showing it before the desktop answers. A cleared field keeps its value.
     func applied(to policy: CompanionOrchestration) -> CompanionOrchestration {
         var next = policy

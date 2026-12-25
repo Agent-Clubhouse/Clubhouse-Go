@@ -60,8 +60,8 @@ import UIKit
         }
     }
 
-    /// Both styles must render and expose a recognized Retry label on the same real banner.
-    /// Only the original bordered style must fail the unchanged geometry oracle.
+    /// The current style must render, with a recognized Retry label, and pass the geometry oracle in every theme.
+    /// In one theme per text size, the original bordered style must render on the same banner and fail it.
     func testRetryVisibleControlIsTextSizedInsideItsTargetAndCard() async throws {
         for appearance in [RetryAppearance.light, .dark, .latte, .mocha] {
             try await assertRetryGeometry(appearance: appearance)
@@ -124,6 +124,8 @@ import UIKit
         service.finishFirst("one")
         try await waitUntilMet { service.pendingCount == 0 && observed?.retryDisabled == false && enabled == true }
 
+        // The original style proves the oracle can fail. Its geometry depends on text size, not on colours, so one theme will do.
+        guard appearance == .light || appearance == .accessibility else { return }
         // Switch only styling. The fixture, window, text size, measurement and complete oracle stay the same.
         toggle.baseline = true
         retryFrame = nil; cardFrame = nil

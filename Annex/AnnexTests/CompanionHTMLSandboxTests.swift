@@ -15,14 +15,6 @@ import WebKit
         coordinator.update(source: source)
         return view
     }
-    private func waitUntil(_ predicate: @escaping @MainActor () async -> Bool, timeout: TimeInterval = 4) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if await predicate() { return true }
-            try? await Task.sleep(for: .milliseconds(50))
-        }
-        return false
-    }
     func testNativeRuleCompilerAcceptsEveryEffectiveConfiguration() async throws {
         let identifier = "companion-native-rule-regression-" + UUID().uuidString
         defer { WKContentRuleListStore.default().removeContentRuleList(forIdentifier: identifier) { _ in } }
@@ -66,7 +58,7 @@ import WebKit
         XCTAssertTrue(view.uiDelegate === CompanionHTMLSandbox.RetiredDelegate.shared)
         let previousDenials = CompanionHTMLSandbox.RetiredDelegate.shared.deniedNavigations
         view.load(URLRequest(url: URL(string: "data:text/html,retired-document-must-not-open")!))
-        let denied = await waitUntil { CompanionHTMLSandbox.RetiredDelegate.shared.deniedNavigations > previousDenials }
+        let denied = await eventually { CompanionHTMLSandbox.RetiredDelegate.shared.deniedNavigations > previousDenials }
         XCTAssertTrue(denied)
         XCTAssertEqual(view.url, original)
     }
@@ -219,7 +211,7 @@ import WebKit
         XCTAssertEqual(probe.finishCount, 1)
         let scriptDenials = coordinator.deniedNavigations
         view.load(URLRequest(url: URL(string: "https://navigation.html-preview-test.invalid/never-opened")!))
-        let blocked = await waitUntil { coordinator.deniedNavigations > scriptDenials }
+        let blocked = await eventually { coordinator.deniedNavigations > scriptDenials }
         XCTAssertTrue(blocked, "The direct load must receive its own native denial")
         XCTAssertEqual(view.url, original)
         XCTAssertEqual(probe.finishCount, 1)

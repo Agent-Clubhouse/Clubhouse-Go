@@ -273,17 +273,7 @@ struct CompanionHelperRequest: Identifiable, Sendable, Equatable {
 struct CompanionGrantRequest: Identifiable, Sendable, Equatable {
     enum Kind: String, Sendable { case call, grant }
     /// The answers the desktop takes for a request. Offer exactly those the request lists.
-    enum Answer: String, Sendable, CaseIterable {
-        case allowOnce = "allow_once", allowLasting = "allow_lasting", decline
-        var label: String {
-            switch self {
-            case .allowOnce: "Allow once"
-            case .allowLasting: "Allow"
-            case .decline: "Decline"
-            }
-        }
-        var allows: Bool { self != .decline }
-    }
+    typealias Answer = AnnexCommand.GrantAnswer
     /// The desktop's request id (`grant_…`).
     var id: String
     var hostID: String
@@ -324,6 +314,17 @@ struct CompanionGrantRequest: Identifiable, Sendable, Equatable {
     var allowAnswer: Answer? { answers.first(where: \.allows) }
     var canDecline: Bool { answers.contains(.decline) }
     func isExpired(at now: Date) -> Bool { expiresAt.map { $0 <= now } ?? false }
+}
+
+nonisolated extension AnnexCommand.GrantAnswer {
+    var label: String {
+        switch self {
+        case .allowOnce: "Allow once"
+        case .allowLasting: "Allow"
+        case .decline: "Decline"
+        }
+    }
+    var allows: Bool { self != .decline }
 }
 
 /// The desktop's `/mobile/capabilities.attachments`.
@@ -1037,8 +1038,8 @@ struct CompanionHistory: Sendable {
     var hasEarlierMessages = false
     var lastSequence: Int?
     var sessionID: String?
-    /// This chat snapshot's `contentRoots` and strict `contentAnyPath` hint; conservative defaults on omission.
-    var contentRoots = CompanionContentRoots()
+    /// This chat snapshot's strict `contentAnyPath` hint; conservative defaults on omission.
+    var fileLinkRules = CompanionFileLinkRules()
     /// What the agent can do now that its chat is read (such as Wake), as the next hosts update will also say.
     /// The store applies it at once, so an action right after loading doesn't depend on when that update lands.
     var capabilities: CompanionCapabilities?
