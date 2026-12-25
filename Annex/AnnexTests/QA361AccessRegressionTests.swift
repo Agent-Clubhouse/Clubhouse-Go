@@ -4,19 +4,10 @@ import UIKit
 @testable import ClubhouseGo
 
 @MainActor
-private final class QA361SettingsService: CompanionService {
+private final class QA361SettingsService: PreviewBackedService {
     let preview = CompanionPreviewService()
     var reads = 0
     var level = CompanionPermissionLevel.ask
-    func events() -> AsyncStream<CompanionEvent> { preview.events() }
-    func history(for target: CompanionTarget) async throws -> CompanionHistory { try await preview.history(for: target) }
-    func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { try await preview.send(request) }
-    func cancel(_ target: CompanionTarget, clientCommandID: String) async throws { try await preview.cancel(target, clientCommandID: clientCommandID) }
-    func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws {
-        try await preview.respond(to: approvalID, optionID: optionID, target: target, clientCommandID: clientCommandID)
-    }
-    func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { try await preview.spawn(request) }
-    func reconnect(hostID: String) async {}
     func settings(for target: CompanionTarget) async throws -> CompanionAgentSettings {
         reads += 1
         var result = try await preview.settings(for: target)

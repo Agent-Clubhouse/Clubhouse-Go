@@ -88,7 +88,6 @@ private func host(_ agents: [CompanionAgent], connection: CompanionConnection = 
     var sendReply: CheckedContinuation<Void, Error>?
     var changesValue = CompanionChanges(isRepository: true, branch: "main", files: [])
     var diffs: [String] = []
-    func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
     func history(for target: CompanionTarget) async throws -> CompanionHistory {
         historyReads += 1
         if holdHistory {
@@ -111,10 +110,6 @@ private func host(_ agents: [CompanionAgent], connection: CompanionConnection = 
         if let sendError { throw sendError }
         return .init(clientCommandID: request.clientCommandID)
     }
-    func cancel(_ target: CompanionTarget, clientCommandID: String) async throws {}
-    func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws {}
-    func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { .init(clientCommandID: request.clientCommandID) }
-    func reconnect(hostID: String) async {}
     func changes(for project: CompanionProjectTarget) async throws -> CompanionChanges { changesValue }
     func diff(of file: CompanionChangedFile, in project: CompanionProjectTarget) async throws -> CompanionFileDiff {
         diffs.append(file.path)

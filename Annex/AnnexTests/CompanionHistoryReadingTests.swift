@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 @testable import ClubhouseGo
 
-@MainActor private final class HistoryReadingService: CompanionService {
+@MainActor private final class HistoryReadingService: PreviewBackedService {
     // Test fixture owns only the ARC-only preview and scalar gate state.
     nonisolated deinit {}
     let preview = CompanionPreviewService(showsReadingScenario: true)
@@ -38,13 +38,6 @@ import UIKit
         }
         return history
     }
-    func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { try await preview.send(request) }
-    func cancel(_ target: CompanionTarget, clientCommandID: String) async throws { try await preview.cancel(target, clientCommandID: clientCommandID) }
-    func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws {
-        try await preview.respond(to: approvalID, optionID: optionID, target: target, clientCommandID: clientCommandID)
-    }
-    func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { try await preview.spawn(request) }
-    func reconnect(hostID: String) async {}
 }
 
 @MainActor final class CompanionHistoryReadingTests: XCTestCase {

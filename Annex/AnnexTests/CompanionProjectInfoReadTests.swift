@@ -101,19 +101,10 @@ import SwiftUI
 }
 
 /// Cancellation does not complete these reads: the test chooses exactly when each transport reply arrives.
-@MainActor private final class DelayedProjectInfoService: CompanionService {
+@MainActor private final class DelayedProjectInfoService: PreviewBackedService {
     let preview = CompanionPreviewService()
     var pending: [CheckedContinuation<String, Never>?] = []
     var completedReads = 0
-    func events() -> AsyncStream<CompanionEvent> { preview.events() }
-    func history(for target: CompanionTarget) async throws -> CompanionHistory { try await preview.history(for: target) }
-    func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { try await preview.send(request) }
-    func cancel(_ target: CompanionTarget, clientCommandID: String) async throws { try await preview.cancel(target, clientCommandID: clientCommandID) }
-    func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws {
-        try await preview.respond(to: approvalID, optionID: optionID, target: target, clientCommandID: clientCommandID)
-    }
-    func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { try await preview.spawn(request) }
-    func reconnect(hostID: String) async {}
     func createOptions(for project: CompanionProjectTarget) async throws -> CompanionCreateOptions {
         var options = try await preview.createOptions(for: project)
         let server = await withCheckedContinuation { pending.append($0) }

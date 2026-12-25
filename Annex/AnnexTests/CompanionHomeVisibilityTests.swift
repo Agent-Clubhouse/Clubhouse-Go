@@ -829,7 +829,6 @@ import ClubhouseTransport
 @MainActor private final class HomeVisibilityService: CompanionService {
     var historyReads = 0
     var histories: [CompanionTarget: CompanionHistory] = [:]
-    func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
     func history(for target: CompanionTarget) async throws -> CompanionHistory {
         historyReads += 1
         if let history = histories[target] { return history }
@@ -840,5 +839,4 @@ import ClubhouseTransport
     func cancel(_ target: CompanionTarget, clientCommandID: String) async throws { XCTFail("No cancel in performance tests") }
     func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws { XCTFail("No decisions in performance tests") }
     func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { XCTFail("No spawn in performance tests"); return .init(clientCommandID: request.clientCommandID) }
-    func reconnect(hostID: String) async {}
 }

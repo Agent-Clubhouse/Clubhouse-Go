@@ -34,7 +34,6 @@ import Testing
     var fullEventValue: AnnexFullEvent?
     var responses: [Response] = []
 
-    func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
     func history(for target: CompanionTarget) async throws -> CompanionHistory {
         try await withCheckedThrowingContinuation {
             historyGate = $0
@@ -115,8 +114,6 @@ import Testing
         return fullEventValue
     }
     func answer(_ questionID: String, answers: [String: CompanionAnswer], target: CompanionTarget, clientCommandID: String) async throws {}
-    func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { .init(clientCommandID: request.clientCommandID) }
-    func reconnect(hostID: String) async {}
 }
 
 @Suite @MainActor struct CompanionQueuedDecisionDeliveryTests {

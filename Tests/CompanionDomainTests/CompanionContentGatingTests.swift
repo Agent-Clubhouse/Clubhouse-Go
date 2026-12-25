@@ -8,8 +8,6 @@ import Testing
     var resolved: [String] = []
     var resolvedSize: Int?
     var boundedLimits: [Int] = []
-    func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
-    func history(for target: CompanionTarget) async throws -> CompanionHistory { .init(items: []) }
     func content(_ reference: CompanionContentReference, target: CompanionTarget) async throws -> CompanionContent {
         fetched.append(reference)
         return .init(kind: "text", name: "a.swift", text: "let a = 1")
@@ -22,11 +20,6 @@ import Testing
         resolved.append(href)
         return .file(path: "a.swift", name: "a.swift", kind: "text", size: resolvedSize)
     }
-    func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { .init(clientCommandID: request.clientCommandID) }
-    func cancel(_ target: CompanionTarget, clientCommandID: String) async throws {}
-    func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws {}
-    func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { .init(clientCommandID: request.clientCommandID) }
-    func reconnect(hostID: String) async {}
 }
 
 private let mediaRef = String(repeating: "b", count: 64) + ".png"

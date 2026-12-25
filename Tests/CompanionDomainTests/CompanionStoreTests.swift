@@ -46,7 +46,6 @@ import ClubhouseTransport
         throw CompanionServiceError.rejected("Fixture refuses settings")
     }
 
-    func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
     func history(for target: CompanionTarget) async throws -> CompanionHistory {
         historyCalls += 1
         let report = reportDuringHistory
@@ -80,7 +79,6 @@ import ClubhouseTransport
         guard let target = createdTarget else { throw CompanionServiceError.rejected("No fixture target") }
         return .init(target: target, isCreating: false)
     }
-    func reconnect(hostID: String) async {}
     func removeQueued(_ messageID: String, target: CompanionTarget, clientCommandID: String) async throws -> Bool {
         removedMessages.append(messageID)
         if removalIsUncertain { throw CompanionServiceError.uncertain("Reply lost") }

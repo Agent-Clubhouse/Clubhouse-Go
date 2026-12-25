@@ -216,13 +216,9 @@ import SwiftUI
     var failsReads = false
     var heldReads: [Int: CheckedContinuation<CompanionCreateOptions, Never>] = [:]
     var completedReads: Set<Int> = []
-    func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
     func history(for target: CompanionTarget) async throws -> CompanionHistory { throw CompanionServiceError.unavailable("Test only") }
     func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { throw CompanionServiceError.unavailable("No sends") }
-    func cancel(_ target: CompanionTarget, clientCommandID: String) async throws {}
-    func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws {}
     func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { throw CompanionServiceError.unavailable("No spawns") }
-    func reconnect(hostID: String) async {}
     func createOptions(for project: CompanionProjectTarget) async throws -> CompanionCreateOptions {
         reads += 1
         if failsReads { throw CompanionServiceError.unavailable("Synthetic options failure") }

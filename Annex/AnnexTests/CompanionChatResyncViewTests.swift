@@ -4,24 +4,16 @@ import Observation
 import ClubhouseTransport
 @testable import ClubhouseGo
 
-@MainActor private final class ResyncCountingService: CompanionService {
+@MainActor private final class ResyncCountingService: PreviewBackedService {
     let preview = CompanionPreviewService(showsDispatcher: true)
     var reads = 0
     let items = (1...5_000).map { CompanionTimelineItem.message(.init(id: "m\($0)", role: .user, text: "History \($0)")) }
-    func events() -> AsyncStream<CompanionEvent> { preview.events() }
     func history(for target: CompanionTarget) async throws -> CompanionHistory {
         reads += 1
         // Keeps the loading flag observable while both real view hooks get a chance to run.
         try await Task.sleep(for: .milliseconds(50))
         return .init(items: items, lastSequence: 5_000, sessionID: "fixture")
     }
-    func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { try await preview.send(request) }
-    func cancel(_ target: CompanionTarget, clientCommandID: String) async throws { try await preview.cancel(target, clientCommandID: clientCommandID) }
-    func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws {
-        try await preview.respond(to: approvalID, optionID: optionID, target: target, clientCommandID: clientCommandID)
-    }
-    func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { try await preview.spawn(request) }
-    func reconnect(hostID: String) async {}
 }
 
 @MainActor @Observable private final class ResyncNavigation {
