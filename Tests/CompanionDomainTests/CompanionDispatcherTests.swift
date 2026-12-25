@@ -179,11 +179,10 @@ private let dispatcherTarget = CompanionTarget(hostID: fixtureHostID, projectID:
         #expect(!partial.crossProjectHelpers && !partial.connectToDispatcher, "Missing or odd fields read as off")
     }
 
-    @Test func aChangeShowsBeforeTheDesktopAnswersAndBecomesAPatch() {
-        let change = CompanionOrchestrationChange(crossProjectHelpers: .set(true), connectToDispatcher: .set(true))
+    @Test func aChangeShowsBeforeTheDesktopAnswers() {
+        let change = AnnexOrchestrationPatch(crossProjectHelpers: .set(true), connectToDispatcher: .set(true))
         let next = change.applied(to: CompanionOrchestration(orchestrate: true))
         #expect(next.crossProjectHelpers && next.connectToDispatcher && next.sources["connectToDispatcher"] == .agent)
-        #expect(AnnexOrchestrationPatch(change) == .init(crossProjectHelpers: .set(true), connectToDispatcher: .set(true)))
     }
 
     @Test func relayedDispatcherUsesTheSharedDesktopDisplayAndKeepsCopyRaw() {

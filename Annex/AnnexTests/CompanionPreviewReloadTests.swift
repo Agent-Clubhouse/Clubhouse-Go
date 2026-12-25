@@ -11,7 +11,7 @@ import XCTest
         service.contents["image"] = image(colorIndex: 0)
         service.holdsReads = true
         let (store, target) = try await CompanionMediaRouteHarness.store(service)
-        let page = CompanionContentView(reference: .image("image"), store: store, target: target, archiveRoots: nil, loaded: { _ in }, close: {})
+        let page = CompanionContentView(reference: .image("image"), store: store, target: target, archiveLinkRules: nil, loaded: { _ in }, close: {})
         let (window, controller, close) = try CompanionMediaRouteHarness.host(page)
         defer { close(); store.shutdown() }
         let reading = await CompanionMediaRouteHarness.waitUntil { service.contentReads == 1 }

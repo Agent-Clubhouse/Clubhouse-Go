@@ -2,16 +2,14 @@ import XCTest
 
 /// Preview-only view-only plan limits and historical routing/warnings presentation.
 @MainActor final class CompanionAutoQuotaUITests: ReliableUITestCase {
-    private func descendantText(_ container: XCUIElement) -> String {
-        let texts = container.descendants(matching: .any).allElementsBoundByIndex.flatMap { element -> [String] in
-            var parts: [String] = []
-            if !element.label.isEmpty { parts.append(element.label) }
-            if let value = element.value as? String, !value.isEmpty { parts.append(value) }
-            return parts
+    /// Every label and value in `container`, read in one query: asking each element took about 40 s a time on CI.
+    private func descendantText(_ container: XCUIElement) throws -> String {
+        func texts(_ element: any XCUIElementSnapshot) -> [String] {
+            [element.label, element.value as? String ?? ""].filter { !$0.isEmpty } + element.children.flatMap(texts)
         }
-        return ([container.label] + texts).joined(separator: " | ")
+        return try texts(container.snapshot()).joined(separator: " | ")
     }
-    func testPlanLimitsFromSettingsGroupsMachinesAndKeepsUnknownHonest() {
+    func testPlanLimitsFromSettingsGroupsMachinesAndKeepsUnknownHonest() throws {
         let app = launchApp(["--companion-preview", "--companion-preview-auto-quota"])
         let link = element(app, "settings-plan-limits")
         waitAndTap(app.buttons["Settings"], until: link)
@@ -23,7 +21,7 @@ import XCTest
         XCTAssertTrue(studioBar.waitForExistence(timeout: 5))
         XCTAssertEqual(studioBar.value as? String, "41% used")
         XCTAssertTrue(studioBar.label.contains("Weekly") && studioBar.label.contains("Resets"), studioBar.label)
-        let studioText = descendantText(weekly)
+        let studioText = try descendantText(weekly)
         XCTAssertTrue(studioText.contains("Claude Code") && studioText.contains("as of "), studioText)
         XCTAssertFalse(studioText.contains("Read at"), studioText)
         // Without the computer's `projections` (older computers), no rate line appears anywhere.
@@ -36,12 +34,12 @@ import XCTest
         let workBar = work.descendants(matching: .any).matching(identifier: "quota-bar-weekly").firstMatch
         XCTAssertEqual(workBar.value as? String, "88% used")
         XCTAssertFalse(element(app, "plan-limits-error-preview-work").exists, "Older Desktop should fall back without an error")
-        let workText = descendantText(work)
+        let workText = try descendantText(work)
         XCTAssertTrue(workText.contains("Limit getting low") && workText.contains("Resets"), workText)
         XCTAssertFalse(workText.contains("High use") || workText.contains("Almost all used"), workText)
         let unknown = element(app, "plan-limits-preview-work-codex-cli")
         XCTAssertTrue(scrollUntilExists(unknown, in: app) && scrollTo(unknown, in: app))
-        let unknownText = descendantText(unknown)
+        let unknownText = try descendantText(unknown)
         XCTAssertTrue(unknownText.contains("Couldn’t check") && unknownText.contains("unknown"), unknownText)
         XCTAssertFalse(unknownText.contains("0% used"), unknownText)
         let unsupported = element(app, "plan-limits-unavailable-preview-legacy")
@@ -81,14 +79,14 @@ import XCTest
         XCTAssertFalse(element(app, "usage-role-preview-studio-helper").exists)
     }
 
-    func testPlanLimitsIncludesGenericQuotaGroupsForCLIsWithoutPresets() {
+    func testPlanLimitsIncludesGenericQuotaGroupsForCLIsWithoutPresets() throws {
         let app = launchApp(["--companion-preview", "--companion-preview-auto-quota", "--companion-preview-generic-quotas"])
         let link = element(app, "settings-plan-limits")
         waitAndTap(app.buttons["Settings"], until: link)
         let antigravity = element(app, "plan-limits-preview-studio-antigravity-cli")
         waitAndTap(link, until: antigravity)
         // Gemini leads with count-up usage. Other pool readings start collapsed.
-        let collapsedText = descendantText(antigravity)
+        let collapsedText = try descendantText(antigravity)
         XCTAssertTrue(collapsedText.contains("Antigravity CLI"), "Known provider id must use display label: \(collapsedText)")
         XCTAssertTrue(collapsedText.contains("Read at ") && !collapsedText.contains("as of "), "Missing serverTime must render only Read at, never as of: \(collapsedText)")
         XCTAssertTrue(collapsedText.contains("Gemini Models") && collapsedText.contains("4% used") && collapsedText.contains("Resets"), collapsedText)
@@ -100,13 +98,14 @@ import XCTest
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
         assertMinimumTarget(toggle, "Claude and GPT models", width: 0)
         toggle.tap()
-        let expandedText = descendantText(antigravity)
+        XCTAssertTrue(waitFor(antigravity, NSPredicate { _, _ in (try? self.descendantText(antigravity))?.contains("100% used") == true }, timeout: Self.pinnedReviewReadinessBudget))
+        let expandedText = try descendantText(antigravity)
         for text in ["Claude and GPT models", "100% used (Limit reached)", "Gemini Models", "Weekly", "Daily", "Hourly", "4% used", "25% used", "unknown"] {
             XCTAssertTrue(expandedText.contains(text), "Plan limits must retain \(text): \(expandedText)")
         }
         let missing = element(app, "plan-limits-preview-studio-unknown-cli")
         XCTAssertTrue(scrollUntilExists(missing, in: app) && scrollTo(missing, in: app))
-        let missingText = descendantText(missing)
+        let missingText = try descendantText(missing)
         XCTAssertTrue(missingText.contains("unknown"), missingText)
         XCTAssertFalse(missingText.contains("0%") || missingText.contains("100%"), missingText)
     }

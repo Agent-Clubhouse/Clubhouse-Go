@@ -33,7 +33,7 @@ import UIKit
         // can consume one display pixel (1/3pt at 3×); keep the menu/target checks strict.
         let onePixel = 1 / max(UIScreen.main.scale, 1)
         XCTAssertGreaterThanOrEqual(readable + onePixel, 44)
-        XCTAssertGreaterThanOrEqual(menu.frame.height, 44)
+        assertMinimumTarget(menu, "Slash menu")
         let first = app.buttons["companion-slash-compact"]
         assertMinimumTarget(first, "/compact")
         XCTAssertTrue(first.isHittable && pixelContains(menu.frame, first.frame))

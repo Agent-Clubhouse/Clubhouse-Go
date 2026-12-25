@@ -13,8 +13,8 @@ import UIKit
         XCTAssertTrue(navi.waitForExistence(timeout: 15) && echo.exists)
         XCTAssertEqual(navi.label, "Navi")
         XCTAssertEqual(echo.label, "Echo")
-        XCTAssertTrue(navi.isHittable && navi.frame.height >= 44)
-        XCTAssertTrue(echo.isHittable && echo.frame.height >= 44)
+        XCTAssertTrue(navi.isHittable); assertMinimumTarget(navi, "Navi")
+        XCTAssertTrue(echo.isHittable); assertMinimumTarget(echo, "Echo")
         XCTAssertFalse(app.buttons["dispatcher-desktop-switcher"].exists)
         // #529 reverses #444's no-gear rule: Settings stays reachable beside expanded chips.
         let settings = app.buttons["dispatcher-settings"]
@@ -106,6 +106,7 @@ import UIKit
             "--companion-preview-keep-preferences", "--ui-testing-fast"]
         app.launch()
         XCTAssertTrue(app.navigationBars["Clubhouse"].waitForExistence(timeout: 15))
+        XCTAssertTrue(otherAgent.waitForExistence(timeout: 15), "Home lists the agents before the launcher's absence means anything")
         XCTAssertTrue(app.buttons["companion-dispatcher-launch"].waitForNonExistence(timeout: 15))
         // Existing cold-launch mirroring may change the legacy host before that report arrives.
         // Set H after removal: cleared D gives Laptop/Echo, while stale Studio D would give Navi.

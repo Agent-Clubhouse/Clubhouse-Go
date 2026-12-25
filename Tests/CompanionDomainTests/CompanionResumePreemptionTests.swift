@@ -22,14 +22,6 @@ private actor ResumePreparationGate {
 }
 
 @MainActor @Suite(.serialized) struct CompanionResumePreemptionTests {
-    private func wait(_ condition: () async -> Bool) async throws -> Bool {
-        for _ in 0..<400 {
-            if await condition() { return true }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        return false
-    }
-
     @Test func backgroundStartsBeforeUncooperativeResumePreparationReturns() async throws {
         let preparation = ResumePreparationGate()
         defer { Task { await preparation.release() } }
@@ -47,16 +39,13 @@ private actor ResumePreparationGate {
         lifecycle.update(.background)
         await lifecycle.settle()
         lifecycle.update(.active)
-        let preparationIsHeld = try await wait { await preparation.waiting }
-        try #require(preparationIsHeld)
+        try await waitUntil { await preparation.waiting }
         lifecycle.update(.background)
-        let suspendedWhileHeld = try await wait { transitions == [false, true, false] }
-        #expect(suspendedWhileHeld, "Background must start before the held foreground preparation returns")
+        try await waitUntil("the background to start before the held foreground preparation returns") { transitions == [false, true, false] }
         #expect(!resumed)
         await preparation.release()
         await lifecycle.settle()
-        let resumeFinished = try await wait { resumed }
-        #expect(resumeFinished)
+        try await waitUntil { resumed }
         #expect(sawCancellation)
     }
 
@@ -76,16 +65,13 @@ private actor ResumePreparationGate {
         lifecycle.update(.background)
         await lifecycle.settle()
         lifecycle.update(.active)
-        let preparationIsHeld = try await wait { await preparation.waiting }
-        try #require(preparationIsHeld)
+        try await waitUntil { await preparation.waiting }
         lifecycle.update(.background)
-        let disconnectIsHeld = try await wait { await disconnect.waiting }
-        try #require(disconnectIsHeld)
+        try await waitUntil { await disconnect.waiting }
         lifecycle.update(.active)
         #expect(foregrounds == 1, "A fresh foreground cannot overtake the held disconnect")
         await disconnect.release()
-        let freshForegroundStarted = try await wait { foregrounds == 2 }
-        #expect(freshForegroundStarted, "Fresh foreground must not wait for cancelled old preparation")
+        try await waitUntil("a fresh foreground that does not wait for the cancelled preparation") { foregrounds == 2 }
         await lifecycle.settle()
         #expect(await preparation.waiting)
         await preparation.release()
@@ -122,8 +108,7 @@ private actor ResumePreparationGate {
         let registration = AnnexTransportRegistry.Registration(host: try LiveServiceHarness.trustedHost(), alias: "First registration", transport: transport)
         let registering = Task { await service.register(registration, beforeIconWork: { await preparation.hold() }) }
         do {
-            let preparationIsHeld = try await wait { await preparation.waiting }
-            try #require(preparationIsHeld)
+            try await waitUntil { await preparation.waiting }
             #expect(service.registeredHostIDs.isEmpty, "This regression must start before LiveService owns the host")
             await service.suspend()
             if returnToForeground { await service.resume() }
@@ -132,12 +117,10 @@ private actor ResumePreparationGate {
             #expect(service.registeredHostIDs == [LiveServiceHarness.hostID], "An uncancelled first registration must not disappear across lifecycle changes")
             if !returnToForeground {
                 #expect(await transport.connectCount == 0)
-                let registeredOffline = try await wait { store.hosts.first?.connection == .offline }
-                #expect(registeredOffline)
+                try await waitUntil { store.hosts.first?.connection == .offline }
                 await service.resume()
             }
-            let registeredConnected = try await wait { store.hosts.first?.connection == .connected }
-            #expect(registeredConnected)
+            try await waitUntil { store.hosts.first?.connection == .connected }
             #expect(await transport.connectCount == 1)
         } catch {
             registering.cancel()
@@ -167,8 +150,7 @@ private actor ResumePreparationGate {
             return [LiveServiceHarness.hostID]
         }
         try await withHeldResume(h, preparation: preparation) { oldResume in
-            let preparationIsHeld = try await wait { await preparation.waiting }
-            try #require(preparationIsHeld)
+            try await waitUntil { await preparation.waiting }
             oldResume.cancel()
             await h.service.suspend()
             h.service.prepareResume = nil
@@ -191,8 +173,7 @@ private actor ResumePreparationGate {
         await h.service.suspend()
         h.service.prepareResume = { await preparation.hold(); return [] }
         try await withHeldResume(h, preparation: preparation) { oldResume in
-            let preparationIsHeld = try await wait { await preparation.waiting }
-            try #require(preparationIsHeld)
+            try await waitUntil { await preparation.waiting }
             // Even a caller that does not propagate cancellation cannot revive an old lifecycle generation.
             await h.service.suspend()
             h.service.prepareResume = nil
@@ -218,12 +199,10 @@ private actor ResumePreparationGate {
         let newer = AnnexTransportRegistry.Registration(host: host, alias: "Newer admission", transport: fresh)
         let registering = Task { await h.service.register(old, beforeIconWork: { await preparation.hold() }) }
         do {
-            let admissionIsHeld = try await wait { await preparation.waiting }
-            try #require(admissionIsHeld)
+            try await waitUntil { await preparation.waiting }
             #expect(!h.service.hasRegistration(old), "Hold before the old transport is installed")
             await h.service.register(newer)
-            let newerConnected = try await wait { h.host?.connection == .connected && h.host?.name == "Newer admission" }
-            try #require(newerConnected)
+            try await waitUntil { h.host?.connection == .connected && h.host?.name == "Newer admission" }
             #expect(h.service.hasRegistration(newer))
             await preparation.release()
             await registering.value
@@ -257,9 +236,9 @@ private actor ResumePreparationGate {
         #expect(current.transportID == old.transportID)
         let registering = Task { await h.service.register(old, beforeIconWork: { await preparation.hold() }) }
         do {
-            try #require(try await wait { await preparation.waiting })
+            try await waitUntil { await preparation.waiting }
             await h.service.register(current)
-            try #require(try await wait { h.host?.contentPermissionScope == current.contentPermissionScope && h.host?.connection == .connected })
+            try await waitUntil { h.host?.contentPermissionScope == current.contentPermissionScope && h.host?.connection == .connected }
             #expect(h.service.hasRegistration(current))
             #expect(!h.service.hasRegistration(old), "Transport identity alone cannot authorize a stale scope")
             var unproven = current; unproven.contentPermissionScope = nil

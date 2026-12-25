@@ -83,7 +83,8 @@ import Vision
         let shot = XCTAttachment(screenshot: screenshot); shot.name = "Synthetic Home row before tap \(dispatcher.host)"
         shot.lifetime = .keepAlways; add(shot)
         let image = try XCTUnwrap(screenshot.image.cgImage)
-        XCTAssertEqual(CGFloat(image.width) / CGFloat(image.height), app.frame.width / app.frame.height, accuracy: 0.001)
+        let screen = app.frame // Read once: every read asks the app, and there are many recognized lines below.
+        XCTAssertEqual(CGFloat(image.width) / CGFloat(image.height), screen.width / screen.height, accuracy: 0.001)
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = false
@@ -91,9 +92,9 @@ import Vision
         let lines = (request.results ?? []).compactMap { observation -> (String, CGRect)? in
             guard let text = observation.topCandidates(1).first?.string else { return nil }
             let box = observation.boundingBox
-            let rect = CGRect(x: app.frame.minX + box.minX * app.frame.width,
-                              y: app.frame.minY + (1 - box.maxY) * app.frame.height,
-                              width: box.width * app.frame.width, height: box.height * app.frame.height)
+            let rect = CGRect(x: screen.minX + box.minX * screen.width,
+                              y: screen.minY + (1 - box.maxY) * screen.height,
+                              width: box.width * screen.width, height: box.height * screen.height)
             return frame.intersects(rect) ? (text, rect) : nil
         }
         let names = lines.filter { $0.0 == dispatcher.name && frame.contains($0.1) }

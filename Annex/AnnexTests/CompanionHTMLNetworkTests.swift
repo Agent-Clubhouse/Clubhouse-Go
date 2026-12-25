@@ -26,14 +26,6 @@ import Network
         view = nil
     }
 
-    private func eventually(_ predicate: () -> Bool, timeout: TimeInterval = 3) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if predicate() { return true }
-            try? await Task.sleep(for: .milliseconds(25))
-        }
-        return predicate()
-    }
     private func probes(_ trap: CompanionHTMLNetworkTrap) -> String {
         """
         <h1>Synthetic native network probe</h1><script>
@@ -48,7 +40,7 @@ import Network
     }
     /// Isolates the host content rules from CSP. The permissive response policy exists ONLY in this test target.
     /// The positive control uses the same WebKit engine, opaque document and synthetic probes without rules.
-    private func ruleProbe(_ source: String, applyingRules: Bool, servingTimeout: TimeInterval = 15) async throws {
+    private func ruleProbe(_ source: String, applyingRules: Bool) async throws {
         unmountActiveWebView()
         let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { reason in
             XCTFail("Unexpected rule-probe retirement: \(reason)")
@@ -63,10 +55,9 @@ import Network
             let rules = try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: CompanionHTMLPreviewPolicy.rules(documentURL: url))
             view.configuration.userContentController.add(try XCTUnwrap(rules))
         }
-        try await loadRuleProbe(source, url: url, view: view, coordinator: coordinator, servingTimeout: servingTimeout)
+        try await loadRuleProbe(source, url: url, view: view, coordinator: coordinator)
     }
-    private func loadRuleProbe(_ source: String, url: URL, view: WKWebView, coordinator: CompanionHTMLSandbox.Coordinator,
-                               servingTimeout: TimeInterval) async throws {
+    private func loadRuleProbe(_ source: String, url: URL, view: WKWebView, coordinator: CompanionHTMLSandbox.Coordinator) async throws {
         // Match update()'s navigation generation when reusing the fixed positive-control guest.
         // A pending heartbeat from the warm-up document must not retire its replacement document.
         coordinator.generation = UUID()
@@ -79,7 +70,7 @@ import Network
         let loadProbe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator)
         self.loadProbe = loadProbe
         view.load(URLRequest(url: url))
-        try await loadProbe.waitForFinish(timeout: .seconds(servingTimeout))
+        try await loadProbe.waitForFinish()
         let served = coordinator.document.served
         XCTAssertTrue(served, "The admitted document must actually reach WebKit")
         guard served else { throw URLError(.timedOut) }
@@ -132,8 +123,8 @@ import Network
         // Warm this SAME guest with a native-observed loopback fetch before starting the five-route control.
         let positiveBudget: TimeInterval = 15
         let warmupStart = Date()
-        try await ruleProbe("<script>fetch('\(control.http)/warmup').catch(()=>{});</script>", applyingRules: false, servingTimeout: positiveBudget)
-        let warmed = await eventually({ control.snapshot.paths.contains("/warmup") && self.view?.isLoading == false }, timeout: positiveBudget)
+        try await ruleProbe("<script>fetch('\(control.http)/warmup').catch(()=>{});</script>", applyingRules: false)
+        let warmed = await eventually(timeout: .seconds(positiveBudget)) { control.snapshot.paths.contains("/warmup") && self.view?.isLoading == false }
         recordPositiveControl(control, phase: "warmup", elapsed: Date().timeIntervalSince(warmupStart))
         guard warmed else {
             XCTFail("WebKit native warm-up is inconclusive; observed paths: \(control.snapshot.paths.sorted()). No denial claim is allowed.")
@@ -142,9 +133,9 @@ import Network
         let positiveStart = Date()
         let positiveView = try XCTUnwrap(self.view), positiveCoordinator = try XCTUnwrap(self.coordinator)
         let url = URL(string: "\(CompanionHTMLPreviewPolicy.scheme)://\(UUID().uuidString)/document")!
-        try await loadRuleProbe(probes(control), url: url, view: positiveView, coordinator: positiveCoordinator, servingTimeout: positiveBudget)
+        try await loadRuleProbe(probes(control), url: url, view: positiveView, coordinator: positiveCoordinator)
         let expected = Set(["/fetch", "/xhr", "/image", "/font", "/socket"])
-        let reached = await eventually({ Set(control.snapshot.paths).isSuperset(of: expected) }, timeout: positiveBudget)
+        let reached = await eventually(timeout: .seconds(positiveBudget)) { Set(control.snapshot.paths).isSuperset(of: expected) }
         recordPositiveControl(control, phase: "five-route control", elapsed: Date().timeIntervalSince(positiveStart))
         XCTAssertTrue(reached, "WebKit positive control did not reach every native trap; blocking proof is inconclusive. Missing: \(expected.subtracting(control.snapshot.paths).sorted()); observed: \(control.snapshot.paths.sorted())")
         guard reached else { return }

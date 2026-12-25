@@ -88,8 +88,7 @@ import Testing
         }
         for await _ in started.stream { break }
         // Give the independent fast child a turn while the other desktop is suspended.
-        for _ in 0..<100 where screen.readings[hosts[0].id]?.settings == nil { await Task.yield() }
-        #expect(screen.readings[hosts[0].id]?.settings != nil)
+        try await waitUntil { screen.readings[hosts[0].id]?.settings != nil }
         #expect(screen.readings[hosts[1].id] == nil, "Unsupported desktops must not be read")
         finish?.resume(returning: CompanionPreviewService.planLimitsPage)
         await task.value
@@ -101,7 +100,7 @@ import Testing
         #expect(screen.readings["slow"]?.error == nil)
     }
 
-    @Test func pollingStopsOnCancellationAndMissingRefreshDelay() async {
+    @Test func pollingStopsOnCancellationAndMissingRefreshDelay() async throws {
         let screen = CompanionPlanLimitsScreen()
         var reads = 0
         await screen.poll(hostID: "no-ttl") { _ in
@@ -117,7 +116,7 @@ import Testing
                 return CompanionPreviewService.planLimitsPage
             }
         }
-        for _ in 0..<100 where reads < 2 { await Task.yield() }
+        try await waitUntil { reads >= 2 }
         task.cancel()
         await task.value
         #expect(reads == 2)
