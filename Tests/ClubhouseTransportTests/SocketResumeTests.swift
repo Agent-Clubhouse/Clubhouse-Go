@@ -322,6 +322,7 @@ private actor SyncIO: AnnexIO {
         await f.io.set(openings: [[], [SyncIO.snapshot(200)]])
         try await f.drop()
         try await eventually("the second socket") { await f.io.sockets.count == 2 }
+        await f.clock.waitForSleepers(2)
         await f.clock.waitForSleeper(due: .seconds(10)); f.clock.advance(by: .seconds(10))
         try await f.retry()
         _ = try await f.connected()
