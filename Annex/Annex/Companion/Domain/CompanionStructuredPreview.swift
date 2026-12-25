@@ -13,16 +13,31 @@ nonisolated enum CompanionStructuredPreviewError: Error, LocalizedError {
 }
 
 nonisolated struct CompanionCSVPreview: Sendable {
+    enum Delimiter: UInt8, Sendable {
+        case comma = 44
+        case tab = 9
+    }
+
     static let maximumSourceBytes = 512 * 1024
     static let maximumRows = 1000
     static let maximumColumns = 128
     static let maximumCells = 20_000
     let rows: [[String]]
     let limited: Bool
+    let delimiter: Delimiter
+
+    static func delimiter(forExtension ext: String) -> Delimiter? {
+        switch ext.lowercased() {
+        case "csv": .comma
+        case "tsv": .tab
+        default: nil
+        }
+    }
 
     /// RFC 4180 quoting, CRLF and quoted newlines. Cells are literal strings, never spreadsheet formulas.
-    init(_ source: String, checkCancellation: () throws -> Void = {}) throws {
+    init(_ source: String, delimiter: Delimiter = .comma, checkCancellation: () throws -> Void = {}) throws {
         guard source.utf8.count <= Self.maximumSourceBytes else { throw CompanionStructuredPreviewError.limit }
+        let formatName = delimiter == .tab ? "TSV" : "CSV"
         let bytes = Array(source.utf8)
         var rows: [[String]] = [], row: [String] = [], field: [UInt8] = []
         var quoted = false, closedQuote = false, index = 0, cells = 0, limited = false
@@ -40,25 +55,25 @@ nonisolated struct CompanionCSVPreview: Sendable {
                     else { quoted = false; closedQuote = true }
                 } else { field.append(byte) }
             } else if byte == 34 {
-                guard field.isEmpty, !closedQuote else { throw CompanionStructuredPreviewError.malformed("CSV") }
+                guard field.isEmpty, !closedQuote else { throw CompanionStructuredPreviewError.malformed(formatName) }
                 quoted = true
-            } else if byte == 44 {
+            } else if byte == delimiter.rawValue {
                 try finishField()
             } else if byte == 10 || byte == 13 {
                 try finishField(); rows.append(row); row.removeAll(keepingCapacity: true)
                 if byte == 13, index + 1 < bytes.count, bytes[index + 1] == 10 { index += 1 }
                 if rows.count >= Self.maximumRows || cells >= Self.maximumCells { limited = index + 1 < bytes.count; break }
             } else {
-                guard !closedQuote else { throw CompanionStructuredPreviewError.malformed("CSV") }
+                guard !closedQuote else { throw CompanionStructuredPreviewError.malformed(formatName) }
                 field.append(byte)
             }
             index += 1
         }
         if !limited {
-            guard !quoted else { throw CompanionStructuredPreviewError.malformed("CSV") }
+            guard !quoted else { throw CompanionStructuredPreviewError.malformed(formatName) }
             if !field.isEmpty || !row.isEmpty || closedQuote { try finishField(); rows.append(row) }
         }
-        self.rows = rows; self.limited = limited
+        self.rows = rows; self.limited = limited; self.delimiter = delimiter
     }
 }
 
@@ -71,8 +86,10 @@ nonisolated struct CompanionJSONPreview: Sendable {
     static let maximumSourceBytes = 512 * 1024
     static let maximumNodes = 10_000
     static let maximumDepth = 64
+    static let maximumFullExpandNodes = 500
     let root: Node
     let pretty: String
+    let nodeCount: Int
 
     init(_ source: String, checkCancellation: () throws -> Void = {}) throws {
         guard source.utf8.count <= Self.maximumSourceBytes else { throw CompanionStructuredPreviewError.limit }
@@ -122,18 +139,46 @@ nonisolated struct CompanionJSONPreview: Sendable {
             return .init(id: id, label: prefix + text, children: nil)
         }
         root = try node(value, key: nil)
+        nodeCount = count
         pretty = String(decoding: try JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys, .fragmentsAllowed]), as: UTF8.self)
     }
 }
 
 nonisolated enum CompanionSyntaxPreview {
-    enum Kind: Sendable { case string, comment, keyword, number }
-    struct Token: Sendable { var range: NSRange; var kind: Kind }
-    static let extensions: Set<String> = ["swift", "js", "jsx", "ts", "tsx", "py", "rb", "go", "rs", "c", "h", "cpp", "hpp", "cs", "java", "kt", "sh", "bash", "zsh", "json", "yaml", "yml", "toml", "css", "sql"]
-    static func tokens(_ source: String, maximumDuration: Duration = .milliseconds(1500), checkCancellation: () throws -> Void = {}) throws -> [Token] {
+    enum Kind: Sendable, Equatable {
+        case string, comment, keyword, number
+        case diffAddition, diffDeletion, diffHunk, diffMeta
+    }
+    struct Token: Sendable, Equatable { var range: NSRange; var kind: Kind }
+    static let maximumSourceBytes = 512 * 1024
+    static let maximumTokens = 12_000
+    static let extensions: Set<String> = [
+        "swift", "js", "jsx", "ts", "tsx", "py", "rb", "go", "rs", "c", "h", "cpp", "hpp",
+        "cs", "java", "kt", "sh", "bash", "zsh", "json", "yaml", "yml", "toml", "css", "sql",
+        "tsv", "diff", "patch", "xml", "plist", "ini", "env", "graphql", "proto", "log",
+        "scss", "html", "htm", "vue", "svelte", "makefile", "dockerfile"
+    ]
+
+    private static let diffGitPrefix: [UInt16] = Array("diff --git".utf16)
+    private static let indexPrefix: [UInt16] = Array("index ".utf16)
+
+    static func isDiffExtension(_ ext: String) -> Bool {
+        let lower = ext.lowercased()
+        return lower == "diff" || lower == "patch"
+    }
+
+    static func tokens(
+        _ source: String,
+        fileExtension: String = "",
+        maximumDuration: Duration = .milliseconds(1500),
+        checkCancellation: () throws -> Void = {}
+    ) throws -> [Token] {
+        if isDiffExtension(fileExtension) {
+            return try diffTokens(source, maximumDuration: maximumDuration, checkCancellation: checkCancellation)
+        }
         let clock = ContinuousClock() // synchronous time budget; nothing waits
         let deadline = clock.now.advanced(by: maximumDuration)
-        guard source.utf8.count <= 512 * 1024 else { throw CompanionStructuredPreviewError.limit }
+        guard source.utf8.count <= maximumSourceBytes else { throw CompanionStructuredPreviewError.limit }
         let pattern = #""(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|/\*[\s\S]*?\*/|//[^\r\n]*|#[^\r\n]*|--[^\r\n]*|\b(?:class|struct|enum|func|function|let|var|const|if|else|for|while|return|import|from|public|private|static|async|await|try|catch|throw|throws|true|false|null|nil|def|in|switch|case|break|continue|guard|type|interface|export|package|select|SELECT|FROM|WHERE)\b|\b[0-9]+(?:\.[0-9]+)?\b"#
         try checkCancellation()
         guard clock.now < deadline else { return [] }
@@ -150,7 +195,7 @@ nonisolated enum CompanionSyntaxPreview {
                 do { try checkCancellation() } catch { cancelled = error; stop.pointee = true; return }
                 guard clock.now < deadline else { exceededBudget = true; stop.pointee = true; return }
                 guard let match else { return }
-                guard result.count < 12_000 else { stop.pointee = true; return }
+                guard result.count < maximumTokens else { stop.pointee = true; return }
                 let token = text.substring(with: match.range)
                 let kind: Kind = token.hasPrefix("\"") || token.hasPrefix("'") ? .string :
                     token.hasPrefix("/") || token.hasPrefix("#") || token.hasPrefix("--") ? .comment :
@@ -162,5 +207,132 @@ nonisolated enum CompanionSyntaxPreview {
         // A deadline is a presentation downgrade, not a content error. Discard partial colors.
         guard !exceededBudget, clock.now < deadline else { return [] }
         return result
+    }
+
+    private static func diffTokens(
+        _ source: String,
+        maximumDuration: Duration,
+        checkCancellation: () throws -> Void
+    ) throws -> [Token] {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: maximumDuration)
+        guard source.utf8.count <= maximumSourceBytes else { throw CompanionStructuredPreviewError.limit }
+        try checkCancellation()
+        guard clock.now < deadline else { return [] }
+
+        let units = Array(source.utf16)
+        var result: [Token] = []
+        var index = 0
+        var lineIndex = 0
+        while index < units.count {
+            if lineIndex & 63 == 0 {
+                try checkCancellation()
+                guard clock.now < deadline else { return [] }
+            }
+            let lineStart = index
+            while index < units.count, units[index] != 10, units[index] != 13 {
+                index += 1
+            }
+            let lineEnd = index
+            if index < units.count {
+                if units[index] == 13, index + 1 < units.count, units[index + 1] == 10 {
+                    index += 2
+                } else {
+                    index += 1
+                }
+            }
+            lineIndex += 1
+            let length = lineEnd - lineStart
+            guard length > 0 else { continue }
+            if let kind = diffLineKind(units: units, start: lineStart, end: lineEnd) {
+                guard result.count < maximumTokens else { break }
+                result.append(.init(range: NSRange(location: lineStart, length: length), kind: kind))
+            }
+        }
+        guard clock.now < deadline else { return [] }
+        return result
+    }
+
+    private static func diffLineKind(units: [UInt16], start: Int, end: Int) -> Kind? {
+        let length = end - start
+        switch units[start] {
+        case 43: // '+'
+            if length >= 4, units[start + 1] == 43, units[start + 2] == 43,
+               units[start + 3] == 32 || units[start + 3] == 9 {
+                return .diffMeta
+            }
+            return .diffAddition
+        case 45: // '-'
+            if length >= 4, units[start + 1] == 45, units[start + 2] == 45,
+               units[start + 3] == 32 || units[start + 3] == 9 {
+                return .diffMeta
+            }
+            return .diffDeletion
+        case 64: // '@'
+            return length >= 2 && units[start + 1] == 64 ? .diffHunk : nil
+        case 100: // 'd'
+            return hasPrefix(diffGitPrefix, in: units, start: start, end: end) ? .diffMeta : nil
+        case 105: // 'i'
+            return hasPrefix(indexPrefix, in: units, start: start, end: end) ? .diffMeta : nil
+        default:
+            return nil
+        }
+    }
+
+    private static func hasPrefix(_ prefix: [UInt16], in units: [UInt16], start: Int, end: Int) -> Bool {
+        guard end - start >= prefix.count else { return false }
+        for offset in prefix.indices where units[start + offset] != prefix[offset] {
+            return false
+        }
+        return true
+    }
+}
+
+nonisolated enum CompanionSourceFontScale: Sendable {
+    static let defaultScale: Double = 1.0
+    static let minimumScale: Double = 0.75
+    static let maximumScale: Double = 1.75
+    static let step: Double = 0.125
+    static let minimumGutterWidth: Double = 48.0
+
+    static func clamp(_ scale: Double) -> Double {
+        guard scale.isFinite else { return defaultScale }
+        return min(maximumScale, max(minimumScale, scale))
+    }
+
+    static func zoomIn(from scale: Double) -> Double {
+        clamp((scale.isFinite ? scale : defaultScale) + step)
+    }
+
+    static func zoomOut(from scale: Double) -> Double {
+        clamp((scale.isFinite ? scale : defaultScale) - step)
+    }
+
+    static func canZoomIn(from scale: Double) -> Bool {
+        clamp(scale) < maximumScale
+    }
+
+    static func canZoomOut(from scale: Double) -> Bool {
+        clamp(scale) > minimumScale
+    }
+
+    static func fontSize(base: Double, scale: Double) -> Double {
+        let safeBase = (base.isFinite && base > 0) ? base : 16.0
+        return safeBase * clamp(scale)
+    }
+
+    static func gutterFontSize(for codeFontSize: Double) -> Double {
+        let safeSize = (codeFontSize.isFinite && codeFontSize > 0) ? codeFontSize : 16.0
+        return max(10.0, min(22.0, (safeSize * 0.7).rounded()))
+    }
+
+    static func gutterWidth(lineCount: Int, fontSize: Double) -> Double {
+        let digits = max(3, String(max(1, lineCount)).count)
+        let gutterFont = gutterFontSize(for: fontSize)
+        return max(minimumGutterWidth, (Double(digits) * gutterFont * 0.68 + 16.0).rounded(.up))
+    }
+
+    static func percentLabel(for scale: Double) -> String {
+        "\(Int((clamp(scale) * 100.0).rounded()))%"
     }
 }
