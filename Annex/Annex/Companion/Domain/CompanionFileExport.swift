@@ -32,12 +32,8 @@ struct CompanionFileExport: Identifiable, Sendable {
 
     init(content: CompanionContent) throws {
         guard !content.tooLarge, !content.truncated, content.folder == nil, content.kind != "folder",
-              (content.size ?? 0) <= CompanionContent.maximumPreviewBytes,
-              (content.bytes?.count ?? 0) <= CompanionContent.maximumPreviewBytes else {
+              (content.size ?? 0) <= CompanionContent.maximumPreviewBytes else {
             throw CompanionContentError.unavailable("Use a complete file up to 8 MiB to preview, save or share.")
-        }
-        if let data = content.bytes, let size = content.size, size >= 0, data.count != size {
-            throw CompanionContentError.unavailable("The loaded bytes don't match the file size. Open it on your computer.")
         }
 
         switch content.kind {
@@ -68,29 +64,35 @@ struct CompanionFileExport: Identifiable, Sendable {
                 bytes = Data(text.utf8)
                 type = Self.textType(for: ext, mimeType: content.mimeType)
             } else {
-                guard let data = content.bytes, !data.isEmpty else {
+                guard let data = content.bytes, !data.isEmpty, data.count <= CompanionContent.maximumPreviewBytes else {
                     throw CompanionContentError.unavailable("This file's contents aren't available. Open it on your computer.")
                 }
                 bytes = data
                 type = inferred
             }
 
-            // Quick Look uses the URL extension independently of the share type. Never
-            // let an unverified filename or MIME claim opt a payload into an image viewer.
-            if inferred.conforms(to: .image) || inferred == .svg {
-                let candidate = CompanionContent(kind: "image", name: name, bytes: bytes)
-                if let verified = try? CompanionArtifactExport(content: candidate) {
-                    contentType = verified.contentType
-                    filename = Self.safeName(verified.filename)
-                    return
-                }
-            } else if inferred != .pdf || bytes.starts(with: "%PDF-".utf8) {
+            // Quick Look uses the URL extension while Share uses the resolved type.
+            // SVG also conforms to text, so a MIME hint alone can reach this path.
+            let claims = [inferred, type]
+            let claimsImage = claims.contains { $0.conforms(to: .image) || $0 == .svg }
+            let claimsPDF = claims.contains { $0.conforms(to: .pdf) }
+            if claimsImage, let verified = try? CompanionArtifactExport(
+                content: CompanionContent(kind: "image", name: name, bytes: bytes)
+            ) {
+                contentType = verified.contentType
+                filename = Self.safeName(verified.filename)
+            } else if claimsImage || (claimsPDF && !bytes.starts(with: "%PDF-".utf8)) {
+                contentType = .data
+                filename = Self.safeName(name, replacingExtension: "bin")
+            } else {
                 contentType = type
                 filename = name
-                return
             }
-            contentType = .data
-            filename = Self.safeName(name, replacingExtension: "bin")
+        }
+
+        // Compare the declared size with the selected payload, including UTF-8 text.
+        if let size = content.size, size >= 0, bytes.count != size {
+            throw CompanionContentError.unavailable("The loaded bytes don't match the file size. Open it on your computer.")
         }
     }
 

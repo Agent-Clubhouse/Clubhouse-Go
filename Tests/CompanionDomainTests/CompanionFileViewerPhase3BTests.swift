@@ -145,6 +145,30 @@ import UniformTypeIdentifiers
         #expect(image.filename == "notes.png")
     }
 
+    @Test func mimeOnlySVGClaimsCannotPromoteUnverifiedText() throws {
+        for kind in ["other", "text"] {
+            for name in ["README", "test.bin", "test.zip"] {
+                let content = CompanionContent(kind: kind, name: name, mimeType: "image/svg+xml", size: 4, text: "fake")
+                let file = try CompanionFileExport(content: content)
+                #expect(file.contentType == .data)
+                #expect(file.saveContentType == .data)
+                #expect(file.filename == (name == "README" ? "README.bin" : "test.bin"))
+                #expect(file.bytes == Data("fake".utf8))
+            }
+        }
+    }
+
+    @Test func sizeChecksFollowTheSelectedUTF8Payload() throws {
+        let bytes = Data(count: 4)
+        expectUnavailable(.init(kind: "text", name: "a.txt", size: 4, bytes: bytes, text: "unrelated text"))
+        let text = try CompanionFileExport(content: .init(kind: "text", name: "a.txt", size: 5, bytes: bytes, text: "exact"))
+        #expect(text.bytes == Data("exact".utf8))
+        expectUnavailable(.init(kind: "other", name: "backup.zip", size: 6000, text: "tiny"))
+        expectUnavailable(.init(kind: "text", name: "a.txt", size: 1, text: "é"))
+        let unicode = try CompanionFileExport(content: .init(kind: "text", name: "a.txt", size: 2, text: "é"))
+        #expect(unicode.bytes == Data("é".utf8))
+    }
+
     @Test func declaredSizeAndKindDetermineWhichPayloadCanBeExported() throws {
         let bytes = Data([0, 255, 2])
         for size in [0, 2, 4] {
