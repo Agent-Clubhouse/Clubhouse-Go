@@ -27,25 +27,16 @@ public actor AnnexDetailedPerformanceLog {
         return (0..<Self.segments).contains { FileManager.default.fileExists(atPath: file($0).path) }
     }
     private func file(_ index: Int) -> URL { directory.appendingPathComponent("timeline-\(index).bin") }
-    private func protect(_ url: URL) throws {
-        #if os(iOS)
-        try FileManager.default.setAttributes([.protectionKey: AnnexPerformanceFilePolicy.protectionClass], ofItemAtPath: url.path)
-        #endif
-    }
     private func prepare() throws {
-        try AnnexPerformanceFilePolicy.checkIOThread()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        var values = URLResourceValues(); values.isExcludedFromBackup = true
-        var url = directory; try url.setResourceValues(values); try protect(directory)
-        for index in 0..<Self.segments where FileManager.default.fileExists(atPath: file(index).path) { try protect(file(index)) }
+        try AnnexPerformanceFilePolicy.prepareDirectory(directory)
+        for index in 0..<Self.segments where FileManager.default.fileExists(atPath: file(index).path) { try AnnexPerformanceFilePolicy.protect(file(index)) }
         let exported = directory.appendingPathComponent(Self.exportFilename)
         if !cleanedOrphans {
-            if FileManager.default.fileExists(atPath: exported.path) { try FileManager.default.removeItem(at: exported) }
-            let old = directory.appendingPathComponent("export.tmp")
-            if FileManager.default.fileExists(atPath: old.path) { try FileManager.default.removeItem(at: old) }
+            try AnnexPerformanceFilePolicy.removeIfExists(exported)
+            try AnnexPerformanceFilePolicy.removeIfExists(directory.appendingPathComponent("export.tmp"))
             cleanedOrphans = true
         }
-        if FileManager.default.fileExists(atPath: exported.path) { try protect(exported) }
+        if FileManager.default.fileExists(atPath: exported.path) { try AnnexPerformanceFilePolicy.protect(exported) }
         guard !loaded else { return }
         for index in 0..<Self.segments {
             let last = try frames(file(index)).last
@@ -135,13 +126,13 @@ public actor AnnexDetailedPerformanceLog {
             if size + chunk.count > Self.segmentBytes || chunkCount >= AnnexDiagnosticsChunkCodec.maximumSegmentChunks {
                 segment = (segment + 1) % Self.segments
                 try chunk.write(to: file(segment), options: AnnexPerformanceFilePolicy.writingOptions)
-                try protect(file(segment)); size = chunk.count; chunkCount = 1
+                try AnnexPerformanceFilePolicy.protect(file(segment)); size = chunk.count; chunkCount = 1
             } else if FileManager.default.fileExists(atPath: file(segment).path) {
                 let handle = try FileHandle(forWritingTo: file(segment)); defer { try? handle.close() }
                 try handle.seekToEnd(); try handle.write(contentsOf: chunk); size += chunk.count; chunkCount += 1
             } else {
                 try chunk.write(to: file(segment), options: AnnexPerformanceFilePolicy.writingOptions)
-                try protect(file(segment)); size = chunk.count; chunkCount = 1
+                try AnnexPerformanceFilePolicy.protect(file(segment)); size = chunk.count; chunkCount = 1
             }
             sequence = last
         } catch { loaded = false; throw error }
@@ -155,8 +146,7 @@ public actor AnnexDetailedPerformanceLog {
     public func release(_ lease: UUID) throws {
         try AnnexPerformanceFilePolicy.checkIOThread()
         guard exportLease == lease else { return }
-        let url = directory.appendingPathComponent(Self.exportFilename)
-        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        try AnnexPerformanceFilePolicy.removeIfExists(directory.appendingPathComponent(Self.exportFilename))
         exportLease = nil
     }
     /// One leased temporary artifact, no retained export/replacement pair. Both
@@ -218,19 +208,15 @@ public actor AnnexDetailedPerformanceLog {
         try AnnexPerformanceFilePolicy.checkIOThread()
         guard !cleanedOrphans else { return }
         for name in [Self.exportFilename, "export.tmp"] {
-            let url = directory.appendingPathComponent(name)
-            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+            try AnnexPerformanceFilePolicy.removeIfExists(directory.appendingPathComponent(name))
         }
         cleanedOrphans = true
     }
     public func clear() throws {
         try AnnexPerformanceFilePolicy.checkIOThread()
         epoch &+= 1; exportLease = nil
-        for index in 0..<Self.segments where FileManager.default.fileExists(atPath: file(index).path) { try FileManager.default.removeItem(at: file(index)) }
-        let exported = directory.appendingPathComponent(Self.exportFilename)
-        if FileManager.default.fileExists(atPath: exported.path) { try FileManager.default.removeItem(at: exported) }
-        let replacement = directory.appendingPathComponent("export.tmp")
-        if FileManager.default.fileExists(atPath: replacement.path) { try FileManager.default.removeItem(at: replacement) }
+        for index in 0..<Self.segments { try AnnexPerformanceFilePolicy.removeIfExists(file(index)) }
+        for name in [Self.exportFilename, "export.tmp"] { try AnnexPerformanceFilePolicy.removeIfExists(directory.appendingPathComponent(name)) }
         if FileManager.default.fileExists(atPath: directory.path) { try AnnexDiagnosticsBaseStorage.synchronizeDirectory(directory) }
         sequence = 0; segment = 0; size = 0; chunkCount = 0; loaded = false
     }

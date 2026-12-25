@@ -20,7 +20,6 @@ struct CompanionDesktopChips: View {
     let hosts: [CompanionHost]
     @Binding var selection: CompanionDesktopSelection
     var onSelect: () -> Void
-    @Environment(\.companionPalette) private var palette
     @Environment(\.companionTelemetryScreen) private var screen
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -84,12 +83,7 @@ struct CompanionDesktopChips: View {
                     .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? 280 : 240)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(Color(selected ? palette.onTint : palette.label))
-            .padding(.horizontal, 14).padding(.vertical, 8)
-            .frame(minHeight: 44)
-            .background(Color(selected ? palette.tint : palette.card), in: Capsule())
-            .contentShape(Capsule())
+            .companionChip(selected: selected)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)

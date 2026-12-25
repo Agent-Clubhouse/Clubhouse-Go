@@ -15,10 +15,12 @@ nonisolated final class AnnexWebSocketOwnerLease: @unchecked Sendable {
 }
 
 nonisolated extension AnnexEndpoint {
-    /// Whether an authentication challenge comes from exactly this host and port.
-    func matches(_ space: URLProtectionSpace) -> Bool {
-        space.host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]")) == host && space.port == Int(port)
+    /// Whether a host and port match exactly this endpoint.
+    func matches(host rawHost: String?, port rawPort: Int?) -> Bool {
+        rawHost?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]")) == host && rawPort == Int(port)
     }
+    /// Whether an authentication challenge comes from exactly this host and port.
+    func matches(_ space: URLProtectionSpace) -> Bool { matches(host: space.host, port: space.port) }
 }
 
 /// Pinned leaf certificate plus exact endpoint; TLS interception, DNS changes
@@ -78,12 +80,13 @@ nonisolated final class AnnexPinnedSessionDelegate: NSObject, URLSessionTaskDele
     private func authenticate(_ challenge: URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?) {
         let trace = telemetry.begin(.tls, parent: diagnostic)
         defer { trace.end() }
+        func reject(_ failure: AnnexDiagnosticFailure, recordFailure: Bool = true) -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+            if recordFailure { connectionFailure.record(.rejected) }
+            trace.fail(failure)
+            return (.cancelAuthenticationChallenge, nil)
+        }
         if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodClientCertificate {
-            guard host.endpoint.matches(challenge.protectionSpace), let clientIdentity else {
-                connectionFailure.record(.rejected)
-                trace.fail(.authentication)
-                return (.cancelAuthenticationChallenge, nil)
-            }
+            guard host.endpoint.matches(challenge.protectionSpace), let clientIdentity else { return reject(.authentication) }
             trace.event(.authenticated)
             return (.useCredential, URLCredential(identity: clientIdentity.securityIdentity, certificates: nil, persistence: .none))
         }
@@ -91,15 +94,8 @@ nonisolated final class AnnexPinnedSessionDelegate: NSObject, URLSessionTaskDele
               host.endpoint.matches(challenge.protectionSpace),
               let trust = challenge.protectionSpace.serverTrust,
               let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
-              let leaf = chain.first else {
-            connectionFailure.record(.rejected)
-            trace.fail(.trust)
-            return (.cancelAuthenticationChallenge, nil)
-        }
-        guard acceptsServerCertificate(SecCertificateCopyData(leaf) as Data) else {
-            trace.fail(.trust)
-            return (.cancelAuthenticationChallenge, nil)
-        }
+              let leaf = chain.first else { return reject(.trust) }
+        guard acceptsServerCertificate(SecCertificateCopyData(leaf) as Data) else { return reject(.trust, recordFailure: false) }
         trace.event(.authenticated)
         return (.useCredential, URLCredential(trust: trust))
     }
@@ -145,14 +141,14 @@ nonisolated public final class PinnedAnnexIO: AnnexIO, Sendable {
         let config = Self.configuration()
         session = URLSession(configuration: config, delegate: AnnexPinnedSessionDelegate(host: host, clientIdentity: clientIdentity, telemetry: telemetry), delegateQueue: nil)
     }
-    static func configuration(resourceTimeout: TimeInterval = 60) -> URLSessionConfiguration {
+    static func configuration(requestTimeout: TimeInterval = 30, resourceTimeout: TimeInterval = 60) -> URLSessionConfiguration {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.httpCookieStorage = nil
         config.httpShouldSetCookies = false
         config.urlCredentialStorage = nil
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForRequest = requestTimeout
         config.timeoutIntervalForResource = resourceTimeout
         config.tlsMinimumSupportedProtocolVersion = .TLSv12
         return config
@@ -160,15 +156,19 @@ nonisolated public final class PinnedAnnexIO: AnnexIO, Sendable {
     /// Active socket leases defer this invalidation until native task completion.
     deinit { session.invalidateAndCancel() }
     private func validate(_ request: URLRequest, scheme: String) throws {
-        guard let url = request.url, url.scheme == scheme,
-              url.host?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]")) == host.endpoint.host,
-              url.port == Int(host.endpoint.port), url.user == nil, url.password == nil else {
+        guard let url = request.url, url.scheme == scheme, host.endpoint.matches(host: url.host, port: url.port),
+              url.user == nil, url.password == nil else {
             throw AnnexTransportError.invalidEndpoint
         }
     }
-    public func perform(_ request: URLRequest) async throws -> AnnexHTTPResponse {
-        try await perform(request, maximumBytes: maximumResponseBytes)
+    private func prepareRequest(_ request: URLRequest, scheme: String) throws -> URLRequest {
+        try validate(request, scheme: scheme)
+        var request = request
+        // Pairing has local spans only; authenticated API traffic carries context.
+        telemetry.inject(into: &request, span: request.value(forHTTPHeaderField: "Authorization") == nil ? nil : AnnexTelemetry.current)
+        return request
     }
+    public func perform(_ request: URLRequest) async throws -> AnnexHTTPResponse { try await perform(request, maximumBytes: maximumResponseBytes) }
     public func perform(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse {
         try await performBounded(request, limit: min(maximumResponseBytes, max(1, maximumBytes)))
     }
@@ -181,10 +181,7 @@ nonisolated public final class PinnedAnnexIO: AnnexIO, Sendable {
     private func performBounded(_ request: URLRequest, limit: Int, fullEvent: Bool = false) async throws -> AnnexHTTPResponse {
         let operationDiagnostic = AnnexTelemetry.current
         return try await telemetry.measure(.http) {
-            try validate(request, scheme: "https")
-            var request = request
-            // Pairing has local spans only; authenticated API traffic carries context.
-            telemetry.inject(into: &request, span: request.value(forHTTPHeaderField: "Authorization") == nil ? nil : AnnexTelemetry.current)
+            var request = try prepareRequest(request, scheme: "https")
             let diagnostic = AnnexTelemetry.current
             // Body size, not on-the-wire bytes: a GET records zero even when sent.
             diagnostic?.number(.requestBytes, Double(request.httpBody?.count ?? 0))
@@ -193,10 +190,8 @@ nonisolated public final class PinnedAnnexIO: AnnexIO, Sendable {
                 let download = AnnexPinnedDownload(trust: delegate, maximumBytes: limit)
                 let (body, http): (Data, HTTPURLResponse)
                 if fullEvent {
-                    let configuration = Self.configuration(resourceTimeout: 300)
-                    configuration.timeoutIntervalForRequest = 300
                     request.timeoutInterval = 300
-                    let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+                    let session = URLSession(configuration: Self.configuration(requestTimeout: 300, resourceTimeout: 300), delegate: delegate, delegateQueue: nil)
                     defer { session.invalidateAndCancel() }
                     (body, http) = try await download.perform(request, in: session)
                 } else {
@@ -229,16 +224,13 @@ nonisolated public final class PinnedAnnexIO: AnnexIO, Sendable {
     /// native close or task completion. Callers must close their sockets when unpairing.
     public func openWebSocket(_ request: URLRequest) async throws -> any AnnexWebSocket {
         return try await telemetry.measure(.websocket) {
-            try validate(request, scheme: "wss")
-            var request = request
-            telemetry.inject(into: &request, span: request.value(forHTTPHeaderField: "Authorization") == nil ? nil : AnnexTelemetry.current)
+            let request = try prepareRequest(request, scheme: "wss")
             let task = session.webSocketTask(with: request)
             let delegate = AnnexPinnedSessionDelegate(host: host, clientIdentity: clientIdentity, diagnostic: AnnexTelemetry.current, telemetry: telemetry, socketOwner: AnnexWebSocketOwnerLease(self))
             task.delegate = delegate
             task.maximumMessageSize = maximumResponseBytes
             task.resume()
             return URLSessionAnnexWebSocket(task: task, delegate: delegate, telemetry: telemetry, clock: clock)
-
         }
     }
 }

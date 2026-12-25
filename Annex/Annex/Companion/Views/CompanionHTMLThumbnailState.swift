@@ -20,8 +20,7 @@ struct CompanionHTMLThumbnailState {
     static func rawKey(_ key: String) -> String { CompanionRawPath(key).hexKey }
     private var scope: AnyHashable?
     private var generation = UUID()
-    private var results: [String: Result] = [:]
-    private var order: [String] = []
+    private var results = CompanionBoundedLRU<String, Result>(capacity: 24)
     private var pending: [String: Operation] = [:]
     private(set) var revision = 0
     private(set) var resetRevision = 0
@@ -36,20 +35,14 @@ struct CompanionHTMLThumbnailState {
         scope = next; reset()
     }
     mutating func reset() {
-        generation = UUID(); results.removeAll(); order.removeAll(); pending.removeAll()
+        generation = UUID(); results.removeAll(); pending.removeAll()
         keyRevisions.removeAll(); resetRevision += 1; revision += 1
     }
-    mutating func cached(_ key: String) -> Result? {
-        let key = Self.rawKey(key)
-        guard let result = results[key] else { return nil }
-        order.removeAll { $0 == key }; order.append(key)
-        return result
-    }
+    mutating func cached(_ key: String) -> Result? { results.value(for: Self.rawKey(key)) }
     /// Non-mutating lookup of an already-rendered thumbnail snapshot so a promoted settled chip
     /// seeds its first frame synchronously without flashing back to a 48 pt icon (Refs #1313).
     func cachedSnapshot(for key: String) -> Data? {
-        let key = Self.rawKey(key)
-        guard let result = results[key], result.status == .rendered else { return nil }
+        guard let result = results.peek(Self.rawKey(key)), result.status == .rendered else { return nil }
         return result.snapshot
     }
     mutating func begin(_ key: String) -> Operation? {
@@ -69,9 +62,7 @@ struct CompanionHTMLThumbnailState {
     @discardableResult mutating func finish(_ operation: Operation, result: Result) -> Bool {
         guard owns(operation) else { return false }
         pending.removeValue(forKey: operation.key)
-        order.removeAll { $0 == operation.key }; order.append(operation.key)
-        while order.count > 24 { results.removeValue(forKey: order.removeFirst()) }
-        results[operation.key] = result
+        results.set(result, for: operation.key)
         return true
     }
     mutating func invalidate(_ keys: [String]) {
@@ -84,14 +75,13 @@ struct CompanionHTMLThumbnailState {
             return
         }
         let keySet = Set(keys.map(Self.rawKey))
+        results.removeValues(forKeys: keySet)
         for key in keySet {
-            results.removeValue(forKey: key)
             // Release only invalidated keys' leases so unrelated settled HTML chips keep running
             // uninterrupted while live-tail chips observing global `revision` still reconcile safely.
             pending.removeValue(forKey: key)
             keyRevisions[key, default: 0] += 1
         }
-        order.removeAll { keySet.contains($0) }
         revision += 1
     }
 }

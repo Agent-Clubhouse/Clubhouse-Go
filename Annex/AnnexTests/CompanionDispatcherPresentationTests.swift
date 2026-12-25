@@ -1,4 +1,5 @@
 import ClubhouseTransport
+import AnnexTestSupport
 import XCTest
 import SwiftUI
 @testable import ClubhouseGo

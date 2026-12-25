@@ -6,15 +6,12 @@ struct CompanionPlanLimitsLink: View {
     var settingsRows = false
     var body: some View {
         if !store.hosts.isEmpty {
+            let row = NavigationLink { CompanionPlanLimitsView(store: store) } label: {
+                if settingsRows { CompanionSettingsRowLabel("Plan limits", symbol: "chart.bar", tone: .success) }
+                else { Label("Plan limits", systemImage: "chart.bar") }
+            }.accessibilityIdentifier("settings-plan-limits")
             if settingsRows { row } else { Section { row } }
         }
-    }
-    private var row: some View {
-        NavigationLink { CompanionPlanLimitsView(store: store) } label: {
-            if settingsRows {
-                CompanionSettingsRowLabel("Plan limits", symbol: "chart.bar", tone: .success)
-            } else { Label("Plan limits", systemImage: "chart.bar") }
-        }.accessibilityIdentifier("settings-plan-limits")
     }
 }
 
@@ -83,9 +80,7 @@ struct CompanionPlanLimitsView: View {
             let period = days
             await withTaskGroup(of: Void.self) { tasks in
                 for group in groups where group.host.connection.canOperate {
-                    tasks.addTask { @MainActor in
-                        await poll(group, days: period)
-                    }
+                    tasks.addTask { @MainActor in await poll(group, days: period) }
                 }
             }
         }
@@ -96,9 +91,7 @@ struct CompanionPlanLimitsView: View {
             await withTaskGroup(of: Void.self) { tasks in
                 for group in groups {
                     if group.host.connection.canOperate {
-                        tasks.addTask { @MainActor in
-                            await load(group, days: period, refreshQuota: true)
-                        }
+                        tasks.addTask { @MainActor in await load(group, days: period, refreshQuota: true) }
                     } else if group.canRetryConnection {
                         // Returns once the attempt has started; its brief Connecting state shows in the section.
                         // Its own task: closing this screen cancels the refresh, never a reconnect under way.
@@ -145,12 +138,9 @@ struct CompanionPlanLimitsView: View {
     private func poll(_ group: CompanionPlanLimitsGroup, days period: Int) async {
         await load(group, days: period, refreshQuota: false)
         while !Task.isCancelled, days == period, let reading = usageByHost[group.id] {
-            let delay: Double?
-            if reading.usesLegacyLimits {
-                delay = screen.readings[group.id]?.settings?.nextRefreshDelay
-            } else {
-                delay = CompanionHelperQuota.nextRefreshDelay(reading.summary?.providers.compactMap(\.quota) ?? [])
-            }
+            let delay = reading.usesLegacyLimits
+                ? screen.readings[group.id]?.settings?.nextRefreshDelay
+                : CompanionHelperQuota.nextRefreshDelay(reading.summary?.providers.compactMap(\.quota) ?? [])
             guard let delay else { return }
             do { try await AnnexClock.live.sleep(.seconds(delay)) } catch { return }
             if reading.usesLegacyLimits && usageByHost[group.id]?.usesLegacyLimits == true {
@@ -292,17 +282,15 @@ private struct CompanionUsageMachine: View {
 
     private var attribution: some View {
         Section(activeProvider.map { "By role · \($0.name)" } ?? "By role · All providers") {
-            if let provider = activeProvider {
-                if let roles = provider.roles {
-                    if roles.isEmpty { Text("No role-attributed turns logged for \(provider.name) in this period.").foregroundStyle(.secondary) }
-                    ForEach(roles) { row in roleRow(row) }
-                } else {
-                    Text("Provider-specific role attribution is unavailable. Global role totals are in Summary.")
-                        .foregroundStyle(.secondary)
-                }
+            if let provider = activeProvider, provider.roles == nil {
+                Text("Provider-specific role attribution is unavailable. Global role totals are in Summary.").foregroundStyle(.secondary)
             } else {
-                if summary.roles.isEmpty { Text("No role-attributed turns logged in this period.").foregroundStyle(.secondary) }
-                ForEach(summary.roles) { row in roleRow(row) }
+                let roles = activeProvider?.roles ?? summary.roles
+                if roles.isEmpty {
+                    Text(activeProvider.map { "No role-attributed turns logged for \($0.name) in this period." }
+                         ?? "No role-attributed turns logged in this period.").foregroundStyle(.secondary)
+                }
+                ForEach(roles) { roleRow($0) }
             }
         }
     }

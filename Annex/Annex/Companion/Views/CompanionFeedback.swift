@@ -178,18 +178,9 @@ private struct CompanionFeedbackOptions: View {
                 }
             }
             Section("Feedback shortcuts") {
-                Toggle("Shake to open feedback", isOn: Binding(get: { shakeEnabled }, set: { value in
-                    if value != shakeEnabled { CompanionUIActions.record(.toggleShakeFeedback, on: .settings) }
-                    shakeEnabled = value
-                }))
-                Toggle("Attach a screenshot when you shake", isOn: Binding(get: { shakeAttachesScreenshot }, set: { value in
-                    if value != shakeAttachesScreenshot { CompanionUIActions.record(.toggleShakeScreenshot, on: .settings) }
-                    shakeAttachesScreenshot = value
-                })).disabled(!shakeEnabled)
-                Toggle("Offer feedback when you take a screenshot", isOn: Binding(get: { screenshotOffersFeedback }, set: { value in
-                    if value != screenshotOffersFeedback { CompanionUIActions.record(.toggleScreenshotFeedback, on: .settings) }
-                    screenshotOffersFeedback = value
-                }))
+                recordedToggle("Shake to open feedback", $shakeEnabled, .toggleShakeFeedback)
+                recordedToggle("Attach a screenshot when you shake", $shakeAttachesScreenshot, .toggleShakeScreenshot).disabled(!shakeEnabled)
+                recordedToggle("Offer feedback when you take a screenshot", $screenshotOffersFeedback, .toggleScreenshotFeedback)
                 if let model, model.status != nil, model.status?.canSubmit != true {
                     Text("Shake needs feedback enrollment. Redeem an invitation in Invitation & enrollment first; until then a shake explains this instead of opening the form.")
                         .font(.caption).foregroundStyle(.orange).accessibilityIdentifier("shake-enrollment-required")
@@ -198,6 +189,12 @@ private struct CompanionFeedbackOptions: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
+    }
+    private func recordedToggle(_ title: String, _ value: Binding<Bool>, _ control: AnnexUIAction.Control) -> some View {
+        Toggle(title, isOn: Binding(get: { value.wrappedValue }, set: {
+            if $0 != value.wrappedValue { CompanionUIActions.record(control, on: .settings) }
+            value.wrappedValue = $0
+        }))
     }
 }
 

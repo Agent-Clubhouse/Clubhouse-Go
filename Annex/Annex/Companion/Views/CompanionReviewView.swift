@@ -152,26 +152,15 @@ private struct CompanionReviewFilterChip: View {
     @Environment(\.companionPalette) private var palette
     var body: some View {
         Button { isOn.toggle() } label: {
-            Label(title, systemImage: "checkmark")
-                .labelStyle(CompanionReviewChipLabelStyle(showsIcon: isOn))
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(isOn ? Color(palette.onTint) : Color(palette.label))
-                .padding(.horizontal, 12).padding(.vertical, 6)
-                .background(isOn ? Color(palette.tint) : Color(palette.fill), in: Capsule())
+            HStack(spacing: 4) {
+                if isOn { Image(systemName: "checkmark").font(.caption.weight(.bold)).accessibilityHidden(true) }
+                Text(title)
+            }
+            .companionChip(selected: isOn, ground: palette.fill)
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isOn ? .isSelected : [])
         .accessibilityValue(isOn ? "On" : "Off")
-    }
-}
-
-private struct CompanionReviewChipLabelStyle: LabelStyle {
-    var showsIcon: Bool
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 4) {
-            if showsIcon { configuration.icon.font(.caption.weight(.bold)) }
-            configuration.title
-        }
     }
 }
 

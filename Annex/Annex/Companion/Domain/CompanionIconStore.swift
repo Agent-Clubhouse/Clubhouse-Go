@@ -287,10 +287,7 @@ actor CompanionIconStore {
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int,
               width > 0, height > 0, width <= 16384, height <= 16384, width <= limits.inputPixels / height,
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceShouldCacheImmediately: true, kCGImageSourceThumbnailMaxPixelSize: pixels
-              ] as CFDictionary) else { return nil }
+              let image = CompanionImageProcessor.thumbnail(source, maxPixelSize: pixels) else { return nil }
         return .init(cgImage: image)
     }
     private func prepare() {

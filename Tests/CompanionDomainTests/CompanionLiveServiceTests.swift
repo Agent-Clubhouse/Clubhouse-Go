@@ -1,4 +1,5 @@
 import Foundation
+import AnnexTestSupport
 import Testing
 @testable import ClubhouseTransport
 @testable import CompanionDomain

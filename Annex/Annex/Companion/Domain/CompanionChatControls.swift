@@ -99,11 +99,13 @@ nonisolated struct CompanionChatContext: Sendable, Equatable {
     var reservedTokens: Int?
     var note: String?
 
-    var summary: String {
+    var detailLines: [String] {
         [effectiveTokens.map { "Effective context: \($0.formatted()) tokens" },
          compactAtTokens.map { "Auto-compaction at: \($0.formatted()) tokens" },
-         reservedTokens.map { "Reserved: \($0.formatted()) tokens" }].compactMap { $0 }.joined(separator: " · ")
+         reservedTokens.map { "Reserved: \($0.formatted()) tokens" }].compactMap { $0 }
     }
+
+    var summary: String { detailLines.joined(separator: " · ") }
 }
 
 /// A live session's model, effort and level, and what the phone may switch them to.

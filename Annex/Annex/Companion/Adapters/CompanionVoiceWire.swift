@@ -60,23 +60,25 @@ nonisolated enum CompanionVoiceWire {
 
     // MARK: Responses
 
-    static func session(from response: AnnexHTTPResponse) throws -> CompanionVoiceSession {
+    private static func decodedAnswer(from response: AnnexHTTPResponse) throws -> (body: AnnexJSON, answer: String) {
         guard (200...299).contains(response.status) else { throw failure(from: response) }
         guard let body = try? JSONDecoder().decode(AnnexJSON.self, from: response.data),
-              let id = first(body, ["sessionId", "sessionID", "session_id", "id"])?.string, !id.isEmpty, id.utf8.count <= 256,
               let answer = first(body, ["answerSdp", "answerSDP", "answer_sdp", "answer", "sdp"]).flatMap(sdp), !answer.isEmpty else {
+            throw CompanionVoiceFailure.unknown(code: "malformed_response")
+        }
+        return (body, answer)
+    }
+
+    static func session(from response: AnnexHTTPResponse) throws -> CompanionVoiceSession {
+        let (body, answer) = try decodedAnswer(from: response)
+        guard let id = first(body, ["sessionId", "sessionID", "session_id", "id"])?.string, !id.isEmpty, id.utf8.count <= 256 else {
             throw CompanionVoiceFailure.unknown(code: "malformed_response")
         }
         return .init(sessionID: id, answerSDP: answer, expiresAt: first(body, ["expiresAt", "expires_at", "expiry"]).flatMap(date))
     }
 
     static func answer(from response: AnnexHTTPResponse) throws -> String {
-        guard (200...299).contains(response.status) else { throw failure(from: response) }
-        guard let body = try? JSONDecoder().decode(AnnexJSON.self, from: response.data),
-              let answer = first(body, ["answerSdp", "answerSDP", "answer_sdp", "answer", "sdp"]).flatMap(sdp), !answer.isEmpty else {
-            throw CompanionVoiceFailure.unknown(code: "malformed_response")
-        }
-        return answer
+        try decodedAnswer(from: response).answer
     }
 
     /// `GET voice/catalog` (#1061): callable only for HTTP 200 with `availability.voice.enabled === true`, this
@@ -114,7 +116,7 @@ nonisolated enum CompanionVoiceWire {
         let body = try? JSONDecoder().decode(AnnexJSON.self, from: response.data)
         let raw = body?["error"]?.string ?? body?["error"]?["code"]?.string ?? body?["code"]?.string
         let code = raw.flatMap { $0.count <= 80 && $0.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == ".") }) ? $0 : nil }
-        let message = displayMessage(body?["message"]?.string ?? body?["error"]?["message"]?.string)
+        let message = boundedDisplayText(body?["message"]?.string ?? body?["error"]?["message"]?.string)
         if response.status == 409, code == "provider_unsupported_for_paired_calls" {
             return .hostRefusal(code: code, message: message ?? providerUnsupportedMessage)
         }
@@ -129,14 +131,12 @@ nonisolated enum CompanionVoiceWire {
     }
 
     /// Host wording is plain display text, never markup. Bound the text before it enters UI state.
-    private static func displayMessage(_ raw: String?) -> String? {
+    static func boundedDisplayText(_ raw: String?, limit: Int = 200) -> String? {
         guard let raw else { return nil }
-        let flattened = raw.unicodeScalars.map {
-            CharacterSet.controlCharacters.contains($0) ? " " : String($0)
-        }.joined()
+        let flattened = raw.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) ? " " : String($0) }.joined()
         let text = flattened.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         guard !text.isEmpty else { return nil }
-        return text.count > 200 ? String(text.prefix(199)) + "…" : text
+        return text.count > limit ? String(text.prefix(limit - 1)) + "…" : text
     }
 
     static func failure(code: String, retryAfter: Int?) -> CompanionVoiceFailure? {

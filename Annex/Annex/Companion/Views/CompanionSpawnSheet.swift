@@ -159,10 +159,7 @@ struct CompanionSpawnSheet: View {
                         Text("Leave these blank to use the project's default CLI and model.")
                             .font(.caption).foregroundStyle(Color(palette.secondaryLabel))
                     }
-                    if let host = selectedHost, !host.connection.canOperate {
-                        Label("\(host.connectionSentence()). Retry before starting an agent.", systemImage: "wifi.exclamationmark")
-                            .font(.subheadline).foregroundStyle(Color(palette.warning))
-                    }
+                    if let host = selectedHost, !host.connection.canOperate { offlineWarning(host, before: "starting") }
                     CompanionNoticeLabel.at(.spawn, in: store, style: .sheetError)
                     if let request = store.uncertainSpawnRequest { uncertain(request) }
                     startButton
@@ -300,19 +297,30 @@ struct CompanionSpawnSheet: View {
         .keyboardShortcut(.return, modifiers: .command)
     }
 
-    private func uncertain(_ request: CompanionSpawnRequest) -> some View {
+    private func offlineWarning(_ host: CompanionHost, before action: String) -> some View {
+        Label("\(host.connectionSentence()). Retry before \(action) an agent.", systemImage: "wifi.exclamationmark")
+            .font(.subheadline).foregroundStyle(Color(palette.warning))
+    }
+
+    private func uncertainCard<Actions: View>(title: String, message: String, detail: String? = nil,
+                                              @ViewBuilder actions: () -> Actions) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("We couldn't confirm the agent started", systemImage: "exclamationmark.triangle").font(.headline)
-                .foregroundStyle(Color(palette.warning))
-            Text("Your computer may already have started it. Check before trying again, so you don't get two.").font(.subheadline)
-            Text(request.prompt).font(.subheadline).foregroundStyle(Color(palette.secondaryLabel))
-            HStack {
-                Button("Check previous request") { Task { if await store.checkSpawnOutcome() { dismiss() } } }
-                    .disabled(store.spawnInProgress)
-                Button("View agents") { dismiss() }
-                Button("I've checked the agents") { confirmReviewedSpawn = true }
-            }
-            .buttonStyle(.bordered).buttonBorderShape(.capsule).font(.subheadline)
+            Label(title, systemImage: "exclamationmark.triangle").font(.headline).foregroundStyle(Color(palette.warning))
+            Text(message).font(.subheadline)
+            if let detail { Text(detail).font(.subheadline).foregroundStyle(Color(palette.secondaryLabel)) }
+            HStack { actions() }
+                .buttonStyle(.bordered).buttonBorderShape(.capsule).font(.subheadline)
+        }
+    }
+
+    private func uncertain(_ request: CompanionSpawnRequest) -> some View {
+        uncertainCard(title: "We couldn't confirm the agent started",
+                      message: "Your computer may already have started it. Check before trying again, so you don't get two.",
+                      detail: request.prompt) {
+            Button("Check previous request") { Task { if await store.checkSpawnOutcome() { dismiss() } } }
+                .disabled(store.spawnInProgress)
+            Button("View agents") { dismiss() }
+            Button("I've checked the agents") { confirmReviewedSpawn = true }
         }
         .padding(16)
         .background(Color(palette.card), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -340,31 +348,31 @@ struct CompanionSpawnSheet: View {
         /// Off leaves it to the default, so only on is sent.
         var orchestrate = false
 
+        private func defaultOrchestrator(in options: CompanionCreateOptions) -> String {
+            options.defaultOrchestrator ?? options.options.orchestrators.first?.id ?? ""
+        }
+        private var selectedTemplate: CompanionManagedTemplate? {
+            guard case .template(let id)? = managedSelection else { return nil }
+            return options?.managed?.templates.first { $0.id == id }
+        }
         mutating func reset(to options: CompanionCreateOptions) {
             self.options = options
             managedOn = options.managed?.defaultOn == true
-            managedSelection = nil
-            managedOrchestratorOverride = nil
-            managedModelOverride = nil
-            managedContextOverride = nil
+            managedSelection = nil; managedOrchestratorOverride = nil; managedModelOverride = nil; managedContextOverride = nil
             name = options.suggestedName.isEmpty ? CompanionAgentName.random() : options.suggestedName
             color = options.defaultColor
-            orchestrator = options.defaultOrchestrator ?? options.options.orchestrators.first?.id ?? ""
+            orchestrator = defaultOrchestrator(in: options)
             model = options.defaultModel
             useWorktree = options.isGitRepo && options.defaultUseWorktree
             mcpIDs = Set(options.mcpDefaults)
-            access = nil
-            orchestrate = false
+            access = nil; orchestrate = false
         }
         mutating func selectTemplate(_ selection: CompanionManagedSelection?) {
             managedSelection = selection
             guard let options else { return }
-            let template: CompanionManagedTemplate?
-            if case .template(let id)? = selection { template = options.managed?.templates.first { $0.id == id } }
-            else { template = nil }
             // Explicit runtime choices win; otherwise the template fills them, then desktop defaults.
-            orchestrator = managedOrchestratorOverride ?? template?.orchestrator ?? options.defaultOrchestrator ?? options.options.orchestrators.first?.id ?? ""
-            model = managedModelOverride ?? template?.model ?? options.defaultModel
+            orchestrator = managedOrchestratorOverride ?? selectedTemplate?.orchestrator ?? defaultOrchestrator(in: options)
+            model = managedModelOverride ?? selectedTemplate?.model ?? options.defaultModel
         }
         var contextOptions: CompanionContextWindow? {
             options?.options.orchestrator(orchestrator)?.models.first { $0.id == model }?.contextWindow
@@ -374,8 +382,7 @@ struct CompanionSpawnSheet: View {
                 if case .set(let value) = managedContextOverride { return value }
                 return nil
             }
-            guard case .template(let id)? = managedSelection else { return nil }
-            return options?.managed?.templates.first { $0.id == id }?.contextWindow
+            return selectedTemplate?.contextWindow
         }
         var contextChange: CompanionSettingsChange.Clearable? {
             guard contextOptions?.configurable == true else { return nil }
@@ -444,10 +451,7 @@ struct CompanionSpawnSheet: View {
                             .font(.subheadline).foregroundStyle(Color(palette.warning))
                             .accessibilityIdentifier("new-agent-managed-unavailable")
                     }
-                    if let host = selectedHost, !host.connection.canOperate {
-                        Label("\(host.connectionSentence()). Retry before creating an agent.", systemImage: "wifi.exclamationmark")
-                            .font(.subheadline).foregroundStyle(Color(palette.warning))
-                    }
+                    if let host = selectedHost, !host.connection.canOperate { offlineWarning(host, before: "creating") }
                     CompanionNoticeLabel.at(.create, in: store, style: .sheetError, identifier: "new-agent-error")
                     if store.uncertainCreateRequest != nil { uncertainCreate }
                 }
@@ -515,17 +519,9 @@ struct CompanionSpawnSheet: View {
         Section {
             projectMenu
             if selectedEntry?.isLinked == true { machinePicker }
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Name")
-                    nameInput
-                }
-            } else {
-                HStack(spacing: 10) {
-                    Text("Name")
-                    nameInput
-                }
-            }
+            let nameLayout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 10))
+            nameLayout { Text("Name"); nameInput }
             ViewThatFits(in: .horizontal) {
                 HStack {
                     Text("Color")
@@ -724,18 +720,16 @@ struct CompanionSpawnSheet: View {
             if durable.managedSelection == nil { Text("Choose Blank or a template to continue.") }
         }
         if let managed = options.managed {
-            if !managed.builtinTemplates.isEmpty {
-                Section("Built-in") {
-                    ForEach(managed.builtinTemplates) { template in
-                        templateRow(selection: .template(template.id), name: template.name, description: template.description)
-                    }
-                }
-            }
-            if !managed.userTemplates.isEmpty {
-                Section("Your templates") {
-                    ForEach(managed.userTemplates) { template in
-                        templateRow(selection: .template(template.id), name: template.name, description: template.description)
-                    }
+            templateSection("Built-in", templates: managed.builtinTemplates)
+            templateSection("Your templates", templates: managed.userTemplates)
+        }
+    }
+
+    @ViewBuilder private func templateSection(_ title: String, templates: [CompanionManagedTemplate]) -> some View {
+        if !templates.isEmpty {
+            Section(title) {
+                ForEach(templates) { template in
+                    templateRow(selection: .template(template.id), name: template.name, description: template.description)
                 }
             }
         }
@@ -792,16 +786,11 @@ struct CompanionSpawnSheet: View {
     }
 
     private var uncertainCreate: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("We couldn't confirm the agent was created", systemImage: "exclamationmark.triangle").font(.headline)
-                .foregroundStyle(Color(palette.warning))
-            Text("Your computer may already have it. Check before trying again, so you don't get two.").font(.subheadline)
-            HStack {
-                Button("Check again") { Task { if await store.checkCreateOutcome() { dismiss() } } }
-                    .disabled(store.createInProgress)
-                Button("I've checked the agents") { confirmReviewedCreate = true }
-            }
-            .buttonStyle(.bordered).buttonBorderShape(.capsule).font(.subheadline)
+        uncertainCard(title: "We couldn't confirm the agent was created",
+                      message: "Your computer may already have it. Check before trying again, so you don't get two.") {
+            Button("Check again") { Task { if await store.checkCreateOutcome() { dismiss() } } }
+                .disabled(store.createInProgress)
+            Button("I've checked the agents") { confirmReviewedCreate = true }
         }
     }
 

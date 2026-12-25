@@ -172,8 +172,7 @@ nonisolated enum CompanionVoiceGroupWire {
     private static func notice(_ json: AnnexJSON) -> CompanionGroupCallNotice? {
         guard let id = identifier(json["id"]), let kind = json["kind"]?.string.flatMap(CompanionGroupCallNotice.Kind.init(rawValue:)),
               let participant = identifier(json["participantId"]), let label = text(json["label"], 64) else { return nil }
-        let at: Double = switch json["at"] { case .number(let value)?: value; case .integer(let value)?: Double(value); default: 0 }
-        return .init(id: id, kind: kind, participantID: participant, label: label, at: at)
+        return .init(id: id, kind: kind, participantID: participant, label: label, at: double(json["at"]) ?? 0)
     }
 
     /// A destination the person may send audio to. The privacy disclosure (who runs the voice, who hears the audio,
@@ -184,15 +183,18 @@ nonisolated enum CompanionVoiceGroupWire {
               let audioRecipient = text(json["audioRecipient"], 80), let voice = text(json["voice"], 64),
               let voiceLabel = text(json["voiceLabel"], 64),
               case .bool(let dataChannel)? = json["requiresDataChannel"], case .bool(let joinable)? = json["phoneJoinable"] else { return nil }
-        let price: Double? = switch json["activePerMin"] { case .number(let value)?: value; case .integer(let value)?: Double(value); default: nil }
         return .init(hostID: host, label: label, providerID: providerID, providerLabel: providerLabel, audioRecipient: audioRecipient,
-                     voice: voice, voiceLabel: voiceLabel, activePerMinute: price.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil },
+                     voice: voice, voiceLabel: voiceLabel, activePerMinute: double(json["activePerMin"]).flatMap { $0.isFinite && $0 >= 0 ? $0 : nil },
                      requiresDataChannel: dataChannel, phoneJoinable: joinable && !dataChannel)
     }
 
     private static func unavailableHost(_ json: AnnexJSON) -> CompanionGroupCallUnavailable? {
         guard let host = identifier(json["hostId"]), let label = text(json["label"], 64) else { return nil }
         return .init(hostID: host, label: label, reason: .init(wire: json["reason"]?.string ?? ""))
+    }
+
+    private static func double(_ json: AnnexJSON?) -> Double? {
+        switch json { case .number(let value)?: value; case .integer(let value)?: Double(value); default: nil }
     }
 
     /// The contract's id alphabet (`VOICE_BROKER_GROUP_ID`, and the session ids): `[A-Za-z0-9._:-]{1,128}`.
@@ -205,11 +207,7 @@ nonisolated enum CompanionVoiceGroupWire {
 
     /// Host-written display text: control characters flattened, whitespace joined, bounded.
     private static func text(_ json: AnnexJSON?, _ limit: Int) -> String? {
-        guard let raw = json?.string else { return nil }
-        let flattened = raw.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) ? " " : String($0) }.joined()
-        let words = flattened.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        guard !words.isEmpty else { return nil }
-        return words.count > limit ? String(words.prefix(limit - 1)) + "…" : words
+        CompanionVoiceWire.boundedDisplayText(json?.string, limit: limit)
     }
 }
 

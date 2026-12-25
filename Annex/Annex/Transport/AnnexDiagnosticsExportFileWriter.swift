@@ -35,11 +35,9 @@ nonisolated public struct AnnexDiagnosticsExportFileWriter {
         #endif
         var success = false
         defer { if !success { try? handle?.close(); try? FileManager.default.removeItem(at: file) } }
-        #if os(iOS)
         // Empty file creation contains no data; explicitly protect it before the
         // first header/payload write, without a second replacement artifact.
-        try FileManager.default.setAttributes([.protectionKey: AnnexPerformanceFilePolicy.protectionClass], ofItemAtPath: file.path)
-        #endif
+        try AnnexPerformanceFilePolicy.protect(file)
         pending.reserveCapacity(AnnexDiagnosticsRecordCodec.chunkBytes)
         var line = try encoder.encode(AnnexDiagnosticsExportLine.header(header)); line.append(10)
         try write(line, first: 0, last: 0)

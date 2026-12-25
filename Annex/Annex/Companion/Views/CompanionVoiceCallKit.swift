@@ -170,7 +170,7 @@ import UIKit
     func startCall() async -> Bool {
         provider.prepare()
         let id = makeUUID()
-        if let pending = pendingStart { pendingStart = nil; pending.timeout?.cancel(); pending.continuation.resume(returning: false) }
+        if let pending = pendingStart { resolveStart(pending.id, started: false) }
         cancelRegistrationWait()
         receipt?.fellBack(.cancelled)
         receipt = CompanionSystemCallReceipt()
@@ -295,13 +295,18 @@ import UIKit
         Task { try? await requester.request(transaction) }
     }
 
-    func callEnded(_ outcome: CompanionVoicePhase) {
+    private func finishCurrentCall(fallback: CompanionSystemCallFallback) -> UUID? {
         settleRegistrationWait()
         // Ended before it connected: the receipt keeps how far the start got.
-        receipt?.fellBack(.cancelled)
-        guard let id = callID else { return }
+        receipt?.fellBack(fallback)
+        guard let id = callID else { return nil }
         callID = nil
         resolveStart(id, started: false)
+        return id
+    }
+
+    func callEnded(_ outcome: CompanionVoicePhase) {
+        guard let id = finishCurrentCall(fallback: .cancelled) else { return }
         endingIDs.insert(id)
         switch outcome {
         case .ended(.hangup), .ended(.stoppedOnPhone):
@@ -350,10 +355,7 @@ import UIKit
             if endingIDs.remove(end.callUUID) != nil { return true }
             guard end.callUUID == callID else { return true }
             // The system's End (lock screen, car, End & Accept): the app's one hang-up path.
-            settleRegistrationWait()
-            receipt?.fellBack(.cancelled)
-            callID = nil
-            resolveStart(end.callUUID, started: false)
+            _ = finishCurrentCall(fallback: .cancelled)
             _ = onAction?(.end)
             return true
         default:
@@ -370,12 +372,7 @@ import UIKit
     /// The system dropped every call (for example, its call service restarted): the call ends like a system End.
     func providerDidReset() {
         endingIDs.removeAll()
-        settleRegistrationWait()
-        receipt?.fellBack(.reset)
-        guard let id = callID else { return }
-        callID = nil
-        resolveStart(id, started: false)
-        _ = onAction?(.end)
+        if finishCurrentCall(fallback: .reset) != nil { _ = onAction?(.end) }
     }
 
     private func resolveStart(_ id: UUID, started: Bool) {

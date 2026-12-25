@@ -3,6 +3,7 @@ import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 import XCTest
+import AnnexTestSupport
 @testable import ClubhouseGo
 
 /// #1044 Cosmic orbital (spec v1.0.0) render checks on the live SwiftUI Canvas path, plus optional proof
@@ -51,7 +52,7 @@ final class CompanionCosmicOrbitalCaptureTests: XCTestCase {
 
     @MainActor
     private func render(_ f: Fixture, scene: CompanionCosmicV2Scene, clock: CompanionCosmicV2Clock, scale: Double) throws -> CGImage {
-        let backdrop = CompanionCosmicV2Backdrop.from(rgb: f.backdrop)
+        let backdrop = CompanionCosmicV2Backdrop.from(rgb: CompanionCosmicV2RGB(r: f.backdrop.r, g: f.backdrop.g, b: f.backdrop.b))
         let pal = CompanionCosmicV2Palette.fromColor(f.agentColor, highContrast: f.highContrast, backdrop: backdrop)
         let sprites = try XCTUnwrap(CompanionCosmicV2Sprites(palette: pal))
         let rs = CompanionCosmicV2RenderState(
@@ -114,7 +115,7 @@ final class CompanionCosmicOrbitalCaptureTests: XCTestCase {
     func testPhoneStageFrameCost() throws {
         let f = phoneVariant(Fixture.all[0], id: "phone", width: 393, height: 220)
         let scene = try XCTUnwrap(CompanionCosmicV2Scene(width: f.width, height: f.height))
-        let backdrop = CompanionCosmicV2Backdrop.from(rgb: f.backdrop)
+        let backdrop = CompanionCosmicV2Backdrop.from(rgb: CompanionCosmicV2RGB(r: f.backdrop.r, g: f.backdrop.g, b: f.backdrop.b))
         let pal = CompanionCosmicV2Palette.fromColor(f.agentColor, highContrast: false, backdrop: backdrop)
         let sprites = try XCTUnwrap(CompanionCosmicV2Sprites(palette: pal))
         var samples: [Double] = []
