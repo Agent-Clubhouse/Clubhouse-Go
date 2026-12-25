@@ -814,7 +814,7 @@ private func graceState(_ io: FailureSessionIO, _ clock: SignallingClock) async 
     let stream = await transport.events()
     try await transport.connect()
     _ = try await collect(stream) { $0 == .connection(.connected) }
-    // The hello deadline (5 s) and the ping interval (20 s) are both waiting.
+    // The hello deadline (5 s) and the foreground ping interval (10 s) are both waiting.
     await clock.waitForSleepers(2)
     clock.advance(by: .seconds(4))
     #expect(!telemetry.snapshot().records.contains { $0.operation == .handshake }, "Still pending before the deadline")
@@ -827,7 +827,7 @@ private func graceState(_ io: FailureSessionIO, _ clock: SignallingClock) async 
     await transport.disconnect()
 }
 
-@Test(.timeLimit(.minutes(1))) func theConnectionPingsEveryTwentySeconds() async throws {
+@Test(.timeLimit(.minutes(1))) func theConnectionPingsEveryTenSecondsInTheForeground() async throws {
     let clock = AnnexManualClock()
     let io = FailureSessionIO()
     let transport = try await liveTransport(io, clock: clock.clock)
@@ -836,12 +836,12 @@ private func graceState(_ io: FailureSessionIO, _ clock: SignallingClock) async 
     _ = try await collect(stream) { $0 == .connection(.connected) }
     let socket = try #require(await io.sockets.first)
     await clock.waitForSleepers(1)
-    clock.advance(by: .seconds(19))
+    clock.advance(by: .seconds(9))
     #expect(await socket.pings == 0)
     clock.advance(by: .seconds(1))
     try await settle(on: io.changes) { await socket.pings == 1 }
     await clock.waitForSleepers(1)
-    clock.advance(by: .seconds(20))
+    clock.advance(by: .seconds(10))
     try await settle(on: io.changes) { await socket.pings == 2 }
     await transport.disconnect()
 }

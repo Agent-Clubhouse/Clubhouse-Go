@@ -94,9 +94,21 @@ public actor AnnexTransport: AnnexTransporting {
     /// The Tier 1 this socket's events count from, until its Tier 2 completes it. Meanwhile there is no `resumeBase`:
     /// continuing from an event would skip Tier 2 for good, so a socket lost in between starts from both again.
     private var awaitedTier2: String?
+    /// Heartbeat intervals and pong timeouts (#1425). Foreground steady-state uses a shorter cadence
+    /// so a silent dead socket is detected in ~10–15 s; background and mid-catchup keep the 20 s / 10 s
+    /// timings so neither background wakeups nor slow snapshots/replays are perturbed.
+    public static let foregroundHeartbeatInterval: Duration = .seconds(10)
+    public static let foregroundPingTimeout: Duration = .seconds(5)
+    public static let backgroundHeartbeatInterval: Duration = .seconds(20)
+    public static let backgroundPingTimeout: Duration = .seconds(10)
+
     /// `client:backgrounding` went out on this socket and `client:foreground` hasn't.
     private var isParked = false
     private var leaseIsAcknowledged = false
+    /// Whether the app is currently backgrounded (grace window), independent of desktop `backgroundLease` support.
+    private var isInBackground = false
+    private var heartbeatSleep: Task<Void, Error>?
+    private var heartbeatSleepID: UUID?
 
     public init(host: TrustedAnnexHost, credentials: any AnnexCredentialStore, clientIdentity: AnnexClientIdentity? = nil,
                 io: (any AnnexIO)? = nil, eventCapacity: Int = 256, commandCapacity: Int = 256, backoff: AnnexBackoff = AnnexBackoff(), telemetry: AnnexTelemetry = .shared, clock: AnnexClock = .live) {
@@ -221,6 +233,7 @@ public actor AnnexTransport: AnnexTransporting {
     private func beginConnection() {
         generation = UUID()
         retryAttempt = 0
+        isInBackground = false
         let current = generation
         transition(.connecting)
         loop = Task { [weak self] in await self?.run(generation: current) }
@@ -248,6 +261,8 @@ public actor AnnexTransport: AnnexTransporting {
         let oldSocket = socket; socket = nil
         socketControlEpoch = nil
         endResumeExchange(); isParked = false; awaitedTier2 = nil
+        isInBackground = false
+        heartbeatSleep?.cancel(); heartbeatSleep = nil; heartbeatSleepID = nil
         fullEventReviews.removeAll()
         serverClient = nil
         capabilities = nil
@@ -1115,10 +1130,63 @@ public actor AnnexTransport: AnnexTransporting {
         return nil
     }
 
+    private enum HeartbeatWait { case elapsed, rescheduled, stopped }
+
+    private func setBackgrounded(_ backgrounded: Bool) {
+        guard isInBackground != backgrounded else { return }
+        isInBackground = backgrounded
+        heartbeatSleep?.cancel()
+        heartbeatSleep = nil
+        heartbeatSleepID = nil
+    }
+
+    private func heartbeatPingTimeout() -> Duration {
+        if isInBackground { return Self.backgroundPingTimeout }
+        // Keep a 10 s pong budget while a large initial snapshot, Tier 2, or resume replay may sit
+        // ahead of the pong on the wire.
+        if awaitingFirstSnapshot || awaitedTier2 != nil || resumeExchange != nil {
+            return Self.backgroundPingTimeout
+        }
+        return Self.foregroundPingTimeout
+    }
+
+    /// Waits out the active heartbeat interval, re-sleeping if the foreground/background cadence changes mid-wait.
+    private func sleepForNextHeartbeat(generation current: UUID) async -> HeartbeatWait {
+        guard current == generation, !Task.isCancelled else { return .stopped }
+        let interval = isInBackground ? Self.backgroundHeartbeatInterval : Self.foregroundHeartbeatInterval
+        let sleepID = UUID()
+        let sleepTask = Task { [clock] in
+            try Task.checkCancellation()
+            try await clock.sleep(interval)
+        }
+        heartbeatSleep?.cancel()
+        heartbeatSleep = sleepTask
+        heartbeatSleepID = sleepID
+        defer {
+            if heartbeatSleepID == sleepID {
+                heartbeatSleep = nil
+                heartbeatSleepID = nil
+            }
+        }
+        do {
+            try await withTaskCancellationHandler {
+                try await sleepTask.value
+            } onCancel: {
+                sleepTask.cancel()
+            }
+            guard current == generation, !Task.isCancelled else { return .stopped }
+            return heartbeatSleepID == sleepID ? .elapsed : .rescheduled
+        } catch {
+            guard current == generation, !Task.isCancelled else { return .stopped }
+            return heartbeatSleepID == sleepID ? .stopped : .rescheduled
+        }
+    }
+
     private func consume(_ socket: any AnnexWebSocket, generation current: UUID) async throws {
         let (failureTimeout, timeout) = AsyncThrowingStream<Void, Error>.makeStream()
         defer {
             if current == generation {
+                heartbeatSleep?.cancel(); heartbeatSleep = nil; heartbeatSleepID = nil
                 snapshotFailureDeadline?.cancel(); snapshotFailureDeadline = nil
                 initialReplayDeadline?.cancel(); initialReplayDeadline = nil
                 resumeDeadline?.cancel(); resumeDeadline = nil
@@ -1131,9 +1199,20 @@ public actor AnnexTransport: AnnexTransporting {
         // Structured lifetime: ping, receive and the explicit-failure signal stop together.
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask { for try await _ in failureTimeout {} }
-            group.addTask { [clock] in
+            group.addTask { [weak self] in
                 do {
-                    while !Task.isCancelled { try await clock.sleep(.seconds(20)); try await socket.ping() }
+                    while !Task.isCancelled {
+                        guard let self else { return }
+                        switch await self.sleepForNextHeartbeat(generation: current) {
+                        case .elapsed:
+                            let timeout = await self.heartbeatPingTimeout()
+                            try await socket.ping(timeout: timeout)
+                        case .rescheduled:
+                            continue
+                        case .stopped:
+                            return
+                        }
+                    }
                 } catch { await socket.close(); throw error }
             }
             group.addTask { [weak self] in
@@ -1296,6 +1375,7 @@ public actor AnnexTransport: AnnexTransporting {
     }
 
     public func beginBackgroundLease(_ duration: Duration?) async -> Bool {
+        setBackgrounded(true)
         guard state == .connected, resumeExchange == nil, !awaitingFirstSnapshot, let socket,
               let capabilities, capabilities.supportsBackgroundLease, let lease = capabilities.backgroundLease,
               let frame = try? AnnexLeaseFrame.backgrounding(sessionID: syncSessionID, leaseMs: AnnexLeaseFrame.milliseconds(duration, lease: lease)) else { return false }
@@ -1309,6 +1389,7 @@ public actor AnnexTransport: AnnexTransporting {
     }
 
     public func resumeForeground() async -> Bool {
+        setBackgrounded(false)
         guard state == .connected, let socket else { return false }
         guard isParked, let epoch = socketControlEpoch, let since = cursor.lastSequence, resumeExchange == nil,
               let frame = try? AnnexLeaseFrame.foreground(sessionID: syncSessionID, sinceSequence: since) else { return true }

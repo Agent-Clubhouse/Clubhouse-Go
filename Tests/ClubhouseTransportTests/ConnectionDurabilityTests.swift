@@ -177,13 +177,13 @@ private let capabilitiesPath = "/api/v1/mobile/capabilities", projectsPath = "/a
         await f.io.withholdSnapshots()
         let connecting = Task { [transport = f.transport] in try? await transport.connect() }
         // The heartbeat's wait, so the socket is being read.
-        await f.clock.waitForSleeper(due: .seconds(20))
+        await f.clock.waitForSleeper(due: AnnexTransport.foregroundHeartbeatInterval)
         let socket = try #require(await f.io.sockets.first)
         await socket.set(.timesOut)
         #expect(await f.transport.probeLiveness(timeout: .seconds(2)), "Not reported dead, so the app doesn't reconnect it")
         #expect(await socket.probes.count == 1)
         #expect(await socket.closed == false)
-        f.clock.advance(by: .seconds(20))
+        f.clock.advance(by: AnnexTransport.foregroundHeartbeatInterval)
         #expect(try await f.nextRetry().attempt == 1)
         #expect(await socket.closed, "The heartbeat still ends a dead one")
         await f.transport.disconnect()
