@@ -21,6 +21,21 @@ import CoreGraphics
         #expect(lru.count == 0)
         #expect(Set(released) == ["A", "B", "C"])
     }
+
+    @Test func boundedLRUValueTypeTracksPeekTouchEvictionAndBulkRemoval() {
+        var lru = CompanionBoundedLRU<String, Int>(capacity: 2)
+        #expect(lru.set(1, for: "a") == nil)
+        #expect(lru.set(2, for: "b") == nil)
+        #expect(lru.peek("a") == 1)
+        #expect(lru.keys == ["a", "b"], "peek does not disturb LRU order")
+        #expect(lru.value(for: "a") == 1)
+        #expect(lru.keys == ["b", "a"])
+        #expect(lru.set(3, for: "c") == 2)
+        #expect(lru.values == ["a": 1, "c": 3])
+        lru.removeValues(forKeys: ["a", "missing"])
+        #expect(lru.keys == ["c"] && lru.values == ["c": 3])
+        #expect(lru.removeAll() == [3] && lru.count == 0)
+    }
 }
 
 @Suite("Voice indicator accessibility") struct CompanionVoiceIndicatorAccessibilityTests {

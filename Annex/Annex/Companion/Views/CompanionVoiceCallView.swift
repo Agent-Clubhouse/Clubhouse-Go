@@ -366,36 +366,12 @@ struct CompanionVoiceCallView: View {
     }
 
     @ViewBuilder private var controls: some View {
-        let style = CompanionVoiceControlStyle.self
         VStack(spacing: 10) {
-            let layout = AnyLayout(HStackLayout(alignment: .top, spacing: constrainedCallLayout ? 16 : style.spacing))
-            layout {
-                if voice.isInterrupted {
-                    CompanionVoiceRoundControl(title: "Resume", systemImage: style.resumeIcon, fill: style.neutralFill,
-                                               foreground: style.neutralForeground, id: "voice-resume", compact: constrainedCallLayout) { voice.resumeAfterInterruption() }
-                        .accessibilityHint("Turns the microphone back on after the other call.")
-                } else {
-                    // Mute only disables the outgoing mic track; the call carries on.
-                    CompanionVoiceRoundControl(title: voice.isMuted ? "Unmute" : "Mute",
-                                               systemImage: voice.isMuted ? style.mutedIcon : style.muteIcon,
-                                               fill: voice.isMuted ? style.activeFill : style.neutralFill,
-                                               foreground: voice.isMuted ? style.activeForeground : style.neutralForeground,
-                                               id: "voice-mute", compact: constrainedCallLayout) { voice.toggleMute() }
-                        .accessibilityLabel("Mute")
-                        .accessibilityValue(voice.isMuted ? "Muted" : "Not muted")
-                        .accessibilityAddTraits(voice.isMuted ? [.isToggle, .isSelected] : .isToggle)
-                        .accessibilityHint("Turns your microphone off or on. The call continues.")
-                }
-                // Group calls (#5189): Add sits between Mute and Hang up; never shown with the setting off.
-                if let group, group.showsAdd {
-                    CompanionVoiceAddControl(group: group, compact: constrainedCallLayout)
-                }
-                CompanionVoiceRouteControl(route: voice.route, compact: constrainedCallLayout) { voice.setSpeaker($0) }
-                CompanionVoiceRoundControl(title: "End", systemImage: style.hangUpIcon, fill: style.hangUpFill,
-                                           foreground: style.hangUpForeground, id: "voice-end", compact: constrainedCallLayout) { voice.end() }
-                    .accessibilityLabel("End call")
-                    .accessibilityHint("Hangs up the call with \(name).")
-            }
+            CompanionVoiceControlsRow(voice: voice, group: group?.showsAdd == true ? group : nil,
+                                      compact: constrainedCallLayout,
+                                      spacing: constrainedCallLayout ? 16 : CompanionVoiceControlStyle.spacing,
+                                      muteHint: "Turns your microphone off or on. The call continues.",
+                                      endTitle: "End", endHint: "Hangs up the call with \(name).") { voice.end() }
             #if DEBUG
             if CompanionVoiceMockScenario.isRequested {
                 Button { CompanionVoiceMockScenario.mockPath?.change() } label: {
@@ -962,6 +938,47 @@ struct CompanionVoiceRoundControl: View {
     }
 }
 
+/// Shared primary call controls (Mute/Resume, optional Add, Speaker/Route, End) for 1:1 and group calls.
+struct CompanionVoiceControlsRow: View {
+    @Bindable var voice: CompanionVoiceController
+    var group: CompanionGroupCallController?
+    var compact = false
+    let spacing: CGFloat
+    let muteHint: String
+    let endTitle: String
+    let endHint: String
+    let onEnd: () -> Void
+
+    var body: some View {
+        let style = CompanionVoiceControlStyle.self
+        HStack(alignment: .top, spacing: spacing) {
+            if voice.isInterrupted {
+                CompanionVoiceRoundControl(title: "Resume", systemImage: style.resumeIcon, fill: style.neutralFill,
+                                           foreground: style.neutralForeground, id: "voice-resume", compact: compact) { voice.resumeAfterInterruption() }
+                    .accessibilityHint("Turns the microphone back on after the other call.")
+            } else {
+                // Mute only disables the outgoing mic track; the call carries on.
+                CompanionVoiceRoundControl(title: voice.isMuted ? "Unmute" : "Mute",
+                                           systemImage: voice.isMuted ? style.mutedIcon : style.muteIcon,
+                                           fill: voice.isMuted ? style.activeFill : style.neutralFill,
+                                           foreground: voice.isMuted ? style.activeForeground : style.neutralForeground,
+                                           id: "voice-mute", compact: compact) { voice.toggleMute() }
+                    .accessibilityLabel("Mute")
+                    .accessibilityValue(voice.isMuted ? "Muted" : "Not muted")
+                    .accessibilityAddTraits(voice.isMuted ? [.isToggle, .isSelected] : .isToggle)
+                    .accessibilityHint(muteHint)
+            }
+            if let group { CompanionVoiceAddControl(group: group, compact: compact) }
+            CompanionVoiceRouteControl(route: voice.route, compact: compact) { voice.setSpeaker($0) }
+            CompanionVoiceRoundControl(title: endTitle, systemImage: style.hangUpIcon, fill: style.hangUpFill,
+                                       foreground: style.hangUpForeground, id: "voice-end", compact: compact, action: onEnd)
+                .accessibilityLabel("End call")
+                .accessibilityHint(endHint)
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
 struct CompanionVoiceRoundFace: View {
     let title: String
     let systemImage: String
@@ -1097,27 +1114,14 @@ struct CompanionVoiceReturnAffordance: Equatable {
          name: String,
          callID: UUID? = nil,
          presentationID: UUID = UUID(),
+         identity: UUID? = nil,
          show: @escaping () -> Void) {
         self.voice = voice
         self.name = name
         self.callID = callID ?? voice.callInstanceID
         self.presentationID = presentationID
         self.show = show
-        self.identity = .instance(UUID())
-    }
-
-    init(voice: CompanionVoiceController,
-         name: String,
-         callID: UUID,
-         presentationID: UUID,
-         identity: UUID,
-         show: @escaping () -> Void) {
-        self.voice = voice
-        self.name = name
-        self.callID = callID
-        self.presentationID = presentationID
-        self.show = show
-        self.identity = .bridged(identity)
+        self.identity = identity.map(CompanionActionIdentity.bridged) ?? .instance(UUID())
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {

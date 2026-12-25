@@ -290,29 +290,10 @@ struct CompanionVoiceGroupCallContent: View {
     }
 
     private var controls: some View {
-        let style = CompanionVoiceControlStyle.self
-        return HStack(alignment: .top, spacing: compactControls ? 12 : 20) {
-            if voice.isInterrupted {
-                CompanionVoiceRoundControl(title: "Resume", systemImage: style.resumeIcon, fill: style.neutralFill,
-                                           foreground: style.neutralForeground, id: "voice-resume", compact: compactControls) { voice.resumeAfterInterruption() }
-            } else {
-                CompanionVoiceRoundControl(title: voice.isMuted ? "Unmute" : "Mute",
-                                           systemImage: voice.isMuted ? style.mutedIcon : style.muteIcon,
-                                           fill: voice.isMuted ? style.activeFill : style.neutralFill,
-                                           foreground: voice.isMuted ? style.activeForeground : style.neutralForeground,
-                                           id: "voice-mute", compact: compactControls) { voice.toggleMute() }
-                    .accessibilityLabel("Mute")
-                    .accessibilityValue(voice.isMuted ? "Muted" : "Not muted")
-                    .accessibilityHint("Turns your microphone off or on for everyone. The call continues.")
-            }
-            CompanionVoiceAddControl(group: group, compact: compactControls)
-            CompanionVoiceRouteControl(route: voice.route, compact: compactControls) { voice.setSpeaker($0) }
-            CompanionVoiceRoundControl(title: "End all", systemImage: style.hangUpIcon, fill: style.hangUpFill,
-                                       foreground: style.hangUpForeground, id: "voice-end", compact: compactControls) { group.endAll() }
-                .accessibilityLabel("End call")
-                .accessibilityHint("Ends the call with every Dispatcher.")
-        }
-        .frame(maxWidth: .infinity)
+        CompanionVoiceControlsRow(voice: voice, group: group, compact: compactControls,
+                                  spacing: compactControls ? 12 : 20,
+                                  muteHint: "Turns your microphone off or on for everyone. The call continues.",
+                                  endTitle: "End all", endHint: "Ends the call with every Dispatcher.") { group.endAll() }
     }
 }
 

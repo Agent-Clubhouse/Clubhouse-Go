@@ -6,8 +6,8 @@ import ClubhouseTransport
 /// Transient, bounded snapshots. No source or WebKit instance survives a render.
 @MainActor enum CompanionHTMLThumbnail {
     static let maximumSourceBytes = 512 * 1024
-    private(set) static var cache: [String: Data] = [:]
-    private static var order: [String] = []
+    private static var storage = CompanionBoundedLRU<String, Data>(capacity: 24)
+    static var cache: [String: Data] { storage.values }
     private static var active: UUID?
     private static weak var thumbnailCoordinator: CompanionHTMLSandbox.Coordinator?
     private static weak var foregroundCoordinator: CompanionHTMLSandbox.Coordinator?
@@ -26,9 +26,7 @@ import ClubhouseTransport
     }
     static func remember(_ bytes: Data, for key: String) {
         guard bytes.count <= 64 * 1024 else { return }
-        order.removeAll { $0 == key }; order.append(key)
-        while order.count > 24 { cache.removeValue(forKey: order.removeFirst()) }
-        cache[key] = bytes
+        storage.set(bytes, for: key)
     }
     /// `launchTimeout` bounds WebKit startup up to the first document request; `timeout` starts after it,
     /// so a cold helper-process launch does not consume the load and snapshot budget (#1303).

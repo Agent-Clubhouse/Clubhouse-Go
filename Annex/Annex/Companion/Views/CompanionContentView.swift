@@ -159,19 +159,12 @@ struct CompanionRootContentPreviewAction: Equatable {
     let dismissForTarget: @MainActor (CompanionTarget) -> Void
     private let identity: CompanionActionIdentity
 
-    init(open: @escaping @MainActor (CompanionRootContentPreviewRequest) -> Void,
-         dismissForTarget: @escaping @MainActor (CompanionTarget) -> Void) {
-        self.open = open
-        self.dismissForTarget = dismissForTarget
-        self.identity = .instance(UUID())
-    }
-
-    init(identity: UUID,
+    init(identity: UUID? = nil,
          open: @escaping @MainActor (CompanionRootContentPreviewRequest) -> Void,
          dismissForTarget: @escaping @MainActor (CompanionTarget) -> Void) {
         self.open = open
         self.dismissForTarget = dismissForTarget
-        self.identity = .bridged(identity)
+        self.identity = identity.map(CompanionActionIdentity.bridged) ?? .instance(UUID())
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
