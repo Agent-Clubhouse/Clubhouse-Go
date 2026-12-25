@@ -57,7 +57,7 @@ struct CompanionSheetChromeFixture: View {
         case .connectionDetails:
             CompanionRecoveryStatusDetails(status: .init(connection: .offline, isLoading: false, requiresResync: false, error: nil)) { _ in }
         case .file:
-            CompanionContentView(reference: .file("Sample.swift"), store: store, target: target, archiveRoots: nil, loaded: { _ in }) { selected = nil }
+            CompanionContentView(reference: .file("Sample.swift"), store: store, target: target, archiveLinkRules: nil, loaded: { _ in }) { selected = nil }
         case .code:
             CompanionMarkdownBlockSheet(preview: .init(.code(language: "swift", code: "let sample = true"))) { selected = nil }
         case .links: CompanionTerminalLinksSheet(links: [CompanionTerminalLink("https://example.com/sample")!]) { _ in }

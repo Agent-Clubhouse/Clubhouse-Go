@@ -139,6 +139,7 @@ jobs:
             ARCHS=arm64 \
             CODE_SIGNING_ALLOWED=NO \
             ASSETCATALOG_COMPILER_SKIP_MIGRATION_CHECK=YES \
+            COMPILER_INDEX_STORE_ENABLE=NO \
             -quiet
 
       # Boot only after the build: on these 3-core runners a booting simulator more than doubled it.

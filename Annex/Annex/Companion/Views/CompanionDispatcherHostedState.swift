@@ -84,7 +84,6 @@ struct CompanionDispatcherHostedDebugProbes {
     @ObservationIgnored private var activeRootScope: CompanionActionRootScope? = nil
     @ObservationIgnored private var activeRootToken = UUID()
     @ObservationIgnored private var settingsToken: UUID? = nil
-    @ObservationIgnored private var settingsDetailsToken: UUID? = nil
     @ObservationIgnored private var wakeToken: UUID? = nil
     @ObservationIgnored private var terminalToken: UUID? = nil
     @ObservationIgnored private var rootContentPreviewToken: UUID? = nil
@@ -138,18 +137,8 @@ struct CompanionDispatcherHostedDebugProbes {
     }
 
     var settingsAction: CompanionAgentSettingsAction? {
-        guard let settings = actions.settings, let expectedSettingsToken = settingsToken else { return nil }
+        guard actions.settings != nil, let expectedSettingsToken = settingsToken else { return nil }
         let expectedRootToken = activeRootToken
-        var openDetails: (@MainActor (CompanionTarget) -> Void)? = nil
-        if settings.openDetails != nil, let expectedDetailsToken = settingsDetailsToken {
-            openDetails = { [weak self] target in
-                guard let self,
-                      self.activeRootToken == expectedRootToken,
-                      self.settingsToken == expectedSettingsToken,
-                      self.settingsDetailsToken == expectedDetailsToken else { return }
-                self.actions.settings?.openDetails?(target)
-            }
-        }
         return CompanionAgentSettingsAction(
             identity: expectedSettingsToken,
             canOpen: { [weak self] target in
@@ -164,7 +153,12 @@ struct CompanionDispatcherHostedDebugProbes {
                       self.settingsToken == expectedSettingsToken else { return }
                 self.actions.settings?.open(target)
             },
-            openDetails: openDetails
+            openDetails: { [weak self] target in
+                guard let self,
+                      self.activeRootToken == expectedRootToken,
+                      self.settingsToken == expectedSettingsToken else { return }
+                self.actions.settings?.openDetails?(target)
+            }
         )
     }
 
@@ -236,7 +230,6 @@ struct CompanionDispatcherHostedDebugProbes {
         activeRootScope = nil
         activeRootToken = UUID()
         settingsToken = nil
-        settingsDetailsToken = nil
         wakeToken = nil
         terminalToken = nil
         rootContentPreviewToken = nil
@@ -266,7 +259,6 @@ struct CompanionDispatcherHostedDebugProbes {
         if scopeChanged {
             activeRootToken = UUID()
             settingsToken = nil
-            settingsDetailsToken = nil
             wakeToken = nil
             terminalToken = nil
             rootContentPreviewToken = nil
@@ -274,16 +266,10 @@ struct CompanionDispatcherHostedDebugProbes {
             activeVoiceToken = nil
         }
 
-        if let settings = actions.settings {
+        if actions.settings != nil {
             if settingsToken == nil { settingsToken = UUID() }
-            if settings.openDetails != nil {
-                if settingsDetailsToken == nil { settingsDetailsToken = UUID() }
-            } else {
-                settingsDetailsToken = nil
-            }
         } else {
             settingsToken = nil
-            settingsDetailsToken = nil
         }
 
         if actions.wake != nil {

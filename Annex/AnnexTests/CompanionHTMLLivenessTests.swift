@@ -215,14 +215,6 @@ import WebKit
         XCTAssertLessThan(elapsed, .milliseconds(5750), "Two and four seconds of consumed budget cannot be renewed by source updates")
         XCTAssertTrue(coordinator.retired)
     }
-    private func eventually(_ predicate: () -> Bool) async -> Bool {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-        while ContinuousClock.now < deadline {
-            if predicate() { return true }
-            try? await Task.sleep(for: .milliseconds(20))
-        }
-        return predicate()
-    }
 }
 
 @MainActor private final class HeldHTMLDelivery: NSObject, WKURLSchemeHandler {

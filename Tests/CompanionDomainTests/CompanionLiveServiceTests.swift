@@ -669,7 +669,7 @@ private actor LiveTestTransport: AnnexTransporting {
             "id": .string("quick-1"), "kind": .string("quick"), "status": .string("completed")]))))
         await transport.releaseAgentsReads()
         try await waitUntil { await transport.agentsWaiting == false }
-        for _ in 0..<200 where store.agent(for: quick)?.status != .completed { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitUntil { store.agent(for: quick)?.status == .completed }
         try await Task.sleep(for: .milliseconds(150))
         #expect(store.agent(for: quick)?.status == .completed, "Neither the older patch nor its tool error comes back")
     }
@@ -709,7 +709,6 @@ private actor LiveTestTransport: AnnexTransporting {
         await store.load(target)
         let expected: CompanionAgentStatus = state == "waiting_input" ? .waiting : .approval
         try await waitUntil { store.agent(for: target)?.status == expected }
-        #expect(store.agent(for: target)?.status == expected)
         await transport.emit(.message(.init(type: "agent:status", payload: .object(["id": .string("agent"), "status": .string("running")]))))
         await transport.emit(chat(event("session", sequence: 2, text: "after-status")))
         try await waitUntil { store.conversation(for: target).items.contains(where: { $0.id == "message:after-status" }) == true }
@@ -911,10 +910,10 @@ private actor LiveTestTransport: AnnexTransporting {
         #expect(store.agent(for: target)?.status == .stopped)
     }
 
-    @Test func contentRootsComeFromEachChatSnapshotAndTheHostsPlatform() async throws {
+    @Test func fileLinkRulesComeFromEachChatSnapshotAndTheHostsPlatform() async throws {
         let transport = LiveTestTransport()
         var history = snapshot("session", text: "Hi")
-        if case .object(var fields) = history { fields["contentRoots"] = .array([.string("C:\\Proj")]); history = .object(fields) }
+        if case .object(var fields) = history { fields["contentAnyPath"] = .bool(true); history = .object(fields) }
         await transport.setHistory(history)
         let (_, store) = try await setup(transport)
         try await waitUntil { store.hosts.first?.connection == .connected }
@@ -924,13 +923,12 @@ private actor LiveTestTransport: AnnexTransporting {
             "ptyHost": .object(["platform": .string("win32")])
         ]))))
         // The snapshot frame is handled asynchronously; reload until it has been seen.
-        try await waitUntil { await store.load(target, force: true); return store.contentRoots(for: target).windows }
-        #expect(store.contentRoots(for: target) == .init(paths: ["C:\\Proj"], windows: true))
-        #expect(store.contentRoots(for: target).covers("c:/proj/a.txt"))
-        // An older desktop omits the field: relative paths only.
+        try await waitUntil { await store.load(target, force: true); return store.fileLinkRules(for: target).windows }
+        #expect(store.fileLinkRules(for: target) == .init(windows: true, anyPath: true))
+        // Rich chat content turned off: relative paths only.
         await transport.setHistory(snapshot("session", text: "Hi"))
         await store.load(target, force: true)
-        #expect(store.contentRoots(for: target).paths.isEmpty)
+        #expect(!store.fileLinkRules(for: target).anyPath)
         store.stop()
     }
 

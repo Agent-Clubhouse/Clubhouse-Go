@@ -357,13 +357,10 @@ struct CompanionTerminalKeyBar: View {
                 }
                 .padding(.horizontal, 8)
             }
-            PasteButton(payloadType: String.self) { strings in
+            CompanionTerminalPasteControl(minimumSize: Self.hitSize) { strings in
                 CompanionUIActions.record(.pasteTerminalInput, on: screen)
-                Task { @MainActor in session.paste(strings.joined(separator: "\n")) }
+                session.paste(strings.joined(separator: "\n"))
             }
-            // The system draws and hit-tests this control, so it has to be large itself rather than padded.
-            .labelStyle(.titleAndIcon).buttonBorderShape(.capsule).controlSize(.large)
-            .frame(minWidth: Self.hitSize, minHeight: Self.hitSize)
             .accessibilityIdentifier("terminal-paste")
             Button {
                 CompanionUIActions.record(.toggleTerminalKeyboard, on: screen)
@@ -405,6 +402,56 @@ struct CompanionTerminalKeyBar: View {
         .buttonStyle(CompanionTerminalKeyStyle(selected: false, colors: colors))
         .accessibilityLabel(label)
         .accessibilityIdentifier("terminal-key-\(id)")
+    }
+}
+
+/// The system's Paste button at a full touch target. SwiftUI's `PasteButton` stays 34 pt tall whatever control size or
+/// frame it's given, and the system draws and hit-tests it, so padding wouldn't help.
+private struct CompanionTerminalPasteControl: UIViewRepresentable {
+    let minimumSize: CGFloat
+    let onPaste: ([String]) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onPaste: onPaste) }
+
+    func makeUIView(context: Context) -> UIPasteControl {
+        let configuration = UIPasteControl.Configuration()
+        configuration.displayMode = .iconAndLabel
+        configuration.cornerStyle = .capsule
+        let control = UIPasteControl(configuration: configuration)
+        control.target = context.coordinator
+        return control
+    }
+
+    func updateUIView(_ control: UIPasteControl, context: Context) { context.coordinator.onPaste = onPaste }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIPasteControl, context: Context) -> CGSize? {
+        let size = uiView.intrinsicContentSize
+        return CGSize(width: max(size.width, minimumSize), height: max(size.height, minimumSize))
+    }
+
+    /// Receives what the person pastes. It has to be a responder: the system enables the button by asking the target
+    /// whether it can paste, and `UIResponder` answers from the paste configuration.
+    final class Coordinator: UIResponder {
+        var onPaste: ([String]) -> Void
+
+        init(onPaste: @escaping ([String]) -> Void) {
+            self.onPaste = onPaste
+            super.init()
+            pasteConfiguration = UIPasteConfiguration(forAccepting: NSString.self)
+        }
+
+        override func paste(itemProviders: [NSItemProvider]) {
+            Task {
+                var strings: [String] = []
+                for provider in itemProviders where provider.canLoadObject(ofClass: String.self) {
+                    let text: String? = await withCheckedContinuation { continuation in
+                        _ = provider.loadObject(ofClass: String.self) { text, _ in continuation.resume(returning: text) }
+                    }
+                    if let text { strings.append(text) }
+                }
+                if !strings.isEmpty { onPaste(strings) }
+            }
+        }
     }
 }
 

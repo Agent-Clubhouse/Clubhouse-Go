@@ -153,7 +153,7 @@ import ClubhouseTransport
     /// Monotonic per-host sequence bumped whenever `dispatcherVoiceCallActive` is updated or cleared,
     /// so an in-flight capabilities read or initial `connectCaps` cannot clobber a newer WebSocket event.
     private var dispatcherVoiceUpdateSequence: [String: UInt64] = [:]
-    /// Hosts whose snapshot says `ptyHost.platform == "win32"`, for matching content roots.
+    /// Hosts whose snapshot says `ptyHost.platform == "win32"`, for reading Windows paths.
     private var windowsHosts: Set<String> = []
     /// Lightweight references from the last complete snapshot; REST catalog refreshes reuse these.
     private var iconCatalog: [String: CompanionIconCatalog] = [:]
@@ -550,17 +550,17 @@ import ClubhouseTransport
                 guard projectionOrder[target.hostID]?.canInstallHistory(projection.sessionID, target: target, since: chatRevision) != false else {
                     throw CompanionHistoryReadChanged(message: "The conversation changed while loading. Refresh to synchronize its current session.")
                 }
-                let hasEarlierMessages: Bool, contentRoots: CompanionContentRoots
+                let hasEarlierMessages: Bool, fileLinkRules: CompanionFileLinkRules
                 if case .page(let page, _) = read {
                     hasEarlierMessages = page["truncated"].boolValue
                 } else { hasEarlierMessages = start?.base.hasEarlierMessages ?? false }
-                if let snapshot { contentRoots = Self.contentRoots(from: snapshot, windows: windowsHosts.contains(target.hostID)) }
-                else { contentRoots = start?.base.contentRoots ?? .init() }
+                if let snapshot { fileLinkRules = CompanionFileLinkRules.from(snapshot: snapshot, windows: windowsHosts.contains(target.hostID)) }
+                else { fileLinkRules = start?.base.fileLinkRules ?? .init() }
                 var base: CompanionChatBase?
                 if let deltaEpoch, let session = projection.sessionID, snapshot == nil || snapshot?["epoch"]?.string == deltaEpoch {
                     base = .init(epoch: deltaEpoch, sessionID: session,
                                  sequence: max(projection.lastSequence, snapshot?["lastSeq"]?.integer.flatMap(Int.init(exactly:)) ?? start?.base.sequence ?? 0),
-                                 hasEarlierMessages: hasEarlierMessages, contentRoots: contentRoots, isReadOnly: isReadOnly, etag: etag, mark: .init(projection),
+                                 hasEarlierMessages: hasEarlierMessages, fileLinkRules: fileLinkRules, isReadOnly: isReadOnly, etag: etag, mark: .init(projection),
                                  // Events between this answer and the connection's new baseline reached neither.
                                  beforeBreak: chatBreaks[target.hostID] == chatBreak ? nil : projection)
                 }
@@ -617,7 +617,7 @@ import ClubhouseTransport
                 // Whether it can be woken isn't part of what the desktop compares.
                 if isReadOnly, snapshot == nil { Task { [weak self] in await self?.refreshWakePermission(for: target) } }
                 return .init(items: projection.items, hasEarlierMessages: hasEarlierMessages, lastSequence: projection.lastSequence, sessionID: projection.sessionID,
-                             contentRoots: contentRoots,
+                             fileLinkRules: fileLinkRules,
                              capabilities: availableCapabilities(projection.capabilities, target: target))
             } catch {
                 guard historyGenerations[target] == generation, projectionOrder[target.hostID]?.token == hostToken else { throw CancellationError() }
@@ -913,12 +913,7 @@ import ClubhouseTransport
         let session = try session(for: target)
         let before = projections[target]?.effortsSequence ?? 0
         let switching = projections[target]?.controls.model != model
-        let wire: AnnexCommand.Effort? = switch effort {
-        case .set(let value)?: .set(value)
-        case .providerDefault?: .providerDefault
-        case nil: nil
-        }
-        let receipt = try await execute(.setModel(agentID: target.agentID, sessionID: session, model: model, effort: wire), id: clientCommandID, hostID: target.hostID)
+        let receipt = try await execute(.setModel(agentID: target.agentID, sessionID: session, model: model, effort: effort), id: clientCommandID, hostID: target.hostID)
         // The new model's efforts come with its `session_info`; until then the old list doesn't apply.
         guard switching, receipt.result?["changed"] != .bool(false), projections[target]?.sessionID == session,
               (projections[target]?.effortsSequence ?? 0) <= before else { return }
@@ -1055,7 +1050,7 @@ import ClubhouseTransport
         let create = AnnexAgentCreate(projectID: request.project.projectID, name: request.name, color: request.color, orchestrator: request.orchestrator,
                                       model: request.model, useWorktree: request.useWorktree, mcpIDs: request.mcpIDs,
                                       orchestration: orchestration, access: request.access?.rawValue, managedSelection: managedSelection,
-                                      contextWindow: request.contextWindow.map { if case .set(let value) = $0 { .set(value) } else { .clear } })
+                                      contextWindow: request.contextWindow)
         let receipt = try await execute(.create(create), id: request.clientCommandID, hostID: request.project.hostID)
         guard let agentID = receipt.result?["agentId"]?.string else { throw CompanionServiceError.uncertain("The computer created the agent but didn't say which one. Check its agent list.") }
         await refresh(hostID: request.project.hostID, forceCatalogRead: true)
@@ -1270,9 +1265,8 @@ import ClubhouseTransport
         guard (request.isAppUpdate && answer == .allowOnce) == (updateMode != nil) else {
             throw CompanionServiceError.rejected("Choose Restart now or When idle before allowing an update.")
         }
-        guard let wire = AnnexCommand.GrantAnswer(rawValue: answer.rawValue) else { throw CompanionServiceError.rejected(CompanionGrantRequestError.message(code: "", message: nil)) }
         if request.isAppUpdate, answer == .allowOnce { requestedUpdateVersions[request.hostID] = request.update?.version }
-        let receipt = try await execute(.answerGrant(requestID: request.id, answer: wire, updateMode: updateMode), id: clientCommandID, hostID: request.hostID, validateReceipt: false)
+        let receipt = try await execute(.answerGrant(requestID: request.id, answer: answer, updateMode: updateMode), id: clientCommandID, hostID: request.hostID, validateReceipt: false)
         guard capabilities[request.hostID]?.epoch == request.controlEpoch else {
             throw CompanionServiceError.rejected("The computer connection changed. Refresh and review the current request before answering.")
         }
@@ -3731,10 +3725,6 @@ import ClubhouseTransport
         agent.chatControls = projection.flatMap { chatControls($0, target: target) }
         agent.slashCommands = projection.flatMap { slashCommands($0, target: target) }
         return agent
-    }
-    /// Each snapshot replaces the content hints. Missing or malformed any-path is false, including in archives.
-    nonisolated static func contentRoots(from snapshot: AnnexJSON, windows: Bool) -> CompanionContentRoots {
-        CompanionContentRoots.from(snapshot: snapshot, windows: windows)
     }
     /// A project's name and identity. The desktop's `displayName` overrides its `name`.
     nonisolated static func project(_ value: AnnexJSON, id: String, agents: [CompanionAgent], icon: CompanionIconReference?) -> CompanionProject {

@@ -311,9 +311,9 @@ import Observation
     /// Sessions that refused images (`images_not_supported`), by agent. A new session may take them.
     private var imagesRefused: [CompanionTarget: String] = [:]
     /// Each agent's current conversation content hints, from its latest chat snapshot. Archives own theirs.
-    private var contentRoots: [CompanionTarget: CompanionContentRoots] = [:] {
+    private var fileLinkRules: [CompanionTarget: CompanionFileLinkRules] = [:] {
         didSet {
-            for target in Set(oldValue.keys).union(contentRoots.keys) where oldValue[target] != contentRoots[target] {
+            for target in Set(oldValue.keys).union(fileLinkRules.keys) where oldValue[target] != fileLinkRules[target] {
                 refreshFileStatContext(for: target)
             }
         }
@@ -565,7 +565,7 @@ import Observation
     private func fileStatContext(for target: CompanionTarget) -> CompanionFileStatContext? {
         guard let conversation = conversations[target] else { return nil }
         var context = CompanionFileStatContext(sessionID: conversation.sessionID, loaded: conversation.isLoaded)
-        if context.loaded { context.roots = contentRoots[target] ?? .init() }
+        if context.loaded { context.rules = fileLinkRules[target] ?? .init() }
         return context
     }
     private func refreshFileStatContext(for target: CompanionTarget) {
@@ -599,15 +599,15 @@ import Observation
         if let hostID { fileStatTrust[hostID] = UUID() }
         else { fileStatTrust.removeAll(); fileStatPairingsInFlight.removeAll() }
     }
-    func fileStatScope(for target: CompanionTarget, roots: CompanionContentRoots? = nil, sessionID: String? = nil) -> CompanionFileStatScope? {
+    func fileStatScope(for target: CompanionTarget, rules: CompanionFileLinkRules? = nil, sessionID: String? = nil) -> CompanionFileStatScope? {
         guard !isShutDown, !fileStatPairingsInFlight.contains(target.hostID), let trust = fileStatTrust[target.hostID],
               let host = hostMetadata(for: target), host.canControl, host.richContentAvailable == true else { return nil }
         let context = fileStatContexts[target] ?? .init()
-        return .init(target: target, sessionID: sessionID ?? context.sessionID, roots: roots ?? context.roots,
+        return .init(target: target, sessionID: sessionID ?? context.sessionID, rules: rules ?? context.rules,
                      epoch: host.controlEpoch, trust: trust, context: context)
     }
     private func validFileStatScope(_ scope: CompanionFileStatScope) -> Bool {
-        guard let current = fileStatScope(for: scope.target, roots: scope.roots, sessionID: scope.sessionID) else { return false }
+        guard let current = fileStatScope(for: scope.target, rules: scope.rules, sessionID: scope.sessionID) else { return false }
         return current == scope
     }
     func confirmedRawFilePaths(in scope: CompanionFileStatScope?) -> Set<CompanionRawPath> {
@@ -792,7 +792,7 @@ import Observation
     }
     /// Speculative file reads can preflight desktop size and bound the JSON response. Ordinary
     /// human-opened previews omit the limit and retain their established per-kind bounds.
-    func content(_ reference: CompanionContentReference, target: CompanionTarget, contentRoots archiveRoots: CompanionContentRoots? = nil, maximumFileBytes: Int? = nil) async throws -> CompanionContent {
+    func content(_ reference: CompanionContentReference, target: CompanionTarget, fileLinkRules archiveLinkRules: CompanionFileLinkRules? = nil, maximumFileBytes: Int? = nil) async throws -> CompanionContent {
         if case .localImage(let id) = reference {
             // The phone's own copy of an image it sent: no desktop setting or connection needed.
             guard let image = messageImage(id: id, target: target), let local = image.local else {
@@ -804,7 +804,7 @@ import Observation
         guard host.richContentAvailable == true else {
             throw CompanionServiceError.unavailable(richContentUnavailableMessage(for: target))
         }
-        if !reference.isOffered(roots: archiveRoots ?? contentRoots(for: target)) {
+        if !reference.isOffered(rules: archiveLinkRules ?? fileLinkRules(for: target)) {
             throw CompanionServiceError.unavailable("This conversation can't preview that file. Refresh the conversation or open it on \(host.name).")
         }
         let reference = reference.markdownLineTarget?.reference ?? reference
@@ -836,8 +836,8 @@ import Observation
         let host = hostMetadata(for: target)
         return CompanionContentReference.richContentUnavailableMessage(hostName: host?.name ?? "your computer", enabled: host?.richContentAvailable)
     }
-    func contentRoots(for target: CompanionTarget) -> CompanionContentRoots {
-        fileStatContexts[target]?.roots ?? .init()
+    func fileLinkRules(for target: CompanionTarget) -> CompanionFileLinkRules {
+        fileStatContexts[target]?.rules ?? .init()
     }
     func canSend(_ target: CompanionTarget) -> Bool {
         guard canOperate(target), !isDispatcherVoiceLocked(target), !pendingCommands.contains(target), let agent = agent(for: target) else { return false }
@@ -993,7 +993,7 @@ import Observation
             var current = conversation(for: target)
             let previousItems = current.items
             if current.sessionID != history.sessionID { clearFullReviews(target) }
-            contentRoots[target] = history.contentRoots
+            fileLinkRules[target] = history.fileLinkRules
             if let capabilities = history.capabilities { setCapabilities(capabilities, for: target) }
             history.items = Self.carryingLocalImages(history.items, from: current.items)
             // Preserve local messages whose command has not yet appeared in server history.

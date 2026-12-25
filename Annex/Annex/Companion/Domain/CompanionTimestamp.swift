@@ -16,10 +16,9 @@ nonisolated enum CompanionTimestamp {
     }
 }
 
-extension CompanionContentRoots {
+extension CompanionFileLinkRules {
     /// Each snapshot replaces content eligibility hints, including archived snapshots.
     nonisolated static func from(snapshot: AnnexJSON, windows: Bool) -> Self {
-        .init(paths: snapshot["contentRoots"].arrayValue.prefix(16).compactMap { $0.string.flatMap { $0.isEmpty ? nil : $0 } },
-              windows: windows, anyPath: snapshot["contentAnyPath"].boolValue)
+        .init(windows: windows, anyPath: snapshot["contentAnyPath"].boolValue)
     }
 }

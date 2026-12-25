@@ -1,4 +1,5 @@
 import SwiftUI
+import ClubhouseTransport
 
 /// The desktop's New agent page: Durable (the default) or Quick.
 /// Quick is task first: what the agent should do, with project, desktop and options as chips under it.

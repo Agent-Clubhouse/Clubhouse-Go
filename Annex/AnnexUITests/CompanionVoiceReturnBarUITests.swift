@@ -127,8 +127,7 @@ import XCTest
         if largeLandscape { XCTAssertGreaterThan(app.frame.width, app.frame.height) }
         for id in ["voice-return", "voice-return-end"] {
             let target = item(app, id)
-            XCTAssertGreaterThanOrEqual(target.frame.width, 44, "\(id) AX/hit width")
-            XCTAssertGreaterThanOrEqual(target.frame.height, 44, "\(id) AX/hit height")
+            assertMinimumTarget(target, id)
             XCTAssertTrue(target.isHittable)
             print("RETURN_BAR_AX landscape=\(largeLandscape) window=\(app.frame) id=\(id) frame=\(target.frame)")
         }

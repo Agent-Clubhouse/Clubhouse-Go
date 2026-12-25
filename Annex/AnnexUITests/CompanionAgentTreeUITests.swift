@@ -45,8 +45,7 @@ final class CompanionAgentTreeUITests: ReliableUITestCase {
         let nested = element(app, "agent-preview-studio-juniper")
         XCTAssertTrue(scrollUntilExists(parent, in: app) && scrollTo(parent, in: app))
         XCTAssertEqual(parent.value as? String, "Expanded")
-        XCTAssertGreaterThanOrEqual(parent.frame.width, 44)
-        XCTAssertGreaterThanOrEqual(parent.frame.height, 44)
+        assertMinimumTarget(parent, "Parent row")
         let parentNameX = app.staticTexts["Cedar"].firstMatch.frame.minX
         XCTAssertTrue(scrollUntilExists(child, in: app), "An awake helper keeps sleeping Cedar out of the sleeping fold")
         XCTAssertTrue(scrollUntilExists(nested, in: app), "Taller metadata rows may place the grandchild below the viewport")

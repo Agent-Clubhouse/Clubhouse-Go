@@ -55,7 +55,7 @@ import Testing
 
 
     @Test func patchesNeverCarryUntouchedOrchestrationFields() throws {
-        let changes: [(CompanionOrchestrationChange, String, AnnexJSON)] = [
+        let changes: [(AnnexOrchestrationPatch, String, AnnexJSON)] = [
             (.init(orchestrate: .set(false)), "orchestrate", .bool(false)),
             (.init(access: .set("auto")), "access", .string("auto")),
             (.init(control: .clear), "control", .null),
