@@ -21,8 +21,7 @@ import XCTest
         for (id, control) in controls {
             XCTAssertTrue(control.exists && control.isHittable, id)
             XCTAssertTrue(app.frame.contains(control.frame), id)
-            XCTAssertGreaterThanOrEqual(control.frame.width.nextUp, 44, id)
-            XCTAssertGreaterThanOrEqual(control.frame.height.nextUp, 44, id)
+            assertMinimumTarget(control, id)
         }
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = "PRIVATE Dispatcher chrome " + name

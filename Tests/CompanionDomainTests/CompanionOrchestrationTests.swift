@@ -82,10 +82,10 @@ private func settingsJSON(orchestration: String?) -> String {
         #expect(CompanionOrchestration.controlHelp("unknown", agentName: "x") == nil)
     }
 
-    @Test func changesConvertToAPatchAndShowBeforeTheDesktopAnswers() {
-        let change = CompanionOrchestrationChange(orchestrate: .set(true), access: .clear, maxHelpers: .set(2))
+    @Test func changesAreSentAsTheyAreAndShowBeforeTheDesktopAnswers() {
+        let change = AnnexOrchestrationPatch(orchestrate: .set(true), access: .clear, maxHelpers: .set(2))
         let update = AnnexAgentUpdate(agentID: "a", change: .init(orchestration: change))
-        #expect(update == AnnexAgentUpdate(agentID: "a", orchestration: .init(orchestrate: .set(true), access: .clear, maxHelpers: .set(2))))
+        #expect(update == AnnexAgentUpdate(agentID: "a", orchestration: change))
         #expect(CompanionSettingsChange(orchestration: .init()).isEmpty, "An empty orchestration change is no change")
         #expect(!CompanionSettingsChange(orchestration: .init(control: .clear)).isEmpty)
 
@@ -152,7 +152,7 @@ private actor OrchestrationTransport: AnnexTransporting {
         let store = CompanionStore(service: service)
         store.start()
         await service.register(.init(host: host, alias: "Fixture", transport: transport))
-        for _ in 0..<200 where store.hosts.first?.connection != .connected { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitUntil { store.hosts.first?.connection == .connected }
         try #require(store.hosts.first?.connection == .connected)
         return (service, store)
     }

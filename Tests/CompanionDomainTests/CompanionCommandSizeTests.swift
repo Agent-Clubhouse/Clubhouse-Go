@@ -46,17 +46,9 @@ private actor CommandSizeIO: AnnexIO {
         defer { store.stop(); service.remove(hostID: host.hostID) }
         await service.register(.init(host: host, alias: "Fixture", transport: SizeCheckedCommandTransport(catalog: catalog, commands: commands)))
         let target = CompanionTarget(hostID: host.hostID, projectID: "project", agentID: "agent")
-        for _ in 0..<1000 {
-            if store.canOperate(target) { break }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        #expect(store.canOperate(target))
+        try await waitUntil { store.canOperate(target) }
         _ = try await service.history(for: target)
-        for _ in 0..<1000 {
-            if store.agent(for: target)?.capabilities.contains(.answer) == true { break }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        #expect(store.agent(for: target)?.capabilities.contains(.answer) == true)
+        try await waitUntil { store.agent(for: target)?.capabilities.contains(.answer) == true }
         let question = CompanionQuestion(id: "q", prompts: [
             .init(id: String(repeating: "Long question 🦊", count: 30), text: "Which option?",
                   options: [.init(id: "blue", label: "Blue")], allowsMultiple: false, allowsFreeText: false),

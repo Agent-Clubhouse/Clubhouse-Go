@@ -7,7 +7,35 @@ extension XCUIApplication {
     }
 }
 
+extension XCUIElement {
+    // These replace XCTest's versions for every UI test. XCTest's sleep for a second before they look even once, so
+    // waiting for something that had already happened always cost that second: about 14% of the suite on hosted runners.
+    func waitForExistence(timeout: TimeInterval) -> Bool {
+        exists || wait(for: \.exists, toEqual: true, timeout: timeout)
+    }
+
+    func waitForNonExistence(timeout: TimeInterval) -> Bool {
+        !exists || wait(for: \.exists, toEqual: false, timeout: timeout)
+    }
+}
+
 @MainActor extension XCTestCase {
+    /// XCUITest frames are converted through floating point, so a laid-out 44pt target can read 43.99999999999997
+    /// and two equal edges can differ in the last bit. Compare at the display's pixel grid, the size actually drawn;
+    /// a shortfall of a pixel or more still fails.
+    func pixelAligned(_ value: CGFloat) -> CGFloat {
+        let scale = max(UIScreen.main.scale, 1)
+        return (value * scale).rounded() / scale
+    }
+
+    /// Asserts an interaction target is at least `width`×`height` points, at display-pixel precision.
+    func assertMinimumTarget(_ element: XCUIElement, _ name: String, width: CGFloat = 44, height: CGFloat = 44,
+                             file: StaticString = #filePath, line: UInt = #line) {
+        let frame = element.frame
+        XCTAssertGreaterThanOrEqual(pixelAligned(frame.width), width, "\(name) width: \(frame)", file: file, line: line)
+        XCTAssertGreaterThanOrEqual(pixelAligned(frame.height), height, "\(name) height: \(frame)", file: file, line: line)
+    }
+
     /// The first element of any type with this accessibility identifier.
     func element(_ app: XCUIApplication, _ identifier: String) -> XCUIElement {
         app.descendants(matching: .any).matching(identifier: identifier).firstMatch
@@ -20,6 +48,9 @@ extension XCUIApplication {
         screenshot.lifetime = .keepAlways
         add(screenshot)
     }
+
+    /// Feedback ignores a shake for two seconds after another screen opens or closes.
+    func waitOutShakeDebounce() { Thread.sleep(forTimeInterval: 2.5) }
 }
 
 /// Primitives for hosted macOS runners, where an element lookup can take 15–20 s, a launch 90 s, and a tap or
@@ -464,24 +495,8 @@ class ReliableUITestCase: XCTestCase {
         XCTAssertTrue(target.exists, "Activity must expose its content")
     }
 
-    /// XCUITest frames are converted through floating point, so a laid-out 44pt target can read 43.99999999999997
-    /// and two equal edges can differ in the last bit. Compare at the display's pixel grid, the size actually drawn;
-    /// a shortfall of a pixel or more still fails.
-    func pixelAligned(_ value: CGFloat) -> CGFloat {
-        let scale = max(UIScreen.main.scale, 1)
-        return (value * scale).rounded() / scale
-    }
-
     func pixelAligned(rect frame: CGRect) -> CGRect {
         CGRect(x: pixelAligned(frame.minX), y: pixelAligned(frame.minY), width: pixelAligned(frame.width), height: pixelAligned(frame.height))
-    }
-
-    /// Asserts an interaction target is at least `width`×`height` points, at display-pixel precision.
-    func assertMinimumTarget(_ element: XCUIElement, _ name: String, width: CGFloat = 44, height: CGFloat = 44,
-                             file: StaticString = #filePath, line: UInt = #line) {
-        let frame = element.frame
-        XCTAssertGreaterThanOrEqual(pixelAligned(frame.width), width, "\(name) width: \(frame)", file: file, line: line)
-        XCTAssertGreaterThanOrEqual(pixelAligned(frame.height), height, "\(name) height: \(frame)", file: file, line: line)
     }
 
     /// Whether `outer` contains `inner` once both are on the display's pixel grid.

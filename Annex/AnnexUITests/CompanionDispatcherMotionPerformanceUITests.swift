@@ -21,9 +21,7 @@ import XCTest
         let launch = launcher(app)
         XCTAssertTrue(launch.waitForExistence(timeout: 15))
         XCTAssertTrue(launch.wait(for: \.isHittable, toEqual: true, timeout: 10))
-        // Native transforms can round 44pt down by one representable CGFloat; no pixel tolerance.
-        XCTAssertGreaterThanOrEqual(launch.frame.width.nextUp, 44)
-        XCTAssertGreaterThanOrEqual(launch.frame.height.nextUp, 44)
+        assertMinimumTarget(launch, "Dispatcher")
         XCTAssertGreaterThan(launch.frame.midX, app.tabBars.buttons["Search"].frame.maxX,
                              "The benchmark opens the native trailing slot, never a similarly named row")
         if captureViews {
@@ -35,8 +33,7 @@ import XCTest
         let close = app.buttons["companion-dispatcher-close"]
         XCTAssertTrue(close.waitForExistence(timeout: 10))
         XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 10))
-        XCTAssertGreaterThanOrEqual(close.frame.width.nextUp, 44)
-        XCTAssertGreaterThanOrEqual(close.frame.height.nextUp, 44)
+        assertMinimumTarget(close, "Close")
         XCTAssertFalse(app.tabBars.firstMatch.isHittable)
         if captureViews { capture(app, "First Dispatcher fully open") }
         close.tap()

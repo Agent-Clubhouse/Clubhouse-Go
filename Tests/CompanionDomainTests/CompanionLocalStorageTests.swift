@@ -105,7 +105,7 @@ import ClubhouseTransport
         #expect(CompanionLocalDrafts(defaults: newDefaults).load() == drafts, "Every edit is already recoverable before compaction")
         await clock.waitForSleepers()
         clock.advance(by: .milliseconds(500))
-        for _ in 0..<100 where newDefaults.measurement.writes < 51 { await Task.yield() }
+        try await waitUntil { newDefaults.measurement.writes >= 51 }
         let legacy = oldDefaults.measurement, compacted = newDefaults.measurement
         #expect(legacy.writes == 50 && compacted.writes == 51)
         #expect(compacted.bytes < legacy.bytes / 20, "Bounded fixture: seven inactive 8 KiB drafts plus 50 edits to one short draft")

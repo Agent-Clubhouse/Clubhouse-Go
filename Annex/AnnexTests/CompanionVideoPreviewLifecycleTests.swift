@@ -22,7 +22,7 @@ import AVKit
             // Mirrors CompanionContentPreviews: every store change re-runs the sheet closure with new closures.
             let tick = churn.tick
             if churn.shown {
-                CompanionContentView(reference: .image(churn.id), store: store, target: target, archiveRoots: nil,
+                CompanionContentView(reference: .image(churn.id), store: store, target: target, archiveLinkRules: nil,
                                      loaded: { _ in _ = tick }, close: {})
                     .background(Color.black.opacity(Double(tick % 2) * 0.001))
                     .environment(\.companionMediaLoadProbe, probe)

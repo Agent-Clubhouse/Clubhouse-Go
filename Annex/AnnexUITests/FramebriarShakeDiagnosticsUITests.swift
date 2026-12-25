@@ -25,11 +25,11 @@ final class FramebriarShakeDiagnosticsUITests: ReliableUITestCase {
         XCTAssertTrue(shake.waitForExistence(timeout: 5))
 
         // The window receiver remains eligible after the enrollment sheet closes.
-        _ = prompt.waitForExistence(timeout: 2.5)
+        waitOutShakeDebounce()
         shake.tap()
         XCTAssertTrue(prompt.waitForExistence(timeout: 5))
         prompt.buttons["Not now"].tap()
-        XCTAssertFalse(prompt.waitForExistence(timeout: 1))
+        XCTAssertTrue(prompt.waitForNonExistence(timeout: 5))
 
         // Settings states the requirement next to the toggle.
         waitAndTap(app.buttons["Settings"], until: app.navigationBars["Fixture settings"], timeout: 5)
@@ -38,10 +38,12 @@ final class FramebriarShakeDiagnosticsUITests: ReliableUITestCase {
         XCTAssertTrue(shake.waitForExistence(timeout: 5))
 
         // Turning shake off from the prompt is honored.
+        waitOutShakeDebounce()
         shake.tap()
         XCTAssertTrue(prompt.waitForExistence(timeout: 5))
         prompt.buttons["Turn off shake"].tap()
         XCTAssertTrue(shake.waitForExistence(timeout: 5))
+        waitOutShakeDebounce() // Otherwise this shake is ignored even if the switch does nothing.
         shake.tap()
         XCTAssertFalse(prompt.waitForExistence(timeout: 2))
         let toggle = app.switches["Shake to open feedback"]
@@ -57,8 +59,7 @@ final class FramebriarShakeDiagnosticsUITests: ReliableUITestCase {
     @MainActor func testCompanionLayoutShakeAcrossNavigationAndComposerFocus() throws {
         let app = launch(["--framebriar-shake-companion-layout"])
         let composer = app.navigationBars["Send feedback"]
-        func waitDebounce() { _ = composer.waitForExistence(timeout: 2.5) }
-        waitDebounce()
+        waitOutShakeDebounce()
         app.buttons["fixture-shake"].tap()
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
         app.buttons["Cancel"].tap()
@@ -66,13 +67,13 @@ final class FramebriarShakeDiagnosticsUITests: ReliableUITestCase {
         let shake = app.buttons["Simulate shake in conversation"]
         let responder = app.staticTexts["fixture-detail-responder"]
         waitAndTap(app.buttons["Fixture conversation"], until: shake, timeout: 5)
-        waitDebounce()
+        waitOutShakeDebounce()
         shake.tap()
         XCTAssertTrue(composer.waitForExistence(timeout: 5), "Shake after pushing a conversation; responder: \(responder.label)")
         XCTAssertTrue(app.descendants(matching: .any)["framebriar-attachment"].waitForExistence(timeout: 5), "The conversation screen is pre-attached for review")
         app.buttons["Cancel"].tap()
 
-        waitDebounce()
+        waitOutShakeDebounce()
         app.textFields["Fixture composer"].tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         shake.tap()
@@ -80,14 +81,14 @@ final class FramebriarShakeDiagnosticsUITests: ReliableUITestCase {
         XCTAssertFalse(composer.waitForExistence(timeout: 2), "Active text input is not displaced by design")
 
         app.buttons["Dismiss keyboard"].tap()
-        waitDebounce()
+        waitOutShakeDebounce()
         shake.tap()
         XCTAssertTrue(composer.waitForExistence(timeout: 5), "Shake after dismissing the keyboard; responder: \(responder.label)")
         app.buttons["Cancel"].tap()
 
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.buttons["fixture-shake"].waitForExistence(timeout: 5))
-        waitDebounce()
+        waitOutShakeDebounce()
         app.buttons["fixture-shake"].tap()
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
         app.buttons["Cancel"].tap()
