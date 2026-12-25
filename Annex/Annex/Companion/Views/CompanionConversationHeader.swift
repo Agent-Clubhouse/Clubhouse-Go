@@ -139,8 +139,8 @@ struct CompanionToolbarIdentityCenter: UIViewRepresentable {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 sampleQueued = false
-                guard window != nil, bounds.width > 0,
-                      let bar = sequence(first: superview, next: \.superview).first(where: { $0 is UINavigationBar }) as? UINavigationBar else { return }
+                guard window != nil, bounds.width > 0, let first = superview,
+                      let bar = sequence(first: first, next: \.superview).first(where: { $0 is UINavigationBar }) as? UINavigationBar else { return }
                 let frame = convert(bounds, to: bar)
                 let transitioning = (bar.delegate as? UINavigationController)?.transitionCoordinator != nil
                 let decision = gate.evaluate(minX: Double(frame.minX), maxX: Double(frame.maxX), barWidth: Double(bar.bounds.width),
