@@ -8,10 +8,10 @@ nonisolated enum CompanionTextLinks {
     // code-adjacent paragraph). URI validation and Markdown exclusions are applied below.
     private static let webURL = try! NSRegularExpression(pattern: #"(?i)(?<![\p{L}\p{N}:/])https?://[^\s<>"`|]+"#)
 
-    private static func candidate(_ match: NSRange, in source: String) -> (range: NSRange, url: URL)? {
-        guard let range = Range(match, in: source) else { return nil }
-        var destination = String(source[range])
-        let before = range.lowerBound == source.startIndex ? nil : source[source.index(before: range.lowerBound)]
+    /// Removes sentence punctuation, unmatched closing brackets, and matching surrounding quotes or (for terminal
+    /// lines) Markdown emphasis marks from the end of a matched web URL.
+    static func trimmedWebURL(_ raw: Substring, before: Substring, terminalRules: Bool = false) -> String {
+        var destination = String(raw)
         var excess: [Character: Int] = [")": 0, "]": 0, "}": 0]
         for character in destination {
             switch character {
@@ -22,17 +22,31 @@ nonisolated enum CompanionTextLinks {
             default: break
             }
         }
-        var quote: Character? = switch before { case "'": "'"; case "“": "”"; case "‘": "’"; default: nil }
+        let trailing = terminalRules ? ".,;:!?'" : ".,;:!?"
+        let mark: Character? = terminalRules ? before.last.flatMap { $0 == "*" || $0 == "_" ? $0 : nil } : nil
+        var opened = mark.map { m in before.reversed().prefix { $0 == m }.count } ?? 0
+        var quote: Character? = switch (terminalRules, before.last) {
+        case (false, "'"): "'"; case (false, "“"): "”"; case (false, "‘"): "’"; default: nil
+        }
         while let last = destination.last {
-            if ".,;:!?".contains(last) { destination.removeLast() }
+            if trailing.contains(last) { destination.removeLast() }
             else if excess[last, default: 0] > 0 {
                 excess[last, default: 0] -= 1
+                destination.removeLast()
+            } else if let mark, last == mark, opened > 0 {
+                opened -= 1
                 destination.removeLast()
             } else if last == quote {
                 quote = nil
                 destination.removeLast()
             } else { break }
         }
+        return destination
+    }
+
+    private static func candidate(_ match: NSRange, in source: String) -> (range: NSRange, url: URL)? {
+        guard let range = Range(match, in: source) else { return nil }
+        let destination = trimmedWebURL(source[range], before: source[..<range.lowerBound])
         guard destination.lowercased().hasPrefix("https://") || destination.lowercased().hasPrefix("http://"),
               let url = URL(string: destination), url.host?.isEmpty == false else { return nil }
         return (NSRange(location: match.location, length: destination.utf16.count), url)

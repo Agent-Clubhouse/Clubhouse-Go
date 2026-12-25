@@ -63,15 +63,8 @@ struct CompanionAgentRowContext: Equatable {
     }
 }
 
-private struct CompanionAgentRowContextKey: EnvironmentKey {
-    static let defaultValue = CompanionAgentRowContext()
-}
-
 extension EnvironmentValues {
-    var companionAgentRowContext: CompanionAgentRowContext {
-        get { self[CompanionAgentRowContextKey.self] }
-        set { self[CompanionAgentRowContextKey.self] = newValue }
-    }
+    @Entry var companionAgentRowContext = CompanionAgentRowContext()
 }
 
 extension View {

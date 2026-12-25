@@ -13,13 +13,9 @@ struct CompanionLastSeenClock<Content: View>: View {
     }
 }
 
-/// The computer behind this content has settled as offline: cached turns and tools keep their place without spinning.
-private struct CompanionHostOfflineKey: EnvironmentKey { static let defaultValue = false }
 extension EnvironmentValues {
-    var companionHostOffline: Bool {
-        get { self[CompanionHostOfflineKey.self] }
-        set { self[CompanionHostOfflineKey.self] = newValue }
-    }
+    /// The computer behind this content has settled as offline: cached turns and tools keep their place without spinning.
+    @Entry var companionHostOffline = false
 }
 
 /// "Offline · last seen 4h ago" for one computer, kept current.

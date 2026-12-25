@@ -50,6 +50,21 @@ struct CompanionChatControlsDecodingTests {
         #expect(controls.models == [.init(id: "a", label: "a")])
         #expect(controls.efforts == ["low"])
     }
+
+    @Test func contextDetailLinesFeedBothMenuRowsAndSummary() {
+        let full = CompanionChatContext(effectiveTokens: 200_000, compactAtTokens: 160_000, reservedTokens: 20_000)
+        #expect(full.detailLines == [
+            "Effective context: \(200_000.formatted()) tokens",
+            "Auto-compaction at: \(160_000.formatted()) tokens",
+            "Reserved: \(20_000.formatted()) tokens"
+        ])
+        #expect(full.summary == full.detailLines.joined(separator: " · "))
+        let partial = CompanionChatContext(effectiveTokens: 128_000, compactAtTokens: nil, reservedTokens: 16_000)
+        #expect(partial.detailLines.count == 2)
+        #expect(partial.summary == partial.detailLines.joined(separator: " · "))
+        #expect(CompanionChatContext().detailLines.isEmpty)
+        #expect(CompanionChatContext().summary.isEmpty)
+    }
 }
 
 struct CompanionChatControlsFoldingTests {
