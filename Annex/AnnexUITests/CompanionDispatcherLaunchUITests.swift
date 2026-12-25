@@ -224,7 +224,7 @@ import XCTest
         let navi = app.buttons["dispatcher-launch-choose-preview-studio"]
         for button in [echo, navi] {
             XCTAssertTrue(button.exists && button.isHittable)
-            XCTAssertGreaterThanOrEqual(button.frame.height, 44)
+            assertMinimumTarget(button, button.label)
             XCTAssertTrue(app.frame.contains(button.frame), "Full choice is visible, including at XXXL")
         }
         XCTAssertTrue(echo.label.contains("Echo") && navi.label.contains("Navi"))

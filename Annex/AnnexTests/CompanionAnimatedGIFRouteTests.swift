@@ -59,7 +59,7 @@ import UniformTypeIdentifiers
         service.contents["gif"] = CompanionContent(kind: "image", name: "synthetic.gif", mimeType: "image/gif", size: gif.count, bytes: gif)
         let (store, target) = try await CompanionMediaRouteHarness.store(service)
         let (window, _, close) = try CompanionMediaRouteHarness.host(
-            CompanionContentView(reference: .image("gif"), store: store, target: target, archiveRoots: nil, loaded: { _ in }, close: {}))
+            CompanionContentView(reference: .image("gif"), store: store, target: target, archiveLinkRules: nil, loaded: { _ in }, close: {}))
         teardown.append(close)
         let shown = await CompanionMediaRouteHarness.waitUntil { CompanionMediaRouteHarness.dominantFixtureColor(in: window) != nil }
         XCTAssertTrue(shown, "G2: preview never showed the image (reads=\(service.contentReads))")

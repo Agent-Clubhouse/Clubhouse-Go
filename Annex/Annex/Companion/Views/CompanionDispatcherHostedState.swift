@@ -26,7 +26,6 @@ struct CompanionDispatcherHostedSnapshot: Equatable {
     var dispatcherTheme: CompanionDesktopTheme = .clubhouse
     var helperLabels: [String: CompanionHelperRouting.Labels] = [:]
     var dispatcherTitle: String = CompanionDispatcher.name
-    var usesLocalContentPreview = false
     var voiceReturnKey: VoiceReturnKey? = nil
     var debugProbeIdentity: UInt64 = 0
 }
@@ -76,7 +75,6 @@ struct CompanionDispatcherHostedDebugProbes {
     var dispatcherTheme: CompanionDesktopTheme = .clubhouse
     var helperLabels: [String: CompanionHelperRouting.Labels] = [:]
     var dispatcherTitle: String = CompanionDispatcher.name
-    var usesLocalContentPreview: Bool = false
     var voiceReturnKey: CompanionDispatcherHostedSnapshot.VoiceReturnKey? = nil
     var debugProbeIdentity: UInt64 = 0
 
@@ -86,7 +84,6 @@ struct CompanionDispatcherHostedDebugProbes {
     @ObservationIgnored private var activeRootScope: CompanionActionRootScope? = nil
     @ObservationIgnored private var activeRootToken = UUID()
     @ObservationIgnored private var settingsToken: UUID? = nil
-    @ObservationIgnored private var settingsDetailsToken: UUID? = nil
     @ObservationIgnored private var wakeToken: UUID? = nil
     @ObservationIgnored private var terminalToken: UUID? = nil
     @ObservationIgnored private var rootContentPreviewToken: UUID? = nil
@@ -140,18 +137,8 @@ struct CompanionDispatcherHostedDebugProbes {
     }
 
     var settingsAction: CompanionAgentSettingsAction? {
-        guard let settings = actions.settings, let expectedSettingsToken = settingsToken else { return nil }
+        guard actions.settings != nil, let expectedSettingsToken = settingsToken else { return nil }
         let expectedRootToken = activeRootToken
-        var openDetails: (@MainActor (CompanionTarget) -> Void)? = nil
-        if settings.openDetails != nil, let expectedDetailsToken = settingsDetailsToken {
-            openDetails = { [weak self] target in
-                guard let self,
-                      self.activeRootToken == expectedRootToken,
-                      self.settingsToken == expectedSettingsToken,
-                      self.settingsDetailsToken == expectedDetailsToken else { return }
-                self.actions.settings?.openDetails?(target)
-            }
-        }
         return CompanionAgentSettingsAction(
             identity: expectedSettingsToken,
             canOpen: { [weak self] target in
@@ -166,7 +153,12 @@ struct CompanionDispatcherHostedDebugProbes {
                       self.settingsToken == expectedSettingsToken else { return }
                 self.actions.settings?.open(target)
             },
-            openDetails: openDetails
+            openDetails: { [weak self] target in
+                guard let self,
+                      self.activeRootToken == expectedRootToken,
+                      self.settingsToken == expectedSettingsToken else { return }
+                self.actions.settings?.openDetails?(target)
+            }
         )
     }
 
@@ -211,8 +203,7 @@ struct CompanionDispatcherHostedDebugProbes {
     }
 
     var rootContentPreview: CompanionRootContentPreviewAction? {
-        guard !usesLocalContentPreview,
-              actions.rootContentPreview != nil,
+        guard actions.rootContentPreview != nil,
               let expectedPreviewToken = rootContentPreviewToken else { return nil }
         let expectedRootToken = activeRootToken
         return CompanionRootContentPreviewAction(
@@ -239,7 +230,6 @@ struct CompanionDispatcherHostedDebugProbes {
         activeRootScope = nil
         activeRootToken = UUID()
         settingsToken = nil
-        settingsDetailsToken = nil
         wakeToken = nil
         terminalToken = nil
         rootContentPreviewToken = nil
@@ -269,7 +259,6 @@ struct CompanionDispatcherHostedDebugProbes {
         if scopeChanged {
             activeRootToken = UUID()
             settingsToken = nil
-            settingsDetailsToken = nil
             wakeToken = nil
             terminalToken = nil
             rootContentPreviewToken = nil
@@ -277,16 +266,10 @@ struct CompanionDispatcherHostedDebugProbes {
             activeVoiceToken = nil
         }
 
-        if let settings = actions.settings {
+        if actions.settings != nil {
             if settingsToken == nil { settingsToken = UUID() }
-            if settings.openDetails != nil {
-                if settingsDetailsToken == nil { settingsDetailsToken = UUID() }
-            } else {
-                settingsDetailsToken = nil
-            }
         } else {
             settingsToken = nil
-            settingsDetailsToken = nil
         }
 
         if actions.wake != nil {
@@ -301,7 +284,7 @@ struct CompanionDispatcherHostedDebugProbes {
             terminalToken = nil
         }
 
-        if !snapshot.usesLocalContentPreview && actions.rootContentPreview != nil {
+        if actions.rootContentPreview != nil {
             if rootContentPreviewToken == nil { rootContentPreviewToken = UUID() }
         } else {
             rootContentPreviewToken = nil
@@ -348,7 +331,6 @@ struct CompanionDispatcherHostedDebugProbes {
         if dispatcherTheme != snapshot.dispatcherTheme { dispatcherTheme = snapshot.dispatcherTheme }
         if helperLabels != snapshot.helperLabels { helperLabels = snapshot.helperLabels }
         if dispatcherTitle != snapshot.dispatcherTitle { dispatcherTitle = snapshot.dispatcherTitle }
-        if usesLocalContentPreview != snapshot.usesLocalContentPreview { usesLocalContentPreview = snapshot.usesLocalContentPreview }
         if voiceReturnKey != snapshot.voiceReturnKey { voiceReturnKey = snapshot.voiceReturnKey }
         if debugProbeIdentity != snapshot.debugProbeIdentity { debugProbeIdentity = snapshot.debugProbeIdentity }
     }

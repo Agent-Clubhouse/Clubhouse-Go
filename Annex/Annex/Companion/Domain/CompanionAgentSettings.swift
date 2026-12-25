@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(ClubhouseTransport)
+import ClubhouseTransport
+#endif
 
 // Durable agents from the phone: the desktop's New agent page (#131) and its Details → Settings card (#132).
 // Shapes follow `docs/mobile-control-v1.md` → Durable agents.
@@ -245,9 +248,9 @@ nonisolated struct CompanionCreateOptions: Sendable, Equatable {
 }
 
 /// An agent's own auto-sleep: follow the app's chat idle timeout, never sleep, or sleep after this many minutes idle.
-nonisolated enum CompanionIdleSleep: Sendable, Equatable, Hashable {
-    case inherit, never, minutes(Int)
+typealias CompanionIdleSleep = AnnexAgentUpdate.IdleSleep
 
+nonisolated extension CompanionIdleSleep {
     /// "30 min", "4 h" or "Never", as the desktop's `formatIdleMinutes`.
     static func format(_ minutes: Int) -> String {
         guard minutes > 0 else { return "Never" }
@@ -365,7 +368,7 @@ nonisolated struct CompanionAgentSettings: Sendable, Equatable {
 
 /// The settings a phone may change, sending only what changed.
 nonisolated struct CompanionSettingsChange: Sendable, Equatable {
-    enum Clearable: Sendable, Equatable { case set(String), clear }
+    typealias Clearable = AnnexAgentUpdate.Clearable
     var name: String?
     var color: String?
     var emoji: Clearable?
@@ -376,7 +379,7 @@ nonisolated struct CompanionSettingsChange: Sendable, Equatable {
     var access: CompanionPermissionLevel?
     var idleSleep: CompanionIdleSleep?
     /// Only to desktops that take it (`orchestration` v1).
-    var orchestration: CompanionOrchestrationChange?
+    var orchestration: AnnexOrchestrationPatch?
     var sandbox: Clearable?
     var approvalPolicy: Clearable?
     var expectedState: String?

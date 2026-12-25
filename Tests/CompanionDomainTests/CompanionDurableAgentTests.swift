@@ -328,7 +328,7 @@ private actor DurableTransport: AnnexTransporting {
         let store = CompanionStore(service: service)
         store.start()
         await service.register(.init(host: host, alias: "Fixture", transport: transport))
-        for _ in 0..<200 where store.hosts.first?.connection != .connected { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitUntil { store.hosts.first?.connection == .connected }
         try #require(store.hosts.first?.connection == .connected)
         return (service, store)
     }

@@ -14,14 +14,14 @@ struct CompanionContentPresenter: Equatable {
     struct ActionSource: Hashable {
         var storeIdentity: ObjectIdentifier? = nil
         var target: CompanionTarget?
-        var archiveRoots: CompanionContentRoots?
+        var archiveLinkRules: CompanionFileLinkRules?
         var archiveSessionID: String?
         var renderOnly = false
     }
     var actionSource = ActionSource()
     var richContentAvailable: Bool
     /// The displayed conversation's own snapshot hints, including negotiated any-path support.
-    var contentRoots = CompanionContentRoots()
+    var fileLinkRules = CompanionFileLinkRules()
     var open: @MainActor (CompanionContentReference) -> Void
     var fileStats = Set<CompanionRawPath>()
     var statScope: CompanionFileStatScope?
@@ -68,7 +68,7 @@ struct CompanionContentPresenter: Equatable {
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.actionSource == rhs.actionSource && lhs.richContentAvailable == rhs.richContentAvailable && lhs.contentRoots == rhs.contentRoots
+        lhs.actionSource == rhs.actionSource && lhs.richContentAvailable == rhs.richContentAvailable && lhs.fileLinkRules == rhs.fileLinkRules
             && lhs.fileStats == rhs.fileStats && lhs.statScope == rhs.statScope && lhs.statRevision == rhs.statRevision
             && lhs.rawDetails == rhs.rawDetails && lhs.loadingDetailReferences == rhs.loadingDetailReferences
             && lhs.hasHoistedDetailsLoader == rhs.hasHoistedDetailsLoader
@@ -150,7 +150,7 @@ struct CompanionRootContentPreviewRequest: Identifiable {
     let id = UUID()
     let reference: CompanionContentReference
     let target: CompanionTarget
-    let archiveRoots: CompanionContentRoots?
+    let archiveLinkRules: CompanionFileLinkRules?
     let loaded: @MainActor (CompanionContent) async -> Void
 }
 
@@ -188,9 +188,6 @@ extension EnvironmentValues {
     /// controllers (settled transcript history) can bridge `\.openURL` without invalidating rows (Refs #1313).
     @Entry var companionOpenURLRelay: CompanionOpenURLRelay? = nil
     #if DEBUG
-    /// Negative-control seam (#1058): keep previews on the local conversation sheet, as before the fix.
-    /// Never set by the app.
-    @Entry var companionContentPreviewUsesLocalPresentation = false
     /// Test-only observation of the mounted conversation's content presenter. Absent in Release builds.
     @Entry var companionContentPresenterProbe: (@MainActor (CompanionTarget, CompanionContentPresenter) -> Void)? = nil
     #endif
@@ -199,13 +196,13 @@ extension EnvironmentValues {
 extension View {
     /// Presents previews from here, once, rather than from timeline rows. Streaming updates re-create
     /// and fold rows, and a sheet owned by a row closed or got stuck with it (#134).
-    func companionContentPreviews(store: CompanionStore, target: CompanionTarget, contentRoots: CompanionContentRoots? = nil, sessionID: String? = nil, renderOnly: Bool = false) -> some View {
-        modifier(CompanionContentPreviews(store: store, target: target, archiveRoots: contentRoots, archiveSessionID: sessionID, renderOnly: renderOnly))
+    func companionContentPreviews(store: CompanionStore, target: CompanionTarget, fileLinkRules: CompanionFileLinkRules? = nil, sessionID: String? = nil, renderOnly: Bool = false) -> some View {
+        modifier(CompanionContentPreviews(store: store, target: target, archiveLinkRules: fileLinkRules, archiveSessionID: sessionID, renderOnly: renderOnly))
     }
 }
 
 /// Stable per-scope `OpenURLAction` relay owned by `CompanionContentPreviews` so ancestor rebuilds
-/// and live roots/handler updates within the same scope keep `\.openURL` identity-stable, while any
+/// and live rules/handler updates within the same scope keep `\.openURL` identity-stable, while any
 /// scope change (store, host/project/agent, archive session, or live/archive mode) retires the old
 /// relay and creates a fresh one (Refs #1264).
 ///
@@ -235,9 +232,9 @@ extension View {
     @ObservationIgnored var detailsLoading: Bool = false
     @ObservationIgnored private var detailTasks: [CompanionRawPath: Task<Void, Never>] = [:]
     @ObservationIgnored private let retiredLock: OSAllocatedUnfairLock<Bool> = OSAllocatedUnfairLock(initialState: false)
-    @ObservationIgnored private var roots: CompanionContentRoots = CompanionContentRoots()
+    @ObservationIgnored private var rules: CompanionFileLinkRules = CompanionFileLinkRules()
     @ObservationIgnored private weak var store: CompanionStore? = nil
-    @ObservationIgnored private var archiveRoots: CompanionContentRoots? = nil
+    @ObservationIgnored private var archiveLinkRules: CompanionFileLinkRules? = nil
     @ObservationIgnored nonisolated(unsafe) private var openExternalURL: OpenURLAction? = nil
     @ObservationIgnored nonisolated(unsafe) private var rootPreview: CompanionRootContentPreviewAction? = nil
     @ObservationIgnored nonisolated(unsafe) private var actionStorage: OpenURLAction? = nil
@@ -273,17 +270,17 @@ extension View {
 
     func update(
         store: CompanionStore,
-        archiveRoots: CompanionContentRoots?,
-        roots: CompanionContentRoots,
+        archiveLinkRules: CompanionFileLinkRules?,
+        rules: CompanionFileLinkRules,
         openExternalURL: OpenURLAction,
         rootPreview: CompanionRootContentPreviewAction?
     ) {
         guard !isRetired,
               ObjectIdentifier(store) == scope.storeIdentity,
-              (archiveRoots != nil) == scope.isArchive else { return }
+              (archiveLinkRules != nil) == scope.isArchive else { return }
         self.store = store
-        self.archiveRoots = archiveRoots
-        self.roots = roots
+        self.archiveLinkRules = archiveLinkRules
+        self.rules = rules
         self.openExternalURL = openExternalURL
         self.rootPreview = rootPreview
     }
@@ -321,7 +318,7 @@ extension View {
     func startLoadDetails(
         _ reference: CompanionContentReference,
         store: CompanionStore,
-        archiveRoots: CompanionContentRoots?,
+        archiveLinkRules: CompanionFileLinkRules?,
         expectedScope: Scope
     ) {
         guard !isRetired, scope == expectedScope else { return }
@@ -341,12 +338,12 @@ extension View {
             guard let self, let store, !self.isRetired, self.scope == expectedScope,
                   ObjectIdentifier(store) == expectedScope.storeIdentity else { return }
             do {
-                let content = try await store.content(reference, target: expectedScope.target, contentRoots: archiveRoots)
+                let content = try await store.content(reference, target: expectedScope.target, fileLinkRules: archiveLinkRules)
                 await self.remember(
                     content,
                     for: reference,
                     store: store,
-                    archiveRoots: archiveRoots,
+                    archiveLinkRules: archiveLinkRules,
                     expectedScope: expectedScope,
                     expectedEpoch: epoch
                 )
@@ -370,20 +367,20 @@ extension View {
         if let expectedScope, expectedScope != scope { return false }
         guard let currentStore = liveStore else { return false }
         if let rootPreview {
-            let currentArchiveRoots = archiveRoots
+            let currentArchiveLinkRules = archiveLinkRules
             let expected = scope
             let originEpoch = detailsEpoch
             rootPreview.open(.init(
                 reference: reference,
                 target: scope.target,
-                archiveRoots: currentArchiveRoots,
+                archiveLinkRules: currentArchiveLinkRules,
                 loaded: { [weak self, weak currentStore] content in
                     guard let self, let currentStore else { return }
                     await self.remember(
                         content,
                         for: reference,
                         store: currentStore,
-                        archiveRoots: currentArchiveRoots,
+                        archiveLinkRules: currentArchiveLinkRules,
                         expectedScope: expected,
                         expectedEpoch: originEpoch
                     )
@@ -399,7 +396,7 @@ extension View {
         _ content: CompanionContent,
         for reference: CompanionContentReference,
         store: CompanionStore,
-        archiveRoots: CompanionContentRoots?,
+        archiveLinkRules: CompanionFileLinkRules?,
         expectedScope: Scope? = nil,
         expectedEpoch: UUID? = nil
     ) async {
@@ -411,7 +408,7 @@ extension View {
         guard !Task.isCancelled, !isRetired,
               let stillLiveStore = liveStore, ObjectIdentifier(stillLiveStore) == ObjectIdentifier(store),
               epoch == detailsEpoch, store.richContentAvailable(for: scope.target),
-              reference.isOffered(roots: archiveRoots ?? store.contentRoots(for: scope.target)) else { return }
+              reference.isOffered(rules: archiveLinkRules ?? store.fileLinkRules(for: scope.target)) else { return }
         // Metadata only plus at most 24 small downsampled thumbnails, never full preview bytes.
         if rawDetails.count >= 24 { rawDetails.removeAll() }
         rawDetails[CompanionRawPath(reference.id)] = detail
@@ -420,7 +417,7 @@ extension View {
     func handle(_ url: URL) -> OpenURLAction.Result {
         guard liveStore != nil else { return .discarded }
         let reference = CompanionContentReference.link(url.absoluteString)
-        if !CompanionContentReference.linkPaths(url.absoluteString, windows: roots.windows).isEmpty {
+        if !CompanionContentReference.linkPaths(url.absoluteString, windows: rules.windows).isEmpty {
             return openPreview(reference, expectedScope: scope) ? .handled : .discarded
         }
         // External web/mail links keep their system behavior. Anchors,
@@ -486,7 +483,7 @@ private struct CompanionContentPreviews: ViewModifier {
     let store: CompanionStore
     let target: CompanionTarget
     /// Nil for live content; an archive always supplies a value, even before its first page.
-    let archiveRoots: CompanionContentRoots?
+    let archiveLinkRules: CompanionFileLinkRules?
     let archiveSessionID: String?
     let renderOnly: Bool
     @Environment(\.openURL) private var openExternalURL
@@ -528,10 +525,10 @@ private struct CompanionContentPreviews: ViewModifier {
         relay: CompanionOpenURLRelay,
         store: CompanionStore,
         target: CompanionTarget,
-        archiveRoots: CompanionContentRoots?,
+        archiveLinkRules: CompanionFileLinkRules?,
         archiveSessionID: String?,
         renderOnly: Bool,
-        roots: CompanionContentRoots,
+        rules: CompanionFileLinkRules,
         scope: CompanionFileStatScope?,
         requestRevision: Int
     ) -> CompanionContentPresenter {
@@ -548,7 +545,7 @@ private struct CompanionContentPreviews: ViewModifier {
         let requestLoadDetails: @MainActor (CompanionContentReference) -> Void = { [weak relay, weak store] (reference: CompanionContentReference) -> Void in
             guard !renderOnly, let relay, !relay.isRetired, relay.scope == originScope,
                   let store, ObjectIdentifier(store) == originScope.storeIdentity else { return }
-            relay.startLoadDetails(reference, store: store, archiveRoots: archiveRoots, expectedScope: originScope)
+            relay.startLoadDetails(reference, store: store, archiveLinkRules: archiveLinkRules, expectedScope: originScope)
         }
         let loadDetails: @MainActor (CompanionContentReference) async -> Void = { [weak relay, weak store] (reference: CompanionContentReference) async -> Void in
             guard !renderOnly, let relay, !relay.detailsLoading, !relay.isRetired, relay.scope == originScope,
@@ -565,10 +562,10 @@ private struct CompanionContentPreviews: ViewModifier {
             }
             do {
                 await relay.remember(
-                    try await store.content(reference, target: originScope.target, contentRoots: archiveRoots),
+                    try await store.content(reference, target: originScope.target, fileLinkRules: archiveLinkRules),
                     for: reference,
                     store: store,
-                    archiveRoots: archiveRoots,
+                    archiveLinkRules: archiveLinkRules,
                     expectedScope: originScope,
                     expectedEpoch: epoch
                 )
@@ -608,11 +605,11 @@ private struct CompanionContentPreviews: ViewModifier {
                     guard let relay, !relay.isRetired, relay.scope == originScope,
                           let store, ObjectIdentifier(store) == originScope.storeIdentity else { return false }
                     return epoch == relay.detailsEpoch && store.richContentAvailable(for: originScope.target) &&
-                        store.fileStatScope(for: originScope.target, roots: archiveRoots, sessionID: archiveSessionID) == scope
+                        store.fileStatScope(for: originScope.target, rules: archiveLinkRules, sessionID: archiveSessionID) == scope
                 }, read: { [weak relay, weak store] in
                     guard let relay, !relay.isRetired, relay.scope == originScope,
                           let store, ObjectIdentifier(store) == originScope.storeIdentity else { return nil }
-                    return try? await store.content(reference, target: originScope.target, contentRoots: archiveRoots, maximumFileBytes: CompanionHTMLThumbnail.maximumSourceBytes)
+                    return try? await store.content(reference, target: originScope.target, fileLinkRules: archiveLinkRules, maximumFileBytes: CompanionHTMLThumbnail.maximumSourceBytes)
                 }, didRead: { [weak relay] content in
                     guard let relay, !relay.isRetired, relay.scope == originScope, epoch == relay.detailsEpoch else { return }
                     if relay.rawDetails.count >= 24 { relay.rawDetails.removeAll() }
@@ -641,12 +638,12 @@ private struct CompanionContentPreviews: ViewModifier {
         let source = CompanionContentPresenter.ActionSource(
             storeIdentity: ObjectIdentifier(store),
             target: target,
-            archiveRoots: archiveRoots,
+            archiveLinkRules: archiveLinkRules,
             archiveSessionID: archiveSessionID,
             renderOnly: renderOnly
         )
         return CompanionContentPresenter(actionSource: source, richContentAvailable: store.richContentAvailable(for: target),
-            contentRoots: roots, open: open,
+            fileLinkRules: rules, open: open,
             fileStats: store.confirmedRawFilePaths(in: scope), statScope: scope,
             statRevision: store.fileStatRevision(in: scope), requestStats: requestStats,
             rawDetails: relay.rawDetails, loadingDetailReferences: relay.loadingDetailReferences,
@@ -663,20 +660,20 @@ private struct CompanionContentPreviews: ViewModifier {
         #if DEBUG
         let _ = CompanionConversationBuildProbe.recordContentPreviews?(target)
         #endif
-        let roots = archiveRoots ?? store.contentRoots(for: target)
-        let scope = store.fileStatScope(for: target, roots: archiveRoots, sessionID: archiveSessionID)
+        let rules = archiveLinkRules ?? store.fileLinkRules(for: target)
+        let scope = store.fileStatScope(for: target, rules: archiveLinkRules, sessionID: archiveSessionID)
         let relayScope = CompanionOpenURLRelay.Scope(
             storeIdentity: ObjectIdentifier(store),
             target: target,
             archiveSessionID: archiveSessionID,
-            isArchive: archiveRoots != nil
+            isArchive: archiveLinkRules != nil
         )
         let activeRelay = relayBox.relay(for: relayScope)
         @Bindable var relay = activeRelay
         activeRelay.update(
             store: store,
-            archiveRoots: archiveRoots,
-            roots: roots,
+            archiveLinkRules: archiveLinkRules,
+            rules: rules,
             openExternalURL: openExternalURL,
             rootPreview: rootPreview
         )
@@ -687,10 +684,10 @@ private struct CompanionContentPreviews: ViewModifier {
             relay: activeRelay,
             store: store,
             target: target,
-            archiveRoots: archiveRoots,
+            archiveLinkRules: archiveLinkRules,
             archiveSessionID: archiveSessionID,
             renderOnly: renderOnly,
-            roots: roots,
+            rules: rules,
             scope: scope,
             requestRevision: requestRevision
         )
@@ -711,12 +708,12 @@ private struct CompanionContentPreviews: ViewModifier {
             }
             #endif
             .onChange(of: store.richContentAvailable(for: target)) { _, _ in invalidateDetails() }
-            .onChange(of: roots) { _, _ in invalidateDetails() }
+            .onChange(of: rules) { _, _ in invalidateDetails() }
             .companionHTMLThumbnailScope(scope.map(AnyHashable.init), state: $relay.htmlState)
             .onChange(of: scope) { previous, current in
-                // Navigation keeps cached sessions. Only replacing this snapshot's roots retires it.
+                // Navigation keeps cached sessions. Only replacing this snapshot's rules retires it.
                 guard let previous, let current, previous.target == current.target,
-                      previous.sessionID == current.sessionID, previous.roots != current.roots else { return }
+                      previous.sessionID == current.sessionID, previous.rules != current.rules else { return }
                 store.retireFileStatScope(previous)
             }
             .onChange(of: completedHTMLPaths) { previous, current in
@@ -753,8 +750,8 @@ private struct CompanionContentPreviews: ViewModifier {
                     reference: reference,
                     store: store,
                     target: target,
-                    archiveRoots: archiveRoots,
-                    loaded: { await activeRelay.remember($0, for: reference, store: store, archiveRoots: archiveRoots, expectedScope: relayScope, expectedEpoch: sheetEpoch) }
+                    archiveLinkRules: archiveLinkRules,
+                    loaded: { await activeRelay.remember($0, for: reference, store: store, archiveLinkRules: archiveLinkRules, expectedScope: relayScope, expectedEpoch: sheetEpoch) }
                 ) { activeRelay.selected = nil }
                     .interactiveDismissDisabled(false)
             }
@@ -797,10 +794,10 @@ struct CompanionContentLinks: View {
         #endif
         if let presenter {
             let offered = CompanionContentReference.offered(references, richContentAvailable: presenter.richContentAvailable,
-                                                                          roots: presenter.contentRoots)
-            let confirmed = offered.filter { $0.statConfirmed(confirmedPaths: presenter.fileStats, windows: presenter.contentRoots.windows) }
+                                                                          rules: presenter.fileLinkRules)
+            let confirmed = offered.filter { $0.statConfirmed(confirmedPaths: presenter.fileStats, windows: presenter.fileLinkRules.windows) }
             if !offered.isEmpty {
-                let paths = offered.flatMap { $0.statPaths(windows: presenter.contentRoots.windows) }
+                let paths = offered.flatMap { $0.statPaths(windows: presenter.fileLinkRules.windows) }
                 let rawPaths = paths.map(CompanionRawPath.init)
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(confirmed, id: \.rawPathKey) { reference in
@@ -836,12 +833,12 @@ struct CompanionContentView: View {
     let reference: CompanionContentReference
     let store: CompanionStore
     let target: CompanionTarget
-    let archiveRoots: CompanionContentRoots?
+    let archiveLinkRules: CompanionFileLinkRules?
     let loaded: @MainActor (CompanionContent) async -> Void
     let close: () -> Void
     var body: some View {
         NavigationStack {
-            CompanionContentPage(source: .reference(reference), store: store, target: target, archiveRoots: archiveRoots, loaded: loaded, close: close)
+            CompanionContentPage(source: .reference(reference), store: store, target: target, archiveLinkRules: archiveLinkRules, loaded: loaded, close: close)
                 .id(reference)
         }
     }
@@ -857,7 +854,7 @@ private struct CompanionContentPage: View {
     let source: Source
     let store: CompanionStore
     let target: CompanionTarget
-    let archiveRoots: CompanionContentRoots?
+    let archiveLinkRules: CompanionFileLinkRules?
     let loaded: @MainActor (CompanionContent) async -> Void
     let close: () -> Void
     private var reference: CompanionContentReference {
@@ -888,7 +885,7 @@ private struct CompanionContentPage: View {
     @ViewBuilder private func preview(of content: CompanionContent, width: CGFloat) -> some View {
         if let folder = content.folder {
             ScrollView { CompanionFolderList(listing: folder) { path in
-                CompanionContentPage(source: .entry(path), store: store, target: target, archiveRoots: archiveRoots, loaded: { _ in }, close: close)
+                CompanionContentPage(source: .entry(path), store: store, target: target, archiveLinkRules: archiveLinkRules, loaded: { _ in }, close: close)
                     .id(path)
             } }
         } else if let listing = content.zipListing {
@@ -1063,7 +1060,7 @@ private struct CompanionContentPage: View {
         var ownFile: URL?
         do {
             let value = switch source {
-            case .reference(let reference): try await store.content(reference, target: target, contentRoots: archiveRoots)
+            case .reference(let reference): try await store.content(reference, target: target, fileLinkRules: archiveLinkRules)
             case .entry(let path): try await store.linkContent(path, target: target)
             }
             guard !Task.isCancelled, loadID == id else { return }

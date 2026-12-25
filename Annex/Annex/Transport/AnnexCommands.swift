@@ -53,7 +53,9 @@ nonisolated public struct AnnexCommand: Sendable, Equatable {
     }
     /// A reasoning effort to switch to, or the provider's default (sent as `null`; needs `effortDefault`).
     public enum Effort: Sendable, Equatable {
-        case set(String), providerDefault
+        case set(String)
+        /// The provider's own default; only offered with `effortDefault`.
+        case providerDefault
     }
     public let createdAt: Date
     public let commandID: String

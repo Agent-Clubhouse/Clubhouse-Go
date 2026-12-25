@@ -1,4 +1,5 @@
 import SwiftUI
+import ClubhouseTransport
 
 /// One small composer button for access, model, context and reasoning effort.
 /// Changes show once the session's own event arrives, from the phone or the desktop alike.

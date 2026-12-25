@@ -111,22 +111,13 @@ private actor BackgroundDisconnectIO: AnnexIO {
         return .init(runtime: runtime, transport: transport, registration: registration, telemetry: telemetry, clock: clock)
     }
 
-    private func eventually(timeout: Duration = .seconds(2), _ condition: () async -> Bool) async throws -> Bool {
-        let deadline = ContinuousClock.now + timeout
-        repeat {
-            if await condition() { return true }
-            try await Task.sleep(for: .milliseconds(5))
-        } while ContinuousClock.now < deadline
-        return false
-    }
-
     private func connected(_ harness: Harness) async throws {
-        let ready = try await eventually { harness.runtime.store.hosts.first?.connection == .connected }
+        let ready = await eventually { harness.runtime.store.hosts.first?.connection == .connected }
         XCTAssertTrue(ready)
     }
 
     private func assertDisconnected(_ harness: Harness, socket: BackgroundDisconnectSocket) async throws {
-        let disconnected = try await eventually {
+        let disconnected = await eventually {
             let closed = await socket.closed
             return closed && harness.runtime.store.hosts.first?.connection == .offline
         }
@@ -138,7 +129,7 @@ private actor BackgroundDisconnectIO: AnnexIO {
     func testBackgroundDuringConnectClosesTheLateSocket() async throws {
         let io = BackgroundDisconnectIO(holdOpen: true)
         let harness = try await start(io)
-        let opening = try await eventually { await io.opening }
+        let opening = await eventually { await io.opening }
         XCTAssertTrue(opening)
         harness.runtime.lifecycle.update(.background)
         await harness.runtime.lifecycle.settle()
@@ -159,14 +150,14 @@ private actor BackgroundDisconnectIO: AnnexIO {
         let sockets = await io.sockets
         let socket = try XCTUnwrap(sockets.first)
         await socket.close()
-        let backingOff = try await eventually {
+        let backingOff = await eventually {
             harness.telemetry.snapshot().records.contains { $0.operation == .backoff } && harness.clock.sleeperCount == 1
         }
         XCTAssertTrue(backingOff)
         harness.runtime.lifecycle.update(.background)
         await harness.runtime.lifecycle.settle()
         try await assertDisconnected(harness, socket: socket)
-        let cancelled = try await eventually { harness.clock.sleeperCount == 0 }
+        let cancelled = await eventually { harness.clock.sleeperCount == 0 }
         XCTAssertTrue(cancelled)
         harness.clock.advance(by: .seconds(60))
         let count = await io.sockets.count
@@ -180,7 +171,7 @@ private actor BackgroundDisconnectIO: AnnexIO {
         let command = Task {
             try await harness.transport.execute(.init(commandID: "held-command", epoch: "e", kind: .interrupt(agentID: "a", sessionID: "s")))
         }
-        let commanding = try await eventually { await io.commanding }
+        let commanding = await eventually { await io.commanding }
         XCTAssertTrue(commanding)
         harness.runtime.lifecycle.update(.background)
         await harness.runtime.lifecycle.settle()
@@ -203,7 +194,7 @@ private actor BackgroundDisconnectIO: AnnexIO {
         }
         await harness.runtime.lifecycle.settle()
         for socket in await io.sockets { try await assertDisconnected(harness, socket: socket) }
-        let cancelled = try await eventually { harness.clock.sleeperCount == 0 }
+        let cancelled = await eventually { harness.clock.sleeperCount == 0 }
         XCTAssertTrue(cancelled)
         let before = await io.sockets.count
         harness.clock.advance(by: .seconds(60))
@@ -230,13 +221,13 @@ private actor BackgroundDisconnectIO: AnnexIO {
             return [harness.registration.host.hostID]
         }
         harness.runtime.lifecycle.update(.active)
-        let preparing = try await eventually { await io.preparing }
+        let preparing = await eventually { await io.preparing }
         XCTAssertTrue(preparing)
         try await connected(harness)
         let sockets = await io.sockets
         let socket = try XCTUnwrap(sockets.last)
         harness.runtime.lifecycle.update(.background)
-        let closedPromptly = try await eventually(timeout: .milliseconds(500)) { await socket.closed }
+        let closedPromptly = await eventually(timeout: .milliseconds(500)) { await socket.closed }
         XCTAssertTrue(closedPromptly, "Background disconnect must not queue behind foreground network preparation")
         await io.releasePreparation()
         await harness.runtime.lifecycle.settle()
@@ -270,7 +261,7 @@ private actor BackgroundDisconnectIO: AnnexIO {
             runtime.store.stop()
         }
         await runtime.service.register(old)
-        let initiallyConnected = try await eventually { runtime.store.hosts.first?.connection == .connected }
+        let initiallyConnected = await eventually { runtime.store.hosts.first?.connection == .connected }
         XCTAssertTrue(initiallyConnected)
         await runtime.service.suspend()
         runtime.service.prepareResume = {
@@ -282,7 +273,7 @@ private actor BackgroundDisconnectIO: AnnexIO {
         }
         let pendingResume = Task { await runtime.service.resume() }
         heldResume = pendingResume
-        let heldAfterCommit = try await eventually { await io.preparing }
+        let heldAfterCommit = await eventually { await io.preparing }
         XCTAssertTrue(heldAfterCommit)
         let saved = await pairings.loadAll()
         XCTAssertEqual(saved.first?.host.endpoint, newEndpoint, "The regression must hold AFTER relocation persists")
@@ -299,7 +290,7 @@ private actor BackgroundDisconnectIO: AnnexIO {
             await runtime.switchToAnsweringRoutes(resolveRoute: { $0 })
         }
         await runtime.service.resume()
-        let reconnected = try await eventually { runtime.store.hosts.first?.connection == .connected }
+        let reconnected = await eventually { runtime.store.hosts.first?.connection == .connected }
         XCTAssertTrue(reconnected)
         XCTAssertTrue(runtime.service.hasRegistration(authoritative), "Fresh foreground must install the already-committed route")
         XCTAssertFalse(runtime.service.hasRegistration(old), "The stale transport must be replaced")
@@ -311,7 +302,7 @@ private actor BackgroundDisconnectIO: AnnexIO {
         }
         await runtime.service.suspend()
         await runtime.service.resume()
-        let correctRouteConnected = try await eventually { runtime.store.hosts.first?.connection == .connected }
+        let correctRouteConnected = await eventually { runtime.store.hosts.first?.connection == .connected }
         XCTAssertTrue(correctRouteConnected)
         let laterOpens = await io.openedHosts
         XCTAssertEqual(laterOpens, [oldEndpoint.host, newEndpoint.host, newEndpoint.host], "An already-current registration gets one reconnect, without a second register/connect")
@@ -347,7 +338,7 @@ private actor BackgroundDisconnectIO: AnnexIO {
             runtime.store.stop()
         }
         await runtime.service.register(old)
-        let oldConnected = try await eventually { runtime.store.hosts.first?.connection == .connected }
+        let oldConnected = await eventually { runtime.store.hosts.first?.connection == .connected }
         XCTAssertTrue(oldConnected)
         await runtime.service.suspend()
         runtime.service.prepareResume = {
@@ -358,13 +349,13 @@ private actor BackgroundDisconnectIO: AnnexIO {
         }
         let pendingResume = Task { await runtime.service.resume() }
         heldResume = pendingResume
-        let resolving = try await eventually { await oldIO.preparing }
+        let resolving = await eventually { await oldIO.preparing }
         XCTAssertTrue(resolving)
         let newer = try await registry.restore(host: host, alias: "New", clientIdentity: identity)
         XCTAssertEqual(newer.host.endpoint, old.host.endpoint, "This must cover unchanged endpoints with a newer registration identity")
         XCTAssertNotEqual(newer.transportID, old.transportID)
         await runtime.service.register(newer)
-        let newConnected = try await eventually { runtime.store.hosts.first?.connection == .connected }
+        let newConnected = await eventually { runtime.store.hosts.first?.connection == .connected }
         XCTAssertTrue(newConnected)
         XCTAssertTrue(runtime.service.hasRegistration(newer))
         XCTAssertFalse(pendingResume.isCancelled, "Cancellation must not be what rejects the stale resolver result")

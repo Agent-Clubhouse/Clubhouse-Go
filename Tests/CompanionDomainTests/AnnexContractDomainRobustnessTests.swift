@@ -105,7 +105,7 @@ import Testing
             if let caps = value["capabilities"], caps != .null { projection.updateCapabilities(caps) }
             if let controls = CompanionChatControls(snapshot: value["chatControls"]) { projection.controls = controls }
             projection.applyQueueSnapshot(value)
-            _ = CompanionLiveService.contentRoots(from: value, windows: false)
+            _ = CompanionFileLinkRules.from(snapshot: value, windows: false)
             _ = CompanionChatProjector.status(value["state"]?.string)
         }
     }
@@ -168,7 +168,7 @@ import Testing
         }
         envelope["payload"] = .object(payload)
         try transport.emit(.object(envelope))
-        for _ in 0..<400 where store.hosts.first?.projects.count != 2 { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitUntil { store.hosts.first?.projects.count == 2 }
         #expect(store.hosts.first?.projects.map(\.name) == ["App", "docs"])
     }
 }

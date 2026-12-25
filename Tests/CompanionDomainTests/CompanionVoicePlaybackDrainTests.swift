@@ -306,11 +306,9 @@ import Testing
         h.controller.end()
     }
 
-    /// Shared check for "no audio heard after voice.ending means no drain frame", used by both the normal test
-    /// and its negative control.
-    private func checkNoDrainWhenAudioNeverExceedsFloor(bypassAudioGate: Bool) async -> (passed: Bool, drainCount: Int) {
+    /// If no goodbye audio is heard after `voice.ending`, send nothing; the host's 8 s cap handles it.
+    @Test func noAudioHeardMeansNoFrame() async {
         let h = DrainHarness()
-        h.controller.bypassPlaybackDrainAudioHeardGateForTesting = bypassAudioGate
         await h.start()
         // Level stays at or below the near-silence floor for the whole ending window.
         h.currentPeer.level = CompanionVoicePlaybackDrainDetector.defaultNearSilenceFloor
@@ -321,23 +319,8 @@ import Testing
         await h.advance(milliseconds: 500)
         h.currentPeer.level = 0
         await h.advance(milliseconds: 8_000)
-        let drains = h.drainBeats.count
+        #expect(h.drainBeats.isEmpty, "Must send no playbackDrained beat when remote audio never rose above the silence floor")
         h.controller.end()
-        return (drains == 0, drains)
-    }
-
-    /// If no goodbye audio is heard after `voice.ending`, send nothing; the host's 8 s cap handles it.
-    @Test func noAudioHeardMeansNoFrame() async {
-        let result = await checkNoDrainWhenAudioNeverExceedsFloor(bypassAudioGate: false)
-        #expect(result.passed, "Must send no playbackDrained beat when remote audio never rose above the silence floor")
-        #expect(result.drainCount == 0)
-    }
-
-    /// Negative control: proves the test above actually fails if the detector fires before audio is heard.
-    @Test func negativeControlFailsIfDetectorFiresBeforeAudioIsHeard() async {
-        let result = await checkNoDrainWhenAudioNeverExceedsFloor(bypassAudioGate: true)
-        #expect(!result.passed, "Negative control must fail the invariant when the audio-heard gate is bypassed")
-        #expect(result.drainCount == 1, "Bypassed detector fires prematurely after the quiet window with zero audio heard")
     }
 
     /// A new remote transcript delta (or new audio) restarts the 400 ms quiet window.

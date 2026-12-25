@@ -10,11 +10,6 @@ final class CompanionVoiceUITests: ReliableUITestCase {
         return app
     }
 
-    private func requireTarget(_ button: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertGreaterThanOrEqual(button.frame.height, 44, file: file, line: line)
-        XCTAssertGreaterThanOrEqual(button.frame.width, 44, file: file, line: line)
-    }
-
     func testLandscapeApprovalKeepsReplyAndActionsVisible() {
         let app = launch(["--voice-mock-accepted"])
         XCUIDevice.shared.orientation = .landscapeRight
@@ -26,7 +21,7 @@ final class CompanionVoiceUITests: ReliableUITestCase {
         XCTAssertTrue(copies.firstMatch.isHittable)
         for id in ["voice-approval-allow", "voice-approval-deny", "voice-end"] {
             let button = element(app, id)
-            requireTarget(button)
+            assertMinimumTarget(button, id)
             XCTAssertTrue(button.isHittable, id)
         }
         element(app, "voice-end").tap()
@@ -45,18 +40,18 @@ final class CompanionVoiceUITests: ReliableUITestCase {
         XCTAssertTrue(waitFor(status, NSPredicate(format: "label CONTAINS 'Live'"), timeout: 10))
         XCTAssertTrue(element(app, "voice-avatar").exists)
         XCTAssertTrue(app.staticTexts["The build agent is on step 3 of 5. Tests are next."].waitForExistence(timeout: 5))
-        for id in ["voice-mute", "voice-route", "voice-end"] { requireTarget(element(app, id)) }
+        for id in ["voice-mute", "voice-route", "voice-end"] { assertMinimumTarget(element(app, id), id) }
 
         // Mid-call approval: a tap-only card by the avatar; the call is not paused or ended.
         let allow = element(app, "voice-approval-allow")
         XCTAssertTrue(allow.waitForExistence(timeout: 10))
-        requireTarget(allow)
+        assertMinimumTarget(allow, "Allow")
         let copies = app.staticTexts.matching(NSPredicate(format: "label == %@", "The build agent is on step 3 of 5. Tests are next."))
         XCTAssertEqual(copies.count, 1, "Only one accessible copy of the pending reply")
         let reply = copies.firstMatch
         XCTAssertTrue(reply.isHittable, "The latest reply stays visible while approval is pending")
-        requireTarget(element(app, "voice-approval-deny"))
-        requireTarget(element(app, "voice-end"))
+        assertMinimumTarget(element(app, "voice-approval-deny"), "Deny")
+        assertMinimumTarget(element(app, "voice-end"), "End call")
         XCTAssertTrue(element(app, "voice-end").isHittable)
         XCTAssertTrue(status.label.contains("Live"))
         allow.tap()
@@ -98,14 +93,14 @@ final class CompanionVoiceUITests: ReliableUITestCase {
         element(app, "voice-minimize").tap()
         let back = element(app, "voice-return")
         XCTAssertTrue(back.waitForExistence(timeout: 5))
-        requireTarget(back)
+        assertMinimumTarget(back, "Return to call")
         back.tap()
         XCTAssertTrue(waitFor(element(app, "voice-call-status"), NSPredicate(format: "label CONTAINS 'Live'"), timeout: 5))
         // Minimize again, then End from the capsule: the call ends once and nothing is presented over the app (#1070).
         element(app, "voice-minimize").tap()
         let end = element(app, "voice-return-end")
         XCTAssertTrue(end.waitForExistence(timeout: 5))
-        requireTarget(end)
+        assertMinimumTarget(end, "End call")
         end.tap()
         XCTAssertTrue(element(app, "voice-return-pill").waitForNonExistence(timeout: 5))
         XCTAssertFalse(element(app, "voice-finished-message").exists, "No post-call screen after a minimized End")
@@ -168,6 +163,8 @@ final class CompanionVoiceUITests: ReliableUITestCase {
             worst = max(worst, abs(frame.minX - start.minX), abs(frame.minY - start.minY),
                         abs(frame.width - start.width), abs(frame.height - start.height))
             samples += 1
+            // Every query holds the app's main thread. Back to back on a hosted runner, they kept the reply from streaming.
+            Thread.sleep(forTimeInterval: 0.5)
         }
         let attachment = XCTAttachment(string: "stage=\(start) samples=\(samples) worst=\(worst)")
         attachment.lifetime = .keepAlways; add(attachment)
@@ -176,7 +173,7 @@ final class CompanionVoiceUITests: ReliableUITestCase {
         XCTAssertLessThanOrEqual(worst, 1, "The stage stays within 1 pt while text streams", file: file, line: line)
         XCTAssertTrue(waitFor(done, NSPredicate(format: "isHittable == true"), timeout: 5), "The latest text is followed into view", file: file, line: line)
         for id in ["voice-mute", "voice-route", "voice-end"] {
-            requireTarget(element(app, id), file: file, line: line)
+            assertMinimumTarget(element(app, id), id, file: file, line: line)
             XCTAssertTrue(element(app, id).isHittable, id, file: file, line: line)
         }
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Pinned stage after streaming"; shot.lifetime = .keepAlways; add(shot)
@@ -202,11 +199,17 @@ final class CompanionVoiceUITests: ReliableUITestCase {
         // The stream keeps adding long replies, so how far back Line 1 sits depends on when the swipes start: swipe
         // until it is on screen (bounded) instead of a fixed count that a busy simulator can outrun.
         let anchor = text(app, containing: "Line 1:")
-        for _ in 0..<8 where !(anchor.exists && anchor.isHittable) { transcript.swipeDown(velocity: .fast) }
+        for _ in 0..<8 {
+            if anchor.exists && anchor.isHittable { break }
+            transcript.swipeDown(velocity: .fast)
+        }
         XCTAssertTrue(waitFor(anchor, NSPredicate(format: "isHittable == true"), timeout: 5), "Scrolled back to the first line")
         let held = anchor.frame
-        // More text arrives while the person reads: their place holds.
-        XCTAssertTrue(text(app, containing: "Line 6:").waitForExistence(timeout: 15))
+        // More text arrives while the person reads: their place holds. Wait for a line that isn't there yet.
+        guard let next = (4...15).lazy.map({ self.text(app, containing: "Line \($0):") }).first(where: { !$0.exists }) else {
+            return XCTFail("The reply must still be streaming while the person reads")
+        }
+        XCTAssertTrue(next.waitForExistence(timeout: 15))
         XCTAssertLessThanOrEqual(abs(anchor.frame.minY - held.minY), 1, "Reading position holds while following is paused")
         XCTAssertLessThanOrEqual(abs(element(app, "voice-avatar").frame.minY - stage.minY), 1)
         // Full transcript, one tap away; the call carries on.

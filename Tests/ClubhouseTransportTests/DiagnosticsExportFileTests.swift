@@ -137,6 +137,31 @@ struct DiagnosticsExportFileTests {
         let tooMany = Data(String(repeating: "{}\n", count: 257).utf8)
         #expect(throws: AnnexDiagnosticsFailure.oversized) { try AnnexDiagnosticsRecordCodec.lines(tooMany) { _ in } }
     }
+    @Test func linesKeepTheirBoundsInAnySliceOfData() throws {
+        let longest = Data(repeating: 97, count: AnnexDiagnosticsRecordCodec.recordBytes)
+        let whole = Data("skipped\n".utf8) + Data("a\n".utf8) + longest + Data("\nb\n".utf8)
+        var lines: [Data] = []
+        try AnnexDiagnosticsRecordCodec.lines(whole.dropFirst(8)) { lines.append($0) }
+        #expect(lines == [Data("a".utf8), longest, Data("b".utf8)])
+        for bad in [longest + Data("a\n".utf8), Data("a\n\n".utf8), Data("\n".utf8)] {
+            #expect(throws: AnnexDiagnosticsFailure.oversized) { try AnnexDiagnosticsRecordCodec.lines(bad) { _ in } }
+        }
+        for bad in [Data(), Data("a".utf8)] {
+            #expect(throws: AnnexDiagnosticsFailure.corrupt) { try AnnexDiagnosticsRecordCodec.lines(bad) { _ in } }
+        }
+    }
+    @Test(arguments: [(#"{"v":4,"new":1}"#, AnnexDiagnosticsFailure.unsupportedSchema), (#"{"v":3}"#, .corrupt), (#"{"s":1}"#, .corrupt), ("no", .corrupt)])
+    func aRecordThatDoesNotDecodeSaysWhetherItsVersionIsWhy(json: String, failure: AnnexDiagnosticsFailure) {
+        #expect(throws: failure) { try AnnexDiagnosticsRecordCodec.decode(Data(json.utf8)) }
+    }
+    @Test func aRecordOfAnotherVersionIsRefusedEvenWhenItDecodes() throws {
+        var record = AnnexDetailedPerformanceRecord(session: .random(), captureGeneration: .random(), payload: .frames(.init()))
+        record.sequence = 1
+        #expect(try AnnexDiagnosticsRecordCodec.decode(JSONEncoder().encode(record)).schema == 3)
+        record.schema = 4
+        let other = try JSONEncoder().encode(record)
+        #expect(throws: AnnexDiagnosticsFailure.unsupportedSchema) { try AnnexDiagnosticsRecordCodec.decode(other) }
+    }
     @Test func extraRecordsAtMaximumOrdinalAreRejectedBeforeArithmetic() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

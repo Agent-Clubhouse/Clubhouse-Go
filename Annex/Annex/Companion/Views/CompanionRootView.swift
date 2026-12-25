@@ -7,7 +7,6 @@ struct CompanionRootView: View {
     @Environment(\.companionVoiceReturn) private var voiceReturn
     #if DEBUG
     @Environment(\.companionLayoutProbe) private var layoutProbe
-    @Environment(\.companionContentPreviewUsesLocalPresentation) private var contentPreviewUsesLocalPresentation
     @Environment(\.companionContentPresenterProbe) private var contentPresenterProbe
     @Environment(\.companionMediaLoadProbe) private var mediaLoadProbe
     #endif
@@ -95,7 +94,7 @@ struct CompanionRootView: View {
         }
         .sheet(item: $contentPreview, onDismiss: resumeDispatcherLaunch) { request in
             CompanionContentView(reference: request.reference, store: store, target: request.target,
-                                 archiveRoots: request.archiveRoots, loaded: request.loaded) {
+                                 archiveLinkRules: request.archiveLinkRules, loaded: request.loaded) {
                 contentPreview = nil
             }
             .companionTheme(preferences.theme(forHost: request.target.hostID, metadata: store.hostMetadata(forHostID: request.target.hostID)))
@@ -257,7 +256,7 @@ struct CompanionRootView: View {
     private struct ContentPreviewScope: Equatable {
         let id: UUID
         let richContentAvailable: Bool
-        let roots: CompanionContentRoots
+        let rules: CompanionFileLinkRules
         let permissionScope: String?
     }
 
@@ -265,7 +264,7 @@ struct CompanionRootView: View {
         guard let preview = contentPreview else { return nil }
         return .init(id: preview.id,
                      richContentAvailable: store.richContentAvailable(for: preview.target),
-                     roots: preview.archiveRoots ?? store.contentRoots(for: preview.target),
+                     rules: preview.archiveLinkRules ?? store.fileLinkRules(for: preview.target),
                      permissionScope: store.hostMetadata(for: preview.target)?.contentPermissionScope)
     }
 
@@ -335,18 +334,10 @@ struct CompanionRootView: View {
         let reviewBinding = $review
         let terminalBinding = $terminal
         let contentPreviewBinding = $contentPreview
-        let usesRootContentPreview: Bool = {
-            #if DEBUG
-            return !contentPreviewUsesLocalPresentation
-            #else
-            return true
-            #endif
-        }()
         let bridge = rootActionBridgeLifetime.value
         bridge.update(
             store: store,
             preferences: preferences,
-            usesRootContentPreview: usesRootContentPreview,
             openAgent: { target in
                 var current = navigationBinding.wrappedValue
                 current.open(target, hosts: store.hosts, projects: store.projectEntries)
@@ -403,13 +394,6 @@ struct CompanionRootView: View {
     }
 
     private func makeDispatcherHostedSnapshot() -> CompanionDispatcherHostedSnapshot {
-        let usesLocalPreview: Bool = {
-            #if DEBUG
-            return contentPreviewUsesLocalPresentation
-            #else
-            return false
-            #endif
-        }()
         let probeMask: UInt64 = {
             #if DEBUG
             var mask: UInt64 = 0
@@ -438,7 +422,6 @@ struct CompanionRootView: View {
                                                metadata: navigation.dispatcherHostID.flatMap { store.hostMetadata(forHostID: $0) }),
             helperLabels: store.helperRoutingLabelsByHost,
             dispatcherTitle: navigation.dispatcherTitle(metadata: navigation.dispatcherHostID.flatMap { store.hostMetadata(forHostID: $0) }),
-            usesLocalContentPreview: usesLocalPreview,
             voiceReturnKey: voiceReturn.map { .init(voiceID: ObjectIdentifier($0.voice), callID: $0.callID, presentationID: $0.presentationID, name: $0.name) },
             debugProbeIdentity: probeMask
         )
@@ -866,6 +849,8 @@ struct CompanionHomeView: View {
     var isVisible = true
     var isPushed = false
     var path: [CompanionRoute] = []
+    /// Stamps when a connected computer was last seen, so a test can stamp one in the past instead of waiting.
+    var now: () -> Date = { Date() }
     #if DEBUG
     var hostedProjectMenu: ((CompanionLinkedProjectStateMenuItems) -> Void)? = nil
     #endif
@@ -1553,7 +1538,7 @@ struct CompanionHomeView: View {
     private func observeConnectedHosts(_ hosts: [CompanionHost]) {
         let present = Set(hosts.map(\.id))
         observedConnectedAt = observedConnectedAt.filter { present.contains($0.key) }
-        for host in hosts where host.connection.canOperate { observedConnectedAt[host.id] = Date() }
+        for host in hosts where host.connection.canOperate { observedConnectedAt[host.id] = now() }
     }
 
     private func lastSeen(_ host: CompanionHost) -> Date? {
@@ -1741,7 +1726,7 @@ struct CompanionHomeView: View {
                 }
             }
         }
-        .disabled(renderState(project) == nil)
+        .disabled(renderState(project) == nil || display == nil && store.pendingProjectStates[project] != nil)
     }
 }
 

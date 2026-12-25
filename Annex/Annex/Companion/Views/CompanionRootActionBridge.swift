@@ -55,7 +55,7 @@ struct CompanionRootActionHandlers {
     var openAgent: @MainActor (CompanionTarget) -> Void = { _ in }
     var settingsCanOpen: @MainActor (CompanionTarget) -> Bool = { _ in false }
     var settingsOpen: @MainActor (CompanionTarget) -> Void = { _ in }
-    var settingsOpenDetails: (@MainActor (CompanionTarget) -> Void)? = nil
+    var settingsOpenDetails: @MainActor (CompanionTarget) -> Void = { _ in }
     var wakeChoices: @MainActor (CompanionTarget) -> [CompanionWakeChoice] = { _ in [] }
     var wake: @MainActor (CompanionTarget, CompanionWakeChoice) -> Void = { _, _ in }
     var openReview: @MainActor (CompanionReviewLaunch) -> Void = { _ in }
@@ -75,7 +75,6 @@ struct CompanionRootActionHandlers {
     private var handlers = CompanionRootActionHandlers()
     private var activeRootScope: CompanionActionRootScope? = nil
     private var activeRootToken = UUID()
-    private var activeSettingsDetailsToken: UUID? = nil
     private var activeRootContentPreviewToken: UUID? = nil
     private var activeVoiceScope: CompanionVoiceReturnScope? = nil
     private var activeVoiceToken: UUID? = nil
@@ -91,11 +90,10 @@ struct CompanionRootActionHandlers {
         store: AnyObject? = nil,
         preferences: AnyObject? = nil,
         scopeID: UUID? = nil,
-        usesRootContentPreview: Bool = true,
         openAgent: @escaping @MainActor (CompanionTarget) -> Void,
         settingsCanOpen: @escaping @MainActor (CompanionTarget) -> Bool,
         settingsOpen: @escaping @MainActor (CompanionTarget) -> Void,
-        settingsOpenDetails: (@MainActor (CompanionTarget) -> Void)?,
+        settingsOpenDetails: @escaping @MainActor (CompanionTarget) -> Void,
         wakeChoices: @escaping @MainActor (CompanionTarget) -> [CompanionWakeChoice],
         wake: @escaping @MainActor (CompanionTarget, CompanionWakeChoice) -> Void,
         openReview: @escaping @MainActor (CompanionReviewLaunch) -> Void,
@@ -119,23 +117,12 @@ struct CompanionRootActionHandlers {
 
         if scopeChanged {
             activeRootToken = UUID()
-            activeSettingsDetailsToken = nil
             activeRootContentPreviewToken = nil
             activeVoiceScope = nil
             activeVoiceToken = nil
         }
 
-        if settingsOpenDetails != nil {
-            if activeSettingsDetailsToken == nil { activeSettingsDetailsToken = UUID() }
-        } else {
-            activeSettingsDetailsToken = nil
-        }
-
-        if usesRootContentPreview {
-            if activeRootContentPreviewToken == nil { activeRootContentPreviewToken = UUID() }
-        } else {
-            activeRootContentPreviewToken = nil
-        }
+        if activeRootContentPreviewToken == nil { activeRootContentPreviewToken = UUID() }
 
         let preservedVoiceShow: () -> Void = activeVoiceToken != nil ? handlers.voiceReturnShow : {}
         handlers = CompanionRootActionHandlers(
@@ -158,7 +145,6 @@ struct CompanionRootActionHandlers {
         handlers = CompanionRootActionHandlers()
         activeRootScope = nil
         activeRootToken = UUID()
-        activeSettingsDetailsToken = nil
         activeRootContentPreviewToken = nil
         activeVoiceScope = nil
         activeVoiceToken = nil
@@ -174,15 +160,6 @@ struct CompanionRootActionHandlers {
 
     var settingsAction: CompanionAgentSettingsAction {
         let expectedToken = activeRootToken
-        var openDetails: (@MainActor (CompanionTarget) -> Void)? = nil
-        if handlers.settingsOpenDetails != nil, let expectedDetailsToken = activeSettingsDetailsToken {
-            openDetails = { [weak self] target in
-                guard let self,
-                      self.activeRootToken == expectedToken,
-                      self.activeSettingsDetailsToken == expectedDetailsToken else { return }
-                self.handlers.settingsOpenDetails?(target)
-            }
-        }
         return CompanionAgentSettingsAction(
             identity: expectedToken,
             canOpen: { [weak self] target in
@@ -193,7 +170,10 @@ struct CompanionRootActionHandlers {
                 guard let self, self.activeRootToken == expectedToken else { return }
                 self.handlers.settingsOpen(target)
             },
-            openDetails: openDetails
+            openDetails: { [weak self] target in
+                guard let self, self.activeRootToken == expectedToken else { return }
+                self.handlers.settingsOpenDetails(target)
+            }
         )
     }
 

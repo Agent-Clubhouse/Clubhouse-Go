@@ -102,10 +102,6 @@ private let repairIdentities = RepairIdentities()
 }
 
 @MainActor private func settle() async { for _ in 0..<20 { await Task.yield() } }
-@MainActor private func until(_ condition: () async -> Bool) async -> Bool {
-    for _ in 0..<1000 { if await condition() { return true }; try? await Task.sleep(for: .milliseconds(2)) }
-    return false
-}
 private let renegotiateUnsupported = AnnexHTTPResponse(status: 409, data: Data(#"{"error":"renegotiate_unsupported"}"#.utf8))
 
 enum RepairPhase: String, CaseIterable, Sendable { case permissionPending, connecting, live, resuming }
@@ -122,11 +118,11 @@ enum RepairPhase: String, CaseIterable, Sendable { case permissionPending, conne
         case .permissionPending:
             h.audio.permissionNotDetermined = true
             starting = Task { await h.start() }
-            #expect(await until { h.audio.isAskingPermission })
+            try await waitUntil { h.audio.isAskingPermission }
         case .connecting:
             await h.original.holdVoiceRequest(number: 1)
             starting = Task { await h.start() }
-            #expect(await until { await h.original.isVoiceHeld })
+            try await waitUntil { await h.original.isVoiceHeld }
             #expect(h.controller.phase == .connecting)
         case .live:
             await h.start()
@@ -139,7 +135,7 @@ enum RepairPhase: String, CaseIterable, Sendable { case permissionPending, conne
             await h.original.scriptVoice([renegotiateUnsupported])
             await h.original.holdVoiceRequest(number: 3)
             h.peer.drop()
-            #expect(await until { await h.original.isVoiceHeld })
+            try await waitUntil { await h.original.isVoiceHeld }
             #expect(h.controller.phase == .reconnecting)
             #expect(await h.original.voiceRoutes == [.start, .reoffer(sessionID: "old-1"), .start])
         }
@@ -232,7 +228,7 @@ enum RepairPhase: String, CaseIterable, Sendable { case permissionPending, conne
         #expect(h.audio.active && h.peer.microphoneEnabled)
         // The call's own pairing still carries its requests.
         h.path.change()
-        #expect(await until { await h.original.voiceRoutes.count == 2 })
+        try await waitUntil { await h.original.voiceRoutes.count == 2 }
         #expect(await h.original.voiceRoutes == [.start, .reoffer(sessionID: "old-1")])
         #expect(await other.voiceRoutes.isEmpty)
         #expect(h.controller.phase == .live)
@@ -249,7 +245,7 @@ enum RepairPhase: String, CaseIterable, Sendable { case permissionPending, conne
         // The network drops: the ICE-restart PUT goes out on the old route and its answer is held.
         await h.original.holdVoiceRequest(number: 2)
         h.path.change()
-        #expect(await until { await h.original.isVoiceHeld })
+        try await waitUntil { await h.original.isVoiceHeld }
         #expect(h.controller.phase == .reconnecting)
 
         let moved = await ScriptedAnnexTransport()
@@ -266,8 +262,8 @@ enum RepairPhase: String, CaseIterable, Sendable { case permissionPending, conne
         h.peer.onStateChange?(.connected)
         #expect(h.controller.phase == .live)
         h.path.change()
-        #expect(await until { await moved.voiceRoutes.count == 1 })
-        #expect(await until { h.peer.answers.contains("v=0 moved-reanswer-1") })
+        try await waitUntil { await moved.voiceRoutes.count == 1 }
+        try await waitUntil { h.peer.answers.contains("v=0 moved-reanswer-1") }
         // The old route's late answer belongs to a superseded attempt and is ignored.
         await h.original.releaseVoice()
         await settle()
@@ -278,7 +274,7 @@ enum RepairPhase: String, CaseIterable, Sendable { case permissionPending, conne
         #expect(h.box.finalized.isEmpty)
         // Hang-up goes over the relocated route of the same pairing.
         h.controller.end()
-        #expect(await until { await moved.voiceRoutes.count == 2 })
+        try await waitUntil { await moved.voiceRoutes.count == 2 }
         #expect(await moved.voiceRoutes.last == .hangUp(sessionID: "old-1"))
         #expect(h.box.finalized.count == 1)
     }
@@ -472,8 +468,7 @@ enum CommitCancel: String, CaseIterable, Sendable {
         // A registration of the OLD pairing still in flight when the pairing starts (e.g. a sync pass).
         let gate = RegistrationGate()
         let staleRegister = Task { @MainActor in await service.register(old, beforeIconWork: { await gate.hold() }) }
-        for _ in 0..<200 where !(await gate.isWaiting) { await Task.yield() }
-        #expect(await gate.isWaiting)
+        try await waitUntil { await gate.isWaiting }
         let before = await oldIO.sent
         #expect(before.allSatisfy { $0.authorization == "Bearer old-bearer" })
         #expect(before.contains { $0.method == "POST" } && before.contains { $0.method == "GET" })
@@ -676,9 +671,9 @@ enum StaleSnapshot: String, CaseIterable, Sendable {
         await h.start()
         #expect(h.controller.phase == .live)
         let oldSession = try #require(h.controller.sessionID)
-        #expect(await until { await h.original.voiceHeartbeats.count >= 1 })
+        try await waitUntil { await h.original.voiceHeartbeats.count >= 1 }
         h.clock.advance(by: .seconds(10))
-        #expect(await until { await h.original.voiceHeartbeats.count >= 2 })
+        try await waitUntil { await h.original.voiceHeartbeats.count >= 2 }
         #expect(await h.original.voiceHeartbeats.map(\.sessionID) == [oldSession, oldSession])
         #expect(await h.original.voiceHeartbeats.map(\.seq) == [1, 2])
 
@@ -697,7 +692,7 @@ enum StaleSnapshot: String, CaseIterable, Sendable {
         await h.start()
         #expect(h.controller.phase == .live)
         let newSession = try #require(h.controller.sessionID)
-        #expect(await until { await fresh.voiceHeartbeats.count >= 1 })
+        try await waitUntil { await fresh.voiceHeartbeats.count >= 1 }
         #expect(await fresh.voiceHeartbeats.map(\.sessionID) == [newSession])
         #expect(await fresh.voiceHeartbeats.map(\.seq) == [1])
         h.controller.end()
@@ -718,7 +713,7 @@ enum StaleSnapshot: String, CaseIterable, Sendable {
         await h.start()
         #expect(h.controller.phase == .live)
         let session = try #require(h.controller.sessionID)
-        #expect(await until { await h.original.voiceHeartbeats.count >= 1 })
+        try await waitUntil { await h.original.voiceHeartbeats.count >= 1 }
 
         h.peer.level = 0.4
         h.controller.handle(.ending(sessionID: session), hostID: RepairHarness.hostID)
@@ -728,7 +723,7 @@ enum StaleSnapshot: String, CaseIterable, Sendable {
             h.clock.advance(by: .milliseconds(50))
             await settle()
         }
-        #expect(await until { await h.original.voiceHeartbeats.contains(where: { $0.playbackDrained }) })
+        try await waitUntil { await h.original.voiceHeartbeats.contains(where: { $0.playbackDrained }) }
         let beats = await h.original.voiceHeartbeats
         #expect(beats.count == 2)
         #expect(beats[0].sessionID == session && beats[0].seq == 1 && !beats[0].playbackDrained)
@@ -804,7 +799,7 @@ extension CompanionVoiceRepairTests {
             audio: audio, pathMonitor: CompanionMockVoicePath(),
             disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion), clock: h.clock.clock)
         let startA = Task { await controller.start(hostID: PendingHangUpHarness.host, hostName: "Computer", targetName: "Dispatcher") }
-        #expect(await until { h.heldDelete != nil })
+        try await waitUntil { h.heldDelete != nil }
         #expect(controller.phase == .connecting)
         controller.end()
         #expect(controller.phase == .idle)
@@ -854,7 +849,7 @@ extension CompanionVoiceRepairTests {
         _ = try await starting.value
         #expect(h.routes == [.hangUp(sessionID: "s1"), .start])
         #expect(h.activeDeletes == 0 && h.cancelledDeletes == 1, "No cleanup task survives the budget")
-        #expect(await until { h.clock.sleeperCount == 0 })
+        try await waitUntil { h.clock.sleeperCount == 0 }
         h.stallDeletes = false
         h.deleteResult = .success(.init(status: 204, data: Data()))
         h.routes.removeAll()
@@ -920,7 +915,7 @@ extension CompanionVoiceRepairTests {
         h.deleteResult = .failure(AnnexTransportError.disconnected)
         h.holdNextDelete = true
         let oldSocket = Task { await h.hangUp() }
-        #expect(await until { h.heldDelete != nil })
+        try await waitUntil { h.heldDelete != nil }
         h.deleteResult = .success(.init(status: 204, data: Data()))
         try await h.start()
         #expect(h.routes == [.start, .hangUp(sessionID: "s1"), .hangUp(sessionID: "s1"), .start])

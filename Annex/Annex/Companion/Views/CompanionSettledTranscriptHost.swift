@@ -1307,7 +1307,7 @@ struct CompanionSettledHostBridge: View {
         )
         let scopedContentPresenter = contentPresenter?.scopedForSettled(
             referenceIDs: cache.referencedContentIDs,
-            statPaths: contentPresenter?.contentRoots.windows == true ? cache.referencedStatPathsWindows : cache.referencedStatPathsUnix,
+            statPaths: contentPresenter?.fileLinkRules.windows == true ? cache.referencedStatPathsWindows : cache.referencedStatPathsUnix,
             htmlKeys: cache.referencedHTMLKeys,
             frozenStatRevision: frozenStatRevision
         )

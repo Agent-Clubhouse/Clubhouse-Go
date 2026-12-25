@@ -446,7 +446,7 @@ import ClubhouseTransport
         let previewRequest = CompanionRootContentPreviewRequest(
             reference: .file("README.md"),
             target: target,
-            archiveRoots: nil,
+            archiveLinkRules: nil,
             loaded: { _ in }
         )
         let voice = CompanionVoiceController(
@@ -526,7 +526,7 @@ import ClubhouseTransport
                 openAgent: { _ in _ = strongCycle },
                 settingsCanOpen: { _ in false },
                 settingsOpen: { _ in },
-                settingsOpenDetails: nil,
+                settingsOpenDetails: { _ in },
                 wakeChoices: { _ in [] },
                 wake: { _, _ in },
                 openReview: { _ in },
@@ -549,7 +549,7 @@ import ClubhouseTransport
         let previewRequest = CompanionRootContentPreviewRequest(
             reference: .file("README.md"),
             target: target,
-            archiveRoots: nil,
+            archiveLinkRules: nil,
             loaded: { _ in }
         )
         let voice = CompanionVoiceController(
@@ -696,7 +696,7 @@ import ClubhouseTransport
         let previewRequest = CompanionRootContentPreviewRequest(
             reference: .file("README.md"),
             target: target,
-            archiveRoots: nil,
+            archiveLinkRules: nil,
             loaded: { _ in }
         )
 
@@ -732,7 +732,6 @@ import ClubhouseTransport
         bridge.update(
             store: storeA,
             preferences: prefsA,
-            usesRootContentPreview: true,
             openAgent: { _ in logA.append("openAgent") },
             settingsCanOpen: { _ in true },
             settingsOpen: { _ in logA.append("settings") },
@@ -801,7 +800,6 @@ import ClubhouseTransport
         bridge.update(
             store: storeB,
             preferences: prefsB,
-            usesRootContentPreview: true,
             openAgent: { _ in logB.append("openAgent") },
             settingsCanOpen: { _ in true },
             settingsOpen: { _ in logB.append("settings") },
@@ -860,28 +858,19 @@ import ClubhouseTransport
         ])
         logB.removeAll()
 
-        // Toggling usesRootContentPreview off and back on must retire the prior rootContentPreviewAction.
+        // SwiftUI keeps an action that is equal to the new one, so the kept action must reach the newest handler (#1275).
         bridge.update(
-            store: storeB, preferences: prefsB, usesRootContentPreview: false,
-            openAgent: { _ in }, settingsCanOpen: { _ in false }, settingsOpen: { _ in }, settingsOpenDetails: nil,
-            wakeChoices: { _ in [] }, wake: { _, _ in }, openReview: { _ in },
-            terminalAvailability: { _ in .hidden }, terminalOpen: { _ in },
-            rootContentPreviewOpen: { _ in logB.append("previewOpen-later") },
-            rootContentPreviewDismiss: { _ in logB.append("previewDismiss-later") }
-        )
-        XCTAssertNil(bridge.rootContentPreviewAction)
-        bridge.update(
-            store: storeB, preferences: prefsB, usesRootContentPreview: true,
+            store: storeB, preferences: prefsB,
             openAgent: { _ in }, settingsCanOpen: { _ in false }, settingsOpen: { _ in }, settingsOpenDetails: { _ in logB.append("details-later") },
             wakeChoices: { _ in [] }, wake: { _, _ in }, openReview: { _ in },
             terminalAvailability: { _ in .hidden }, terminalOpen: { _ in },
             rootContentPreviewOpen: { _ in logB.append("previewOpen-later") },
             rootContentPreviewDismiss: { _ in logB.append("previewDismiss-later") }
         )
-        previewB.open(previewRequest)
-        previewB.dismissForTarget(target)
+        XCTAssertEqual(settingsB, bridge.settingsAction)
         settingsB.openDetails?(target)
-        XCTAssertTrue(logB.isEmpty, "Toggling rootContentPreview or openDetails off/on must retire earlier wrappers")
+        XCTAssertEqual(logB, ["details-later"])
+        logB.removeAll()
 
         // Part 2: CompanionDispatcherHostedState — retained Voice A and Scope A actions must NEVER retarget Voice B or Scope B.
         let hosted = CompanionDispatcherHostedState()
@@ -964,6 +953,24 @@ import ClubhouseTransport
         XCTAssertEqual(hostedLogB, ["voiceB"])
         hostedLogB.removeAll()
 
+        // Details withdrawn and supplied again in one scope: the kept action is equal, so it must still open them (#1275).
+        for details in [nil, { _ in hostedLogA.append("details-later") }] as [(@MainActor (CompanionTarget) -> Void)?] {
+            var changed = actionsA
+            changed.settings = .init(canOpen: { _ in true }, open: { _ in }, openDetails: details)
+            hosted.apply(
+                snapshot,
+                store: storeA,
+                preferences: prefsA,
+                voiceReturn: .init(voice: voice, name: "Call B", callID: callBID, presentationID: presB, show: {}),
+                actions: changed,
+                debugProbes: .init()
+            )
+            XCTAssertEqual(hostedSettingsA, hosted.settingsAction)
+            hostedSettingsA.openDetails?(target)
+        }
+        XCTAssertEqual(hostedLogA, ["details-later"])
+        hostedLogA.removeAll()
+
         // Switch hosted state to Scope B (storeB / prefsB): all 7 retained Scope A actions must become no-ops.
         let actionsB = CompanionDispatcherHostedActions(
             openAgent: { _ in hostedLogB.append("openAgent") },
@@ -1025,7 +1032,7 @@ import ClubhouseTransport
         let previewRequest = CompanionRootContentPreviewRequest(
             reference: .file("README.md"),
             target: target,
-            archiveRoots: nil,
+            archiveLinkRules: nil,
             loaded: { _ in }
         )
         let voice = CompanionVoiceController(

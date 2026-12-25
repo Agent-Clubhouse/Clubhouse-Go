@@ -53,22 +53,38 @@ struct CompanionChatControlsDecodingTests {
 }
 
 struct CompanionChatControlsFoldingTests {
-    @Test func authoritativeStartModelSurvivesLiveChangesButNotAnotherRun() throws {
+    /// The same rule as the desktop's `foldControls`, plus: a missed start never makes a later model the first.
+    @Test func theStartModelIsTheFirstOneEachRunReports() throws {
         var controls = try #require(CompanionChatControls(snapshot: json(#"{"model":"opus","startModel":"opus"}"#)))
         controls.apply(type: "model_changed", data: json(#"{"modelId":"sonnet"}"#))
         #expect(controls.model == "sonnet" && controls.startModel == "opus")
         controls.apply(type: "session_info", data: json(#"{"model":"sonnet"}"#))
         #expect(controls.startModel == "opus")
         controls.apply(type: "session_started", data: json(#"{"model":"sonnet"}"#))
-        #expect(controls.startModel == nil, "A new run waits for its authoritative snapshot, not the old baseline")
         controls.apply(type: "model_changed", data: json(#"{"modelId":"opus"}"#))
-        #expect(controls.startModel == nil, "Bounded events must never invent a missing desktop baseline")
+        #expect(controls.model == "opus" && controls.startModel == "sonnet", "A new run starts over")
+
+        for later in [("session_info", #"{"model":"haiku"}"#), ("model_changed", #"{"modelId":"haiku"}"#)] {
+            controls.apply(type: "session_started", data: json("{}"))
+            controls.apply(type: "session_info", data: json(#"{"model":null}"#))
+            #expect(controls.startModel == nil, "The run hasn't named its model yet")
+            controls.apply(type: later.0, data: json(later.1))
+            controls.apply(type: "model_changed", data: json(#"{"modelId":"sonnet"}"#))
+            #expect(controls.model == "sonnet" && controls.startModel == "haiku")
+        }
+        var unnamed = try #require(CompanionChatControls(snapshot: json(#"{"model":"haiku","startModel":null}"#)))
+        unnamed.apply(type: "session_info", data: json(#"{"model":"opus"}"#))
+        #expect(unnamed.startModel == "opus", "A restarted session still shows its last model until it names its own")
+        var unknown = try #require(CompanionChatControls(snapshot: json(#"{"model":"sonnet"}"#)))
+        unknown.apply(type: "model_changed", data: json(#"{"modelId":"opus"}"#))
+        #expect(unknown.startModel == nil, "A desktop that sent no start model hasn't said there is none yet")
+
         var projector = CompanionChatProjector()
         projector.sessionID = "s1"
         projector.controls = controls
         projector.controls.startModel = "sonnet"
         projector.apply(event("session_info", 1, session: "s2", #"{"model":"opus"}"#))
-        #expect(projector.controls.startModel == nil)
+        #expect(projector.controls.startModel == nil, "This session's start was missed, so opus may not be its first model")
     }
 
     @Test func sessionEventsFoldLikeTheDesktopChatStore() {
@@ -589,99 +605,17 @@ private actor ControlsTransport: AnnexTransporting {
         try await harness.waitUntil { harness.store.conversation(for: harness.target).lastSequence == event["seq"]?.integer.map(Int.init) }
     }
 
-    @Test func automaticReconnectDiscardsPendingBaselineFromEarlierConnection() async throws {
-        let harness = try await start { transport in
-            await transport.setFeature("agentState", .object(["version": .integer(1)]))
-            await transport.setRead("agentState", .object(["agents": .array([.object([
-                "agentId": .string("agent"), "status": .string("running"), "sessionState": .string("idle")
-            ])])]))
-        }
-        defer { harness.stop() }
-        await harness.transport.pauseNextRead("chatHistory")
-        await harness.transport.setRead("chatHistory", LiveServiceHarness.chatSnapshot(fields: [
-            "chatControls": controls("sonnet", "sonnet")
-        ]))
-        try await emit(LiveServiceHarness.chatEvent("s1", sequence: 2, type: "session_started", data: [
-            "model": .string("sonnet")
-        ]), to: harness)
-        try await harness.waitUntil { await harness.transport.isReadPaused("chatHistory") }
-        await harness.transport.emit(.connection(.reconnecting(attempt: 1, delaySeconds: 0)))
-        try await harness.waitUntil { harness.host?.connection == .reconnecting }
-        try await harness.refreshCatalog()
-        try await emit(LiveServiceHarness.chatEvent("s1", sequence: 4, type: "session_info", data: [
-            "model": .string("opus"), "models": try #require(controls("opus", "opus")["models"])
-        ]), to: harness)
-        await harness.transport.resumeRead("chatHistory")
-        try await Task.sleep(for: .milliseconds(100))
-        let live = try #require(harness.store.agent(for: harness.target)?.chatControls)
-        #expect(live.model == "opus")
-        #expect(live.startModel == nil, "An earlier connection's delayed read cannot restore its baseline after automatic reconnect")
-        #expect(live.modelDifference(savedModel: "claude-opus-5-5", savedLabel: "Opus 5.5") == nil,
-                "An obsolete sonnet baseline must not create a false alias/full-ID difference")
-        #expect(await harness.transport.subscriptionCount == 1, "Automatic reconnect retains the original subscription")
-    }
-
-    @Test(arguments: ["reconnecting", "resync", "snapshot"])
-    func pendingBaselineTracksConnectionChangesRatherThanSubscriptionIdentity(change: String) async throws {
-        let harness = try await start { transport in
-            await transport.setFeature("agentState", .object(["version": .integer(1)]))
-            await transport.setRead("agentState", .object(["agents": .array([.object([
-                "agentId": .string("agent"), "status": .string("running"), "sessionState": .string("idle")
-            ])])]))
-        }
-        defer { harness.stop() }
-        await harness.transport.pauseNextRead("chatHistory")
-        await harness.transport.setRead("chatHistory", LiveServiceHarness.chatSnapshot(fields: [
-            "chatControls": controls("sonnet", "sonnet")
-        ]))
-        try await emit(LiveServiceHarness.chatEvent("s1", sequence: 2, type: "session_started", data: [
-            "model": .string("sonnet")
-        ]), to: harness)
-        try await harness.waitUntil { await harness.transport.isReadPaused("chatHistory") }
-        switch change {
-        case "reconnecting":
-            await harness.transport.emit(.connection(.reconnecting(attempt: 1, delaySeconds: 0)))
-            try await harness.waitUntil { harness.host?.connection == .reconnecting }
-        case "resync":
-            try await harness.refreshCatalog()
-        default:
-            await harness.transport.emit(.connection(.connected))
-        }
-        try await emit(LiveServiceHarness.chatEvent("s1", sequence: 4, type: "session_info", data: [
-            "model": .string("opus"), "models": try #require(controls("opus", "opus")["models"])
-        ]), to: harness)
-        await harness.transport.resumeRead("chatHistory")
-        if change == "snapshot" {
-            // A resumed transport read still has to publish its baseline through the service and store.
-            // Wait for that observable completion, rather than racing it with a 100 ms timer.
-            try await harness.waitUntil { harness.store.agent(for: harness.target)?.chatControls?.startModel == "sonnet" }
-        } else {
-            try await Task.sleep(for: .milliseconds(100))
-        }
-        let live = try #require(harness.store.agent(for: harness.target)?.chatControls)
-        #expect(live.model == "opus")
-        #expect(live.startModel == (change == "snapshot" ? "sonnet" : nil),
-                "Either reconnecting or resync alone invalidates a read; a duplicate connected snapshot does not")
-        #expect(await harness.transport.subscriptionCount == 1)
-        #expect(await harness.transport.readRoutes.filter { $0.name == "chatHistory" }.count == 1,
-                "Invalidation does not launch another baseline read")
-    }
-
+    /// #1436: this used to take an extra read, and its failure marked every chat on the computer for a refresh.
     @Test(arguments: ["s1", "s2"])
-    func anotherRunRefreshesItsBaselineBeforeLaterLiveSwitches(session: String) async throws {
+    func anotherRunTakesItsStartModelFromItsOwnEvents(session: String) async throws {
         let harness = try await start()
         defer { harness.stop() }
-        let before = await harness.transport.readRoutes.filter { $0.name == "chatHistory" }.count
-        let started = LiveServiceHarness.chatEvent(session, sequence: 2, type: "session_started", data: [
-            "model": .string("sonnet"), "capabilities": .object(["chat": .bool(true), "modelSwitch": .string("live")])
-        ])
-        await harness.transport.setRead("chatHistory", LiveServiceHarness.chatSnapshot(session: session, events: [started], fields: [
-            "chatControls": controls("sonnet", "sonnet")
-        ]))
-        await harness.transport.pauseNextRead("chatHistory")
-        try await emit(started, to: harness)
-        try await harness.waitUntil { await harness.transport.isReadPaused("chatHistory") }
+        let before = await harness.transport.readRoutes.count
         for event in [
+            // As the desktop sends them: a start names no model, and the info after it does.
+            LiveServiceHarness.chatEvent(session, sequence: 2, type: "session_started", data: [
+                "capabilities": .object(["chat": .bool(true), "modelSwitch": .string("live")])
+            ]),
             LiveServiceHarness.chatEvent(session, sequence: 3, type: "session_info", data: [
                 "model": .string("sonnet"), "models": try #require(controls("sonnet", "sonnet")["models"])
             ]),
@@ -689,56 +623,70 @@ private actor ControlsTransport: AnnexTransporting {
         ] {
             try await emit(event, to: harness)
         }
-        #expect(harness.store.agent(for: harness.target)?.chatControls?.startModel == nil)
-        await harness.transport.resumeRead("chatHistory")
-        try await harness.waitUntil { harness.store.agent(for: harness.target)?.chatControls?.startModel == "sonnet" }
+        try await harness.waitUntil { harness.store.agent(for: harness.target)?.chatControls?.model == "opus" }
         let live = try #require(harness.store.agent(for: harness.target)?.chatControls)
-        #expect(live.model == "opus")
         #expect(live.startModel == "sonnet")
         #expect(live.modelDifference(savedModel: "claude-sonnet-5-5", savedLabel: "Sonnet") ==
-            .init(sessionLabel: "Opus", savedLabel: "Sonnet"),
-            "Same-session restarts and new live sessions both need a fresh authoritative opening baseline")
-        let reads = await harness.transport.readRoutes.filter { $0.name == "chatHistory" }
-        #expect(reads.count == before + 1 && reads.last?.limit == 1, "Refresh once using a bounded current-chat page")
-        await harness.transport.emit(.message(.init(type: "chat:event", payload: .object([
-            "agentId": .string("agent"), "event": started
-        ]))))
-        try await emit(LiveServiceHarness.chatEvent(session, sequence: 5, type: "session_info", data: [:]), to: harness)
-        #expect(await harness.transport.readRoutes.filter { $0.name == "chatHistory" }.count == before + 1,
-                "Duplicate run events and ordinary metadata must not reread the baseline")
+            .init(sessionLabel: "Opus", savedLabel: "Sonnet"))
+        #expect(await harness.transport.readRoutes.count == before, "The events say it all; nothing is read")
     }
 
-    @Test(arguments: ["s1", "s2"])
-    func laterRunsDiscardAnOlderPendingBaselineResponse(session: String) async throws {
+    /// The model named after a gap may not be the first: the phone may have missed that one.
+    @Test(arguments: ["none", "omitted", "skipped", "survived", "restart"])
+    func aGapBeforeTheFirstModelLeavesTheStartModelUnknown(gap: String) async throws {
         let harness = try await start()
         defer { harness.stop() }
-        let first = LiveServiceHarness.chatEvent("s1", sequence: 2, type: "session_started", data: ["model": .string("sonnet")])
-        await harness.transport.pauseNextRead("chatHistory")
-        try await emit(first, to: harness)
-        try await harness.waitUntil { await harness.transport.isReadPaused("chatHistory") }
-        let next = LiveServiceHarness.chatEvent(session, sequence: 3, type: "session_started", data: [
-            "model": .string("opus"), "capabilities": .object(["chat": .bool(true), "modelSwitch": .string("live")])
-        ])
-        await harness.transport.setRead("chatHistory", LiveServiceHarness.chatSnapshot(session: session, events: [next], fields: [
-            "chatControls": controls("opus", "opus")
-        ]))
-        try await emit(next, to: harness)
-        try await harness.waitUntil { harness.store.agent(for: harness.target)?.chatControls?.startModel == "opus" }
-        await harness.transport.setRead("chatHistory", LiveServiceHarness.chatSnapshot(events: [first], fields: [
-            "chatControls": controls("sonnet", "sonnet")
-        ]))
-        await harness.transport.resumeRead("chatHistory")
-        try await Task.sleep(for: .milliseconds(100))
-        #expect(harness.store.agent(for: harness.target)?.chatControls?.model == "opus")
-        #expect(harness.store.agent(for: harness.target)?.chatControls?.startModel == "opus")
-        #expect(await harness.transport.readRoutes.filter { $0.name == "chatHistory" }.count == 2)
+        try await emit(LiveServiceHarness.chatEvent("s1", sequence: 2, type: "session_started", data: [:]), to: harness)
+        switch gap {
+        case "omitted":
+            await harness.transport.emit(.message(.init(type: "frame:omitted", payload: .object([
+                "originalType": .string("chat:event"), "agentId": .string("agent")
+            ]))))
+        case "skipped", "survived":
+            await harness.transport.emit(.resumed(.init(epoch: "epoch", sinceSequence: 1, lastSequence: 1, socketSurvived: true,
+                                                        skippedEvents: gap == "skipped")))
+        case "restart":
+            await harness.transport.emit(.resyncRequired(.serverRestart))
+        default: break
+        }
+        let changed = LiveServiceHarness.chatEvent("s1", sequence: 4, type: "model_changed", data: ["modelId": .string("sonnet")])
+        await harness.transport.emit(.message(.init(type: "chat:event", payload: .object([
+            "agentId": .string("agent"), "event": changed
+        ]))))
+        try await harness.waitUntil { harness.store.agent(for: harness.target)?.chatControls?.model == "sonnet" }
+        #expect(harness.store.agent(for: harness.target)?.chatControls?.startModel ==
+            (["none", "survived"].contains(gap) ? "sonnet" : nil))
     }
 
-    @Test func aSameSessionRestartBufferedDuringHistoryAlsoRefreshesItsBaseline() async throws {
+    /// The same gap while the chat is being read: the start waits in the buffer until the read ends, however it ends.
+    @Test(arguments: [false, true])
+    func aGapDuringAHistoryReadLeavesTheStartModelUnknown(readFails: Bool) async throws {
         let harness = try await start()
         defer { harness.stop() }
         await harness.transport.setRead("chat", LiveServiceHarness.chatSnapshot(fields: ["chatControls": controls("opus", "opus")]))
-        await harness.transport.setRead("chatHistory", LiveServiceHarness.chatSnapshot(fields: ["chatControls": controls("sonnet", "sonnet")]))
+        if readFails { await harness.transport.failRead("chat", .rejected(status: 500, code: "failed")) }
+        await harness.transport.pauseNextRead("chat")
+        let loading = Task { try await harness.service.history(for: harness.target) }
+        try await harness.waitUntil { await harness.transport.isReadPaused("chat") }
+        let started = LiveServiceHarness.chatEvent("s1", sequence: 2, type: "session_started", data: [:])
+        let changed = LiveServiceHarness.chatEvent("s1", sequence: 4, type: "model_changed", data: ["modelId": .string("sonnet")])
+        for message in [
+            AnnexEnvelope(type: "chat:event", payload: .object(["agentId": .string("agent"), "event": started])),
+            .init(type: "frame:omitted", payload: .object(["originalType": .string("chat:event"), "agentId": .string("agent")])),
+            .init(type: "chat:event", payload: .object(["agentId": .string("agent"), "event": changed]))
+        ] { await harness.transport.emit(.message(message)) }
+        await harness.transport.emit(.connection(.connecting))
+        try await harness.waitUntil { harness.host?.connection == .connecting }
+        await harness.transport.resumeRead("chat")
+        #expect((try? await loading.value) == nil ? readFails : !readFails)
+        try await harness.waitUntil { harness.store.agent(for: harness.target)?.chatControls?.model == "sonnet" }
+        #expect(harness.store.agent(for: harness.target)?.chatControls?.startModel == nil)
+    }
+
+    @Test func aRestartBufferedDuringAHistoryReadSetsTheStartModel() async throws {
+        let harness = try await start()
+        defer { harness.stop() }
+        await harness.transport.setRead("chat", LiveServiceHarness.chatSnapshot(fields: ["chatControls": controls("opus", "opus")]))
         await harness.transport.pauseNextRead("chat")
         let loading = Task { try await harness.service.history(for: harness.target) }
         try await harness.waitUntil { await harness.transport.isReadPaused("chat") }
@@ -752,31 +700,6 @@ private actor ControlsTransport: AnnexTransporting {
         _ = try await loading.value
         try await harness.waitUntil { harness.store.agent(for: harness.target)?.chatControls?.startModel == "sonnet" }
         #expect(harness.store.agent(for: harness.target)?.chatControls?.model == "sonnet")
-        #expect(await harness.transport.readRoutes.filter { $0.name == "chatHistory" }.count == 1)
-    }
-
-    @Test(arguments: ["missing", "null", "failed"])
-    func aMissingOrFailedBaselineReadNeverLoops(shape: String) async throws {
-        let harness = try await start()
-        defer { harness.stop() }
-        var raw = controls("sonnet", nil)
-        if shape == "missing", case .object(var fields) = raw {
-            fields.removeValue(forKey: "startModel")
-            raw = .object(fields)
-        }
-        await harness.transport.setRead("chatHistory", LiveServiceHarness.chatSnapshot(fields: ["chatControls": raw]))
-        if shape == "failed" { await harness.transport.failRead("chatHistory", .rejected(status: 500, code: "chat_snapshot_failed")) }
-        let started = LiveServiceHarness.chatEvent("s1", sequence: 2, type: "session_started", data: ["model": .string("sonnet")])
-        try await emit(started, to: harness)
-        try await harness.waitUntil { await harness.transport.readRoutes.contains { $0.name == "chatHistory" } }
-        if shape == "failed" {
-            try await harness.waitUntil { harness.store.conversation(for: harness.target).requiresResync }
-        }
-        try await emit(LiveServiceHarness.chatEvent("s1", sequence: 3, type: "session_info", data: ["model": .string("sonnet")]), to: harness)
-        try await Task.sleep(for: .milliseconds(100))
-        #expect(harness.store.agent(for: harness.target)?.chatControls?.startModel == nil)
-        #expect(await harness.transport.readRoutes.filter { $0.name == "chatHistory" }.count == 1)
-        #expect(harness.store.conversation(for: harness.target).requiresResync == (shape == "failed"),
-                "Failures expose explicit Refresh; optional missing/null baselines remain a supported legacy shape")
+        #expect(await harness.transport.readRoutes.filter { $0.name == "chatHistory" }.isEmpty)
     }
 }
