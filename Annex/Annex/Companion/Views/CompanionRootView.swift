@@ -98,7 +98,6 @@ struct CompanionRootView: View {
                 contentPreview = nil
             }
             .companionTheme(preferences.theme(forHost: request.target.hostID, metadata: store.hostMetadata(forHostID: request.target.hostID)))
-            .interactiveDismissDisabled(false)
         }
         .sheet(item: $spawnLaunch, onDismiss: resumeDispatcherLaunch) { launch in
             CompanionSpawnSheet(store: store, initialProject: launch.project, initialHostID: launch.hostID)
