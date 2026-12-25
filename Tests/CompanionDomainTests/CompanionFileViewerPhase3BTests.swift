@@ -4,7 +4,9 @@ import UniformTypeIdentifiers
 @testable import CompanionDomain
 
 @Suite struct CompanionFileViewerPhase3BTests {
-    private let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6hx8AAAAASUVORK5CYII=")
+    private func png() throws -> Data {
+        try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6hx8AAAAASUVORK5CYII="))
+    }
 
     @Test func pageNumbersClampAndZoomStartsAtFit() {
         var model = CompanionPDFViewerModel()
@@ -73,9 +75,8 @@ import UniformTypeIdentifiers
     }
 
     @Test func artifactsUseDetectedFormatsAndRejectSpoofedBytes() throws {
-        let png = try #require(self.png)
         let fixtures: [(String, String, Data, UTType, String)] = [
-            ("image", "image/jpeg", png, .png, "report.png"),
+            ("image", "image/jpeg", try png(), .png, "report.png"),
             ("image", "image/svg+xml", Data("<svg/>".utf8), .svg, "report.svg"),
             ("pdf", "application/pdf", Data("%PDF-1.7\n".utf8), .pdf, "report.pdf")
         ]
@@ -104,7 +105,7 @@ import UniformTypeIdentifiers
             (.init(kind: "text", name: "items.csv", text: "a,b"), .commaSeparatedText),
             (.init(kind: "text", name: "items.tsv", text: "a\tb"), .tabSeparatedText),
             (.init(kind: "pdf", name: "book.pdf", bytes: Data("%PDF-1.7".utf8)), .pdf),
-            (.init(kind: "image", name: "photo.png", bytes: try #require(png)), .png),
+            (.init(kind: "image", name: "photo.png", bytes: try png()), .png),
             (.init(kind: "image", name: "art.svg", mimeType: "image/svg+xml", bytes: Data("<svg/>".utf8)), .svg),
             (.init(kind: "other", name: "blob.bin", bytes: bytes), .data)
         ]
@@ -139,7 +140,7 @@ import UniformTypeIdentifiers
         let pdf = try CompanionFileExport(content: .init(kind: "other", name: "notes.pdf", bytes: Data("%PDF-1.7".utf8)))
         #expect(pdf.contentType == .pdf)
         #expect(pdf.filename == "notes.pdf")
-        let image = try CompanionFileExport(content: .init(kind: "other", name: "notes.jpg", bytes: try #require(png)))
+        let image = try CompanionFileExport(content: .init(kind: "other", name: "notes.jpg", bytes: try png()))
         #expect(image.contentType == .png)
         #expect(image.filename == "notes.png")
     }
@@ -150,7 +151,7 @@ import UniformTypeIdentifiers
             expectUnavailable(.init(kind: "other", name: "file.bin", size: size, bytes: bytes, text: "fallback"))
         }
         expectUnavailable(.init(kind: "pdf", name: "a.pdf", size: 42, bytes: Data("%PDF-1.7".utf8)))
-        expectUnavailable(.init(kind: "image", name: "a.png", size: 1, bytes: try #require(png)))
+        expectUnavailable(.init(kind: "image", name: "a.png", size: 1, bytes: try png()))
         for size in [-1, bytes.count] {
             let file = try CompanionFileExport(content: .init(kind: "other", name: "a.bin", size: size, bytes: bytes, text: "fallback"))
             #expect(file.bytes == bytes)
