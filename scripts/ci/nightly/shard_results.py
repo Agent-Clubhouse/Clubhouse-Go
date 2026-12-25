@@ -16,20 +16,10 @@ import json
 from pathlib import Path
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import xcresult  # noqa: E402  (scripts/ci; the Mac jobs that run this check out the whole tree)
+
 KINDS = ("ui", "quarantine", "hosted-iphone", "hosted-ipad")
-
-
-def cases(node, bundle=None, suite=None):
-    kind = node.get("nodeType")
-    if kind in ("Unit test bundle", "UI test bundle"):
-        bundle = node.get("name")
-    elif kind == "Test Suite":
-        suite = node.get("name")
-    elif kind == "Test Case":
-        yield bundle, suite, node
-        return
-    for child in node.get("children", []):
-        yield from cases(child, bundle, suite)
 
 
 def messages(node, limit=3, length=400):
@@ -45,14 +35,14 @@ def messages(node, limit=3, length=400):
 
 def outcome(bundle, suite, node):
     seconds = float(node.get("durationInSeconds") or 0)
-    repetitions = [c for c in node.get("children", []) if c.get("nodeType") == "Repetition"]
-    attempts = [{"result": r.get("result"), "seconds": round(float(r.get("durationInSeconds") or 0), 3)} for r in repetitions]
+    attempts = [{"result": r.get("result"), "seconds": round(float(r.get("durationInSeconds") or 0), 3)}
+                for r in xcresult.repetitions(node)]
     if not attempts:
         attempts = [{"result": node.get("result"), "seconds": round(seconds, 3)}]
     return {
         "bundle": bundle,
         "suite": suite,
-        "method": (node.get("name") or node.get("nodeIdentifier", "").split("/")[-1]).removesuffix("()"),
+        "method": xcresult.method(node),
         "result": node.get("result"),
         "attempts": attempts,
         "seconds": round(sum(a["seconds"] for a in attempts), 3),
@@ -64,9 +54,8 @@ def outcome(bundle, suite, node):
 def reduce(tests, job, kind, selection, key=None):
     if kind not in KINDS:
         raise SystemExit(f"unknown job kind {kind!r}")
-    found = [outcome(b, s, n) for root in tests.get("testNodes", []) for b, s, n in cases(root)]
-    planned = [flag.split(":", 1)[1] for flag in selection.split() if flag.startswith("-only-testing:")]
-    return {"job": job, "kind": kind, "key": key or kind, "planned": planned, "cases": found}
+    found = [outcome(b, s, n) for b, s, n in xcresult.test_cases(tests)]
+    return {"job": job, "kind": kind, "key": key or kind, "planned": xcresult.selectors(selection), "cases": found}
 
 
 def main(argv):

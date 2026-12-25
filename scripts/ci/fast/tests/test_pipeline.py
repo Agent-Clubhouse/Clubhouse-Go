@@ -52,8 +52,8 @@ class PipelineControls(unittest.TestCase):
                 (root/'scripts/ci').mkdir(parents=True)
                 shutil.copyfile(run.ROOT/'scripts/ci/verify_selection.py',root/'scripts/ci/verify_selection.py')
                 shutil.copyfile(run.ROOT/'scripts/verify-xcresult.py',root/'scripts/verify-xcresult.py')
-                # The verifiers import the quarantine registry (#690); copy it with them.
-                for name in ('quarantine.py', 'quarantine.json'):
+                # The verifiers import the quarantine registry (#690) and the shared xcresult reader; copy them too.
+                for name in ('quarantine.py', 'quarantine.json', 'xcresult.py'):
                     shutil.copyfile(run.ROOT/'scripts/ci'/name, root/'scripts/ci'/name)
                 (root/'Annex/AnnexUITests').mkdir(parents=True)
                 (root/'Annex/AnnexUITests/Real.swift').write_text('class RealUITests: XCTestCase { func testReal() {} }')

@@ -30,14 +30,14 @@ Usage: file_issues.py verdict --repo R --verdict verdict.json --run-url URL [--a
                               [--reverts reverts.json] [--apply] --out actions.json
 """
 import argparse
-import importlib.util
 from pathlib import Path
 import re
 import subprocess
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
 import common  # noqa: E402
+import verify_selection  # noqa: E402
 
 BOT = "github-actions[bot]"
 TITLE_PREFIX = "Rolling CI:"
@@ -223,12 +223,9 @@ def swift_selector(key, message, root=common.ROOT):
     tests = Path(root) / "Tests"
     stems = list(dict.fromkeys(SWIFT_FILE.findall(message or "")))
     files = [f for stem in stems for f in sorted(tests.glob(f"*/**/{stem}.swift"))] or sorted(tests.glob("*/**/*.swift"))
-    verify = importlib.util.spec_from_file_location("verify_selection", common.CI_DIR / "verify_selection.py")
-    module = importlib.util.module_from_spec(verify)
-    verify.loader.exec_module(module)
     found = []
     for path in files:
-        code = module.code_only(path.read_text(errors="replace"))
+        code = verify_selection.code_only(path.read_text(errors="replace"))
         for match in re.finditer(rf"\bfunc\s+{re.escape(name)}\s*[(<]", code):
             target = path.relative_to(tests).parts[0]
             found.append((target, enclosing_type(code, match.start()) or path.stem))
@@ -321,11 +318,7 @@ def main(argv=None):
         reverts = common.load_json(args.reverts, {}) if args.reverts else {}
         details = {sha: culprit_details(github, sha) for sha in result.get("culprits", {})}
         actions = bisect_actions(result, verdict, existing, args.run_url, details, reverts)
-        sys.path.insert(0, str(common.CI_DIR))
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("ui_scope", common.CI_DIR / "ui_scope.py")
-        scope = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(scope)
+        import ui_scope as scope  # noqa: E402  (bisect mode only)
         protected = {s for name in ("privacy", "security", "destructive", "data") for s in scope.JOURNEYS[name][1]}
         receipts = flake_receipts(result, verdict, args.run_id, protected)
         record["flake_receipts"] = receipts

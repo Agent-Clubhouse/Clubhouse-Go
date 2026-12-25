@@ -281,7 +281,9 @@ struct CompanionConversationView: View, Equatable {
                 // Identity and actions draw their own palette cards, independently of native bar glass.
                 ToolbarItem(placement: .principal) {
                     CompanionConversationHeaderIdentity(store: store, agent: agent, contextName: contextName,
-                                                        isExpanded: $showHeaderDetails, reviewPosition: reviewPosition,
+                                                        isExpanded: $showHeaderDetails,
+                                                        isVisible: !isPrewarming && (isVisible ?? true),
+                                                        reviewPosition: reviewPosition,
                                                         detailsLackRoom: headerDetailsLackRoom)
                         // Keep the native 16pt title clearance on both sides of the equal reservations.
                         .modifier(CompanionHeaderPrincipalWidth(maximumWidth: headerPrincipalWidth(available.size.width)))
@@ -2642,6 +2644,37 @@ private struct CompanionReadingLayoutIdentity: Hashable {
     let bookmark: ObjectIdentifier
 }
 
+/// Yields a single entry when not ticking (zero timers) and delegates to a 1 s periodic schedule
+/// while ticking, keeping `CompanionConversationIdentityButton` in one unconditional `TimelineView`
+/// so working/idle, live/offline, `scenePhase`, and visibility transitions preserve structural identity (#1279).
+nonisolated private struct CompanionHeaderElapsedSchedule: TimelineSchedule, Equatable, Sendable {
+    let isTicking: Bool
+
+    nonisolated enum Entries: Sequence, IteratorProtocol {
+        case single(Date?)
+        case periodic(PeriodicTimelineSchedule.Entries)
+
+        mutating func next() -> Date? {
+            switch self {
+            case .single(let date):
+                self = .single(nil)
+                return date
+            case .periodic(var entries):
+                let date = entries.next()
+                self = .periodic(entries)
+                return date
+            }
+        }
+    }
+
+    func entries(from startDate: Date, mode: Mode) -> Entries {
+        if isTicking {
+            return .periodic(PeriodicTimelineSchedule(from: startDate, by: 1).entries(from: startDate, mode: mode))
+        }
+        return .single(startDate)
+    }
+}
+
 /// Keeps `conversationChrome.activity` observation inside the toolbar identity button so tool/message
 /// activity changes do not invalidate `CompanionConversationView.body` or its footer/composer/previews.
 private struct CompanionConversationHeaderIdentity: View {
@@ -2649,27 +2682,45 @@ private struct CompanionConversationHeaderIdentity: View {
     let agent: CompanionAgent
     let contextName: String
     @Binding var isExpanded: Bool
+    let isVisible: Bool
     var reviewPosition: String?
     var detailsLackRoom: Bool
+    @Environment(\.scenePhase) private var scenePhase
 
-    private var accessibilityLabel: String {
-        let activityDetails: String? = {
-            guard agent.status == .working,
-                  let line = CompanionChatActivity.line(status: agent.status, turnStartedAt: agent.turnStartedAt,
-                                                        snapshot: store.conversationChrome(for: agent.id).activity,
-                                                        friendlyTools: false),
-                  line != agent.status.label else { return nil }
-            return line
-        }()
-        return [agent.displayName, contextName, agent.status.label, activityDetails,
-                agent.displayedChatAccess.map { "Access: \($0.label)" }]
-            .compactMap { $0 }.joined(separator: ", ")
+    private func accessibilityLabel(activity: CompanionChatActivity.Snapshot, now: Date) -> String {
+        CompanionChatActivity.headerAccessibilityLabel(
+            displayName: agent.displayName,
+            contextName: contextName,
+            status: agent.status,
+            turnStartedAt: agent.turnStartedAt,
+            activity: activity,
+            accessLabel: agent.displayedChatAccess.map { "Access: \($0.label)" },
+            now: now
+        )
     }
 
     var body: some View {
-        CompanionConversationIdentityButton(agent: agent, isExpanded: $isExpanded,
-                                            accessibilityLabel: accessibilityLabel, reviewPosition: reviewPosition,
-                                            detailsLackRoom: detailsLackRoom)
+        // Review ignores `accessibilityLabel`, so skip chrome and host-metadata observation there.
+        let chrome = reviewPosition == nil ? store.conversationChrome(for: agent.id) : nil
+        let isLive: Bool = {
+            guard let chrome else { return false }
+            let connection = store.hostMetadata(for: agent.id)?.connection ?? .offline
+            return connection.canOperate && !chrome.requiresResync && !chrome.isLoading
+        }()
+        let isTicking = chrome != nil && CompanionChatActivity.headerNeedsElapsedTick(
+            status: agent.status,
+            turnStartedAt: agent.turnStartedAt,
+            isLive: isLive,
+            isSceneActive: scenePhase == .active,
+            isChatVisible: isVisible
+        )
+        TimelineView(CompanionHeaderElapsedSchedule(isTicking: isTicking)) { context in
+            let label = chrome.map { accessibilityLabel(activity: $0.activity, now: context.date) } ?? ""
+            CompanionConversationIdentityButton(agent: agent, isExpanded: $isExpanded,
+                                                accessibilityLabel: label,
+                                                reviewPosition: reviewPosition,
+                                                detailsLackRoom: detailsLackRoom)
+        }
     }
 }
 
