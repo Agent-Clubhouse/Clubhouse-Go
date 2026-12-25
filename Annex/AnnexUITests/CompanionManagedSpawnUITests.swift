@@ -1,10 +1,9 @@
 import XCTest
 
 @MainActor final class CompanionManagedSpawnUITests: ReliableUITestCase {
-    private func open(_ flags: [String] = [], colors: [String: String] = [:]) throws -> XCUIApplication {
-        let theme = String(decoding: try JSONEncoder().encode(colors), as: UTF8.self)
+    private func open(_ flags: [String] = []) -> XCUIApplication {
         let arguments = ["--companion-preview", "--companion-preview-managed-create"] + flags
-        let app = launchApp(arguments, environment: colors.isEmpty ? [:] : ["CLUBHOUSE_PREVIEW_THEME": theme], attempts: 1)
+        let app = launchApp(arguments, attempts: 1)
         XCTAssertTrue(app.navigationBars.buttons["New agent"].waitForExistence(timeout: 15))
         app.navigationBars.buttons["New agent"].tap()
         XCTAssertTrue(app.textFields["new-agent-name"].waitForExistence(timeout: 10))
@@ -13,8 +12,8 @@ import XCTest
 
     private func captureState(_ app: XCUIApplication, _ name: String) { capture(app, "Managed new agent — \(name)") }
 
-    func testManagedCreationRequiresAnExplicitChoiceAndBlankIsLocal() throws {
-        let app = try open(["--companion-preview-light"])
+    func testManagedCreationRequiresAnExplicitChoiceAndBlankIsLocal() {
+        let app = open(["--companion-preview-light"])
         XCTAssertEqual(app.switches["new-agent-managed"].value as? String, "1")
         XCTAssertFalse(app.buttons["new-agent-create"].isEnabled)
         let instruction = app.staticTexts["Choose Blank or a template to continue."]
@@ -33,8 +32,8 @@ import XCTest
         captureState(app, "Blank selected")
     }
 
-    func testTemplateOrderingFillsRuntimeAndPlainFieldsStayAvailableWhenManagedIsOff() throws {
-        let app = try open()
+    func testTemplateOrderingFillsRuntimeAndPlainFieldsStayAvailableWhenManagedIsOff() {
+        let app = open()
         let lead = app.buttons["new-agent-template-user-lead"]
         XCTAssertTrue(scrollTo(lead, in: app, maxSwipes: 5))
         let blank = app.buttons["new-agent-template-blank"]
@@ -65,8 +64,8 @@ import XCTest
         XCTAssertTrue(app.buttons["new-agent-create"].isEnabled)
     }
 
-    private func appearance(_ name: String, flags: [String], colors: [String: String] = [:]) throws {
-        let app = try open(flags, colors: colors)
+    private func appearance(_ name: String, flags: [String]) {
+        let app = open(flags)
         let lead = app.buttons["new-agent-template-user-lead"]
         XCTAssertTrue(scrollTo(lead, in: app, maxSwipes: 6))
         // At XXXL, hittable can mean only a sliver is visible above the home indicator.
@@ -95,15 +94,15 @@ import XCTest
         }
     }
 
-    func testLightAppearance() throws { try appearance("light", flags: ["--companion-preview-light"]) }
-    func testAccessibilityAppearance() throws {
-        try appearance("accessibility XXXL", flags: ["--companion-preview-light", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+    func testLightAppearance() { appearance("light", flags: ["--companion-preview-light"]) }
+    func testAccessibilityAppearance() {
+        appearance("accessibility XXXL", flags: ["--companion-preview-light", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
     }
 }
 
 extension CompanionManagedSpawnUITests {
-    func testContextPrefillsTemplateAndSavedValueAppearsOnReadyCard() throws {
-        let app = try open(["--companion-preview-light", "--companion-preview-managed-context"])
+    func testContextPrefillsTemplateAndSavedValueAppearsOnReadyCard() {
+        let app = open(["--companion-preview-light", "--companion-preview-managed-context"])
         let lead = app.buttons["new-agent-template-user-lead"]
         XCTAssertTrue(scrollTo(lead, in: app, maxSwipes: 6)); lead.tap()
         let context = app.buttons["new-agent-context"]
@@ -121,10 +120,10 @@ extension CompanionManagedSpawnUITests {
         captureState(app, "saved Context ready card")
     }
 
-    private func contextRefusalPreservesTheForm(required: Bool) throws {
+    private func contextRefusalPreservesTheForm(required: Bool) {
         let flags = ["--companion-preview-managed-context", "--companion-preview-managed-context-refused"]
             + (required ? ["--companion-preview-managed-context-required"] : [])
-        let app = try open(flags)
+        let app = open(flags)
         let lead = app.buttons["new-agent-template-user-lead"]
         XCTAssertTrue(scrollTo(lead, in: app, maxSwipes: 6)); lead.tap()
         app.buttons["new-agent-create"].tap()
@@ -142,6 +141,6 @@ extension CompanionManagedSpawnUITests {
 
 
 extension CompanionManagedSpawnUITests {
-    func testContextRefusalPreservesTheForm() throws { try contextRefusalPreservesTheForm(required: false) }
-    func testManagedRequiredRefusalPreservesTheContextForm() throws { try contextRefusalPreservesTheForm(required: true) }
+    func testContextRefusalPreservesTheForm() { contextRefusalPreservesTheForm(required: false) }
+    func testManagedRequiredRefusalPreservesTheContextForm() { contextRefusalPreservesTheForm(required: true) }
 }

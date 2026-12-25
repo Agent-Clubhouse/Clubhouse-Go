@@ -1307,7 +1307,7 @@ private struct ObservationDynamicConversationHost: View {
     }
 }
 
-@MainActor private final class ObservationContentMockService: CompanionService {
+@MainActor private final class ObservationContentMockService: PreviewBackedService {
     nonisolated deinit {}
     let preview = CompanionPreviewService()
     var confirmedPaths: [String] = []
@@ -1386,13 +1386,6 @@ private struct ObservationDynamicConversationHost: View {
             return try await preview.content(reference, target: target, maximumBytes: maximumBytes)
         }
     }
-    func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { try await preview.send(request) }
-    func cancel(_ target: CompanionTarget, clientCommandID: String) async throws { try await preview.cancel(target, clientCommandID: clientCommandID) }
-    func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws {
-        try await preview.respond(to: approvalID, optionID: optionID, target: target, clientCommandID: clientCommandID)
-    }
-    func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { try await preview.spawn(request) }
-    func reconnect(hostID: String) async {}
 }
 
 @MainActor @Observable private final class ApprovalExpansionHolder {

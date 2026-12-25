@@ -18,6 +18,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import verify_selection  # noqa: E402
+import xcresult  # noqa: E402
 
 EVENT = re.compile(r"Test Case '-\[(\w+)\.(\w+) (\w+)\]' (started|passed|failed|skipped)")
 SWIFT_EVENT = re.compile(r"(?:◇ Suite (\w+) started)|(?:[◇✔✘] Test (\w+)\([^)\n]*\) (started|passed after|failed after|skipped))")
@@ -72,8 +73,7 @@ def classes(root, bundle):
 
 def planned(selection, root):
     """Every bundle/Class/method the selection asks for, as far as the sources declare them."""
-    only = [flag.split(":", 1)[1] for flag in selection.split() if flag.startswith("-only-testing:")]
-    skip = {flag.split(":", 1)[1] for flag in selection.split() if flag.startswith("-skip-testing:")}
+    only, skip = xcresult.selectors(selection), set(xcresult.selectors(selection, "skip"))
     tests = set()
     for selector in only:
         bundle, _, rest = selector.partition("/")

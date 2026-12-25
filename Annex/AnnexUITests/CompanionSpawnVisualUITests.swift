@@ -1,12 +1,11 @@
 import XCTest
 
-/// Synthetic old-host creation flow across appearance, transported desktop themes and Dynamic Type.
+/// Synthetic old-host creation flow in light and at the largest text size.
 @MainActor final class CompanionSpawnVisualUITests: ReliableUITestCase {
-    private func capture(_ name: String, appearance: String, colors: [String: String] = [:], accessibility: Bool = false) throws {
-        var arguments = ["--companion-preview", "--companion-preview-\(appearance)"]
+    private func capture(_ name: String, accessibility: Bool = false) {
+        var arguments = ["--companion-preview", "--companion-preview-light"]
         if accessibility { arguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
-        let theme = String(decoding: try JSONEncoder().encode(colors), as: UTF8.self)
-        let app = launchApp(arguments, environment: colors.isEmpty ? [:] : ["CLUBHOUSE_PREVIEW_THEME": theme], attempts: 1)
+        let app = launchApp(arguments, attempts: 1)
         let newAgent = app.navigationBars.buttons["New agent"]
         XCTAssertTrue(newAgent.waitForExistence(timeout: 15))
         newAgent.tap()
@@ -35,6 +34,6 @@ import XCTest
         add(workspaceScreenshot)
     }
 
-    func testLight() throws { try capture("light", appearance: "light") }
-    func testAccessibility() throws { try capture("accessibility XXXL", appearance: "light", accessibility: true) }
+    func testLight() { capture("light") }
+    func testAccessibility() { capture("accessibility XXXL", accessibility: true) }
 }

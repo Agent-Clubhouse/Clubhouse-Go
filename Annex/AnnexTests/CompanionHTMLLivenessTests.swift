@@ -103,11 +103,17 @@ import WebKit
         let unmount = try await mount(view)
         defer { coordinator.retire(); handler.clear(); unmount(); withExtendedLifetime(view) {} }
         let start = ContinuousClock.now
+        // A busy runner can hold up the main thread for seconds. A plain timer for the same moment is held up just as long,
+        // so the page must stop close to that timer, not close to 15 s on the clock.
+        let plainTimer = Task { @MainActor in
+            try await Task.sleep(until: start.advanced(by: .seconds(15)), clock: .continuous)
+            return ContinuousClock.now
+        }
         coordinator.update(source: "<h1>Never delivered</h1>")
-        await fulfillment(of: [stopped], timeout: 17)
-        let elapsed = start.duration(to: try XCTUnwrap(stoppedAt))
-        XCTAssertGreaterThanOrEqual(elapsed, .milliseconds(14800))
-        XCTAssertLessThan(elapsed, .seconds(17))
+        await fulfillment(of: [stopped], timeout: 45)
+        let stop = try XCTUnwrap(stoppedAt), due = try await plainTimer.value
+        XCTAssertGreaterThanOrEqual(start.duration(to: stop), .milliseconds(14800))
+        XCTAssertLessThan(due.duration(to: stop), .seconds(2))
         XCTAssertTrue(reason.hasPrefix("Page stopped:"))
         XCTAssertTrue(reason.contains("15 seconds"))
         XCTAssertTrue(reason.contains("Source remains available"))

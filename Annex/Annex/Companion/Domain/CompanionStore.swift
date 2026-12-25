@@ -224,7 +224,7 @@ import Observation
     private(set) var wrongMachines: [CompanionTarget: CompanionWrongMachine] = [:]
     /// Helper requests being answered, and why an answer failed, by `CompanionHelperRequest.slot`.
     private(set) var helperRequestsInFlight: Set<String> = []
-    private var consumedHelperRequests: Set<String> = []
+    private var consumedHelperRequests = CompanionConsumedHelperRequests()
     /// Grant requests being answered, and why an answer didn't go through, by `CompanionGrantRequest.slot`.
     private(set) var grantRequestsInFlight: Set<String> = []
     /// Dispatcher helper permission answers being sent, by `CompanionDispatcherHelperPermission.slot`.
@@ -1543,6 +1543,7 @@ import Observation
         if blockDecisionWhileReconnecting(action, hostID: request.hostID, target: request.agentTarget,
                                           label: "\(approve ? request.approveLabel : "Decline") for \(request.helperName)") { return }
         guard canAnswer(request), !approve || canApprove(request) else { return }
+        let listed = hosts.first(where: { $0.id == request.hostID })?.helperRequests.first(where: { $0.id == request.id })
         dismissDecisionNotice(hostID: request.hostID, action: action, target: request.agentTarget)
         let force = approve && request.kind == .dispose && request.dispose?.workAtRisk == true
         helperRequestsInFlight.insert(request.slot)
@@ -1552,12 +1553,12 @@ import Observation
             try await service.answerHelperRequest(request, approve: approve, force: force, clientCommandID: UUID().uuidString)
             // The desktop's next snapshot drops it too; mark this request instance consumed and drop it now
             // so a stale buffered host report cannot make it answerable again (#1237).
-            consumedHelperRequests.insert(request.requestKey)
+            consumedHelperRequests.record(request, listed: listed, at: clock.now())
             if let index = hosts.firstIndex(where: { $0.id == request.hostID }) {
                 hosts[index].helperRequests.removeAll { $0.id == request.id }
             }
         } catch let error as CompanionHelperRequestConsumed {
-            consumedHelperRequests.insert(request.requestKey)
+            consumedHelperRequests.record(request, listed: listed, at: clock.now())
             notices[.helperRequestRefused] = error.message
             if let index = hosts.firstIndex(where: { $0.id == request.hostID }) { hosts[index].helperRequests.removeAll { $0.id == request.id } }
         } catch {
@@ -2997,6 +2998,7 @@ import Observation
                 fetchedReviews = fetchedReviews.filter { $0.key.hostID != host.id }
                 removeFullReviewNotices { $0.hostID == host.id }
             }
+            consumedHelperRequests.prune(at: clock.now())
             let hosts = incoming.map { host in
                 var host = host
                 if host.dispatcher == nil, !host.connection.canOperate {
@@ -3211,7 +3213,7 @@ import Observation
         removeFullReviewNotices { $0.hostID == hostID }
         transcriptExpansions = transcriptExpansions.filter { $0.key.target.hostID != hostID }
         helperRequestsInFlight = helperRequestsInFlight.filter { !isThisHost($0) }
-        consumedHelperRequests = consumedHelperRequests.filter { !isThisHost($0) }
+        consumedHelperRequests.remove(hostID: hostID)
         grantRequestsInFlight = grantRequestsInFlight.filter { !isThisHost($0) }
         dispatcherHelperPermissionsInFlight = dispatcherHelperPermissionsInFlight.filter { !isThisHost($0) }
         grantAnswerAttempts = grantAnswerAttempts.filter { !isThisHost($0.key) }

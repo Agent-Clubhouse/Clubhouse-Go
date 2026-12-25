@@ -389,7 +389,7 @@ private struct CompanionHeldFeedbackActions: View {
                     pendingRelease = Release(token: token, count: status.heldForEnrollment)
                 }.disabled(model.working).accessibilityIdentifier("feedback-release-held")
                 .confirmationDialog(pendingRelease.map { FeedbackDisclosure.releaseConfirmation(count: $0.count) } ?? "",
-                                    isPresented: Binding(get: { pendingRelease != nil }, set: { if !$0 { pendingRelease = nil } }), titleVisibility: .visible) {
+                                    isPresented: $pendingRelease.isPresent(), titleVisibility: .visible) {
                     if let release = pendingRelease {
                         Button("Send") {
                             CompanionUIActions.record(.confirm, on: .settings)
@@ -404,7 +404,7 @@ private struct CompanionHeldFeedbackActions: View {
             }
                 .disabled(model.working || status.clearToken == nil).accessibilityIdentifier("feedback-clear-held")
                 .confirmationDialog(pendingClear?.title ?? "",
-                                    isPresented: Binding(get: { pendingClear != nil }, set: { if !$0 { pendingClear = nil } }), titleVisibility: .visible) {
+                                    isPresented: $pendingClear.isPresent(), titleVisibility: .visible) {
                     if let clear = pendingClear {
                         Button("Clear held reports", role: .destructive) {
                             CompanionUIActions.record(.confirm, on: .settings)

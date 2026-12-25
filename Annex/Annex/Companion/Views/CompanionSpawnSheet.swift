@@ -20,11 +20,9 @@ struct CompanionSpawnSheet: View {
     @State private var quickAccess: CompanionPermissionLevel?
     @State private var quickParentID: String?
     @State private var pendingQuickAccess: CompanionPermissionLevel?
-    @State private var confirmQuickAccess = false
     @State private var showOptions = false
     @State private var confirmReviewedSpawn = false
     @State private var confirmReviewedCreate = false
-    @State private var confirmAccess = false
     @State private var pendingAccess: CompanionPermissionLevel?
     @State private var kind: Kind = .durable
     @State private var durable = DurableForm()
@@ -82,23 +80,8 @@ struct CompanionSpawnSheet: View {
             .confirmationDialog("Finish reviewing the previous request?", isPresented: $confirmReviewedCreate, titleVisibility: .visible) {
                 Button("Create another agent") { store.acknowledgeReviewedCreate() }
             } message: { Text("The earlier agent may already be on your computer. Continue only after checking its agent list.") }
-            .confirmationDialog("Use \(pendingQuickAccess?.label ?? "elevated Access")?", isPresented: $confirmQuickAccess, titleVisibility: .visible) {
-                Button("Use \(pendingQuickAccess?.label ?? "elevated Access")", role: .destructive) {
-                    quickAccess = pendingQuickAccess; pendingQuickAccess = nil
-                }
-                Button("Cancel", role: .cancel) { pendingQuickAccess = nil }
-            } message: {
-                Text(durable.options?.options.accessLevels.first { $0.id == pendingQuickAccess }?.description ?? "")
-            }
-            .confirmationDialog("Use \(pendingAccess?.label ?? "elevated Access")?", isPresented: $confirmAccess, titleVisibility: .visible) {
-                Button("Use \(pendingAccess?.label ?? "elevated Access")", role: .destructive) {
-                    durable.access = pendingAccess
-                    pendingAccess = nil
-                }
-                Button("Cancel", role: .cancel) { pendingAccess = nil }
-            } message: {
-                Text(durable.options?.options.accessLevels.first { $0.id == pendingAccess }?.description ?? "")
-            }
+            .companionAccessConfirmation($pendingQuickAccess, choices: durable.options?.options.accessLevels) { quickAccess = $0 }
+            .companionAccessConfirmation($pendingAccess, choices: durable.options?.options.accessLevels) { durable.access = $0 }
         }
         // The form reappears after Workspace and tools; only a new sheet should initialize it.
         .onAppear {
@@ -111,7 +94,7 @@ struct CompanionSpawnSheet: View {
         }
         .onChange(of: store.projectEntries) { reconcileSelection($1) }
         .onChange(of: project) { _, _ in
-            quickAccess = nil; quickParentID = nil; pendingQuickAccess = nil; confirmQuickAccess = false
+            quickAccess = nil; quickParentID = nil; pendingQuickAccess = nil
         }
     }
 
@@ -208,7 +191,7 @@ struct CompanionSpawnSheet: View {
             Divider().padding(.leading, 14)
             choiceMenu("Access", value: quickAccess?.label ?? "Computer default", selection: Binding(get: { quickAccess }, set: { level in
                 if let level, level.needsConfirmation(from: quickAccess ?? .ask) {
-                    pendingQuickAccess = level; confirmQuickAccess = true
+                    pendingQuickAccess = level
                 } else { quickAccess = level }
             })) {
                 Text("Computer default").tag(Optional<CompanionPermissionLevel>.none)
@@ -661,7 +644,6 @@ struct CompanionSpawnSheet: View {
                 let current = durable.access ?? options.defaultAccess ?? .ask
                 if let level, level.needsConfirmation(from: current) {
                     pendingAccess = level
-                    confirmAccess = true
                 } else { durable.access = level }
             })) {
                 if !options.accessChoices(for: durable.orchestrator).contains(where: { $0.id == current }) {

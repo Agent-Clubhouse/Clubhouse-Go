@@ -146,3 +146,22 @@ private struct CompanionSheetChrome: ViewModifier {
         if let onDismiss { onDismiss() } else { dismiss() }
     }
 }
+
+extension Binding {
+    /// True while the optional has a value. Setting it to false clears the value, as dismissing a dialog does.
+    func isPresent<Wrapped>() -> Binding<Bool> where Value == Wrapped? {
+        .init(get: { wrappedValue != nil }, set: { if !$0 { wrappedValue = nil } })
+    }
+}
+
+extension View {
+    /// Asks before an agent gets the higher Access in `pending`. `choices` carry the computer's description of each level.
+    func companionAccessConfirmation(_ pending: Binding<CompanionPermissionLevel?>, choices: [CompanionAccessChoice]?,
+                                     onConfirm: @escaping (CompanionPermissionLevel) -> Void, onCancel: @escaping () -> Void = {}) -> some View {
+        confirmationDialog(pending.wrappedValue.map { "Use \($0.label)?" } ?? "", isPresented: pending.isPresent(),
+                           titleVisibility: .visible, presenting: pending.wrappedValue) { level in
+            Button("Use \(level.label)", role: .destructive) { onConfirm(level) }
+            Button("Cancel", role: .cancel, action: onCancel)
+        } message: { level in Text(choices?.first { $0.id == level }?.description ?? "") }
+    }
+}

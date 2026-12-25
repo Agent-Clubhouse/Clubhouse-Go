@@ -60,19 +60,10 @@ import ClubhouseTransport
     }
 }
 
-@MainActor private final class ProjectInfoVisualService: CompanionService {
+@MainActor private final class ProjectInfoVisualService: PreviewBackedService {
     let preview = CompanionPreviewService()
     let requested = XCTestExpectation(description: "Project defaults read")
     var readCount = 0
-    func events() -> AsyncStream<CompanionEvent> { preview.events() }
-    func history(for target: CompanionTarget) async throws -> CompanionHistory { try await preview.history(for: target) }
-    func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { try await preview.send(request) }
-    func cancel(_ target: CompanionTarget, clientCommandID: String) async throws { try await preview.cancel(target, clientCommandID: clientCommandID) }
-    func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws {
-        try await preview.respond(to: approvalID, optionID: optionID, target: target, clientCommandID: clientCommandID)
-    }
-    func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { try await preview.spawn(request) }
-    func reconnect(hostID: String) async {}
     func createOptions(for project: CompanionProjectTarget) async throws -> CompanionCreateOptions {
         let result = try await preview.createOptions(for: project)
         readCount += 1

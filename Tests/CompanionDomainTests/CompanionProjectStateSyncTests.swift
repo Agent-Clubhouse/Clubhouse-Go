@@ -14,13 +14,6 @@ private let now = Date(timeIntervalSince1970: 1_800_000_000)
     var confirmation: CompanionProjectState?
     var gate: CheckedContinuation<Void, Never>?
     var holds = false
-    func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
-    func history(for target: CompanionTarget) async throws -> CompanionHistory { .init(items: []) }
-    func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { .init(clientCommandID: request.clientCommandID) }
-    func cancel(_ target: CompanionTarget, clientCommandID: String) async throws {}
-    func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws {}
-    func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { .init(clientCommandID: request.clientCommandID) }
-    func reconnect(hostID: String) async {}
     func setProject(_ project: CompanionProjectTarget, pinned: Bool, clientCommandID: String) async throws -> CompanionProjectState {
         targets.append(project)
         return try await reply("pinned:\(project.projectID):\(pinned)", .init(pinned: pinned))

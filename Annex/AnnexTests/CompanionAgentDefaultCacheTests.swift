@@ -1,22 +1,13 @@
 import XCTest
 @testable import ClubhouseGo
 
-@MainActor private final class DefaultCacheService: CompanionService {
+@MainActor private final class DefaultCacheService: PreviewBackedService {
     let preview = CompanionPreviewService()
     var defaultAccess: CompanionPermissionLevel = .auto
     var holdNextRead = false
     let held = XCTestExpectation(description: "Default response suspended")
     var pending: CheckedContinuation<Void, Never>?
 
-    func events() -> AsyncStream<CompanionEvent> { preview.events() }
-    func history(for target: CompanionTarget) async throws -> CompanionHistory { try await preview.history(for: target) }
-    func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { try await preview.send(request) }
-    func cancel(_ target: CompanionTarget, clientCommandID: String) async throws { try await preview.cancel(target, clientCommandID: clientCommandID) }
-    func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws {
-        try await preview.respond(to: approvalID, optionID: optionID, target: target, clientCommandID: clientCommandID)
-    }
-    func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { try await preview.spawn(request) }
-    func reconnect(hostID: String) async {}
     func createOptions(for project: CompanionProjectTarget) async throws -> CompanionCreateOptions {
         var result = try await preview.createOptions(for: project)
         result.defaultAccess = defaultAccess

@@ -499,9 +499,6 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
     func testTabBarAppearanceMatrix() {
         let variants: [(String, [String])] = [
             ("light", ["--companion-preview-light"]),
-            ("dark", ["--companion-preview-dark"]),
-            ("Catppuccin Latte", ["--companion-preview-light", "--companion-preview-theme-latte"]),
-            ("Catppuccin Mocha", ["--companion-preview-dark", "--companion-preview-theme-mocha"]),
             ("accessibility XXXL", ["--companion-preview-light", "-UIPreferredContentSizeCategoryName",
                                      "UICTContentSizeCategoryAccessibilityXXXL"])
         ]

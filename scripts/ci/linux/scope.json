@@ -209,6 +209,7 @@
     "Tests/CompanionDomainTests/CompanionStructuredPreviewTests.swift",
     "Tests/CompanionDomainTests/CompanionTerminalAccessibilityTests.swift",
     "Tests/CompanionDomainTests/CompanionTerminalLinksTests.swift",
+    "Tests/CompanionDomainTests/CompanionTestServiceDefaults.swift",
     "Tests/CompanionDomainTests/CompanionThemeContrastTests.swift",
     "Tests/CompanionDomainTests/CompanionUsageSummaryTests.swift",
     "Tests/CompanionDomainTests/CompanionZIPAndMediaTests.swift",

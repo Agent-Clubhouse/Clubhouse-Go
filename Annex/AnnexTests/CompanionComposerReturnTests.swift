@@ -327,12 +327,10 @@ private final class ReturnPress: UIPress {
         waiting = []
         pending.forEach { $0.resume() }
     }
-    func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
     func history(for target: CompanionTarget) async throws -> CompanionHistory {
         await waitIfHeld()
         return .init(items: [], lastSequence: 0)
     }
-    func reconnect(hostID: String) async {}
     func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt {
         requests.append(request)
         return .init(clientCommandID: request.clientCommandID)
@@ -341,5 +339,4 @@ private final class ReturnPress: UIPress {
     func cancel(_ target: CompanionTarget, clientCommandID: String) async throws { await waitIfHeld() }
     func sleepAgent(_ target: CompanionTarget, clientCommandID: String) async throws {}
     func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { throw CompanionServiceError.unavailable("Synthetic service") }
-    func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws {}
 }

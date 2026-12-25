@@ -30,14 +30,9 @@ import XCTest
         super.tearDown()
     }
 
-    func testNativeHomeAgentMenuAtDefaultTypeAcrossThemes() {
-        for scheme in ["light", "dark"] {
-            checkNativeMenu(scheme: scheme, accessibility: false)
-        }
-    }
-
-    func testNativeHomeAgentMenuAtAccessibilityXXXLLight() {
-        checkNativeMenu(scheme: "light", accessibility: true)
+    // iOS draws the menu, and nothing here depends on its colours, so each text size runs in one appearance.
+    func testNativeHomeAgentMenuAtDefaultType() {
+        checkNativeMenu(scheme: "light", accessibility: false)
     }
 
     func testNativeHomeAgentMenuAtAccessibilityXXXLDark() {

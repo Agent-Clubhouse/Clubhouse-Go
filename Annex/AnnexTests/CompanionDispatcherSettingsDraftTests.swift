@@ -333,21 +333,12 @@ import SwiftUI
     }
 }
 
-@MainActor private final class DispatcherDraftTestService: CompanionService {
+@MainActor private final class DispatcherDraftTestService: PreviewBackedService {
     let preview = CompanionPreviewService(showsDispatcher: true)
     var current = CompanionPreviewService.previewDispatcherSettings
     var pending: CheckedContinuation<CompanionDispatcherSettings, Error>?
     var submitted: AnnexDispatcherUpdate?
     var update: ((AnnexDispatcherUpdate) async throws -> CompanionDispatcherSettings)?
-    func events() -> AsyncStream<CompanionEvent> { preview.events() }
-    func history(for target: CompanionTarget) async throws -> CompanionHistory { try await preview.history(for: target) }
-    func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { try await preview.send(request) }
-    func cancel(_ target: CompanionTarget, clientCommandID: String) async throws { try await preview.cancel(target, clientCommandID: clientCommandID) }
-    func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws {
-        try await preview.respond(to: approvalID, optionID: optionID, target: target, clientCommandID: clientCommandID)
-    }
-    func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { try await preview.spawn(request) }
-    func reconnect(hostID: String) async {}
     func settings(for target: CompanionTarget) async throws -> CompanionAgentSettings { try await preview.settings(for: target) }
     func dispatcherSettings(hostID: String) async throws -> CompanionDispatcherSettings { current }
     func updateDispatcher(_ update: AnnexDispatcherUpdate, hostID: String, clientCommandID: String) async throws -> CompanionDispatcherSettings {

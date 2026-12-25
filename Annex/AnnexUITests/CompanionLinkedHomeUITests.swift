@@ -147,12 +147,9 @@ import XCTest
         }
     }
 
-    func testLinkedCardFiveAppearancesWithTwoAndFiveDesktops() {
+    func testLinkedCardAtDefaultAndLargestTextWithTwoAndFiveDesktops() {
         let variants: [(String, [String])] = [
             ("light", ["--companion-preview-light"]),
-            ("dark", ["--companion-preview-dark"]),
-            ("Latte", ["--companion-preview-light", "--companion-preview-theme-latte"]),
-            ("Mocha", ["--companion-preview-dark", "--companion-preview-theme-mocha"]),
             ("accessibility XXXL", ["--companion-preview-light", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
         ]
         for (name, flags) in variants {

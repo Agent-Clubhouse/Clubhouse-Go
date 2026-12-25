@@ -16,6 +16,9 @@ import json
 from pathlib import Path
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import xcresult  # noqa: E402
+
 UI_TARGET = "ClubhouseGoUITests"
 MIN_SAMPLES = 2
 
@@ -34,23 +37,11 @@ def entry(first, retry_seconds):
 
 def samples(tests):
     """(class, method, first-attempt seconds, retry seconds) for each UI case in one tests.json document."""
-    def walk(node, bundle=None, suite=None):
-        kind = node.get("nodeType", "")
-        if kind.endswith("test bundle"):
-            bundle = node.get("name")
-        elif kind == "Test Suite":
-            suite = node.get("name")
-        elif kind == "Test Case":
-            if bundle == UI_TARGET and suite and node.get("result") != "Skipped":
-                runs = [c for c in node.get("children", []) if c.get("nodeType") == "Repetition"]
-                seconds = [r.get("durationInSeconds") or 0.0 for r in runs] or [node.get("durationInSeconds") or 0.0]
-                yield suite, node.get("name", "").removesuffix("()"), seconds[0], sum(seconds[1:])
-            return
-        for child in node.get("children", []):
-            yield from walk(child, bundle, suite)
-
-    for node in tests.get("testNodes", []):
-        yield from walk(node)
+    for bundle, suite, node in xcresult.test_cases(tests):
+        if bundle == UI_TARGET and suite and node.get("result") != "Skipped":
+            runs = xcresult.repetitions(node)
+            seconds = [r.get("durationInSeconds") or 0.0 for r in runs] or [node.get("durationInSeconds") or 0.0]
+            yield suite, node.get("name", "").removesuffix("()"), seconds[0], sum(seconds[1:])
 
 
 def fold(table, documents, today=None):

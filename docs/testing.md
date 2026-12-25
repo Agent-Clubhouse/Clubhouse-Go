@@ -135,7 +135,19 @@ cards only, so it doesn't replace them.
 - Permission menu: standard portrait in Dark, Latte and Mocha; XLarge portrait in Light, Dark and Latte.
 - Pinned decision bar: Dark, Latte and Mocha; and the dark accessibility-XXXL request that arrives while typing.
 - Agent settings, new-agent and managed-create galleries: Dark, Solarized Dark and Latte.
-- Needs you with several requests and desktops: Dark, Latte and Mocha.
+- Dark, Latte and Mocha for: Needs you with several requests and desktops, the linked project card, the Review and Sort
+  buttons, the Context and limits sheet, the offline and connection banners, the Home subtitle, Home with five computers,
+  the tab bar, and Search.
+- The Home agent menu: Dark at the default size and Light at accessibility XXXL.
+- The combined active list and quiet fold: Dark.
+- Dark, Latte and Mocha for: the Dispatcher chooser at launch, the linked project menu, Settings, and the walk through
+  every toolbar.
+- The Latest button: Latte and Mocha; Dark at the default size.
+- The 8 pt gap between the chat header and the Dispatcher chips in Mocha. Two other tests still check there that they
+  don't overlap.
+- The chat controls menu: Dark at the default size. Plan limits, with and without projections: Dark.
+- The working line through tool changes: Dark at the default size, Light at accessibility XXXL. With an image attached at
+  XXXL: Dark.
 - Routed-message folds: the second part's own fold, scrolling the row away and back, and an expanded row surviving
   navigation. `CompanionRoutedFoldPersistenceTests` covers these at the Store level.
 

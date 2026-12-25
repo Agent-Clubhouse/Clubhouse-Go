@@ -31,7 +31,6 @@ import Testing
     var reconnected: [String] = []
     var spawnError: Error?
 
-    func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
     func history(for target: CompanionTarget) async throws -> CompanionHistory {
         historyCalls += 1
         if let historyError { throw historyError }

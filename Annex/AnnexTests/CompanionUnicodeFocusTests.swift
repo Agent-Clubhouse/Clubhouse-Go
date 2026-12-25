@@ -344,16 +344,12 @@ import SwiftUI
 @MainActor private final class UnicodeService: CompanionService {
     nonisolated deinit {}
     var requests: [CompanionSendRequest] = []
-    func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
     func history(for target: CompanionTarget) async throws -> CompanionHistory { .init(items: [], lastSequence: 0) }
     func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt {
         requests.append(request)
         return .init(clientCommandID: request.clientCommandID)
     }
     func upload(_ image: CompanionImageAttachment, target: CompanionTarget) async throws -> String { image.id }
-    func reconnect(hostID: String) async {}
-    func cancel(_ target: CompanionTarget, clientCommandID: String) async throws {}
-    func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws {}
     func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt {
         throw CompanionServiceError.unavailable("Synthetic Unicode service does not spawn agents.")
     }

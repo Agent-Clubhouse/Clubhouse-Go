@@ -14,14 +14,15 @@ A record is "complete" only when every step that decides the verdict ran to succ
 is never read as a pass or as a breakage: its work is carried to the next run and the job is reported as infra.
 """
 import argparse
-import importlib.util
 import json
 from pathlib import Path
 import re
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
 import common  # noqa: E402
+import verify_selection  # noqa: E402
+import xcresult  # noqa: E402
 
 DECIDED = ("success", "failure")
 MESSAGE_LIMIT = 1500
@@ -49,23 +50,8 @@ def messages(node):
 
 def cases(tests_json):
     """(bundle, suite, method, case node) for every test case in an xcresulttool `tests` document."""
-    out = []
-
-    def walk(node, bundle=None, suite=None):
-        kind = node.get("nodeType")
-        if kind in ("Unit test bundle", "UI test bundle"):
-            bundle = node.get("name")
-        elif kind == "Test Suite":
-            suite = node.get("name")
-        elif kind == "Test Case":
-            out.append((bundle, suite, identifier(node.get("name") or node.get("nodeIdentifier", "").split("/")[-1]), node))
-            return
-        for child in node.get("children", []):
-            walk(child, bundle, suite)
-
-    for node in tests_json.get("testNodes", []):
-        walk(node)
-    return out
+    return [(bundle, suite, identifier(xcresult.case_name(node)), node)
+            for bundle, suite, node in xcresult.test_cases(tests_json)]
 
 
 def case_key(kind, bundle, suite, method):
@@ -75,13 +61,6 @@ def case_key(kind, bundle, suite, method):
     if kind == "hosted" or bundle == common.UNIT_TARGET:
         return f"hosted:{selector}"
     return f"ui:{selector}"
-
-
-def load_verify_selection():
-    spec = importlib.util.spec_from_file_location("verify_selection", common.CI_DIR / "verify_selection.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 NO_RESULT = re.compile(r"^(\w+)/(\w+)/(\w+) was selected but produced no result$")
@@ -98,13 +77,13 @@ def tests_outcome(kind, name, selection, tests_json, run_outcome, root=common.RO
         if not common.valid_key(key):
             record["notes"].append("a test name could not be reduced to a key")
             continue
-        repetitions = [c.get("result") for c in node.get("children", []) if c.get("nodeType") == "Repetition"]
+        repetitions = [run.get("result") for run in xcresult.repetitions(node)]
         if node.get("result") == "Failed":
             failed_cases += 1
             record["failed"][key] = messages(node)
         elif node.get("result") == "Passed" and "Failed" in repetitions:
             record["retried"].append(key)
-    for issue in load_verify_selection().problems(selection, tests_json, root):
+    for issue in verify_selection.problems(selection, tests_json, root):
         match = NO_RESULT.match(issue)
         if match:
             bundle = match[1]

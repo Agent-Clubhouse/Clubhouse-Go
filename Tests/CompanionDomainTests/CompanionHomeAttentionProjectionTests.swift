@@ -9,12 +9,7 @@ import Testing
     var historyValue = CompanionHistory(items: [])
     var checkpoint: (() -> Void)?
     var commands = 0
-    func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
     func history(for target: CompanionTarget) async throws -> CompanionHistory { historyValue }
-    func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { .init(clientCommandID: request.clientCommandID) }
-    func cancel(_ target: CompanionTarget, clientCommandID: String) async throws {}
-    func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { .init(clientCommandID: request.clientCommandID) }
-    func reconnect(hostID: String) async {}
     func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws { try finish() }
     func answer(_ questionID: String, answers: [String: CompanionAnswer], target: CompanionTarget, clientCommandID: String) async throws { try finish() }
     private func finish() throws {

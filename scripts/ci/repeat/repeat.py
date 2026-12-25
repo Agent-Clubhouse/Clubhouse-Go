@@ -19,6 +19,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import verify_selection  # noqa: E402
+import xcresult  # noqa: E402
 
 UI = "ClubhouseGoUITests"
 UNIT = "ClubhouseGoTests"
@@ -70,23 +71,9 @@ def plan(tests, iterations, root):
 def outcomes(tests_json):
     """{(bundle, suite, method): [result of each run]}."""
     found = {}
-
-    def walk(node, bundle=None, suite=None):
-        kind = node.get("nodeType", "")
-        if kind.endswith("test bundle"):
-            bundle = node.get("name")
-        elif kind == "Test Suite":
-            suite = node.get("name")
-        elif kind == "Test Case":
-            method = (node.get("name") or node.get("nodeIdentifier", "").split("/")[-1]).removesuffix("()")
-            runs = [c.get("result") for c in node.get("children", []) if c.get("nodeType") == "Repetition"]
-            found.setdefault((bundle, suite, method), []).extend(runs or [node.get("result")])
-            return
-        for child in node.get("children", []):
-            walk(child, bundle, suite)
-
-    for node in tests_json.get("testNodes", []):
-        walk(node)
+    for bundle, suite, node in xcresult.test_cases(tests_json):
+        runs = [run.get("result") for run in xcresult.repetitions(node)]
+        found.setdefault((bundle, suite, xcresult.method(node)), []).extend(runs or [node.get("result")])
     return found
 
 

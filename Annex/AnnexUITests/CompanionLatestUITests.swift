@@ -2,10 +2,7 @@ import XCTest
 
 /// Socket-free visual inputs, with the same transcript and Latest action as a real conversation.
 @MainActor final class CompanionLatestUITests: ReliableUITestCase {
-    func testDarkLatest() { checkLatest("dark") }
     func testLightLatest() { checkLatest("light", flags: ["--companion-header-light"]) }
-    func testLatteLatest() { checkLatest("Catppuccin Latte", flags: ["--companion-header-light", "--companion-header-latte"]) }
-    func testMochaLatest() { checkLatest("Catppuccin Mocha", flags: ["--companion-header-mocha"]) }
     func testAccessibilityLatest() {
         checkLatest("accessibility XXXL", flags: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
     }

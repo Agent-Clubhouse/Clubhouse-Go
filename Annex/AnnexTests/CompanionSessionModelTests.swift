@@ -2,7 +2,7 @@ import XCTest
 import SwiftUI
 @testable import ClubhouseGo
 
-@MainActor private final class SessionModelSettingsService: CompanionService {
+@MainActor private final class SessionModelSettingsService: PreviewBackedService {
     let preview = CompanionPreviewService(showsDispatcher: true)
     var reads: [CompanionAgentSettings] = []
     var savedModel = "sonnet"
@@ -13,15 +13,6 @@ import SwiftUI
     var savedEmoji: String?
     var holdNextRead = false
     var pendingRead: CheckedContinuation<Void, Never>?
-    func events() -> AsyncStream<CompanionEvent> { preview.events() }
-    func history(for target: CompanionTarget) async throws -> CompanionHistory { try await preview.history(for: target) }
-    func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { try await preview.send(request) }
-    func cancel(_ target: CompanionTarget, clientCommandID: String) async throws { try await preview.cancel(target, clientCommandID: clientCommandID) }
-    func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws {
-        try await preview.respond(to: approvalID, optionID: optionID, target: target, clientCommandID: clientCommandID)
-    }
-    func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { try await preview.spawn(request) }
-    func reconnect(hostID: String) async {}
     func settings(for target: CompanionTarget) async throws -> CompanionAgentSettings {
         var result = try await preview.settings(for: target)
         result.model.value = savedModel

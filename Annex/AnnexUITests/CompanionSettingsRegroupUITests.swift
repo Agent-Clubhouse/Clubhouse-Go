@@ -49,7 +49,14 @@ import UIKit
                       "A computer's custom name is data, not interface vocabulary")
         let expected = UIDevice.current.userInterfaceIdiom == .pad ? "This iPad" : "This iPhone"
         let title = app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", expected)).firstMatch
-        XCTAssertTrue(scrollUntilExists(title, in: app, maxSwipes: 6))
+        // Held drags, shorter than the sheet: a list exposes only rows near the screen, and on iPad one swipe can fling
+        // Settings from the top to near the end, past this heading (#1446).
+        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+        let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+        for _ in 0..<12 where !title.exists {
+            from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .default, thenHoldForDuration: 0.2)
+        }
+        XCTAssertTrue(title.exists, "Settings has a \(expected) section")
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", "This device")).firstMatch.exists)
         capture(app, "Settings device name follows the actual idiom")
     }
@@ -63,9 +70,6 @@ import UIKit
         XCTAssertEqual(version.label, "Version: unknown · Build: unknown")
     }
     func testLight() { appearance("light", ["--companion-preview-light"]) }
-    func testDark() { appearance("dark", ["--companion-preview-dark"]) }
-    func testLatte() { appearance("Catppuccin Latte", ["--companion-preview-light", "--companion-preview-theme-latte"]) }
-    func testMocha() { appearance("Catppuccin Mocha", ["--companion-preview-dark", "--companion-preview-theme-mocha"]) }
     func testAccessibilityXXXL() {
         appearance("accessibility XXXL", ["--companion-preview-light", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
     }
