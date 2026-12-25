@@ -11,18 +11,14 @@ enum CompanionTerminalScope: Hashable, Identifiable, Sendable {
     case agentShell(CompanionTarget)
     case agentPTY(CompanionTarget)
     var id: Self { self }
-    var hostID: String {
+    private var ids: (host: String, project: String) {
         switch self {
-        case .project(let project): project.hostID
-        case .agentShell(let target), .agentPTY(let target): target.hostID
+        case .project(let project): (project.hostID, project.projectID)
+        case .agentShell(let target), .agentPTY(let target): (target.hostID, target.projectID)
         }
     }
-    var projectID: String {
-        switch self {
-        case .project(let project): project.projectID
-        case .agentShell(let target), .agentPTY(let target): target.projectID
-        }
-    }
+    var hostID: String { ids.host }
+    var projectID: String { ids.project }
     var agent: CompanionTarget? {
         switch self {
         case .project: nil
@@ -71,8 +67,9 @@ enum CompanionTerminalAvailability: Equatable, Sendable {
     static func of(_ scope: CompanionTerminalScope, metadata host: CompanionHostMetadata?,
                    agent targetAgent: CompanionAgent?, hasProject: Bool) -> Self {
         guard let host else { return .hidden }
+        let notRunning = { (agent: CompanionAgent) in Self.unavailable("\(agent.name) isn't running. Start it on your computer to see its terminal.") }
         if case .agentPTY = scope, let agent = targetAgent, agent.usesReadOnlyAgentBuffer {
-            guard agent.isRunning else { return .unavailable("\(agent.name) isn't running. Start it on your computer to see its terminal.") }
+            guard agent.isRunning else { return notRunning(agent) }
             return host.connection.canOperate ? .available : .unavailable("Reconnect to \(host.name) to read the terminal snapshot.")
         }
         guard let support = host.terminal, support.allows(scope) else { return .hidden }
@@ -85,7 +82,7 @@ enum CompanionTerminalAvailability: Equatable, Sendable {
             if case .agentPTY = scope {
                 // Chat and headless agents have no PTY to attach to.
                 guard agent.executionMode == "pty" else { return .hidden }
-                if !agent.isRunning { return .unavailable("\(agent.name) isn't running. Start it on your computer to see its terminal.") }
+                if !agent.isRunning { return notRunning(agent) }
             }
         }
         return host.connection.canOperate ? .available : .unavailable("Reconnect to \(host.name) to open a terminal.")
@@ -174,18 +171,18 @@ enum CompanionTerminalKey: String, CaseIterable, Identifiable, Sendable {
     var id: String { rawValue }
 
     func sequence(applicationCursorKeys: Bool) -> String {
-        let csi = "\u{1B}[", ss3 = "\u{1B}O"
+        let prefix = applicationCursorKeys ? "\u{1B}O" : "\u{1B}["
         switch self {
         case .escape: return "\u{1B}"
         case .tab: return "\t"
-        case .up: return (applicationCursorKeys ? ss3 : csi) + "A"
-        case .down: return (applicationCursorKeys ? ss3 : csi) + "B"
-        case .right: return (applicationCursorKeys ? ss3 : csi) + "C"
-        case .left: return (applicationCursorKeys ? ss3 : csi) + "D"
-        case .home: return (applicationCursorKeys ? ss3 : csi) + "H"
-        case .end: return (applicationCursorKeys ? ss3 : csi) + "F"
-        case .pageUp: return csi + "5~"
-        case .pageDown: return csi + "6~"
+        case .up: return prefix + "A"
+        case .down: return prefix + "B"
+        case .right: return prefix + "C"
+        case .left: return prefix + "D"
+        case .home: return prefix + "H"
+        case .end: return prefix + "F"
+        case .pageUp: return "\u{1B}[5~"
+        case .pageDown: return "\u{1B}[6~"
         case .interrupt: return "\u{03}"
         case .enter: return "\r"
         case .backspace: return "\u{7F}"
@@ -200,8 +197,7 @@ enum CompanionTerminalInput {
         guard let scalar = text.unicodeScalars.first, text.unicodeScalars.count == 1 else { return text }
         switch scalar {
         case "a"..."z": return String(UnicodeScalar(UInt8(scalar.value - 96)))
-        case "A"..."Z": return String(UnicodeScalar(UInt8(scalar.value - 64)))
-        case "@", "[", "\\", "]", "^", "_": return String(UnicodeScalar(UInt8(scalar.value - 64)))
+        case "A"..."Z", "@", "[", "\\", "]", "^", "_": return String(UnicodeScalar(UInt8(scalar.value - 64)))
         case " ", "2": return "\u{00}"
         case "?": return "\u{7F}"
         default: return text

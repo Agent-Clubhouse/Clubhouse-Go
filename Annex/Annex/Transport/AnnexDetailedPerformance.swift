@@ -91,10 +91,9 @@ nonisolated public struct AnnexDetailedPerformanceRecord: Codable, Sendable {
             var values = encoder.unkeyedContainer()
             try values.encode(kind); try values.encode(event.rawValue); try values.encode(receipt)
             try values.encode(bytes); try values.encode(decodeMicroseconds); try values.encode(queueMicroseconds); try values.encode(elapsedMicroseconds)
-            try values.encode(projection.count); try values.encode(projection.totalMicroseconds)
-            try values.encode(projection.totalMicroseconds - projection.maxMicroseconds)
-            try values.encode(application.count); try values.encode(application.totalMicroseconds)
-            try values.encode(application.totalMicroseconds - application.maxMicroseconds)
+            for timing in [projection, application] {
+                try values.encode(timing.count); try values.encode(timing.totalMicroseconds); try values.encode(timing.totalMicroseconds - timing.maxMicroseconds)
+            }
             try values.encode(projectionObservation == .measured ? 1 : 0); try values.encode(applicationObservation == .measured ? 1 : 0)
             try values.encode(applicationExpected); try values.encode(position)
         }
@@ -238,6 +237,10 @@ nonisolated public struct AnnexDetailedPerformanceRecord: Codable, Sendable {
         public var byKind = Array(repeating: UInt64(0), count: LossKind.allCases.count)
         public init() {}
         public var isEmpty: Bool { coalesced == 0 && updates == 0 && critical == 0 && phaseJoins == 0 }
+        public mutating func merge(_ other: Overflow) {
+            coalesced &+= other.coalesced; updates &+= other.updates; critical &+= other.critical; phaseJoins &+= other.phaseJoins
+            for index in byKind.indices { byKind[index] &+= other.byKind[index] }
+        }
     }
     public var schema: UInt16 = 3
     public var session: Label
@@ -364,9 +367,10 @@ nonisolated public struct AnnexDetailedPerformanceBuffer: Sendable {
 /// Locked numeric admission only. No target, content, callbacks, objects or disk
 /// handles cross the transport/main-actor boundary through this gate.
 nonisolated public enum AnnexDetailedPerformanceAdmission {
+    fileprivate typealias Record = AnnexDetailedPerformanceRecord
     private static let shared = AnnexDetailedPerformanceAdmissionState()
     fileprivate struct Context: Sendable {
-        let session: AnnexPerformanceRecord.ChatID
+        let session: Record.Label
         let generation: AnnexDiagnosticsCaptureGeneration
         let origin: UInt64
         let owner: ObjectIdentifier
@@ -375,51 +379,38 @@ nonisolated public enum AnnexDetailedPerformanceAdmission {
         fileprivate let epoch: UInt64
         fileprivate let start: UInt64
         fileprivate let milliseconds: Int64
-        fileprivate let endpoint: AnnexDetailedPerformanceRecord.Endpoint
+        fileprivate let endpoint: Record.Endpoint
         fileprivate let context: Context
-        fileprivate init(epoch: UInt64, start: UInt64, milliseconds: Int64, endpoint: AnnexDetailedPerformanceRecord.Endpoint, context: Context) {
-            self.epoch = epoch; self.start = start; self.milliseconds = milliseconds; self.endpoint = endpoint; self.context = context
-        }
     }
-    public static func configure(session: AnnexPerformanceRecord.ChatID, generation: AnnexDiagnosticsCaptureGeneration, originNanoseconds: UInt64) {
-        shared.configure(session: session, generation: generation, originNanoseconds: originNanoseconds)
-    }
+    public static func configure(session: AnnexPerformanceRecord.ChatID, generation: AnnexDiagnosticsCaptureGeneration, originNanoseconds: UInt64) { shared.configure(session: session, generation: generation, originNanoseconds: originNanoseconds) }
     public static func setActive(_ value: Bool) { shared.setActive(value) }
     public static var hasTransportActivity: Bool { shared.hasTransportActivity }
     public static func drainTransport() -> (records: [AnnexDetailedPerformanceRecord], dropped: AnnexDetailedPerformanceRecord.Overflow) { shared.drainTransport() }
     public static func beginNetwork(_ endpoint: AnnexDetailedPerformanceRecord.Endpoint) -> NetworkScope? { shared.beginNetwork(endpoint) }
     public static func finishNetwork(_ scope: NetworkScope?, phase: AnnexDetailedPerformanceRecord.Phase, bytes: UInt64? = nil) { shared.finishNetwork(scope, phase: phase, bytes: bytes) }
     public static func isCurrent(_ receipt: AnnexPerformanceReceipt) -> Bool { shared.isCurrent(receipt) }
-    public static func receipt(bytes: Int, receivedNanoseconds: UInt64, decodedNanoseconds: UInt64? = nil) -> AnnexPerformanceReceipt? {
-        shared.receipt(bytes: bytes, receivedNanoseconds: receivedNanoseconds, decodedNanoseconds: decodedNanoseconds)
-    }
+    public static func receipt(bytes: Int, receivedNanoseconds: UInt64, decodedNanoseconds: UInt64? = nil) -> AnnexPerformanceReceipt? { shared.receipt(bytes: bytes, receivedNanoseconds: receivedNanoseconds, decodedNanoseconds: decodedNanoseconds) }
     #if DEBUG
     /// Independent numeric admission for recorder fixtures; transport keeps its private process gate.
     public struct TestFixture: Sendable {
         private let state = AnnexDetailedPerformanceAdmissionState()
         public init() {}
-        public func configure(session: AnnexPerformanceRecord.ChatID, generation: AnnexDiagnosticsCaptureGeneration, originNanoseconds: UInt64) {
-            state.configure(session: session, generation: generation, originNanoseconds: originNanoseconds)
-        }
+        public func configure(session: AnnexPerformanceRecord.ChatID, generation: AnnexDiagnosticsCaptureGeneration, originNanoseconds: UInt64) { state.configure(session: session, generation: generation, originNanoseconds: originNanoseconds) }
         public func setActive(_ value: Bool) { state.setActive(value) }
         public var hasTransportActivity: Bool { state.hasTransportActivity }
         public func drainTransport() -> (records: [AnnexDetailedPerformanceRecord], dropped: AnnexDetailedPerformanceRecord.Overflow) { state.drainTransport() }
         public func beginNetwork(_ endpoint: AnnexDetailedPerformanceRecord.Endpoint) -> NetworkScope? { state.beginNetwork(endpoint) }
         public func finishNetwork(_ scope: NetworkScope?, phase: AnnexDetailedPerformanceRecord.Phase, bytes: UInt64? = nil) { state.finishNetwork(scope, phase: phase, bytes: bytes) }
         public func isCurrent(_ receipt: AnnexPerformanceReceipt) -> Bool { state.isCurrent(receipt) }
-        public func receipt(bytes: Int, receivedNanoseconds: UInt64, decodedNanoseconds: UInt64? = nil) -> AnnexPerformanceReceipt? {
-            state.receipt(bytes: bytes, receivedNanoseconds: receivedNanoseconds, decodedNanoseconds: decodedNanoseconds)
-        }
+        public func receipt(bytes: Int, receivedNanoseconds: UInt64, decodedNanoseconds: UInt64? = nil) -> AnnexPerformanceReceipt? { state.receipt(bytes: bytes, receivedNanoseconds: receivedNanoseconds, decodedNanoseconds: decodedNanoseconds) }
     }
     #endif
-
 }
 
 /// One locked numeric state per capture gate. Production has one private static
 /// owner; fixture instances cannot activate or contaminate that process gate.
 /// Only bounded value records/scalars are retained; teardown has no side effects.
 nonisolated final class AnnexDetailedPerformanceAdmissionState: @unchecked Sendable {
-    init() {}
     nonisolated deinit {}
 
     private let lock = NSLock()

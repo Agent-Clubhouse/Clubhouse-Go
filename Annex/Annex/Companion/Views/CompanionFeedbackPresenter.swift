@@ -104,8 +104,7 @@ extension Binding where Value == CompanionFeedbackSettingsCapture? {
         menuScreenshot = capture.image; menuScreenshotUnavailable = capture.unavailable
         #if DEBUG
         // Isolated fixture: simulate the source ending its highlight before selection.
-        if ProcessInfo.processInfo.arguments.contains("--framebriar-wire-ui-testing"),
-           ProcessInfo.processInfo.arguments.contains("--feedback-early-highlight-end") { discardMenuFeedback(from: source) }
+        if Self.hasFixtureFlag("--feedback-early-highlight-end") { discardMenuFeedback(from: source) }
         #endif
     }
 
@@ -139,12 +138,16 @@ extension Binding where Value == CompanionFeedbackSettingsCapture? {
         }
     }
 
+    private func screenshotDecision(secureFieldActive: Bool) -> CompanionScreenshotFeedback.Decision {
+        CompanionScreenshotFeedback.decide(enabled: CompanionScreenshotFeedback.isEnabled(defaults), configured: model != nil,
+            canSubmit: model?.status.map(\.canSubmit), secureFieldActive: secureFieldActive,
+            explainedThisSession: explainedThisSession, busy: presented != nil)
+    }
+
     func screenshotTaken() {
         // An inactive window is usable only as a capture source. Never present into its scene.
         guard !isStopped, let window = Self.keyWindow(allowInactive: true) else { return }
-        let decision = CompanionScreenshotFeedback.decide(enabled: CompanionScreenshotFeedback.isEnabled(defaults), configured: model != nil,
-            canSubmit: model?.status.map(\.canSubmit), secureFieldActive: Self.hasSecureFirstResponder(window),
-            explainedThisSession: explainedThisSession, busy: presented != nil)
+        let decision = screenshotDecision(secureFieldActive: Self.hasSecureFirstResponder(window))
         guard decision != .ignore else { return }
         dismissPrompt()
         screenshotData = Self.capture(window)
@@ -165,10 +168,7 @@ extension Binding where Value == CompanionFeedbackSettingsCapture? {
     private func resumeScreenshotOffer() {
         guard !isStopped, screenshotLifecycle.pending, let scene = screenshotScene,
               scene.activationState == .foregroundActive else { return }
-        let decision = CompanionScreenshotFeedback.decide(enabled: CompanionScreenshotFeedback.isEnabled(defaults), configured: model != nil,
-            canSubmit: model?.status.map(\.canSubmit), secureFieldActive: scene.windows.contains(where: Self.hasSecureFirstResponder),
-            explainedThisSession: explainedThisSession, busy: presented != nil)
-        switch decision {
+        switch screenshotDecision(secureFieldActive: scene.windows.contains(where: Self.hasSecureFirstResponder)) {
         case .ignore: dismissPrompt()
         case .waitForStatus: break
         case .explainEnrollment: dismissPrompt(); explainEnrollment(fromScreenshot: true)
@@ -243,16 +243,11 @@ extension Binding where Value == CompanionFeedbackSettingsCapture? {
             let enrollment = UIHostingController(rootView: CompanionEnrollmentSheet(model: model))
             self?.present(enrollment)
         })
-        if fromScreenshot {
-            alert.addAction(UIAlertAction(title: "Don't offer for screenshots", style: .default) { [weak self] _ in
-                self?.defaults.set(false, forKey: CompanionScreenshotFeedback.preferenceKey)
-            })
+        func addDisable(_ title: String, key: String) {
+            alert.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in self?.defaults.set(false, forKey: key) })
         }
-        if fromShake {
-            alert.addAction(UIAlertAction(title: "Turn off shake", style: .default) { [weak self] _ in
-                self?.defaults.set(false, forKey: CompanionFeedback.shakePreferenceKey)
-            })
-        }
+        if fromScreenshot { addDisable("Don't offer for screenshots", key: CompanionScreenshotFeedback.preferenceKey) }
+        if fromShake { addDisable("Turn off shake", key: CompanionFeedback.shakePreferenceKey) }
         alert.addAction(UIAlertAction(title: "Not now", style: .cancel))
         present(alert)
     }
@@ -289,8 +284,7 @@ extension Binding where Value == CompanionFeedbackSettingsCapture? {
     static func freeze(_ window: UIWindow) -> CGImage? {
         #if DEBUG
         // Isolated fake-wire UI test only: exercise the same nil path as a failed renderer.
-        if ProcessInfo.processInfo.arguments.contains("--framebriar-wire-ui-testing"),
-           ProcessInfo.processInfo.arguments.contains("--feedback-capture-failure") { return nil }
+        if hasFixtureFlag("--feedback-capture-failure") { return nil }
         #endif
         guard ShakeScreenshot.shouldCapture(captureScreen: true, secureFieldActive: hasSecureFirstResponder(window)),
               window.bounds.width > 0, window.bounds.height > 0 else { return nil }
@@ -318,16 +312,19 @@ extension Binding where Value == CompanionFeedbackSettingsCapture? {
     nonisolated private static func encodePixels(_ image: CGImage) -> Data? {
         assert(!Thread.isMainThread)
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("--framebriar-wire-ui-testing"),
-           ProcessInfo.processInfo.arguments.contains("--feedback-encode-failure") { return nil }
+        if hasFixtureFlag("--feedback-encode-failure") { return nil }
         #endif
         return ShakeScreenshot.encodePNG(image)
     }
 
     #if DEBUG
+    nonisolated private static func hasFixtureFlag(_ flag: String? = nil) -> Bool {
+        let args = ProcessInfo.processInfo.arguments
+        return args.contains("--framebriar-wire-ui-testing") && (flag.map(args.contains) ?? true)
+    }
     private(set) static var fixtureInitialScreenshotSHA: String?
     static func recordFixtureScreenshot(_ png: Data?) {
-        guard ProcessInfo.processInfo.arguments.contains("--framebriar-wire-ui-testing") else { return }
+        guard hasFixtureFlag() else { return }
         fixtureInitialScreenshotSHA = png.map { SHA256.hash(data: $0).lowercaseHex }
     }
     private static weak var lastFrozenImage: CGImage?
@@ -473,13 +470,11 @@ private struct CompanionFeedbackMenuCapture: UIViewRepresentable {
                 }
                 highlightObservations.setObject(observation, forKey: control)
             }
-            func visit(_ view: UIView) {
+            window.walkSubviews { view in
                 if let source = view as? CompanionFeedbackMenuSource.Anchor, let control = source.enclosingControl {
                     register(control)
                 } else if let control = view as? UIControl, Self.isSource(control) { register(control) }
-                for child in view.subviews { visit(child) }
             }
-            visit(window)
         }
         func disconnect() {
             observedWindow?.removeGestureRecognizer(press)
@@ -535,12 +530,14 @@ private struct CompanionFeedbackMenuSource: UIViewRepresentable {
         override func didMoveToWindow() { super.didMoveToWindow(); connectCapture() }
         override func layoutSubviews() { super.layoutSubviews(); connectCapture() }
         func connectCapture() {
-            guard let window else { return }
-            func visit(_ view: UIView) {
-                if let adapter = view as? CompanionFeedbackMenuCapture.Anchor { adapter.connectControls() }
-                for child in view.subviews { visit(child) }
-            }
-            visit(window)
+            window?.walkSubviews { if let adapter = $0 as? CompanionFeedbackMenuCapture.Anchor { adapter.connectControls() } }
         }
+    }
+}
+
+private extension UIView {
+    func walkSubviews(_ visit: (UIView) -> Void) {
+        visit(self)
+        for child in subviews { child.walkSubviews(visit) }
     }
 }

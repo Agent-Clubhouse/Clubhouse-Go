@@ -5,30 +5,68 @@ import ClubhouseTransport
 
 /// Presentation-only copies of committed desktop words and shapes. All preview writes still refuse.
 extension CompanionPreviewService {
+    private static let previewServerTime = Date(timeIntervalSince1970: 1_800_000_000)
+
     static var autoQuotaCapability: AnnexCapabilities.HelperRouting? {
-        try? previewRoutingJSON(autoQuotaCapabilityJSON).decode(AnnexCapabilities.HelperRouting.self)
+        func strings(_ values: String...) -> AnnexJSON { .array(values.map(AnnexJSON.string)) }
+        let json: AnnexJSON = .object([
+            "version": .integer(1), "path": .string("/api/v1/mobile/helper-routing"),
+            "modes": strings("explicit", "preset", "auto"), "scopes": strings("app", "project", "agent"),
+            "quota": .bool(true), "commands": strings("helperRouting.update"),
+            "difficulties": strings("easy", "medium", "hard"),
+            "autoCandidates": strings("claude-code", "codex-cli", "copilot-cli"),
+            "lastResortCandidates": strings("copilot-cli"), "copilotAuto": .bool(true),
+            "reasons": strings("explicit_request", "preset_on_cli", "only_candidate", "lower_pressure", "lower_load",
+                               "fair_rotation", "better_quota_tier", "unknown_fallback", "last_resort_unmeasured",
+                               "sticky", "default_order"),
+            "fallbacks": strings("none", "builtin_preset", "candidate_skipped", "model_unverified"),
+            "cellStates": strings("valid", "unverified", "stale"),
+            "autoOffReasons": strings("not_enabled", "project_off", "orchestration_off", "dispatcher_locked"),
+            "skipped": strings("cli_disabled", "cli_unavailable", "auto_disabled", "mapping_changed",
+                               "auto_not_supported", "no_valid_mapping", "cooling_down", "quota_near_limit", "quota_exhausted"),
+            "quotaStates": strings("known", "low", "near_limit", "exhausted", "unknown"),
+            "unknownReasons": strings("not_read", "stale", "not_applicable", "read_failed", "not_supported"),
+            "quotaSources": strings("cli_query", "session_event", "none")
+        ])
+        return try? json.decode(AnnexCapabilities.HelperRouting.self)
     }
     static var previewStartWarning: CompanionHelperStartWarning {
-        .init(code: "cooling_down", asOf: Date(timeIntervalSince1970: 1800000000), message: "codex-cli failed to start or hit its limit recently. The helper is started on it anyway, as asked.")
+        .init(code: "cooling_down", asOf: previewServerTime, message: "codex-cli failed to start or hit its limit recently. The helper is started on it anyway, as asked.")
     }
-    static var autoQuotaSavedDecision: CompanionHelperRoutingDecision? { .init(json: previewRoutingJSON(savedWarningJSON)) }
+    static var autoQuotaSavedDecision: CompanionHelperRoutingDecision? {
+        let warning = previewStartWarning
+        return .init(mode: "explicit",
+                     selection: .init(provider: "codex-cli", model: "gpt-6.1-sol", effort: "high"),
+                     reason: "explicit_request", fallback: "none",
+                     summary: "gpt-6.1-sol, high effort. You or the orchestrator chose this.",
+                     displayReason: "You or the orchestrator chose this",
+                     decidedAt: previewServerTime, warning: warning, displayWarning: warning.message)
+    }
     static func autoQuotaPage(projectID: String?, agentID: String?) -> CompanionHelperRouting {
         var page = helperPresets
-        if case .object(let labels) = previewRoutingJSON(autoQuotaLabelsJSON) {
-            page.labels = labels.compactMapValues { raw in
-                guard case .object(let values) = raw else { return nil }
-                return values.compactMapValues(\.string)
-            }
-        }
-        page.serverTime = Date(timeIntervalSince1970: 1800000000)
+        page.labels = autoQuotaLabels
+        page.serverTime = previewServerTime
         page.autoBudgetPolicy = .init(enabled: true, reserves: ["claude-code": 15, "codex-cli": 10, "antigravity-cli": 20])
-        page.providers["claude-code"] = .init(autoEligible: true, models: [], cells: [:], quota: .init(json: previewRoutingJSON(modelWindowJSON)))
+        let resetsAt = previewServerTime.addingTimeInterval(3 * CompanionQuotaBar.daySeconds)
+        var claudeQuota = CompanionHelperQuota(state: "known", asOf: previewServerTime, limitingWindow: "weekly",
+            resetsAt: resetsAt, weekly: .init(usedPercent: 41, resetsAt: resetsAt),
+            modelWindows: [.init(name: "Fable", window: .init(usedPercent: 99, resetsAt: resetsAt))],
+            refreshAfterSeconds: 300)
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-quota-projections") {
-            page.providers["claude-code"]?.quota?.projections = CompanionQuotaProjection.map(json: previewRoutingJSON(projectionsJSON))
+            // Clubhouse #5044 `projections`, newest readings 10 minutes before `serverTime`; Fable's 24h entry is 45 minutes old.
+            let recent = Date(timeIntervalSince1970: 1_799_999_400)
+            claudeQuota.projections = [
+                "weekly": [.init(lookback: .twoHours, newestAt: recent, outcome: .runsOut(early: 172_800)),
+                           .init(lookback: .day, newestAt: recent, outcome: .left(percent: 12))],
+                "model:Fable": [.init(lookback: .twoHours, newestAt: recent, outcome: .runsOut(early: 120)),
+                                .init(lookback: .day, newestAt: Date(timeIntervalSince1970: 1_799_997_300), outcome: .left(percent: 3))]
+            ]
         }
         #endif
-        page.providers["codex-cli"]?.quota = .init(json: previewRoutingJSON(staleQuotaJSON))
+        page.providers["claude-code"] = .init(autoEligible: true, models: [], cells: [:], quota: claudeQuota)
+        page.providers["codex-cli"]?.quota = .init(state: "unknown", unknownReason: "stale",
+                                                   asOf: Date(timeIntervalSince1970: 1_799_999_099.999), refreshAfterSeconds: 300)
         page.providers["copilot-cli"]?.autoCandidate = true
         page.providers["copilot-cli"]?.quota = .init(state: "unknown", unknownReason: "not_supported")
         page.copilotAuto = true
@@ -146,258 +184,64 @@ extension CompanionPreviewService {
         }
         return .init(windowKey: bar.key, label: bar.label, group: bar.group, samples: samples)
     }
-    private static func previewRoutingJSON(_ text: String) -> AnnexJSON { (try? JSONDecoder().decode(AnnexJSON.self, from: Data(text.utf8))) ?? .null }
-    private static let autoQuotaCapabilityJSON = #"""
-    {
-      "autoOffReasons": [
-        "not_enabled",
-        "project_off",
-        "orchestration_off",
-        "dispatcher_locked"
-      ],
-      "cellStates": [
-        "valid",
-        "unverified",
-        "stale"
-      ],
-      "commands": [
-        "helperRouting.update"
-      ],
-      "copilotAuto": true,
-      "autoCandidates": ["claude-code", "codex-cli", "copilot-cli"],
-      "lastResortCandidates": ["copilot-cli"],
-      "difficulties": [
-        "easy",
-        "medium",
-        "hard"
-      ],
-      "event": "helper_routing:changed",
-      "fallbacks": [
-        "none",
-        "builtin_preset",
-        "candidate_skipped",
-        "model_unverified"
-      ],
-      "modes": [
-        "explicit",
-        "preset",
-        "auto"
-      ],
-      "path": "/api/v1/mobile/helper-routing",
-      "quota": true,
-      "quotaSources": [
-        "cli_query",
-        "session_event",
-        "none"
-      ],
-      "quotaStates": [
-        "known",
-        "low",
-        "near_limit",
-        "exhausted",
-        "unknown"
-      ],
-      "reasons": [
-        "explicit_request",
-        "preset_on_cli",
-        "only_candidate",
-        "lower_pressure",
-        "lower_load",
-        "fair_rotation",
-        "better_quota_tier",
-        "unknown_fallback",
-        "last_resort_unmeasured",
-        "sticky",
-        "default_order"
-      ],
-      "scopes": [
-        "app",
-        "project",
-        "agent"
-      ],
-      "skipped": [
-        "cli_disabled",
-        "cli_unavailable",
-        "auto_disabled",
-        "mapping_changed",
-        "auto_not_supported",
-        "no_valid_mapping",
-        "cooling_down",
-        "quota_near_limit",
-        "quota_exhausted"
-      ],
-      "snapshotField": "helperRoutingRevision",
-      "unknownReasons": [
-        "not_read",
-        "stale",
-        "not_applicable",
-        "read_failed",
-        "not_supported"
-      ],
-      "version": 1
-    }
-    """#
-    private static let autoQuotaLabelsJSON = #"""
-    {
-      "autoOff": {
-        "dispatcher_locked": "The Dispatcher doesn’t start helpers",
-        "not_enabled": "It isn’t turned on",
-        "orchestration_off": "This agent doesn’t orchestrate",
-        "project_off": "This project turned it off"
-      },
-      "autoSource": {
-        "agent": "Set on this agent",
-        "app": "Set for the whole app",
-        "default": "Off unless turned on",
-        "dispatcher_locked": "Not for the Dispatcher",
-        "project": "Set for this project"
-      },
-      "cell": {
-        "stale": "No longer offered",
-        "unverified": "Couldn’t be checked",
-        "valid": "Offered"
-      },
-      "fallback": {
-        "builtin_preset": "The saved choice is no longer offered, so the default was used",
-        "candidate_skipped": "Another provider was skipped",
-        "model_unverified": "The model list may be out of date, so this couldn’t be checked",
-        "none": "None",
-        "retried_after_spawn_failure": "Started on another provider after the first failed to start"
-      },
-      "generic": {
-        "unknownCode": "Clubhouse gave a reason this version can’t show"
-      },
-      "quota": {
-        "exhausted": "Limit reached",
-        "known": "Limit available",
-        "low": "Limit getting low",
-        "near_limit": "Close to the limit",
-        "unknown": "Unknown"
-      },
-      "reason": {
-        "better_quota_tier": "This provider has more of its limit left",
-        "default_order": "No reason to switch",
-        "explicit_request": "You or the orchestrator chose this",
-        "fair_rotation": "Its turn among providers with the same usage",
-        "lower_load": "Fewer helpers running on this provider",
-        "lower_pressure": "Less of this provider’s weekly limit is used",
-        "last_resort_unmeasured": "Its quota is unknown. No provider with readable plan usage was eligible",
-        "only_candidate": "The only provider available",
-        "preset_on_cli": "From the helper settings for this difficulty",
-        "sticky": "Stayed on the provider chosen last",
-        "unknown_fallback": "Its usage couldn’t be checked, and the others are getting close to their limits"
-      },
-      "skipped": {
-        "auto_not_supported": "Auto doesn’t support this provider yet",
-        "auto_disabled": "Turned off for Auto in Settings",
-        "mapping_changed": "The mapping changed while this start was being prepared",
-        "cli_disabled": "Turned off in Settings",
-        "cli_unavailable": "Not available on this computer",
-        "cooling_down": "It failed to start recently",
-        "no_valid_mapping": "No choice for this difficulty is offered now",
-        "quota_exhausted": "The provider reports its limit reached",
-        "quota_near_limit": "Close to its limit"
-      },
-      "unknown": {
-        "not_applicable": "This login has no plan limit",
-        "not_read": "Not checked yet",
-        "not_supported": "This provider doesn’t report it",
-        "read_failed": "Couldn’t check",
-        "stale": "Last checked too long ago"
-      },
-      "window": {
-        "fiveHour": "5-hour limit",
-        "other": "Plan limit",
-        "weekly": "Weekly limit"
-      }
-    }
-    """#
-    private static let modelWindowJSON = #"""
-    {
-      "asOf": "2027-01-15T08:00:00.000Z",
-      "fiveHour": null,
-      "limitingWindow": "weekly",
-      "modelWindows": [
-        {
-          "name": "Fable",
-          "resetsAt": "2027-01-18T08:00:00.000Z",
-          "usedPercent": 99
-        }
-      ],
-      "refreshAfterSeconds": 300,
-      "resetsAt": "2027-01-18T08:00:00.000Z",
-      "source": "cli_query",
-      "state": "known",
-      "weekly": {
-        "resetsAt": "2027-01-18T08:00:00.000Z",
-        "usedPercent": 41
-      }
-    }
-    """#
-    /// Clubhouse #5044 `projections`, newest readings 10 minutes before `serverTime` (2027-01-15T08:00Z).
-    /// Fable's 24h entry is 45 minutes old, so it must not show; the unknown outcome must be dropped.
-    private static let projectionsJSON = #"""
-    {
-      "weekly": [
-        { "lookback": "2h", "newestAt": 1799999400000, "outcome": "runs_out", "earlyMs": 172800000 },
-        { "lookback": "24h", "newestAt": 1799999400000, "outcome": "left", "leftPercent": 12 },
-        { "lookback": "2h", "newestAt": 1799999400000, "outcome": "surplus", "extraMs": 1 }
-      ],
-      "model:Fable": [
-        { "lookback": "2h", "newestAt": 1799999400000, "outcome": "runs_out", "earlyMs": 120000 },
-        { "lookback": "24h", "newestAt": 1799997300000, "outcome": "left", "leftPercent": 3 }
-      ]
-    }
-    """#
-    private static let staleQuotaJSON = #"""
-    {
-      "asOf": "2027-01-15T07:44:59.999Z",
-      "fiveHour": null,
-      "refreshAfterSeconds": 300,
-      "source": "cli_query",
-      "state": "unknown",
-      "unknownReason": "stale",
-      "weekly": null
-    }
-    """#
-    private static let savedWarningJSON = #"""
-    {
-      "balanced": false,
-      "context": {
-        "status": "none"
-      },
-      "decidedAt": "2027-01-15T08:00:00.000Z",
-      "display": {
-        "reason": "You or the orchestrator chose this",
-        "summary": "gpt-6.1-sol, high effort. You or the orchestrator chose this.",
-        "warning": "codex-cli failed to start or hit its limit recently. The helper is started on it anyway, as asked."
-      },
-      "fallback": "none",
-      "mode": "explicit",
-      "policyVersion": 1,
-      "reason": "explicit_request",
-      "requested": {
-        "difficulty": null,
-        "effort": "high",
-        "model": "gpt-6.1-sol",
-        "provider": "codex-cli"
-      },
-      "resolved": {
-        "difficulty": null,
-        "effort": "high",
-        "model": "gpt-6.1-sol",
-        "provider": "codex-cli"
-      },
-      "source": {
-        "effort": "request",
-        "model": "request",
-        "provider": "request"
-      },
-      "warning": {
-        "asOf": "2027-01-15T08:00:00.000Z",
-        "code": "cooling_down",
-        "message": "codex-cli failed to start or hit its limit recently. The helper is started on it anyway, as asked."
-      }
-    }
-    """#
+    private static let autoQuotaLabels: CompanionHelperRouting.Labels = [
+        "autoOff": [
+            "dispatcher_locked": "The Dispatcher doesn’t start helpers",
+            "not_enabled": "It isn’t turned on",
+            "orchestration_off": "This agent doesn’t orchestrate",
+            "project_off": "This project turned it off"
+        ],
+        "autoSource": [
+            "agent": "Set on this agent",
+            "app": "Set for the whole app",
+            "default": "Off unless turned on",
+            "dispatcher_locked": "Not for the Dispatcher",
+            "project": "Set for this project"
+        ],
+        "cell": ["stale": "No longer offered", "unverified": "Couldn’t be checked", "valid": "Offered"],
+        "fallback": [
+            "builtin_preset": "The saved choice is no longer offered, so the default was used",
+            "candidate_skipped": "Another provider was skipped",
+            "model_unverified": "The model list may be out of date, so this couldn’t be checked",
+            "none": "None",
+            "retried_after_spawn_failure": "Started on another provider after the first failed to start"
+        ],
+        "generic": ["unknownCode": "Clubhouse gave a reason this version can’t show"],
+        "quota": [
+            "exhausted": "Limit reached", "known": "Limit available", "low": "Limit getting low",
+            "near_limit": "Close to the limit", "unknown": "Unknown"
+        ],
+        "reason": [
+            "better_quota_tier": "This provider has more of its limit left",
+            "default_order": "No reason to switch",
+            "explicit_request": "You or the orchestrator chose this",
+            "fair_rotation": "Its turn among providers with the same usage",
+            "lower_load": "Fewer helpers running on this provider",
+            "lower_pressure": "Less of this provider’s weekly limit is used",
+            "last_resort_unmeasured": "Its quota is unknown. No provider with readable plan usage was eligible",
+            "only_candidate": "The only provider available",
+            "preset_on_cli": "From the helper settings for this difficulty",
+            "sticky": "Stayed on the provider chosen last",
+            "unknown_fallback": "Its usage couldn’t be checked, and the others are getting close to their limits"
+        ],
+        "skipped": [
+            "auto_not_supported": "Auto doesn’t support this provider yet",
+            "auto_disabled": "Turned off for Auto in Settings",
+            "mapping_changed": "The mapping changed while this start was being prepared",
+            "cli_disabled": "Turned off in Settings",
+            "cli_unavailable": "Not available on this computer",
+            "cooling_down": "It failed to start recently",
+            "no_valid_mapping": "No choice for this difficulty is offered now",
+            "quota_exhausted": "The provider reports its limit reached",
+            "quota_near_limit": "Close to its limit"
+        ],
+        "unknown": [
+            "not_applicable": "This login has no plan limit",
+            "not_read": "Not checked yet",
+            "not_supported": "This provider doesn’t report it",
+            "read_failed": "Couldn’t check",
+            "stale": "Last checked too long ago"
+        ],
+        "window": ["fiveHour": "5-hour limit", "other": "Plan limit", "weekly": "Weekly limit"]
+    ]
 }

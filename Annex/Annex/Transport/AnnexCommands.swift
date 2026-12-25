@@ -74,10 +74,9 @@ nonisolated public struct AnnexCommand: Sendable, Equatable {
         switch kind {
         case .send(let agent, _, _, _, _), .interrupt(let agent, _), .removeQueued(let agent, _, _), .permission(let agent, _, _, _, _),
              .question(let agent, _, _, _), .start(let agent, _, _, _, _), .stop(let agent, _),
-             .providerPreviewV2(let agent, _, _),
-             .providerChangeV2(let agent, _, _, _), .providerStartV2(let agent, _, _), .setModel(let agent, _, _, _), .setLevel(let agent, _, _), .dismissFinishedQuick(_, let agent):
+             .providerPreviewV2(let agent, _, _), .providerChangeV2(let agent, _, _, _), .providerStartV2(let agent, _, _),
+             .setModel(let agent, _, _, _), .setLevel(let agent, _, _), .dismissFinishedQuick(_, let agent), .handoff(let agent, _):
             agent
-        case .handoff(let agent, _): agent
         case .update(let update): update.agentID
         case .spawn, .create, .groupCreate, .setProjectPinned, .setProjectInactive, .clearFinishedQuick, .helperApprove, .helperDecline,
              .setDispatcherEnabled, .updateDispatcher, .setDispatcherModels, .clearDispatcherChat, .forgetDispatcherEverything,
@@ -123,14 +122,23 @@ nonisolated public struct AnnexCommand: Sendable, Equatable {
     /// The desktop's permission ladder, lowest first. `chat.setLevel` refuses anything else.
     public static let permissionLevels = ["plan", "ask", "auto_edit", "auto", "full_access"]
     public func encoded() throws -> Data {
-        guard !commandID.isEmpty, commandID.count <= 128, !epoch.isEmpty, epoch.count <= 128 else {
-            throw AnnexTransportError.malformedResponse
+        func requireText(_ value: String, max: Int = 256) throws -> AnnexJSON {
+            guard !value.isEmpty, value.count <= max else { throw AnnexTransportError.malformedResponse }
+            return .string(value)
         }
-        var v: [String: AnnexJSON] = ["version": .integer(1), "commandId": .string(commandID), "epoch": .string(epoch), "type": .string(type)]
+        func requireLevel(_ level: String) throws -> AnnexJSON {
+            guard Self.permissionLevels.contains(level) else { throw AnnexTransportError.malformedResponse }
+            return .string(level)
+        }
+        var v: [String: AnnexJSON] = [
+            "version": .integer(1), "commandId": try requireText(commandID, max: 128),
+            "epoch": try requireText(epoch, max: 128), "type": .string(type)
+        ]
         func target(_ agent: String, _ session: String? = nil) {
             v["agentId"] = .string(agent)
             if let session { v["sessionId"] = .string(session) }
         }
+        func merge(_ fields: [String: AnnexJSON]) { v.merge(fields) { _, new in new } }
         switch kind {
         case .send(let agent, let session, let text, let delivery, let attachments):
             target(agent, session); v["text"] = .string(text); v["delivery"] = .string(delivery.rawValue)
@@ -152,10 +160,10 @@ nonisolated public struct AnnexCommand: Sendable, Equatable {
         case .question(let agent, let session, let request, let answers):
             target(agent, session); v["requestId"] = .string(request); v["answers"] = .object(answers)
         case .start(let agent, let message, let resume, let provider, let session):
-            if let provider { guard !provider.isEmpty, provider.count <= 256 else { throw AnnexTransportError.malformedResponse }; v["expectedProvider"] = .string(provider) }
+            if let provider { v["expectedProvider"] = try requireText(provider) }
             if let session {
-                guard provider != nil, resume == true, !session.isEmpty, session.count <= 256 else { throw AnnexTransportError.malformedResponse }
-                v["expectedSessionId"] = .string(session)
+                guard provider != nil, resume == true else { throw AnnexTransportError.malformedResponse }
+                v["expectedSessionId"] = try requireText(session)
             }
             // A strict resume cannot silently become a fresh start.
             guard provider == nil || resume != true || session != nil else { throw AnnexTransportError.malformedResponse }
@@ -163,39 +171,29 @@ nonisolated public struct AnnexCommand: Sendable, Equatable {
         case .stop(let agent, let wait):
             target(agent); if let wait { v["waitForStopped"] = .bool(wait) }
         case .providerPreviewV2(let agent, let provider, let selection):
-            guard !provider.isEmpty, provider.count <= 256 else { throw AnnexTransportError.malformedResponse }
-            target(agent); v["provider"] = .string(provider)
-            v.merge(try selection.fields) { _, new in new }
+            target(agent); v["provider"] = try requireText(provider); merge(try selection.fields)
         case .providerChangeV2(let agent, let provider, let selection, let expectedState):
-            guard !provider.isEmpty, provider.count <= 256, !expectedState.isEmpty, expectedState.count <= 256 else { throw AnnexTransportError.malformedResponse }
-            target(agent); v["provider"] = .string(provider); v["expectedState"] = .string(expectedState)
-            v.merge(try selection.fields) { _, new in new }
+            target(agent); v["provider"] = try requireText(provider); v["expectedState"] = try requireText(expectedState)
+            merge(try selection.fields)
         case .providerStartV2(let agent, let expected, let expectedState):
-            guard !expectedState.isEmpty, expectedState.count <= 256 else { throw AnnexTransportError.malformedResponse }
             target(agent); v["contractVersion"] = .integer(2); v["resume"] = .bool(false)
             v["expectedProvider"] = .string(expected.provider); v["expectedNextWake"] = try expected.json
-            v["expectedState"] = .string(expectedState)
+            v["expectedState"] = try requireText(expectedState)
         case .spawn(let project, let prompt, let model, let orchestrator, let version, let access, let parent):
             guard version == nil || version == 2,
                   (access == nil && parent == nil) || version == 2 else { throw AnnexTransportError.malformedResponse }
-            if let access {
-                guard Self.permissionLevels.contains(access) else { throw AnnexTransportError.malformedResponse }
-                v["access"] = .string(access)
-            }
-            if let parent {
-                guard !parent.isEmpty, parent.count <= 256 else { throw AnnexTransportError.malformedResponse }
-                v["parentAgentId"] = .string(parent)
-            }
+            if let access { v["access"] = try requireLevel(access) }
+            if let parent { v["parentAgentId"] = try requireText(parent) }
             if let version { v["contractVersion"] = .integer(Int64(version)) }
             v["projectId"] = .string(project); v["prompt"] = .string(prompt)
             if let model { v["model"] = .string(model) }; if let orchestrator { v["orchestrator"] = .string(orchestrator) }
         case .create(let create):
-            if !create.isManaged, let access = create.access, !Self.permissionLevels.contains(access) { throw AnnexTransportError.malformedResponse }
-            v.merge(create.fields) { _, new in new }
-        case .groupCreate(let create): v.merge(try create.fields) { _, new in new }
+            if !create.isManaged, let access = create.access { _ = try requireLevel(access) }
+            merge(create.fields)
+        case .groupCreate(let create): merge(try create.fields)
         case .handoff(let agent, let intent):
             guard AnnexHandoffIntent.text(agent, max: 128) else { throw AnnexTransportError.malformedResponse }
-            target(agent); v.merge(try intent.fields) { _, new in new }
+            target(agent); merge(try intent.fields)
         case .update(let update):
             if update.sandbox != nil || update.approvalPolicy != nil {
                 guard let state = update.expectedState, state.utf8.count == 48,
@@ -209,21 +207,17 @@ nonisolated public struct AnnexCommand: Sendable, Equatable {
             } else if update.expectedState != nil { throw AnnexTransportError.malformedResponse }
             // The desktop refuses an update that changes nothing.
             guard !update.isEmpty else { throw AnnexTransportError.malformedResponse }
-            if let access = update.access, !Self.permissionLevels.contains(access) { throw AnnexTransportError.malformedResponse }
-            v.merge(update.fields) { _, new in new }
+            if let access = update.access { _ = try requireLevel(access) }
+            merge(update.fields)
         case .setModel(let agent, let session, let model, let effort):
-            guard !model.isEmpty, model.count <= 256 else { throw AnnexTransportError.malformedResponse }
-            target(agent, session); v["model"] = .string(model)
+            target(agent, session); v["model"] = try requireText(model)
             switch effort {
-            case .set(let value)?:
-                guard !value.isEmpty, value.count <= 64 else { throw AnnexTransportError.malformedResponse }
-                v["effort"] = .string(value)
+            case .set(let value)?: v["effort"] = try requireText(value, max: 64)
             case .providerDefault?: v["effort"] = .null
             case nil: break
             }
         case .setLevel(let agent, let session, let level):
-            guard AnnexCommand.permissionLevels.contains(level) else { throw AnnexTransportError.malformedResponse }
-            target(agent, session); v["level"] = .string(level)
+            target(agent, session); v["level"] = try requireLevel(level)
         case .helperApprove(let request, let force):
             v["requestId"] = .string(request)
             if force { v["force"] = .bool(true) }
@@ -238,20 +232,17 @@ nonisolated public struct AnnexCommand: Sendable, Equatable {
         case .setDispatcherEnabled(let enabled): v["enabled"] = .bool(enabled)
         case .updateDispatcher(let update):
             guard update.isValid else { throw AnnexTransportError.malformedResponse }
-            v.merge(update.fields) { _, new in new }
+            merge(update.fields)
         case .setDispatcherModels(let models):
             guard models.isValid else { throw AnnexTransportError.malformedResponse }
-            v.merge(models.fields) { _, new in new }
+            merge(models.fields)
         case .clearDispatcherChat(let expectedState), .forgetDispatcherEverything(let expectedState):
-            guard !expectedState.isEmpty, expectedState.count <= 256 else { throw AnnexTransportError.malformedResponse }
-            v["expectedState"] = .string(expectedState)
+            v["expectedState"] = try requireText(expectedState)
         case .requestAppUpdate, .checkAppUpdate: break
         case .cancelAppUpdate(let request):
-            guard !request.isEmpty, request.count <= 256 else { throw AnnexTransportError.malformedResponse }
-            v["requestId"] = .string(request)
+            v["requestId"] = try requireText(request)
         case .answerGrant(let request, let answer, let updateMode):
-            guard !request.isEmpty, request.count <= 256 else { throw AnnexTransportError.malformedResponse }
-            v["requestId"] = .string(request); v["answer"] = .string(answer.rawValue)
+            v["requestId"] = try requireText(request); v["answer"] = .string(answer.rawValue)
             if let updateMode {
                 guard answer == .allowOnce else { throw AnnexTransportError.malformedResponse }
                 v["updateMode"] = .string(updateMode.rawValue)

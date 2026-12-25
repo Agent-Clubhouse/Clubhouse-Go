@@ -268,7 +268,6 @@ struct CompanionComposerPasteHook: UIViewRepresentable {
         patchAccessibilityEscape(type)
         patchHardwareReturn(type)
         patchSoftwareReturn(type)
-        patchTypingProbe(type)
     }
 
     /// Rich text actions the composer never offers.
@@ -285,195 +284,171 @@ struct CompanionComposerPasteHook: UIViewRepresentable {
     }
 
     private static func patchCanPerformAction(_ type: AnyClass) {
-        typealias Function = @convention(c) (AnyObject, Selector, Selector, Any?) -> Bool
         let selector = #selector(UIResponder.canPerformAction(_:withSender:))
-        guard let method = class_getInstanceMethod(type, selector) else { return }
-        let original = unsafeBitCast(method_getImplementation(method), to: Function.self)
-        let block: @convention(block) (AnyObject, Selector, Any?) -> Bool = { object, action, sender in
-            if let textView = object as? UITextView, let coordinator = MainActor.assumeIsolated({ coordinator(for: textView) }) {
-                if formatting.contains(action) { return false }
-                if action == #selector(UIResponder.paste(_:)) {
-                    let decision: Bool? = MainActor.assumeIsolated {
-                        if coordinator.isDisabled { return false }
-                        // Only detection such as `hasImages` works on another app's pasteboard before the person pastes.
-                        if textView.isEditable && UIPasteboard.general.hasImages { return true }
-                        return nil
-                    }
-                    if let decision { return decision }
+        swizzle(selector, in: type, as: (@convention(c) (AnyObject, Selector, Selector, Any?) -> Bool).self) { original in
+            let block: @convention(block) (AnyObject, Selector, Any?) -> Bool = { object, action, sender in
+                if let textView = object as? UITextView, let coordinator = MainActor.assumeIsolated({ coordinator(for: textView) }) {
+                    if formatting.contains(action) { return false }
+                    if action == #selector(UIResponder.paste(_:)),
+                       let decision: Bool = MainActor.assumeIsolated({ () -> Bool? in
+                           if coordinator.isDisabled { return false }
+                           // Only detection such as `hasImages` works on another app's pasteboard before the person pastes.
+                           return textView.isEditable && UIPasteboard.general.hasImages ? true : nil
+                       }) { return decision }
                 }
+                return original(object, selector, action, sender)
             }
-            return original(object, selector, action, sender)
+            return block
         }
-        replace(selector, in: type, method: method, with: imp_implementationWithBlock(block))
     }
 
     private static func patchPaste(_ type: AnyClass) {
-        typealias Function = @convention(c) (AnyObject, Selector, Any?) -> Void
         let selector = #selector(UIResponder.paste(_:))
-        guard let method = class_getInstanceMethod(type, selector) else { return }
-        let original = unsafeBitCast(method_getImplementation(method), to: Function.self)
-        let block: @convention(block) (AnyObject, Any?) -> Void = { object, sender in
-            let handled = MainActor.assumeIsolated { () -> Bool in
-                guard let textView = object as? UITextView, let coordinator = coordinator(for: textView) else { return false }
-                if coordinator.isDisabled || !textView.isEditable { return true }
-                guard UIPasteboard.general.hasImages else { return false }
-                // Reading the pasteboard here is the person's own paste, so iOS doesn't ask for permission.
-                let providers = UIPasteboard.general.itemProviders
-                let images = providers.filter { CompanionPastedImages.imageType(in: $0.registeredTypeIdentifiers) != nil }
-                guard !images.isEmpty else { return false }
-                let handle = coordinator.handle
-                Task { @MainActor in _ = await handle(images) }
-                // Text items pasted alongside the images still go into the field.
-                return images.count == providers.count
+        swizzle(selector, in: type, as: (@convention(c) (AnyObject, Selector, Any?) -> Void).self) { original in
+            let block: @convention(block) (AnyObject, Any?) -> Void = { object, sender in
+                MainActor.assumeIsolated {
+                    guard let textView = object as? UITextView, let coordinator = coordinator(for: textView) else {
+                        return original(object, selector, sender)
+                    }
+                    if coordinator.isDisabled || !textView.isEditable { return }
+                    if UIPasteboard.general.hasImages {
+                        // Reading the pasteboard here is the person's own paste, so iOS doesn't ask for permission.
+                        let providers = UIPasteboard.general.itemProviders
+                        let images = providers.filter { CompanionPastedImages.imageType(in: $0.registeredTypeIdentifiers) != nil }
+                        if !images.isEmpty {
+                            let handle = coordinator.handle
+                            Task { @MainActor in _ = await handle(images) }
+                            // Text items pasted alongside the images still go into the field.
+                            if images.count == providers.count { return }
+                        }
+                    }
+                    coordinator.pasting = true
+                    defer { coordinator.pasting = false }
+                    textView.allowsEditingTextAttributes = false
+                    original(object, selector, sender)
+                    textView.allowsEditingTextAttributes = true
+                }
             }
-            guard !handled else { return }
-            MainActor.assumeIsolated {
-                guard let textView = object as? UITextView, let coordinator = coordinator(for: textView) else { return original(object, selector, sender) }
-                coordinator.pasting = true
-                defer { coordinator.pasting = false }
-                textView.allowsEditingTextAttributes = false
-                original(object, selector, sender)
-                textView.allowsEditingTextAttributes = true
-            }
+            return block
         }
-        replace(selector, in: type, method: method, with: imp_implementationWithBlock(block))
     }
 
     private static func patchAccessibilityEscape(_ type: AnyClass) {
-        typealias Function = @convention(c) (AnyObject, Selector) -> Bool
         let selector = #selector(NSObject.accessibilityPerformEscape)
-        guard let method = class_getInstanceMethod(type, selector) else { return }
-        let original = unsafeBitCast(method_getImplementation(method), to: Function.self)
-        let block: @convention(block) (AnyObject) -> Bool = { object in
-            let handled = MainActor.assumeIsolated { () -> Bool in
-                guard let textView = object as? UITextView, textView.isFirstResponder,
-                      let dismiss = coordinator(for: textView)?.dismissKeyboard else { return false }
-                dismiss()
-                return true
+        swizzle(selector, in: type, as: (@convention(c) (AnyObject, Selector) -> Bool).self) { original in
+            let block: @convention(block) (AnyObject) -> Bool = { object in
+                let handled = MainActor.assumeIsolated { () -> Bool in
+                    guard let textView = object as? UITextView, textView.isFirstResponder,
+                          let dismiss = coordinator(for: textView)?.dismissKeyboard else { return false }
+                    dismiss()
+                    return true
+                }
+                return handled || original(object, selector)
             }
-            return handled || original(object, selector)
+            return block
         }
-        replace(selector, in: type, method: method, with: imp_implementationWithBlock(block))
-    }
-
-    private static func isReturn(_ press: UIPress) -> Bool {
-        press.key?.keyCode == .keyboardReturnOrEnter || press.key?.keyCode == .keypadEnter
     }
 
     /// UIPress.key exists only for hardware keyboards. Keep SwiftUI's native input and delegate.
     private static func patchHardwareReturn(_ type: AnyClass) {
-        typealias Function = @convention(c) (AnyObject, Selector, NSSet, UIPressesEvent?) -> Void
-        let selectors = [
-            #selector(UIResponder.pressesBegan(_:with:)),
-            #selector(UIResponder.pressesEnded(_:with:)),
-            #selector(UIResponder.pressesCancelled(_:with:))
-        ]
-        for selector in selectors {
-            guard let method = class_getInstanceMethod(type, selector) else { continue }
-            let original = unsafeBitCast(method_getImplementation(method), to: Function.self)
-            let block: @convention(block) (AnyObject, NSSet, UIPressesEvent?) -> Void = { object, nativePresses, event in
-                guard let presses = nativePresses as? Set<UIPress> else { return original(object, selector, nativePresses, event) }
-                let remaining = MainActor.assumeIsolated { () -> Set<UIPress> in
-                    guard let textView = object as? UITextView, let coordinator = coordinator(for: textView),
-                          let actions = coordinator.returnActions else { return presses }
-                    return Set(presses.filter { press in
-                        guard isReturn(press), let key = press.key else { return true }
-                        let physicalKey: CompanionComposerReturnKey.Key = key.keyCode == .keypadEnter ? .keypadEnter : .returnOrEnter
-                        if selector != selectors[0] { return coordinator.returnKey.ended(key: physicalKey) }
-                        guard !coordinator.isDisabled, textView.isFirstResponder, textView.isEditable, textView.isUserInteractionEnabled else { return true }
-                        let modifiers = key.modifierFlags.subtracting([.alphaShift, .numericPad])
-                        switch coordinator.returnKey.began(key: physicalKey, shift: modifiers.contains(.shift),
-                            otherModifiers: !modifiers.subtracting(.shift).isEmpty,
-                            markedText: textView.markedTextRange != nil, canSubmit: actions.canSubmit()) {
-                        case .system: return true
-                        case .consume: return false
-                        case .submit: actions.submit(); return false
-                        case .newline:
-                            let selection = textView.selectedRange
-                            let text = (textView.text ?? "") as NSString
-                            guard selection.location != NSNotFound, NSMaxRange(selection) <= text.length else { return true }
-                            coordinator.handlingHardwareReturn = true
-                            defer { coordinator.handlingHardwareReturn = false }
-                            textView.insertText("\n")
-                            return false
-                        }
-                    })
-                }
-                if !remaining.isEmpty {
+        let beganSelector = #selector(UIResponder.pressesBegan(_:with:))
+        for selector in [beganSelector, #selector(UIResponder.pressesEnded(_:with:)), #selector(UIResponder.pressesCancelled(_:with:))] {
+            swizzle(selector, in: type, as: (@convention(c) (AnyObject, Selector, NSSet, UIPressesEvent?) -> Void).self) { original in
+                let block: @convention(block) (AnyObject, NSSet, UIPressesEvent?) -> Void = { object, nativePresses, event in
+                    guard let presses = nativePresses as? Set<UIPress> else { return original(object, selector, nativePresses, event) }
                     MainActor.assumeIsolated {
                         guard let textView = object as? UITextView, let coordinator = coordinator(for: textView) else {
-                            return original(object, selector, remaining as NSSet, event)
+                            return original(object, selector, nativePresses, event)
                         }
+                        let remaining: Set<UIPress>
+                        if let actions = coordinator.returnActions {
+                            remaining = Set(presses.filter { press in
+                                guard let key = press.key,
+                                      key.keyCode == .keyboardReturnOrEnter || key.keyCode == .keypadEnter else { return true }
+                                let physicalKey: CompanionComposerReturnKey.Key = key.keyCode == .keypadEnter ? .keypadEnter : .returnOrEnter
+                                if selector != beganSelector { return coordinator.returnKey.ended(key: physicalKey) }
+                                guard !coordinator.isDisabled, textView.isFirstResponder, textView.isEditable, textView.isUserInteractionEnabled else { return true }
+                                let modifiers = key.modifierFlags.subtracting([.alphaShift, .numericPad])
+                                switch coordinator.returnKey.began(key: physicalKey, shift: modifiers.contains(.shift),
+                                    otherModifiers: !modifiers.subtracting(.shift).isEmpty,
+                                    markedText: textView.markedTextRange != nil, canSubmit: actions.canSubmit()) {
+                                case .system: return true
+                                case .consume: return false
+                                case .submit: actions.submit(); return false
+                                case .newline:
+                                    let selection = textView.selectedRange
+                                    let text = (textView.text ?? "") as NSString
+                                    guard selection.location != NSNotFound, NSMaxRange(selection) <= text.length else { return true }
+                                    coordinator.handlingHardwareReturn = true
+                                    defer { coordinator.handlingHardwareReturn = false }
+                                    textView.insertText("\n")
+                                    return false
+                                }
+                            })
+                        } else {
+                            remaining = presses
+                        }
+                        guard !remaining.isEmpty else { return }
                         coordinator.handlingHardwareReturn = true
                         defer { coordinator.handlingHardwareReturn = false }
                         original(object, selector, remaining as NSSet, event)
                     }
                 }
+                return block
             }
-            replace(selector, in: type, method: method, with: imp_implementationWithBlock(block))
         }
-        typealias Resign = @convention(c) (AnyObject, Selector) -> Bool
-        let selector = #selector(UIResponder.resignFirstResponder)
-        guard let method = class_getInstanceMethod(type, selector) else { return }
-        let original = unsafeBitCast(method_getImplementation(method), to: Resign.self)
-        let block: @convention(block) (AnyObject) -> Bool = { object in
-            let resigned = original(object, selector)
-            if resigned {
-                MainActor.assumeIsolated {
-                    if let textView = object as? UITextView { coordinator(for: textView)?.returnKey = .init() }
+        let resignSelector = #selector(UIResponder.resignFirstResponder)
+        swizzle(resignSelector, in: type, as: (@convention(c) (AnyObject, Selector) -> Bool).self) { original in
+            let block: @convention(block) (AnyObject) -> Bool = { object in
+                let resigned = original(object, resignSelector)
+                if resigned {
+                    MainActor.assumeIsolated {
+                        if let textView = object as? UITextView { coordinator(for: textView)?.returnKey = .init() }
+                    }
                 }
+                return resigned
             }
-            return resigned
+            return block
         }
-        replace(selector, in: type, method: method, with: imp_implementationWithBlock(block))
-    }
-
-    /// Complete only a single software Return being delivered now, never a binding edit or undo/redo replay.
-    private static func patchSoftwareReturn(_ type: AnyClass) {
-        typealias Function = @convention(c) (AnyObject, Selector, String) -> Void
-        let selector = #selector(UIKeyInput.insertText(_:))
-        guard let method = class_getInstanceMethod(type, selector) else { return }
-        let original = unsafeBitCast(method_getImplementation(method), to: Function.self)
-        let block: @convention(block) (AnyObject, String) -> Void = { object, text in
-            let handled = MainActor.assumeIsolated { () -> Bool in
-                guard text == "\n", let textView = object as? UITextView,
-                      textView.isFirstResponder, textView.isEditable, textView.isUserInteractionEnabled,
-                      textView.markedTextRange == nil, textView.undoManager?.isUndoing != true,
-                      textView.undoManager?.isRedoing != true, let coordinator = coordinator(for: textView),
-                      !coordinator.handlingHardwareReturn, !coordinator.pasting else { return false }
-                return coordinator.returnActions?.completeSlashCommand() == true
-            }
-            if !handled { original(object, selector, text) }
-        }
-        replace(selector, in: type, method: method, with: imp_implementationWithBlock(block))
     }
 
     #if DEBUG
     /// #234: preview-only numeric diagnostics distinguish input delivery from composer/binding rollback.
     static let tracesPreviewTyping = ProcessInfo.processInfo.environment["CLUBHOUSE_PREVIEW_TYPING_PROBE"] == "1"
         && ProcessInfo.processInfo.arguments.contains("--companion-preview")
-    private static func patchTypingProbe(_ type: AnyClass) {
-        guard tracesPreviewTyping else { return }
-        typealias Function = @convention(c) (AnyObject, Selector, String) -> Void
-        let selector = #selector(UIKeyInput.insertText(_:))
-        guard let method = class_getInstanceMethod(type, selector) else { return }
-        let original = unsafeBitCast(method_getImplementation(method), to: Function.self)
-        let block: @convention(block) (AnyObject, String) -> Void = { object, text in
-            original(object, selector, text)
-            MainActor.assumeIsolated {
-                if let view = object as? UITextView {
-                    print("COMPOSER_INPUT input=\(text.utf16.count) length=\(view.text.utf16.count) focused=\(view.isFirstResponder)")
-                }
-            }
-        }
-        replace(selector, in: type, method: method, with: imp_implementationWithBlock(block))
-    }
-    #else
-    private static func patchTypingProbe(_ type: AnyClass) {}
     #endif
 
+    /// Complete only a single software Return being delivered now, never a binding edit or undo/redo replay.
+    private static func patchSoftwareReturn(_ type: AnyClass) {
+        let selector = #selector(UIKeyInput.insertText(_:))
+        swizzle(selector, in: type, as: (@convention(c) (AnyObject, Selector, String) -> Void).self) { original in
+            let block: @convention(block) (AnyObject, String) -> Void = { object, text in
+                MainActor.assumeIsolated {
+                    let handled: Bool = {
+                        guard text == "\n", let textView = object as? UITextView,
+                              textView.isFirstResponder, textView.isEditable, textView.isUserInteractionEnabled,
+                              textView.markedTextRange == nil, textView.undoManager?.isUndoing != true,
+                              textView.undoManager?.isRedoing != true, let coordinator = coordinator(for: textView),
+                              !coordinator.handlingHardwareReturn, !coordinator.pasting else { return false }
+                        return coordinator.returnActions?.completeSlashCommand() == true
+                    }()
+                    if !handled { original(object, selector, text) }
+                    #if DEBUG
+                    if tracesPreviewTyping, let view = object as? UITextView {
+                        print("COMPOSER_INPUT input=\(text.utf16.count) length=\(view.text.utf16.count) focused=\(view.isFirstResponder)")
+                    }
+                    #endif
+                }
+            }
+            return block
+        }
+    }
+
     /// Adds the override to the class itself, or replaces its own implementation if it already has one.
-    private static func replace(_ selector: Selector, in type: AnyClass, method: Method, with implementation: IMP) {
+    private static func swizzle<Fn>(_ selector: Selector, in type: AnyClass, as _: Fn.Type, makeBlock: (Fn) -> Any) {
+        guard let method = class_getInstanceMethod(type, selector) else { return }
+        let original = unsafeBitCast(method_getImplementation(method), to: Fn.self)
+        let implementation = imp_implementationWithBlock(makeBlock(original))
         if !class_addMethod(type, selector, implementation, method_getTypeEncoding(method)) {
             method_setImplementation(method, implementation)
         }

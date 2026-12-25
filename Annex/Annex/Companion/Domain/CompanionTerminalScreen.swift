@@ -113,8 +113,11 @@ struct CompanionTerminalScreen: Sendable {
     mutating func resize(cols newCols: Int, rows newRows: Int) {
         let (newCols, newRows) = Self.boundedSize(cols: newCols, rows: newRows)
         guard newCols != cols || newRows != rows else { return }
-        func fit(_ row: [Cell]) -> [Cell] {
-            row.count >= newCols ? Array(row.prefix(newCols)) : row + Array(repeating: Cell(), count: newCols - row.count)
+        func fitGrid(_ rows: [[Cell]]) -> [[Cell]] {
+            let fitted = rows.prefix(newRows).map {
+                $0.count >= newCols ? Array($0.prefix(newCols)) : $0 + Array(repeating: Cell(), count: newCols - $0.count)
+            }
+            return fitted + Array(repeating: Array(repeating: Cell(), count: newCols), count: max(0, newRows - fitted.count))
         }
         if cursorRow >= newRows {
             let overflow = cursorRow - newRows + 1
@@ -122,12 +125,9 @@ struct CompanionTerminalScreen: Sendable {
             grid.removeFirst(overflow)
             cursorRow -= overflow
         }
-        if grid.count > newRows { grid.removeLast(grid.count - newRows) }
-        while grid.count < newRows { grid.append(Array(repeating: Cell(), count: newCols)) }
-        grid = grid.map(fit)
+        grid = fitGrid(grid)
         if var primary {
-            primary.grid = Array(primary.grid.prefix(newRows)).map(fit)
-            while primary.grid.count < newRows { primary.grid.append(Array(repeating: Cell(), count: newCols)) }
+            primary.grid = fitGrid(primary.grid)
             primary.row = min(primary.row, newRows - 1); primary.col = min(primary.col, newCols - 1)
             self.primary = primary
         }
@@ -202,15 +202,14 @@ struct CompanionTerminalScreen: Sendable {
 
     private mutating func finishString(_ buffer: String, isOSC: Bool) {
         state = .ground
-        guard isOSC else { return }
+        guard isOSC, let separator = buffer.firstIndex(of: ";") else { return }
+        let code = buffer[..<separator], rest = buffer[buffer.index(after: separator)...]
         // OSC 8 ; params ; URI starts a hyperlink, and an empty URI ends it.
-        let link = buffer.split(separator: ";", maxSplits: 2, omittingEmptySubsequences: false)
-        if link.count == 3, link[0] == "8" {
-            setHyperlink(String(link[2]), truncated: buffer.utf8.count > Self.stringLimit)
-            return
+        if code == "8", let uriStart = rest.firstIndex(of: ";") {
+            setHyperlink(String(rest[rest.index(after: uriStart)...]), truncated: buffer.utf8.count > Self.stringLimit)
+        } else if code == "0" || code == "2" {
+            title = String(rest)
         }
-        let parts = buffer.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false)
-        if parts.count == 2, parts[0] == "0" || parts[0] == "2" { title = String(parts[1]) }
     }
 
     private mutating func setHyperlink(_ target: String, truncated: Bool) {
@@ -259,26 +258,24 @@ struct CompanionTerminalScreen: Sendable {
 
     private mutating func lineFeed() {
         pendingWrap = false
-        if cursorRow == scrollBottom { scrollUp(1) }
+        if cursorRow == scrollBottom { shiftRegionUp(from: scrollTop, count: 1, recordScrollback: true) }
         else if cursorRow < rows - 1 { cursorRow += 1 }
     }
 
     private mutating func reverseIndex() {
         pendingWrap = false
-        if cursorRow == scrollTop { scrollDown(1) }
+        if cursorRow == scrollTop { shiftRegionDown(from: scrollTop, count: 1) }
         else if cursorRow > 0 { cursorRow -= 1 }
     }
 
-    private mutating func scrollUp(_ count: Int) {
-        let count = min(count, scrollBottom - scrollTop + 1)
+    private mutating func shiftRegionUp(from top: Int, count: Int, recordScrollback: Bool = false) {
+        let count = min(count, scrollBottom - top + 1)
         guard count > 0 else { return }
-        let removed = grid[scrollTop..<(scrollTop + count)]
-        if scrollTop == 0 && !isAlternateScreen { pushScrollback(removed) }
-        grid.removeSubrange(scrollTop..<(scrollTop + count))
+        if recordScrollback && top == 0 && !isAlternateScreen { pushScrollback(grid[0..<count]) }
+        grid.removeSubrange(top..<(top + count))
         grid.insert(contentsOf: Array(repeating: blankRow, count: count), at: scrollBottom - count + 1)
-        // A row above a region that scrolls up no longer continues into what is now at its top. (At the top of the
-        // screen the removed rows join scrollback, which still precedes the rest.)
-        clearWrap(scrollTop - 1)
+        // A row above a region that shifts up no longer continues into what is now at its top.
+        clearWrap(top - 1)
     }
 
     /// Rows that no longer follow one another must not stay joined: only the row before a change can go on into it.
@@ -286,12 +283,12 @@ struct CompanionTerminalScreen: Sendable {
         if grid.indices.contains(row) { grid[row][cols - 1].wrapsToNextRow = false }
     }
 
-    private mutating func scrollDown(_ count: Int) {
-        let count = min(count, scrollBottom - scrollTop + 1)
+    private mutating func shiftRegionDown(from top: Int, count: Int) {
+        let count = min(count, scrollBottom - top + 1)
         guard count > 0 else { return }
         grid.removeSubrange((scrollBottom - count + 1)...scrollBottom)
-        grid.insert(contentsOf: Array(repeating: blankRow, count: count), at: scrollTop)
-        clearWrap(scrollTop - 1); clearWrap(scrollBottom)
+        grid.insert(contentsOf: Array(repeating: blankRow, count: count), at: top)
+        clearWrap(top - 1); clearWrap(scrollBottom)
     }
 
     private mutating func pushScrollback<S: Sequence>(_ lines: S) where S.Element == [Cell] {
@@ -331,8 +328,8 @@ struct CompanionTerminalScreen: Sendable {
         case "H", "f": cursorRow = min(param(0) - 1, rows - 1); cursorCol = min(param(1) - 1, cols - 1)
         case "J": eraseDisplay(param(0, 0))
         case "K": eraseLine(param(0, 0))
-        case "L": if (scrollTop...scrollBottom).contains(cursorRow) { insertLines(param(0)) }
-        case "M": if (scrollTop...scrollBottom).contains(cursorRow) { deleteLines(param(0)) }
+        case "L": if (scrollTop...scrollBottom).contains(cursorRow) { shiftRegionDown(from: cursorRow, count: param(0)); cursorCol = 0 }
+        case "M": if (scrollTop...scrollBottom).contains(cursorRow) { shiftRegionUp(from: cursorRow, count: param(0)); cursorCol = 0 }
         case "@":
             let count = min(param(0), cols - cursorCol)
             grid[cursorRow].insert(contentsOf: Array(repeating: blank, count: count), at: cursorCol)
@@ -343,8 +340,8 @@ struct CompanionTerminalScreen: Sendable {
             grid[cursorRow].append(contentsOf: Array(repeating: blank, count: count))
         case "X":
             for col in cursorCol..<min(cols, cursorCol + param(0)) { grid[cursorRow][col] = blank }
-        case "S": scrollUp(param(0))
-        case "T": scrollDown(param(0))
+        case "S": shiftRegionUp(from: scrollTop, count: param(0), recordScrollback: true)
+        case "T": shiftRegionDown(from: scrollTop, count: param(0))
         case "b": if let lastPrinted { for _ in 0..<min(param(0), cols * rows) { feed(lastPrinted) } }
         case "r":
             let top = param(0) - 1, bottom = min(param(1, rows), rows) - 1
@@ -456,24 +453,6 @@ struct CompanionTerminalScreen: Sendable {
         case 2: grid[cursorRow] = blankRow
         default: break
         }
-    }
-
-    private mutating func insertLines(_ count: Int) {
-        let count = min(count, scrollBottom - cursorRow + 1)
-        grid.removeSubrange((scrollBottom - count + 1)...scrollBottom)
-        grid.insert(contentsOf: Array(repeating: blankRow, count: count), at: cursorRow)
-        // The row above now ends at the new blank rows, and the region's last row is followed by what is outside it.
-        clearWrap(cursorRow - 1); clearWrap(scrollBottom)
-        cursorCol = 0
-    }
-
-    private mutating func deleteLines(_ count: Int) {
-        let count = min(count, scrollBottom - cursorRow + 1)
-        grid.removeSubrange(cursorRow..<(cursorRow + count))
-        grid.insert(contentsOf: Array(repeating: blankRow, count: count), at: scrollBottom - count + 1)
-        // The row above no longer continues into the row it did: what follows it is another line.
-        clearWrap(cursorRow - 1)
-        cursorCol = 0
     }
 
     private mutating func saveCursor() { saved = (cursorRow, cursorCol, style) }

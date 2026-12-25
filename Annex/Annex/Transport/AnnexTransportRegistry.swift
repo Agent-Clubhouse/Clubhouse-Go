@@ -186,18 +186,24 @@ public actor AnnexTransportRegistry {
         return registration
     }
 
+    private func withReservedHost<T>(_ hostID: String, updatingRevision: Bool = true, _ body: () async throws -> T) async throws -> T {
+        guard !busyHosts.contains(hostID) else { throw AnnexTransportError.commandInFlight }
+        if updatingRevision { revision = UUID() }
+        busyHosts.insert(hostID)
+        defer { busyHosts.remove(hostID) }
+        return try await body()
+    }
+
     /// Inject an already approved identity and host at app restoration. The
     /// identity store is an application policy, separate from endpoint discovery.
     @discardableResult
     public func restore(host: TrustedAnnexHost, alias: String, clientIdentity: AnnexClientIdentity) async throws -> Registration {
-        guard !busyHosts.contains(host.hostID) else { throw AnnexTransportError.commandInFlight }
-        revision = UUID()
-        busyHosts.insert(host.hostID)
-        defer { busyHosts.remove(host.hostID) }
-        if let saved = try await loadRecord(hostID: host.hostID), !saved.isApproved {
-            throw AnnexTransportError.trustRequired
+        try await withReservedHost(host.hostID) {
+            if let saved = try await loadRecord(hostID: host.hostID), !saved.isApproved {
+                throw AnnexTransportError.trustRequired
+            }
+            return try await restoreRegistration(host: host, alias: alias, clientIdentity: clientIdentity)
         }
-        return try await restoreRegistration(host: host, alias: alias, clientIdentity: clientIdentity)
     }
     private func restoreRegistration(host: TrustedAnnexHost, alias: String, clientIdentity: AnnexClientIdentity, network: AnnexNetworkState? = nil) async throws -> Registration {
         guard try await credentials.credential(for: host.hostID) != nil else { throw AnnexTransportError.credentialMissing }
@@ -214,28 +220,27 @@ public actor AnnexTransportRegistry {
     public func relocate(hostID: String, to endpoint: AnnexEndpoint) async throws -> Registration {
         guard !busyHosts.contains(hostID) else { throw AnnexTransportError.commandInFlight }
         guard let current = registrations[hostID], let identity = identities[hostID] else { throw AnnexTransportError.credentialMissing }
-        revision = UUID()
-        busyHosts.insert(hostID)
-        defer { busyHosts.remove(hostID) }
-        await waitForRouteUpdate(hostID: hostID)
-        let host = try TrustedAnnexHost(endpoint: endpoint, verifiedHostID: current.host.hostID, verifiedCertificatePin: current.host.certificatePin)
-        // The old address stays known: it is the right one again back at home.
-        let others = Self.merge([current.host.endpoint], alternates[hostID] ?? []).filter { !$0.sameAddress(as: endpoint) }
-        if let saved = try await loadRecord(hostID: hostID) {
-            try await storeRecord(AnnexSavedPairing(host: host, alias: saved.alias, routes: others, identity: saved.identity, credential: saved.credential, network: saved.network, invitation: saved.invitation))
+        return try await withReservedHost(hostID) {
+            await waitForRouteUpdate(hostID: hostID)
+            let host = try TrustedAnnexHost(endpoint: endpoint, verifiedHostID: current.host.hostID, verifiedCertificatePin: current.host.certificatePin)
+            // The old address stays known: it is the right one again back at home.
+            let others = Self.merge([current.host.endpoint], alternates[hostID] ?? []).filter { !$0.sameAddress(as: endpoint) }
+            if let saved = try await loadRecord(hostID: hostID) {
+                try await storeRecord(AnnexSavedPairing(host: host, alias: saved.alias, routes: others, identity: saved.identity, credential: saved.credential, network: saved.network, invitation: saved.invitation))
+            }
+            let store: any AnnexCredentialStore = try await credentials.credential(for: hostID) != nil ? credentials : sessionCredentials
+            await current.transport.disconnect()
+            let transport = AnnexTransport(host: host, credentials: store, clientIdentity: identity, io: pairingIO(host, identity))
+            // Same pairing, new route: the incarnation carries over. The identity is the registry's current
+            // one for this host; a mismatch with `current` fails `continuesPairing`, so a call ends.
+            var registration = Registration(contentPermissionScope: current.contentPermissionScope, clientIdentity: identity, host: host, alias: current.alias, transport: transport)
+            registration.pairingIncarnation = current.pairingIncarnation
+            registration.invitationID = current.invitationID
+            registration.invitationApproved = current.invitationApproved
+            registrations[hostID] = registration
+            alternates[hostID] = others
+            return registration
         }
-        let store: any AnnexCredentialStore = try await credentials.credential(for: hostID) != nil ? credentials : sessionCredentials
-        await current.transport.disconnect()
-        let transport = AnnexTransport(host: host, credentials: store, clientIdentity: identity, io: pairingIO(host, identity))
-        // Same pairing, new route: the incarnation carries over. The identity is the registry's current
-        // one for this host; a mismatch with `current` fails `continuesPairing`, so a call ends.
-        var registration = Registration(contentPermissionScope: current.contentPermissionScope, clientIdentity: identity, host: host, alias: current.alias, transport: transport)
-        registration.pairingIncarnation = current.pairingIncarnation
-        registration.invitationID = current.invitationID
-        registration.invitationApproved = current.invitationApproved
-        registrations[hostID] = registration
-        alternates[hostID] = others
-        return registration
     }
 
     /// The connected desktop reported where else it answers. Keeps known routes, adds
@@ -306,10 +311,10 @@ public actor AnnexTransportRegistry {
             for record in records where !record.isApproved {
                 let id = record.host.hostID
                 guard registrations[id] == nil, pendingPairings[id] == nil, !busyHosts.contains(id) else { continue }
-                busyHosts.insert(id)
                 // Best effort: a failure leaves the record ignored and retries on the next restore.
-                if (try? await eraseRecord(hostID: id)) != nil { try? await credentials.remove(for: id) }
-                busyHosts.remove(id)
+                try? await withReservedHost(id, updatingRevision: false) {
+                    if (try? await eraseRecord(hostID: id)) != nil { try? await credentials.remove(for: id) }
+                }
                 guard requestedRevision == revision else { return all() }
             }
             var saved = records.filter(\.isApproved)
@@ -333,50 +338,40 @@ public actor AnnexTransportRegistry {
                     try await eraseRecord(hostID: pairing.host.hostID)
                     continue
                 }
-                busyHosts.insert(pairing.host.hostID)
-                do {
+                try await withReservedHost(pairing.host.hostID, updatingRevision: false) {
                     try await credentials.save(pairing.credential, for: pairing.host.hostID)
                     _ = try await restoreRegistration(host: pairing.host, alias: pairing.alias, clientIdentity: pairing.identity, network: pairing.network)
                     networkStates[pairing.host.hostID] = pairing.network
                     setAlternates(pairing.routes, hostID: pairing.host.hostID)
-                    busyHosts.remove(pairing.host.hostID)
-                } catch { busyHosts.remove(pairing.host.hostID); throw error }
+                }
             }
             return all()
 
         }
     }
     public func remove(hostID: String) async throws {
-        return try await AnnexTelemetry.shared.measure(.forget) {
-            guard !busyHosts.contains(hostID) else { throw AnnexTransportError.commandInFlight }
-            revision = UUID()
-            busyHosts.insert(hostID)
-            defer { busyHosts.remove(hostID) }
-            try await removeRegistration(hostID: hostID, reserved: true)
-
+        try await AnnexTelemetry.shared.measure(.forget) {
+            try await withReservedHost(hostID) { try await removeRegistration(hostID: hostID, reserved: true) }
         }
     }
     /// Explicit online self-revocation. Failure preserves local material.
     public func revokeSessionAndRemove(hostID: String) async throws {
         guard !busyHosts.contains(hostID) else { throw AnnexTransportError.commandInFlight }
         guard let registration = registrations[hostID] else { throw AnnexTransportError.credentialMissing }
-        revision = UUID()
-        busyHosts.insert(hostID)
-        defer { busyHosts.remove(hostID) }
-        try await registration.transport.revokeSessionPairing()
-        try await removeRegistration(hostID: hostID, reserved: true)
+        try await withReservedHost(hostID) {
+            try await registration.transport.revokeSessionPairing()
+            try await removeRegistration(hostID: hostID, reserved: true)
+        }
     }
     /// Stores and activates a decision already completed by the current app-owned presentation.
     @discardableResult
     public func approveInvitationPairing(hostID: String, confirmation: AnnexPairingConfirmation) async throws -> Registration {
         guard let pending = pendingPairings[hostID], pending.confirmation === confirmation else { throw AnnexTransportError.trustRequired }
         try confirmation.check(pending.registration.host, introduction: true)
-        guard !busyHosts.contains(hostID) else { throw AnnexTransportError.commandInFlight }
-        revision = UUID()
-        busyHosts.insert(hostID)
-        defer { busyHosts.remove(hostID) }
-        pendingPairings.removeValue(forKey: hostID)
-        return try await commit(pending)
+        return try await withReservedHost(hostID) {
+            pendingPairings.removeValue(forKey: hostID)
+            return try await commit(pending)
+        }
     }
     /// Drops an unconfirmed pairing. Nothing was stored for it, so any earlier pairing is untouched.
     public func cancelInvitationPairing(hostID: String, confirmation: AnnexPairingConfirmation) async throws {
@@ -397,22 +392,20 @@ public actor AnnexTransportRegistry {
         let current = registrations[hostID]
         let confirmation = invitationConfirmations[hostID]
         confirmation?.cancel()
-        func owns() -> Bool {
-            registrations[hostID]?.transportID == current?.transportID && invitationConfirmations[hostID] === confirmation
+        func checkOwns() throws {
+            guard registrations[hostID]?.transportID == current?.transportID && invitationConfirmations[hostID] === confirmation else {
+                throw AnnexTransportError.trustRequired
+            }
         }
         for id in Array(networkStates.keys) where networkStates[id]?.observations?[hostID] != nil {
-            guard owns() else { throw AnnexTransportError.trustRequired }
+            try checkOwns()
             try await commitNetworkState(for: id, deferWhenLocked: deferWhenLocked) { $0.observations?.removeValue(forKey: hostID) }
-            guard owns() else { throw AnnexTransportError.trustRequired }
+            try checkOwns()
         }
-        try await removePairing(hostID: hostID, deferWhenLocked: deferWhenLocked)
-        guard owns() else { throw AnnexTransportError.trustRequired }
-        if let current { await current.transport.disconnect() }
-        guard owns() else { throw AnnexTransportError.trustRequired }
-        try await credentials.remove(for: hostID)
-        guard owns() else { throw AnnexTransportError.trustRequired }
-        await sessionCredentials.remove(for: hostID)
-        guard owns() else { throw AnnexTransportError.trustRequired }
+        try await removePairing(hostID: hostID, deferWhenLocked: deferWhenLocked); try checkOwns()
+        if let current { await current.transport.disconnect() }; try checkOwns()
+        try await credentials.remove(for: hostID); try checkOwns()
+        await sessionCredentials.remove(for: hostID); try checkOwns()
         registrations.removeValue(forKey: hostID)
         invitationConfirmations.removeValue(forKey: hostID)
         networkStates.removeValue(forKey: hostID)
@@ -429,25 +422,22 @@ public actor AnnexTransportRegistry {
 
     /// Pairing-store operations are the ONLY surface recognised as Keychain-locked (-25308) during
     /// background network sync; credential-store errors always fail closed and propagate directly.
-    private func loadPairing(hostID: String, deferWhenLocked: Bool) async throws -> AnnexSavedPairing? {
-        do { return try await loadRecord(hostID: hostID) }
+    private func pairingStoreOp<T>(deferWhenLocked: Bool, _ body: () async throws -> T) async throws -> T {
+        do { return try await body() }
         catch AnnexTransportError.persistenceFailed(errSecInteractionNotAllowed) where deferWhenLocked {
             throw LockedPairingStoreError()
         }
     }
+    private func loadPairing(hostID: String, deferWhenLocked: Bool) async throws -> AnnexSavedPairing? {
+        try await pairingStoreOp(deferWhenLocked: deferWhenLocked) { try await loadRecord(hostID: hostID) }
+    }
     private func savePairing(_ record: AnnexSavedPairing, deferWhenLocked: Bool) async throws {
-        do { try await storeRecord(record) }
-        catch AnnexTransportError.persistenceFailed(errSecInteractionNotAllowed) where deferWhenLocked {
-            throw LockedPairingStoreError()
-        }
+        try await pairingStoreOp(deferWhenLocked: deferWhenLocked) { try await storeRecord(record) }
     }
     private func removePairing(hostID: String, deferWhenLocked: Bool) async throws {
         guard pairings != nil else { return }
         await waitForRouteUpdate(hostID: hostID)
-        do { try await eraseRecord(hostID: hostID) }
-        catch AnnexTransportError.persistenceFailed(errSecInteractionNotAllowed) where deferWhenLocked {
-            throw LockedPairingStoreError()
-        }
+        try await pairingStoreOp(deferWhenLocked: deferWhenLocked) { try await eraseRecord(hostID: hostID) }
     }
     // Every pairing-store access goes through these four, which keep `savedNetworks` accurate.
     private func loadAllRecords() async throws -> [AnnexSavedPairing] {
@@ -530,15 +520,15 @@ public actor AnnexTransportRegistry {
         }
         if AnnexDeferredNetworkSync.isAnswer(view) { networkRefusals.remove(source) }
         let merge = try reconciler.merge(view)
-        if merge.needsStampsFirst {
+        func commitAll(_ change: (inout AnnexNetworkState, String) -> Void) async throws -> Bool {
             for id in approved.sorted() where networkStates[id] != nil && networkAuthorized(id) {
-                guard try await commitNetworkState(for: id, at: started, deferWhenLocked: deferWhenLocked, { merge.stamping(&$0, hostID: id) }) else { return false }
+                guard try await commitNetworkState(for: id, at: started, deferWhenLocked: deferWhenLocked, { change(&$0, id) }) else { return false }
             }
+            return true
         }
+        if merge.needsStampsFirst, !(try await commitAll { merge.stamping(&$0, hostID: $1) }) { return false }
         let plan = merge.plan(states: networkStates, phones: phoneFingerprints())
-        for id in approved.sorted() where networkStates[id] != nil && networkAuthorized(id) {
-            guard try await commitNetworkState(for: id, at: started, deferWhenLocked: deferWhenLocked, { plan.updating(&$0, hostID: id) }) else { return false }
-        }
+        guard try await commitAll({ plan.updating(&$0, hostID: $1) }) else { return false }
         for id in Array(networkStates.keys) where networkAuthorized(id) {
             guard let state = networkStates[id], plan.removes(id, state: state) else { continue }
             try await removeRegistration(hostID: id, deferWhenLocked: deferWhenLocked)
