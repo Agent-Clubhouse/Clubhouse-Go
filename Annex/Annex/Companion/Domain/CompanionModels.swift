@@ -346,6 +346,51 @@ struct CompanionProject: Identifiable, Sendable, Equatable {
     var path: String? = nil
 }
 
+nonisolated extension CompanionRawPath {
+    /// Exact raw UTF-8 byte equality for optional wire identifiers (#1281).
+    static func sameUTF8(_ lhs: String?, _ rhs: String?) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil): true
+        case (let a?, let b?): sameUTF8(a, b)
+        default: false
+        }
+    }
+
+    /// Exact raw UTF-8 byte equality for ordered identifier lists (#1281).
+    static func sameUTF8(_ lhs: [String], _ rhs: [String]) -> Bool {
+        lhs.count == rhs.count && zip(lhs, rhs).allSatisfy { sameUTF8($0, $1) }
+    }
+
+    /// Exact raw UTF-8 byte hashing matching `sameUTF8(_:_:)` across contiguous and bridged storage (#1281).
+    static func hashUTF8(_ value: String, into hasher: inout Hasher) {
+        hasher.combine(value.utf8.count)
+        let hashed = value.utf8.withContiguousStorageIfAvailable { bytes -> Bool in
+            hasher.combine(bytes: UnsafeRawBufferPointer(bytes))
+            return true
+        }
+        if hashed != true {
+            Array(value.utf8).withUnsafeBytes { hasher.combine(bytes: $0) }
+        }
+    }
+}
+
+/// Byte-exact `Hashable` identity for wire identifiers (such as slash-command names) without copying bytes (#1281).
+nonisolated struct CompanionExactIdentifier: Hashable, Sendable {
+    let rawValue: String
+
+    init(_ rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        CompanionRawPath.sameUTF8(lhs.rawValue, rhs.rawValue)
+    }
+
+    func hash(into hasher: inout Hasher) {
+        CompanionRawPath.hashUTF8(rawValue, into: &hasher)
+    }
+}
+
 struct CompanionAgent: Identifiable, Sendable, Equatable {
     var id: CompanionTarget
     var name: String
@@ -404,6 +449,40 @@ struct CompanionAgent: Identifiable, Sendable, Equatable {
     var slashCommands: [CompanionSlashCommand]?
     /// Only chat-runtime agents take messages from the phone. A terminal agent is driven on the desktop.
     var runsInTerminal: Bool { executionMode.map { $0 != "chat" } ?? false }
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id
+            && lhs.name == rhs.name
+            && lhs.subtitle == rhs.subtitle
+            && lhs.status == rhs.status
+            && lhs.isSleepingOnDesktop == rhs.isSleepingOnDesktop
+            && CompanionRawPath.sameUTF8(lhs.model, rhs.model)
+            && CompanionRawPath.sameUTF8(lhs.savedModel, rhs.savedModel)
+            && lhs.capabilities == rhs.capabilities
+            && lhs.executionMode == rhs.executionMode
+            && lhs.lastActivity == rhs.lastActivity
+            && lhs.isQuick == rhs.isQuick
+            && lhs.hasExited == rhs.hasExited
+            && lhs.exitCode == rhs.exitCode
+            && lhs.turnStartedAt == rhs.turnStartedAt
+            && lhs.contextUsage == rhs.contextUsage
+            && lhs.color == rhs.color
+            && lhs.emoji == rhs.emoji
+            && lhs.icon == rhs.icon
+            && lhs.access == rhs.access
+            && lhs.isDispatcher == rhs.isDispatcher
+            && lhs.orchestration == rhs.orchestration
+            && lhs.parentAgentID == rhs.parentAgentID
+            && lhs.routing == rhs.routing
+            && lhs.detail == rhs.detail
+            && lhs.hasSession == rhs.hasSession
+            && lhs.branch == rhs.branch
+            && lhs.orchestrator == rhs.orchestrator
+            && lhs.sessionHistory == rhs.sessionHistory
+            && lhs.session == rhs.session
+            && lhs.chatControls == rhs.chatControls
+            && lhs.slashCommands == rhs.slashCommands
+    }
 }
 
 /// How full an agent's context window is (`usage.context`).
