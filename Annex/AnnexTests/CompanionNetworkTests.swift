@@ -344,6 +344,112 @@ extension CompanionNetworkTests {
         await registry.disconnectAll()
     }
 
+    /// #1238: Caller 2 arriving while Caller 1 is suspended after reading a stale `registry.all()`
+    /// list must force a fresh pass and wait until that pass installs the replacement registration.
+    @Test func concurrentSyncNetworkRegistrationsNeverDropsUpdateAfterStaleRead() async throws {
+        let a = try AnnexClientIdentity.ephemeral()
+        let memberA = AnnexNetworkMember(fingerprint: try a.fingerprint, publicKey: a.pairingIdentity.publicKeyBase64, name: "Studio", icon: "computer", color: "indigo", kind: "desktop", hosts: ["127.0.0.1"], port: 7432,
+                                         certFingerprint: a.certificateFingerprint, certPem: "-----BEGIN CERTIFICATE-----\n" + a.certificateDER.base64EncodedString() + "\n-----END CERTIFICATE-----\n",
+                                         online: true, isSelf: true, joinedAt: "2026-11-08T10:00:00.000Z", pairingId: "desktop")
+        let ioA = try NetworkRuntimeIO(desktop: a, view: .init(version: 1, joined: true, members: [memberA], removals: []))
+        let registry = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: MemoryAnnexPairingStore(), pairingIO: { _, _ in ioA })
+        let runtime = CompanionRuntime(registry: registry, persistsDrafts: false)
+        await runtime.start()
+        let deliveries = NetworkDeliveries(runtime.service)
+        try await runtime.pair(host: memberA.trustedHost(), pin: "123456", name: "Studio", remember: true)
+        #expect(await eventually { runtime.store.hosts.count == 1 && runtime.store.hosts.allSatisfy { $0.connection == .connected } })
+        #expect(await eventually { deliveries.areSettled(for: [memberA.fingerprint]) })
+
+        let gate = SyncReadGate()
+        let sync1 = Task { @MainActor in
+            await runtime.syncNetworkRegistrations(afterRead: { await gate.recordReadAndPauseFirst() })
+        }
+        await gate.waitUntilPaused()
+
+        // Registry advances while Caller 1 still holds the stale pre-update list.
+        let replacement = try await registry.pair(host: memberA.trustedHost(), pin: "123456", alias: "Phone", persistence: .persistent)
+        #expect(!runtime.service.hasRegistration(replacement))
+
+        // On MainActor, yielding + finishing `sync2Entered` and entering `syncNetworkRegistrations()` runs
+        // atomically up to `await task.value`, guaranteeing Caller 2 coalesces before Caller 1 resumes.
+        let (sync2Entered, signalSync2Entered) = AsyncStream<Void>.makeStream()
+        let sync2 = Task { @MainActor in
+            signalSync2Entered.yield()
+            signalSync2Entered.finish()
+            await runtime.syncNetworkRegistrations()
+        }
+        for await _ in sync2Entered {}
+        gate.release()
+        await sync2.value
+        // Must already be installed when Caller 2 returns (no polling).
+        let current = try #require(await registry.all().first(where: { $0.host.hostID == memberA.fingerprint }))
+        #expect(current.transportID == replacement.transportID)
+        #expect(runtime.service.hasRegistration(current))
+        await sync1.value
+        #expect(gate.readCount >= 2)
+
+        await runtime.service.suspend()
+        runtime.store.stop()
+        await registry.disconnectAll()
+    }
+
+    /// #1238: cancelling the caller that started the shared sync must not drop a concurrent waiter's
+    /// update, and a host held in `isPairing` must let the sync loop terminate cleanly.
+    @Test func cancellingFirstSyncCallerKeepsWaiterSyncAliveAndPairingHoldTerminates() async throws {
+        let a = try AnnexClientIdentity.ephemeral()
+        let memberA = AnnexNetworkMember(fingerprint: try a.fingerprint, publicKey: a.pairingIdentity.publicKeyBase64, name: "Studio", icon: "computer", color: "indigo", kind: "desktop", hosts: ["127.0.0.1"], port: 7432,
+                                         certFingerprint: a.certificateFingerprint, certPem: "-----BEGIN CERTIFICATE-----\n" + a.certificateDER.base64EncodedString() + "\n-----END CERTIFICATE-----\n",
+                                         online: true, isSelf: true, joinedAt: "2026-11-08T10:00:00.000Z", pairingId: "desktop")
+        let ioA = try NetworkRuntimeIO(desktop: a, view: .init(version: 1, joined: true, members: [memberA], removals: []))
+        let registry = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: MemoryAnnexPairingStore(), pairingIO: { _, _ in ioA })
+        let runtime = CompanionRuntime(registry: registry, persistsDrafts: false)
+        await runtime.start()
+        let deliveries = NetworkDeliveries(runtime.service)
+        try await runtime.pair(host: memberA.trustedHost(), pin: "123456", name: "Studio", remember: true)
+        #expect(await eventually { runtime.store.hosts.count == 1 && runtime.store.hosts.allSatisfy { $0.connection == .connected } })
+        #expect(await eventually { deliveries.areSettled(for: [memberA.fingerprint]) })
+
+        let gate = SyncReadGate()
+        let sync1 = Task { @MainActor in
+            await runtime.syncNetworkRegistrations(afterRead: { await gate.recordReadAndPauseFirst() })
+        }
+        await gate.waitUntilPaused()
+
+        let replacement = try await registry.pair(host: memberA.trustedHost(), pin: "123456", alias: "Phone", persistence: .persistent)
+        #expect(!runtime.service.hasRegistration(replacement))
+        let (sync2Entered, signalSync2Entered) = AsyncStream<Void>.makeStream()
+        let sync2 = Task { @MainActor in
+            signalSync2Entered.yield()
+            signalSync2Entered.finish()
+            await runtime.syncNetworkRegistrations()
+        }
+        for await _ in sync2Entered {}
+
+        sync1.cancel()
+        gate.release()
+        await sync2.value
+        let current = try #require(await registry.all().first(where: { $0.host.hostID == memberA.fingerprint }))
+        #expect(current.transportID == replacement.transportID)
+        #expect(runtime.service.hasRegistration(current))
+        await sync1.value
+
+        // A host held in `isPairing` is skipped: the loop exits cleanly instead of spinning,
+        // and a later sync after releasing the hold installs the replacement.
+        runtime.service.beginPairing(hostID: memberA.fingerprint)
+        let heldReplacement = try await registry.pair(host: memberA.trustedHost(), pin: "123456", alias: "Phone", persistence: .persistent)
+        await runtime.syncNetworkRegistrations()
+        #expect(!runtime.service.hasRegistration(heldReplacement))
+        #expect(runtime.service.finishPairing(hostID: memberA.fingerprint, committed: nil))
+        await runtime.syncNetworkRegistrations()
+        let afterHold = try #require(await registry.all().first(where: { $0.host.hostID == memberA.fingerprint }))
+        #expect(afterHold.transportID == heldReplacement.transportID)
+        #expect(runtime.service.hasRegistration(afterHold))
+
+        await runtime.service.suspend()
+        runtime.store.stop()
+        await registry.disconnectAll()
+    }
+
     @Test func runtimeConnectsLearnedMembersAndRemovesThemWithoutAnotherPairing() async throws {
         let a = try AnnexClientIdentity.ephemeral()
         let b = try AnnexClientIdentity.ephemeral()
@@ -574,6 +680,31 @@ extension CompanionNetworkTests {
         await runtime.service.suspend()
         runtime.store.stop()
         await registry.disconnectAll()
+    }
+}
+
+@MainActor private final class SyncReadGate {
+    private(set) var readCount = 0
+    private var paused = false
+    private let (pausedStream, pausedContinuation) = AsyncStream<Void>.makeStream()
+    private let (releaseStream, releaseContinuation) = AsyncStream<Void>.makeStream()
+
+    func recordReadAndPauseFirst() async {
+        readCount += 1
+        guard !paused else { return }
+        paused = true
+        pausedContinuation.yield()
+        pausedContinuation.finish()
+        for await _ in releaseStream {}
+    }
+
+    func waitUntilPaused() async {
+        for await _ in pausedStream {}
+    }
+
+    func release() {
+        releaseContinuation.yield()
+        releaseContinuation.finish()
     }
 }
 
