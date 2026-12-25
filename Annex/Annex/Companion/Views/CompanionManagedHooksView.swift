@@ -270,7 +270,7 @@ private struct CompanionManagedHookPlanSections: View {
         }
         ForEach(review.files) { file in
             Section {
-                row("Size", ByteCountFormatter.string(fromByteCount: Int64(file.byteCount), countStyle: .file))
+                row("Size", CompanionContent.byteLabel(file.byteCount))
                 row("Executable", file.isExecutable ? "Yes" : "No")
                 CompanionManagedHookDigestRow(title: "SHA-256", digest: file.sha256)
                 switch file.content {

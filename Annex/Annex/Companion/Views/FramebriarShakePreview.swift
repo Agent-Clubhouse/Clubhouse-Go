@@ -326,8 +326,7 @@ final class PreviewFeedbackTransport: HTTPTransport, @unchecked Sendable {
     nonisolated private static func mediaEvidence(_ png: Data) -> [String: Any] {
         let output = NSMutableData()
         if let source = CGImageSourceCreateWithData(png as CFData, nil),
-           let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
-               kCGImageSourceThumbnailMaxPixelSize: 256] as CFDictionary),
+           let image = CompanionImageProcessor.thumbnail(source, maxPixelSize: 256, transform: false, cacheImmediately: false),
            let destination = CGImageDestinationCreateWithData(output, "public.png" as CFString, 1, nil) {
             CGImageDestinationAddImage(destination, image, nil)
             CGImageDestinationFinalize(destination)

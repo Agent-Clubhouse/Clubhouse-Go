@@ -204,9 +204,7 @@ struct CompanionChatControlsBar: View, Equatable {
             else if contextError == nil { Text("No saved context setting reported by this computer.") }
             if let context = controls.context {
                 Section(sleeping ? "Last reported session" : "Current session") {
-                    if let tokens = context.effectiveTokens { Text("Effective context: \(tokens.formatted()) tokens") }
-                    if let tokens = context.compactAtTokens { Text("Auto-compaction at: \(tokens.formatted()) tokens") }
-                    if let tokens = context.reservedTokens { Text("Reserved: \(tokens.formatted()) tokens") }
+                    ForEach(context.detailLines, id: \.self) { Text($0) }
                     if let note = context.note { Text(note) }
                 }
             }

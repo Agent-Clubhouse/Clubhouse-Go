@@ -39,7 +39,7 @@ nonisolated enum CompanionManagedHookError: Error, LocalizedError, Equatable, Se
         case .invalid: "The computer's hook reply couldn't be verified, so nothing from it is shown."
         case .expired: "This review expired. Propose and review the plan again."
         case .contentMismatch: "The hook content didn't match the computer's digest. Nothing from it is shown. Review it again."
-        case .tooLarge(let bytes): "This plan is \(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)), too large to review completely here. Review it on the computer."
+        case .tooLarge(let bytes): "This plan is \(CompanionContent.byteLabel(bytes)), too large to review completely here. Review it on the computer."
         case .reviewRequired: "Review the complete plan before approving it."
         case .notAllowed: "This device isn't allowed to manage hooks on this computer."
         case .unconfirmed: "The computer didn't confirm this decision. Check the hook's current state before trying again."

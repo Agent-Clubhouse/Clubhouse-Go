@@ -23,6 +23,18 @@ enum CompanionImageProcessor {
         }
     }
 
+    /// Decodes one frame scaled to `maxPixelSize`, optionally applying EXIF orientation and eager caching.
+    nonisolated static func thumbnail(_ source: CGImageSource, at index: Int = 0, maxPixelSize: Int,
+                                      transform: Bool = true, cacheImmediately: Bool = true) -> CGImage? {
+        var options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+        ]
+        if transform { options[kCGImageSourceCreateThumbnailWithTransform] = true }
+        if cacheImmediately { options[kCGImageSourceShouldCacheImmediately] = true }
+        return CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary)
+    }
+
     static func process(_ data: Data, limits: CompanionAttachmentLimits, maximumPixelLength: Int = maximumPixelLength) throws -> CompanionImageAttachment {
         guard !data.isEmpty, data.count <= maximumInputBytes,
               let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
@@ -43,12 +55,7 @@ enum CompanionImageProcessor {
         var length = min(maximumPixelLength, max(width, height))
         var quality = jpegQuality
         for _ in 0..<12 {
-            guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceShouldCacheImmediately: true,
-                kCGImageSourceThumbnailMaxPixelSize: length
-            ] as CFDictionary) else { throw Failure.unreadable }
+            guard let image = thumbnail(source, maxPixelSize: length) else { throw Failure.unreadable }
             let encoded = try encode(image, mimeType: mimeType, quality: quality)
             if encoded.count <= limits.maxImageBytes {
                 return CompanionImageAttachment(bytes: CompanionImageBytes(encoded), mimeType: mimeType, width: image.width, height: image.height)

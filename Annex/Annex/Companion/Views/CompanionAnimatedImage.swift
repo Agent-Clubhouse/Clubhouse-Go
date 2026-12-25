@@ -47,12 +47,7 @@ nonisolated enum CompanionAnimatedImage {
         var frames: [UIImage] = []
         var delays: [Double] = []
         for index in 0..<count {
-            guard let frame = CGImageSourceCreateThumbnailAtIndex(source, index, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceShouldCacheImmediately: true,
-                kCGImageSourceThumbnailMaxPixelSize: length
-            ] as CFDictionary) else { return nil }
+            guard let frame = CompanionImageProcessor.thumbnail(source, at: index, maxPixelSize: length) else { return nil }
             frames.append(UIImage(cgImage: frame))
             delays.append(delay(source, at: index))
         }

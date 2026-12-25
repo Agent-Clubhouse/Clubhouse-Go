@@ -350,11 +350,7 @@ struct CompanionImageThumbnail: View {
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int,
               dimensionsAllowed(width: width, height: height, maximumPixels: maximumPixels) else { return nil }
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
-        ] as CFDictionary)
+        return CompanionImageProcessor.thumbnail(source, maxPixelSize: maxPixelSize, cacheImmediately: false)
     }
 
     nonisolated static func decode(_ data: Data, maxPixelSize: Int) -> UIImage? {
