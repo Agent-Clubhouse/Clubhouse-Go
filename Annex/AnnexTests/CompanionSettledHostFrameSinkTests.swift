@@ -967,8 +967,8 @@ import ClubhouseTransport
         }
         XCTAssertTrue(atLatest, "Latest jump must win when an older paused frame batch delivers after it")
 
-        // 6. Rotation / resize compensation writer: stage a paused batch, resume following, rotate
-        //    portrait -> landscape while releasing the old batch -> bottom/following stays pinned.
+        // 6. Rotate immediately after Latest reaches the portrait bottom. The old batch
+        //    was released in step 5. Both SwiftUI and UIKit must stay at the new bottom.
         let originalFrame = window.frame
         let landscapeHeight = Double(min(originalFrame.width, originalFrame.height))
         window.frame = CGRect(x: 0, y: 0, width: max(originalFrame.width, originalFrame.height),
@@ -988,6 +988,10 @@ import ClubhouseTransport
         let settledRotMetrics = try XCTUnwrap(bookmark.viewport.metrics)
         XCTAssertTrue(bookmark.position.followsLatest && settledRotMetrics.isAtTrueBottom,
                       "Rotation compensation while following must stay pinned at bottom after settling (follows=\(bookmark.position.followsLatest), offset=\(settledRotMetrics.normalizedOffset), max=\(settledRotMetrics.maximumOffset), contentH=\(settledRotMetrics.contentHeight), frameH=\(bookmark.viewport.frameContentHeight ?? -1))")
+        let insets = scroll.adjustedContentInset
+        let bottom = max(-insets.top, scroll.contentSize.height - scroll.bounds.height + insets.bottom)
+        XCTAssertEqual(scroll.contentOffset.y, bottom, accuracy: 1,
+                       "The settled scroll view must reach the landscape bottom after Latest")
         window.frame = originalFrame
     }
 

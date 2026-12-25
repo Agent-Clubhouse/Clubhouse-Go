@@ -214,6 +214,33 @@ struct CompanionReadingPositionTests {
         #expect(!rollback.didScrollUp(from: pinned, beforeLast: pinned, currentViewport: before),
                 "A duplicate pinned sample cannot erase UIKit's concurrent layout change")
     }
+    @Test func followingRepinsAnOffsetOnlyRollbackAfterRotation() {
+        // #1412: the reflowed rows are already 12,565 pt tall when the viewport shrinks.
+        let portrait = CompanionScrollMetrics(offset: 11_863.33, contentHeight: 12_565,
+                                              containerHeight: 932, bottomInset: 230.33)
+        var landscape = portrait
+        landscape.containerHeight = 396
+        landscape.offset = landscape.maximumOffset
+        #expect(portrait.isAtTrueBottom && landscape.isAtTrueBottom)
+        #expect(abs(landscape.maximumOffset - 12_399.33) < 0.01)
+
+        // The resize writer already saw the correct bottom and finished. Only the
+        // offset changes in this sample, so no later layout is needed to recover.
+        var rollback = landscape
+        rollback.offset = portrait.offset
+        #expect(abs(landscape.maximumOffset - rollback.normalizedOffset - 536) < 0.01)
+        let scrolledUp = rollback.didScrollUp(from: landscape, beforeLast: portrait)
+        #expect(!scrolledUp)
+        #expect(rollback.needsBottomPin(after: landscape, scrolledUp: scrolledUp))
+        #expect(!rollback.needsBottomPin(after: rollback, scrolledUp: false))
+        #expect(!landscape.needsBottomPin(after: rollback, scrolledUp: false))
+
+        // With no preceding resize, the identical upward motion is user intent.
+        let nativeUp = rollback.didScrollUp(from: landscape, beforeLast: landscape)
+        #expect(nativeUp)
+        #expect(!rollback.needsBottomPin(after: landscape, scrolledUp: nativeUp))
+    }
+
     @Test func layoutChangesAndFollowingAStreamAreNotUpwardScrolling() {
         let bottom = CompanionScrollMetrics(offset: 4_500, contentHeight: 5_000, containerHeight: 500)
         let up = CompanionScrollMetrics(offset: 4_400, contentHeight: 5_000, containerHeight: 500)
