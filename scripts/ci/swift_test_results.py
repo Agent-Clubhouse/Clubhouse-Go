@@ -6,11 +6,7 @@ import re
 import xml.etree.ElementTree as ET
 
 from flake_filing import safe_issue_text, swift_testing_selector
-
-
-def code_only(text):
-    return re.sub(r'"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|//[^\n]*|/\*[\s\S]*?\*/',
-                  lambda m: re.sub(r'[^\n]', ' ', m[0]), text)
+from verify_selection import code_only
 
 
 class SourceIndex:

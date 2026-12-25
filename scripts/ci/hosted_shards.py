@@ -27,6 +27,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import verify_selection  # noqa: E402
+import xcresult  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 BUNDLE = "ClubhouseGoTests"
@@ -130,8 +131,7 @@ def selection(shard, root=ROOT, timing_path=TIMINGS):
 
 def selected(flags, universe):
     """The suites of `universe` a selection runs, read back from the flags as xcodebuild would apply them."""
-    only = [flag.split(":", 1)[1] for flag in flags.split() if flag.startswith("-only-testing:")]
-    skip = {flag.split(":", 1)[1] for flag in flags.split() if flag.startswith("-skip-testing:")}
+    only, skip = xcresult.selectors(flags), set(xcresult.selectors(flags, "skip"))
     chosen = set()
     for name in universe:
         selector = f"{BUNDLE}/{name}"
