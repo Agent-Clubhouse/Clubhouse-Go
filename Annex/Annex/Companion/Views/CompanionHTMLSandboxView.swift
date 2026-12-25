@@ -3,7 +3,7 @@ import SwiftUI
 import WebKit
 
 /// Review-gated iOS mapping. Never shares the app's bridge, persistent website data or file access.
-struct CompanionHTMLSandbox: UIViewRepresentable {
+@MainActor struct CompanionHTMLSandbox: UIViewRepresentable {
     let source: String
     let stopped: @MainActor (String) -> Void
     var ownerID = UUID()
@@ -174,6 +174,7 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
             }
         }
         func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
+            // WebKit resets scrollView.maximumZoomScale to its default 5.0 after layout commits; re-apply on zoom begin/end.
             CompanionHTMLSandbox.configureZoom(on: scrollView)
         }
         func scrollViewDidZoom(_ scrollView: UIScrollView) {
@@ -181,7 +182,7 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
         }
         func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
             CompanionHTMLSandbox.configureZoom(on: scrollView)
-            publishZoomScale(scale)
+            publishZoomScale(scrollView.zoomScale)
         }
         func update(source: String) {
             guard !retired, current != source else { return }

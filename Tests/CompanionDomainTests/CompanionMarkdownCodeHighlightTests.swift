@@ -95,11 +95,15 @@ import Testing
 
     @Test func fallsBackGracefullyForOversizedBlocksAndPlainTextLanguages() {
         CompanionMarkdownCodeHighlight.resetCacheForTesting()
+        #expect(CompanionMarkdownCodeHighlight.inlineMaximumBytes == 16 * 1024)
+        #expect(CompanionMarkdownCodeHighlight.inlineMaximumSpans == 1_000)
+        #expect(CompanionMarkdownCodeHighlight.eagerFullScreenBytes == 4 * 1024)
+
         let justOverInline = "let x = 1\n" + String(repeating: "a", count: CompanionMarkdownCodeHighlight.inlineMaximumBytes)
         #expect(justOverInline.utf8.count > CompanionMarkdownCodeHighlight.inlineMaximumBytes)
         #expect(CompanionMarkdownCodeHighlight.spans(for: justOverInline, language: "swift", budget: .inline).isEmpty)
 
-        // At the exact 64 KiB boundary, inline highlighting remains allowed.
+        // At the exact 16 KiB boundary, inline highlighting remains allowed.
         let prefix = "let x = 1 // "
         let exactInline = prefix + String(repeating: "a", count: CompanionMarkdownCodeHighlight.inlineMaximumBytes - prefix.utf8.count)
         #expect(exactInline.utf8.count == CompanionMarkdownCodeHighlight.inlineMaximumBytes)
@@ -115,6 +119,35 @@ import Testing
         for codeLang in [nil, "", "   ", "swift", "typescript", "python", "rust", "json"] {
             #expect(CompanionMarkdownCodeHighlight.shouldHighlight(language: codeLang))
         }
+    }
+
+    @Test func inlineCapsExcessiveSpanCountsAndCachesRenderedAttributedString() {
+        CompanionMarkdownCodeHighlight.resetCacheForTesting()
+        // Within 16 KiB but over 1,000 numeric tokens: inline falls back cleanly to plain text and caches it.
+        let denseInline = Array(repeating: "1", count: CompanionMarkdownCodeHighlight.inlineMaximumSpans + 50).joined(separator: " ")
+        #expect(denseInline.utf8.count <= CompanionMarkdownCodeHighlight.inlineMaximumBytes)
+        #expect(CompanionMarkdownCodeHighlight.spans(for: denseInline, language: "swift", budget: .inline).isEmpty)
+        #expect(CompanionMarkdownCodeHighlight.cachedSpans(for: denseInline, language: "swift", budget: .inline) == [])
+
+        // 24,000-byte numeric list (12,000 tokens): inline falls back to plain text; fullScreen caches the built AttributedString.
+        let denseFull = Array(repeating: "1", count: 12_000).joined(separator: " ")
+        #expect(denseFull.utf8.count == 23_999)
+        #expect(CompanionMarkdownCodeHighlight.spans(for: denseFull, language: "swift", budget: .inline).isEmpty)
+        let fullSpans = CompanionMarkdownCodeHighlight.spans(for: denseFull, language: "swift", budget: .fullScreen)
+        #expect(fullSpans.count == 12_000)
+
+        #if canImport(SwiftUI)
+        let inlineCached = CompanionMarkdownCodeHighlight.cachedAttributedString(for: denseInline, language: "swift", budget: .inline)
+        #expect(inlineCached.map { Array(String($0.characters).utf8) } == Array(denseInline.utf8))
+        #expect(inlineCached?.runs.count == 1)
+
+        let clock = ContinuousClock()
+        let start = clock.now
+        let fullCached = CompanionMarkdownCodeHighlight.cachedAttributedString(for: denseFull, language: "swift", budget: .fullScreen)
+        let elapsed = start.duration(to: clock.now)
+        #expect(fullCached.map { Array(String($0.characters).utf8) } == Array(denseFull.utf8))
+        #expect(elapsed < .milliseconds(50), "Warm AttributedString cache hit must avoid rebuilding 24k runs")
+        #endif
     }
 
     @Test func htmlZoomBoundsThresholdsAndFormatting() {

@@ -41,13 +41,14 @@ nonisolated enum CompanionMarkdownCodeHighlight {
         }
     }
 
-    static let inlineMaximumBytes = 64 * 1024
+    static let inlineMaximumBytes = 16 * 1024
+    static let inlineMaximumSpans = 1_000
     static let inlineMaximumDuration: Duration = .milliseconds(25)
     static let fullScreenMaximumBytes = 512 * 1024
     static let fullScreenMaximumDuration: Duration = .milliseconds(250)
     /// Small full-screen blocks highlight synchronously on sheet open to avoid a plain-text flash;
     /// larger blocks run off the main actor via `.task`.
-    static let eagerFullScreenBytes = 8 * 1024
+    static let eagerFullScreenBytes = 4 * 1024
     static let cacheCountLimit = 128
     static let cacheTotalCostLimit = 2 * 1024 * 1024
 
@@ -72,19 +73,36 @@ nonisolated enum CompanionMarkdownCodeHighlight {
     }
 
     /// Computes or fetches bounded, non-overlapping UTF-16 syntax spans for `source`.
-    /// Oversized inputs, plain-text languages, and time-budget overruns fall back cleanly to `[]`.
+    /// Oversized inputs, excessive inline span counts, plain-text languages, and time-budget overruns
+    /// fall back cleanly to `[]`.
     static func spans(for source: String, language: String? = nil, budget: Budget = .inline) -> [CompanionCodeHighlightSpan] {
         guard !source.isEmpty, shouldHighlight(language: language) else { return [] }
         guard source.utf8.count <= budget.maximumBytes else { return [] }
+        return entry(for: source, budget: budget).spans
+    }
+
+    private static func entry(for source: String, budget: Budget) -> Box {
         let key = cacheKey(source, budget: budget)
         if let cached = cache.object(forKey: key) {
-            return cached.spans
+            return cached
         }
         let tokens = (try? CompanionSyntaxPreview.tokens(source, maximumDuration: budget.maximumDuration)) ?? []
-        let spans = validSpans(from: tokens, in: source)
-        let cost = max(64, spans.count * 32 + source.utf8.count)
-        cache.setObject(Box(spans), forKey: key, cost: cost)
-        return spans
+        let spans: [CompanionCodeHighlightSpan]
+        if budget == .inline, tokens.count > inlineMaximumSpans {
+            spans = []
+        } else {
+            let validated = validSpans(from: tokens, in: source)
+            spans = (budget == .inline && validated.count > inlineMaximumSpans) ? [] : validated
+        }
+        let cost = max(64, spans.count * 64 + source.utf8.count * 2)
+        #if canImport(SwiftUI)
+        let attributed = attributedString(for: source, spans: spans)
+        let box = Box(spans: spans, attributed: attributed)
+        #else
+        let box = Box(spans: spans)
+        #endif
+        cache.setObject(box, forKey: key, cost: cost)
+        return box
     }
 
     /// Validates, sorts only when needed, and deduplicates overlapping or malformed UTF-16 token ranges.
@@ -167,11 +185,9 @@ nonisolated enum CompanionMarkdownCodeHighlight {
         return result
     }
 
-    #if DEBUG
     static func resetCacheForTesting() {
         cache.removeAllObjects()
     }
-    #endif
 
     private static func isMonotonic(_ tokens: [CompanionSyntaxPreview.Token]) -> Bool {
         var previousLocation = Int.min
@@ -193,7 +209,17 @@ nonisolated enum CompanionMarkdownCodeHighlight {
         // ARC-only teardown; reviewed in docs/isolated-deinit.md.
         nonisolated deinit {}
         let spans: [CompanionCodeHighlightSpan]
-        init(_ spans: [CompanionCodeHighlightSpan]) { self.spans = spans }
+        #if canImport(SwiftUI)
+        let attributed: AttributedString
+        init(spans: [CompanionCodeHighlightSpan], attributed: AttributedString) {
+            self.spans = spans
+            self.attributed = attributed
+        }
+        #else
+        init(spans: [CompanionCodeHighlightSpan]) {
+            self.spans = spans
+        }
+        #endif
     }
 
     nonisolated(unsafe) private static let cache: NSCache<NSString, Box> = {
@@ -216,12 +242,15 @@ nonisolated extension CompanionMarkdownCodeHighlight {
     }
 
     static func cachedAttributedString(for source: String, language: String? = nil, budget: Budget = .inline) -> AttributedString? {
-        guard let spans = cachedSpans(for: source, language: language, budget: budget) else { return nil }
-        return attributedString(for: source, spans: spans)
+        guard !source.isEmpty, shouldHighlight(language: language) else { return AttributedString(source) }
+        guard source.utf8.count <= budget.maximumBytes else { return AttributedString(source) }
+        return cache.object(forKey: cacheKey(source, budget: budget))?.attributed
     }
 
     static func attributedString(for source: String, language: String? = nil, budget: Budget = .inline) -> AttributedString {
-        attributedString(for: source, spans: spans(for: source, language: language, budget: budget))
+        guard !source.isEmpty, shouldHighlight(language: language) else { return AttributedString(source) }
+        guard source.utf8.count <= budget.maximumBytes else { return AttributedString(source) }
+        return entry(for: source, budget: budget).attributed
     }
 
     static func attributedString(for source: String, spans: [CompanionCodeHighlightSpan]) -> AttributedString {
