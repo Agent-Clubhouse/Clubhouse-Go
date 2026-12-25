@@ -343,4 +343,105 @@ struct CompanionChatActivityTests {
         #expect(question.summary == "Which option?")
         #expect(question.kindLabel == "Question")
     }
+
+    @Test func headerAccessibilityLabelAdvancesElapsedTimeWithIdenticalSnapshot() {
+        let toolSnapshot = CompanionChatActivity.Snapshot(items: [
+            .message(.init(id: "u", role: .user, text: "Go")),
+            .tool(.init(id: "t", name: "mcp__clubhouse__message_parent", summary: "", state: .running))
+        ])
+        let early = CompanionChatActivity.headerAccessibilityLabel(
+            displayName: "Navi", contextName: "Mac / Club", status: .working,
+            turnStartedAt: start, activity: toolSnapshot, accessLabel: "Access: Full",
+            now: start.addingTimeInterval(5)
+        )
+        let later = CompanionChatActivity.headerAccessibilityLabel(
+            displayName: "Navi", contextName: "Mac / Club", status: .working,
+            turnStartedAt: start, activity: toolSnapshot, accessLabel: "Access: Full",
+            now: start.addingTimeInterval(65)
+        )
+        #expect(early == "Navi, Mac / Club, Working, 0:05 · mcp__clubhouse__message_parent, Access: Full")
+        #expect(later == "Navi, Mac / Club, Working, 1:05 · mcp__clubhouse__message_parent, Access: Full")
+
+        let noToolSnapshot = CompanionChatActivity.Snapshot(items: [])
+        #expect(CompanionChatActivity.headerAccessibilityLabel(
+            displayName: "Navi", contextName: "Mac / Club", status: .working,
+            turnStartedAt: start, activity: noToolSnapshot, accessLabel: nil,
+            now: start.addingTimeInterval(5)
+        ) == "Navi, Mac / Club, Working, 0:05")
+        #expect(CompanionChatActivity.headerAccessibilityLabel(
+            displayName: "Navi", contextName: "Mac / Club", status: .working,
+            turnStartedAt: start, activity: noToolSnapshot, accessLabel: nil,
+            now: start.addingTimeInterval(65)
+        ) == "Navi, Mac / Club, Working, 1:05")
+    }
+
+    @Test func headerAccessibilityLabelUpdatesImmediatelyOnToolOrStatusChange() {
+        let sameNow = start.addingTimeInterval(12)
+        let toolA = CompanionChatActivity.Snapshot(items: [
+            .tool(.init(id: "t1", name: "Read file", summary: "", state: .running))
+        ])
+        let toolB = CompanionChatActivity.Snapshot(items: [
+            .tool(.init(id: "t2", name: "mcp__clubhouse__read_settings", summary: "", state: .running))
+        ])
+        #expect(CompanionChatActivity.headerAccessibilityLabel(
+            displayName: "Navi", contextName: "Mac / Club", status: .working,
+            turnStartedAt: start, activity: toolA, accessLabel: nil, now: sameNow
+        ) == "Navi, Mac / Club, Working, 0:12 · Read file")
+        #expect(CompanionChatActivity.headerAccessibilityLabel(
+            displayName: "Navi", contextName: "Mac / Club", status: .working,
+            turnStartedAt: start, activity: toolB, accessLabel: nil, now: sameNow
+        ) == "Navi, Mac / Club, Working, 0:12 · mcp__clubhouse__read_settings")
+        #expect(CompanionChatActivity.headerAccessibilityLabel(
+            displayName: "Navi", contextName: "Mac / Club", status: .idle,
+            turnStartedAt: start, activity: toolB, accessLabel: nil, now: sameNow
+        ) == "Navi, Mac / Club, \(CompanionAgentStatus.idle.label)")
+    }
+
+    @Test func headerAccessibilityLabelOmitsNonWorkingActivityAndDuplicateWorking() {
+        let busySnapshot = CompanionChatActivity.Snapshot(items: [
+            .tool(.init(id: "t", name: "mcp__clubhouse__message_parent", summary: "", state: .running)),
+            approval("p", title: "Approve edit")
+        ])
+        let nonWorking: [CompanionAgentStatus] = [.idle, .approval, .waiting, .completed, .failed, .stopped, .sleeping, .starting]
+        for status in nonWorking {
+            #expect(CompanionChatActivity.headerAccessibilityLabel(
+                displayName: "Navi", contextName: "Mac / Club", status: status,
+                turnStartedAt: start, activity: busySnapshot, accessLabel: "Access: Limited",
+                now: start.addingTimeInterval(65)
+            ) == "Navi, Mac / Club, \(status.label), Access: Limited")
+        }
+
+        let empty = CompanionChatActivity.Snapshot(items: [])
+        #expect(CompanionChatActivity.headerAccessibilityLabel(
+            displayName: "Navi", contextName: "Mac / Club", status: .working,
+            turnStartedAt: nil, activity: empty, accessLabel: nil, now: start.addingTimeInterval(65)
+        ) == "Navi, Mac / Club, Working")
+
+        let emptyTool = CompanionChatActivity.Snapshot(items: [
+            .tool(.init(id: "b", name: "", summary: "", state: .running))
+        ])
+        #expect(CompanionChatActivity.headerAccessibilityLabel(
+            displayName: "Navi", contextName: "Mac / Club", status: .working,
+            turnStartedAt: nil, activity: emptyTool, accessLabel: nil, now: start.addingTimeInterval(65)
+        ) == "Navi, Mac / Club, Working")
+
+        #expect(CompanionChatActivity.headerAccessibilityLabel(
+            displayName: "Navi", contextName: "Mac / Club", status: .working,
+            turnStartedAt: nil, activity: busySnapshot, accessLabel: nil, now: start.addingTimeInterval(65)
+        ) == "Navi, Mac / Club, Working, mcp__clubhouse__message_parent")
+    }
+
+    @Test func headerNeedsElapsedTickOnlyWhenWorkingWithTurnStartAndActiveScene() {
+        let allStatuses: [CompanionAgentStatus] = [.idle, .working, .approval, .waiting, .completed, .failed, .stopped, .sleeping, .starting]
+        for status in allStatuses {
+            for turnStartedAt in [nil, start] as [Date?] {
+                for isSceneActive in [false, true] {
+                    let expected = (status == .working && turnStartedAt != nil && isSceneActive)
+                    #expect(CompanionChatActivity.headerNeedsElapsedTick(
+                        status: status, turnStartedAt: turnStartedAt, isSceneActive: isSceneActive
+                    ) == expected)
+                }
+            }
+        }
+    }
 }

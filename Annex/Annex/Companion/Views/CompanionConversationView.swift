@@ -2651,25 +2651,38 @@ private struct CompanionConversationHeaderIdentity: View {
     @Binding var isExpanded: Bool
     var reviewPosition: String?
     var detailsLackRoom: Bool
+    @Environment(\.scenePhase) private var scenePhase
 
-    private var accessibilityLabel: String {
-        let activityDetails: String? = {
-            guard agent.status == .working,
-                  let line = CompanionChatActivity.line(status: agent.status, turnStartedAt: agent.turnStartedAt,
-                                                        snapshot: store.conversationChrome(for: agent.id).activity,
-                                                        friendlyTools: false),
-                  line != agent.status.label else { return nil }
-            return line
-        }()
-        return [agent.displayName, contextName, agent.status.label, activityDetails,
-                agent.displayedChatAccess.map { "Access: \($0.label)" }]
-            .compactMap { $0 }.joined(separator: ", ")
+    private func accessibilityLabel(activity: CompanionChatActivity.Snapshot, now: Date) -> String {
+        CompanionChatActivity.headerAccessibilityLabel(
+            displayName: agent.displayName,
+            contextName: contextName,
+            status: agent.status,
+            turnStartedAt: agent.turnStartedAt,
+            activity: activity,
+            accessLabel: agent.displayedChatAccess.map { "Access: \($0.label)" },
+            now: now
+        )
     }
 
     var body: some View {
-        CompanionConversationIdentityButton(agent: agent, isExpanded: $isExpanded,
-                                            accessibilityLabel: accessibilityLabel, reviewPosition: reviewPosition,
-                                            detailsLackRoom: detailsLackRoom)
+        let activity = store.conversationChrome(for: agent.id).activity
+        if reviewPosition == nil,
+           CompanionChatActivity.headerNeedsElapsedTick(status: agent.status,
+                                                        turnStartedAt: agent.turnStartedAt,
+                                                        isSceneActive: scenePhase == .active) {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                CompanionConversationIdentityButton(agent: agent, isExpanded: $isExpanded,
+                                                    accessibilityLabel: accessibilityLabel(activity: activity, now: context.date),
+                                                    reviewPosition: reviewPosition,
+                                                    detailsLackRoom: detailsLackRoom)
+            }
+        } else {
+            CompanionConversationIdentityButton(agent: agent, isExpanded: $isExpanded,
+                                                accessibilityLabel: accessibilityLabel(activity: activity, now: Date()),
+                                                reviewPosition: reviewPosition,
+                                                detailsLackRoom: detailsLackRoom)
+        }
     }
 }
 
