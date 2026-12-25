@@ -45,6 +45,28 @@ nonisolated enum CompanionChatActivity {
         }
     }
 
+    /// Whether the chat header's VoiceOver label needs a periodic elapsed-time refresh.
+    static func headerNeedsElapsedTick(status: CompanionAgentStatus, turnStartedAt: Date?,
+                                       isLive: Bool, isSceneActive: Bool, isChatVisible: Bool) -> Bool {
+        status == .working && turnStartedAt != nil && isLive && isSceneActive && isChatVisible
+    }
+
+    /// VoiceOver label for the chat header identity control, keeping raw tool identifiers
+    /// and advancing elapsed turn time as `now` advances without duplicating status text.
+    static func headerAccessibilityLabel(displayName: String, contextName: String, status: CompanionAgentStatus,
+                                         turnStartedAt: Date?, activity: Snapshot, accessLabel: String?,
+                                         now: Date = Date()) -> String {
+        let activityDetails: String? = {
+            guard status == .working,
+                  let line = line(status: status, turnStartedAt: turnStartedAt, snapshot: activity,
+                                  now: now, friendlyTools: false),
+                  line != status.label else { return nil }
+            return line
+        }()
+        return [displayName, contextName, status.label, activityDetails, accessLabel]
+            .compactMap { $0 }.joined(separator: ", ")
+    }
+
     /// A readable, single-line label for a tool identifier. MCP tools (`mcp__clubhouse__message_parent`) become
     /// "Clubhouse · message parent"; other names (built-in "Read file", unknown ones) pass through with
     /// control characters and runs of whitespace collapsed. Never returns a multi-line string; an empty
