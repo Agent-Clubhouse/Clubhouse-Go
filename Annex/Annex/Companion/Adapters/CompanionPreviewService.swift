@@ -622,7 +622,9 @@ import ClubhouseTransport
             hosts[0].dispatcher?.agent?.contextUsage = .init(used: 99_000, size: 300_000)
         }
         for index in hosts.indices {
-            hosts[index].projectState = Dictionary(uniqueKeysWithValues: hosts[index].projects.map { ($0.id, CompanionProjectState()) })
+            hosts[index].projectState = Dictionary(uniqueKeysWithValues: hosts[index].projects.map {
+                ($0.id, CompanionProjectState(idle: $0.id == "prototype"))
+            })
         }
         #if DEBUG
         return CompanionAntigravityPreview.applying(to: hosts)

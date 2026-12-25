@@ -4,6 +4,29 @@ import Testing
 
 #if DEBUG
 @MainActor @Suite struct CompanionPreviewHomeRowHitTests {
+    @Test func defaultPreviewFoldsOnlyOldPrototypeAndKeepsItFoldedWhenPinningWebsite() async throws {
+        let service = CompanionPreviewService()
+        let store = CompanionStore(service: service)
+        let hosts = try await firstHosts(service.events())
+        store.apply(.hosts(hosts))
+        func home() -> CompanionHomeLayout {
+            CompanionHomeLayout.build(store.projectEntries, sort: .recent, customOrder: [],
+                                      shared: store.sharedProjectState, projectActivity: store.lastActivity(for:),
+                                      agentActivity: store.lastActivity(of:))
+        }
+
+        let prototype = CompanionProjectTarget(hostID: "preview-studio", projectID: "prototype")
+        let website = CompanionProjectTarget(hostID: "preview-studio", projectID: "website")
+        let initial = home()
+        #expect(initial.idle.map(\.id) == [prototype])
+        #expect(initial.projects.first?.id.projectID == "clubhouse")
+
+        await store.setProject(website, pinned: true)
+        let pinned = home()
+        #expect(pinned.projects.first?.id == website)
+        #expect(pinned.idle.map(\.id) == [prototype])
+    }
+
     @Test(arguments: [false, true])
     func twoDesktopFixtureKeepsTargetsAndOnlyBlanksDetailsWhenRequested(blankDetails: Bool) async throws {
         let service = CompanionPreviewService(showsDispatcher: true, showsMultipleDispatchers: true)
