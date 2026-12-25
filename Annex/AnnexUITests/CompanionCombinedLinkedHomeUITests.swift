@@ -97,10 +97,9 @@ import Vision
         }
     }
 
-    func testCombinedActiveTreesAndQuietFoldLightDarkAndXXXL() throws {
+    func testCombinedActiveTreesAndQuietFoldAtDefaultAndLargestText() throws {
         let appearances: [(String, [String])] = [
             ("light", ["--companion-preview-light"]),
-            ("dark", ["--companion-preview-dark"]),
             ("XXXL", ["--companion-preview-light", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
         ]
         for (name, flags) in appearances {

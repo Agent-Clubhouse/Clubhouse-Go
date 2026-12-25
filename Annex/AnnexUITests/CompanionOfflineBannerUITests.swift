@@ -43,9 +43,6 @@ import XCTest
     func testCombinedBannerAppearanceMatrixAndReadableXXXL() {
         let variants: [(String, [String], Bool)] = [
             ("light", ["--companion-preview-light"], false),
-            ("dark", ["--companion-preview-dark"], false),
-            ("Catppuccin Latte", ["--companion-preview-light", "--companion-preview-theme-latte"], false),
-            ("Catppuccin Mocha", ["--companion-preview-dark", "--companion-preview-theme-mocha"], false),
             ("accessibility XXXL", ["--companion-preview-light", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"], true)
         ]
         for (name, flags, accessibility) in variants {

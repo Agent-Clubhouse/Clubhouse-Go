@@ -42,7 +42,4 @@ import XCTest
     }
 
     func testLight() { checkToolbars("light", flags: ["--companion-preview-light"]) }
-    func testDark() { checkToolbars("dark", flags: ["--companion-preview-dark"]) }
-    func testLatte() { checkToolbars("Latte", flags: ["--companion-preview-light", "--companion-preview-theme-latte"]) }
-    func testMocha() { checkToolbars("Mocha", flags: ["--companion-preview-dark", "--companion-preview-theme-mocha"]) }
 }

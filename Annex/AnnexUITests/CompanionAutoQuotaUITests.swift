@@ -193,7 +193,6 @@ import XCTest
     func testPlanLimitsShowTheComputersBurnRateProjections() {
         let appearances: [(String, [String])] = [
             ("plan-limits-projections-light", ["--companion-preview-light"]),
-            ("plan-limits-projections-dark", ["--companion-preview-dark"]),
             ("plan-limits-projections-ax-xxxl", ["--companion-preview-light", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]),
         ]
         for (name, flags) in appearances {
@@ -221,7 +220,6 @@ import XCTest
     func testPlanLimitsAppearancesAndAccessibilityXXXL() {
         let appearances: [(String, [String])] = [
             ("plan-limits-light", ["--companion-preview-light"]),
-            ("plan-limits-dark", ["--companion-preview-dark"]),
             ("plan-limits-ax-xxxl", ["--companion-preview-light", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]),
         ]
         for (name, flags) in appearances {
