@@ -96,7 +96,7 @@ struct CompanionFullEventReview: View {
             .navigationTitle(reference.reviewLabel).navigationBarTitleDisplayMode(.inline)
             .companionSheetChrome(kind: .readOnly, confirm: reviewConfirmation)
         }
-        .alert("Review no longer current", isPresented: Binding(get: { acknowledgmentFailure != nil }, set: { if !$0 { acknowledgmentFailure = nil } })) {
+        .alert("Review no longer current", isPresented: $acknowledgmentFailure.isPresent()) {
             Button("Close review") { dismiss() }
         } message: { Text(acknowledgmentFailure ?? "Fetch and review this request again.") }
         .task {

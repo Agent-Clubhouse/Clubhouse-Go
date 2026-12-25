@@ -251,7 +251,7 @@ struct CompanionVoiceGroupCallContent: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .confirmationDialog(endTitle, isPresented: Binding(get: { confirmingEnd != nil }, set: { if !$0 { confirmingEnd = nil } }),
+        .confirmationDialog(endTitle, isPresented: $confirmingEnd.isPresent(),
                             titleVisibility: .visible, presenting: confirmingEnd) { participant in
             Button(group.endingEndsCall(participant.id) ? "End call" : "End \(participant.label)", role: .destructive) {
                 group.endLeg(participant.id)

@@ -152,12 +152,8 @@ struct CompanionIdentityFace: View {
     var size: CGFloat
     var isQuick = false
     var cachedOnly = false
-    @State private var loadedImage: UIImage?
-    @State private var loadedIcon: CompanionIconReference?
     @Environment(\.companionPalette) private var palette
     private var face: CompanionAgentFace { .content(name: name, emoji: emoji, hasIcon: icon != nil, isQuick: isQuick) }
-    private var requestedIcon: CompanionIconReference? { face == .icon ? icon : nil }
-    private struct LoadID: Hashable { var icon: CompanionIconReference?; var points: Int; var cachedOnly: Bool }
 
     var body: some View {
         let identity = CompanionIdentityColor.agentRGB(color)
@@ -174,36 +170,57 @@ struct CompanionIdentityFace: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Color(identity).opacity(CompanionAgentFace.emojiWashOpacity))
             case .icon:
-                if loadedIcon == icon, let image = loadedImage {
-                    Image(uiImage: image).resizable().scaledToFill()
-                } else {
-                    initials(CompanionAgentFace.initials(name), color: identity)
+                CompanionIconPicture(icon: icon, size: size, cachedOnly: cachedOnly) {
+                    CompanionIdentityInitials(text: CompanionAgentFace.initials(name), size: size, ground: identity)
                 }
             case .initials(let text):
-                initials(text, color: identity)
+                CompanionIdentityInitials(text: text, size: size, ground: identity)
             }
         }
         .frame(width: size, height: size)
         .clipShape(Circle())
-        .task(id: LoadID(icon: requestedIcon, points: Int(size.rounded(.up)), cachedOnly: cachedOnly)) {
-            let key = requestedIcon
+    }
+}
+
+/// An identity's saved picture at the drawn size, or `placeholder` until it has loaded and when it can't be read.
+private struct CompanionIconPicture<Placeholder: View>: View {
+    let icon: CompanionIconReference?
+    let size: CGFloat
+    var cachedOnly = false
+    @ViewBuilder let placeholder: Placeholder
+    @State private var loadedImage: UIImage?
+    @State private var loadedIcon: CompanionIconReference?
+    private struct LoadID: Hashable { let icon: CompanionIconReference?; let points: Int; let cachedOnly: Bool }
+
+    var body: some View {
+        Group {
+            if loadedIcon == icon, let loadedImage { Image(uiImage: loadedImage).resizable().scaledToFill() } else { placeholder }
+        }
+        .frame(width: size, height: size)
+        .task(id: LoadID(icon: icon, points: Int(size.rounded(.up)), cachedOnly: cachedOnly)) {
             loadedImage = nil; loadedIcon = nil
-            guard let key else { return }
+            guard let icon else { return }
             let result = if cachedOnly {
-                await CompanionIconStore.shared.cachedImage(for: key, points: Double(size))
+                await CompanionIconStore.shared.cachedImage(for: icon, points: Double(size))
             } else {
-                await CompanionIconStore.shared.image(for: key, points: Double(size))
+                await CompanionIconStore.shared.image(for: icon, points: Double(size))
             }
             guard !Task.isCancelled else { return }
-            loadedImage = result.map { UIImage(cgImage: $0.cgImage) }; loadedIcon = key
+            loadedImage = result.map { UIImage(cgImage: $0.cgImage) }; loadedIcon = icon
         }
     }
+}
 
-    private func initials(_ text: String, color: CompanionRGB) -> some View {
+/// Initials in black or white, whichever reads better on the identity's colour.
+private struct CompanionIdentityInitials: View {
+    let text: String
+    let size: CGFloat
+    let ground: CompanionRGB
+    var body: some View {
         Text(text).font(.system(size: size * 0.4, weight: .bold, design: .rounded))
-            .foregroundStyle(Color(color.contrast(with: .white) >= color.contrast(with: .black) ? .white : .black))
+            .foregroundStyle(Color(ground.contrast(with: .white) >= ground.contrast(with: .black) ? .white : .black))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(color))
+            .background(Color(ground))
     }
 }
 
@@ -214,25 +231,17 @@ private struct CompanionProjectIdentityFace: View {
     var emoji: String?
     var icon: CompanionIconReference?
     var size: CGFloat
-    @State private var loadedImage: UIImage?
-    @State private var loadedIcon: CompanionIconReference?
-    private struct LoadID: Hashable { var icon: CompanionIconReference?; var points: Int }
     @Environment(\.companionPalette) private var palette
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: size * 0.31, style: .continuous)
         let identity = CompanionIdentityColor.rgb(color)
-        Group {
-            if loadedIcon == icon, let image = loadedImage {
-                Image(uiImage: image).resizable().scaledToFill()
-            } else if let emoji, !emoji.isEmpty {
+        CompanionIconPicture(icon: icon, size: size) {
+            if let emoji, !emoji.isEmpty {
                 Text(emoji).font(.system(size: size * 0.6))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(identity.map { Color($0).opacity(0.22) } ?? Color(palette.tintSoft))
             } else if let identity {
-                Text(initials).font(.system(size: size * 0.4, weight: .bold, design: .rounded))
-                    .foregroundStyle(Color(identity.contrast(with: .white) >= identity.contrast(with: .black) ? .white : .black))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color(identity))
+                CompanionIdentityInitials(text: initials, size: size, ground: identity)
             } else {
                 Text(initials).font(.system(size: size * 0.4, weight: .bold, design: .rounded))
                     .foregroundStyle(Color(palette.tint))
@@ -240,16 +249,7 @@ private struct CompanionProjectIdentityFace: View {
                     .background(Color(palette.tintSoft))
             }
         }
-        .frame(width: size, height: size)
         .clipShape(shape)
-        .task(id: LoadID(icon: icon, points: Int(size.rounded(.up)))) {
-            let key = icon
-            loadedImage = nil; loadedIcon = nil
-            guard let key else { return }
-            let result = await CompanionIconStore.shared.image(for: key, points: Double(size))
-            guard !Task.isCancelled else { return }
-            loadedImage = result.map { UIImage(cgImage: $0.cgImage) }; loadedIcon = key
-        }
     }
     private var initials: String { String(name.filter(\.isLetter).prefix(2)).uppercased() }
 }
