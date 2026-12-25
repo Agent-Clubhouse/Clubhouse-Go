@@ -181,22 +181,21 @@ extension CompanionVoiceAttention {
     }
 
     @MainActor func resolve(on host: CompanionHost?) -> Resolution {
+        func nonEmpty(_ text: String) -> String? {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
         guard let host, host.id == hostID else {
             return .init(target: nil, helperPermission: nil, agentName: Self.fallbackAgentName)
         }
         if let agent = host.allAgents.first(where: { $0.id.agentID == agentID }) {
-            let name = agent.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-            return .init(target: agent.id, helperPermission: nil, agentName: name.isEmpty ? Self.fallbackAgentName : name)
+            return .init(target: agent.id, helperPermission: nil, agentName: nonEmpty(agent.displayName) ?? Self.fallbackAgentName)
         }
         if let permission = host.dispatcherHelperPermissions.first(where: { $0.agentID == agentID }) {
-            let label = permission.label.trimmingCharacters(in: .whitespacesAndNewlines)
-            return .init(target: nil, helperPermission: permission, agentName: label.isEmpty ? "Dispatcher helper" : label)
+            return .init(target: nil, helperPermission: permission, agentName: nonEmpty(permission.label) ?? "Dispatcher helper")
         }
-        if let request = host.helperRequests.first(where: { $0.helperID == agentID }) {
-            let helperName = request.helperName.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !helperName.isEmpty {
-                return .init(target: nil, helperPermission: nil, agentName: helperName)
-            }
+        if let request = host.helperRequests.first(where: { $0.helperID == agentID }), let helperName = nonEmpty(request.helperName) {
+            return .init(target: nil, helperPermission: nil, agentName: helperName)
         }
         return .init(target: nil, helperPermission: nil, agentName: Self.fallbackAgentName)
     }
@@ -319,11 +318,7 @@ protocol CompanionVoiceAudio: AnyObject {
     private var work: (@MainActor () -> Void)?
     init(_ work: @escaping @MainActor () -> Void) { self.work = work }
     nonisolated deinit {}
-    func run() {
-        let run = work
-        work = nil
-        run?()
-    }
+    func run() { let run = work; work = nil; run?() }
 }
 
 /// What the system call UI (CallKit on iOS) asks of the call, or reports about its audio session (#1040).
@@ -544,11 +539,9 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     /// `clock.sleeperCount == expectedClockSleeperCountForTesting` holds iff every active loop has finished
     /// handling its current tick and parked in `clock.sleep` (or exited cleanly).
     var expectedClockSleeperCountForTesting: Int {
-        let heartbeatCount = heartbeat != nil ? 1 : 0
-        let deadlineCount = connectDeadline != nil ? 1 : 0
-        let monitorCount = (drainDetector?.isMonitoringForTesting ?? false) ? 1 : 0
-        let pollCount = (drainDetector?.isPollingForTesting ?? false) ? 1 : 0
-        return heartbeatCount + deadlineCount + monitorCount + pollCount
+        (heartbeat != nil ? 1 : 0) + (connectDeadline != nil ? 1 : 0)
+            + (drainDetector?.isMonitoringForTesting == true ? 1 : 0)
+            + (drainDetector?.isPollingForTesting == true ? 1 : 0)
     }
     var hasActiveHeartbeatForTesting: Bool { heartbeat != nil }
     #endif
@@ -640,7 +633,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         case .disclosure, .ended, .failed:
             dismiss()
         case .connecting, .live, .reconnecting:
-            if let hostID, let sessionID { let broker = broker; Task { await broker.hangUp(hostID: hostID, sessionID: sessionID) } }
+            sendCurrentHangUp()
             finish(.ended(.hangup))
             dismiss()
         }
@@ -795,7 +788,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         if let id = event.sessionID, let sessionID, id != sessionID { return }
         switch event {
         case let .transcript(speaker, text, itemID, isFinal, eventSessionID):
-            appendTranscript(speaker: speaker, text: text, itemID: itemID, isFinal: isFinal)
+            transcript.append(speaker: speaker, text: text, itemID: itemID, isFinal: isFinal)
             if speaker == .voice {
                 drainDetector?.noteTranscriptDelta(sessionID: eventSessionID ?? sessionID)
             }
@@ -868,26 +861,33 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         route = audio.route
         let peer = newPeer()
         do {
-            let offer = try await peer.makeOffer(iceRestart: false)
-            guard current == attempt else { return }
-            let session = try await broker.start(hostID: hostID, .init(offerSDP: offer, clientSessionID: makeID(),
-                                                                       disclosureVersion: Self.disclosureVersion, resumeOf: nil, voiceID: callVoiceID))
-            guard current == attempt else {
-                // Superseded while the broker answered: don't leave an orphan session on the computer.
-                let broker = broker; Task { await broker.hangUp(hostID: hostID, sessionID: session.sessionID) }
-                return
-            }
-            sessionID = session.sessionID; expiresAt = session.expiresAt
-            callSessionIDs.append(session.sessionID)
-            startHeartbeat(hostID: hostID, sessionID: session.sessionID)
-            try await peer.accept(answerSDP: session.answerSDP)
-            guard current == attempt else { return }
-            pathMonitor.start()
-            armConnectDeadline(current)
+            try await establishSession(on: peer, hostID: hostID, attempt: current, resumeOf: nil, startPathMonitor: true)
         } catch {
             guard current == attempt else { return }
             fail(error, hostID: hostID)
         }
+    }
+
+    private func establishSession(on peer: any CompanionVoicePeer, hostID: String, attempt current: Int,
+                                  resumeOf: String?, startPathMonitor: Bool = false,
+                                  onStarted: @MainActor () -> Void = {}) async throws {
+        let offer = try await peer.makeOffer(iceRestart: false)
+        guard current == attempt else { return }
+        let session = try await broker.start(hostID: hostID, .init(offerSDP: offer, clientSessionID: makeID(),
+                                                                   disclosureVersion: Self.disclosureVersion, resumeOf: resumeOf, voiceID: callVoiceID))
+        guard current == attempt else {
+            // Superseded while the broker answered: don't leave an orphan session on the computer.
+            sendHangUp(hostID: hostID, sessionID: session.sessionID)
+            return
+        }
+        onStarted()
+        sessionID = session.sessionID; expiresAt = session.expiresAt
+        callSessionIDs.append(session.sessionID)
+        startHeartbeat(hostID: hostID, sessionID: session.sessionID)
+        try await peer.accept(answerSDP: session.answerSDP)
+        guard current == attempt else { return }
+        if startPathMonitor { pathMonitor.start() }
+        armConnectDeadline(current)
     }
 
     private func fail(_ error: Error, hostID: String) {
@@ -895,7 +895,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         if case .rateLimited(let seconds) = failure {
             rateLimitedUntil = clock.now().addingTimeInterval(TimeInterval(seconds))
         }
-        if let sessionID { let broker = broker; Task { await broker.hangUp(hostID: hostID, sessionID: sessionID) } }
+        if let sessionID { sendHangUp(hostID: hostID, sessionID: sessionID) }
         if failure == .disclosureRequired {
             // The computer wants a newer disclosure than this phone accepted: show it again, then start fresh.
             releaseMedia()
@@ -924,8 +924,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         guard owner == attempt else { return }
         switch state {
         case .connected:
-            connectDeadlineGeneration &+= 1
-            connectDeadline?.cancel(); connectDeadline = nil
+            cancelConnectDeadline()
             if phase == .connecting || phase == .reconnecting { phase = .live; outage = nil }
             if usesSystemCall { systemCall?.reportConnected() }
         case .disconnected, .failed:
@@ -952,13 +951,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
                 if let self, self.heartbeatGeneration == current { self.heartbeat = nil }
             }
             while !Task.isCancelled {
-                let sent: Bool
-                if let self {
-                    sent = await self.sendHeartbeat(hostID: hostID, sessionID: sessionID)
-                } else {
-                    sent = false
-                }
-                guard sent, !Task.isCancelled else { return }
+                guard await self?.sendHeartbeat(hostID: hostID, sessionID: sessionID) == true, !Task.isCancelled else { return }
                 do { try await clock.sleep(Self.heartbeatInterval) } catch { return }
             }
         }
@@ -980,10 +973,14 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         heartbeatSeq = 0
     }
 
-    private func armConnectDeadline(_ owner: Int) {
+    private func cancelConnectDeadline() {
         connectDeadlineGeneration &+= 1
+        connectDeadline?.cancel(); connectDeadline = nil
+    }
+
+    private func armConnectDeadline(_ owner: Int) {
+        cancelConnectDeadline()
         let current = connectDeadlineGeneration
-        connectDeadline?.cancel()
         let clock = clock
         connectDeadline = Task { [weak self] in
             defer {
@@ -1025,8 +1022,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         guard phase == .live, let hostID, let sessionID, let peer else { return }
         outage = .init(lostAt: clock.now())
         phase = .reconnecting
-        connectDeadlineGeneration &+= 1
-        connectDeadline?.cancel(); connectDeadline = nil
+        cancelConnectDeadline()
         // TODO(contract): currently PUT is once per outage, skipped for the rest of the call only after
         // renegotiate_unsupported; the adopted wording says once per call. Broker owner must reconcile.
         guard !reofferUnsupported else { await nextStep(after: nil); return }
@@ -1065,7 +1061,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         } else if !outage.freshUsed {
             await runStep(fresh: true)
         } else {
-            if let sessionID { let broker = broker; Task { await broker.hangUp(hostID: hostID, sessionID: sessionID) } }
+            if let sessionID { sendHangUp(hostID: hostID, sessionID: sessionID) }
             switch last {
             case nil, .network?, .unknown?, .sessionGone?, .resumeRefused?, .renegotiateUnsupported?, .audioUnavailable?:
                 finish(.ended(.lostConnection))
@@ -1084,28 +1080,16 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         drainDetector?.reset()
         let peer = newPeer()
         do {
-            let offer = try await peer.makeOffer(iceRestart: false)
-            guard current == attempt else { return }
-            let session = try await broker.start(hostID: hostID, .init(offerSDP: offer, clientSessionID: makeID(),
-                                                                       disclosureVersion: Self.disclosureVersion, resumeOf: previous, voiceID: callVoiceID))
-            guard current == attempt else {
-                let broker = broker; Task { await broker.hangUp(hostID: hostID, sessionID: session.sessionID) }
-                return
+            try await establishSession(on: peer, hostID: hostID, attempt: current, resumeOf: previous) {
+                if let previous {
+                    // The desktop ends the old session with `replaced`; that end is silent here.
+                    chainResumes += 1; replacedSessions.insert(previous)
+                } else {
+                    // A fresh chain: the old session wasn't resumed, so end it on the computer if it's still there.
+                    chainResumes = 0
+                    if let old = sessionID { replacedSessions.insert(old); sendHangUp(hostID: hostID, sessionID: old) }
+                }
             }
-            if let previous {
-                // The desktop ends the old session with `replaced`; that end is silent here.
-                chainResumes += 1; replacedSessions.insert(previous)
-            } else {
-                // A fresh chain: the old session wasn't resumed, so end it on the computer if it's still there.
-                chainResumes = 0
-                if let old = sessionID { replacedSessions.insert(old); let broker = broker; Task { await broker.hangUp(hostID: hostID, sessionID: old) } }
-            }
-            sessionID = session.sessionID; expiresAt = session.expiresAt
-            callSessionIDs.append(session.sessionID)
-            startHeartbeat(hostID: hostID, sessionID: session.sessionID)
-            try await peer.accept(answerSDP: session.answerSDP)
-            guard current == attempt else { return }
-            armConnectDeadline(current)
         } catch {
             guard current == attempt else { return }
             await stepFailed((error as? CompanionVoiceFailure) ?? .network, fresh: fresh)
@@ -1151,9 +1135,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         guard phase.holdsMicrophone else { return }
         switch event {
         case .interruptionBegan:
-            isInterrupted = true
-            drainDetector?.notePaused()
-            applyMicrophone()
+            pauseForInterruption()
         case .interruptionEnded(let shouldResume):
             if shouldResume { resumeAfterInterruption() }
         case let .routeChanged(newRoute, deviceRemoved):
@@ -1166,14 +1148,17 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
                 applyMicrophone()
             }
         case .reset:
-            if usesSystemCall {
-                // CallKit owns activation: reconfigure the category only, never setActive.
-                do { try audio.prepareForSystemCall() } catch { finish(.failed(.audioUnavailable)); return }
-            } else {
-                do { try audio.activate() } catch { finish(.failed(.audioUnavailable)); return }
-            }
+            // CallKit owns activation: reconfigure the category only, never setActive.
+            do { if usesSystemCall { try audio.prepareForSystemCall() } else { try audio.activate() } }
+            catch { finish(.failed(.audioUnavailable)); return }
             route = audio.route
         }
+    }
+
+    private func pauseForInterruption() {
+        isInterrupted = true
+        drainDetector?.notePaused()
+        applyMicrophone()
     }
 
     private func applyMicrophone() {
@@ -1215,12 +1200,8 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
             guard usesSystemCall, phase.holdsMicrophone else { return true }
             systemAudioActive = false
             audio.systemAudioDeactivated()
-            if !isOnHold {
-                // The system took the audio without holding the call: paused (mic off) until it gives it back.
-                isInterrupted = true
-                drainDetector?.notePaused()
-                applyMicrophone()
-            }
+            // The system took the audio without holding the call: paused (mic off) until it gives it back.
+            if !isOnHold { pauseForInterruption() }
             return true
         case .setMuted(let muted):
             guard usesSystemCall, phase.holdsMicrophone else { return false }
@@ -1235,9 +1216,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
             guard usesSystemCall, phase.holdsMicrophone else { return false }
             // Hold pauses the call (mic off; the system deactivates the audio); it never ends it.
             isOnHold = held
-            isInterrupted = held
-            if held { drainDetector?.notePaused() }
-            applyMicrophone()
+            if held { pauseForInterruption() } else { isInterrupted = false; applyMicrophone() }
             return true
         case .end:
             guard phase.holdsMicrophone else { return true }
@@ -1256,18 +1235,21 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         systemCall?.callEnded(outcome)
     }
 
-    // MARK: Transcript
+    // MARK: Ending
 
-    private func appendTranscript(speaker: CompanionVoiceSpeaker, text: String, itemID: String?, isFinal: Bool) {
-        transcript.append(speaker: speaker, text: text, itemID: itemID, isFinal: isFinal)
+    private func sendHangUp(hostID: String, sessionID: String) {
+        let broker = broker
+        Task { await broker.hangUp(hostID: hostID, sessionID: sessionID) }
     }
 
-    // MARK: Ending
+    private func sendCurrentHangUp() {
+        if let hostID, let sessionID { sendHangUp(hostID: hostID, sessionID: sessionID) }
+    }
 
     private func stopOnPhone() {
         switch phase {
         case .connecting, .live, .reconnecting:
-            if let hostID, let sessionID { let broker = broker; Task { await broker.hangUp(hostID: hostID, sessionID: sessionID) } }
+            sendCurrentHangUp()
             finish(.ended(.stoppedOnPhone))
         case .disclosure: dismiss()
         default: break
@@ -1297,8 +1279,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
 
     private func releaseMedia() {
         flushPendingRelease()
-        connectDeadlineGeneration &+= 1
-        connectDeadline?.cancel(); connectDeadline = nil
+        cancelConnectDeadline()
         drainDetector?.reset()
         stopHeartbeat()
         pathMonitor.stop()

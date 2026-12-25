@@ -177,10 +177,12 @@ import ClubhouseTransport
         isGroup ? participants.filter(\.status.isPresent).count : 1
     }
 
+    private var activeHostID: String? { primaryHostID ?? voice.hostID }
+
     /// Whether the call screen shows Add at all: group calls and voice on here, a call holding the mic, and a
     /// primary that answered a group capability this phone works with. Never with the toggle off.
     var showsAdd: Bool {
-        guard isEnabled(), voice.phase.holdsMicrophone, let host = primaryHostID ?? voice.hostID else { return false }
+        guard isEnabled(), voice.phase.holdsMicrophone, let host = activeHostID else { return false }
         return transport.capability(hostID: host)?.allowsAdd == true
     }
 
@@ -225,7 +227,7 @@ import ClubhouseTransport
 
     /// The call screen's Add: lists who could join, and who can't. Nothing is connected.
     func beginAdd() async {
-        guard canAdd, let host = primaryHostID ?? voice.hostID, let session = voice.sessionID else { return }
+        guard canAdd, let host = activeHostID, let session = voice.sessionID else { return }
         selectedHostID = nil
         sheet = .loading
         let current = generation
@@ -252,7 +254,7 @@ import ClubhouseTransport
     /// Asks the primary to list every destination and the cap for the person to confirm. Nothing is connected.
     func review() async {
         guard case .choose = sheet, let hostID = selectedHostID,
-              let host = primaryHostID ?? voice.hostID, let session = voice.sessionID else { return }
+              let host = activeHostID, let session = voice.sessionID else { return }
         sheet = .loading
         let current = generation
         do {
@@ -283,7 +285,7 @@ import ClubhouseTransport
         guard case .confirming(let shown) = sheet, shown == consent, pendingConsent == consent,
               consent.participants.allSatisfy(\.isDisclosed) else { return }
         pendingConsent = nil
-        guard isEnabled(), voice.phase == .live, let host = primaryHostID ?? voice.hostID, voice.sessionID != nil else {
+        guard isEnabled(), voice.phase == .live, let host = activeHostID, voice.sessionID != nil else {
             sheet = .failed(CompanionGroupCallError.notActive.message); return
         }
         sheet = .joining
@@ -426,7 +428,7 @@ import ClubhouseTransport
     /// The person barged in: the primary cancels the audible reply and frees the floor (no auto-advance).
     func interrupt() {
         guard isGroup, snapshot?.audibleID != nil else { return }
-        drainDetector?.cancel(); drainTurn = nil
+        cancelDrain()
         if let turn = floorTurn {
             let spoken = snapshot?.transcript.filter { $0.participantID == turn.legID }.map(\.id) ?? []
             interruptedTurn = (turn.key, Set(spoken))
@@ -449,10 +451,21 @@ import ClubhouseTransport
 
     /// End all: every leg's capture, playback and session stop, and the one call (and CallKit call) ends.
     func endAll() {
-        if isGroup, !endAllSent, let host = primaryHostID, let callID { endAllSent = true; sendNow(.endAll, host: host, callID: callID) }
+        sendEndAllIfNeeded()
         voice.end()
         // `voice.end()` releases the call, which tears the group down; a call already gone tears it down here.
         callReleased()
+    }
+
+    private func sendEndAllIfNeeded() {
+        guard isGroup, !endAllSent, let host = primaryHostID, let callID else { return }
+        endAllSent = true
+        sendNow(.endAll, host: host, callID: callID)
+    }
+
+    private func cancelDrain() {
+        drainDetector?.cancel()
+        drainTurn = nil
     }
 
     private func send(_ control: CompanionGroupCallControl) {
@@ -505,27 +518,20 @@ import ClubhouseTransport
         // A remote leg's replies are gated only here, at playback: whatever this push says, a leg it doesn't name
         // as audible goes silent on this same turn, before anything else (even if the push is placed later by a pull).
         if incoming.seq >= (snapshot?.seq ?? 0) { silenceAllBut(incoming.state == .active ? incoming.audibleID : nil) }
-        guard let current = snapshot else {
-            // The call's end is final even with no base to place it on: its reason counts, nothing is pulled.
-            if incoming.state == .ended { endedByPrimary(incoming.endReason ?? .stopped); return }
-            // No base to place a delta on: the full snapshot is authoritative.
-            if incoming.transcriptDelta { bound(by: incoming); Task { await pull() } } else { apply(incoming) }
-            return
+        if let current = snapshot, incoming.seq < current.seq { return }
+        let needsPull = snapshot.map { incoming.seq > $0.seq + 1 } ?? incoming.transcriptDelta
+        // The call's end is final even with no base or across a gap: its reason counts, nothing is pulled, and no
+        // end_all goes out (the primary already ended it).
+        if (snapshot == nil || needsPull), incoming.state == .ended {
+            endedByPrimary(incoming.endReason ?? .stopped); return
         }
-        if incoming.seq < current.seq { return }
-        if incoming.seq > current.seq + 1 {
-            // The call's end is final across a gap too: its reason, one release, and no end_all from the phone (the
-            // primary already ended it). A resync could only find the call gone and lose why.
-            if incoming.state == .ended { endedByPrimary(incoming.endReason ?? .stopped); return }
-            // Can't be placed: it still narrows the mic and playback now (and ends the added legs if it says ended).
-            bound(by: incoming)
-            Task { await pull() }
-            return
-        }
+        // Can't be placed yet: it still narrows the mic and playback now while a full snapshot is pulled.
+        if needsPull { bound(by: incoming); Task { await pull() }; return }
+        let hadBase = snapshot != nil
         // seq + 1 is a change; the same seq is a keepalive (empty delta, every other field complete).
-        apply(incoming.merged(onto: current))
+        apply(snapshot.map { incoming.merged(onto: $0) } ?? incoming)
         // A participant without the required `hearsMic` makes the snapshot invalid: its mic stays off; pull.
-        if incoming.participants.contains(where: { $0.hearsMic == nil }) { Task { await pull() } }
+        if hadBase, incoming.participants.contains(where: { $0.hearsMic == nil }) { Task { await pull() } }
     }
 
     /// `GET group/{callId}/snapshot`: replaces state. After a gap, a reconnect, a stale primary, or the first add.
@@ -676,7 +682,7 @@ import ClubhouseTransport
             interruptedTurn = nil
         }
         guard let turn = floorTurn else {
-            if drainTurn != nil { drainDetector?.cancel(); drainTurn = nil }
+            if drainTurn != nil { cancelDrain() }
             return
         }
         if drainedTurnKey == turn.key { return }
@@ -758,31 +764,18 @@ import ClubhouseTransport
         guard isGroup || !legs.isEmpty || sheet != nil || pendingConsent != nil || joiningPeer != nil || addInFlight else { return }
         // A call the phone dropped (CallKit End, failure, unpair): the primary ends the group too, never waiting on
         // a stuck control. The old queue is dropped; the next call starts a fresh one.
-        if isGroup, !endAllSent, let host = primaryHostID, let callID { endAllSent = true; sendNow(.endAll, host: host, callID: callID) }
+        sendEndAllIfNeeded()
         controlChain?.cancel(); controlChain = nil
         generation += 1
-        addInFlight = false
-        addAbandoned = false
+        addInFlight = false; addAbandoned = false
         for legID in Array(legs.keys) { releaseLeg(legID) }
         joiningPeer?.close(); joiningPeer = nil
         staleTask?.cancel(); staleTask = nil
-        drainDetector?.reset(); drainTurn = nil
-        floorTurn = nil
-        interruptedTurn = nil
-        drainedTurnKey = nil
-        pendingBound = nil
-        routesHeld = false
-        pendingConsent = nil
-        sheet = nil
-        selectedHostID = nil
-        snapshot = nil
-        callID = nil
-        primaryHostID = nil
-        isDegraded = false
-        legProblems = [:]
-        noticeAnchors = [:]
-        lineNumbers = [:]
-        abandonedLegIDs = []
+        drainDetector?.reset(); drainTurn = nil; floorTurn = nil; interruptedTurn = nil; drainedTurnKey = nil
+        pendingBound = nil; routesHeld = false
+        pendingConsent = nil; sheet = nil; selectedHostID = nil
+        snapshot = nil; callID = nil; primaryHostID = nil
+        isDegraded = false; legProblems = [:]; noticeAnchors = [:]; lineNumbers = [:]; abandonedLegIDs = []
         voice.setGroupTranscript(nil)
         endAllSent = false
     }
@@ -790,7 +783,7 @@ import ClubhouseTransport
     /// Closes one added leg's media. A leg is released at most once.
     private func releaseLeg(_ legID: String) {
         guard let media = legs.removeValue(forKey: legID) else { return }
-        if drainTurn?.legID == legID { drainDetector?.cancel(); drainTurn = nil }
+        if drainTurn?.legID == legID { cancelDrain() }
         media.peer.onStateChange = nil
         media.peer.setMicrophoneEnabled(false)
         media.peer.close()

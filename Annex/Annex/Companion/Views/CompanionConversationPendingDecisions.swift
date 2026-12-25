@@ -39,7 +39,7 @@ struct CompanionConversationPendingDecisions: View, Equatable {
         let _ = CompanionConversationBuildProbe.tracePendingDecisions ? Self._printChanges() : ()
         let _ = CompanionConversationBuildProbe.tracePendingDecisions ? print("PENDING_DECISIONS_TRACE where=pendingDecisions agent=\(target.agentID) maxH=\(maximumHeight) compact=\(compactHeight) naturalH=\(naturalRowsHeight) captionH=\(captionLineHeight) reviewOnly=\(reviewOnly)") : ()
         #endif
-        let queue = CompanionPendingDecision.pending(in: store.conversationDecisions(for: target).decisionItems)
+        let queue = pendingQueue
         // Keep the sheet host mounted when the final pending request leaves the queue.
         return VStack(spacing: 0) {
             if let decision = CompanionPendingDecision.selected(in: queue, id: selectedID),
@@ -96,7 +96,7 @@ struct CompanionConversationPendingDecisions: View, Equatable {
         .onChange(of: store.conversationDecisions(for: target).sessionID) { _, _ in resetPresentation() }
         .onChange(of: pendingIDs, initial: true) { _, new in
             if let added = store.takeDecisionAnnouncement(new, for: target),
-               let decision = CompanionPendingDecision.pending(in: store.conversationDecisions(for: target).decisionItems).first(where: { $0.id == added }) {
+               let decision = pendingQueue.first(where: { $0.id == added }) {
                 AccessibilityNotification.Announcement("\(isApproval(decision) ? "Approval" : "Question") needed: \(decision.summary). Review above the message box.").post()
             }
         }
@@ -129,33 +129,23 @@ struct CompanionConversationPendingDecisions: View, Equatable {
     @ViewBuilder private func reviewOnlyRow(_ decision: CompanionPendingDecision, presentation: CompanionDecisionPresentation, index: Int, queue: [CompanionPendingDecision]) -> some View {
         let count = queue.count
         let position = count > 1 ? ", \(index + 1) of \(count)" : ""
-        let subtitle = "\(index + 1) of \(count) waiting · \(decisionTool(decision))"
+        let subtitle = "\(index + 1) of \(count) waiting · \(decision.kindLabel)"
+        let approval = isApproval(decision)
         // Lead with the tinted control and a waiting dot, so the one-row card reads as a pending request, not an empty bar.
         HStack(spacing: 8) {
             if decision.isSubmitting {
                 ProgressView().frame(minWidth: 44, minHeight: 44).accessibilityLabel("Sending decision…")
-            } else if isApproval(decision) {
-                Button { openReview(decision, presentation: presentation) } label: {
-                    Image(systemName: "checklist").font(.system(size: 20, weight: .semibold))
-                }
-                .buttonStyle(DecisionActionStyle(primary: true))
-                .overlay(alignment: .topTrailing) { waitingDot }
-                .accessibilityLabel("Review approval: \(decision.summary)\(position)")
-                .accessibilityValue(subtitle)
-                .accessibilityHint("Opens the full request and decisions. Opening sends nothing.")
-                .accessibilityInputLabels(["Review"])
-                .accessibilityIdentifier("companion-review-approval")
             } else {
                 Button { openReview(decision, presentation: presentation) } label: {
-                    Image(systemName: "questionmark.bubble").font(.system(size: 20, weight: .semibold))
+                    Image(systemName: approval ? "checklist" : "questionmark.bubble").font(.system(size: 20, weight: .semibold))
                 }
                 .buttonStyle(DecisionActionStyle(primary: true))
                 .overlay(alignment: .topTrailing) { waitingDot }
-                .accessibilityLabel("Answer question: \(decision.summary)\(position)")
+                .accessibilityLabel("\(approval ? "Review approval" : "Answer question"): \(decision.summary)\(position)")
                 .accessibilityValue(subtitle)
-                .accessibilityHint("Opens the full question. Opening sends nothing.")
-                .accessibilityInputLabels(["Answer"])
-                .accessibilityIdentifier("companion-decision-answer")
+                .accessibilityHint(approval ? "Opens the full request and decisions. Opening sends nothing." : "Opens the full question. Opening sends nothing.")
+                .accessibilityInputLabels([approval ? "Review" : "Answer"])
+                .accessibilityIdentifier(approval ? "companion-review-approval" : "companion-decision-answer")
             }
             Spacer(minLength: 0)
         }
@@ -168,10 +158,6 @@ struct CompanionConversationPendingDecisions: View, Equatable {
             // Inside the control's own bounds, so the one-row card keeps its measured 46pt and nothing pokes past the footer.
             .offset(x: -4, y: 4)
             .accessibilityHidden(true).allowsHitTesting(false)
-    }
-
-    private func decisionTool(_ decision: CompanionPendingDecision) -> String {
-        decision.kindLabel
     }
 
     private func identity(_ decision: CompanionPendingDecision, presentation: CompanionDecisionPresentation, index: Int, queue: [CompanionPendingDecision]) -> some View {
@@ -230,11 +216,7 @@ struct CompanionConversationPendingDecisions: View, Equatable {
                 .buttonStyle(DecisionActionStyle(primary: true))
                 .disabled(!canRespond(.approve) || !store.canApprove(approval, target: target))
         } else {
-            Button("Review") { openReview(decision, presentation: presentation) }
-                .buttonStyle(DecisionActionStyle(primary: false))
-                .accessibilityLabel("Review approval: \(decision.summary)")
-                .accessibilityHint("Opens the full request and decisions. Opening sends nothing.")
-                .accessibilityIdentifier("companion-review-approval")
+            reviewButton(decision, presentation: presentation, index: 0, count: 1)
         }
     }
 
@@ -272,7 +254,7 @@ struct CompanionConversationPendingDecisions: View, Equatable {
         review = .init(target: target, approvalID: requestID, presentation: presentation)
     }
     private func select(_ direction: Int, queue: [CompanionPendingDecision], index: Int) {
-        let currentQueue = CompanionPendingDecision.pending(in: store.conversationDecisions(for: target).decisionItems)
+        let currentQueue = pendingQueue
         guard currentQueue == queue,
               CompanionPendingDecision.selected(in: currentQueue, id: selectedID)?.id == queue[index].id else { return }
         selectedID = currentQueue[max(0, min(currentQueue.count - 1, index + direction))].id
@@ -285,9 +267,10 @@ struct CompanionConversationPendingDecisions: View, Equatable {
         })
     }
 
-    private var pendingIDs: [String] {
-        CompanionPendingDecision.pending(in: store.conversationDecisions(for: target).decisionItems).map(\.id)
+    private var pendingQueue: [CompanionPendingDecision] {
+        CompanionPendingDecision.pending(in: store.conversationDecisions(for: target).decisionItems)
     }
+    private var pendingIDs: [String] { pendingQueue.map(\.id) }
     private var isCompactPresentation: Bool {
         hasCompactRoom || dynamicTypeSize.isAccessibilitySize
     }
@@ -333,17 +316,11 @@ struct CompanionConversationPendingDecisions: View, Equatable {
     /// excludes the keyboard, so a request arriving while someone types is measured the same way. Expand only once a
     /// further caption line of room is free: the ticking activity line above the composer must not flip the tray.
     private func updateReviewOnly() {
-        guard measuresNaturalRows else {
-            if reviewOnly { reviewOnly = false }
-            return
-        }
+        guard measuresNaturalRows else { if reviewOnly { reviewOnly = false }; return }
         guard naturalRowsHeight > 0 else { return }
         let needed = naturalRowsHeight + 2
-        if needed > maximumHeight {
-            if !reviewOnly { reviewOnly = true }
-        } else if needed <= maximumHeight - captionLineHeight {
-            if reviewOnly { reviewOnly = false }
-        }
+        if needed > maximumHeight { if !reviewOnly { reviewOnly = true } }
+        else if needed <= maximumHeight - captionLineHeight { if reviewOnly { reviewOnly = false } }
     }
     private var usesSingleRow: Bool {
         verticalSizeClass == .compact || (isCompactPresentation && !dynamicTypeSize.isAccessibilitySize)

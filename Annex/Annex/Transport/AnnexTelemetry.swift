@@ -169,11 +169,10 @@ nonisolated final class AnnexSpanBuffer: @unchecked Sendable {
                 return (event.rawValue, offset.isFinite ? min(durationMs, max(0, offset)) : 0)
             }
             let numbers = input.measurements.filter { key, value in
-                AnnexDiagnosticNumber.allKeys.contains { $0.rawValue == key } && value.isFinite
+                AnnexDiagnosticNumber(rawValue: key) != nil && value.isFinite
             }.mapValues { min(1_000_000_000, max(0, $0)) }
             let identifiers = input.identifiers.filter { key, value in
-                AnnexDiagnosticIdentifier.allCases.contains { $0.rawValue == key }
-                    && AnnexTelemetryHandshake.canonicalUUID(value) != nil
+                AnnexDiagnosticIdentifier(rawValue: key) != nil && AnnexTelemetryHandshake.canonicalUUID(value) != nil
             }
             let record = AnnexDiagnosticRecord(serviceName: "clubhouse-go", serviceInstanceID: instanceID.uuidString.lowercased(),
                 identifiers: identifiers, traceID: input.traceID, id: input.id, parentID: input.parentID,
@@ -187,18 +186,6 @@ nonisolated final class AnnexSpanBuffer: @unchecked Sendable {
         // Outside the lock: observers may record into other telemetry.
         if let (record, recipients) = delivery { recipients.forEach { $0(record) } }
     }
-}
-nonisolated private extension AnnexDiagnosticNumber {
-    static let allKeys: [Self] = {
-        var keys: [Self] = [.cacheBytes, .durationMs, .statusCode, .requestBytes, .responseBytes, .firstTokenMs, .interChunkMs,
-            .maxInterChunkMs, .chunks, .bytes, .attempt, .backoffMs, .discoveredCount, .dnsMs, .connectMs, .tlsMs, .firstByteMs,
-            .dnsCompleted, .connectCompleted, .tlsCompleted, .requestSent, .responseStarted, .connectionReused,
-            .snapshotBytes, .webSocketMessageLimitBytes, .transportFrameLimitBytes]
-        #if DEBUG
-        keys += [.webSocketCloseCode, .webSocketTaskState]
-        #endif
-        return keys
-    }()
 }
 nonisolated public final class AnnexDiagnosticSpan: @unchecked Sendable {
     fileprivate let context: AnnexTraceContext?
@@ -290,8 +277,7 @@ nonisolated public final class AnnexTelemetry: @unchecked Sendable {
         self.wallClock = wallClock; summaryWindowStart = wallClock()
         let instanceID = AnnexTelemetryHandshake.canonicalUUID(instanceID.uuidString.lowercased()) == nil ? UUID() : instanceID
         self.clock = clock; self.instanceID = instanceID
-        let exporter = AnnexSpanBuffer(capacity: capacity, instanceID: instanceID); self.exporter = exporter
-
+        exporter = AnnexSpanBuffer(capacity: capacity, instanceID: instanceID)
     }
     private static func randomHex(bytes: Int) -> String {
         var generator = SystemRandomNumberGenerator()
@@ -349,15 +335,12 @@ nonisolated public final class AnnexTelemetry: @unchecked Sendable {
                 exporter.drop(); return AnnexDiagnosticSpan(context: nil, generation: nil, clock: clock)
             }
             // An explicit child of pre-clear/disabled work must not reappear in a new capture.
-            if let parent, parent.generation != generation {
+            guard parent == nil || parent?.generation == generation else {
                 return AnnexDiagnosticSpan(context: nil, generation: nil, clock: clock)
             }
             let inherited = remoteParent ?? parent?.context
-            let traceID = inherited?.traceID ?? Self.randomHex(bytes: 16)
-            let spanID = Self.randomHex(bytes: 8)
             // AlwaysOn sampling previously sampled even a remote unsampled parent.
-            let flags = "01"
-            let context = AnnexTraceContext(traceparent: "00-\(traceID)-\(spanID)-\(flags)")
+            let context = AnnexTraceContext(traceparent: "00-\(inherited?.traceID ?? Self.randomHex(bytes: 16))-\(Self.randomHex(bytes: 8))-01")
             let result = AnnexDiagnosticSpan(context: context, parentID: inherited?.spanID, operation: operation,
                 startedAt: startedAt, buffer: exporter, generation: generation, clock: clock, wallClock: wallClock)
             active.append(result); return result

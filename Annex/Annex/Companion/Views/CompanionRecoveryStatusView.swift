@@ -192,15 +192,10 @@ struct CompanionDesktopConnectionBanner: View {
                                                      isInProgress: notice.isInProgress,
                                                      titleIdentifier: "\(identifierPrefix)-connection-title") {
                         if !notice.retryHostIDs.isEmpty {
-                            #if DEBUG
-                            observedRetryButton(notice)
-                            #else
-                            Button("Retry") { retry(notice.retryHostIDs) }
-                                .buttonStyle(CompanionBannerActionButtonStyle())
+                            retryButton(notice.retryHostIDs)
                                 .disabled(retryDisabled(notice.retryHostIDs))
                                 .accessibilityLabel(notice.retryLabel)
                                 .accessibilityIdentifier(notice.retryHostIDs.count == 1 ? "\(identifierPrefix)-retry-\(notice.retryHostIDs[0])" : "\(identifierPrefix)-retry-all")
-                            #endif
                         }
                     }
                 }
@@ -219,31 +214,26 @@ struct CompanionDesktopConnectionBanner: View {
         }
     }
 
-    #if DEBUG
     /// A separate opaque result keeps the DEBUG observation chain out of the banner's result builder.
     /// Disabled remains outside the probe so it observes the same inherited environment as the button.
-    private func observedRetryButton(_ notice: CompanionConnectionNotice) -> some View {
-        geometryRetryButton(notice.retryHostIDs)
-            .modifier(CompanionRetryEnabledProbe(report: geometrySeam?.retryEnabled))
-            .opacity(geometrySeam?.hidesRetry == true ? 0 : 1)
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { geometrySeam?.retryFrame?($0) }
-            .disabled(retryDisabled(notice.retryHostIDs))
-            .accessibilityLabel(notice.retryLabel)
-            .accessibilityIdentifier(notice.retryHostIDs.count == 1 ? "\(identifierPrefix)-retry-\(notice.retryHostIDs[0])" : "\(identifierPrefix)-retry-all")
-    }
-
-    @ViewBuilder private func geometryRetryButton(_ hostIDs: [String]) -> some View {
-        if geometrySeam?.usesBorderedBaseline == true {
-            // Exact original fee5cd21 label/style; shared routing, disabled, AX and frame modifiers stay above.
-            Button { retry(hostIDs) } label: {
-                Text("Retry").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+    @ViewBuilder private func retryButton(_ hostIDs: [String]) -> some View {
+        #if DEBUG
+        Group {
+            if geometrySeam?.usesBorderedBaseline == true {
+                // Exact original fee5cd21 label/style; shared routing, disabled, AX and frame modifiers stay above.
+                Button { retry(hostIDs) } label: { Text("Retry").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
+                    .buttonStyle(.bordered).buttonBorderShape(.capsule)
+            } else {
+                Button("Retry") { retry(hostIDs) }.buttonStyle(CompanionBannerActionButtonStyle())
             }
-            .buttonStyle(.bordered).buttonBorderShape(.capsule)
-        } else {
-            Button("Retry") { retry(hostIDs) }.buttonStyle(CompanionBannerActionButtonStyle())
         }
+        .modifier(CompanionRetryEnabledProbe(report: geometrySeam?.retryEnabled))
+        .opacity(geometrySeam?.hidesRetry == true ? 0 : 1)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { geometrySeam?.retryFrame?($0) }
+        #else
+        Button("Retry") { retry(hostIDs) }.buttonStyle(CompanionBannerActionButtonStyle())
+        #endif
     }
-    #endif
 
     private func retryDisabled(_ hostIDs: [String]) -> Bool {
         hostIDs.allSatisfy { retryAttempts[$0] != nil }

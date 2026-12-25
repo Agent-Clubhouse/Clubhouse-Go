@@ -140,31 +140,17 @@ nonisolated enum CompanionActionOutcome: Equatable, Sendable {
     case running, done, failed, cancelled, skipped, throttled, expired, uncertain
     case unknown(String)
 
+    private static let known: [(wire: String, outcome: Self)] = [
+        ("running", .running), ("done", .done), ("failed", .failed), ("cancelled", .cancelled),
+        ("skipped", .skipped), ("throttled", .throttled), ("expired", .expired), ("uncertain", .uncertain)
+    ]
+
     init(_ raw: String?) {
-        self = switch raw {
-        case "running": .running
-        case "done": .done
-        case "failed": .failed
-        case "cancelled": .cancelled
-        case "skipped": .skipped
-        case "throttled": .throttled
-        case "expired": .expired
-        case "uncertain": .uncertain
-        default: .unknown(raw ?? "")
-        }
+        self = raw.flatMap { r in Self.known.first { $0.wire == r }?.outcome } ?? .unknown(raw ?? "")
     }
     var label: String {
-        switch self {
-        case .running: "Running"
-        case .done: "Done"
-        case .failed: "Failed"
-        case .cancelled: "Cancelled"
-        case .skipped: "Skipped"
-        case .throttled: "Throttled"
-        case .expired: "Expired"
-        case .uncertain: "Uncertain"
-        case .unknown(let raw): CompanionRemoteCopy.label(forUnknown: raw)
-        }
+        if case .unknown(let raw) = self { return CompanionRemoteCopy.label(forUnknown: raw) }
+        return Self.known.first { $0.outcome == self }!.wire.capitalized
     }
     var tone: CompanionRemoteTone {
         switch self {
@@ -209,21 +195,17 @@ nonisolated enum CompanionImportPhase: Equatable, Sendable {
     case completed, partial, cancelled, interrupted, failed
     case unknown(String)
 
+    private static let definitions: [(wire: String, phase: Self, label: String)] = [
+        ("reserved", .reserved, "Waiting to start"), ("initializing", .initializing, "Preparing"),
+        ("fetching", .fetching, "Downloading"), ("checking_out", .checkingOut, "Checking out"),
+        ("cloned", .cloned, "Cloned"), ("registering", .registering, "Adding project"),
+        ("completed", .completed, "Completed"), ("partial", .partial, "Partly completed"),
+        ("cancelled", .cancelled, "Cancelled"), ("interrupted", .interrupted, "Interrupted"),
+        ("failed", .failed, "Failed")
+    ]
+
     init(_ raw: String?) {
-        self = switch raw {
-        case "reserved": .reserved
-        case "initializing": .initializing
-        case "fetching": .fetching
-        case "checking_out": .checkingOut
-        case "cloned": .cloned
-        case "registering": .registering
-        case "completed": .completed
-        case "partial": .partial
-        case "cancelled": .cancelled
-        case "interrupted": .interrupted
-        case "failed": .failed
-        default: .unknown(raw ?? "")
-        }
+        self = raw.flatMap { r in Self.definitions.first { $0.wire == r }?.phase } ?? .unknown(raw ?? "")
     }
     /// An unknown phase never counts as running: it would show progress nobody can vouch for.
     var isRunning: Bool {
@@ -233,20 +215,8 @@ nonisolated enum CompanionImportPhase: Equatable, Sendable {
         }
     }
     var label: String {
-        switch self {
-        case .reserved: "Waiting to start"
-        case .initializing: "Preparing"
-        case .fetching: "Downloading"
-        case .checkingOut: "Checking out"
-        case .cloned: "Cloned"
-        case .registering: "Adding project"
-        case .completed: "Completed"
-        case .partial: "Partly completed"
-        case .cancelled: "Cancelled"
-        case .interrupted: "Interrupted"
-        case .failed: "Failed"
-        case .unknown(let raw): CompanionRemoteCopy.label(forUnknown: raw)
-        }
+        if case .unknown(let raw) = self { return CompanionRemoteCopy.label(forUnknown: raw) }
+        return Self.definitions.first { $0.phase == self }!.label
     }
     var tone: CompanionRemoteTone {
         switch self {
