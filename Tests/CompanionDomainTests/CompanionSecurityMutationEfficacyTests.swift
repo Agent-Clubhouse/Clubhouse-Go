@@ -1,3 +1,4 @@
+import AnnexTestSupport
 import Foundation
 import Testing
 @testable import ClubhouseTransport
