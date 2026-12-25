@@ -197,7 +197,8 @@ import ClubhouseTransport
     /// saved routes are tried again on the current network.
     private var retrySavedRoutes: Set<String> = []
     private var nextRediscovery: [String: Date] = [:]
-    private var syncingNetworkRegistrations = false
+    private var networkRegistrationSyncTask: Task<Void, Never>?
+    private var networkRegistrationSyncRequested = false
     private var reapplyingDeferredNetworkSync = false
     private var deferredNetworkReapplyRequested = false
     private let isProtectedDataAvailable: @MainActor () -> Bool
@@ -538,36 +539,54 @@ import ClubhouseTransport
             restoreError = CompanionLiveService.readableError(error)
         }
     }
-    private func syncNetworkRegistrations() async {
-        guard !syncingNetworkRegistrations else { return }
-        syncingNetworkRegistrations = true
-        defer { syncingNetworkRegistrations = false }
-        // Re-read after every pass: another membership callback or re-pair may
-        // replace a registration while service.register is suspended.
-        while true {
-            // Captured before the registry is read: a re-pair while this pass suspends makes its reads stale.
-            let snapshot = service.pairingSnapshot()
-            let registrations = await registry.all()
-            let current = Set(registrations.map { $0.host.hostID })
-            let removed = service.registeredHostIDs.subtracting(current)
-            // A host being paired is installed by its pairing (or by the re-sync when that pairing ends).
-            let changed = registrations.filter { !service.hasRegistration($0) && !service.isPairing(hostID: $0.host.hostID) }
-            guard !removed.isEmpty || !changed.isEmpty else { return }
-            for id in removed {
-                voice.hostRemoved(id)
-                service.remove(hostID: id)
-                voiceAvailability.removed(hostID: id)
-                restoredHostIDs?.remove(id)
-                sessionHosts.remove(id)
-                if store.selection?.hostID == id { store.selection = nil }
+    /// The optional barrier is call-scoped for deterministic sync-race tests; production
+    /// always passes nil and never stores an injected callback.
+    func syncNetworkRegistrations(afterRead: (@MainActor @Sendable () async -> Void)? = nil) async {
+        networkRegistrationSyncRequested = true
+        if let task = networkRegistrationSyncTask {
+            await task.value
+            return
+        }
+        let task = Task { @MainActor [weak self] in
+            defer {
+                self?.networkRegistrationSyncTask = nil
+                self?.networkRegistrationSyncRequested = false
             }
-            for registration in changed {
-                restoredHostIDs?.insert(registration.host.hostID)
-                // Rebinding the sender cancels its old event/refresh task. The
-                // replacement must connect outside that cancelled caller task.
-                await Task { [service] in await service.register(registration, observedBefore: snapshot) }.value
+            // Re-read after every pass with changes or a concurrent request: another membership
+            // callback or re-pair may replace a registration while registry.all() or service.register suspends.
+            while let runtime = self {
+                // Reset before reading so any request arriving while this pass suspends forces another pass.
+                runtime.networkRegistrationSyncRequested = false
+                // Captured before the registry is read: a re-pair while this pass suspends makes its reads stale.
+                let snapshot = runtime.service.pairingSnapshot()
+                let registrations = await runtime.registry.all()
+                await afterRead?()
+                let current = Set(registrations.map { $0.host.hostID })
+                let removed = runtime.service.registeredHostIDs.subtracting(current)
+                // A host being paired is installed by its pairing (or by the re-sync when that pairing ends).
+                let changed = registrations.filter { !runtime.service.hasRegistration($0) && !runtime.service.isPairing(hostID: $0.host.hostID) }
+                if removed.isEmpty && changed.isEmpty {
+                    if runtime.networkRegistrationSyncRequested { continue }
+                    return
+                }
+                for id in removed {
+                    runtime.voice.hostRemoved(id)
+                    runtime.service.remove(hostID: id)
+                    runtime.voiceAvailability.removed(hostID: id)
+                    runtime.restoredHostIDs?.remove(id)
+                    runtime.sessionHosts.remove(id)
+                    if runtime.store.selection?.hostID == id { runtime.store.selection = nil }
+                }
+                for registration in changed {
+                    runtime.restoredHostIDs?.insert(registration.host.hostID)
+                    // Rebinding the sender cancels its old event/refresh task. The
+                    // replacement must connect outside that cancelled caller task.
+                    await Task { [service = runtime.service] in await service.register(registration, observedBefore: snapshot) }.value
+                }
             }
         }
+        networkRegistrationSyncTask = task
+        await task.value
     }
     /// The desktop at the first of its saved routes that answers with its pinned certificate, so away from home it
     /// moves to Tailscale instead of waiting out the home address. `shouldMove` is asked once a better route has
