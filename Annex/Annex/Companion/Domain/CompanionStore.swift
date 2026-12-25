@@ -150,7 +150,7 @@ import Observation
         }
     }
     @ObservationIgnored private var conversationStates: [CompanionTarget: CompanionConversationState] = [:]
-    @ObservationIgnored private var narrowConversationUpdate: (target: CompanionTarget, update: CompanionConversationState.NarrowUpdate)?
+    @ObservationIgnored private var narrowConversationUpdate: (target: CompanionTarget, update: CompanionConversationState.NarrowUpdate, previousMessage: (index: Int, message: CompanionMessage)?)?
 
     func conversationState(for target: CompanionTarget) -> CompanionConversationState {
         if let state = conversationStates[target] { return state }
@@ -166,8 +166,9 @@ import Observation
 
     private func synchronizeConversationState(for target: CompanionTarget) {
         CompanionStreamWork.record?(.conversationSync)
+        let narrow = target == narrowConversationUpdate?.target ? narrowConversationUpdate : nil
         conversationStates[target]?.replace(with: conversations[target],
-            update: target == narrowConversationUpdate?.target ? narrowConversationUpdate?.update : nil)
+            update: narrow?.update, previousMessage: narrow?.previousMessage)
     }
     /// Home needs only decision values, not transcript text/sequence revisions. Update this
     /// projection at decision replacement/upsert/removal boundaries, never for stream chunks.
@@ -521,8 +522,14 @@ import Observation
         let expansion = CompanionTranscriptExpansion(); transcriptExpansions[key] = expansion; return expansion
     }
 
-    func conversation(for target: CompanionTarget) -> CompanionConversation { conversationState(for: target).snapshot }
-    func transcriptConversation(for target: CompanionTarget) -> CompanionConversation { conversationState(for: target).transcriptSnapshot }
+    func conversation(for target: CompanionTarget) -> CompanionConversation {
+        conversationState(for: target).observeSnapshot()
+        return conversations[target] ?? .init()
+    }
+    func transcriptConversation(for target: CompanionTarget) -> CompanionConversation {
+        conversationState(for: target).observeTranscriptSnapshot()
+        return conversations[target] ?? .init()
+    }
     func liveConversationRevision(for target: CompanionTarget) -> UInt64 { conversationState(for: target).liveRevision }
     func canOperate(_ target: CompanionTarget) -> Bool {
         !isShutDown && !dispatcherRecoveryUnknown.contains(target) && !hasPendingExecutionPolicyUpdate(target) && settingsMutationOwners[target] == nil && !sleepRequests.contains(target) && !hasPendingProviderAction(target) && hostMetadata(for: target)?.connection.canOperate == true && !conversationDecisions(for: target).requiresResync && !conversationDecisions(for: target).isLoading
@@ -2877,8 +2884,10 @@ import Observation
         #endif
         guard !isShutDown else { return }
         switch event {
-        case .textDelta(let target, let id, _, _, _): narrowConversationUpdate = (target, .delta(id))
-        case .streamFinished(let target, let id, _, _): narrowConversationUpdate = (target, .finished(id))
+        case .textDelta(let target, let id, _, _, _):
+            narrowConversationUpdate = (target, .delta(id), conversations[target]?.lastMessageEntry(withID: id))
+        case .streamFinished(let target, let id, _, _):
+            narrowConversationUpdate = (target, .finished(id), nil)
         default: break
         }
         defer { narrowConversationUpdate = nil }
@@ -3317,15 +3326,16 @@ import Observation
         // avoiding a full-array copy and scans of unrelated history for every chunk.
         if case .message(let message) = incoming, message.role == .assistant {
             // Replacing or appending an assistant message leaves the activity line and decisions as they were.
-            if conversation(for: target).lastRole(ofMessage: message.id).map({ $0 == .assistant }) != false {
-                narrowConversationUpdate = (target, .reply(message.id, streaming: message.isStreaming))
+            if conversations[target]?.lastRole(ofMessage: message.id).map({ $0 == .assistant }) != false {
+                narrowConversationUpdate = (target, .reply(message.id, streaming: message.isStreaming),
+                                            conversations[target]?.lastMessageEntry(withID: message.id))
             }
             conversations[target, default: .init()].upsertAssistant(message)
             narrowConversationUpdate = nil
             return
         }
         if case .tool(let tool) = incoming {
-            narrowConversationUpdate = (target, .tool(tool))
+            narrowConversationUpdate = (target, .tool(tool), nil)
             conversations[target, default: .init()].upsertTool(tool)
             narrowConversationUpdate = nil
             return

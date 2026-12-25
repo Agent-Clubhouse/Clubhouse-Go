@@ -115,7 +115,34 @@ nonisolated struct CompanionConversations: Sendable {
 @MainActor @Observable final class CompanionConversationState {
     // Value snapshots only; reviewed in docs/isolated-deinit.md.
     nonisolated deinit {}
-    @ObservationIgnored private var value: CompanionConversation?
+    private struct SnapshotMeta {
+        let itemsRevision: UUID
+        let historyRevision: UUID
+        let isLoading: Bool
+        let isLoaded: Bool
+        let error: String?
+        let hasEarlierMessages: Bool
+        let lastSequence: Int?
+        let requiresResync: Bool
+        let sessionID: String?
+        let itemCount: Int
+
+        init(_ conversation: CompanionConversation) {
+            itemsRevision = conversation.itemsRevision
+            historyRevision = conversation.historyRevision
+            isLoading = conversation.isLoading
+            isLoaded = conversation.isLoaded
+            error = conversation.error
+            hasEarlierMessages = conversation.hasEarlierMessages
+            lastSequence = conversation.lastSequence
+            requiresResync = conversation.requiresResync
+            sessionID = conversation.sessionID
+            itemCount = conversation.items.count
+        }
+    }
+    /// Scalar metadata only (never retaining `CompanionConversation.items`) so in-place streaming mutations on
+    /// `CompanionStore.conversations` stay uniquely referenced and avoid O(N) Array copy-on-write per chunk.
+    @ObservationIgnored private var meta: SnapshotMeta?
     private var revision: UInt64 = 0
     /// Bumps on structural transcript changes (appends, finish/start streaming, tools, approvals, loads),
     /// staying quiet across in-place streaming text deltas so the transcript waits for the single
@@ -143,7 +170,7 @@ nonisolated struct CompanionConversations: Sendable {
     enum NarrowUpdate { case delta(String), finished(String), reply(String, streaming: Bool), tool(CompanionTool) }
 
     init(_ value: CompanionConversation?) {
-        self.value = value
+        self.meta = value.map(SnapshotMeta.init)
         let initialChrome = CompanionConversationChrome(value ?? .init())
         chrome = initialChrome
         decisionState = .init(sessionID: initialChrome.sessionID, isLoading: initialChrome.isLoading,
@@ -177,43 +204,41 @@ nonisolated struct CompanionConversations: Sendable {
         }
     }
 
-    var snapshot: CompanionConversation { _ = revision; return value ?? .init() }
     var liveRevision: UInt64 { revision }
-    var transcriptSnapshot: CompanionConversation {
-        _ = structuralRevision
-        return value ?? .init()
-    }
+    func observeSnapshot() { _ = revision }
+    func observeTranscriptSnapshot() { _ = structuralRevision }
 
-    func replace(with next: CompanionConversation?, update: NarrowUpdate?) {
-        if value == nil, next == nil { return }
-        if let value, let next, value.itemsRevision == next.itemsRevision,
-           value.historyRevision == next.historyRevision, value.isLoading == next.isLoading,
-           value.isLoaded == next.isLoaded, value.error == next.error,
-           value.hasEarlierMessages == next.hasEarlierMessages, value.lastSequence == next.lastSequence,
-           value.requiresResync == next.requiresResync, value.sessionID == next.sessionID { return }
+    func replace(with next: CompanionConversation?, update: NarrowUpdate?,
+                 previousMessage: (index: Int, message: CompanionMessage)? = nil) {
+        if meta == nil, next == nil { return }
+        if let meta, let next, meta.itemsRevision == next.itemsRevision,
+           meta.historyRevision == next.historyRevision, meta.isLoading == next.isLoading,
+           meta.isLoaded == next.isLoaded, meta.error == next.error,
+           meta.hasEarlierMessages == next.hasEarlierMessages, meta.lastSequence == next.lastSequence,
+           meta.requiresResync == next.requiresResync, meta.sessionID == next.sessionID { return }
         var nextChrome: CompanionConversationChrome
         var nextLatest = latestMessageAt
-        let itemsUnchanged = value != nil && next != nil && value?.itemsRevision == next?.itemsRevision
+        let itemsUnchanged = meta != nil && next != nil && meta?.itemsRevision == next?.itemsRevision
         if itemsUnchanged, let next {
             // Sequence, load and error writes leave the history alone.
             nextChrome = .init(next, preservingItems: chrome)
-        } else if let value, let next, let update, update.isMessageOnly, !chrome.hasDuplicateMessageIDs,
-                  next.items.count == value.items.count || (next.items.count == value.items.count + 1 && update.canAppend) {
+        } else if let meta, let next, let update, update.isMessageOnly, !chrome.hasDuplicateMessageIDs,
+                  next.items.count == meta.itemCount || (next.items.count == meta.itemCount + 1 && update.canAppend) {
             // A first delta that inserts a new row falls through, so the full projection reads it.
-            let appended = next.items.count != value.items.count
+            let appended = next.items.count != meta.itemCount
             nextChrome = .init(next, preservingItems: chrome)
             switch update {
             case .delta(let id) where nextChrome.assistantStreams[id] == false: nextChrome.assistantStreams[id] = true
             case .finished(let id) where nextChrome.assistantStreams[id] == true: nextChrome.assistantStreams[id] = false
             case .reply(let id, let streaming):
                 if appended { nextChrome.latestAssistantID = id }
-                if case .message(let message)? = next.items.last(where: { if case .message(let message) = $0 { message.id == id } else { false } }) {
+                if let message = next.lastMessage(withID: id) {
                     nextLatest = [nextLatest, message.timestamp].compactMap { $0 }.max()
                 }
                 if nextChrome.assistantStreams[id] != streaming { nextChrome.assistantStreams[id] = streaming }
             default: break
             }
-        } else if case .tool? = update, value != nil, let next {
+        } else if case .tool? = update, meta != nil, let next {
             // One tool changes the count and the current tool; messages, approvals and questions stay as they were.
             nextChrome = .init(next, preservingItems: chrome)
             nextChrome.activity = .init(items: next.items, approvals: chrome.activity.approvals)
@@ -224,23 +249,23 @@ nonisolated struct CompanionConversations: Sendable {
         if !itemsUnchanged {
             if let update, update.isMessageOnly {
                 // Message text/streaming mutations never add, remove or modify tool items.
-            } else if case .tool(let tool)? = update, let value, let next, !hasDuplicateToolIDs,
-                      next.items.count == value.items.count || next.items.count == value.items.count + 1 {
+            } else if case .tool(let tool)? = update, let meta, let next, !hasDuplicateToolIDs,
+                      next.items.count == meta.itemCount || next.items.count == meta.itemCount + 1 {
                 updateCompletedToolFilePaths(for: tool)
             } else {
                 reconcileCompletedToolFilePaths(in: next?.items ?? [])
             }
         }
-        let sameMetadata = value != nil && next != nil
-            && value?.historyRevision == next?.historyRevision
-            && value?.isLoading == next?.isLoading
-            && value?.isLoaded == next?.isLoaded
-            && value?.error == next?.error
-            && value?.hasEarlierMessages == next?.hasEarlierMessages
-            && value?.requiresResync == next?.requiresResync
-            && value?.sessionID == next?.sessionID
+        let sameMetadata = meta != nil && next != nil
+            && meta?.historyRevision == next?.historyRevision
+            && meta?.isLoading == next?.isLoading
+            && meta?.isLoaded == next?.isLoaded
+            && meta?.error == next?.error
+            && meta?.hasEarlierMessages == next?.hasEarlierMessages
+            && meta?.requiresResync == next?.requiresResync
+            && meta?.sessionID == next?.sessionID
         let isInPlaceStreamingUpdate: Bool
-        if sameMetadata, let value, let next, !chrome.hasDuplicateMessageIDs, next.items.count == value.items.count,
+        if sameMetadata, let meta, let next, !chrome.hasDuplicateMessageIDs, next.items.count == meta.itemCount,
            nextChrome == chrome, nextLatest == latestMessageAt {
             if itemsUnchanged {
                 isInPlaceStreamingUpdate = true
@@ -251,7 +276,7 @@ nonisolated struct CompanionConversations: Sendable {
                 default: nil
                 }
                 if let candidateID,
-                   let previous = value.lastMessageEntry(withID: candidateID),
+                   let previous = previousMessage, previous.message.id == candidateID,
                    let updated = next.lastMessageEntry(withID: candidateID),
                    previous.index == updated.index,
                    previous.message.isSameLineageTextOnlyAppend(to: updated.message) {
@@ -263,7 +288,7 @@ nonisolated struct CompanionConversations: Sendable {
         } else {
             isInPlaceStreamingUpdate = false
         }
-        value = next
+        meta = next.map(SnapshotMeta.init)
         // `@Observable` skips notifications for canonically equal values, so a respelled (NFC/NFD)
         // approval or question is published with an explicit mutation (Refs #1287).
         let sameDecisionText = Self.sameDecisionText(chrome.decisionItems, nextChrome.decisionItems)

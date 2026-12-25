@@ -17,19 +17,11 @@ nonisolated public enum AnnexDiagnosticsRecordCodec {
                 return memchr(line, 10, min(bytes.count - offset, recordBytes + 1)).map { line.distance(to: $0) }
             }
             guard let length, count < maximum, length > 0 else { throw AnnexDiagnosticsFailure.oversized }
-            try consume(data.subdata(in: start..<start + length)); count += 1; start += length + 1
+            try consume(data[start..<(start + length)]); count += 1; start += length + 1
         }
     }
     private struct Version: Decodable { let v: UInt16 }
-    public static func decode(_ bytes: Data) throws -> AnnexDetailedPerformanceRecord {
-        guard bytes.count <= recordBytes else { throw AnnexDiagnosticsFailure.oversized }
-        let value: AnnexDetailedPerformanceRecord
-        do { value = try JSONDecoder().decode(AnnexDetailedPerformanceRecord.self, from: bytes) }
-        catch {
-            // Another version need not decode as this one, so ask what it is before calling it corrupt.
-            guard let version = try? JSONDecoder().decode(Version.self, from: bytes), version.v != 3 else { throw AnnexDiagnosticsFailure.corrupt }
-            throw AnnexDiagnosticsFailure.unsupportedSchema
-        }
+    public static func validate(_ value: AnnexDetailedPerformanceRecord) throws {
         guard value.schema == 3 else { throw AnnexDiagnosticsFailure.unsupportedSchema }
         guard value.unixMilliseconds >= 0, value.unixMilliseconds <= 253_402_300_799_999 else { throw AnnexDiagnosticsFailure.corrupt }
         switch value.payload {
@@ -48,15 +40,30 @@ nonisolated public enum AnnexDiagnosticsRecordCodec {
             guard overflow.byKind.count == AnnexDetailedPerformanceRecord.LossKind.allCases.count else { throw AnnexDiagnosticsFailure.corrupt }
         default: break
         }
+    }
+    public static func decode(_ bytes: Data) throws -> AnnexDetailedPerformanceRecord {
+        try decode(bytes, using: JSONDecoder())
+    }
+    static func decode(_ bytes: Data, using decoder: JSONDecoder) throws -> AnnexDetailedPerformanceRecord {
+        guard bytes.count <= recordBytes else { throw AnnexDiagnosticsFailure.oversized }
+        let value: AnnexDetailedPerformanceRecord
+        do { value = try decoder.decode(AnnexDetailedPerformanceRecord.self, from: bytes) }
+        catch {
+            // Another version need not decode as this one, so ask what it is before calling it corrupt.
+            guard let version = try? decoder.decode(Version.self, from: bytes), version.v != 3 else { throw AnnexDiagnosticsFailure.corrupt }
+            throw AnnexDiagnosticsFailure.unsupportedSchema
+        }
+        try validate(value)
         return value
     }
     public static func records(_ plain: Data, header: AnnexDiagnosticsChunkCodec.Header) throws -> [AnnexDetailedPerformanceRecord] {
         guard header.kind == .stored, let generation = header.generation, let expectedBounds = header.bounds else { throw AnnexDiagnosticsFailure.corrupt }
         var records: [AnnexDetailedPerformanceRecord] = []; records.reserveCapacity(256)
         var bounds = AnnexDiagnosticsChunkCodec.Bounds(first: .max, last: 0)
+        let decoder = JSONDecoder()
         try lines(plain) { line in
             guard UInt64(records.count) <= header.lastOrdinal - header.firstOrdinal else { throw AnnexDiagnosticsFailure.corrupt }
-            let record = try decode(line)
+            let record = try decode(line, using: decoder)
             guard record.captureGeneration == generation else { throw AnnexDiagnosticsFailure.mixedGeneration }
             guard record.sequence == header.firstOrdinal + UInt64(records.count), record.sequence <= header.lastOrdinal else { throw AnnexDiagnosticsFailure.corrupt }
             bounds.include(record); records.append(record)

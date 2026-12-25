@@ -105,9 +105,9 @@ public actor AnnexDetailedPerformanceLog {
         for var record in records {
             guard last < UInt64.max else { throw AnnexDiagnosticsFailure.oversized }
             record.sequence = last + 1
+            try AnnexDiagnosticsRecordCodec.validate(record)
             let line = try encoder.encode(record)
             guard line.count <= AnnexDiagnosticsRecordCodec.recordBytes else { throw AnnexDiagnosticsFailure.oversized }
-            _ = try AnnexDiagnosticsRecordCodec.decode(line)
             if let generation, generation != record.captureGeneration { throw AnnexDiagnosticsFailure.mixedGeneration }
             generation = record.captureGeneration
             if plain.count + line.count + 1 > Self.chunkLimit, !plain.isEmpty {
@@ -156,14 +156,14 @@ public actor AnnexDetailedPerformanceLog {
         guard !Task.isCancelled, AnnexDiagnosticsCaptureFence.isCurrent(fence) else { throw AnnexDiagnosticsFailure.cancelled }
         try prepare()
         guard exportLease == nil else { throw AnnexDiagnosticsFailure.exportBusy }
-        var indices: [(index: Int, last: UInt64)] = []
+        var indices: [(index: Int, info: Metadata)] = []
         var missingSegments = base.missingSegments
         for index in 0..<Self.segments {
             if !FileManager.default.fileExists(atPath: file(index).path) { missingSegments |= 1 << (index + 4) }
-            let last = try frames(file(index)).last
-            if last > 0 { indices.append((index, last)) }
+            let info = try frames(file(index))
+            if info.last > 0 { indices.append((index, info)) }
         }
-        indices.sort { $0.last < $1.last }
+        indices.sort { $0.info.last < $1.info.last }
         var decodedWork = base.decodedBytes
         func preflight(_ bytes: Int) throws {
             guard !Task.isCancelled, AnnexDiagnosticsCaptureFence.isCurrent(fence) else { throw AnnexDiagnosticsFailure.cancelled }
@@ -175,7 +175,7 @@ public actor AnnexDetailedPerformanceLog {
         for value in base.records { for stall in value.stalls { origin = min(origin, stall.unixMilliseconds) } }
         var totalDecoded = base.decodedBytes
         for entry in indices {
-            let info = try frames(file(entry.index))
+            let info = entry.info
             guard info.generation == base.generation else { throw AnnexDiagnosticsFailure.mixedGeneration }
             origin = min(origin, info.bounds.firstMilliseconds); end = max(end, info.bounds.lastMilliseconds)
             totalDecoded += info.decodedBytes
