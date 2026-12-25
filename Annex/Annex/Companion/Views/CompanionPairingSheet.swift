@@ -133,11 +133,7 @@ struct CompanionPairingSheet: View {
                         .font(.callout.monospaced()).textInputAutocapitalization(.never).autocorrectionDisabled()
                     TextField("TLS certificate fingerprint (SHA-256)", text: $certificate, axis: .vertical)
                         .font(.callout.monospaced()).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    Toggle("These fingerprints match my computer", isOn: Binding(get: { verified }, set: {
-                        guard $0 != verified else { return }
-                        CompanionUIActions.record(.trustDesktop, on: .pairing)
-                        verified = $0
-                    }))
+                    Toggle("These fingerprints match my computer", isOn: $verified.recording(.trustDesktop, on: .pairing))
                 } header: { Text("Verify your computer") } footer: {
                     Text("Compare both fingerprints with the values shown on the computer. A network name alone does not prove its identity.")
                 }
@@ -146,11 +142,7 @@ struct CompanionPairingSheet: View {
                 } header: { Text("This device") } footer: { Text(CompanionDeviceNameField.footer) }
                 Section {
                     SecureField("Pairing PIN", text: $pin).keyboardType(.numberPad).textContentType(.oneTimeCode).focused($focused, equals: .pin)
-                    Toggle("Remember this computer", isOn: Binding(get: { remember }, set: {
-                        guard $0 != remember else { return }
-                        CompanionUIActions.record(.toggleRememberDesktop, on: .pairing)
-                        remember = $0
-                    }))
+                    Toggle("Remember this computer", isOn: $remember.recording(.toggleRememberDesktop, on: .pairing))
                 } header: { Text("Connect") } footer: {
                     Text("Pairing lets this device control Clubhouse agents on your computer. " + (remember ? "Remembering saves access in this device's Keychain and keeps this device paired on your computer." : "This device keeps access in memory until the app closes. End the pairing in Computers & settings to revoke computer session trust; otherwise it remains until the computer disconnects or Annex stops."))
                 }
@@ -170,10 +162,7 @@ struct CompanionPairingSheet: View {
                     Task { await pair() }
                 }))
             .interactiveDismissDisabled(isPairing)
-            .onChange(of: address) { _, _ in verified = false }
-            .onChange(of: port) { _, _ in verified = false }
-            .onChange(of: identity) { _, _ in verified = false }
-            .onChange(of: certificate) { _, _ in verified = false }
+            .onChange(of: [address, port, identity, certificate]) { _, _ in verified = false }
             .task {
                 #if DEBUG
                 if ProcessInfo.processInfo.environment["CLUBHOUSE_COMPANION_MANUAL_TEST"] == "1",
@@ -227,6 +216,16 @@ struct CompanionPairingSheet: View {
             try await runtime.pair(host: host, pin: pin, name: name, remember: remember)
             pin = ""; dismiss()
         } catch { self.error = CompanionLiveService.readableError(error) }
+    }
+}
+
+extension Binding where Value == Bool {
+    func recording(_ control: AnnexUIAction.Control, on screen: AnnexUIAction.Screen) -> Binding<Bool> {
+        Binding(get: { wrappedValue }, set: { next in
+            guard next != wrappedValue else { return }
+            CompanionUIActions.record(control, on: screen)
+            wrappedValue = next
+        })
     }
 }
 

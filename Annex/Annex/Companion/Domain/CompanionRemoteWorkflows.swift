@@ -22,6 +22,13 @@ private enum RemoteWorkflowJSON {
     static func array(_ value: AnnexJSON?, max: Int) throws -> [AnnexJSON] {
         guard case .array(let array)? = value, array.count <= max else { throw AnnexTransportError.malformedResponse }; return array
     }
+    static func raw<T: RawRepresentable>(_ value: AnnexJSON?, as _: T.Type = T.self) throws -> T where T.RawValue == String {
+        guard let result = value?.string.flatMap(T.init(rawValue:)) else { throw AnnexTransportError.malformedResponse }; return result
+    }
+    static func unique<T: Identifiable>(_ value: AnnexJSON?, max: Int, _ parse: (AnnexJSON) throws -> T) throws -> [T] {
+        let items = try array(value, max: max).map(parse)
+        guard Set(items.map(\.id)).count == items.count else { throw AnnexTransportError.malformedResponse }; return items
+    }
     static func handoffHeader(_ json: AnnexJSON, agentID: String, epoch: String) throws -> [String: AnnexJSON] {
         let fields = try object(json)
         guard fields["version"] == .integer(1), fields["agentId"] == .string(agentID), fields["epoch"] == .string(epoch) else {
@@ -87,10 +94,8 @@ struct CompanionHandoffPage: Sendable, Equatable {
         init(_ json: AnnexJSON) throws {
             let fields = try RemoteWorkflowJSON.object(json)
             id = try RemoteWorkflowJSON.text(fields["id"])
-            guard AnnexHandoffIntent.validID(id), let direction = fields["direction"]?.string.flatMap(Direction.init(rawValue:)),
-                  let state = fields["state"]?.string.flatMap(State.init(rawValue:)),
-                  let mode = fields["mode"]?.string.flatMap(AnnexHandoffIntent.Mode.init(rawValue:)) else { throw AnnexTransportError.malformedResponse }
-            self.direction = direction; self.state = state; self.mode = mode
+            guard AnnexHandoffIntent.validID(id) else { throw AnnexTransportError.malformedResponse }
+            direction = try RemoteWorkflowJSON.raw(fields["direction"]); state = try RemoteWorkflowJSON.raw(fields["state"]); mode = try RemoteWorkflowJSON.raw(fields["mode"])
             from = try Address(fields["from"]); to = try Address(fields["to"]); counterpart = try Address(fields["counterpart"])
             let task = try RemoteWorkflowJSON.object(fields["task"])
             title = try RemoteWorkflowJSON.text(task["title"], max: 256); brief = try RemoteWorkflowJSON.text(task["brief"], max: 16000)
@@ -109,8 +114,7 @@ struct CompanionHandoffPage: Sendable, Equatable {
     init(json: AnnexJSON, agentID: String, epoch: String) throws {
         let fields = try RemoteWorkflowJSON.handoffHeader(json, agentID: agentID, epoch: epoch)
         revision = try RemoteWorkflowJSON.text(fields["revision"])
-        rows = try RemoteWorkflowJSON.array(fields["handoffs"], max: 50).map(Row.init)
-        guard Set(rows.map(\.id)).count == rows.count else { throw AnnexTransportError.malformedResponse }
+        rows = try RemoteWorkflowJSON.unique(fields["handoffs"], max: 50, Row.init)
         nextCursor = try fields["nextCursor"].map { try RemoteWorkflowJSON.text($0, max: 4096) }
         review = try fields["review"].map(Review.init)
     }
@@ -140,16 +144,12 @@ struct CompanionHandoffTargets: Sendable, Equatable {
     init(json: AnnexJSON, agentID: String, epoch: String, responseID: String?) throws {
         let fields = try RemoteWorkflowJSON.handoffHeader(json, agentID: agentID, epoch: epoch)
         revision = try RemoteWorkflowJSON.text(fields["revision"])
-        func choices(_ value: AnnexJSON?, limit: Int) throws -> [Choice] {
-            let choices = try RemoteWorkflowJSON.array(value, max: 1000).map { try Choice($0, limit: limit) }
-            guard Set(choices.map(\.value)).count == choices.count else { throw AnnexTransportError.malformedResponse }
-            return choices
-        }
-        offers = try choices(fields["offers"], limit: 256)
+        offers = try RemoteWorkflowJSON.unique(fields["offers"], max: 1000) { try Choice($0, limit: 256) }
         if let responseID {
             let response = try RemoteWorkflowJSON.object(fields["response"])
             guard response["id"] == .string(responseID) else { throw AnnexTransportError.malformedResponse }
-            agents = try choices(response["agents"], limit: 256); projects = try choices(response["projects"], limit: 4096)
+            agents = try RemoteWorkflowJSON.unique(response["agents"], max: 1000) { try Choice($0, limit: 256) }
+            projects = try RemoteWorkflowJSON.unique(response["projects"], max: 1000) { try Choice($0, limit: 4096) }
         } else {
             guard fields["response"] == nil else { throw AnnexTransportError.malformedResponse }
             agents = []; projects = []
@@ -191,17 +191,13 @@ struct CompanionGroupRolesView: Sendable, Equatable {
         revision = try RemoteWorkflowJSON.text(fields["revision"])
         guard AnnexGroupRoleChange.validRevision(revision) else { throw AnnexTransportError.malformedResponse }
         self.groupID = groupID
-        func mode(_ value: AnnexJSON?) throws -> Mode {
-            guard let mode = value?.string.flatMap(Mode.init(rawValue:)) else { throw AnnexTransportError.malformedResponse }; return mode
-        }
         let own = try RemoteWorkflowJSON.object(fields["own"], keys: ["deliver", "wake", "actions"])
-        self.own = try .init(deliver: mode(own["deliver"]), wake: mode(own["wake"]), actions: mode(own["actions"]))
+        self.own = try .init(deliver: RemoteWorkflowJSON.raw(own["deliver"]), wake: RemoteWorkflowJSON.raw(own["wake"]), actions: RemoteWorkflowJSON.raw(own["actions"]))
         guard self.own.deliver != .ask, self.own.wake != .ask, self.own.actions != .ask else { throw AnnexTransportError.malformedResponse }
-        holders = try RemoteWorkflowJSON.array(fields["holders"], max: 1000).map { json in
+        holders = try RemoteWorkflowJSON.unique(fields["holders"], max: 1000) { json in
             let holder = try RemoteWorkflowJSON.object(json, keys: ["agentId", "lead", "admin"])
-            return try .init(agentID: RemoteWorkflowJSON.text(holder["agentId"]), lead: mode(holder["lead"]), admin: mode(holder["admin"]))
+            return try .init(agentID: RemoteWorkflowJSON.text(holder["agentId"]), lead: RemoteWorkflowJSON.raw(holder["lead"]), admin: RemoteWorkflowJSON.raw(holder["admin"]))
         }
-        guard Set(holders.map(\.id)).count == holders.count else { throw AnnexTransportError.malformedResponse }
     }
 }
 
@@ -215,11 +211,9 @@ struct CompanionGroupRoleOutcome: Sendable, Equatable {
     init(json: AnnexJSON, original: AnnexGroupRoleChange) throws {
         let fields = try RemoteWorkflowJSON.object(json, keys: ["version", "operation", "change", "state", "applied", "error", "observed"])
         guard fields["version"] == .integer(1), fields["operation"] == .string(original.operation),
-              fields["change"] == (try original.json), let state = fields["state"]?.string.flatMap(State.init(rawValue:)) else {
-            throw AnnexTransportError.malformedResponse
-        }
-        self.state = state
-        if fields["applied"] == .null { applied = nil } else { applied = try RemoteWorkflowJSON.bool(fields["applied"]) }
+              fields["change"] == (try original.json) else { throw AnnexTransportError.malformedResponse }
+        state = try RemoteWorkflowJSON.raw(fields["state"])
+        applied = fields["applied"] == .null ? nil : try RemoteWorkflowJSON.bool(fields["applied"])
         error = try fields["error"].map { value in
             let code = try RemoteWorkflowJSON.text(value)
             guard code.hasPrefix("group_roles_"), code.utf8.count > 12, code.utf8.allSatisfy({ (97...122).contains($0) || $0 == 95 }) else { throw AnnexTransportError.malformedResponse }
@@ -227,9 +221,7 @@ struct CompanionGroupRoleOutcome: Sendable, Equatable {
         }
         observed = try fields["observed"].map { value in
             let view = try RemoteWorkflowJSON.object(value, keys: ["lead", "admin", "revision"])
-            guard let lead = view["lead"]?.string.flatMap(AnnexGroupRoleChange.Mode.init(rawValue:)),
-                  let admin = view["admin"]?.string.flatMap(AnnexGroupRoleChange.Mode.init(rawValue:)) else { throw AnnexTransportError.malformedResponse }
-            return try .init(lead: lead, admin: admin, revision: RemoteWorkflowJSON.text(view["revision"]))
+            return try .init(lead: RemoteWorkflowJSON.raw(view["lead"]), admin: RemoteWorkflowJSON.raw(view["admin"]), revision: RemoteWorkflowJSON.text(view["revision"]))
         }
         if applied == true {
             guard state == .settled, let observed, (original.role == .lead ? observed.lead : observed.admin) == original.mode else {

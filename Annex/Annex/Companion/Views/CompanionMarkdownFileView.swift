@@ -65,8 +65,7 @@ struct CompanionMarkdownFileView: View {
                     Button("Try again") { attempt += 1 }
                 } else {
                     ProgressView("Rendering Markdown preview…")
-                        .frame(maxHeight: .infinity)
-                        .frame(maxWidth: .infinity)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .accessibilityIdentifier("companion-markdown-file-loading")
                 }
             } else {
@@ -89,12 +88,7 @@ struct CompanionMarkdownFileView: View {
             guard mode == .preview, preview == nil else { return }
             error = nil
             do {
-                let result: CompanionMarkdownFilePreview
-                if let parse {
-                    result = try await parse(source)
-                } else {
-                    result = try await CompanionMarkdownFilePreview.load(source)
-                }
+                let result = if let parse { try await parse(source) } else { try await CompanionMarkdownFilePreview.load(source) }
                 try Task.checkCancellation()
                 preview = result
             } catch is CancellationError {
@@ -114,7 +108,8 @@ struct CompanionMarkdownSourceView: UIViewRepresentable {
         let view = UITextView()
         view.isEditable = false
         view.isSelectable = true
-        view.font = .preferredFont(forTextStyle: .callout).withDesign(.monospaced)
+        let base = UIFont.preferredFont(forTextStyle: .callout)
+        view.font = UIFont(descriptor: base.fontDescriptor.withDesign(.monospaced) ?? base.fontDescriptor, size: 0)
         view.adjustsFontForContentSizeCategory = true
         view.backgroundColor = .clear
         view.textContainerInset = .zero
@@ -129,12 +124,6 @@ struct CompanionMarkdownSourceView: UIViewRepresentable {
             view.selectedRange = range
             DispatchQueue.main.async { view.scrollRangeToVisible(range) }
         }
-    }
-}
-
-private extension UIFont {
-    func withDesign(_ design: UIFontDescriptor.SystemDesign) -> UIFont {
-        UIFont(descriptor: fontDescriptor.withDesign(design) ?? fontDescriptor, size: 0)
     }
 }
 
