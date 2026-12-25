@@ -13,6 +13,7 @@ struct CompanionQuestionCard: View {
 
     var body: some View {
         let _ = performanceCounter?.redraw(.card)
+        let controlsDisabled = question.resolution != .pending || !canRespond
         VStack(alignment: .leading, spacing: 16) {
             Label(title, systemImage: "questionmark.bubble.fill").font(.headline).foregroundStyle(Color(palette.warning))
             if let message = question.desktopAnswerMessage {
@@ -21,7 +22,10 @@ struct CompanionQuestionCard: View {
             }
             ForEach(question.canAnswerOnPhone ? question.prompts : []) { prompt in
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(prompt.text).font(.subheadline.weight(.semibold))
+                    Text(CompanionTextLinks.onlyWebLinks(in: CompanionMarkdown.literal(prompt.text)))
+                        .font(.subheadline.weight(.semibold))
+                        .textSelection(.enabled)
+                        .companionExactText(prompt.text)
                     ForEach(prompt.options) { option in
                         if actionsArePinned {
                             VStack(alignment: .leading, spacing: 3) {
@@ -47,16 +51,17 @@ struct CompanionQuestionCard: View {
                             }.padding(12).background(Color(palette.tintSoft), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
                         .buttonStyle(.plain)
+                        .disabled(controlsDisabled)
                         .accessibilityAddTraits(selections[prompt.id]?.contains(option.id) == true ? .isSelected : [])
                         }
                     }
                     if prompt.allowsFreeText && !actionsArePinned {
                         TextField("Your answer", text: Binding(get: { text[prompt.id] ?? "" }, set: { text[prompt.id] = $0; selections[prompt.id] = [] }), axis: .vertical)
                             .textFieldStyle(.roundedBorder).lineLimit(2...6)
+                            .disabled(controlsDisabled)
                             .accessibilityLabel("Answer: \(prompt.text)")
                     }
                 }
-                .disabled(question.resolution != .pending || !canRespond)
             }
             if question.resolution == .pending {
                 if actionsArePinned {
