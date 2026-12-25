@@ -747,7 +747,6 @@ private struct CompanionContentPreviews: ViewModifier {
                     archiveLinkRules: archiveLinkRules,
                     loaded: { await activeRelay.remember($0, for: reference, store: store, archiveLinkRules: archiveLinkRules, expectedScope: relayScope, expectedEpoch: sheetEpoch) }
                 ) { activeRelay.selected = nil }
-                    .interactiveDismissDisabled(false)
             }
     }
     private struct RawCompletedHTMLPaths: Equatable {
@@ -911,16 +910,30 @@ private struct CompanionContentPage: View {
                 Text(summary)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                     .accessibilityIdentifier("companion-content-metadata")
                 Text(originLabel)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .truncationMode(.tail)
                     .accessibilityIdentifier("companion-content-origin")
             }
             Spacer(minLength: 8)
+            // Zero-width hidden reference keeps bar height invariant across Dynamic Type sizes when the zoom pill appears or disappears.
+            Text("8.0×")
+                .font(.caption.monospacedDigit().weight(.semibold))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.vertical, 5)
+                .frame(width: 0)
+                .clipped()
+                .hidden()
+                .accessibilityHidden(true)
             if image != nil, let zoomLabel = CompanionImageZoomMath.zoomBadgeLabel(for: imageZoomScale) {
                 Button {
+                    imageZoomScale = CompanionImageZoomMath.minimumZoomScale
                     zoomResetToken &+= 1
                 } label: {
                     Text(zoomLabel)
@@ -928,6 +941,8 @@ private struct CompanionContentPage: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
                         .background(.thinMaterial, in: Capsule())
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Reset zoom, \(zoomLabel)")
@@ -940,6 +955,8 @@ private struct CompanionContentPage: View {
                     .font(.subheadline)
                     .frame(width: 32, height: 32)
                     .background(.thinMaterial, in: Circle())
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(showsCheckerboard ? "Checkerboard background" : "Adaptive background")
@@ -947,8 +964,7 @@ private struct CompanionContentPage: View {
             .accessibilityIdentifier("companion-image-backdrop-toggle")
         }
         .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 6)
+        .padding(.vertical, 2)
     }
     @ViewBuilder private func visualActionBar(for content: CompanionContent) -> some View {
         let exportable = canExport(content)
@@ -1224,9 +1240,11 @@ private struct CompanionContentPage: View {
             photoSaveError = "The complete image isn't available to save to Photos."
             return
         }
+        let currentLoadID = loadID
         savingToPhotos = true
         defer { savingToPhotos = false }
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard loadID == currentLoadID else { return }
         switch status {
         case .authorized, .limited:
             do {
@@ -1240,14 +1258,16 @@ private struct CompanionContentPage: View {
                     }
                     request.addResource(with: .photo, data: bytes, options: options)
                 }
+                guard loadID == currentLoadID else { return }
                 savedToPhotos = true
                 photoConfirmationTask?.cancel()
                 photoConfirmationTask = Task {
                     try? await Task.sleep(for: .seconds(2))
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, loadID == currentLoadID else { return }
                     savedToPhotos = false
                 }
             } catch {
+                guard loadID == currentLoadID else { return }
                 photoSaveError = error.localizedDescription
             }
         case .denied:

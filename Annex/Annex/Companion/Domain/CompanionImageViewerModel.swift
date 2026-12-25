@@ -175,10 +175,11 @@ nonisolated enum CompanionImageZoomMath {
         return (horizontal, vertical)
     }
 
-    /// Compact zoom pill label (e.g. `"2.5×"`) while zoomed past `1.01×`, or `nil` at rest.
+    /// Compact zoom pill label (e.g. `"2.5×"`) while zoomed at or above `1.05×`, or `nil` near `1.0×`.
     static func zoomBadgeLabel(for zoomScale: Double) -> String? {
-        guard zoomScale.isFinite, zoomScale > zoomedThreshold else { return nil }
-        return String(format: "%.1f×", zoomScale)
+        guard zoomScale.isFinite, zoomScale >= doubleTapResetThreshold else { return nil }
+        let label = String(format: "%.1f×", zoomScale)
+        return label == "1.0×" ? nil : label
     }
 
     /// Formats the compact metadata header line, e.g. `"PNG · 1920 × 1588 · 412 KB"`.

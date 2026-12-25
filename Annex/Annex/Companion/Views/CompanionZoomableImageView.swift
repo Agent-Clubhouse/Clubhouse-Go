@@ -51,10 +51,10 @@ struct CompanionZoomableImageView: UIViewRepresentable {
         if context.coordinator.lastResetToken != resetToken {
             context.coordinator.lastResetToken = resetToken
             let animated = !reduceMotion && !UIAccessibility.isReduceMotionEnabled
-            scrollView.resetZoom(animated: animated)
-            if !animated {
-                context.coordinator.reportZoomIfNeeded(Double(scrollView.zoomScale))
-            }
+            scrollView.isProgrammaticLayout = true
+            scrollView.resetZoom(animated: animated, suppressCallbacks: animated)
+            scrollView.isProgrammaticLayout = false
+            context.coordinator.recordReportedZoom(CompanionImageZoomMath.minimumZoomScale)
         }
     }
 
@@ -85,7 +85,9 @@ struct CompanionZoomableImageView: UIViewRepresentable {
             let clamped = max(CompanionImageZoomMath.minimumZoomScale, scale)
             let wasZoomed = lastReportedZoom > CompanionImageZoomMath.zoomedThreshold
             let isZoomed = clamped > CompanionImageZoomMath.zoomedThreshold
-            guard wasZoomed != isZoomed || abs(clamped - lastReportedZoom) >= 0.02 else { return }
+            let hadBadge = lastReportedZoom >= CompanionImageZoomMath.doubleTapResetThreshold
+            let hasBadge = clamped >= CompanionImageZoomMath.doubleTapResetThreshold
+            guard wasZoomed != isZoomed || hadBadge != hasBadge || abs(clamped - lastReportedZoom) >= 0.02 else { return }
             lastReportedZoom = clamped
             onZoomScaleChange?(clamped)
         }
@@ -94,22 +96,35 @@ struct CompanionZoomableImageView: UIViewRepresentable {
             (scrollView as? CompanionZoomableImageScrollView)?.contentView
         }
 
+        func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
+            (scrollView as? CompanionZoomableImageScrollView)?.clearResetCallbackSuppression()
+        }
+
         func scrollViewDidZoom(_ scrollView: UIScrollView) {
             guard let zoomView = scrollView as? CompanionZoomableImageScrollView else { return }
             zoomView.updateCentering()
             guard !zoomView.isProgrammaticLayout else { return }
+            if zoomView.isSuppressingResetZoomCallbacks {
+                if Double(zoomView.zoomScale) <= CompanionImageZoomMath.zoomedThreshold {
+                    zoomView.clearResetCallbackSuppression()
+                }
+                return
+            }
             reportZoomIfNeeded(Double(zoomView.zoomScale))
         }
 
         func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
             guard let zoomView = scrollView as? CompanionZoomableImageScrollView else { return }
+            zoomView.clearResetCallbackSuppression()
+            zoomView.flushPendingViewportRelayoutIfNeeded()
             zoomView.updateCentering()
             guard !zoomView.isProgrammaticLayout else { return }
-            reportZoomIfNeeded(Double(scale))
+            reportZoomIfNeeded(Double(zoomView.zoomScale))
         }
 
         @objc func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
             guard let scrollView else { return }
+            scrollView.clearResetCallbackSuppression()
             let tapPoint = recognizer.location(in: scrollView.contentView)
             let result = CompanionImageZoomMath.doubleTapZoomRect(
                 tapPointInContent: tapPoint,
@@ -120,7 +135,7 @@ struct CompanionZoomableImageView: UIViewRepresentable {
             )
             let animated = !scrollView.prefersReducedMotion && !UIAccessibility.isReduceMotionEnabled
             if result.targetZoom <= CompanionImageZoomMath.minimumZoomScale {
-                scrollView.setZoomScale(CompanionImageZoomMath.minimumZoomScale, animated: animated)
+                scrollView.resetZoom(animated: animated)
             } else {
                 scrollView.zoom(to: result.rect, animated: animated)
             }
@@ -145,6 +160,8 @@ final class CompanionZoomableImageScrollView: UIScrollView {
     private var showsCheckerboard = false
     private(set) var prefersReducedMotion = false
     private var lastViewportSize: CGSize = .zero
+    private var pendingViewportRelayout = false
+    private(set) var isSuppressingResetZoomCallbacks = false
     var isProgrammaticLayout = false
 
     override init(frame: CGRect) {
@@ -253,6 +270,8 @@ final class CompanionZoomableImageScrollView: UIScrollView {
 
         if imageChanged {
             lastViewportSize = .zero
+            pendingViewportRelayout = false
+            isSuppressingResetZoomCallbacks = false
             setNeedsLayout()
             if bounds.width > 0, bounds.height > 0 {
                 layoutIfNeeded()
@@ -264,12 +283,29 @@ final class CompanionZoomableImageScrollView: UIScrollView {
         return imageChanged
     }
 
-    func resetZoom(animated: Bool) {
+    func resetZoom(animated: Bool, suppressCallbacks: Bool = false) {
+        isSuppressingResetZoomCallbacks = suppressCallbacks && animated
         setZoomScale(CompanionImageZoomMath.minimumZoomScale, animated: animated)
         if !animated {
+            isSuppressingResetZoomCallbacks = false
             updateCentering()
             contentOffset = CGPoint(x: -contentInset.left, y: -contentInset.top)
         }
+    }
+
+    func clearResetCallbackSuppression() {
+        isSuppressingResetZoomCallbacks = false
+    }
+
+    func flushPendingViewportRelayoutIfNeeded() {
+        guard pendingViewportRelayout, !isZooming, !isZoomBouncing,
+              bounds.width > 0, bounds.height > 0 else { return }
+        pendingViewportRelayout = false
+        if bounds.size != lastViewportSize {
+            relayoutForViewportChange(from: lastViewportSize, to: bounds.size)
+            lastViewportSize = bounds.size
+        }
+        updateCentering()
     }
 
     func stopAnimation() {
@@ -280,8 +316,15 @@ final class CompanionZoomableImageScrollView: UIScrollView {
         super.layoutSubviews()
         guard bounds.width > 0, bounds.height > 0 else { return }
         if bounds.size != lastViewportSize {
-            relayoutForViewportChange(from: lastViewportSize, to: bounds.size)
-            lastViewportSize = bounds.size
+            if isZooming || isZoomBouncing {
+                pendingViewportRelayout = true
+            } else {
+                pendingViewportRelayout = false
+                relayoutForViewportChange(from: lastViewportSize, to: bounds.size)
+                lastViewportSize = bounds.size
+            }
+        } else if pendingViewportRelayout && !isZooming && !isZoomBouncing {
+            pendingViewportRelayout = false
         }
         updateCentering()
     }
@@ -336,8 +379,11 @@ final class CompanionZoomableImageScrollView: UIScrollView {
         var normalizedCenter: CGPoint?
         let previousZoom = zoomScale
         if wasZoomed, contentView.bounds.width > 0, contentView.bounds.height > 0 {
-            let visibleCenter = CGPoint(x: bounds.midX, y: bounds.midY)
-            let inContent = convert(visibleCenter, to: contentView)
+            let oldVisibleCenter = CGPoint(
+                x: contentOffset.x + oldViewport.width / 2,
+                y: contentOffset.y + oldViewport.height / 2
+            )
+            let inContent = convert(oldVisibleCenter, to: contentView)
             normalizedCenter = CGPoint(
                 x: min(max(0, inContent.x / contentView.bounds.width), 1),
                 y: min(max(0, inContent.y / contentView.bounds.height), 1)
@@ -363,16 +409,22 @@ final class CompanionZoomableImageScrollView: UIScrollView {
             let restoredZoom = min(max(CompanionImageZoomMath.minimumZoomScale, previousZoom), maximumZoomScale)
             zoomScale = restoredZoom
             updateCentering()
-            let targetX = normalizedCenter.x * contentView.frame.width - bounds.width / 2
-            let targetY = normalizedCenter.y * contentView.frame.height - bounds.height / 2
+            let targetX = normalizedCenter.x * contentView.frame.width - newViewport.width / 2
+            let targetY = normalizedCenter.y * contentView.frame.height - newViewport.height / 2
             let minX = -contentInset.left
-            let maxX = max(minX, contentSize.width - bounds.width + contentInset.right)
+            let maxX = max(minX, contentSize.width - newViewport.width + contentInset.right)
             let minY = -contentInset.top
-            let maxY = max(minY, contentSize.height - bounds.height + contentInset.bottom)
+            let maxY = max(minY, contentSize.height - newViewport.height + contentInset.bottom)
             contentOffset = CGPoint(
                 x: min(max(minX, targetX), maxX),
                 y: min(max(minY, targetY), maxY)
             )
+            if abs(restoredZoom - previousZoom) >= 0.01 {
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    (self.delegate as? CompanionZoomableImageView.Coordinator)?.reportZoomIfNeeded(Double(self.zoomScale))
+                }
+            }
         } else {
             updateCentering()
             contentOffset = CGPoint(x: -contentInset.left, y: -contentInset.top)

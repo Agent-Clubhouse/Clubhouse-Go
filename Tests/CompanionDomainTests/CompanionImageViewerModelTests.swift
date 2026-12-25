@@ -287,6 +287,9 @@ import UniformTypeIdentifiers
     @Test func zoomBadgeLabelAndSummaryLineFormatCleanly() {
         #expect(CompanionImageZoomMath.zoomBadgeLabel(for: 1.0) == nil)
         #expect(CompanionImageZoomMath.zoomBadgeLabel(for: 1.005) == nil)
+        #expect(CompanionImageZoomMath.zoomBadgeLabel(for: 1.02) == nil)
+        #expect(CompanionImageZoomMath.zoomBadgeLabel(for: 1.049) == nil)
+        #expect(CompanionImageZoomMath.zoomBadgeLabel(for: 1.05) == "1.1×")
         #expect(CompanionImageZoomMath.zoomBadgeLabel(for: 2.5) == "2.5×")
         #expect(CompanionImageZoomMath.zoomBadgeLabel(for: 8.0) == "8.0×")
 
