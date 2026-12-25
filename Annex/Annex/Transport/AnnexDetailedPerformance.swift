@@ -367,7 +367,7 @@ nonisolated public struct AnnexDetailedPerformanceBuffer: Sendable {
 /// Locked numeric admission only. No target, content, callbacks, objects or disk
 /// handles cross the transport/main-actor boundary through this gate.
 nonisolated public enum AnnexDetailedPerformanceAdmission {
-    private typealias Record = AnnexDetailedPerformanceRecord
+    fileprivate typealias Record = AnnexDetailedPerformanceRecord
     private static let shared = AnnexDetailedPerformanceAdmissionState()
     fileprivate struct Context: Sendable {
         let session: Record.Label
