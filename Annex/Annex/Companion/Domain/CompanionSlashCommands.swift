@@ -15,17 +15,31 @@ nonisolated struct CompanionSlashCommand: Identifiable, Sendable, Equatable, Has
     var inputHint: String?
     /// Runs only at the start of a message: the CLI's own commands (#2135).
     var startOnly = false
-    var id: String { name }
+    var id: CompanionExactIdentifier { CompanionExactIdentifier(name) }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        CompanionRawPath.sameUTF8(lhs.name, rhs.name)
+            && lhs.description == rhs.description
+            && lhs.inputHint == rhs.inputHint
+            && lhs.startOnly == rhs.startOnly
+    }
+
+    func hash(into hasher: inout Hasher) {
+        CompanionRawPath.hashUTF8(name, into: &hasher)
+        hasher.combine(description)
+        hasher.combine(inputHint)
+        hasher.combine(startOnly)
+    }
 
     /// The most a list keeps, as the desktop's `maxCommands`.
     static let maximumCount = 200
 
     /// A `commands` array from the snapshot or a `commands_available` event. Entries without a usable name are skipped.
     static func list(_ value: AnnexJSON?) -> [CompanionSlashCommand] {
-        var seen: Set<String> = []
+        var seen: Set<CompanionExactIdentifier> = []
         return value.arrayValue.compactMap { command -> CompanionSlashCommand? in
             guard let name = command["name"]?.string, !name.isEmpty, !name.contains(where: \.isWhitespace),
-                  seen.insert(name).inserted else { return nil }
+                  seen.insert(CompanionExactIdentifier(name)).inserted else { return nil }
             func text(_ key: String) -> String? { command[key]?.string.flatMap { $0.isEmpty ? nil : $0 } }
             return .init(name: name, description: text("description"), inputHint: text("inputHint"), startOnly: command["startOnly"].boolValue)
         }.prefix(maximumCount).map { $0 }
@@ -37,6 +51,10 @@ nonisolated struct CompanionSlashToken: Sendable, Equatable {
     var start: Int
     var end: Int
     var query: String
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.start == rhs.start && lhs.end == rhs.end && CompanionRawPath.sameUTF8(lhs.query, rhs.query)
+    }
 }
 
 /// One retained draft and caret, not one allocation/scan for every consumer in the view body.
@@ -113,7 +131,7 @@ nonisolated enum CompanionSlashMenu {
 
     /// Return picks once a name is started and isn't already typed in full, as on the desktop; Tab always picks.
     static func returnPicks(_ token: CompanionSlashToken, highlighted: CompanionSlashCommand) -> Bool {
-        !token.query.isEmpty && token.query != highlighted.name
+        !token.query.isEmpty && !CompanionRawPath.sameUTF8(token.query, highlighted.name)
     }
 
 }

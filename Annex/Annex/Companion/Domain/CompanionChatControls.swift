@@ -154,7 +154,7 @@ nonisolated struct CompanionChatControls: Sendable, Equatable {
 
     /// The model chip: its listed name, the id, or "Default model" while the provider hasn't named it. Nil hides the chip.
     var modelLabel: String? {
-        if let model { return models.first { $0.id == model }?.label ?? model }
+        if let model { return models.first { CompanionRawPath.sameUTF8($0.id, model) }?.label ?? model }
         return modelUnknown ? "Default model" : nil
     }
 
@@ -185,7 +185,7 @@ nonisolated struct CompanionChatControls: Sendable, Equatable {
     var chosenEffort: String? { isOnDefaultEffort && effortDefault ? nil : effort }
     /// Switching model keeps a chosen effort the list still offers; a default one follows the new model's default.
     var keptEffort: CompanionEffortChoice? {
-        guard let effort, !effortIsDefault, efforts.contains(effort) else { return nil }
+        guard let effort, !effortIsDefault, efforts.contains(where: { CompanionRawPath.sameUTF8($0, effort) }) else { return nil }
         return .set(effort)
     }
     /// "Applies from the next message.", as under the desktop's menus. Nil when changes apply at once.
@@ -206,6 +206,44 @@ nonisolated struct CompanionChatControls: Sendable, Equatable {
         let parts = [modelPhrase.map { "Model changes apply \($0)" } ?? "Model changes apply now",
                      effortPhrase.map { "effort changes \($0)" } ?? "effort changes now"]
         return parts.joined(separator: "; ") + "."
+    }
+}
+
+nonisolated extension CompanionChatModel: Hashable {
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        CompanionRawPath.sameUTF8(lhs.id, rhs.id)
+            && lhs.label == rhs.label
+            && lhs.description == rhs.description
+            && lhs.costHint == rhs.costHint
+    }
+
+    func hash(into hasher: inout Hasher) {
+        CompanionRawPath.hashUTF8(id, into: &hasher)
+        hasher.combine(label)
+        hasher.combine(description)
+        hasher.combine(costHint)
+    }
+}
+
+nonisolated extension CompanionChatControls {
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        CompanionRawPath.sameUTF8(lhs.model, rhs.model)
+            && CompanionRawPath.sameUTF8(lhs.startModel, rhs.startModel)
+            && lhs.awaitingStartModel == rhs.awaitingStartModel
+            && lhs.modelUnknown == rhs.modelUnknown
+            && CompanionRawPath.sameUTF8(lhs.effort, rhs.effort)
+            && lhs.effortIsDefault == rhs.effortIsDefault
+            && lhs.effortReported == rhs.effortReported
+            && lhs.level == rhs.level
+            && lhs.models == rhs.models
+            && CompanionRawPath.sameUTF8(lhs.efforts, rhs.efforts)
+            && lhs.levelNames == rhs.levelNames
+            && lhs.liveLevels == rhs.liveLevels
+            && lhs.modelSwitch == rhs.modelSwitch
+            && lhs.effortSwitch == rhs.effortSwitch
+            && lhs.effortDefault == rhs.effortDefault
+            && lhs.awaitingEfforts == rhs.awaitingEfforts
+            && lhs.context == rhs.context
     }
 }
 
