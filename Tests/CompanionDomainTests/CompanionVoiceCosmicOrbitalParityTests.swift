@@ -1,4 +1,5 @@
 import Foundation
+import AnnexTestSupport
 import Testing
 @testable import CompanionDomain
 
@@ -34,7 +35,10 @@ private func runFixture(_ f: CompanionCosmicFixture) -> FixtureRun {
     let L = CompanionCosmicV2Layout.layout(width: f.width, height: f.height)!
     let dust = CompanionCosmicV3Orbit.dust(for: L, seed: f.seed)
     var poses = CompanionCosmicV3Orbit.allocatePoses(count: dust.count)
-    let pal = CompanionCosmicV2Palette.fromColor(f.agentColor, highContrast: f.highContrast, backdrop: .from(rgb: f.backdrop))
+    let pal = CompanionCosmicV2Palette.fromColor(
+        f.agentColor, highContrast: f.highContrast,
+        backdrop: .from(rgb: CompanionCosmicV2RGB(r: f.backdrop.r, g: f.backdrop.g, b: f.backdrop.b))
+    )
     let first = f.stateAt(0)
     func indicatorState(_ s: CompanionCosmicFixture.State) -> CompanionVoiceIndicatorState {
         switch s {

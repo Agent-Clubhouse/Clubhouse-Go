@@ -49,21 +49,171 @@ struct CompanionVoiceReturnScope {
     }
 }
 
-/// Live handlers owned by `CompanionRootActionBridge`.
-/// Closures capture only independent `@State` bindings and `store`/`preferences`, never the bridge or view `self`.
-struct CompanionRootActionHandlers {
-    var openAgent: @MainActor (CompanionTarget) -> Void = { _ in }
-    var settingsCanOpen: @MainActor (CompanionTarget) -> Bool = { _ in false }
-    var settingsOpen: @MainActor (CompanionTarget) -> Void = { _ in }
-    var settingsOpenDetails: @MainActor (CompanionTarget) -> Void = { _ in }
-    var wakeChoices: @MainActor (CompanionTarget) -> [CompanionWakeChoice] = { _ in [] }
-    var wake: @MainActor (CompanionTarget, CompanionWakeChoice) -> Void = { _, _ in }
-    var openReview: @MainActor (CompanionReviewLaunch) -> Void = { _ in }
-    var terminalAvailability: @MainActor (CompanionTerminalScope) -> CompanionTerminalAvailability = { _ in .hidden }
-    var terminalOpen: @MainActor (CompanionTerminalScope) -> Void = { _ in }
-    var rootContentPreviewOpen: @MainActor (CompanionRootContentPreviewRequest) -> Void = { _ in }
-    var rootContentPreviewDismiss: @MainActor (CompanionTarget) -> Void = { _ in }
-    var voiceReturnShow: () -> Void = {}
+/// Shared scope and per-capability token state for `CompanionRootActionBridge` and `CompanionDispatcherHostedState`.
+struct CompanionActionScopeState {
+    var rootScope: CompanionActionRootScope? = nil
+    var rootToken = UUID()
+    var settingsToken: UUID? = nil
+    var wakeToken: UUID? = nil
+    var terminalToken: UUID? = nil
+    var rootContentPreviewToken: UUID? = nil
+    var voiceScope: CompanionVoiceReturnScope? = nil
+    var voiceToken: UUID? = nil
+
+    @discardableResult
+    mutating func updateRootScope(store: AnyObject?, preferences: AnyObject?, scopeID: UUID?) -> Bool {
+        let changed: Bool
+        if store != nil || preferences != nil || scopeID != nil {
+            changed = rootScope?.matches(store: store, preferences: preferences, explicitScopeID: scopeID) != true
+            if changed { rootScope = CompanionActionRootScope(store: store, preferences: preferences, explicitScopeID: scopeID) }
+        } else {
+            changed = rootScope != nil
+            if changed { rootScope = nil }
+        }
+        if changed {
+            rootToken = UUID()
+            settingsToken = nil; wakeToken = nil; terminalToken = nil; rootContentPreviewToken = nil
+            voiceScope = nil; voiceToken = nil
+        }
+        return changed
+    }
+
+    mutating func syncToken(_ token: inout UUID?, active: Bool) {
+        if active {
+            if token == nil { token = UUID() }
+        } else {
+            token = nil
+        }
+    }
+
+    @discardableResult
+    mutating func syncVoice(from source: CompanionVoiceReturnAffordance?) -> UUID? {
+        guard let source else { voiceScope = nil; voiceToken = nil; return nil }
+        if voiceScope?.matches(voice: source.voice, callID: source.callID, presentationID: source.presentationID) != true {
+            voiceScope = CompanionVoiceReturnScope(voice: source.voice, callID: source.callID, presentationID: source.presentationID)
+            voiceToken = UUID()
+        } else if voiceToken == nil {
+            voiceToken = UUID()
+        }
+        return voiceToken
+    }
+
+    mutating func reset() {
+        rootScope = nil; rootToken = UUID()
+        settingsToken = nil; wakeToken = nil; terminalToken = nil; rootContentPreviewToken = nil
+        voiceScope = nil; voiceToken = nil
+    }
+}
+
+@MainActor protocol CompanionScopedActionOwner: AnyObject {
+    var actionScope: CompanionActionScopeState { get }
+    var bridgedActions: CompanionDispatcherHostedActions { get }
+}
+
+@MainActor extension CompanionScopedActionOwner {
+    private func isCurrent(root: UUID, token: UUID? = nil, keyPath: KeyPath<CompanionActionScopeState, UUID?>? = nil) -> Bool {
+        guard actionScope.rootToken == root else { return false }
+        if let keyPath { return actionScope[keyPath: keyPath] == token }
+        return true
+    }
+
+    func makeOpenAgentAction() -> CompanionOpenAgentAction {
+        let root = actionScope.rootToken
+        return CompanionOpenAgentAction(identity: root) { [weak self] target in
+            guard let self, self.isCurrent(root: root) else { return }
+            self.bridgedActions.openAgent(target)
+        }
+    }
+
+    func makeOpenReviewAction() -> CompanionOpenReviewAction {
+        let root = actionScope.rootToken
+        return CompanionOpenReviewAction(identity: root) { [weak self] launch in
+            guard let self, self.isCurrent(root: root) else { return }
+            self.bridgedActions.openReview(launch)
+        }
+    }
+
+    func makeSettingsAction(token: UUID, keyPath: KeyPath<CompanionActionScopeState, UUID?>? = nil) -> CompanionAgentSettingsAction {
+        let root = actionScope.rootToken
+        return CompanionAgentSettingsAction(
+            identity: token,
+            canOpen: { [weak self] target in
+                guard let self, self.isCurrent(root: root, token: token, keyPath: keyPath) else { return false }
+                return self.bridgedActions.settings?.canOpen(target) ?? false
+            },
+            open: { [weak self] target in
+                guard let self, self.isCurrent(root: root, token: token, keyPath: keyPath) else { return }
+                self.bridgedActions.settings?.open(target)
+            },
+            openDetails: { [weak self] target in
+                guard let self, self.isCurrent(root: root, token: token, keyPath: keyPath) else { return }
+                self.bridgedActions.settings?.openDetails?(target)
+            }
+        )
+    }
+
+    func makeWakeAction(token: UUID, keyPath: KeyPath<CompanionActionScopeState, UUID?>? = nil) -> CompanionAgentWakeAction {
+        let root = actionScope.rootToken
+        return CompanionAgentWakeAction(
+            identity: token,
+            choices: { [weak self] target in
+                guard let self, self.isCurrent(root: root, token: token, keyPath: keyPath) else { return [] }
+                return self.bridgedActions.wake?.choices(target) ?? []
+            },
+            wake: { [weak self] target, choice in
+                guard let self, self.isCurrent(root: root, token: token, keyPath: keyPath) else { return }
+                self.bridgedActions.wake?.wake(target, choice)
+            }
+        )
+    }
+
+    func makeTerminalAction(token: UUID, keyPath: KeyPath<CompanionActionScopeState, UUID?>? = nil) -> CompanionTerminalAction {
+        let root = actionScope.rootToken
+        return CompanionTerminalAction(
+            identity: token,
+            availability: { [weak self] scope in
+                guard let self, self.isCurrent(root: root, token: token, keyPath: keyPath) else { return .hidden }
+                return self.bridgedActions.terminal?.availability(scope) ?? .hidden
+            },
+            open: { [weak self] scope in
+                guard let self, self.isCurrent(root: root, token: token, keyPath: keyPath) else { return }
+                self.bridgedActions.terminal?.open(scope)
+            }
+        )
+    }
+
+    func makeRootContentPreviewAction() -> CompanionRootContentPreviewAction? {
+        guard let token = actionScope.rootContentPreviewToken else { return nil }
+        let root = actionScope.rootToken
+        return CompanionRootContentPreviewAction(
+            identity: token,
+            open: { [weak self] request in
+                guard let self, self.isCurrent(root: root, token: token, keyPath: \.rootContentPreviewToken) else { return }
+                self.bridgedActions.rootContentPreview?.open(request)
+            },
+            dismissForTarget: { [weak self] target in
+                guard let self, self.isCurrent(root: root, token: token, keyPath: \.rootContentPreviewToken) else { return }
+                self.bridgedActions.rootContentPreview?.dismissForTarget(target)
+            }
+        )
+    }
+
+    func makeVoiceReturnAffordance(for source: CompanionVoiceReturnAffordance, show: @escaping @MainActor (Self) -> Void) -> CompanionVoiceReturnAffordance? {
+        guard let voiceToken = actionScope.voiceToken else { return nil }
+        let root = actionScope.rootToken
+        let callID = source.callID, presentationID = source.presentationID
+        return CompanionVoiceReturnAffordance(
+            voice: source.voice, name: source.name, callID: callID, presentationID: presentationID, identity: voiceToken
+        ) { [weak self] in
+            guard let self,
+                  self.actionScope.rootToken == root,
+                  self.actionScope.voiceToken == voiceToken,
+                  let current = self.actionScope.voiceScope,
+                  current.callID == callID,
+                  current.presentationID == presentationID else { return }
+            show(self)
+        }
+    }
 }
 
 /// Stable-identity reference holder for `CompanionRootView`'s closure-bearing environment actions (Refs #1248, #1261).
@@ -71,18 +221,15 @@ struct CompanionRootActionHandlers {
 /// so ancestor body rebuilds within the same scope do not trigger SwiftUI environment diffs across mounted rows,
 /// live handlers replace synchronously with zero retain cycles, and any scope change or unmount permanently retires
 /// earlier wrappers so retained actions become no-ops and can never retarget another store, root, or voice call.
-@MainActor final class CompanionRootActionBridge {
-    private var handlers = CompanionRootActionHandlers()
-    private var activeRootScope: CompanionActionRootScope? = nil
-    private var activeRootToken = UUID()
-    private var activeRootContentPreviewToken: UUID? = nil
-    private var activeVoiceScope: CompanionVoiceReturnScope? = nil
-    private var activeVoiceToken: UUID? = nil
+@MainActor final class CompanionRootActionBridge: CompanionScopedActionOwner {
+    var bridgedActions = CompanionDispatcherHostedActions()
+    private var voiceReturnShow: () -> Void = {}
+    var actionScope = CompanionActionScopeState()
 
     nonisolated deinit {
         // Retire SwiftUI `@State` binding/closure holders on MainActor (#218, #551).
-        Task { @MainActor [handlers] in
-            withExtendedLifetime(handlers) {}
+        Task { @MainActor [bridgedActions, voiceReturnShow] in
+            withExtendedLifetime((bridgedActions, voiceReturnShow)) {}
         }
     }
 
@@ -102,180 +249,41 @@ struct CompanionRootActionHandlers {
         rootContentPreviewOpen: @escaping @MainActor (CompanionRootContentPreviewRequest) -> Void,
         rootContentPreviewDismiss: @escaping @MainActor (CompanionTarget) -> Void
     ) {
-        let scopeChanged: Bool
-        if store != nil || preferences != nil || scopeID != nil {
-            scopeChanged = activeRootScope?.matches(store: store, preferences: preferences, explicitScopeID: scopeID) != true
-            if scopeChanged {
-                activeRootScope = CompanionActionRootScope(store: store, preferences: preferences, explicitScopeID: scopeID)
-            }
-        } else {
-            scopeChanged = activeRootScope != nil
-            if scopeChanged {
-                activeRootScope = nil
-            }
-        }
-
-        if scopeChanged {
-            activeRootToken = UUID()
-            activeRootContentPreviewToken = nil
-            activeVoiceScope = nil
-            activeVoiceToken = nil
-        }
-
-        if activeRootContentPreviewToken == nil { activeRootContentPreviewToken = UUID() }
-
-        let preservedVoiceShow: () -> Void = activeVoiceToken != nil ? handlers.voiceReturnShow : {}
-        handlers = CompanionRootActionHandlers(
+        actionScope.updateRootScope(store: store, preferences: preferences, scopeID: scopeID)
+        actionScope.syncToken(&actionScope.rootContentPreviewToken, active: true)
+        if actionScope.voiceToken == nil { voiceReturnShow = {} }
+        bridgedActions = CompanionDispatcherHostedActions(
             openAgent: openAgent,
-            settingsCanOpen: settingsCanOpen,
-            settingsOpen: settingsOpen,
-            settingsOpenDetails: settingsOpenDetails,
-            wakeChoices: wakeChoices,
-            wake: wake,
+            settings: CompanionAgentSettingsAction(canOpen: settingsCanOpen, open: settingsOpen, openDetails: settingsOpenDetails),
+            wake: CompanionAgentWakeAction(choices: wakeChoices, wake: wake),
             openReview: openReview,
-            terminalAvailability: terminalAvailability,
-            terminalOpen: terminalOpen,
-            rootContentPreviewOpen: rootContentPreviewOpen,
-            rootContentPreviewDismiss: rootContentPreviewDismiss,
-            voiceReturnShow: preservedVoiceShow
+            terminal: CompanionTerminalAction(availability: terminalAvailability, open: terminalOpen),
+            rootContentPreview: CompanionRootContentPreviewAction(open: rootContentPreviewOpen, dismissForTarget: rootContentPreviewDismiss)
         )
     }
 
     func clear() {
-        handlers = CompanionRootActionHandlers()
-        activeRootScope = nil
-        activeRootToken = UUID()
-        activeRootContentPreviewToken = nil
-        activeVoiceScope = nil
-        activeVoiceToken = nil
+        bridgedActions = CompanionDispatcherHostedActions()
+        voiceReturnShow = {}
+        actionScope.reset()
     }
 
-    var openAgentAction: CompanionOpenAgentAction {
-        let expectedToken = activeRootToken
-        return CompanionOpenAgentAction(identity: expectedToken) { [weak self] target in
-            guard let self, self.activeRootToken == expectedToken else { return }
-            self.handlers.openAgent(target)
-        }
-    }
-
-    var settingsAction: CompanionAgentSettingsAction {
-        let expectedToken = activeRootToken
-        return CompanionAgentSettingsAction(
-            identity: expectedToken,
-            canOpen: { [weak self] target in
-                guard let self, self.activeRootToken == expectedToken else { return false }
-                return self.handlers.settingsCanOpen(target)
-            },
-            open: { [weak self] target in
-                guard let self, self.activeRootToken == expectedToken else { return }
-                self.handlers.settingsOpen(target)
-            },
-            openDetails: { [weak self] target in
-                guard let self, self.activeRootToken == expectedToken else { return }
-                self.handlers.settingsOpenDetails(target)
-            }
-        )
-    }
-
-    var wakeAction: CompanionAgentWakeAction {
-        let expectedToken = activeRootToken
-        return CompanionAgentWakeAction(
-            identity: expectedToken,
-            choices: { [weak self] target in
-                guard let self, self.activeRootToken == expectedToken else { return [] }
-                return self.handlers.wakeChoices(target)
-            },
-            wake: { [weak self] target, choice in
-                guard let self, self.activeRootToken == expectedToken else { return }
-                self.handlers.wake(target, choice)
-            }
-        )
-    }
-
-    var openReviewAction: CompanionOpenReviewAction {
-        let expectedToken = activeRootToken
-        return CompanionOpenReviewAction(identity: expectedToken) { [weak self] launch in
-            guard let self, self.activeRootToken == expectedToken else { return }
-            self.handlers.openReview(launch)
-        }
-    }
-
-    var terminalAction: CompanionTerminalAction {
-        let expectedToken = activeRootToken
-        return CompanionTerminalAction(
-            identity: expectedToken,
-            availability: { [weak self] scope in
-                guard let self, self.activeRootToken == expectedToken else { return .hidden }
-                return self.handlers.terminalAvailability(scope)
-            },
-            open: { [weak self] scope in
-                guard let self, self.activeRootToken == expectedToken else { return }
-                self.handlers.terminalOpen(scope)
-            }
-        )
-    }
-
-    var rootContentPreviewAction: CompanionRootContentPreviewAction? {
-        guard let expectedPreviewToken = activeRootContentPreviewToken else { return nil }
-        let expectedRootToken = activeRootToken
-        return CompanionRootContentPreviewAction(
-            identity: expectedPreviewToken,
-            open: { [weak self] request in
-                guard let self,
-                      self.activeRootToken == expectedRootToken,
-                      self.activeRootContentPreviewToken == expectedPreviewToken else { return }
-                self.handlers.rootContentPreviewOpen(request)
-            },
-            dismissForTarget: { [weak self] target in
-                guard let self,
-                      self.activeRootToken == expectedRootToken,
-                      self.activeRootContentPreviewToken == expectedPreviewToken else { return }
-                self.handlers.rootContentPreviewDismiss(target)
-            }
-        )
-    }
+    var openAgentAction: CompanionOpenAgentAction { makeOpenAgentAction() }
+    var settingsAction: CompanionAgentSettingsAction { makeSettingsAction(token: actionScope.rootToken) }
+    var wakeAction: CompanionAgentWakeAction { makeWakeAction(token: actionScope.rootToken) }
+    var openReviewAction: CompanionOpenReviewAction { makeOpenReviewAction() }
+    var terminalAction: CompanionTerminalAction { makeTerminalAction(token: actionScope.rootToken) }
+    var rootContentPreviewAction: CompanionRootContentPreviewAction? { makeRootContentPreviewAction() }
 
     func voiceReturnAffordance(from source: CompanionVoiceReturnAffordance?) -> CompanionVoiceReturnAffordance? {
         guard let source else {
-            handlers.voiceReturnShow = {}
-            activeVoiceScope = nil
-            activeVoiceToken = nil
+            voiceReturnShow = {}
+            actionScope.syncVoice(from: nil)
             return nil
         }
-        let token: UUID
-        if let activeVoiceScope,
-           activeVoiceScope.matches(voice: source.voice, callID: source.callID, presentationID: source.presentationID),
-           let existingToken = activeVoiceToken {
-            token = existingToken
-        } else {
-            token = UUID()
-            activeVoiceScope = CompanionVoiceReturnScope(
-                voice: source.voice,
-                callID: source.callID,
-                presentationID: source.presentationID
-            )
-            activeVoiceToken = token
-        }
-        handlers.voiceReturnShow = source.show
-        let expectedRootToken = activeRootToken
-        let expectedCallID = source.callID
-        let expectedPresentationID = source.presentationID
-        return CompanionVoiceReturnAffordance(
-            voice: source.voice,
-            name: source.name,
-            callID: expectedCallID,
-            presentationID: expectedPresentationID,
-            identity: token,
-            show: { [weak self] in
-                guard let self,
-                      self.activeRootToken == expectedRootToken,
-                      self.activeVoiceToken == token,
-                      let currentScope = self.activeVoiceScope,
-                      currentScope.callID == expectedCallID,
-                      currentScope.presentationID == expectedPresentationID else { return }
-                self.handlers.voiceReturnShow()
-            }
-        )
+        actionScope.syncVoice(from: source)
+        voiceReturnShow = source.show
+        return makeVoiceReturnAffordance(for: source) { $0.voiceReturnShow() }
     }
 }
 

@@ -225,6 +225,8 @@
   ],
   "support": [
     "Tests/ClubhouseTransportTests/Support/AnnexContractFixtureCache.swift",
+    "Tests/ClubhouseTransportTests/Support/AnnexManualClock.swift",
+    "Tests/ClubhouseTransportTests/Support/CompanionCosmicFixture.swift",
     "Annex/Info.plist",
     "scripts/testflight.sh",
     "Tests/Fixtures/AnnexContract/SOURCE.json",

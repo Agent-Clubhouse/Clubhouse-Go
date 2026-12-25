@@ -50,9 +50,7 @@ nonisolated public enum AnnexDiagnosticsBaseStorage {
         try AnnexPerformanceFilePolicy.checkIOThread()
         let url = directory.appendingPathComponent(filename(0))
         try encodedHeader(generation, phase: phase).write(to: url, options: AnnexPerformanceFilePolicy.writingOptions)
-        #if os(iOS)
-        try FileManager.default.setAttributes([.protectionKey: AnnexPerformanceFilePolicy.protectionClass], ofItemAtPath: url.path)
-        #endif
+        try AnnexPerformanceFilePolicy.protect(url)
         let handle = try FileHandle(forWritingTo: url); defer { try? handle.close() }
         try handle.synchronize()
         try synchronizeDirectory(directory)

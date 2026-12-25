@@ -22,12 +22,6 @@ nonisolated final class CompanionCosmicV2Sprites {
     nonisolated deinit {}
 
     let palette: CompanionCosmicV2Palette
-    let primaryCG: CGImage
-    let secondaryCG: CGImage
-    let analogousCG: CGImage
-    let flareCG: CGImage
-    let sparkCG: CGImage
-
     let primaryImage: Image
     let secondaryImage: Image
     let analogousImage: Image
@@ -35,7 +29,6 @@ nonisolated final class CompanionCosmicV2Sprites {
     let sparkImage: Image
 
     /// Flat-topped defocus (bokeh) sprites, one per tint: motes far from the face plane cross-fade into these.
-    let softCG: [CompanionCosmicV2Tint: CGImage]
     let softImages: [CompanionCosmicV2Tint: Image]
 
     init?(palette: CompanionCosmicV2Palette) {
@@ -48,54 +41,26 @@ nonisolated final class CompanionCosmicV2Sprites {
             return nil
         }
         self.palette = palette
-        self.primaryCG = p
-        self.secondaryCG = s
-        self.analogousCG = a
-        self.flareCG = f
-        self.sparkCG = sp
         self.primaryImage = Image(decorative: p, scale: 1.0)
         self.secondaryImage = Image(decorative: s, scale: 1.0)
         self.analogousImage = Image(decorative: a, scale: 1.0)
         self.flareImage = Image(decorative: f, scale: 1.0)
         self.sparkImage = Image(decorative: sp, scale: 1.0)
-        var soft: [CompanionCosmicV2Tint: CGImage] = [:]
+        var soft: [CompanionCosmicV2Tint: Image] = [:]
         for tint in CompanionCosmicV2Tint.allCases {
-            let color: CompanionCosmicV2RGB
-            switch tint {
-            case .primary: color = palette.primary
-            case .secondary: color = palette.secondary
-            case .analogous: color = palette.analogous
-            case .flare: color = palette.flare
-            case .spark: color = palette.spark
-            }
-            guard let img = Self.makeSoftSprite(color, mode: palette.mode, size: side) else { return nil }
-            soft[tint] = img
+            guard let img = Self.makeSoftSprite(palette[tint], mode: palette.mode, size: side) else { return nil }
+            soft[tint] = Image(decorative: img, scale: 1.0)
         }
-        self.softCG = soft
-        self.softImages = soft.mapValues { Image(decorative: $0, scale: 1.0) }
-    }
-
-    func softCGImage(for tint: CompanionCosmicV2Tint) -> CGImage {
-        softCG[tint] ?? cgImage(for: tint)
+        self.softImages = soft
     }
 
     /// Desktop `makeSoftSprite`: flat-topped disc with a soft shoulder and no bright core (reads as out of focus, not glow).
-    private static func makeSoftSprite(_ color: CompanionCosmicV2RGB, mode: CompanionCosmicV2BackdropMode, size: Int) -> CGImage? {
+    static func makeSoftSprite(_ color: CompanionCosmicV2RGB, mode: CompanionCosmicV2BackdropMode, size: Int) -> CGImage? {
         let peak = mode == .dark ? 0.62 : 0.58
         return makeGradientSprite(color, stops: [(0.0, peak), (0.5, peak * 0.86), (0.78, peak * 0.34), (1.0, 0.0)], size: size)
     }
 
-    func cgImage(for tint: CompanionCosmicV2Tint) -> CGImage {
-        switch tint {
-        case .primary: primaryCG
-        case .secondary: secondaryCG
-        case .analogous: analogousCG
-        case .flare: flareCG
-        case .spark: sparkCG
-        }
-    }
-
-    private static func makeSprite(_ color: CompanionCosmicV2RGB, mode: CompanionCosmicV2BackdropMode, size: Int) -> CGImage? {
+    static func makeSprite(_ color: CompanionCosmicV2RGB, mode: CompanionCosmicV2BackdropMode, size: Int) -> CGImage? {
         let stops: [(CGFloat, Double)] = mode == .dark
             ? [(0.0, 1.0), (0.24, 0.78), (0.55, 0.22), (1.0, 0.0)]
             : [(0.0, 0.95), (0.32, 0.65), (0.65, 0.16), (1.0, 0.0)]
@@ -684,127 +649,6 @@ nonisolated enum CompanionCosmicV2Renderer {
         cg.setLineWidth(1.0)
         cg.strokeEllipse(in: discRect)
         cg.restoreGState()
-    }
-
-    static func drawCG(
-        in cg: CGContext,
-        scene: CompanionCosmicV2Scene,
-        clock: CompanionCosmicV2Clock,
-        sprites: CompanionCosmicV2Sprites,
-        avatarImage: CGImage?,
-        initials: String
-    ) {
-        let L = scene.layout
-        let pal = sprites.palette
-        guard let space = CGColorSpace(name: CGColorSpace.sRGB) else { return }
-
-        func cgColor(_ rgb: CompanionCosmicV2RGB, _ alpha: Double = 1.0) -> CGColor {
-            CGColor(srgbRed: rgb.red, green: rgb.green, blue: rgb.blue, alpha: alpha)
-        }
-
-        // No rim glow (spec v1.0.0).
-        // 2) Rear bucket (z < 0)
-        drawCGDustBucket(in: cg, scene: scene, sprites: sprites, front: false)
-
-        // 3) Opaque avatar disc
-        drawCGAvatarDisc(in: cg, cx: L.cx, cy: L.cy, pictureR: L.pictureR, palette: pal, avatarImage: avatarImage, initials: initials)
-
-        // 4) Front bucket (z >= 0)
-        drawCGDustBucket(in: cg, scene: scene, sprites: sprites, front: true)
-
-        // 5) Calm amber approval beacon
-        if clock.approvalWeight > 0.01 {
-            let innerR = L.pictureR * 1.18
-            let outerR = min(min(L.rx, L.ry) * 0.92, L.pictureR * 1.72)
-            if outerR > innerR + 1.0 {
-                let midR = (innerR + outerR) * 0.5
-                let pulse = clock.approvalWeight * (0.18 + 0.14 * sin(clock.pulsePhase))
-                let midLoc = min(0.85, (midR - innerR) / (outerR - innerR))
-                if let grad = CGGradient(
-                    colorsSpace: space,
-                    colors: [cgColor(pal.attention, 0.0), cgColor(pal.attention, pulse), cgColor(pal.attention, 0.0)] as CFArray,
-                    locations: [0.0, CGFloat(midLoc), 1.0]
-                ) {
-                    cg.saveGState()
-                    cg.setBlendMode(.normal)
-                    cg.drawRadialGradient(
-                        grad,
-                        startCenter: CGPoint(x: L.cx, y: L.cy),
-                        startRadius: innerR,
-                        endCenter: CGPoint(x: L.cx, y: L.cy),
-                        endRadius: outerR,
-                        options: []
-                    )
-                    cg.restoreGState()
-                }
-            }
-        }
-    }
-
-    private static func drawCGDustBucket(
-        in cg: CGContext,
-        scene: CompanionCosmicV2Scene,
-        sprites: CompanionCosmicV2Sprites,
-        front: Bool
-    ) {
-        cg.saveGState()
-        cg.setBlendMode(sprites.palette.composite == .lighter ? .plusLighter : .normal)
-        let dust = scene.dust
-        let poses = scene.poses
-        let count = min(dust.count, poses.count)
-        for i in 0..<count {
-            let pose = poses[i]
-            if (pose.z >= 0) != front { continue }
-            if pose.alpha <= 0.002 || pose.r <= 0.05 { continue }
-            let d = pose.r * 2.0
-            let rect = CGRect(x: pose.x - pose.r, y: pose.y - pose.r, width: d, height: d)
-            let t = CompanionCosmicV3Orbit.softMix(pose.blur)
-            if t < 1 {
-                cg.setAlpha(pose.alpha * (1 - t))
-                cg.draw(sprites.cgImage(for: dust[i].tint), in: rect)
-            }
-            if t > 0 {
-                cg.setAlpha(pose.alpha * t)
-                cg.draw(sprites.softCGImage(for: dust[i].tint), in: rect)
-            }
-        }
-        cg.restoreGState()
-    }
-
-    /// Render a single V2 frame into an RGBA8 CGImage at the given logical size and scale (for tests & captures).
-    static func renderImage(
-        width: Double,
-        height: Double,
-        scale: Double = 2.0,
-        backdrop: CompanionCosmicV2Backdrop = .default,
-        fillBackdrop: Bool = false,
-        scene: CompanionCosmicV2Scene,
-        clock: CompanionCosmicV2Clock,
-        sprites: CompanionCosmicV2Sprites,
-        avatarImage: CGImage? = nil,
-        initials: String = ""
-    ) -> CGImage? {
-        let backing = CompanionCosmicV2BackingSize.compute(width: width, height: height, devicePixelRatio: scale)
-        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-              let cg = CGContext(
-                data: nil,
-                width: backing.width,
-                height: backing.height,
-                bitsPerComponent: 8,
-                bytesPerRow: 0,
-                space: space,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-              ) else {
-            return nil
-        }
-        cg.translateBy(x: 0, y: CGFloat(backing.height))
-        cg.scaleBy(x: CGFloat(backing.scale), y: -CGFloat(backing.scale))
-        if fillBackdrop {
-            cg.setFillColor(CGColor(srgbRed: backdrop.rgb.red, green: backdrop.rgb.green, blue: backdrop.rgb.blue, alpha: 1.0))
-            cg.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        }
-        drawCG(in: cg, scene: scene, clock: clock, sprites: sprites, avatarImage: avatarImage, initials: initials)
-        return cg.makeImage()
     }
 }
 

@@ -155,6 +155,22 @@ nonisolated public enum AnnexPerformanceFilePolicy {
         [.atomic]
         #endif
     }
+    static func protect(_ url: URL) throws {
+        #if os(iOS)
+        try FileManager.default.setAttributes([.protectionKey: protectionClass], ofItemAtPath: url.path)
+        #endif
+    }
+    static func prepareDirectory(_ directory: URL) throws {
+        try checkIOThread()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var url = directory
+        var values = URLResourceValues(); values.isExcludedFromBackup = true
+        try url.setResourceValues(values)
+        try protect(directory)
+    }
+    static func removeIfExists(_ url: URL) throws {
+        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+    }
 }
 
 /// One serial off-main owner for salt, encoding, rotation, export and deletion. Never a telemetry sink.
@@ -172,14 +188,9 @@ public actor AnnexPerformanceLog {
             .appendingPathComponent("LocalPerformance", isDirectory: true)
     }
     private func prepare() throws {
-        try AnnexPerformanceFilePolicy.checkIOThread()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        var url = directory
-        var values = URLResourceValues(); values.isExcludedFromBackup = true
-        try url.setResourceValues(values)
-        try protect(directory)
+        try AnnexPerformanceFilePolicy.prepareDirectory(directory)
         for url in [directory.appendingPathComponent("salt")] + (0..<Self.segments).map({ file($0) }) where FileManager.default.fileExists(atPath: url.path) {
-            try protect(url)
+            try AnnexPerformanceFilePolicy.protect(url)
         }
     }
     public func hasReadyAuthority() throws -> Bool {
@@ -205,20 +216,15 @@ public actor AnnexPerformanceLog {
         try AnnexDiagnosticsBaseStorage.commitHeader(generation, directory: directory)
         captureGeneration = generation; return generation
     }
-    private func protect(_ url: URL) throws {
-        #if os(iOS)
-        try FileManager.default.setAttributes([.protectionKey: AnnexPerformanceFilePolicy.protectionClass], ofItemAtPath: url.path)
-        #endif
-    }
     public func salt() throws -> Data {
         try prepare()
         _ = try establishGeneration()
         let url = directory.appendingPathComponent("salt")
-        if let bytes = try? Data(contentsOf: url), bytes.count == 32 { try protect(url); return bytes }
+        if let bytes = try? Data(contentsOf: url), bytes.count == 32 { try AnnexPerformanceFilePolicy.protect(url); return bytes }
         var rng = SystemRandomNumberGenerator()
         let bytes = Data((0..<32).map { _ in UInt8.random(in: .min ... .max, using: &rng) })
         try bytes.write(to: url, options: AnnexPerformanceFilePolicy.writingOptions)
-        try protect(url)
+        try AnnexPerformanceFilePolicy.protect(url)
         return bytes
     }
     public func identityMaterial() throws -> (salt: Data, epoch: UInt64, captureGeneration: AnnexDiagnosticsCaptureGeneration) {
@@ -260,17 +266,17 @@ public actor AnnexPerformanceLog {
             if size + line.count > Self.segmentBytes {
                 segment = (segment + 1) % Self.segments
                 try (header + line).write(to: file(segment), options: AnnexPerformanceFilePolicy.writingOptions)
-                try protect(file(segment))
+                try AnnexPerformanceFilePolicy.protect(file(segment))
             } else if FileManager.default.fileExists(atPath: url.path),
                       (try? AnnexDiagnosticsBaseStorage.header(url).generation) == generation {
-                try protect(url)
+                try AnnexPerformanceFilePolicy.protect(url)
                 let handle = try FileHandle(forWritingTo: url)
                 defer { try? handle.close() }
                 try handle.seekToEnd()
                 try handle.write(contentsOf: line)
             } else {
                 try (header + line).write(to: url, options: AnnexPerformanceFilePolicy.writingOptions)
-                try protect(url)
+                try AnnexPerformanceFilePolicy.protect(url)
             }
         }
     }
@@ -313,10 +319,9 @@ public actor AnnexPerformanceLog {
         try AnnexDiagnosticsBaseStorage.commitHeader(generation, directory: directory, phase: .clearing)
         captureGeneration = nil; pendingGeneration = generation; segment = 0
         if stopAfter == .committed { throw AnnexDiagnosticsFailure.cancelled }
-        let saltURL = directory.appendingPathComponent("salt")
-        if FileManager.default.fileExists(atPath: saltURL.path) { try FileManager.default.removeItem(at: saltURL) }
+        try AnnexPerformanceFilePolicy.removeIfExists(directory.appendingPathComponent("salt"))
         if stopAfter == .saltRemoved { throw AnnexDiagnosticsFailure.cancelled }
-        for index in 1..<Self.segments where FileManager.default.fileExists(atPath: file(index).path) { try FileManager.default.removeItem(at: file(index)) }
+        for index in 1..<Self.segments { try AnnexPerformanceFilePolicy.removeIfExists(file(index)) }
         if stopAfter == .baseRemoved { throw AnnexDiagnosticsFailure.cancelled }
         if !deferFinish { try finishClear() }
     }
