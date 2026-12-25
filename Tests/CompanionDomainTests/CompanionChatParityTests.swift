@@ -431,17 +431,19 @@ struct CompanionChatActivityTests {
         ) == "Navi, Mac / Club, Working, mcp__clubhouse__message_parent")
     }
 
-    @Test func headerNeedsElapsedTickOnlyWhenWorkingWithTurnStartActiveSceneAndVisibleChat() {
+    @Test func headerNeedsElapsedTickOnlyWhenWorkingLiveWithTurnStartActiveSceneAndVisibleChat() {
         let allStatuses: [CompanionAgentStatus] = [.idle, .working, .approval, .waiting, .completed, .failed, .stopped, .sleeping, .starting]
         for status in allStatuses {
             for turnStartedAt in [nil, start] as [Date?] {
-                for isSceneActive in [false, true] {
-                    for isChatVisible in [false, true] {
-                        let expected = (status == .working && turnStartedAt != nil && isSceneActive && isChatVisible)
-                        #expect(CompanionChatActivity.headerNeedsElapsedTick(
-                            status: status, turnStartedAt: turnStartedAt,
-                            isSceneActive: isSceneActive, isChatVisible: isChatVisible
-                        ) == expected)
+                for isLive in [false, true] {
+                    for isSceneActive in [false, true] {
+                        for isChatVisible in [false, true] {
+                            let expected = (status == .working && turnStartedAt != nil && isLive && isSceneActive && isChatVisible)
+                            #expect(CompanionChatActivity.headerNeedsElapsedTick(
+                                status: status, turnStartedAt: turnStartedAt,
+                                isLive: isLive, isSceneActive: isSceneActive, isChatVisible: isChatVisible
+                            ) == expected)
+                        }
                     }
                 }
             }

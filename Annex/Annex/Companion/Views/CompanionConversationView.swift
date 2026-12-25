@@ -2644,6 +2644,37 @@ private struct CompanionReadingLayoutIdentity: Hashable {
     let bookmark: ObjectIdentifier
 }
 
+/// Yields a single entry when not ticking (zero timers) and delegates to a 1 s periodic schedule
+/// while ticking, keeping `CompanionConversationIdentityButton` in one unconditional `TimelineView`
+/// so working/idle, live/offline, `scenePhase`, and visibility transitions preserve structural identity (#1279).
+nonisolated private struct CompanionHeaderElapsedSchedule: TimelineSchedule, Equatable, Sendable {
+    let isTicking: Bool
+
+    nonisolated enum Entries: Sequence, IteratorProtocol {
+        case single(Date?)
+        case periodic(PeriodicTimelineSchedule.Entries)
+
+        mutating func next() -> Date? {
+            switch self {
+            case .single(let date):
+                self = .single(nil)
+                return date
+            case .periodic(var entries):
+                let date = entries.next()
+                self = .periodic(entries)
+                return date
+            }
+        }
+    }
+
+    func entries(from startDate: Date, mode: Mode) -> Entries {
+        if isTicking {
+            return .periodic(PeriodicTimelineSchedule(from: startDate, by: 1).entries(from: startDate, mode: mode))
+        }
+        return .single(startDate)
+    }
+}
+
 /// Keeps `conversationChrome.activity` observation inside the toolbar identity button so tool/message
 /// activity changes do not invalidate `CompanionConversationView.body` or its footer/composer/previews.
 private struct CompanionConversationHeaderIdentity: View {
@@ -2669,21 +2700,24 @@ private struct CompanionConversationHeaderIdentity: View {
     }
 
     var body: some View {
-        let activity = store.conversationChrome(for: agent.id).activity
-        if reviewPosition == nil,
-           CompanionChatActivity.headerNeedsElapsedTick(status: agent.status,
-                                                        turnStartedAt: agent.turnStartedAt,
-                                                        isSceneActive: scenePhase == .active,
-                                                        isChatVisible: isVisible) {
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                CompanionConversationIdentityButton(agent: agent, isExpanded: $isExpanded,
-                                                    accessibilityLabel: accessibilityLabel(activity: activity, now: context.date),
-                                                    reviewPosition: reviewPosition,
-                                                    detailsLackRoom: detailsLackRoom)
-            }
-        } else {
+        // Review ignores `accessibilityLabel`, so skip chrome and host-metadata observation there.
+        let chrome = reviewPosition == nil ? store.conversationChrome(for: agent.id) : nil
+        let isLive: Bool = {
+            guard let chrome else { return false }
+            let connection = store.hostMetadata(for: agent.id)?.connection ?? .offline
+            return connection.canOperate && !chrome.requiresResync && !chrome.isLoading
+        }()
+        let isTicking = chrome != nil && CompanionChatActivity.headerNeedsElapsedTick(
+            status: agent.status,
+            turnStartedAt: agent.turnStartedAt,
+            isLive: isLive,
+            isSceneActive: scenePhase == .active,
+            isChatVisible: isVisible
+        )
+        TimelineView(CompanionHeaderElapsedSchedule(isTicking: isTicking)) { context in
+            let label = chrome.map { accessibilityLabel(activity: $0.activity, now: context.date) } ?? ""
             CompanionConversationIdentityButton(agent: agent, isExpanded: $isExpanded,
-                                                accessibilityLabel: accessibilityLabel(activity: activity, now: Date()),
+                                                accessibilityLabel: label,
                                                 reviewPosition: reviewPosition,
                                                 detailsLackRoom: detailsLackRoom)
         }
