@@ -313,13 +313,11 @@ struct CompanionMarkdownBlockSheet: View {
             }
             .task(id: preview.id) {
                 guard case .code(let language, let code) = preview.content, highlightedCode == nil else { return }
-                let highlighted = await Task.detached(priority: .userInitiated) {
-                    CompanionMarkdownCodeHighlight.attributedString(for: code, language: language, budget: .fullScreen)
+                let highlighted = await Task.detached(priority: .userInitiated) { () -> AttributedString? in
+                    let rendered = CompanionMarkdownCodeHighlight.attributedString(for: code, language: language, budget: .fullScreen)
+                    return String(rendered.characters).utf8.elementsEqual(code.utf8) ? rendered : nil
                 }.value
-                guard !Task.isCancelled,
-                      case .code(_, let currentCode) = preview.content,
-                      currentCode.utf8.elementsEqual(code.utf8),
-                      String(highlighted.characters).utf8.elementsEqual(code.utf8) else { return }
+                guard !Task.isCancelled, let highlighted else { return }
                 highlightedCode = highlighted
             }
         }
