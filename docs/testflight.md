@@ -3,8 +3,15 @@
 ## Versions and tags
 
 - The app version is `MARKETING_VERSION` in the Xcode project. Apple accepts only numbers (`2.0.0`).
-- The build number is the commit count of the archived commit (`git rev-list --count HEAD`), set by
-  `scripts/testflight.sh` at archive time. Later commits always get higher build numbers.
+- The build number uses `YYYYMMDDNN` (UTC date `YYYYMMDD` plus a two-digit sequence `01`–`99`), set by
+  `scripts/testflight.sh` at archive time. Building again on the same UTC date as the last recorded
+  upload increments `NN` (up to `99`); pass `--build <number>` to override with a positive integer
+  (digits only, no leading zeros).
+- `last_uploaded_build` in `scripts/testflight.sh` records the highest uploaded build number for each
+  `MARKETING_VERSION` (currently `2026122301` for `2.0.0`, as of `v2.0.0-beta.7`; earlier `2.0.0`
+  uploads include `2026122001`). The script stops before archiving if the chosen build number is not
+  strictly higher than that floor. Run `scripts/testflight.sh --print-build-number` to check the next
+  build number without archiving.
 - The archive also sets `FRAMEBRIAR_BUILD_SHA` to the full commit, which Info.plist carries as
   `FramebriarBuildSHA`, so feedback reports and telemetry from the build carry `buildSha`.
 - Settings → About shows the installed version, build number and seven-character commit, when available.
@@ -20,9 +27,13 @@
 
 1. Merge the version bump, then tag the merge commit as above.
 2. Check out the tag and run `scripts/testflight.sh` to archive and export, or `scripts/testflight.sh --upload`
-   to send it to App Store Connect. The script refuses a dirty tree or an untagged commit.
+   to send it to App Store Connect. Optional flags: `--build <number>` overrides the generated `YYYYMMDDNN`
+   value and `--print-build-number` checks and prints it without archiving. The script refuses a dirty tree,
+   an untagged commit, or a build number that is not strictly higher than `last_uploaded_build`.
 3. In App Store Connect, add the processed build to the internal testing group. Export compliance is
    already answered by `ITSAppUsesNonExemptEncryption = NO` in `Info.plist`.
+4. After uploading, update `last_uploaded_build` in `scripts/testflight.sh` for that `MARKETING_VERSION`
+   to the uploaded build number.
 
 ## 2.0.0-beta.7 — release notes
 
