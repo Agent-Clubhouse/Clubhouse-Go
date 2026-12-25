@@ -68,6 +68,20 @@ PROJECT=Annex/Annex.xcodeproj
 SCHEME=ClubhouseGo
 TEAM_ID=4Z8XC9T77W
 
+if [ "$PRINT_BUILD_NUMBER" -eq 1 ] && [ "$UPLOAD" -eq 1 ]; then
+  echo "Cannot combine --print-build-number with --upload." >&2
+  exit 2
+fi
+
+if [ "$PRINT_BUILD_NUMBER" -ne 1 ]; then
+  for env_var in TESTFLIGHT_VERSION TESTFLIGHT_DATE_UTC TESTFLIGHT_LAST_BUILD; do
+    if [ -n "${!env_var+x}" ]; then
+      echo "${env_var} is only allowed with --print-build-number." >&2
+      exit 2
+    fi
+  done
+fi
+
 TAG=""
 if [ "$PRINT_BUILD_NUMBER" -ne 1 ]; then
   if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
@@ -95,8 +109,8 @@ fi
 
 LAST_BUILD=$(last_uploaded_build "$VERSION")
 if [ -n "${TESTFLIGHT_LAST_BUILD:-}" ]; then
-  if ! [[ "$TESTFLIGHT_LAST_BUILD" =~ ^[0-9]+$ ]]; then
-    echo "Invalid TESTFLIGHT_LAST_BUILD '${TESTFLIGHT_LAST_BUILD}': must be digits only." >&2
+  if ! [[ "$TESTFLIGHT_LAST_BUILD" =~ ^(0|[1-9][0-9]*)$ ]]; then
+    echo "Invalid TESTFLIGHT_LAST_BUILD '${TESTFLIGHT_LAST_BUILD}': must be 0 or a positive integer without leading zeros." >&2
     exit 2
   fi
   # Allow raising the floor in tests without letting an env var weaken the recorded floor.

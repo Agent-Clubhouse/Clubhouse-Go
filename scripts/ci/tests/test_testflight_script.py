@@ -143,6 +143,45 @@ class TestflightScriptTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("2026122301", result.stderr)
 
+    def test_test_env_vars_rejected_without_print_build_number(self):
+        cases = (
+            ("TESTFLIGHT_VERSION", "2.1.0"),
+            ("TESTFLIGHT_DATE_UTC", "20261224"),
+            ("TESTFLIGHT_LAST_BUILD", "2026122399"),
+        )
+        for name, value in cases:
+            with self.subTest(env_var=name):
+                result = self.run_script(env_overrides={name: value})
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(name, result.stderr)
+                self.assertIn("--print-build-number", result.stderr)
+
+    def test_upload_and_print_build_number_cannot_be_combined(self):
+        for args in (
+            ("--upload", "--print-build-number"),
+            ("--print-build-number", "--upload"),
+        ):
+            with self.subTest(args=args):
+                result = self.run_script(
+                    *args,
+                    env_overrides={"TESTFLIGHT_VERSION": "2.0.0", "TESTFLIGHT_DATE_UTC": "20261224"},
+                )
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("--upload", result.stderr)
+                self.assertIn("--print-build-number", result.stderr)
+
+    def test_env_floor_rejects_leading_zeros(self):
+        result = self.run_script(
+            "--print-build-number",
+            env_overrides={
+                "TESTFLIGHT_VERSION": "2.0.0",
+                "TESTFLIGHT_DATE_UTC": "20261223",
+                "TESTFLIGHT_LAST_BUILD": "002026122309",
+            },
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("TESTFLIGHT_LAST_BUILD", result.stderr)
+
     def test_new_version_without_floor_starts_at_01(self):
         result = self.run_script(
             "--print-build-number",
