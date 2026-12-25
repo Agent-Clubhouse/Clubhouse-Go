@@ -131,6 +131,8 @@ struct CompanionStructuredFileView: View {
         .task(id: taskKey) {
             loading = true; error = nil
             json = nil; csv = nil; tokens = []
+            sourceMode = false
+            prettyJSON = false
             freezeHeader = true
             jsonExpansionMode = .defaultRootOnly
             jsonExpansionGeneration = 0
@@ -372,11 +374,11 @@ private struct CompanionSourceTextView: UIViewRepresentable {
 
     func updateUIView(_ view: CompanionGutterTextView, context: Context) {
         _ = dynamicTypeSize
-        let basePointSize = Double(UIFont.preferredFont(forTextStyle: .callout).pointSize)
+        let basePointSize = Double(UIFont.preferredFont(forTextStyle: .callout, compatibleWith: view.traitCollection).pointSize)
         let scaledPointSize = CompanionSourceFontScale.fontSize(base: basePointSize, scale: fontScale)
         let font = UIFont.monospacedSystemFont(ofSize: CGFloat(scaledPointSize), weight: .regular)
         let semiboldFont = UIFont.monospacedSystemFont(ofSize: CGFloat(scaledPointSize), weight: .semibold)
-        let fontChanged = abs((view.font?.pointSize ?? 0) - font.pointSize) > 0.01
+        let fontChanged = abs(view.renderedFontSize - font.pointSize) > 0.01
 
         if view.text != source || view.renderedTokenCount != tokens.count || fontChanged {
             let text = NSMutableAttributedString(string: source, attributes: [.font: font, .foregroundColor: UIColor.label])
@@ -415,9 +417,11 @@ private struct CompanionSourceTextView: UIViewRepresentable {
                 }
             }
             let offset = view.contentOffset
-            view.attributedText = text; view.font = font
+            view.attributedText = text
+            view.renderedFontSize = font.pointSize
             view.starts = Self.lineStarts(source); view.renderedTokenCount = tokens.count
             view.setContentOffset(offset, animated: false)
+            view.setNeedsDisplay()
         }
 
         let gutterWidth = CGFloat(CompanionSourceFontScale.gutterWidth(lineCount: view.starts.count, fontSize: scaledPointSize))
@@ -438,6 +442,7 @@ private struct CompanionSourceTextView: UIViewRepresentable {
             view.textContainer.widthTracksTextView = wraps
             view.textContainer.size = CGSize(width: wraps ? max(1, view.bounds.width - view.gutterWidth) : 8_000_000, height: .greatestFiniteMagnitude)
             view.setNeedsLayout()
+            view.setNeedsDisplay()
         }
         if view.lastLineRequest != lineRequest, let line = requestedLine, line <= view.starts.count {
             view.lastLineRequest = lineRequest
@@ -468,12 +473,24 @@ private struct CompanionSourceTextView: UIViewRepresentable {
 private final class CompanionGutterTextView: UITextView {
     var starts = [0]
     var renderedTokenCount = -1
+    var renderedFontSize: CGFloat = 0
+    var lastLaidOutWidth: CGFloat = 0
     var lastLineRequest: UUID?
     var lastFindRequest: UUID?
     var wraps: Bool?
     var gutterWidth: CGFloat = CGFloat(CompanionSourceFontScale.minimumGutterWidth)
     var gutterFontSize: CGFloat = 11
     override var contentOffset: CGPoint { didSet { setNeedsDisplay() } }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if abs(bounds.width - lastLaidOutWidth) > 0.5 {
+            lastLaidOutWidth = bounds.width
+            if wraps == true {
+                textContainer.size = CGSize(width: max(1, bounds.width - gutterWidth), height: .greatestFiniteMagnitude)
+            }
+            setNeedsDisplay()
+        }
+    }
     override func draw(_ rect: CGRect) {
         super.draw(rect)
         let glyphs = layoutManager.glyphRange(forBoundingRect: bounds, in: textContainer)
