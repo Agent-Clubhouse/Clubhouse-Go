@@ -30,7 +30,7 @@ import Testing
     @Test func webAnchorsAndNetworkDevicePathsAreSeparate() {
         for href in ["", " ", "#intro", "?query=1", "https://example.test/a.md", "mailto:a@b.test", "javascript:alert", "data:text/html,x", "vscode://file/a", "smb://server/a", "//server/share/a", #"\\server\share\a"#, #"/\server\a"#, #"\\?\C:\a"#, #"\\.\pipe\a"#, "file://server/share/a", "file://user@localhost/tmp/a", "file://localhost:123/tmp/a", "file:///net/host/a", "/net/host/a", "/tmp/../net/host/a", "~other/a", "a\0.md", "a\r.md", "a\n.md", String(repeating: "😀", count: 513)] {
             #expect(CompanionContentReference.linkPaths(href).isEmpty, "Refuse \(href.debugDescription)")
-            #expect(!CompanionContentReference.link(href).isOffered(roots: .init(anyPath: true)))
+            #expect(!CompanionContentReference.link(href).isOffered(rules: .init(anyPath: true)))
         }
         for href in ["https://example.test/a.md", "mailto:a@b.test", "#intro", "//server/share/a", "file://server/share/a"] {
             #expect(CompanionContentReference.files(in: "[target](\(href))").isEmpty)
@@ -41,13 +41,12 @@ import Testing
         let relative = CompanionContentReference.link("Some%20Folder/a.md#intro")
         let absolute = CompanionContentReference.link("file:///tmp/a.md")
         let home = CompanionContentReference.link("~/scratch/a.md")
-        #expect(relative.isOffered(roots: .init()))
-        #expect(!absolute.isOffered(roots: .init()))
-        #expect(!home.isOffered(roots: .init(paths: ["/Users/me"])))
-        #expect(absolute.isOffered(roots: .init(paths: ["/tmp"])))
-        #expect(absolute.isOffered(roots: .init(anyPath: true)))
-        #expect(home.isOffered(roots: .init(anyPath: true)))
-        #expect(CompanionContentReference.offered([relative, absolute, home], richContentAvailable: false, roots: .init(anyPath: true)).isEmpty)
+        #expect(relative.isOffered(rules: .init()))
+        #expect(!absolute.isOffered(rules: .init()))
+        #expect(!home.isOffered(rules: .init()))
+        #expect(absolute.isOffered(rules: .init(anyPath: true)))
+        #expect(home.isOffered(rules: .init(anyPath: true)))
+        #expect(CompanionContentReference.offered([relative, absolute, home], richContentAvailable: false, rules: .init(anyPath: true)).isEmpty)
     }
 
     private static let chatLinks: AnnexJSON = .object(["version": .integer(1), "maxEntries": .integer(500),

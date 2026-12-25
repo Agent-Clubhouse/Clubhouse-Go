@@ -53,7 +53,7 @@ final class CompanionVoiceGroupUITests: ReliableUITestCase {
         let app = liveCall(["--voice-group-mock"])
         let add = element(app, "voice-add")
         XCTAssertTrue(add.waitForExistence(timeout: 5))
-        XCTAssertGreaterThanOrEqual(add.frame.height, 44)
+        assertMinimumTarget(add, "Add")
         // Add sits between Mute and Hang up.
         XCTAssertLessThan(element(app, "voice-mute").frame.minX, add.frame.minX)
         XCTAssertLessThan(add.frame.maxX, element(app, "voice-end").frame.minX)
@@ -130,7 +130,7 @@ final class CompanionVoiceGroupUITests: ReliableUITestCase {
             let control = element(app, id)
             XCTAssertTrue(control.exists, id)
             XCTAssertTrue(control.isHittable, id)
-            XCTAssertGreaterThanOrEqual(control.frame.height, 44, id)
+            assertMinimumTarget(control, id)
         }
         let address = element(app, "voice-group-address-mock-session-1-2")
         for _ in 0..<4 where !address.isHittable { element(app, "voice-group-leg-mock-session-1-1").swipeUp() }

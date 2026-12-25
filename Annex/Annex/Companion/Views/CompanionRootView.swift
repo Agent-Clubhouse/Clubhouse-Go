@@ -94,7 +94,7 @@ struct CompanionRootView: View {
         }
         .sheet(item: $contentPreview, onDismiss: resumeDispatcherLaunch) { request in
             CompanionContentView(reference: request.reference, store: store, target: request.target,
-                                 archiveRoots: request.archiveRoots, loaded: request.loaded) {
+                                 archiveLinkRules: request.archiveLinkRules, loaded: request.loaded) {
                 contentPreview = nil
             }
             .companionTheme(preferences.theme(forHost: request.target.hostID, metadata: store.hostMetadata(forHostID: request.target.hostID)))
@@ -256,7 +256,7 @@ struct CompanionRootView: View {
     private struct ContentPreviewScope: Equatable {
         let id: UUID
         let richContentAvailable: Bool
-        let roots: CompanionContentRoots
+        let rules: CompanionFileLinkRules
         let permissionScope: String?
     }
 
@@ -264,7 +264,7 @@ struct CompanionRootView: View {
         guard let preview = contentPreview else { return nil }
         return .init(id: preview.id,
                      richContentAvailable: store.richContentAvailable(for: preview.target),
-                     roots: preview.archiveRoots ?? store.contentRoots(for: preview.target),
+                     rules: preview.archiveLinkRules ?? store.fileLinkRules(for: preview.target),
                      permissionScope: store.hostMetadata(for: preview.target)?.contentPermissionScope)
     }
 
@@ -849,6 +849,8 @@ struct CompanionHomeView: View {
     var isVisible = true
     var isPushed = false
     var path: [CompanionRoute] = []
+    /// Stamps when a connected computer was last seen, so a test can stamp one in the past instead of waiting.
+    var now: () -> Date = { Date() }
     #if DEBUG
     var hostedProjectMenu: ((CompanionLinkedProjectStateMenuItems) -> Void)? = nil
     #endif
@@ -1536,7 +1538,7 @@ struct CompanionHomeView: View {
     private func observeConnectedHosts(_ hosts: [CompanionHost]) {
         let present = Set(hosts.map(\.id))
         observedConnectedAt = observedConnectedAt.filter { present.contains($0.key) }
-        for host in hosts where host.connection.canOperate { observedConnectedAt[host.id] = Date() }
+        for host in hosts where host.connection.canOperate { observedConnectedAt[host.id] = now() }
     }
 
     private func lastSeen(_ host: CompanionHost) -> Date? {

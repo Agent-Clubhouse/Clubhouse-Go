@@ -320,8 +320,8 @@ import Testing
     @Test func testFrozenStatRevisionCatchesUpOnDisconnectErrorAndChatSwitch() {
         let targetA = CompanionPreviewService.target
         let targetB = CompanionTarget(hostID: targetA.hostID, projectID: targetA.projectID, agentID: "other-agent")
-        let scopeA = CompanionFileStatScope(target: targetA, sessionID: "s1", roots: .init(), epoch: "e1", trust: UUID(), context: .init())
-        let scopeReconnect = CompanionFileStatScope(target: targetA, sessionID: "s2", roots: .init(), epoch: "e2", trust: UUID(), context: .init())
+        let scopeA = CompanionFileStatScope(target: targetA, sessionID: "s1", rules: .init(), epoch: "e1", trust: UUID(), context: .init())
+        let scopeReconnect = CompanionFileStatScope(target: targetA, sessionID: "s2", rules: .init(), epoch: "e2", trust: UUID(), context: .init())
         let state = CompanionTranscriptSplitState()
 
         // While live, statRevision is frozen at its turn-start value (3) even as live revision advances to 7.
