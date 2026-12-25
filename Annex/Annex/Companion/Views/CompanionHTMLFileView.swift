@@ -9,6 +9,8 @@ struct CompanionHTMLFileView: View {
     @State private var reason: String?
     @State private var retry = 0
     @State private var ownerID = UUID()
+    @State private var zoomScale: CGFloat = CGFloat(CompanionHTMLZoom.minimumScale)
+    @State private var zoomResetToken = 0
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
@@ -24,15 +26,52 @@ struct CompanionHTMLFileView: View {
                 CompanionSourceReader(source: content.text ?? "")
             } else if let reason {
                 Text(reason).foregroundStyle(.secondary).accessibilityIdentifier("companion-html-unavailable")
-                Button("Try isolated preview again") { self.reason = nil; retry += 1 }
+                Button("Try isolated preview again") { self.reason = nil; zoomScale = CGFloat(CompanionHTMLZoom.minimumScale); retry += 1 }
                 Button("Show Source") { sourceMode = true }
                 Spacer(minLength: 0)
             } else {
-                CompanionHTMLSandbox(source: content.text ?? "", stopped: { reason = $0 }, ownerID: ownerID).id(retry)
-                    .frame(maxHeight: .infinity)
+                let showsZoomPill = CompanionHTMLZoom.shouldShowResetPill(Double(zoomScale))
+                CompanionHTMLSandbox(
+                    source: content.text ?? "",
+                    stopped: { reason = $0; zoomScale = CGFloat(CompanionHTMLZoom.minimumScale) },
+                    ownerID: ownerID,
+                    zoomResetToken: zoomResetToken,
+                    onZoomScaleChange: { zoomScale = $0 }
+                )
+                .id(retry)
+                .frame(maxHeight: .infinity)
+                .overlay(alignment: .bottomTrailing) {
+                    if showsZoomPill {
+                        let label = CompanionHTMLZoom.formattedLabel(Double(zoomScale))
+                        Button {
+                            zoomResetToken &+= 1
+                        } label: {
+                            Text(label)
+                                .font(.caption.weight(.semibold))
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .fixedSize()
+                                .foregroundStyle(.primary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(.regularMaterial, in: Capsule())
+                                .overlay(Capsule().stroke(Color.primary.opacity(0.14), lineWidth: 0.5))
+                                .padding(12)
+                                .frame(minWidth: 44, minHeight: 44, alignment: .bottomTrailing)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Reset zoom, currently \(label)")
+                        .accessibilityHint("Resets preview zoom to \(CompanionHTMLZoom.formattedLabel(CompanionHTMLZoom.minimumScale))")
+                        .accessibilityIdentifier("companion-html-zoom-reset")
+                        .transition(.opacity)
+                    }
+                }
+                .animation(.easeOut(duration: 0.15), value: showsZoomPill)
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)
+        .interactiveDismissDisabled(CompanionHTMLZoom.shouldDisableInteractiveDismiss(Double(zoomScale)))
         .sheet(isPresented: $showingInfo) {
             NavigationStack {
                 ScrollView {
@@ -66,8 +105,14 @@ struct CompanionHTMLFileView: View {
             }
             .presentationDetents([.large])
         }
+        .onChange(of: sourceMode) { _, isSource in
+            if isSource { zoomScale = CGFloat(CompanionHTMLZoom.minimumScale) }
+        }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { reason = "Page stopped while the app left the foreground. Source remains available." }
+            if phase != .active {
+                zoomScale = CGFloat(CompanionHTMLZoom.minimumScale)
+                reason = "Page stopped while the app left the foreground. Source remains available."
+            }
         }
     }
 }

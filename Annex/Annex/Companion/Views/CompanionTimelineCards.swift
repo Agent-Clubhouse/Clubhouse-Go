@@ -536,10 +536,11 @@ struct CompanionCodeBlock: View {
     let code: String
     var body: some View {
         let (shown, hidden) = CompanionMarkdownInlineLimit.code(code)
+        let highlighted = CompanionMarkdownCodeHighlight.attributedString(for: shown, language: language, budget: .inline)
         CompanionMarkdownBlockFrame(preview: .init(.code(language: language, code: code)), caption: language ?? "Code",
                                     background: Color(.tertiarySystemGroupedBackground),
                                     showAll: hidden > 0 ? "Show all \(CompanionMarkdownInlineLimit.codeLines + hidden) lines" : nil) {
-            Text(shown).font(.system(.callout, design: .monospaced)).fixedSize().padding(12)
+            Text(highlighted).font(.system(.callout, design: .monospaced)).companionExactText(shown).fixedSize().padding(12)
         }
     }
 }

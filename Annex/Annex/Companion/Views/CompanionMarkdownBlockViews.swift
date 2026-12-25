@@ -259,6 +259,23 @@ struct CompanionMarkdownBlockSheet: View {
     @State private var zoom: CGFloat = 1
     @State private var pinchStart: CGFloat?
     @State private var contentSize: CGSize = .zero
+    @State private var highlightedCode: AttributedString?
+
+    init(preview: CompanionMarkdownBlockPreview, close: @escaping () -> Void) {
+        self.preview = preview
+        self.close = close
+        if case .code(let language, let code) = preview.content {
+            if let cached = CompanionMarkdownCodeHighlight.cachedAttributedString(for: code, language: language, budget: .fullScreen) {
+                _highlightedCode = State(initialValue: cached)
+            } else if code.utf8.count <= CompanionMarkdownCodeHighlight.eagerFullScreenBytes {
+                _highlightedCode = State(initialValue: CompanionMarkdownCodeHighlight.attributedString(
+                    for: code,
+                    language: language,
+                    budget: .fullScreen
+                ))
+            }
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -294,6 +311,14 @@ struct CompanionMarkdownBlockSheet: View {
                     .accessibilityIdentifier("companion-markdown-block-share")
                 }
             }
+            .task(id: preview.id) {
+                guard case .code(let language, let code) = preview.content, highlightedCode == nil else { return }
+                let spans = await Task.detached(priority: .userInitiated) {
+                    CompanionMarkdownCodeHighlight.spans(for: code, language: language, budget: .fullScreen)
+                }.value
+                guard !Task.isCancelled else { return }
+                highlightedCode = CompanionMarkdownCodeHighlight.attributedString(for: code, spans: spans)
+            }
         }
     }
 
@@ -305,7 +330,8 @@ struct CompanionMarkdownBlockSheet: View {
                 .padding(16)
         case .code(_, let code):
             // Lines never wrap here; the sheet scrolls sideways instead.
-            Text(code).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+            Text(highlightedCode ?? AttributedString(code)).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                .companionExactText(code)
                 .fixedSize()
                 .accessibilityIdentifier("companion-markdown-code")
                 .padding(16)
