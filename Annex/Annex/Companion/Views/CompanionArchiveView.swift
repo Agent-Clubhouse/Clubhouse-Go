@@ -165,7 +165,11 @@ private struct CompanionArchivedSessionView: View {
         case .question(let question):
             VStack(alignment: .leading, spacing: 8) {
                 Label("Agent question", systemImage: "questionmark.bubble").font(.headline)
-                ForEach(question.prompts) { Text($0.text) }
+                ForEach(question.prompts) { prompt in
+                    Text(CompanionTextLinks.onlyWebLinks(in: CompanionMarkdown.literal(prompt.text)))
+                        .textSelection(.enabled)
+                        .companionExactText(prompt.text)
+                }
             }
         case .notice(_, let text): Text(text).font(.caption).foregroundStyle(.secondary)
         case .voiceCall(let card): CompanionVoiceCallCardView(card: card)
@@ -189,7 +193,11 @@ struct CompanionArchiveApprovalRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Label(approval.displayTitle, systemImage: "hand.raised").font(.headline)
-            if let summary = approval.displaySummary { Text(summary) }
+            if let summary = approval.displaySummary {
+                Text(CompanionTextLinks.onlyWebLinks(in: CompanionMarkdown.literal(summary)))
+                    .textSelection(.enabled)
+                    .companionExactText(summary)
+            }
             if let detail = approval.detail { CompanionRichText(text: detail) }
             Text("Approval recorded in this session").font(.caption).foregroundStyle(.secondary)
         }

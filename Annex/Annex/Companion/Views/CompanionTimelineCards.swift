@@ -877,7 +877,10 @@ struct CompanionApprovalCard: View, Equatable {
                 }
             }
             if !live { Text(requestTitle).font(.subheadline.weight(.semibold)) }
-            if let summary = approval.displaySummary { Text(summary).font(.body).textSelection(.enabled).companionExactText(summary) }
+            if let summary = approval.displaySummary {
+                Text(CompanionTextLinks.onlyWebLinks(in: CompanionMarkdown.literal(summary)))
+                    .font(.body).textSelection(.enabled).companionExactText(summary)
+            }
             if let detail = approval.detail, !detail.isEmpty {
                 DisclosureGroup("Review details", isExpanded: showDetails) {
                     ScrollView(.horizontal) {

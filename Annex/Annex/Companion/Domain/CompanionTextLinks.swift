@@ -74,6 +74,19 @@ nonisolated enum CompanionTextLinks {
         return result
     }
 
+    /// Keeps only valid `http`/`https` links with a non-empty host on an attributed string.
+    /// Non-web destinations (`file:`, `javascript:`, `mailto:`, relative paths, empty hosts) stay literal text.
+    static func onlyWebLinks(in attributed: AttributedString) -> AttributedString {
+        var result = attributed
+        let nonWeb = result.runs.compactMap { run -> Range<AttributedString.Index>? in
+            guard let url = run.link else { return nil }
+            let scheme = url.scheme?.lowercased()
+            return (scheme == "http" || scheme == "https") && url.host?.isEmpty == false ? nil : run.range
+        }
+        for range in nonWeb { result[range].link = nil }
+        return result
+    }
+
     /// cmark does not enable GFM's autolink extension. Protect prose URLs as CommonMark autolinks
     /// before its smart punctuation pass; surrounding prose keeps its existing typography.
     static func markup(_ source: String) -> Document {
