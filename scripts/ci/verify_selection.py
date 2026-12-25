@@ -19,6 +19,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from quarantine import load as load_quarantine, validate as validate_quarantine
+import xcresult  # noqa: E402
 
 SOURCES = {"ClubhouseGoUITests": "Annex/AnnexUITests", "ClubhouseGoTests": "Annex/AnnexTests"}
 SKIP_GUARDS = ("XCTSkip", "requireFullAppearanceMatrix(")
@@ -27,21 +28,9 @@ SKIP_GUARDS = ("XCTSkip", "requireFullAppearanceMatrix(")
 def results(tests_json):
     """{(bundle, suite): {method: result}} from an xcresulttool `tests` document."""
     found = {}
-
-    def walk(node, bundle=None, suite=None):
-        kind = node.get("nodeType")
-        if kind in ("Unit test bundle", "UI test bundle"):
-            bundle = node.get("name")
-        elif kind == "Test Suite":
-            suite = node.get("name")
-        elif kind == "Test Case" and bundle:
-            method = (node.get("name") or node.get("nodeIdentifier", "").split("/")[-1]).removesuffix("()")
-            found.setdefault((bundle, suite), {})[method] = node.get("result")
-        for child in node.get("children", []):
-            walk(child, bundle, suite)
-
-    for node in tests_json.get("testNodes", []):
-        walk(node)
+    for bundle, suite, node in xcresult.test_cases(tests_json):
+        if bundle:
+            found.setdefault((bundle, suite), {})[xcresult.method(node)] = node.get("result")
     return found
 
 
