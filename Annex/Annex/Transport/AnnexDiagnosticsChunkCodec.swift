@@ -41,7 +41,7 @@ nonisolated public enum AnnexDiagnosticsChunkCodec {
     private static func payload(_ plain: Data) -> (Data, UInt8) {
         #if canImport(zlib)
         var stream = z_stream()
-        guard deflateInit2_(&stream, Z_BEST_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY,
+        guard deflateInit2_(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY,
             zlibVersion(), Int32(MemoryLayout<z_stream>.size)) == Z_OK else { return (plain, 0) }
         defer { deflateEnd(&stream) }
         // A result that cannot fit below the plain size is stored uncompressed.

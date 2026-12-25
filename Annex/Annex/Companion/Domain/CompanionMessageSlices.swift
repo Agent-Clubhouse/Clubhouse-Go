@@ -25,8 +25,8 @@ nonisolated enum CompanionMessageSlices {
 
     /// The reply's slices. Earlier slices don't change as a streaming reply grows: only its last slice does, and
     /// new slices follow it, so the lazy stack keeps the sizes it has already measured.
-    static func slices(messageID: String, text: String, streaming: Bool, budget: Int = defaultBudget) -> [CompanionMessageSlice] {
-        cache.slices(messageID: messageID, text: text, streaming: streaming, budget: budget)
+    static func slices(messageID: String, text: String, streaming: Bool, budget: Int = defaultBudget, revision: CompanionStreamRevision? = nil) -> [CompanionMessageSlice] {
+        cache.slices(messageID: messageID, text: text, streaming: streaming, budget: budget, revision: revision)
     }
 
     nonisolated static let cache = CompanionStreamingRenderCache()
@@ -128,6 +128,8 @@ nonisolated enum CompanionMessageSlices {
         guard characters.count > budget else { return [text] }
         var pieces: [AttributedString] = []
         var start = 0
+        var cursorIndex = text.startIndex
+        var cursorOffset = 0
         while start < characters.count {
             var end = min(start + budget, characters.count)
             if end < characters.count {
@@ -147,8 +149,10 @@ nonisolated enum CompanionMessageSlices {
             var pieceEnd = end
             while pieceEnd > start && characters[pieceEnd - 1].isWhitespace { pieceEnd -= 1 }
             if pieceEnd > start {
-                let lower = text.characters.index(text.startIndex, offsetBy: start)
-                let upper = text.characters.index(text.startIndex, offsetBy: pieceEnd)
+                let lower = text.characters.index(cursorIndex, offsetBy: start - cursorOffset)
+                let upper = text.characters.index(lower, offsetBy: pieceEnd - start)
+                cursorIndex = upper
+                cursorOffset = pieceEnd
                 pieces.append(AttributedString(text[lower..<upper]))
             }
             start = end
@@ -245,25 +249,44 @@ enum CompanionTimelineEntry: Identifiable, Equatable, Sendable {
 
     /// Agent replies and activity become one entry per slice; everything else stays one entry per row.
     static func entries(for rows: [CompanionTimelineRow], budget: Int = CompanionMessageSlices.defaultBudget, deferred: CompanionDeferredMarkdown.Presentation? = nil, intent: CompanionStreamRenderIntent? = nil) -> [CompanionTimelineEntry] {
-        rows.flatMap { row -> [CompanionTimelineEntry] in
-            guard case .item(.message(let message)) = row, message.role != .user else { return [.row(row)] }
-            if let deferred {
-                let reserved = intent?.reserve(id: row.id, message: message) == true
-                if let snapshot = deferred.snapshots[row.id], snapshot.key.source.generation == message.streamRevision.generation {
-                    var slices = snapshot.slices
-                    if snapshot.key.source != message.streamRevision || snapshot.key.streaming != message.isStreaming {
-                        slices[slices.count - 1].awaitingUpdate = true
-                    }
-                    return slices.map { .slice(message, $0) }
+        var result: [CompanionTimelineEntry] = []
+        result.reserveCapacity(rows.count)
+        for row in rows {
+            appendEntries(for: row, into: &result, budget: budget, deferred: deferred, intent: intent)
+        }
+        return result
+    }
+
+    static func entries(for row: CompanionTimelineRow, budget: Int = CompanionMessageSlices.defaultBudget, deferred: CompanionDeferredMarkdown.Presentation? = nil, intent: CompanionStreamRenderIntent? = nil) -> [CompanionTimelineEntry] {
+        var result: [CompanionTimelineEntry] = []
+        appendEntries(for: row, into: &result, budget: budget, deferred: deferred, intent: intent)
+        return result
+    }
+
+    private static func appendEntries(for row: CompanionTimelineRow, into result: inout [CompanionTimelineEntry], budget: Int, deferred: CompanionDeferredMarkdown.Presentation?, intent: CompanionStreamRenderIntent?) {
+        guard case .item(.message(let message)) = row, message.role != .user else {
+            result.append(.row(row))
+            return
+        }
+        if let deferred {
+            let reserved = intent?.reserve(id: row.id, message: message) == true
+            if let snapshot = deferred.snapshots[row.id], snapshot.key.source.generation == message.streamRevision.generation {
+                var slices = snapshot.slices
+                if snapshot.key.source != message.streamRevision || snapshot.key.streaming != message.isStreaming {
+                    slices[slices.count - 1].awaitingUpdate = true
                 }
-                if message.isStreaming || reserved || deferred.requestedIDs.contains(row.id) {
-                    // A typed pending state: no Markdown has been published yet. The message
-                    // view supplies its existing Responding indicator, never a fabricated parse.
-                    return [.slice(message, .init(id: row.id, index: 0, isLast: true, continuesBlock: false, blocks: [], awaitingUpdate: true))]
-                }
+                for slice in slices { result.append(.slice(message, slice)) }
+                return
             }
-            return CompanionMessageSlices.slices(messageID: row.id, text: message.text, streaming: message.isStreaming, budget: budget)
-                .map { .slice(message, $0) }
+            if message.isStreaming || reserved || deferred.requestedIDs.contains(row.id) {
+                // A typed pending state: no Markdown has been published yet. The message
+                // view supplies its existing Responding indicator, never a fabricated parse.
+                result.append(.slice(message, .init(id: row.id, index: 0, isLast: true, continuesBlock: false, blocks: [], awaitingUpdate: true)))
+                return
+            }
+        }
+        for slice in CompanionMessageSlices.slices(messageID: row.id, text: message.text, streaming: message.isStreaming, budget: budget, revision: message.streamRevision) {
+            result.append(.slice(message, slice))
         }
     }
 }
@@ -370,7 +393,7 @@ struct CompanionTimelineWindow: Equatable, Sendable {
                     break
                 }
                 remaining -= 1
-                let group = CompanionTimelineEntry.entries(for: [rows[remaining]], deferred: deferred, intent: intent)
+                let group = CompanionTimelineEntry.entries(for: rows[remaining], deferred: deferred, intent: intent)
                 groups.append(group); count += group.count
                 if !needsLimit && !needsFallback, let cap = maxRetainedEntries, count > cap {
                     exceededCap = true

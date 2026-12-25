@@ -125,10 +125,15 @@ nonisolated public enum AnnexDiagnosticsExportLine: Codable, Sendable {
 nonisolated public struct AnnexDiagnosticsExportTransform {
     private let origin: Int64
     private let key: SymmetricKey
+    private let encoder: JSONEncoder
     private var nextSequence: UInt64 = 0
     private var chats: [AnnexPerformanceRecord.ChatID: AnnexDiagnosticsChatAlias] = [:]
     private var sessions: [AnnexPerformanceRecord.ChatID: AnnexDiagnosticsSessionAlias] = [:]
-    public init(origin: Int64) { self.origin = origin; key = SymmetricKey(size: .bits256) }
+    public init(origin: Int64) {
+        self.origin = origin; key = SymmetricKey(size: .bits256)
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        self.encoder = encoder
+    }
     private func relative(_ value: Int64) -> UInt64 { value >= origin ? UInt64(value - origin) : 0 }
     private mutating func chat(_ value: AnnexPerformanceRecord.ChatID?) throws -> AnnexDiagnosticsChatAlias? {
         guard let value else { return nil }
@@ -144,7 +149,6 @@ nonisolated public struct AnnexDiagnosticsExportTransform {
     private struct Correlation: Encodable { let session: AnnexPerformanceRecord.ChatID; let local: AnnexDiagnosticsLocalCorrelation }
     private func correlation(_ value: AnnexDiagnosticsLocalCorrelation?, session: AnnexPerformanceRecord.ChatID) throws -> AnnexDiagnosticsCorrelationAlias? {
         guard let value else { return nil }
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         let bytes = try encoder.encode(Correlation(session: session, local: value))
         return AnnexDiagnosticsCorrelationAlias(.init(opaqueDigest: Array(HMAC<SHA256>.authenticationCode(for: bytes, using: key))))
     }

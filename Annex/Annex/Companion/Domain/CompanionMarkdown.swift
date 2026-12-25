@@ -188,34 +188,56 @@ nonisolated enum CompanionMarkdown {
 
     nonisolated static func inline(_ children: some Sequence<Markup>, intent: InlinePresentationIntent = [], link: URL? = nil, imagesAsPlaceholders: Bool = false) -> AttributedString {
         var result = AttributedString()
-        for child in children {
-            switch child {
-            case let text as Markdown.Text: result += run(text.string, intent, link)
-            case is SoftBreak, is LineBreak: result += run("\n", intent, link)
-            case let code as InlineCode: result += run(code.code, intent.union(.code), link)
-            case let strong as Strong: result += inline(strong.children, intent: intent.union(.stronglyEmphasized), link: link, imagesAsPlaceholders: imagesAsPlaceholders)
-            case let emphasis as Emphasis: result += inline(emphasis.children, intent: intent.union(.emphasized), link: link, imagesAsPlaceholders: imagesAsPlaceholders)
-            case let strike as Strikethrough: result += inline(strike.children, intent: intent.union(.strikethrough), link: link, imagesAsPlaceholders: imagesAsPlaceholders)
-            case let anchor as Markdown.Link:
-                let url = anchor.destination.flatMap(URL.init(string:))
-                result += inline(anchor.children, intent: intent, link: url ?? link, imagesAsPlaceholders: imagesAsPlaceholders)
-            case let image as Markdown.Image:
-                // Images are not loaded inline; the alt text (or the source) keeps the meaning.
-                let alt = image.plainText
-                result += run(imagesAsPlaceholders ? "[Image not shown: \(alt.isEmpty ? "inline image" : alt)]" : (alt.isEmpty ? image.source ?? "" : alt), intent, imagesAsPlaceholders ? nil : link)
-            case let html as InlineHTML: result += run(html.rawHTML, intent, link)
-            case let symbol as SymbolLink: result += run(symbol.destination ?? "", intent.union(.code), link)
-            default: result += inline(child.children, intent: intent, link: link, imagesAsPlaceholders: imagesAsPlaceholders)
-            }
-        }
+        var container = AttributeContainer()
+        if !intent.isEmpty { container.inlinePresentationIntent = intent }
+        if let link { container.link = link }
+        appendInline(children, into: &result, intent: intent, link: link, container: container, imagesAsPlaceholders: imagesAsPlaceholders)
         return result
     }
 
-    nonisolated private static func run(_ string: String, _ intent: InlinePresentationIntent, _ link: URL?) -> AttributedString {
-        var run = AttributedString(string)
-        if !intent.isEmpty { run.inlinePresentationIntent = intent }
-        if let link { run.link = link }
-        return run
+    nonisolated private static func appendInline(_ children: some Sequence<Markup>, into result: inout AttributedString,
+                                                 intent: InlinePresentationIntent, link: URL?, container: AttributeContainer,
+                                                 imagesAsPlaceholders: Bool) {
+        for child in children {
+            switch child {
+            case let text as Markdown.Text:
+                result.append(AttributedString(text.string, attributes: container))
+            case is SoftBreak, is LineBreak:
+                result.append(AttributedString("\n", attributes: container))
+            case let code as InlineCode:
+                var next = container; next.inlinePresentationIntent = intent.union(.code)
+                result.append(AttributedString(code.code, attributes: next))
+            case let strong as Strong:
+                let nextIntent = intent.union(.stronglyEmphasized)
+                var next = container; next.inlinePresentationIntent = nextIntent
+                appendInline(strong.children, into: &result, intent: nextIntent, link: link, container: next, imagesAsPlaceholders: imagesAsPlaceholders)
+            case let emphasis as Emphasis:
+                let nextIntent = intent.union(.emphasized)
+                var next = container; next.inlinePresentationIntent = nextIntent
+                appendInline(emphasis.children, into: &result, intent: nextIntent, link: link, container: next, imagesAsPlaceholders: imagesAsPlaceholders)
+            case let strike as Strikethrough:
+                let nextIntent = intent.union(.strikethrough)
+                var next = container; next.inlinePresentationIntent = nextIntent
+                appendInline(strike.children, into: &result, intent: nextIntent, link: link, container: next, imagesAsPlaceholders: imagesAsPlaceholders)
+            case let anchor as Markdown.Link:
+                let resolved = anchor.destination.flatMap(URL.init(string:)) ?? link
+                var next = container; if let resolved { next.link = resolved }
+                appendInline(anchor.children, into: &result, intent: intent, link: resolved, container: next, imagesAsPlaceholders: imagesAsPlaceholders)
+            case let image as Markdown.Image:
+                // Images are not loaded inline; the alt text (or the source) keeps the meaning.
+                let alt = image.plainText
+                let text = imagesAsPlaceholders ? "[Image not shown: \(alt.isEmpty ? "inline image" : alt)]" : (alt.isEmpty ? image.source ?? "" : alt)
+                var next = container; if imagesAsPlaceholders { next.link = nil }
+                result.append(AttributedString(text, attributes: next))
+            case let html as InlineHTML:
+                result.append(AttributedString(html.rawHTML, attributes: container))
+            case let symbol as SymbolLink:
+                var next = container; next.inlinePresentationIntent = intent.union(.code)
+                result.append(AttributedString(symbol.destination ?? "", attributes: next))
+            default:
+                appendInline(child.children, into: &result, intent: intent, link: link, container: container, imagesAsPlaceholders: imagesAsPlaceholders)
+            }
+        }
     }
 
     private final class Box: NSObject {

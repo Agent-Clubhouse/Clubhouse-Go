@@ -10,6 +10,7 @@ nonisolated public struct AnnexDiagnosticsExportFileWriter {
     public struct Statistics: Sendable { public let records: UInt64; public let bytes: Int }
     private let file: URL
     private let fence: AnnexDiagnosticsCaptureFence.Token?
+    private let encoder: JSONEncoder
     private var handle: FileHandle?
     private var pending = Data()
     private var first: UInt64 = 0
@@ -19,6 +20,8 @@ nonisolated public struct AnnexDiagnosticsExportFileWriter {
     private var bytes = 0
     public init(file: URL, header: AnnexDiagnosticsExportHeader, fence: AnnexDiagnosticsCaptureFence.Token? = nil) throws {
         self.file = file; self.fence = fence
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        self.encoder = encoder
         try AnnexPerformanceFilePolicy.checkIOThread()
         try checkFence()
         #if canImport(Darwin)
@@ -37,7 +40,7 @@ nonisolated public struct AnnexDiagnosticsExportFileWriter {
         // first header/payload write, without a second replacement artifact.
         try FileManager.default.setAttributes([.protectionKey: AnnexPerformanceFilePolicy.protectionClass], ofItemAtPath: file.path)
         #endif
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        pending.reserveCapacity(AnnexDiagnosticsRecordCodec.chunkBytes)
         var line = try encoder.encode(AnnexDiagnosticsExportLine.header(header)); line.append(10)
         try write(line, first: 0, last: 0)
         success = true
@@ -57,7 +60,6 @@ nonisolated public struct AnnexDiagnosticsExportFileWriter {
     public mutating func append(_ record: AnnexDiagnosticsExportRecord) throws {
         try checkFence()
         guard records < UInt64.max, record.sequence == records + 1 else { throw AnnexDiagnosticsFailure.corrupt }
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         var line = try encoder.encode(AnnexDiagnosticsExportLine.record(record)); line.append(10)
         guard line.count <= AnnexDiagnosticsRecordCodec.recordBytes else { throw AnnexDiagnosticsFailure.oversized }
         if frameRecords >= 256 || pending.count + line.count > AnnexDiagnosticsRecordCodec.chunkBytes { try flush() }
