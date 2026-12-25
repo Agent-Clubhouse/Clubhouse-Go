@@ -281,7 +281,9 @@ struct CompanionConversationView: View, Equatable {
                 // Identity and actions draw their own palette cards, independently of native bar glass.
                 ToolbarItem(placement: .principal) {
                     CompanionConversationHeaderIdentity(store: store, agent: agent, contextName: contextName,
-                                                        isExpanded: $showHeaderDetails, reviewPosition: reviewPosition,
+                                                        isExpanded: $showHeaderDetails,
+                                                        isVisible: !isPrewarming && (isVisible ?? true),
+                                                        reviewPosition: reviewPosition,
                                                         detailsLackRoom: headerDetailsLackRoom)
                         // Keep the native 16pt title clearance on both sides of the equal reservations.
                         .modifier(CompanionHeaderPrincipalWidth(maximumWidth: headerPrincipalWidth(available.size.width)))
@@ -2649,6 +2651,7 @@ private struct CompanionConversationHeaderIdentity: View {
     let agent: CompanionAgent
     let contextName: String
     @Binding var isExpanded: Bool
+    let isVisible: Bool
     var reviewPosition: String?
     var detailsLackRoom: Bool
     @Environment(\.scenePhase) private var scenePhase
@@ -2670,7 +2673,8 @@ private struct CompanionConversationHeaderIdentity: View {
         if reviewPosition == nil,
            CompanionChatActivity.headerNeedsElapsedTick(status: agent.status,
                                                         turnStartedAt: agent.turnStartedAt,
-                                                        isSceneActive: scenePhase == .active) {
+                                                        isSceneActive: scenePhase == .active,
+                                                        isChatVisible: isVisible) {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 CompanionConversationIdentityButton(agent: agent, isExpanded: $isExpanded,
                                                     accessibilityLabel: accessibilityLabel(activity: activity, now: context.date),

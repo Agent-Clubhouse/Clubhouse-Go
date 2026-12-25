@@ -46,8 +46,9 @@ nonisolated enum CompanionChatActivity {
     }
 
     /// Whether the chat header's VoiceOver label needs a periodic elapsed-time refresh.
-    static func headerNeedsElapsedTick(status: CompanionAgentStatus, turnStartedAt: Date?, isSceneActive: Bool) -> Bool {
-        status == .working && turnStartedAt != nil && isSceneActive
+    static func headerNeedsElapsedTick(status: CompanionAgentStatus, turnStartedAt: Date?,
+                                       isSceneActive: Bool, isChatVisible: Bool) -> Bool {
+        status == .working && turnStartedAt != nil && isSceneActive && isChatVisible
     }
 
     /// VoiceOver label for the chat header identity control, keeping raw tool identifiers
