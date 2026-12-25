@@ -67,14 +67,10 @@ nonisolated struct CompanionQuotaBar: Identifiable, Sendable, Equatable {
 
     static func windowKind(_ name: String) -> WindowKind {
         switch name {
-        case "weekly", "week":
-            return .init(label: "Weekly", limitName: "weekly limit", windowDuration: weeklyWindowSeconds)
-        case "5h", "fiveHour", "five_hour":
-            return .init(label: "5-hour", limitName: "5-hour limit", windowDuration: fiveHourWindowSeconds)
-        case "daily", "1d", "24h":
-            return .init(label: "Daily", limitName: "daily limit", windowDuration: daySeconds)
-        case "hourly":
-            return .init(label: "Hourly", limitName: "hourly limit", windowDuration: hourSeconds)
+        case "weekly", "week": return .init(label: "Weekly", limitName: "weekly limit", windowDuration: weeklyWindowSeconds)
+        case "5h", "fiveHour", "five_hour": return .init(label: "5-hour", limitName: "5-hour limit", windowDuration: fiveHourWindowSeconds)
+        case "daily", "1d", "24h": return .init(label: "Daily", limitName: "daily limit", windowDuration: daySeconds)
+        case "hourly": return .init(label: "Hourly", limitName: "hourly limit", windowDuration: hourSeconds)
         default:
             if let unit = name.last, ["m", "h", "d"].contains(unit),
                let count = Int(name.dropLast()), count > 0, String(count) == String(name.dropLast()) {
@@ -91,16 +87,9 @@ nonisolated struct CompanionQuotaBar: Identifiable, Sendable, Equatable {
         var groups: [CompanionQuotaBarGroup] = []
         var indices: [String: Int] = [:]
         for bar in bars {
-            guard let group = bar.group, !group.isEmpty else {
-                ungrouped.append(bar)
-                continue
-            }
-            if let index = indices[group] {
-                groups[index].bars.append(bar)
-            } else {
-                indices[group] = groups.count
-                groups.append(.init(group: group, bars: [bar]))
-            }
+            guard let group = bar.group, !group.isEmpty else { ungrouped.append(bar); continue }
+            if let index = indices[group] { groups[index].bars.append(bar) }
+            else { indices[group] = groups.count; groups.append(.init(group: group, bars: [bar])) }
         }
         let byReach = groups.filter { !$0.isReached(now: now) } + groups.filter { $0.isReached(now: now) }
         return .init(ungrouped: ungrouped, groups: orderProviderQuotaGroups(providerID, groups: byReach, now: now))
@@ -249,22 +238,15 @@ nonisolated extension CompanionHelperQuota {
         }
 
         var bars: [CompanionQuotaBar] = []
-        if let weekly {
-            bars.append(.init(key: "weekly", label: "Weekly", limitName: "weekly limit",
-                              windowDuration: CompanionQuotaBar.weeklyWindowSeconds, window: weekly,
-                              projections: projections["weekly"] ?? []))
-        } else if unreadableWindows.contains("weekly") {
-            bars.append(.init(key: "weekly", label: "Weekly", limitName: "weekly limit",
-                              windowDuration: CompanionQuotaBar.weeklyWindowSeconds, window: .init()))
+        func appendStandard(_ key: String, window: CompanionHelperQuota.Window?) {
+            guard let resolved = window ?? (unreadableWindows.contains(key) ? .init() : nil) else { return }
+            let kind = CompanionQuotaBar.windowKind(key)
+            bars.append(.init(key: key, label: kind.label, limitName: kind.limitName,
+                              windowDuration: kind.windowDuration, window: resolved,
+                              projections: window == nil ? [] : (projections[key] ?? [])))
         }
-        if let fiveHour {
-            bars.append(.init(key: "fiveHour", label: "5-hour", limitName: "5-hour limit",
-                              windowDuration: CompanionQuotaBar.fiveHourWindowSeconds, window: fiveHour,
-                              projections: projections["fiveHour"] ?? []))
-        } else if unreadableWindows.contains("fiveHour") {
-            bars.append(.init(key: "fiveHour", label: "5-hour", limitName: "5-hour limit",
-                              windowDuration: CompanionQuotaBar.fiveHourWindowSeconds, window: .init()))
-        }
+        appendStandard("weekly", window: weekly)
+        appendStandard("fiveHour", window: fiveHour)
         for model in modelWindows {
             let cap = model.name.isEmpty ? model.name : model.name.prefix(1).uppercased() + model.name.dropFirst()
             bars.append(.init(key: "model:\(model.name)", label: "Weekly, \(cap)", limitName: "\(cap) weekly limit",
@@ -324,12 +306,8 @@ nonisolated extension CompanionHelperQuota {
     static func timestampLine(asOf: Date?, serverTime: Date?, receivedAt: ContinuousClock.Instant?,
                               showsReadingDate: Bool, currentInstant: ContinuousClock.Instant = .now,
                               locale: Locale = .current, timeZone: TimeZone = .current) -> TimestampDisplay? {
-        if let now = serverNow(serverTime: serverTime, receivedAt: receivedAt, currentInstant: currentInstant),
-           !showsReadingDate {
-            if let text = asOfText(asOf: asOf, now: now) {
-                return .asOf(text)
-            }
-            return .ageUnavailable
+        if let now = serverNow(serverTime: serverTime, receivedAt: receivedAt, currentInstant: currentInstant), !showsReadingDate {
+            return asOfText(asOf: asOf, now: now).map(TimestampDisplay.asOf) ?? .ageUnavailable
         }
         if let asOf, asOf.timeIntervalSinceReferenceDate.isFinite {
             let formatted = asOf.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale, timeZone: timeZone))

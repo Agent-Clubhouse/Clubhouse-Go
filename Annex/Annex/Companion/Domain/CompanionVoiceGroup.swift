@@ -89,37 +89,21 @@ nonisolated enum CompanionGroupCallUnavailableReason: Equatable, Sendable {
     /// A reason this app doesn't know. Its text is never shown.
     case unknown
 
-    init(wire: String) {
-        self = switch wire {
-        case "host_offline": .hostOffline
-        case "not_paired": .notPaired
-        case "group_calls_off": .groupCallsOff
-        case "voice_calls_off": .voiceCallsOff
-        case "voice_not_configured": .voiceNotConfigured
-        case "provider_needs_data_channel": .providerNeedsDataChannel
-        case "host_outdated": .hostOutdated
-        case "not_allowed": .notAllowed
-        case "busy": .busy
-        case "already_in_call": .alreadyInCall
-        default: .unknown
-        }
-    }
+    private static let table: [(wire: String, reason: Self, message: String)] = [
+        ("host_offline", .hostOffline, "Offline"),
+        ("not_paired", .notPaired, "Not paired with this computer"),
+        ("group_calls_off", .groupCallsOff, "Group calls are off on that computer"),
+        ("voice_calls_off", .voiceCallsOff, "Calls from paired devices are off there"),
+        ("voice_not_configured", .voiceNotConfigured, "Voice isn't set up there"),
+        ("provider_needs_data_channel", .providerNeedsDataChannel, CompanionGroupCallCandidate.cantJoinFromPhoneText),
+        ("host_outdated", .hostOutdated, "Update Clubhouse on that computer"),
+        ("not_allowed", .notAllowed, "Not allowed"),
+        ("busy", .busy, "Busy on another call"),
+        ("already_in_call", .alreadyInCall, "Already in this call")
+    ]
 
-    var message: String {
-        switch self {
-        case .hostOffline: "Offline"
-        case .notPaired: "Not paired with this computer"
-        case .groupCallsOff: "Group calls are off on that computer"
-        case .voiceCallsOff: "Calls from paired devices are off there"
-        case .voiceNotConfigured: "Voice isn't set up there"
-        case .providerNeedsDataChannel: CompanionGroupCallCandidate.cantJoinFromPhoneText
-        case .hostOutdated: "Update Clubhouse on that computer"
-        case .notAllowed: "Not allowed"
-        case .busy: "Busy on another call"
-        case .alreadyInCall: "Already in this call"
-        case .unknown: "Not available now"
-        }
-    }
+    init(wire: String) { self = Self.table.first { $0.wire == wire }?.reason ?? .unknown }
+    var message: String { Self.table.first { $0.reason == self }?.message ?? "Not available now" }
 }
 
 /// Why a group request was refused. Mirrors `GROUP_CALL_ERROR_CODES`; the text is always fixed and local.
@@ -128,52 +112,29 @@ nonisolated enum CompanionGroupCallError: Error, Equatable, Sendable {
     case hostOffline, groupCallsOff, voiceCallsOff, voiceNotConfigured, providerNeedsDataChannel, hostOutdated
     case notUpgradable
 
-    /// An unknown code fails closed as `failed`.
-    init(code: String) {
-        self = switch code {
-        case "off": .off
-        case "busy": .busy
-        case "too_many": .tooMany
-        case "unknown_host": .unknownHost
-        case "no_consent": .noConsent
-        case "consent_changed": .consentChanged
-        case "bad_media": .badMedia
-        case "not_active": .notActive
-        case "not_paused": .notPaused
-        case "not_owner": .notOwner
-        case "host_offline": .hostOffline
-        case "group_calls_off": .groupCallsOff
-        case "voice_calls_off": .voiceCallsOff
-        case "voice_not_configured": .voiceNotConfigured
-        case "provider_needs_data_channel": .providerNeedsDataChannel
-        case "host_outdated": .hostOutdated
-        case "not_upgradable": .notUpgradable
-        default: .failed
-        }
-    }
+    private static let table: [(code: String, error: Self, message: String)] = [
+        ("off", .off, "Group calls are turned off on your computer."),
+        ("busy", .busy, "Voice is busy. Try again when the other call ends."),
+        ("too_many", .tooMany, "A group call has at most \(CompanionGroupCall.maximumParticipants) Dispatchers."),
+        ("unknown_host", .unknownHost, "That Dispatcher is not available for a group call."),
+        ("no_consent", .noConsent, "Confirm where your audio goes before anyone joins."),
+        ("consent_changed", .consentChanged, "A Dispatcher's voice settings changed. Confirm again."),
+        ("bad_media", .badMedia, "The voice connection offer was not valid."),
+        ("not_active", .notActive, "That Dispatcher is not in this call."),
+        ("not_paused", .notPaused, "That Dispatcher is not reconnecting."),
+        ("not_owner", .notOwner, "Another device owns this group call."),
+        ("host_offline", .hostOffline, "That computer is offline."),
+        ("group_calls_off", .groupCallsOff, "Group calls are off on that computer."),
+        ("voice_calls_off", .voiceCallsOff, "Calls from paired devices are off on that computer."),
+        ("voice_not_configured", .voiceNotConfigured, "Voice isn't set up on that computer."),
+        ("provider_needs_data_channel", .providerNeedsDataChannel, "That Dispatcher's voice service can't join from this device yet."),
+        ("host_outdated", .hostOutdated, "Update Clubhouse on that computer to add it to a call."),
+        ("not_upgradable", .notUpgradable, "This call can't add another Dispatcher.")
+    ]
 
-    var message: String {
-        switch self {
-        case .off: "Group calls are turned off on your computer."
-        case .busy: "Voice is busy. Try again when the other call ends."
-        case .tooMany: "A group call has at most \(CompanionGroupCall.maximumParticipants) Dispatchers."
-        case .unknownHost: "That Dispatcher is not available for a group call."
-        case .noConsent: "Confirm where your audio goes before anyone joins."
-        case .consentChanged: "A Dispatcher's voice settings changed. Confirm again."
-        case .badMedia: "The voice connection offer was not valid."
-        case .notActive: "That Dispatcher is not in this call."
-        case .notPaused: "That Dispatcher is not reconnecting."
-        case .notOwner: "Another device owns this group call."
-        case .failed: "Couldn't add to the call. Your call continues."
-        case .hostOffline: "That computer is offline."
-        case .groupCallsOff: "Group calls are off on that computer."
-        case .voiceCallsOff: "Calls from paired devices are off on that computer."
-        case .voiceNotConfigured: "Voice isn't set up on that computer."
-        case .providerNeedsDataChannel: "That Dispatcher's voice service can't join from this device yet."
-        case .hostOutdated: "Update Clubhouse on that computer to add it to a call."
-        case .notUpgradable: "This call can't add another Dispatcher."
-        }
-    }
+    /// An unknown code fails closed as `failed`.
+    init(code: String) { self = Self.table.first { $0.code == code }?.error ?? .failed }
+    var message: String { Self.table.first { $0.error == self }?.message ?? "Couldn't add to the call. Your call continues." }
 }
 
 nonisolated enum CompanionGroupCall {
@@ -336,16 +297,12 @@ nonisolated struct CompanionGroupCallSnapshot: Equatable, Sendable {
 
     /// This push's transcript applied on top of what was already held (upsert by id, order kept, newest appended).
     func merged(onto base: CompanionGroupCallSnapshot?) -> CompanionGroupCallSnapshot {
-        guard transcriptDelta, let base else { var full = self; full.transcriptDelta = false; return full }
-        var entries = Self.deduplicated(base.transcript)
-        var index = Dictionary(uniqueKeysWithValues: entries.enumerated().map { ($1.id, $0) })
-        for entry in transcript {
-            if let at = index[entry.id] { entries[at] = entry } else { index[entry.id] = entries.count; entries.append(entry) }
-        }
-        if entries.count > CompanionGroupCall.transcriptMaximum { entries.removeFirst(entries.count - CompanionGroupCall.transcriptMaximum) }
         var merged = self
-        merged.transcript = entries
         merged.transcriptDelta = false
+        guard transcriptDelta, let base else { return merged }
+        var entries = Self.deduplicated(base.transcript + transcript)
+        if entries.count > CompanionGroupCall.transcriptMaximum { entries.removeFirst(entries.count - CompanionGroupCall.transcriptMaximum) }
+        merged.transcript = entries
         return merged
     }
 
@@ -457,14 +414,8 @@ protocol CompanionGroupCallTransport: AnyObject {
     var onSnapshot: (@MainActor (String, String, CompanionGroupCallSnapshot) -> Void)?
     func capability(hostID: String) -> CompanionGroupCallCapability? { nil }
     func hosts(primaryHostID: String, sessionID: String) async throws -> CompanionGroupCallHosts { throw CompanionGroupCallError.hostOutdated }
-    func prepareAdd(primaryHostID: String, sessionID: String, hostID: String) async throws -> CompanionGroupCallConsentRequest {
-        throw CompanionGroupCallError.hostOutdated
-    }
-    func add(primaryHostID: String, consentID: String, offerSDP: String) async throws -> CompanionGroupCallStarted {
-        throw CompanionGroupCallError.hostOutdated
-    }
+    func prepareAdd(primaryHostID: String, sessionID: String, hostID: String) async throws -> CompanionGroupCallConsentRequest { throw CompanionGroupCallError.hostOutdated }
+    func add(primaryHostID: String, consentID: String, offerSDP: String) async throws -> CompanionGroupCallStarted { throw CompanionGroupCallError.hostOutdated }
     func snapshot(primaryHostID: String, callID: String) async throws -> CompanionGroupCallSnapshot { throw CompanionGroupCallError.hostOutdated }
-    func control(primaryHostID: String, callID: String, _ control: CompanionGroupCallControl) async throws {
-        throw CompanionGroupCallError.hostOutdated
-    }
+    func control(primaryHostID: String, callID: String, _ control: CompanionGroupCallControl) async throws { throw CompanionGroupCallError.hostOutdated }
 }

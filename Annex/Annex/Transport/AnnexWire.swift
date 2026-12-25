@@ -199,13 +199,13 @@ nonisolated public enum AnnexVoiceRoute: Sendable, Equatable {
         }
     }
     var path: [String]? {
-        let base = ["api", "v1", "mobile", "voice", "session"]
-        let group = ["api", "v1", "mobile", "voice", "group"]
+        let root = ["api", "v1", "mobile", "voice"]
+        let session = root + ["session"], group = root + ["group"]
         switch self {
-        case .start: return base
-        case .reoffer(let id): return Self.validSessionID(id) ? base + [id, "offer"] : nil
-        case .hangUp(let id): return Self.validSessionID(id) ? base + [id] : nil
-        case .catalog, .catalogWithProviderReason: return ["api", "v1", "mobile", "voice", "catalog"]
+        case .start: return session
+        case .reoffer(let id): return Self.validSessionID(id) ? session + [id, "offer"] : nil
+        case .hangUp(let id): return Self.validSessionID(id) ? session + [id] : nil
+        case .catalog, .catalogWithProviderReason: return root + ["catalog"]
         case .groupHosts(let id): return Self.validSessionID(id) ? group + ["hosts"] : nil
         case .groupPrepareAdd: return group + ["prepare-add"]
         case .groupAdd: return group + ["add"]
@@ -297,49 +297,34 @@ nonisolated public extension AnnexTransporting {
     /// Nil means the paired Desktop has no Usage Summary route.
     func readUsageSummary(days: Int, refreshQuota: Bool) async throws -> AnnexJSON? {
         guard days == 1 || days == 7 else { throw AnnexTransportError.invalidEndpoint }
-        do {
-            return try await read(.usageSummary(days: days, refreshQuota: refreshQuota))
-        } catch AnnexTransportError.rejected(404, _, _) {
-            return nil
-        }
+        do { return try await read(.usageSummary(days: days, refreshQuota: refreshQuota)) }
+        catch AnnexTransportError.rejected(404, _, _) { return nil }
     }
     func read(_ route: AnnexReadRoute, maximumBytes: Int) async throws -> AnnexJSON { throw AnnexTransportError.unsupportedCapability("bounded-content-read") }
-    func submitGroupRole(_ change: AnnexGroupRoleChange, epoch: String) async throws {
-        throw AnnexTransportError.unsupportedCapability("groupRoles")
-    }
-    func recoverCommandReceipt(_ command: AnnexCommand) async throws -> AnnexCommandReceipt {
-        throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID)
-    }
+    func submitGroupRole(_ change: AnnexGroupRoleChange, epoch: String) async throws { throw AnnexTransportError.unsupportedCapability("groupRoles") }
+    func recoverCommandReceipt(_ command: AnnexCommand) async throws -> AnnexCommandReceipt { throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID) }
     func desktopClientInfo() async -> AnnexPeerClientInfo? { nil }
     func takeConnectCapabilities() async -> AnnexJSON? { nil }
     /// Not known to be alive.
     func probeLiveness(timeout: Duration) async -> Bool { false }
     func updateNetworkPath(_ path: AnnexNetworkPathSnapshot) async {}
     func connect(resumingFrom point: AnnexResumePoint?) async throws { try await connect() }
-    func read(_ route: AnnexReadRoute, ifNoneMatch etag: String?) async throws -> AnnexConditionalRead {
-        .init(value: try await read(route), etag: nil)
-    }
+    func read(_ route: AnnexReadRoute, ifNoneMatch etag: String?) async throws -> AnnexConditionalRead { .init(value: try await read(route), etag: nil) }
     func beginBackgroundLease(_ duration: Duration?) async -> Bool { false }
     func resumeForeground() async -> Bool { false }
     func fullEvent(agentID: String, sessionID: String, sequence: Int64) async throws -> AnnexFullEvent { throw AnnexTransportError.unsupportedCapability("fullEvents") }
     func agentBuffer(agentID: String) async throws -> AnnexAgentBuffer { throw AnnexTransportError.unsupportedCapability("agent-buffer") }
     func icon(kind: String, id: String, version: String, ifNoneMatch: String? = nil) async throws -> AnnexHTTPResponse { throw AnnexTransportError.unsupportedCapability("iconRefs") }
     func revokeSessionPairing() async throws { throw AnnexTransportError.unsupportedCapability("session-revocation") }
-    func upload(agentID: String, data: Data, mimeType: String) async throws -> AnnexAttachmentUpload {
-        throw AnnexTransportError.unsupportedCapability("attachments")
-    }
-    func respondToHelperPermission(agentID: String, requestID: String, allow: Bool) async throws {
-        throw AnnexTransportError.unsupportedCapability("dispatcherHelpers")
-    }
+    func upload(agentID: String, data: Data, mimeType: String) async throws -> AnnexAttachmentUpload { throw AnnexTransportError.unsupportedCapability("attachments") }
+    func respondToHelperPermission(agentID: String, requestID: String, allow: Bool) async throws { throw AnnexTransportError.unsupportedCapability("dispatcherHelpers") }
     func terminalEvents() async -> AsyncStream<AnnexTerminalEvent> { AsyncStream { $0.finish() } }
     func sendTerminal(_ frame: AnnexTerminalFrame) async throws { throw AnnexTransportError.unsupportedCapability("terminal") }
     func supportsShellReattach() async -> Bool? { false }
     func voice(_ route: AnnexVoiceRoute, body: Data?) async throws -> AnnexHTTPResponse { throw AnnexTransportError.unsupportedCapability("voice") }
     func managedHooks(projectID: String, agentID: String, body: Data) async throws -> AnnexHTTPResponse { throw AnnexTransportError.unsupportedCapability("managed-hooks") }
     func sendVoiceHeartbeat(sessionID: String, seq: Int, playbackDrained: Bool) async throws { throw AnnexTransportError.unsupportedCapability("voice") }
-    func sendVoiceHeartbeat(sessionID: String, seq: Int) async throws {
-        try await sendVoiceHeartbeat(sessionID: sessionID, seq: seq, playbackDrained: false)
-    }
+    func sendVoiceHeartbeat(sessionID: String, seq: Int) async throws { try await sendVoiceHeartbeat(sessionID: sessionID, seq: seq, playbackDrained: false) }
 }
 
 /// `{"type":"voice.heartbeat","payload":{"type":"voice.heartbeat","sessionId":…,"seq":…}}` (plus optional
@@ -356,9 +341,7 @@ nonisolated enum AnnexVoiceHeartbeat {
               sessionID.unicodeScalars.allSatisfy({ $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "_" || $0 == "-") })
         else { return nil }
         var body: [String: AnnexJSON] = ["type": .string(type), "sessionId": .string(sessionID), "seq": .integer(Int64(seq))]
-        if playbackDrained {
-            body["playbackDrained"] = .bool(true)
-        }
+        if playbackDrained { body["playbackDrained"] = .bool(true) }
         return try? JSONEncoder().encode(AnnexJSON.object(["type": .string(type), "payload": .object(body)]))
     }
 }

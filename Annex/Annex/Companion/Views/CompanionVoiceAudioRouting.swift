@@ -8,16 +8,8 @@ import WebRTC
 
 /// Platform-free representation of an AVAudioSession output port.
 nonisolated enum CompanionVoiceAudioPortKind: Equatable, Sendable {
-    case builtInReceiver
-    case builtInSpeaker
-    case bluetoothHFP
-    case bluetoothA2DP
-    case bluetoothLE
-    case carAudio
-    case headphones
-    case usbAudio
-    case lineOut
-    case other
+    case builtInReceiver, builtInSpeaker, bluetoothHFP, bluetoothA2DP, bluetoothLE
+    case carAudio, headphones, usbAudio, lineOut, other
 
     init(portType: AVAudioSession.Port) {
         switch portType {
@@ -46,20 +38,12 @@ nonisolated enum CompanionVoiceAudioPortKind: Equatable, Sendable {
     }
 
     var isExternal: Bool {
-        switch self {
-        case .bluetoothHFP, .bluetoothA2DP, .bluetoothLE, .carAudio, .headphones, .usbAudio, .lineOut: true
-        case .builtInReceiver, .builtInSpeaker, .other: false
-        }
+        self != .builtInReceiver && self != .builtInSpeaker && self != .other
     }
 }
 
 nonisolated enum CompanionVoiceRouteChangeReason: Equatable, Sendable {
-    case newDeviceAvailable
-    case oldDeviceUnavailable
-    case categoryChange
-    case override
-    case routeConfigurationChange
-    case other
+    case newDeviceAvailable, oldDeviceUnavailable, categoryChange, override, routeConfigurationChange, other
 
     init(avReason: AVAudioSession.RouteChangeReason?) {
         switch avReason {
@@ -122,68 +106,37 @@ nonisolated enum CompanionVoiceInterruptionEvent: Equatable, Sendable {
 }
 
 @MainActor private struct CompanionLiveRTCAudioDriver: CompanionVoiceRTCAudioDriver {
+    private var av: AVAudioSession { .sharedInstance() }
+    private var rtc: RTCAudioSession { .sharedInstance() }
+
     var currentOutputPort: CompanionVoiceAudioPortKind {
-        guard let output = AVAudioSession.sharedInstance().currentRoute.outputs.first else {
-            return .other
-        }
-        return CompanionVoiceAudioPortKind(portType: output.portType)
+        av.currentRoute.outputs.first.map { CompanionVoiceAudioPortKind(portType: $0.portType) } ?? .other
     }
 
     func requestMicrophone() async -> Bool {
         switch AVAudioApplication.shared.recordPermission {
-        case .granted: return true
-        case .denied: return false
-        default: return await AVAudioApplication.requestRecordPermission()
+        case .granted: true
+        case .denied: false
+        default: await AVAudioApplication.requestRecordPermission()
         }
     }
 
-    func setUseManualAudio(_ enabled: Bool) {
-        RTCAudioSession.sharedInstance().useManualAudio = enabled
-    }
-
-    func lockForConfiguration() {
-        RTCAudioSession.sharedInstance().lockForConfiguration()
-    }
-
-    func unlockForConfiguration() {
-        RTCAudioSession.sharedInstance().unlockForConfiguration()
-    }
-
+    func setUseManualAudio(_ enabled: Bool) { rtc.useManualAudio = enabled }
+    func lockForConfiguration() { rtc.lockForConfiguration() }
+    func unlockForConfiguration() { rtc.unlockForConfiguration() }
     func setCategory(_ category: AVAudioSession.Category, mode: AVAudioSession.Mode, options: AVAudioSession.CategoryOptions) throws {
-        try RTCAudioSession.sharedInstance().setCategory(category, mode: mode, options: options)
+        try rtc.setCategory(category, mode: mode, options: options)
     }
-
     func setSessionActive(_ active: Bool, notifyOthers: Bool) throws {
-        if notifyOthers {
-            try AVAudioSession.sharedInstance().setActive(active, options: .notifyOthersOnDeactivation)
-        } else {
-            try AVAudioSession.sharedInstance().setActive(active)
-        }
+        if notifyOthers { try av.setActive(active, options: .notifyOthersOnDeactivation) }
+        else { try av.setActive(active) }
     }
-
-    func audioSessionDidActivate() {
-        RTCAudioSession.sharedInstance().audioSessionDidActivate(AVAudioSession.sharedInstance())
-    }
-
-    func audioSessionDidDeactivate() {
-        RTCAudioSession.sharedInstance().audioSessionDidDeactivate(AVAudioSession.sharedInstance())
-    }
-
-    func setAudioEnabled(_ enabled: Bool) {
-        RTCAudioSession.sharedInstance().isAudioEnabled = enabled
-    }
-
-    func overrideOutputAudioPort(_ override: AVAudioSession.PortOverride) throws {
-        try RTCAudioSession.sharedInstance().overrideOutputAudioPort(override)
-    }
-
-    func addRTCDelegate(_ delegate: RTCAudioSessionDelegate) {
-        RTCAudioSession.sharedInstance().add(delegate)
-    }
-
-    func removeRTCDelegate(_ delegate: RTCAudioSessionDelegate) {
-        RTCAudioSession.sharedInstance().remove(delegate)
-    }
+    func audioSessionDidActivate() { rtc.audioSessionDidActivate(av) }
+    func audioSessionDidDeactivate() { rtc.audioSessionDidDeactivate(av) }
+    func setAudioEnabled(_ enabled: Bool) { rtc.isAudioEnabled = enabled }
+    func overrideOutputAudioPort(_ override: AVAudioSession.PortOverride) throws { try rtc.overrideOutputAudioPort(override) }
+    func addRTCDelegate(_ delegate: RTCAudioSessionDelegate) { rtc.add(delegate) }
+    func removeRTCDelegate(_ delegate: RTCAudioSessionDelegate) { rtc.remove(delegate) }
 }
 
 /// Live iOS implementation backed by `AVAudioSession` and `RTCAudioSession`.
@@ -210,53 +163,56 @@ nonisolated enum CompanionVoiceInterruptionEvent: Equatable, Sendable {
         self.driver = driver ?? CompanionLiveRTCAudioDriver()
     }
 
-    var currentOutputPort: CompanionVoiceAudioPortKind {
-        driver.currentOutputPort
+    var currentOutputPort: CompanionVoiceAudioPortKind { driver.currentOutputPort }
+    func requestMicrophone() async -> Bool { await driver.requestMicrophone() }
+
+    private func withConfigurationLock(_ body: @MainActor () throws -> Void) rethrows {
+        driver.lockForConfiguration()
+        defer { driver.unlockForConfiguration() }
+        try body()
     }
 
-    func requestMicrophone() async -> Bool {
-        await driver.requestMicrophone()
+    /// Enables WebRTC audio and applies the port override AFTER so VoiceProcessingIO startup does not reset it.
+    private func enableWebRTCAudio(speakerOverride: Bool, deactivateSessionOnFailure: Bool) throws {
+        driver.audioSessionDidActivate()
+        driver.setAudioEnabled(true)
+        do {
+            try driver.overrideOutputAudioPort(speakerOverride ? .speaker : .none)
+        } catch {
+            // The caller records no activation when this throws, so undo it here (#1073): WebRTC's
+            // activation stays balanced (and for app-owned sessions, AVAudioSession is released).
+            driver.setAudioEnabled(false)
+            driver.audioSessionDidDeactivate()
+            if deactivateSessionOnFailure { try? driver.setSessionActive(false, notifyOthers: true) }
+            throw error
+        }
     }
 
     func activateSession(speakerOverride: Bool) throws {
         // Per RTCAudioSession.h, `isAudioEnabled` is only effective when `useManualAudio == true`.
         // Audio activation runs before `CompanionWebRTCVoicePeer.factory` initializes on the first call.
         driver.setUseManualAudio(true)
-        driver.lockForConfiguration()
-        defer { driver.unlockForConfiguration() }
-        // Bidirectional voice chat with Bluetooth HFP (AirPods and car hands-free) and CarPlay.
-        // Do not mix output-only .allowBluetoothA2DP into .voiceChat, which can break car HFP and speaker overrides.
-        try driver.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
-        try driver.setSessionActive(true, notifyOthers: false)
-        driver.audioSessionDidActivate()
-        driver.setAudioEnabled(true)
-        // Apply port override AFTER enabling WebRTC audio so VoiceProcessingIO startup does not reset it.
-        do {
-            try driver.overrideOutputAudioPort(speakerOverride ? .speaker : .none)
-        } catch {
-            // The caller records no activation when this throws, so undo it here (#1073): WebRTC's
-            // activation stays balanced and the session this call activated is released.
-            driver.setAudioEnabled(false)
-            driver.audioSessionDidDeactivate()
-            try? driver.setSessionActive(false, notifyOthers: true)
-            throw error
+        try withConfigurationLock {
+            // Bidirectional voice chat with Bluetooth HFP (AirPods and car hands-free) and CarPlay.
+            // Do not mix output-only .allowBluetoothA2DP into .voiceChat, which can break car HFP and speaker overrides.
+            try driver.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
+            try driver.setSessionActive(true, notifyOthers: false)
+            try enableWebRTCAudio(speakerOverride: speakerOverride, deactivateSessionOnFailure: true)
         }
     }
 
     func deactivateSession() {
         stopObserving()
-        driver.lockForConfiguration()
-        defer { driver.unlockForConfiguration() }
-        try? driver.overrideOutputAudioPort(.none)
-        driver.setAudioEnabled(false)
-        driver.audioSessionDidDeactivate()
-        try? driver.setSessionActive(false, notifyOthers: true)
+        withConfigurationLock {
+            try? driver.overrideOutputAudioPort(.none)
+            driver.setAudioEnabled(false)
+            driver.audioSessionDidDeactivate()
+            try? driver.setSessionActive(false, notifyOthers: true)
+        }
     }
 
     func applySpeakerOverride(_ on: Bool) throws {
-        driver.lockForConfiguration()
-        defer { driver.unlockForConfiguration() }
-        try driver.overrideOutputAudioPort(on ? .speaker : .none)
+        try withConfigurationLock { try driver.overrideOutputAudioPort(on ? .speaker : .none) }
     }
 
     // MARK: System call UI (#1040). CallKit activates and deactivates AVAudioSession; WebRTC is told via
@@ -265,44 +221,35 @@ nonisolated enum CompanionVoiceInterruptionEvent: Equatable, Sendable {
 
     func configureSystemSession() throws {
         driver.setUseManualAudio(true)
-        driver.lockForConfiguration()
-        defer { driver.unlockForConfiguration() }
-        try driver.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
+        try withConfigurationLock {
+            try driver.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
+        }
     }
 
     func systemSessionDidActivate(speakerOverride: Bool) throws {
         driver.setUseManualAudio(true)
-        driver.lockForConfiguration()
-        defer { driver.unlockForConfiguration() }
-        driver.audioSessionDidActivate()
-        driver.setAudioEnabled(true)
-        do {
-            try driver.overrideOutputAudioPort(speakerOverride ? .speaker : .none)
-        } catch {
-            // Undo WebRTC's side only (#1073); the system owns the session and deactivates it itself.
-            driver.setAudioEnabled(false)
-            driver.audioSessionDidDeactivate()
-            throw error
+        try withConfigurationLock {
+            try enableWebRTCAudio(speakerOverride: speakerOverride, deactivateSessionOnFailure: false)
         }
     }
 
     func systemSessionDidDeactivate() {
         stopObserving()
-        driver.lockForConfiguration()
-        defer { driver.unlockForConfiguration() }
-        driver.setAudioEnabled(false)
-        driver.audioSessionDidDeactivate()
+        withConfigurationLock {
+            driver.setAudioEnabled(false)
+            driver.audioSessionDidDeactivate()
+        }
     }
 
     func releaseSystemSession(audioWasActive: Bool) {
         stopObserving()
-        driver.lockForConfiguration()
-        defer { driver.unlockForConfiguration() }
-        driver.setAudioEnabled(false)
-        // Balanced with systemSessionDidActivate; a held call was already deactivated.
-        if audioWasActive {
-            try? driver.overrideOutputAudioPort(.none)
-            driver.audioSessionDidDeactivate()
+        withConfigurationLock {
+            driver.setAudioEnabled(false)
+            // Balanced with systemSessionDidActivate; a held call was already deactivated.
+            if audioWasActive {
+                try? driver.overrideOutputAudioPort(.none)
+                driver.audioSessionDidDeactivate()
+            }
         }
     }
 
