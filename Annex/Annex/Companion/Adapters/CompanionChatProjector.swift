@@ -120,32 +120,35 @@ nonisolated struct CompanionChatProjector {
     mutating func restoreCommandIDs(_ ids: [String: String]) {
         commandIDsByMessage = ids
         for (messageID, commandID) in ids {
-            guard let index = itemIndices["message:\(messageID)"], case .message(var message) = items[index],
-                  message.role == .user, message.clientCommandID == nil else { continue }
-            message.clientCommandID = commandID
-            items[index] = .message(message)
+            mutateMessage(id: messageID) { if $0.role == .user && $0.clientCommandID == nil { $0.clientCommandID = commandID } }
         }
+    }
+
+    private mutating func mutateMessage(id: String, _ body: (inout CompanionMessage) -> Void) {
+        guard let index = itemIndices["message:\(id)"], case .message(var message) = items[index] else { return }
+        body(&message)
+        items[index] = .message(message)
+    }
+
+    private static func timestamp(_ event: AnnexJSON) -> Date? {
+        event["ts"]?.integer.map { Date(timeIntervalSince1970: Double($0) / 1000) }
     }
 
     mutating func apply(_ event: AnnexJSON, allowOlderPending: Bool = false) {
         guard let session = event["sessionId"]?.string,
               let sequence = event["seq"]?.integer, let type = event["type"]?.string else { return }
         if sessionID != session {
-            if sessionID != nil { commandIDsByMessage = [:] }
-            sessionID = session; lastSequence = 0; items = []; itemIndices = [:]; streamingItemIDs = []; capabilities = []; model = nil; turnStartedAt = nil; contextUsage = nil
-            self.session = .init()
-            queueStateSequence = 0; queuedMessageIDs = []; queueRemovalSupported = false
-            queuedContentParts = [:]
-            sessionQueue = nil; runtimeOwnedMessageIDs = []
-            controls = .init(); effortsSequence = 0; slashCommands = []
-            sessionStartSequence = nil
+            let savedCommands = sessionID == nil ? commandIDsByMessage : [:]
+            let (previousStatus, historical) = (status, allowsHistoricalQueueInference)
+            self = Self()
+            sessionID = session; status = previousStatus; allowsHistoricalQueueInference = historical; commandIDsByMessage = savedCommands
         }
         guard allowOlderPending || sequence > lastSequence else { return }
         lastSequence = max(lastSequence, Int(sequence))
         let data = event["data"] ?? .object([:])
         controls.apply(type: type, data: data)
         if type == "session_info", data["efforts"] != nil { effortsSequence = Int(sequence) }
-        let time = event["ts"]?.integer.map { Date(timeIntervalSince1970: Double($0) / 1000) }
+        let time = Self.timestamp(event)
         switch type {
         case "session_started", "session_info":
             // Another run in the same session can follow a crash with no session_ended (or resumed flag).
@@ -182,12 +185,10 @@ nonisolated struct CompanionChatProjector {
             applyQueueMembership()
             if let transition = data["transition"], let name = transition["status"]?.string,
                let state = CompanionMessage.QueueState(rawValue: name) {
-                let ids = Set(transition["messageIds"].arrayValue.compactMap(\.string))
-                if state == .removed { removeQueuedRows(ids); return }
-                for id in ids {
-                    if let index = itemIndices["message:\(id)"], case .message(var message) = items[index] {
+                if state == .removed { removeQueuedRows(transitionIDs); return }
+                for id in transitionIDs {
+                    mutateMessage(id: id) { message in
                         message.queueState = queuedMessageIDs.contains(message.id) ? .queued : state == .queued ? .submitted : state
-                        items[index] = .message(message)
                         if !Self.isPending(message) { queuedContentParts[id] = nil }
                     }
                 }
@@ -205,58 +206,48 @@ nonisolated struct CompanionChatProjector {
         case "agent_message_chunk", "agent_message":
             guard let messageID = data["messageId"]?.string, let text = data["text"]?.string else { return }
             let existing = message(id: messageID)
-            let chunk = type == "agent_message_chunk"
-            if chunk {
+            let timestamp = existing?.timestamp ?? time, subagentID = data["subagentId"]?.string ?? existing?.subagentID
+            if type == "agent_message_chunk" {
                 // LiveService publishes this value as an upsert, not a textDelta. Keep
                 // the append witness at the actual wire mutation site across copies.
                 var message = existing ?? .init(id: messageID, role: .assistant, text: "")
                 message.appendStreamingText(text)
-                message.role = .assistant
-                message.timestamp = existing?.timestamp ?? time
-                message.isStreaming = true
-                message.subagentID = data["subagentId"]?.string ?? existing?.subagentID
+                message.role = .assistant; message.timestamp = timestamp; message.isStreaming = true; message.subagentID = subagentID
                 upsert(.message(message))
             } else {
                 // An authoritative full message is a replacement, including changed UTF-8.
-                upsert(.message(.init(id: messageID, role: .assistant, text: text,
-                                      timestamp: existing?.timestamp ?? time, subagentID: data["subagentId"]?.string ?? existing?.subagentID)))
+                upsert(.message(.init(id: messageID, role: .assistant, text: text, timestamp: timestamp, subagentID: subagentID)))
             }
         case "tool_call", "tool_call_update":
             guard let toolID = data["toolCallId"]?.string else { return }
-            let old = tool(id: toolID)
-            let blocks = data["content"].arrayValue
+            let old = tool(id: toolID), blocks = data["content"].arrayValue, rawStatus = data["status"]?.string
             let content = blocks.map { Self.contentText($0) }.joined(separator: "\n")
             let output = content.isEmpty ? data["error"]?.string ?? data["rawOutput"]?.displayText : content
-            let input = Self.inputSummary(data["rawInput"])
-            let state: CompanionTool.State
-            let rawStatus = data["status"]?.string
-            switch rawStatus {
-            case "completed": state = .completed
-            case "failed", "cancelled": state = .failed
-            case "pending", "in_progress": state = .running
-            default: state = old?.state ?? .running
+            let state: CompanionTool.State = switch rawStatus {
+            case "completed": .completed
+            case "failed", "cancelled": .failed
+            case "pending", "in_progress": .running
+            default: old?.state ?? .running
             }
             // A diff or terminal output makes the call worth seeing on its own. An update without content keeps what came before.
             let changes = data["content"] == nil ? old?.hasChanges ?? false
                 : blocks.contains { ["diff", "terminal"].contains($0["type"]?.string) } || (data["contentMode"]?.string == "append" && old?.hasChanges == true)
-            let images: [CompanionContentReference] = data["media"] == nil ? old?.images ?? [] : data["media"].arrayValue.prefix(16).compactMap { image in
-                guard let reference = image["mediaRef"]?.string, CompanionContentReference.validMediaReference(reference) else { return nil }
-                return .image(reference)
+            let images: [CompanionContentReference] = data["media"] == nil ? old?.images ?? [] : data["media"].arrayValue.prefix(16).compactMap {
+                $0["mediaRef"]?.string.flatMap { CompanionContentReference.validMediaReference($0) ? .image($0) : nil }
             }
-            let kind: CompanionTool.Kind? = data["kind"]?.string.map { CompanionTool.Kind(rawValue: $0) ?? .other } ?? old?.kind
-            let location: String? = data["locations"].arrayValue.first?["path"]?.string ?? old?.location
-            let awaitsApproval: Bool = rawStatus.map { $0 == "pending" } ?? old?.awaitsApproval ?? false
-            let name: String = data["title"]?.string ?? data["toolName"]?.string ?? old?.name ?? "Tool activity"
             let exitCode = blocks.reversed().first { $0["type"]?.string == "terminal" && $0["exitCode"]?.integer != nil }?["exitCode"]?.integer.map(Int.init) ?? old?.exitCode
             let combined: String? = data["contentMode"]?.string == "append" ? (old?.output ?? "") + (output ?? "") : output ?? old?.output
-            let cut = CompanionEventReference(event: event)
             var cutEvents = old?.cutEvents ?? []
-            if cut?.truncation != nil, let cut {
+            if let cut = CompanionEventReference(event: event), cut.truncation != nil {
                 // Keep the latest cut input and output separately, without retaining every streaming preview.
                 cutEvents.removeAll { $0.event["type"] == cut.event["type"] }; cutEvents.append(cut)
             }
-            upsert(.tool(.init(id: toolID, name: name, summary: input ?? old?.summary ?? "", output: combined, state: state, images: images,
-                               kind: kind, location: location, hasChanges: changes, awaitsApproval: awaitsApproval, exitCode: exitCode, subagentID: data["subagentId"]?.string ?? old?.subagentID, cutEvents: cutEvents)))
+            upsert(.tool(.init(id: toolID, name: data["title"]?.string ?? data["toolName"]?.string ?? old?.name ?? "Tool activity",
+                               summary: Self.inputSummary(data["rawInput"]) ?? old?.summary ?? "", output: combined, state: state, images: images,
+                               kind: data["kind"]?.string.map { CompanionTool.Kind(rawValue: $0) ?? .other } ?? old?.kind,
+                               location: data["locations"].arrayValue.first?["path"]?.string ?? old?.location,
+                               hasChanges: changes, awaitsApproval: rawStatus.map { $0 == "pending" } ?? old?.awaitsApproval ?? false,
+                               exitCode: exitCode, subagentID: data["subagentId"]?.string ?? old?.subagentID, cutEvents: cutEvents)))
         case "permission_request":
             guard let approval = Self.approval(from: event) else { return }
             upsert(.approval(approval))
@@ -294,9 +285,8 @@ nonisolated struct CompanionChatProjector {
                 upsert(.message(.init(id: "plan-document-\(data["planId"]?.string ?? session)", role: .assistant, text: text, isStreaming: data["status"]?.string == "streaming")))
             }
         case "subagent":
-            let name = data["name"]?.string ?? "Subagent"
-            let status = data["status"]?.string ?? "working"
-            upsert(.notice(id: "subagent-\(data["subagentId"]?.string ?? String(sequence))", text: "\(name) · \(status)"))
+            upsert(.notice(id: "subagent-\(data["subagentId"]?.string ?? String(sequence))",
+                           text: "\(data["name"]?.string ?? "Subagent") · \(data["status"]?.string ?? "working")"))
         case "notice" where data["code"]?.string == "voice_call_summary" && data["voiceCall"]?["callId"]?.string?.isEmpty == false:
             // The desktop's card for a voice call: its summary replaces the pending card where it stands (#1033).
             let card = data["voiceCall"]
@@ -366,13 +356,8 @@ nonisolated struct CompanionChatProjector {
             queueState: queued ? (queuedMessageIDs.contains(itemID) ? .queued : .submitted) : nil,
             source: data["source"]?.string, isSteered: data["delivery"]?.string == "steer",
             routed: routed, images: Self.userImages(content, messageID: itemID))
-        if queued {
-            // A transcript tail can start with a join. Use the item's id for all subsequent joins and transitions.
-            queuedContentParts[itemID] = [content]
-        } else {
-            // A delivered echo replaces only its own id; equal text can be a distinct user submission.
-            queuedContentParts[itemID] = nil
-        }
+        // A transcript tail can start with a join; a delivered echo replaces only its own id.
+        queuedContentParts[itemID] = queued ? [content] : nil
         upsert(.message(incoming))
     }
 
@@ -390,25 +375,25 @@ nonisolated struct CompanionChatProjector {
         }
     }
 
+    private mutating func setCapability(_ flag: CompanionCapabilities, _ enabled: Bool) {
+        if enabled { capabilities.insert(flag) } else { capabilities.remove(flag) }
+    }
+
     /// `session_info` carries only the capabilities that changed (Claude reports them after the first prompt),
     /// so keys that are absent keep their earlier value. A new session starts from empty.
     mutating func updateCapabilities(_ value: AnnexJSON) {
         capabilities.formUnion([.chat, .approve])
         controls.applyCapabilities(value)
-        func set(_ flag: CompanionCapabilities, _ key: String) {
-            guard case .bool(let enabled)? = value[key] else { return }
-            if enabled { capabilities.insert(flag) } else { capabilities.remove(flag) }
+        for (flag, key): (CompanionCapabilities, String) in [
+            (.steer, "steer"), (.cancel, "interrupt"), (.answer, "questions"), (.images, "images"), (.slashCommands, "slashCommands")
+        ] {
+            if case .bool(let enabled)? = value[key] { setCapability(flag, enabled) }
         }
-        set(.steer, "steer")
-        set(.cancel, "interrupt")
-        set(.answer, "questions")
-        set(.images, "images")
-        set(.slashCommands, "slashCommands")
         if let queue = value["queue"]?.string {
             sessionQueue = queue
-            if queue != "none" { capabilities.insert(.queue) } else { capabilities.remove(.queue) }
+            setCapability(.queue, queue != "none")
             queueRemovalSupported = queue == "client"
-            if queueRemovalSupported { capabilities.insert(.removeQueued) } else { capabilities.remove(.removeQueued) }
+            setCapability(.removeQueued, queueRemovalSupported)
         }
     }
 
@@ -420,7 +405,7 @@ nonisolated struct CompanionChatProjector {
         queuedMessageIDs = Set(snapshot["queuedMessageIds"].arrayValue.compactMap(\.string))
         runtimeOwnedMessageIDs.formUnion(queuedMessageIDs)
         queueRemovalSupported = snapshot["queueRemovalSupported"].boolValue
-        if queueRemovalSupported { capabilities.insert(.removeQueued) } else { capabilities.remove(.removeQueued) }
+        setCapability(.removeQueued, queueRemovalSupported)
         applyQueueMembership()
         releaseCompletedQueueContent()
     }
@@ -442,9 +427,12 @@ nonisolated struct CompanionChatProjector {
             }
         }
     }
+    private mutating func rebuildIndices() {
+        itemIndices = Dictionary(items.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { _, last in last })
+    }
     private mutating func removeQueuedRows(_ ids: Set<String>) {
         items.removeAll { if case .message(let message) = $0 { return ids.contains(message.id) }; return false }
-        itemIndices = Dictionary(items.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { _, last in last })
+        rebuildIndices()
         for id in ids { queuedContentParts[id] = nil }
     }
 
@@ -479,7 +467,7 @@ nonisolated struct CompanionChatProjector {
             if sending { timeline.append(.message(message)) } else { waiting.append(.message(message)) }
         }
         items = timeline + waiting
-        itemIndices = Dictionary(items.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { _, last in last })
+        rebuildIndices()
     }
     mutating func reconcile(messageID: String, commandID: String) -> CompanionTimelineItem? {
         commandIDsByMessage[messageID] = commandID
@@ -496,13 +484,13 @@ nonisolated struct CompanionChatProjector {
     /// Text chunks/finals and single-tool mutations change one row in the active session.
     /// Queue, interaction and session transitions still publish a full reconciliation.
     func liveUpdate(for event: AnnexJSON, target: CompanionTarget, previousSessionID: String?) -> CompanionEvent {
-        if sessionID == previousSessionID, ["agent_message_chunk", "agent_message"].contains(event["type"]?.string),
-           let id = event["data"]?["messageId"]?.string, let index = itemIndices["message:\(id)"] {
-            return .upsert(target, items[index], sequence: lastSequence)
-        }
-        if sessionID == previousSessionID, ["tool_call", "tool_call_update"].contains(event["type"]?.string),
-           let id = event["data"]?["toolCallId"]?.string, let index = itemIndices["tool:\(id)"] {
-            return .upsert(target, items[index], sequence: lastSequence)
+        if sessionID == previousSessionID {
+            let key: String? = switch event["type"]?.string {
+            case "agent_message_chunk", "agent_message": event["data"]?["messageId"]?.string.map { "message:\($0)" }
+            case "tool_call", "tool_call_update": event["data"]?["toolCallId"]?.string.map { "tool:\($0)" }
+            default: nil
+            }
+            if let key, let index = itemIndices[key] { return .upsert(target, items[index], sequence: lastSequence) }
         }
         return .timeline(target, items: items, sequence: lastSequence, reset: previousSessionID != sessionID, sessionID: sessionID)
     }
@@ -546,44 +534,34 @@ nonisolated struct CompanionChatProjector {
             return isQuestion ? .waiting : .approval
         }
         guard lifecycle == .working else { return lifecycle }
-        switch state {
         // "Thinking" is the desktop's mid-turn idle (`isMidTurn`): still working.
-        case "idle": return message == "Thinking" ? .working : .idle
-        default: return .working
-        }
+        return state == "idle" && message != "Thinking" ? .idle : .working
     }
     /// A `permission_request` event as an approval. Also read for Dispatcher helpers, whose oldest waiting request
     /// arrives in `agentState` rather than a chat (no session or sequence there, so no event reference).
     static func approval(from event: AnnexJSON) -> CompanionApproval? {
         let data = event["data"] ?? .object([:])
         guard let requestID = data["requestId"]?.string else { return nil }
-        let time = event["ts"]?.integer.map { Date(timeIntervalSince1970: Double($0) / 1000) }
+        let optionKinds: [String: CompanionApprovalOption.Kind] = [
+            "allow_once": .allowOnce, "reject_once": .rejectOnce, "cancel_turn": .cancelTurn,
+            // Persistent changes are listed, as on the desktop, but are answered there.
+            "allow_session": .allowSession, "allow_always": .allowAlways, "reject_always": .rejectAlways
+        ]
         let options = data["options"].arrayValue.compactMap { value -> CompanionApprovalOption? in
             guard let id = value["optionId"]?.string, let label = value["label"]?.string else { return nil }
-            let kind: CompanionApprovalOption.Kind
-            switch value["kind"]?.string {
-            case "allow_once": kind = .allowOnce
-            case "reject_once": kind = .rejectOnce
-            case "cancel_turn": kind = .cancelTurn
-            // Persistent changes are listed, as on the desktop, but are answered there.
-            case "allow_session": kind = .allowSession
-            case "allow_always": kind = .allowAlways
-            case "reject_always": kind = .rejectAlways
-            default: kind = .other
-            }
+            let kind = value["kind"]?.string.flatMap { optionKinds[$0] } ?? .other
             return .init(id: id, label: label, kind: kind, scope: value["scope"]?.string)
         }
         let detail = data["content"].arrayValue.map { contentText($0) }.joined(separator: "\n")
-        let toolName = data["toolName"]?.string ?? "Approval request"
-        let summary = data["description"]?.string ?? data["title"]?.string ?? "Review the requested action"
-        let title = data["title"]?.string.flatMap { $0.isEmpty ? nil : $0 }
-        let approvalDetail = detail.isEmpty ? inputSummary(data["rawInput"]) : detail
-        let toolCallID = data["toolCallId"]?.string
-        let eventReference = CompanionEventReference(event: event)
-        let sourceTruncated = (data["truncated"] ?? event["truncated"]) != nil
-        return CompanionApproval(id: requestID, toolName: toolName, summary: summary, title: title,
-                                 detail: approvalDetail, options: options, toolCallID: toolCallID,
-                                 eventReference: eventReference, requestedAt: time, sourceTruncated: sourceTruncated)
+        return CompanionApproval(id: requestID,
+                                 toolName: data["toolName"]?.string ?? "Approval request",
+                                 summary: data["description"]?.string ?? data["title"]?.string ?? "Review the requested action",
+                                 title: data["title"]?.string.flatMap { $0.isEmpty ? nil : $0 },
+                                 detail: detail.isEmpty ? inputSummary(data["rawInput"]) : detail,
+                                 options: options, toolCallID: data["toolCallId"]?.string,
+                                 eventReference: CompanionEventReference(event: event),
+                                 requestedAt: timestamp(event),
+                                 sourceTruncated: (data["truncated"] ?? event["truncated"]) != nil)
     }
     /// A desktop agent status (`running`, `sleeping`, `waking`, `creating`, `spawning`, `error`) or a chat
     /// session state (`starting`, `idle`, `running`, `waiting_permission`, `waiting_input`, `sleeping`, `error`).

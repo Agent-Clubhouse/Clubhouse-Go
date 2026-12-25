@@ -9,15 +9,17 @@ import ClubhouseTransport
 /// When a setting can change from the phone: at any time, only while the agent sleeps, or not from a phone.
 nonisolated enum CompanionSettingEditable: String, Sendable, Equatable {
     case always, sleeping, never
+    /// Read at spawn, so it waits for the agent to sleep: the desktop's "Sleep the agent to change these".
+    func isLocked(sleeping: Bool) -> Bool { self == .sleeping && !sleeping }
+    func canEdit(sleeping: Bool) -> Bool { self == .always || (self == .sleeping && sleeping) }
 }
 
 /// One setting's value and when it can change.
 nonisolated struct CompanionSetting<Value: Sendable & Equatable>: Sendable, Equatable {
     var value: Value
     var editable: CompanionSettingEditable
-    /// Read at spawn, so it waits for the agent to sleep: the desktop's "Sleep the agent to change these".
-    func isLocked(sleeping: Bool) -> Bool { editable == .sleeping && !sleeping }
-    func canEdit(sleeping: Bool) -> Bool { editable == .always || (editable == .sleeping && sleeping) }
+    func isLocked(sleeping: Bool) -> Bool { editable.isLocked(sleeping: sleeping) }
+    func canEdit(sleeping: Bool) -> Bool { editable.canEdit(sleeping: sleeping) }
 }
 
 /// Server-owned labels and descriptions for the shared saved/live Access ladder.
@@ -40,9 +42,7 @@ nonisolated struct CompanionSavedAccess: Sendable, Equatable {
         let label = choices.first { $0.id == value }?.label ?? value.label
         return choices.contains { $0.id == value } ? label : "\(label) (not available for this CLI)"
     }
-    func canEdit(sleeping: Bool) -> Bool {
-        CompanionSetting(value: value, editable: editable).canEdit(sleeping: sleeping)
-    }
+    func canEdit(sleeping: Bool) -> Bool { editable.canEdit(sleeping: sleeping) }
     func applicationSummary(live: CompanionPermissionLevel?) -> String {
         if let live, live != startsAt {
             let saved = value != startsAt ? " (\(value.label) saved)" : ""
@@ -121,12 +121,8 @@ nonisolated struct CompanionContextWindow: Sendable, Equatable, Hashable {
         if applies == [.resume] { return "Applies the next time the agent resumes." }
         return Self.nextStartNote + (applies.contains(.resume) ? " Also applies when resuming a session." : "")
     }
-    func canEdit(sleeping: Bool) -> Bool {
-        configurable && state == nil && CompanionSetting(value: value, editable: editable).canEdit(sleeping: sleeping)
-    }
-    func isLocked(sleeping: Bool) -> Bool {
-        configurable && state == nil && CompanionSetting(value: value, editable: editable).isLocked(sleeping: sleeping)
-    }
+    func canEdit(sleeping: Bool) -> Bool { configurable && state == nil && editable.canEdit(sleeping: sleeping) }
+    func isLocked(sleeping: Bool) -> Bool { configurable && state == nil && editable.isLocked(sleeping: sleeping) }
     /// An unavailable saved choice can still be cleared while asleep, without a
     /// catalog. Awake clearing requires explicit desktop permission, never identity.
     func canReset(sleeping: Bool) -> Bool {
@@ -170,11 +166,7 @@ nonisolated struct CompanionColorOption: Identifiable, Sendable, Equatable {
     var label: String
     var hex: String
     /// The swatch colour, from `#rrggbb`.
-    var rgb: CompanionRGB? {
-        let digits = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
-        guard digits.count == 6, let value = UInt32(digits, radix: 16) else { return nil }
-        return .init(red: Double((value >> 16) & 0xff) / 255, green: Double((value >> 8) & 0xff) / 255, blue: Double(value & 0xff) / 255)
-    }
+    var rgb: CompanionRGB? { CompanionRGB(hex: hex) }
 }
 
 nonisolated struct CompanionMCPOption: Identifiable, Sendable, Equatable {
@@ -333,13 +325,11 @@ nonisolated struct CompanionAgentSettings: Sendable, Equatable {
 
     /// Any setting is waiting for the agent to sleep, so the sheet shows the desktop's hint.
     var hasLockedSettings: Bool {
-        [name.isLocked(sleeping: sleeping), color.isLocked(sleeping: sleeping), emoji.isLocked(sleeping: sleeping),
-         orchestrator.isLocked(sleeping: sleeping), model.isLocked(sleeping: sleeping), runtime.isLocked(sleeping: sleeping),
-         access.map { CompanionSetting(value: $0.value, editable: $0.editable).isLocked(sleeping: sleeping) }
-            ?? false,
-         contextWindow?.isLocked(sleeping: sleeping) ?? false,
-         executionPolicy?.sandbox.isLocked(sleeping: sleeping) ?? false,
-         executionPolicy?.approvalPolicy.isLocked(sleeping: sleeping) ?? false].contains(true)
+        let editables: [CompanionSettingEditable?] = [
+            name.editable, color.editable, emoji.editable, orchestrator.editable, model.editable, runtime.editable,
+            access?.editable, executionPolicy?.sandbox.editable, executionPolicy?.approvalPolicy.editable
+        ]
+        return (contextWindow?.isLocked(sleeping: sleeping) ?? false) || editables.contains { $0?.isLocked(sleeping: sleeping) == true }
     }
     /// The Settings card's Auto-sleep summary.
     var autoSleepSummary: String { idleSleep.value.summary(appMinutes: appIdleMinutes) }
@@ -434,28 +424,22 @@ nonisolated struct CompanionExecutionPolicyDrafts: Sendable, Equatable {
         return .init(sandbox: sandbox, approvalPolicy: approvalPolicy, expectedState: policy.expectedState, executionPolicyEpoch: policy.epoch)
     }
     func needsConfirmation(using policy: CompanionExecutionPolicy) -> Bool {
-        if requiresReview && !isEmpty { return true }
-        if case .set("danger-full-access")? = sandbox, policy.sandbox.value != .fullAccess { return true }
-        if case .set("never")? = approvalPolicy, policy.approvalPolicy.value != .never { return true }
-        if case .clear? = sandbox, policy.sandbox.value != nil { return true }
-        if case .clear? = approvalPolicy, policy.approvalPolicy.value != nil { return true }
-        return false
+        (requiresReview && !isEmpty)
+            || (sandbox == .set("danger-full-access") && policy.sandbox.value != .fullAccess)
+            || (approvalPolicy == .set("never") && policy.approvalPolicy.value != .never)
+            || (sandbox == .clear && policy.sandbox.value != nil)
+            || (approvalPolicy == .clear && policy.approvalPolicy.value != nil)
     }
     func resetWarning(using policy: CompanionExecutionPolicy) -> String? {
         guard (sandbox == .clear && policy.sandbox.value != nil) ||
               (approvalPolicy == .clear && policy.approvalPolicy.value != nil) else { return nil }
         return "Default removes the saved override and follows computer defaults, which may be broader than the current value, up to full access."
     }
-    func sandboxValue(current: CompanionExecutionPolicy.Sandbox?) -> CompanionExecutionPolicy.Sandbox? {
-        guard let sandbox else { return current }
-        if case .set(let value) = sandbox { return .init(rawValue: value) }
-        return nil
+    private func resolved<T: RawRepresentable>(_ draft: CompanionSettingsChange.Clearable?, current: T?) -> T? where T.RawValue == String {
+        switch draft { case nil: current; case .clear: nil; case .set(let value): T(rawValue: value) }
     }
-    func approvalValue(current: CompanionExecutionPolicy.ApprovalPolicy?) -> CompanionExecutionPolicy.ApprovalPolicy? {
-        guard let approvalPolicy else { return current }
-        if case .set(let value) = approvalPolicy { return .init(rawValue: value) }
-        return nil
-    }
+    func sandboxValue(current: CompanionExecutionPolicy.Sandbox?) -> CompanionExecutionPolicy.Sandbox? { resolved(sandbox, current: current) }
+    func approvalValue(current: CompanionExecutionPolicy.ApprovalPolicy?) -> CompanionExecutionPolicy.ApprovalPolicy? { resolved(approvalPolicy, current: current) }
 }
 
 extension CompanionExecutionPolicy.Sandbox {

@@ -55,22 +55,16 @@ struct CompanionAttentionAvailability {
             .init(id: host.id, name: host.name, title: host.connectionSentence(now: now), isConnecting: host.connection.isRecovering)
         }
         if hosts.isEmpty {
-            emptyTitle = "No computers paired"
-            emptyDetail = "Pair a computer to see what needs you."
-            emptySystemImage = "desktopcomputer"
+            (emptyTitle, emptyDetail, emptySystemImage) = ("No computers paired", "Pair a computer to see what needs you.", "desktopcomputer")
         } else if !unavailableHosts.isEmpty {
-            emptyTitle = "No requests to show"
-            emptyDetail = "Pending items may be missing while a computer is unavailable."
-            emptySystemImage = "wifi.slash"
+            (emptyTitle, emptyDetail, emptySystemImage) = ("No requests to show", "Pending items may be missing while a computer is unavailable.", "wifi.slash")
         } else if hosts.contains(where: { !$0.hasLoadedCatalog || $0.isFreshening }) {
-            emptyTitle = "No requests to show"
-            emptyDetail = "Computer information is still loading. Pending items may be missing."
-            emptySystemImage = "arrow.triangle.2.circlepath"
+            (emptyTitle, emptyDetail, emptySystemImage) = ("No requests to show", "Computer information is still loading. Pending items may be missing.", "arrow.triangle.2.circlepath")
         } else {
-            emptyTitle = "All caught up"
-            emptySystemImage = "checkmark.circle"
             let working = hosts.flatMap(\.allAgents).filter { $0.status == .working }.count
-            emptyDetail = working == 0 ? "Nothing is waiting on you." : "\(working) agents are working. They'll show up here when they need you."
+            (emptyTitle, emptyDetail, emptySystemImage) = ("All caught up",
+                working == 0 ? "Nothing is waiting on you." : "\(working) agents are working. They'll show up here when they need you.",
+                "checkmark.circle")
         }
     }
 }
@@ -110,10 +104,12 @@ struct CompanionAttentionItem: Identifiable, Sendable, Equatable {
 
     /// When the agent began waiting, from the desktop's `detailedStatus.timestamp`, or when the helper request came.
     var since: Date? {
-        if let helperRequest { return helperRequest.requestedAt }
-        if let grantRequest { return grantRequest.requestedAt }
-        if let dispatcherHelperPermission { return dispatcherHelperPermission.approval.requestedAt }
-        return agent.detail?.since
+        switch kind {
+        case .helperRequest(let request): request.requestedAt
+        case .grantRequest(let request): request.requestedAt
+        case .dispatcherHelperPermission(let permission): permission.approval.requestedAt
+        default: agent.detail?.since
+        }
     }
 
     /// One line saying why the agent needs you, in the desktop's words (`treeModel.ts` selectNeedsAttention).
@@ -137,12 +133,12 @@ struct CompanionAttentionItem: Identifiable, Sendable, Equatable {
     /// What is being asked, under the line above: the request's title or description, or the question.
     var prompt: String? {
         switch kind {
-        case .approval(let approval): return Self.approvalPrompt(approval)
-        case .dispatcherHelperPermission(let permission): return Self.approvalPrompt(permission.approval)
-        case .question(let question): return question.prompts.first?.text
-        case .helperRequest(let request): return request.task
+        case .approval(let approval): Self.approvalPrompt(approval)
+        case .dispatcherHelperPermission(let permission): Self.approvalPrompt(permission.approval)
+        case .question(let question): question.prompts.first?.text
+        case .helperRequest(let request): request.task
         // The card shows the request's detail, arguments and reason itself.
-        case .grantRequest, .failure, .unreviewed: return nil
+        case .grantRequest, .failure, .unreviewed: nil
         }
     }
 
@@ -169,12 +165,11 @@ struct CompanionAttentionItem: Identifiable, Sendable, Equatable {
         }
     }
     var cardToolName: String? {
-        let name: String?
-        switch kind {
-        case .approval(let approval): name = approval.toolName
-        case .dispatcherHelperPermission(let permission): name = permission.approval.toolName
-        case .unreviewed where agent.status == .approval: name = agent.detail?.toolName
-        default: name = nil
+        let name: String? = switch kind {
+        case .approval(let approval): approval.toolName
+        case .dispatcherHelperPermission(let permission): permission.approval.toolName
+        case .unreviewed where agent.status == .approval: agent.detail?.toolName
+        default: nil
         }
         guard let name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         return Self.shortToolName(name)
@@ -459,38 +454,36 @@ extension CompanionStore {
     /// connected desktops, and helper and Clubhouse grant requests from desktops that send them, oldest first. An
     /// offline desktop's agents are left to its reconnect card; one only freshening keeps its own, not yet answerable. Observes decision changes rather than chat chunks.
     func attentionItems(now: Date = Date()) -> [CompanionAttentionItem] {
-        attentionItems(now: now, decisions: homeDecisionItems)
+        attentionItems(now: now, includesDispatcherHelpers: true)
     }
 
     /// Same attention semantics, observing only decision changes instead of all chat chunks. Home lists agents, so
     /// Dispatcher helpers' requests, which belong to no listed agent, stay in Needs you.
     func homeAttentionItems(now: Date = Date()) -> [CompanionAttentionItem] {
-        attentionItems(now: now, decisions: homeDecisionItems, includesDispatcherHelpers: false)
+        attentionItems(now: now, includesDispatcherHelpers: false)
     }
 
-    private func attentionItems(now: Date, decisions: [CompanionTarget: [CompanionTimelineItem]]?,
-                                includesDispatcherHelpers: Bool = true) -> [CompanionAttentionItem] {
+    private func attentionItems(now: Date, includesDispatcherHelpers: Bool) -> [CompanionAttentionItem] {
+        let decisions = homeDecisionItems
         var items: [CompanionAttentionItem] = []
         for host in hosts where host.showsCurrentWork {
+            func appendRequest(_ target: CompanionTarget, kind: CompanionAttentionItem.Kind) {
+                guard let agent = host.agent(for: target), let place = projectName(for: agent.id) else { return }
+                items.append(.init(agent: agent, hostName: host.name, projectName: place, kind: kind))
+            }
             if includesDispatcherHelpers {
                 for permission in host.dispatcherHelperPermissions {
                     items.append(.init(agent: permission.agent, hostName: host.name, projectName: CompanionDispatcher.name,
                                        kind: .dispatcherHelperPermission(permission)))
                 }
             }
-            for request in helperRequests(on: host, now: now) {
-                guard let agent = host.agent(for: request.agentTarget), let place = projectName(for: agent.id) else { continue }
-                items.append(.init(agent: agent, hostName: host.name, projectName: place, kind: .helperRequest(request)))
-            }
-            for request in grantRequests(on: host, now: now) {
-                guard let agent = host.agent(for: request.agentTarget), let place = projectName(for: agent.id) else { continue }
-                items.append(.init(agent: agent, hostName: host.name, projectName: place, kind: .grantRequest(request)))
-            }
+            for request in helperRequests(on: host, now: now) { appendRequest(request.agentTarget, kind: .helperRequest(request)) }
+            for request in grantRequests(on: host, now: now) { appendRequest(request.agentTarget, kind: .grantRequest(request)) }
             // The Dispatcher is listed with its own name in place of a project's.
             let places = host.projects.map { ($0.name, $0.agents) } + (host.dispatcherAgent.map { [(CompanionDispatcher.name, [$0])] } ?? [])
             for (place, agents) in places {
                 for agent in agents where agent.status.needsYou {
-                    let conversationItems = decisions.map { $0[agent.id] ?? [] } ?? conversation(for: agent.id).items
+                    let conversationItems = decisions[agent.id] ?? []
                     let pendingQuestion = conversationItems.lazy.compactMap { item -> CompanionQuestion? in
                         if case .question(let question) = item, question.resolution == .pending { return question }; return nil
                     }.first
@@ -521,13 +514,15 @@ extension CompanionStore {
             + operable.reduce(0) { $0 + helperRequests(on: $1, now: now).count + grantRequests(on: $1, now: now).count + $1.dispatcherHelperPermissions.count }
     }
 
-    /// A desktop's waiting grant requests, when it can take answers: unexpired ones whose agent is listed.
-    func grantRequests(on host: CompanionHost, now: Date = Date()) -> [CompanionGrantRequest] {
+    private func activeRequests<T>(_ requests: [T], on host: CompanionHost, target: (T) -> CompanionTarget, expired: (T) -> Bool) -> [T] {
         guard host.canControl else { return [] }
         let listed = Set(host.allAgents.map(\.id))
-        return host.grantRequests.filter {
-            listed.contains($0.agentTarget) && !$0.isExpired(at: now)
-        }
+        return requests.filter { listed.contains(target($0)) && !expired($0) }
+    }
+
+    /// A desktop's waiting grant requests, when it can take answers: unexpired ones whose agent is listed.
+    func grantRequests(on host: CompanionHost, now: Date = Date()) -> [CompanionGrantRequest] {
+        activeRequests(host.grantRequests, on: host, target: \.agentTarget) { $0.isExpired(at: now) }
     }
 
     /// Chat shows the same waiting rows as Needs you, scoped to this agent's full desktop/project identity.
@@ -540,11 +535,7 @@ extension CompanionStore {
 
     /// A desktop's waiting helper requests, when it can take answers: unexpired ones whose agent is listed.
     func helperRequests(on host: CompanionHost, now: Date = Date()) -> [CompanionHelperRequest] {
-        guard host.canControl else { return [] }
-        let listed = Set(host.allAgents.map(\.id))
-        return host.helperRequests.filter { request in
-            listed.contains(request.agentTarget) && !request.isExpired(at: now)
-        }
+        activeRequests(host.helperRequests, on: host, target: \.agentTarget) { $0.isExpired(at: now) }
     }
 
     /// An agent's latest activity: the desktop's `lastActivityAt`, or a newer message in its loaded conversation.
