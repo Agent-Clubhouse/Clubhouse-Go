@@ -1,4 +1,5 @@
 import CoreGraphics
+import AnnexTestSupport
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers

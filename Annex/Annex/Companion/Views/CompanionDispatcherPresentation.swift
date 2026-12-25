@@ -25,19 +25,9 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
          warmupContent: AnyView? = nil, warmupKey: String? = nil,
          presented: Bool, reduceMotion: Bool, ready: Bool, active: Bool, canDismiss: Bool,
          interactionID: String?, close: @escaping @MainActor () -> Bool) {
-        self.makeContent = { content }
-        self.contentKey = contentKey
-        self.commitContent = commitContent
-        self.onStop = onStop
-        self.warmupContent = warmupContent
-        self.warmupKey = warmupKey
-        self.presented = presented
-        self.reduceMotion = reduceMotion
-        self.ready = ready
-        self.active = active
-        self.canDismiss = canDismiss
-        self.interactionID = interactionID
-        self.close = close
+        self.init(makeContent: { content }, contentKey: contentKey, commitContent: commitContent, onStop: onStop,
+                  warmupContent: warmupContent, warmupKey: warmupKey, presented: presented, reduceMotion: reduceMotion,
+                  ready: ready, active: active, canDismiss: canDismiss, interactionID: interactionID, close: close)
     }
 
     init(makeContent: @escaping @MainActor () -> AnyView, contentKey: String? = nil, commitContent: (@MainActor () -> Void)? = nil,
@@ -379,38 +369,31 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         animation.startAnimation()
     }
 
+    private static func hasActiveInteraction(in view: UIView) -> Bool {
+        guard !view.isHidden, view.alpha > 0, let window = view.window,
+              view.convert(view.bounds, to: window).intersects(window.bounds) else { return false }
+        if view.isFirstResponder || (view as? UIControl)?.isTracking == true { return true }
+        if let scroll = view as? UIScrollView,
+           scroll.isTracking || scroll.isDragging || scroll.isDecelerating { return true }
+        return view.subviews.contains(where: hasActiveInteraction(in:))
+    }
+
     private var isQuietForWarmup: Bool {
         guard !disposed, !presented, !shown, !working, !hasOpened,
               warmupContent != nil, let parent = parentController(),
               parent.presentedViewController == nil, anchor.window?.isKeyWindow == true,
               anchor.bounds.width > 0 else { return false }
-        func interacting(_ view: UIView) -> Bool {
-            guard !view.isHidden, view.alpha > 0, let window = view.window,
-                  view.convert(view.bounds, to: window).intersects(window.bounds) else { return false }
-            if view.isFirstResponder || (view as? UIControl)?.isTracking == true { return true }
-            if let scroll = view as? UIScrollView,
-               scroll.isTracking || scroll.isDragging || scroll.isDecelerating { return true }
-            return view.subviews.contains(where: interacting)
-        }
-        return !interacting(parent.view)
+        return !Self.hasActiveInteraction(in: parent.view)
     }
 
     #if DEBUG
     /// Which quiet condition held, for the readiness diagnostics when an attempt aborts.
     private var quietDiagnostics: [String: Bool] {
         let parent = parentController()
-        func interacting(_ view: UIView) -> Bool {
-            guard !view.isHidden, view.alpha > 0, let window = view.window,
-                  view.convert(view.bounds, to: window).intersects(window.bounds) else { return false }
-            if view.isFirstResponder || (view as? UIControl)?.isTracking == true { return true }
-            if let scroll = view as? UIScrollView,
-               scroll.isTracking || scroll.isDragging || scroll.isDecelerating { return true }
-            return view.subviews.contains(where: interacting)
-        }
         return ["disposed": disposed, "presented": presented, "shown": shown, "working": working, "opened": hasOpened,
                 "content": warmupContent != nil, "parent": parent != nil, "presentedChild": parent?.presentedViewController != nil,
                 "keyWindow": anchor.window?.isKeyWindow == true, "hasSize": anchor.bounds.width > 0,
-                "interacting": parent.map { interacting($0.view) } ?? false]
+                "interacting": parent.map { Self.hasActiveInteraction(in: $0.view) } ?? false]
     }
     #endif
 
@@ -439,9 +422,6 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
             hosting.view.frame = anchor.bounds
             hosting.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             hosting.view.backgroundColor = .clear
-            hosting.view.alpha = 0
-            hosting.view.isUserInteractionEnabled = false
-            hosting.view.accessibilityElementsHidden = true
             anchor.addSubview(hosting.view)
             hosting.didMove(toParent: parent)
         }
@@ -662,16 +642,19 @@ private nonisolated final class CompanionDispatcherPanTarget: NSObject, UIGestur
         return elapsed
     }
     #if DEBUG
+    static func appendJSONLine(_ row: [String: Any], to filename: String) throws {
+        var data = try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])
+        data.append(0x0a)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+        if !FileManager.default.fileExists(atPath: url.path) { try Data().write(to: url) }
+        let handle = try FileHandle(forWritingTo: url)
+        defer { try? handle.close() }
+        try handle.seekToEnd(); try handle.write(contentsOf: data)
+    }
     static func recordWarmup(seconds: CFTimeInterval) {
         guard ProcessInfo.processInfo.arguments.contains("--dispatcher-motion-probe") else { return }
-        let row: [String: Any] = ["mainThreadWallMS": seconds * 1_000, "finishedEpochMS": Date().timeIntervalSince1970 * 1_000]
-        guard let data = try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]) else { return }
-        let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("DispatcherWarmupMetrics.jsonl")
-        if !FileManager.default.fileExists(atPath: url.path) { FileManager.default.createFile(atPath: url.path, contents: nil) }
-        if let handle = try? FileHandle(forWritingTo: url) {
-            defer { try? handle.close() }
-            do { try handle.seekToEnd(); try handle.write(contentsOf: data + Data([10])) } catch { }
-        }
+        try? appendJSONLine(["mainThreadWallMS": seconds * 1_000, "finishedEpochMS": Date().timeIntervalSince1970 * 1_000],
+                            to: "DispatcherWarmupMetrics.jsonl")
     }
     private static var probes: [ObjectIdentifier: CompanionDispatcherFrameProbe] = [:]
     static func startFrames(_ owner: AnyObject, appearing: Bool, preparationSeconds: CFTimeInterval = 0) {
@@ -775,13 +758,7 @@ private nonisolated final class CompanionDispatcherPanTarget: NSObject, UIGestur
         // Numeric-only synthetic measurements, written after sampling has stopped, outside motion.
         // No host, transcript, draft, identity or other app data enters the file.
         do {
-            var data = try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])
-            data.append(0x0a)
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent("DispatcherMotionFrames.jsonl")
-            if !FileManager.default.fileExists(atPath: url.path) { try Data().write(to: url) }
-            let handle = try FileHandle(forWritingTo: url)
-            defer { try? handle.close() }
-            try handle.seekToEnd(); try handle.write(contentsOf: data)
+            try CompanionDispatcherMotionTrace.appendJSONLine(row, to: "DispatcherMotionFrames.jsonl")
         } catch {
             // The benchmark validates the exact sample count; missing diagnostics cannot pass it.
             os_log(.error, log: CompanionDispatcherMotionTrace.log, "Dispatcher frame probe write failed")
@@ -812,13 +789,7 @@ private nonisolated final class CompanionDispatcherPanTarget: NSObject, UIGestur
             row["clockMonotonicMS"] = clock.monotonicNow() * 1_000
             row["systemUptimeMS"] = ProcessInfo.processInfo.systemUptime * 1_000
         }
-        guard var data = try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]) else { return }
-        data.append(10)
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("DispatcherWarmupReadiness.jsonl")
-        if !FileManager.default.fileExists(atPath: url.path) { try? Data().write(to: url) }
-        guard let handle = try? FileHandle(forWritingTo: url) else { return }
-        defer { try? handle.close() }
-        try? handle.seekToEnd(); try? handle.write(contentsOf: data)
+        try? CompanionDispatcherMotionTrace.appendJSONLine(row, to: "DispatcherWarmupReadiness.jsonl")
     }
 }
 #endif

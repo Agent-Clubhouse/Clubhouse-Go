@@ -448,9 +448,10 @@ final class CompanionCosmicV2Tests: XCTestCase {
         phoneScene.evaluate(clock: clock)
 
         // Verify transparent background (no black void, corners alpha == 0)
-        let transparentImg = try XCTUnwrap(CompanionCosmicV2Renderer.renderImage(
+        let cgSprites = try XCTUnwrap(CosmicHeadlessCGRenderer.Sprites(palette: pal))
+        let transparentImg = try XCTUnwrap(CosmicHeadlessCGRenderer.renderImage(
             width: 393, height: 220, scale: 1.0, backdrop: auroraNavy, fillBackdrop: false,
-            scene: phoneScene, clock: clock, sprites: sprites, initials: "NV"
+            scene: phoneScene, clock: clock, sprites: cgSprites, initials: "NV"
         ))
         XCTAssertEqual(pixelAlpha(transparentImg, x: 0, y: 0), 0, "Cosmic V2 must draw transparently with zero black void")
 
@@ -509,6 +510,7 @@ final class CompanionCosmicV2Tests: XCTestCase {
         cg.translateBy(x: 0, y: CGFloat(h * 2))
         cg.scaleBy(x: 2, y: -2)
 
+        let cgSprites = CosmicHeadlessCGRenderer.Sprites(palette: sprites.palette)!
         for i in 0..<frames {
             clock.step(nowMs: Double(i) * 1000.0 / 30.0, input: input)
             let t0 = CFAbsoluteTimeGetCurrent()
@@ -525,7 +527,7 @@ final class CompanionCosmicV2Tests: XCTestCase {
                 _ = renderer.cgImage
             } else {
                 cg.clear(CGRect(x: 0, y: 0, width: w, height: h))
-                CompanionCosmicV2Renderer.drawCG(in: cg, scene: scene, clock: clock, sprites: sprites, avatarImage: nil, initials: "NV")
+                CosmicHeadlessCGRenderer.drawCG(in: cg, scene: scene, clock: clock, sprites: cgSprites, avatarImage: nil, initials: "NV")
             }
             let t2 = CFAbsoluteTimeGetCurrent()
             if i >= 3 {
@@ -625,5 +627,96 @@ final class CompanionCosmicV2Tests: XCTestCase {
         }
         CGImageDestinationAddImage(dest, image, nil)
         XCTAssertTrue(CGImageDestinationFinalize(dest), "Failed to finalize PNG at \(url.path)")
+    }
+}
+
+/// Test-only CoreGraphics bitmap renderer for headless containment and frame-budget comparisons.
+private nonisolated enum CosmicHeadlessCGRenderer {
+    struct Sprites {
+        let palette: CompanionCosmicV2Palette
+        let crisp: [CompanionCosmicV2Tint: CGImage]
+        let soft: [CompanionCosmicV2Tint: CGImage]
+
+        init?(palette: CompanionCosmicV2Palette) {
+            let side = CompanionCosmicV2Palette.spritePx
+            var crisp: [CompanionCosmicV2Tint: CGImage] = [:]
+            var soft: [CompanionCosmicV2Tint: CGImage] = [:]
+            for tint in CompanionCosmicV2Tint.allCases {
+                guard let c = CompanionCosmicV2Sprites.makeSprite(palette[tint], mode: palette.mode, size: side),
+                      let s = CompanionCosmicV2Sprites.makeSoftSprite(palette[tint], mode: palette.mode, size: side) else { return nil }
+                crisp[tint] = c; soft[tint] = s
+            }
+            self.palette = palette; self.crisp = crisp; self.soft = soft
+        }
+    }
+
+    static func drawCG(
+        in cg: CGContext, scene: CompanionCosmicV2Scene, clock: CompanionCosmicV2Clock,
+        sprites: Sprites, avatarImage: CGImage?, initials: String
+    ) {
+        let L = scene.layout
+        let pal = sprites.palette
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB) else { return }
+        func cgColor(_ rgb: CompanionCosmicV2RGB, _ alpha: Double = 1.0) -> CGColor {
+            CGColor(srgbRed: rgb.red, green: rgb.green, blue: rgb.blue, alpha: alpha)
+        }
+        drawDustBucket(in: cg, scene: scene, sprites: sprites, front: false)
+        CompanionCosmicV2Renderer.drawCGAvatarDisc(in: cg, cx: L.cx, cy: L.cy, pictureR: L.pictureR, palette: pal, avatarImage: avatarImage, initials: initials)
+        drawDustBucket(in: cg, scene: scene, sprites: sprites, front: true)
+        if clock.approvalWeight > 0.01 {
+            let innerR = L.pictureR * 1.18
+            let outerR = min(min(L.rx, L.ry) * 0.92, L.pictureR * 1.72)
+            if outerR > innerR + 1.0 {
+                let midR = (innerR + outerR) * 0.5
+                let pulse = clock.approvalWeight * (0.18 + 0.14 * sin(clock.pulsePhase))
+                let midLoc = min(0.85, (midR - innerR) / (outerR - innerR))
+                if let grad = CGGradient(
+                    colorsSpace: space,
+                    colors: [cgColor(pal.attention, 0.0), cgColor(pal.attention, pulse), cgColor(pal.attention, 0.0)] as CFArray,
+                    locations: [0.0, CGFloat(midLoc), 1.0]
+                ) {
+                    cg.saveGState()
+                    cg.setBlendMode(.normal)
+                    cg.drawRadialGradient(grad, startCenter: CGPoint(x: L.cx, y: L.cy), startRadius: innerR,
+                                          endCenter: CGPoint(x: L.cx, y: L.cy), endRadius: outerR, options: [])
+                    cg.restoreGState()
+                }
+            }
+        }
+    }
+
+    private static func drawDustBucket(in cg: CGContext, scene: CompanionCosmicV2Scene, sprites: Sprites, front: Bool) {
+        cg.saveGState()
+        cg.setBlendMode(sprites.palette.composite == .lighter ? .plusLighter : .normal)
+        let dust = scene.dust, poses = scene.poses
+        for i in 0..<min(dust.count, poses.count) {
+            let pose = poses[i]
+            if (pose.z >= 0) != front || pose.alpha <= 0.002 || pose.r <= 0.05 { continue }
+            let d = pose.r * 2.0
+            let rect = CGRect(x: pose.x - pose.r, y: pose.y - pose.r, width: d, height: d)
+            let t = CompanionCosmicV3Orbit.softMix(pose.blur)
+            if t < 1, let img = sprites.crisp[dust[i].tint] { cg.setAlpha(pose.alpha * (1 - t)); cg.draw(img, in: rect) }
+            if t > 0, let img = sprites.soft[dust[i].tint] { cg.setAlpha(pose.alpha * t); cg.draw(img, in: rect) }
+        }
+        cg.restoreGState()
+    }
+
+    static func renderImage(
+        width: Double, height: Double, scale: Double = 2.0, backdrop: CompanionCosmicV2Backdrop = .default,
+        fillBackdrop: Bool = false, scene: CompanionCosmicV2Scene, clock: CompanionCosmicV2Clock,
+        sprites: Sprites, avatarImage: CGImage? = nil, initials: String = ""
+    ) -> CGImage? {
+        let backing = CompanionCosmicV2BackingSize.compute(width: width, height: height, devicePixelRatio: scale)
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let cg = CGContext(data: nil, width: backing.width, height: backing.height, bitsPerComponent: 8,
+                                 bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        cg.translateBy(x: 0, y: CGFloat(backing.height))
+        cg.scaleBy(x: CGFloat(backing.scale), y: -CGFloat(backing.scale))
+        if fillBackdrop {
+            cg.setFillColor(CGColor(srgbRed: backdrop.rgb.red, green: backdrop.rgb.green, blue: backdrop.rgb.blue, alpha: 1.0))
+            cg.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        drawCG(in: cg, scene: scene, clock: clock, sprites: sprites, avatarImage: avatarImage, initials: initials)
+        return cg.makeImage()
     }
 }

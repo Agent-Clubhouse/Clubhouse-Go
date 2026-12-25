@@ -1,4 +1,5 @@
 import Foundation
+import AnnexTestSupport
 import Observation
 import Testing
 @testable import CompanionDomain
