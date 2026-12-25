@@ -1,6 +1,7 @@
 import SwiftUI
 import AVKit
 import PDFKit
+import Photos
 import WebKit
 import UniformTypeIdentifiers
 import os
@@ -855,6 +856,14 @@ private struct CompanionContentPage: View {
     }
     @State private var content: CompanionContent?
     @State private var image: UIImage?
+    @State private var imageMetadata: CompanionImageMetadata?
+    @State private var imageZoomScale: Double = CompanionImageZoomMath.minimumZoomScale
+    @State private var zoomResetToken = 0
+    @State private var showsCheckerboard = false
+    @State private var savingToPhotos = false
+    @State private var savedToPhotos = false
+    @State private var photoSaveError: String?
+    @State private var photoConfirmationTask: Task<Void, Never>?
     @State private var pdf: PDFDocument?
     @State private var error: String?
     @State private var player: AVPlayer?
@@ -874,6 +883,151 @@ private struct CompanionContentPage: View {
         guard let content else { return false }
         return content.permitsScriptedHTML && CompanionHTMLPreviewPolicy.enabled && CompanionHTMLPreviewPolicy.isHTML(content)
     }
+    private var isSVGPreview: Bool {
+        guard let content, !content.tooLarge, content.folder == nil, content.zipListing == nil else { return false }
+        return content.kind != "pdf" && content.mimeType == "image/svg+xml" && content.bytes != nil
+    }
+    private var isVisualPreview: Bool {
+        error == nil && (image != nil || isSVGPreview)
+    }
+    private var imageAccessibilityLabel: String {
+        if case .localImage = reference { return "Image you sent" }
+        return "Chat image from your computer"
+    }
+    private var originLabel: String {
+        "\(store.hostMetadata(for: target)?.name ?? "Computer") • \(store.agent(for: target)?.name ?? target.agentID)"
+    }
+    private func canExport(_ content: CompanionContent) -> Bool {
+        loadedSource == source && !content.tooLarge && !content.truncated && content.bytes != nil
+    }
+    @ViewBuilder private func visualMetadataBar(for content: CompanionContent) -> some View {
+        let summary = CompanionImageZoomMath.summaryLine(
+            metadata: image != nil ? imageMetadata : nil,
+            fallbackType: isSVGPreview ? "SVG" : content.typeLabel,
+            sizeLabel: content.sizeLabel
+        )
+        HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(summary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("companion-content-metadata")
+                Text(originLabel)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("companion-content-origin")
+            }
+            Spacer(minLength: 8)
+            if image != nil, let zoomLabel = CompanionImageZoomMath.zoomBadgeLabel(for: imageZoomScale) {
+                Button {
+                    zoomResetToken &+= 1
+                } label: {
+                    Text(zoomLabel)
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(.thinMaterial, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Reset zoom, \(zoomLabel)")
+                .accessibilityIdentifier("companion-image-zoom-reset")
+            }
+            Button {
+                showsCheckerboard.toggle()
+            } label: {
+                Image(systemName: showsCheckerboard ? "checkerboard.rectangle" : "square")
+                    .font(.subheadline)
+                    .frame(width: 32, height: 32)
+                    .background(.thinMaterial, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(showsCheckerboard ? "Checkerboard background" : "Adaptive background")
+            .accessibilityHint("Switches between checkerboard and plain background")
+            .accessibilityIdentifier("companion-image-backdrop-toggle")
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+    }
+    @ViewBuilder private func visualActionBar(for content: CompanionContent) -> some View {
+        let exportable = canExport(content)
+        VStack(alignment: .leading, spacing: 8) {
+            if let image {
+                HStack(spacing: 8) {
+                    Button {
+                        // An animated GIF copies as its GIF bytes, not a still first frame.
+                        if let gif = CompanionAnimatedImage.pasteboardGIF(for: image, original: content.bytes) {
+                            UIPasteboard.general.setData(gif, forPasteboardType: UTType.gif.identifier)
+                        } else {
+                            UIPasteboard.general.image = image
+                        }
+                    } label: {
+                        Label("Copy image", systemImage: "doc.on.doc")
+                            .frame(maxWidth: .infinity)
+                    }
+                    if exportable {
+                        Button {
+                            Task { await saveToPhotos(content) }
+                        } label: {
+                            Label(savedToPhotos ? "Saved" : "Save to Photos",
+                                  systemImage: savedToPhotos ? "checkmark" : "square.and.arrow.down")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .disabled(savingToPhotos)
+                        .accessibilityIdentifier("companion-save-to-photos")
+                    }
+                }
+                .buttonStyle(.bordered)
+                if exportable {
+                    HStack(spacing: 8) {
+                        Button {
+                            prepareExport(sharing: false)
+                        } label: {
+                            Label("Save to Files", systemImage: "folder.badge.plus")
+                                .frame(maxWidth: .infinity)
+                        }
+                        Button {
+                            prepareExport(sharing: true)
+                        } label: {
+                            Label("Share", systemImage: "square.and.arrow.up")
+                                .frame(maxWidth: .infinity)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                }
+                if case .localImage = reference {
+                    Text("This is the processed image you sent. The original photo isn't available here.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            } else if isSVGPreview {
+                Text("SVG preview • scripts and external resources are blocked")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if exportable, content.kind == "image" {
+                    HStack(spacing: 8) {
+                        Button {
+                            prepareExport(sharing: false)
+                        } label: {
+                            Label("Save to Files", systemImage: "folder.badge.plus")
+                                .frame(maxWidth: .infinity)
+                        }
+                        Button {
+                            prepareExport(sharing: true)
+                        } label: {
+                            Label("Share", systemImage: "square.and.arrow.up")
+                                .frame(maxWidth: .infinity)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 12)
+    }
     // Split out of `body`, which took over a second to type-check as one expression.
     @ViewBuilder private func preview(of content: CompanionContent, width: CGFloat) -> some View {
         if let folder = content.folder {
@@ -888,23 +1042,41 @@ private struct CompanionContentPage: View {
         } else if content.tooLarge {
             Text("This file exceeds a preview size or image-dimension limit. Open it on your computer.")
         } else if let image {
-            ScrollView([.vertical, .horizontal]) { CompanionDecodedImage(image: image).frame(width: max(0, width - 40)) }
-                .accessibilityLabel({ if case .localImage = reference { "Image you sent" } else { "Chat image from your computer" } }())
-            HStack {
-                Button("Copy image", systemImage: "doc.on.doc") {
-                    // An animated GIF copies as its GIF bytes, not a still first frame.
-                    if let gif = CompanionAnimatedImage.pasteboardGIF(for: image, original: content.bytes) { UIPasteboard.general.setData(gif, forPasteboardType: UTType.gif.identifier) }
-                    else { UIPasteboard.general.image = image }
+            CompanionZoomableImageView(
+                image: image,
+                pixelSize: imageMetadata?.pixelSize,
+                showsCheckerboard: showsCheckerboard,
+                imageAccessibilityLabel: imageAccessibilityLabel,
+                resetToken: zoomResetToken,
+                onZoomScaleChange: { scale in imageZoomScale = scale }
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .bottomLeading) {
+                if image.companionAnimationOmitted {
+                    Label("Not animated", systemImage: "pause.circle")
+                        .font(.caption2)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(.thinMaterial, in: Capsule())
+                        .padding(12)
+                        .accessibilityHidden(true)
                 }
-            }.buttonStyle(.bordered)
+            }
+            visualActionBar(for: content)
         } else if let pdf {
             CompanionPDFPreview(document: pdf).frame(maxHeight: .infinity)
                 .accessibilityIdentifier("companion-pdf-preview")
             Text("PDF preview").font(.caption).foregroundStyle(.secondary)
         } else if content.kind != "pdf", content.mimeType == "image/svg+xml", let bytes = content.bytes {
             // SVG is an image resource, never an executable document.
-            CompanionSVGImage(bytes: bytes).frame(maxHeight: .infinity)
-            Text("SVG preview • scripts and external resources are blocked").font(.caption).foregroundStyle(.secondary)
+            ZStack {
+                if showsCheckerboard {
+                    CompanionCheckerboardBackdrop()
+                }
+                CompanionSVGImage(bytes: bytes)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            visualActionBar(for: content)
         } else if content.kind != "pdf", let text = content.text {
             if CompanionMarkdownFilePreview.isMarkdown(content) {
                 CompanionMarkdownFileView(text: text, line: reference.markdownLineTarget?.line, truncated: content.truncated)
@@ -928,7 +1100,7 @@ private struct CompanionContentPage: View {
         }
     }
     @ViewBuilder private func exportControls(for content: CompanionContent) -> some View {
-        if loadedSource == source, !content.tooLarge, !content.truncated, content.bytes != nil,
+        if !isVisualPreview, loadedSource == source, !content.tooLarge, !content.truncated, content.bytes != nil,
            image != nil || pdf != nil || content.kind == "image" && content.mimeType == "image/svg+xml" {
             HStack {
                 Button("Save to Files", systemImage: "folder.badge.plus") { prepareExport(sharing: false) }
@@ -966,8 +1138,12 @@ private struct CompanionContentPage: View {
         let showsExportError = Binding<Bool>(get: { () -> Bool in exportError != nil },
                                              set: { (shown: Bool) -> Void in if !shown { exportError = nil } })
         let exportMessage: String = exportError ?? ""
+        let showsPhotoSaveError = Binding<Bool>(get: { () -> Bool in photoSaveError != nil },
+                                                set: { (shown: Bool) -> Void in if !shown { photoSaveError = nil } })
+        let photoSaveMessage: String = photoSaveError ?? ""
+        let edgeToEdge: Bool = compactHTML || isVisualPreview
         return GeometryReader { geometry in
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: isVisualPreview ? 0 : 16) {
                 if loading { CompanionHostLoadingView("Loading from your computer…", store: store, hostID: target.hostID) }
                 if let linkError {
                     switch linkError {
@@ -982,12 +1158,16 @@ private struct CompanionContentPage: View {
                     }
                 }
                 if let content, !compactHTML {
-                    Text("\(content.typeLabel) • \(content.sizeLabel)")
-                        .font(.caption).foregroundStyle(.secondary)
-                        .accessibilityIdentifier("companion-content-metadata")
-                    Text("\(store.hostMetadata(for: target)?.name ?? "Computer") • \(store.agent(for: target)?.name ?? target.agentID)")
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                        .accessibilityIdentifier("companion-content-origin")
+                    if isVisualPreview {
+                        visualMetadataBar(for: content)
+                    } else {
+                        Text("\(content.typeLabel) • \(content.sizeLabel)")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("companion-content-metadata")
+                        Text(originLabel)
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                            .accessibilityIdentifier("companion-content-origin")
+                    }
                 }
                 if let error {
                     ContentUnavailableView("Preview unavailable", systemImage: "doc.questionmark", description: Text(error))
@@ -997,9 +1177,10 @@ private struct CompanionContentPage: View {
                     preview(of: content, width: geometry.size.width)
                     exportControls(for: content)
                 }
-            }.padding(compactHTML ? 0 : 20).frame(maxWidth: 900).frame(maxWidth: .infinity).frame(height: geometry.size.height)
+            }.padding(edgeToEdge ? 0 : 20).frame(maxWidth: isVisualPreview ? .infinity : 900).frame(maxWidth: .infinity).frame(height: geometry.size.height)
         }
         .privacySensitive()
+        .interactiveDismissDisabled(imageZoomScale > CompanionImageZoomMath.zoomedThreshold)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .companionSheetChrome(kind: .readOnly, dismissIdentifier: "companion-preview-done", onDismiss: close)
@@ -1017,9 +1198,14 @@ private struct CompanionContentPage: View {
         .alert("Couldn't export this file", isPresented: showsExportError) {
             Button("OK", role: .cancel) { exportError = nil }
         } message: { Text(exportMessage) }
+        .alert("Couldn't save to Photos", isPresented: showsPhotoSaveError) {
+            Button("OK", role: .cancel) { photoSaveError = nil }
+        } message: { Text(photoSaveMessage) }
         .onDisappear {
             // System export presentations may cover the preview without ending its lifetime.
-            guard !saving, shareArtifact == nil else { return }
+            guard !saving, shareArtifact == nil, !savingToPhotos else { return }
+            photoConfirmationTask?.cancel()
+            photoConfirmationTask = nil
             // A cover (the player's own full screen, a system sheet) also fires onDisappear. Tearing media
             // down here blanked the player and rebuilt it at 0, paused, with a re-fetch (#1032).
             // Mounted-player dismantle explicitly clears matching playback; the owner's deinit is a fallback.
@@ -1029,6 +1215,49 @@ private struct CompanionContentPage: View {
             // show. A finished page keeps its content, because a folder's links are what show the page pushed from it.
             if loading { content = nil }
             loadID = UUID(); loading = false; loadedSource = nil; pdf = nil; clearPlayback()
+        }
+    }
+
+    private func saveToPhotos(_ content: CompanionContent) async {
+        guard !savingToPhotos else { return }
+        guard canExport(content), let bytes = content.bytes, !bytes.isEmpty else {
+            photoSaveError = "The complete image isn't available to save to Photos."
+            return
+        }
+        savingToPhotos = true
+        defer { savingToPhotos = false }
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        switch status {
+        case .authorized, .limited:
+            do {
+                let artifact = try? CompanionArtifactExport(content: content)
+                try await PHPhotoLibrary.shared().performChanges {
+                    let request = PHAssetCreationRequest.forAsset()
+                    let options = PHAssetResourceCreationOptions()
+                    if let artifact {
+                        options.originalFilename = artifact.filename
+                        options.uniformTypeIdentifier = artifact.contentType.identifier
+                    }
+                    request.addResource(with: .photo, data: bytes, options: options)
+                }
+                savedToPhotos = true
+                photoConfirmationTask?.cancel()
+                photoConfirmationTask = Task {
+                    try? await Task.sleep(for: .seconds(2))
+                    guard !Task.isCancelled else { return }
+                    savedToPhotos = false
+                }
+            } catch {
+                photoSaveError = error.localizedDescription
+            }
+        case .denied:
+            photoSaveError = "Allow Photos access for Clubhouse Go in Settings to save images to your library."
+        case .restricted:
+            photoSaveError = "Saving to Photos is restricted on this device."
+        case .notDetermined:
+            photoSaveError = "Photos access wasn't granted. Try again to save this image."
+        @unknown default:
+            photoSaveError = "Photos access isn't available on this device."
         }
     }
 
@@ -1047,7 +1276,10 @@ private struct CompanionContentPage: View {
     private func load() async {
         guard !loading else { return }
         let id = UUID(); loadID = id
-        loading = true; error = nil; linkError = nil; content = nil; image = nil; pdf = nil; loadedSource = nil; clearPlayback()
+        loading = true; error = nil; linkError = nil; content = nil; image = nil; imageMetadata = nil
+        imageZoomScale = CompanionImageZoomMath.minimumZoomScale; showsCheckerboard = false
+        savingToPhotos = false; savedToPhotos = false; photoSaveError = nil; photoConfirmationTask?.cancel(); photoConfirmationTask = nil
+        pdf = nil; loadedSource = nil; clearPlayback()
         saving = false; saveArtifact = nil; shareArtifact = nil; exportError = nil
         defer { if loadID == id { loading = false } }
         var ownFile: URL?
@@ -1062,10 +1294,18 @@ private struct CompanionContentPage: View {
             await loaded(value)
             guard !Task.isCancelled, loadID == id else { return }
             if value.kind == "image", value.mimeType != "image/svg+xml", let bytes = value.bytes {
-                let decoded = await Task.detached(priority: .userInitiated) { CompanionImageThumbnail.decode(bytes, maxPixelSize: 2048) }.value
+                let result = await Task.detached(priority: .userInitiated) { () -> (image: UIImage?, metadata: CompanionImageMetadata?) in
+                    let metadata = CompanionImageMetadata.extract(from: bytes)
+                    let decoded = CompanionImageThumbnail.decode(bytes, maxPixelSize: 4096)
+                    return (decoded, metadata)
+                }.value
                 guard !Task.isCancelled, loadID == id else { return }
-                guard let decoded else { throw CompanionServiceError.unavailable("The image cannot be decoded safely.") }
+                guard let decoded = result.image else { throw CompanionServiceError.unavailable("The image cannot be decoded safely.") }
                 image = decoded
+                imageMetadata = result.metadata
+                showsCheckerboard = result.metadata?.hasAlpha ?? false
+            } else if value.kind != "pdf", value.mimeType == "image/svg+xml", value.bytes != nil {
+                showsCheckerboard = true
             } else if value.kind == "pdf" {
                 pdf = try CompanionPDFPreview.document(for: value)
             } else if ["audio", "video"].contains(value.kind) {
@@ -1220,17 +1460,26 @@ struct CompanionPDFPreview: UIViewRepresentable {
 
 private struct CompanionSVGImage: UIViewRepresentable {
     let bytes: Data
+    func makeCoordinator() -> Coordinator { Coordinator() }
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.defaultWebpagePreferences.allowsContentJavaScript = false
         let view = WKWebView(frame: .zero, configuration: config)
-        view.isOpaque = false; view.backgroundColor = .clear
+        view.isOpaque = false
+        view.backgroundColor = .clear
+        view.scrollView.backgroundColor = .clear
         view.accessibilityLabel = "SVG image preview"
         return view
     }
     func updateUIView(_ view: WKWebView, context: Context) {
-        let html = "<meta name='viewport' content='width=device-width'><meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'none'; connect-src 'none'; frame-src 'none'; base-uri 'none'\"><style>body{margin:0}img{max-width:100%;height:auto}</style><img alt='Chat image' src='data:image/svg+xml;base64,\(bytes.base64EncodedString())'>"
+        guard context.coordinator.loadedBytes != bytes else { return }
+        context.coordinator.loadedBytes = bytes
+        let html = "<meta name='viewport' content='width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=8.0, user-scalable=yes'><meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'none'; connect-src 'none'; frame-src 'none'; base-uri 'none'\"><style>html,body{margin:0;padding:0;width:100%;height:100%;background:transparent;display:flex;align-items:center;justify-content:center}img{width:100%;height:100%;object-fit:contain;display:block}</style><img alt='Chat image' src='data:image/svg+xml;base64,\(bytes.base64EncodedString())'>"
         view.loadHTMLString(html, baseURL: nil)
+    }
+    final class Coordinator {
+        var loadedBytes: Data? = nil
+        nonisolated deinit {}
     }
 }
