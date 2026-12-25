@@ -419,7 +419,7 @@ struct CompanionContent: Sendable {
         if truncated { return [loaded.map { "\($0) loaded" }, total.map { "\($0) total" }, "Partial preview"].compactMap { $0 }.joined(separator: " • ") }
         return total ?? loaded.map { "\($0) preview" } ?? "Size unavailable"
     }
-    static func byteLabel(_ count: some BinaryInteger) -> String {
+    nonisolated static func byteLabel(_ count: some BinaryInteger) -> String {
         ByteCountFormatter.string(fromByteCount: Int64(count), countStyle: .file)
     }
 
