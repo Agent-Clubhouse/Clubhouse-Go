@@ -123,49 +123,47 @@ nonisolated struct CompanionVoiceIndicatorAdapter: Equatable, Sendable {
 
 // MARK: Cache
 
+/// Value-type bounded LRU with deterministic eviction order.
+nonisolated struct CompanionBoundedLRU<Key: Hashable, Value> {
+    let capacity: Int
+    private(set) var values: [Key: Value] = [:]
+    private(set) var order: [Key] = []
+    init(capacity: Int) { precondition(capacity > 0); self.capacity = capacity }
+    var count: Int { values.count }
+    var keys: [Key] { order }
+    func peek(_ key: Key) -> Value? { values[key] }
+    mutating func value(for key: Key) -> Value? { guard let v = values[key] else { return nil }; touch(key); return v }
+    @discardableResult mutating func set(_ value: Value, for key: Key) -> Value? {
+        values[key] = value; touch(key)
+        return order.count > capacity ? values.removeValue(forKey: order.removeFirst()) : nil
+    }
+    mutating func removeValues(forKeys keys: Set<Key>) {
+        for key in keys { values.removeValue(forKey: key) }
+        order.removeAll { keys.contains($0) }
+    }
+    @discardableResult mutating func removeAll() -> [Value] {
+        let old = order.compactMap { values[$0] }; values.removeAll(); order.removeAll(); return old
+    }
+    private mutating func touch(_ key: Key) { if let i = order.firstIndex(of: key) { order.remove(at: i) }; order.append(key) }
+}
+
 /// Bounded LRU. `release` runs on every eviction and on `removeAll()` (unmount), so cached sprites or
 /// textures are disposed rather than leaked. Never an unbounded map.
 nonisolated final class CompanionVoiceLRU<Key: Hashable, Value> {
     // ARC-only teardown: values and a closure; no tasks or observers; see docs/isolated-deinit.md.
     nonisolated deinit {}
-
     let capacity: Int
-    private var values: [Key: Value] = [:]
-    private var order: [Key] = []
+    private var storage: CompanionBoundedLRU<Key, Value>
     private let release: (Value) -> Void
-
     init(capacity: Int, release: @escaping (Value) -> Void = { _ in }) {
-        precondition(capacity > 0)
-        self.capacity = capacity; self.release = release
+        self.capacity = capacity; self.storage = .init(capacity: capacity); self.release = release
     }
-
-    var count: Int { values.count }
-    var keys: [Key] { order }
-
-    func value(for key: Key) -> Value? {
-        guard let v = values[key] else { return nil }
-        touch(key); return v
-    }
-
+    var count: Int { storage.count }
+    var keys: [Key] { storage.keys }
+    func value(for key: Key) -> Value? { storage.value(for: key) }
     func value(for key: Key, orInsert make: () -> Value) -> Value {
-        if let v = value(for: key) { return v }
-        let v = make()
-        values[key] = v; order.append(key)
-        while order.count > capacity {
-            let evicted = order.removeFirst()
-            if let old = values.removeValue(forKey: evicted) { release(old) }
-        }
-        return v
+        if let v = storage.value(for: key) { return v }
+        let v = make(); if let evicted = storage.set(v, for: key) { release(evicted) }; return v
     }
-
-    func removeAll() {
-        let old = order.compactMap { values[$0] }
-        values.removeAll(); order.removeAll()
-        old.forEach(release)
-    }
-
-    private func touch(_ key: Key) {
-        if let i = order.firstIndex(of: key) { order.remove(at: i) }
-        order.append(key)
-    }
+    func removeAll() { storage.removeAll().forEach(release) }
 }

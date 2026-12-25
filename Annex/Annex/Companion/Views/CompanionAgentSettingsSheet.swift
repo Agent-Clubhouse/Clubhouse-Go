@@ -103,19 +103,12 @@ struct CompanionAgentWakeAction: Equatable {
     let wake: @MainActor (CompanionTarget, CompanionWakeChoice) -> Void
     private let identity: CompanionActionIdentity
 
-    init(choices: @escaping @MainActor (CompanionTarget) -> [CompanionWakeChoice],
-         wake: @escaping @MainActor (CompanionTarget, CompanionWakeChoice) -> Void) {
-        self.choices = choices
-        self.wake = wake
-        self.identity = .instance(UUID())
-    }
-
-    init(identity: UUID,
+    init(identity: UUID? = nil,
          choices: @escaping @MainActor (CompanionTarget) -> [CompanionWakeChoice],
          wake: @escaping @MainActor (CompanionTarget, CompanionWakeChoice) -> Void) {
         self.choices = choices
         self.wake = wake
-        self.identity = .bridged(identity)
+        self.identity = identity.map(CompanionActionIdentity.bridged) ?? .instance(UUID())
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {

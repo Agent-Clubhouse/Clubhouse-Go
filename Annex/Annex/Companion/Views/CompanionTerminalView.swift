@@ -8,19 +8,12 @@ struct CompanionTerminalAction: Equatable {
     let open: @MainActor (CompanionTerminalScope) -> Void
     private let identity: CompanionActionIdentity
 
-    init(availability: @escaping @MainActor (CompanionTerminalScope) -> CompanionTerminalAvailability,
-         open: @escaping @MainActor (CompanionTerminalScope) -> Void) {
-        self.availability = availability
-        self.open = open
-        self.identity = .instance(UUID())
-    }
-
-    init(identity: UUID,
+    init(identity: UUID? = nil,
          availability: @escaping @MainActor (CompanionTerminalScope) -> CompanionTerminalAvailability,
          open: @escaping @MainActor (CompanionTerminalScope) -> Void) {
         self.availability = availability
         self.open = open
-        self.identity = .bridged(identity)
+        self.identity = identity.map(CompanionActionIdentity.bridged) ?? .instance(UUID())
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
