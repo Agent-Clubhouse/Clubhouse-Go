@@ -160,7 +160,9 @@ import ClubhouseTransport
     private let iconStore: CompanionIconStore
     private let appearanceCache: CompanionAppearanceCache
     private var helperLabelsCache: [String: (revision: String, labels: CompanionHelperRouting.Labels)] = [:]
-    private var consumedHelperRequests: Set<String> = []
+    private var consumedHelperRequests = CompanionConsumedHelperRequests()
+    /// Wall time for helper-request expiry checks and tombstone pruning. Tests drive it rather than wait.
+    var helperRequestClock: AnnexClock = .live
     /// Grant requests this connection saw resolved or answered, by host. A snapshot read before the answer can't bring
     /// one back; only its `grant_request:opened` (a lasting Allow that couldn't be saved) does. Cleared on reconnect.
     private var resolvedGrantRequests: [String: Set<String>] = [:]
@@ -1235,11 +1237,21 @@ import ClubhouseTransport
     }
 
     func answerHelperRequest(_ request: CompanionHelperRequest, approve: Bool, force: Bool, clientCommandID: String) async throws {
+        let now = helperRequestClock.now()
+        consumedHelperRequests.prune(at: now)
         guard !consumedHelperRequests.contains(request.requestKey) else { throw CompanionServiceError.rejected("This helper request has already been answered.") }
+        let listed = hosts[request.hostID]?.helperRequests.first { $0.id == request.id }
+        guard !request.isExpired(at: now), listed?.isExpired(at: now) != true else {
+            throw CompanionServiceError.rejected("This helper request has expired.")
+        }
+        var consumed = request
+        if let listed {
+            consumed.expiresAt = CompanionConsumedHelperRequests.mergedExpiry(request.expiresAt, listed.expiresAt)
+        }
         let kind: AnnexCommand.Kind = approve ? .helperApprove(requestID: request.id, force: force) : .helperDecline(requestID: request.id)
         let receipt = try await execute(kind, id: clientCommandID, hostID: request.hostID, validateReceipt: false)
         if approve, receipt.status == .rejected, ["no_valid_mapping", "auto_off", "no_candidate"].contains(receipt.error?.code ?? "") {
-            consumedHelperRequests.insert(request.requestKey)
+            consumedHelperRequests.record(consumed, at: helperRequestClock.now())
             hosts[request.hostID]?.helperRequests.removeAll { $0.id == request.id }
             emitHosts()
             throw CompanionHelperRequestConsumed(message: Self.rejectionMessage(receipt.error))
@@ -1247,7 +1259,7 @@ import ClubhouseTransport
         if let error = Self.receiptError(receipt) { throw error }
         // The desktop broadcasts a snapshot without it; mark this request instance consumed and drop it now
         // so neither an in-flight stale snapshot nor a buffered host report can re-enable a duplicate answer (#1237).
-        consumedHelperRequests.insert(request.requestKey)
+        consumedHelperRequests.record(consumed, at: helperRequestClock.now())
         hosts[request.hostID]?.helperRequests.removeAll { $0.id == request.id }
         emitHosts()
         if let warning = CompanionHelperStartWarning(json: receipt.result?["warning"]) { emit(.helperStartWarning(warning)) }
@@ -1672,7 +1684,7 @@ import ClubhouseTransport
 
     func remove(hostID: String) {
         registrationIntents.removeValue(forKey: hostID)
-        consumedHelperRequests = consumedHelperRequests.filter { !$0.hasPrefix("\(hostID):") }
+        consumedHelperRequests.remove(hostID: hostID)
         roleOperations = roleOperations.filter { $0.key.hostID != hostID }
         workflowOperations = workflowOperations.filter { $0.key.hostID != hostID }
         policyReads = policyReads.filter { $0.key.target.hostID != hostID }
@@ -2706,7 +2718,10 @@ import ClubhouseTransport
                     }
                 }
                 // Only the WebSocket snapshot lists helper requests; a REST refresh keeps the last list.
-                if let requests = payload["helperRequests"] { hosts[hostID]?.helperRequests = Self.helperRequests(from: requests, hostID: hostID).filter { !consumedHelperRequests.contains($0.requestKey) } }
+                if let requests = payload["helperRequests"] {
+                    consumedHelperRequests.prune(at: helperRequestClock.now())
+                    hosts[hostID]?.helperRequests = Self.helperRequests(from: requests, hostID: hostID).filter { !consumedHelperRequests.contains($0.requestKey) }
+                }
                 hosts[hostID]?.helperRoutingRevision = payload["helperRoutingRevision"]?.string
                 // Sent only once the desktop has set up its shared lists; until then nothing is pinned or idle.
                 // Tier 1 leaves out what the desktop hasn't read yet, so what's here stays.

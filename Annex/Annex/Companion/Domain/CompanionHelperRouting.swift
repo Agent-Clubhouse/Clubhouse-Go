@@ -98,6 +98,139 @@ nonisolated struct CompanionHelperRequestConsumed: Error, LocalizedError {
     var errorDescription: String? { message }
 }
 
+/// Bounded per-host tombstones for answered or permanently refused helper requests (#1254).
+/// Entries are never pruned solely because a snapshot omits them or because of a reconnect (#1237).
+nonisolated struct CompanionConsumedHelperRequests: Sendable, Equatable {
+    struct Entry: Sendable, Equatable {
+        let requestKey: String
+        let hostID: String
+        let recordedAt: Date
+        let expiresAt: Date?
+    }
+
+    static let defaultClockSkewMargin: TimeInterval = 300 // 5 minutes
+    static let defaultRetention: TimeInterval = 3600 // 60 minutes
+    static let defaultMaxPerHost = 256
+
+    let clockSkewMargin: TimeInterval
+    let retention: TimeInterval
+    let maxPerHost: Int
+
+    private var entries: [String: Entry] = [:]
+    private var keysByHost: [String: [String]] = [:]
+
+    init(clockSkewMargin: TimeInterval = Self.defaultClockSkewMargin,
+         retention: TimeInterval = Self.defaultRetention,
+         maxPerHost: Int = Self.defaultMaxPerHost) {
+        self.clockSkewMargin = max(0, clockSkewMargin)
+        self.retention = max(0, retention)
+        self.maxPerHost = max(0, maxPerHost)
+    }
+
+    var count: Int { entries.count }
+    var isEmpty: Bool { entries.isEmpty }
+    func count(hostID: String) -> Int { keysByHost[hostID]?.count ?? 0 }
+
+    func contains(_ requestKey: String) -> Bool {
+        entries[requestKey] != nil
+    }
+
+    func contains(_ request: CompanionHelperRequest, at now: Date) -> Bool {
+        guard let entry = entries[request.requestKey] else { return false }
+        return !isPrunable(entry, at: now)
+    }
+
+    mutating func record(_ request: CompanionHelperRequest, at now: Date) {
+        prune(at: now)
+        guard maxPerHost > 0 else { return }
+        let key = request.requestKey
+        if let existing = entries[key] {
+            entries[key] = Entry(
+                requestKey: key,
+                hostID: existing.hostID,
+                recordedAt: existing.recordedAt,
+                expiresAt: Self.mergedExpiry(existing.expiresAt, request.expiresAt)
+            )
+            return
+        }
+        let hostID = request.hostID
+        let entry = Entry(requestKey: key, hostID: hostID, recordedAt: now, expiresAt: request.expiresAt)
+        guard !isPrunable(entry, at: now) else { return }
+        entries[key] = entry
+        var hostKeys = keysByHost[hostID] ?? []
+        hostKeys.append(key)
+        if hostKeys.count > maxPerHost {
+            let excess = hostKeys.count - maxPerHost
+            let ordered = hostKeys.enumerated().compactMap { offset, candidateKey -> (offset: Int, entry: Entry)? in
+                guard let candidate = entries[candidateKey] else { return nil }
+                return (offset, candidate)
+            }.sorted { lhs, rhs in
+                // Prefer already-expired entries first, then oldest-recorded entries.
+                let lhsExpired = lhs.entry.expiresAt.map { $0 <= now } ?? false
+                let rhsExpired = rhs.entry.expiresAt.map { $0 <= now } ?? false
+                if lhsExpired != rhsExpired { return lhsExpired }
+                if lhsExpired, let lhsExpiry = lhs.entry.expiresAt, let rhsExpiry = rhs.entry.expiresAt, lhsExpiry != rhsExpiry {
+                    return lhsExpiry < rhsExpiry
+                }
+                if lhs.entry.recordedAt != rhs.entry.recordedAt {
+                    return lhs.entry.recordedAt < rhs.entry.recordedAt
+                }
+                return lhs.offset < rhs.offset
+            }
+            let evicted = Set(ordered.prefix(excess).map(\.entry.requestKey))
+            for evictedKey in evicted {
+                entries.removeValue(forKey: evictedKey)
+            }
+            hostKeys.removeAll { evicted.contains($0) }
+        }
+        keysByHost[hostID] = hostKeys
+    }
+
+    mutating func remove(hostID: String) {
+        guard let hostKeys = keysByHost.removeValue(forKey: hostID) else { return }
+        for key in hostKeys {
+            entries.removeValue(forKey: key)
+        }
+    }
+
+    mutating func prune(at now: Date) {
+        guard !entries.isEmpty else { return }
+        var emptyHosts: [String] = []
+        for (hostID, var hostKeys) in keysByHost {
+            hostKeys.removeAll { key in
+                guard let entry = entries[key] else { return true }
+                if isPrunable(entry, at: now) {
+                    entries.removeValue(forKey: key)
+                    return true
+                }
+                return false
+            }
+            if hostKeys.isEmpty {
+                emptyHosts.append(hostID)
+            } else {
+                keysByHost[hostID] = hostKeys
+            }
+        }
+        for hostID in emptyHosts {
+            keysByHost.removeValue(forKey: hostID)
+        }
+    }
+
+    static func mergedExpiry(_ lhs: Date?, _ rhs: Date?) -> Date? {
+        switch (lhs, rhs) {
+        case (let a?, let b?): max(a, b)
+        case (nil, _), (_, nil): nil
+        }
+    }
+
+    private func isPrunable(_ entry: Entry, at now: Date) -> Bool {
+        if let expiresAt = entry.expiresAt {
+            return now >= expiresAt.addingTimeInterval(clockSkewMargin)
+        }
+        return now >= entry.recordedAt.addingTimeInterval(retention)
+    }
+}
+
 /// How a `grant.answer` didn't go through. `gone` means the request no longer waits: drop its row.
 /// `refused` means nothing changed and it still waits, so the user can try again or decline.
 nonisolated enum CompanionGrantRequestError: Error, LocalizedError, Equatable {
