@@ -186,11 +186,14 @@ nonisolated struct CompanionChatProjector {
             if let transition = data["transition"], let name = transition["status"]?.string,
                let state = CompanionMessage.QueueState(rawValue: name) {
                 if state == .removed { removeQueuedRows(transitionIDs); return }
+                let queued = queuedMessageIDs
                 for id in transitionIDs {
+                    var clearContent = false
                     mutateMessage(id: id) { message in
-                        message.queueState = queuedMessageIDs.contains(message.id) ? .queued : state == .queued ? .submitted : state
-                        if !Self.isPending(message) { queuedContentParts[id] = nil }
+                        message.queueState = queued.contains(message.id) ? .queued : state == .queued ? .submitted : state
+                        clearContent = !Self.isPending(message)
                     }
+                    if clearContent { queuedContentParts[id] = nil }
                 }
             }
             releaseCompletedQueueContent()
