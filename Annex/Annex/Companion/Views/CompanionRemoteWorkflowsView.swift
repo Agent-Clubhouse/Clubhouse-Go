@@ -1,17 +1,26 @@
 import SwiftUI
 import ClubhouseTransport
 
+@MainActor private func runRemoteTask(_ error: Binding<String?>, clearOnSuccess: Bool = true, _ work: @escaping @MainActor () async throws -> Void) {
+    Task {
+        do { try await work(); if clearOnSuccess { error.wrappedValue = nil } }
+        catch let caught { error.wrappedValue = caught.localizedDescription }
+    }
+}
+
 /// Only the original receipt/operation is checked here. Opening or dismissing this notice never writes.
 private struct CompanionRemoteRecoverySection: View {
     let store: CompanionStore
     let scope: CompanionRemoteWorkflow
-    let check: () async -> Void
+    @Binding var error: String?
+    var clearOnSuccess = true
+    let check: @MainActor () async throws -> Void
     var body: some View {
         if store.hasPendingRemoteWorkflow(scope) {
             Section("Unconfirmed request") {
                 Text("The computer may have received this request. Check its original result before saving another one. If the computer restarted or the result is unavailable, review it on the computer.")
                     .font(.subheadline).foregroundStyle(.secondary)
-                Button("Check original request", systemImage: "arrow.clockwise") { Task { await check() } }
+                Button("Check original request", systemImage: "arrow.clockwise") { runRemoteTask($error, clearOnSuccess: clearOnSuccess, check) }
                     .disabled(store.isRemoteWorkflowBusy(scope))
                     .accessibilityIdentifier("remote-workflow-check")
             }
@@ -24,6 +33,7 @@ struct CompanionGroupProjectsPage: View {
     let hostID: String
     private var host: CompanionHost? { store.hosts.first { $0.id == hostID } }
     var body: some View {
+        let pendingScopes = store.pendingRemoteWorkflowScopes(hostID: hostID)
         List {
             if let host {
                 if host.canControl {
@@ -51,19 +61,16 @@ struct CompanionGroupProjectsPage: View {
                 }
                 Section {
                     Button("Refresh computer catalog", systemImage: "arrow.clockwise") { Task { await store.reconnect(hostID: hostID) } }
-                        .disabled(store.pendingRemoteWorkflowScopes(hostID: hostID).contains(where: { store.isRemoteWorkflowBusy($0) }))
+                        .disabled(pendingScopes.contains(where: { store.isRemoteWorkflowBusy($0) }))
                         .accessibilityIdentifier("remote-group-refresh")
                 } footer: { Text("Reconnects to read the computer's current catalog. It creates no group and changes no role.") }
-                if !store.pendingRemoteWorkflowScopes(hostID: hostID).isEmpty {
+                if !pendingScopes.isEmpty {
                     Section("Unconfirmed requests") {
-                        ForEach(store.pendingRemoteWorkflowScopes(hostID: hostID), id: \.self) { scope in
+                        ForEach(pendingScopes, id: \.self) { scope in
                             switch scope {
-                            case .groupCreate:
-                                NavigationLink("Group creation") { CompanionGroupCreateForm(store: store, hostID: hostID) }
-                            case .groupRole(let target):
-                                NavigationLink("Group role change") { CompanionGroupRolesForm(store: store, target: target) }
-                            case .handoff(let target):
-                                NavigationLink("Handoff request") { CompanionHandoffsPage(store: store, target: target) }
+                            case .groupCreate: NavigationLink("Group creation") { CompanionGroupCreateForm(store: store, hostID: hostID) }
+                            case .groupRole(let target): NavigationLink("Group role change") { CompanionGroupRolesForm(store: store, target: target) }
+                            case .handoff(let target): NavigationLink("Handoff request") { CompanionHandoffsPage(store: store, target: target) }
                             }
                         }
                     }
@@ -87,10 +94,13 @@ private struct CompanionGroupCreateForm: View {
     private var host: CompanionHost? { store.hosts.first { $0.id == hostID } }
     private var scope: CompanionRemoteWorkflow { .groupCreate(hostID) }
     private var pending: Bool { store.hasPendingRemoteWorkflow(scope) }
-    private var valid: Bool { !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && name.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count <= 100 }
+    private var valid: Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && trimmed.utf16.count <= 100
+    }
     var body: some View {
         Form {
-            CompanionRemoteRecoverySection(store: store, scope: scope) { await check() }
+            CompanionRemoteRecoverySection(store: store, scope: scope, error: $error) { created = try await store.checkGroupCreate(hostID: hostID) }
             if let created {
                 Section {
                     Label("Created \(created.name)", systemImage: "checkmark.circle")
@@ -113,12 +123,9 @@ private struct CompanionGroupCreateForm: View {
             }.disabled(pending || created != nil)
             Section {
                 Button("Save") {
-                    Task {
-                        do {
-                            created = try await store.createGroup(.init(name: name, projectID: projectID.isEmpty ? nil : projectID,
-                                reach: reach, autoJoin: autoJoin, includeLinkedComputers: includeLinked), hostID: hostID)
-                            error = nil
-                        } catch { self.error = error.localizedDescription }
+                    runRemoteTask($error) {
+                        created = try await store.createGroup(.init(name: name, projectID: projectID.isEmpty ? nil : projectID,
+                            reach: reach, autoJoin: autoJoin, includeLinkedComputers: includeLinked), hostID: hostID)
                     }
                 }
                 .disabled(!valid || pending || created != nil || host?.canControl != true || host?.connection.canOperate != true)
@@ -128,10 +135,6 @@ private struct CompanionGroupCreateForm: View {
         }
         .pickerStyle(.menu)
         .navigationTitle("Create group project").navigationBarTitleDisplayMode(.inline)
-    }
-    private func check() async {
-        do { created = try await store.checkGroupCreate(hostID: hostID); error = nil }
-        catch { self.error = error.localizedDescription }
     }
 }
 
@@ -161,12 +164,12 @@ private struct CompanionGroupRolesForm: View {
     }
     var body: some View {
         Form {
-            CompanionRemoteRecoverySection(store: store, scope: scope) { await check() }
+            CompanionRemoteRecoverySection(store: store, scope: scope, error: $error, clearOnSuccess: false) { apply(try await store.checkGroupRole(target)) }
             if let view = read?.view {
                 Section {
-                    LabeledContent("Deliver", value: view.own.deliver == .allow ? "On" : "Off")
-                    LabeledContent("Wake", value: view.own.wake == .allow ? "On" : "Off")
-                    LabeledContent("Actions", value: view.own.actions == .allow ? "On" : "Off")
+                    ForEach([("Deliver", view.own.deliver), ("Wake", view.own.wake), ("Actions", view.own.actions)], id: \.0) { label, value in
+                        LabeledContent(label, value: value == .allow ? "On" : "Off")
+                    }
                 } header: { Text("Group permissions") } footer: { Text("Set on computer. These permissions are separate from Lead and Admin roles.") }
                 Section {
                     Picker("Agent", selection: $agentID) { ForEach(agents, id: \.id) { Text($0.name).tag($0.id) } }
@@ -181,10 +184,7 @@ private struct CompanionGroupRolesForm: View {
                     }.accessibilityIdentifier("remote-role-mode")
                     Button("Save") {
                         guard let read else { return }
-                        Task {
-                            do { apply(try await store.changeGroupRole(role, mode: mode, agentID: agentID, using: read)) }
-                            catch { self.error = error.localizedDescription }
-                        }
+                        runRemoteTask($error, clearOnSuccess: false) { apply(try await store.changeGroupRole(role, mode: mode, agentID: agentID, using: read)) }
                     }
                     .disabled(pending || loading || agentID.isEmpty || mode == originalMode || host?.canControl != true || host?.connection.canOperate != true)
                     .accessibilityIdentifier("remote-role-save")
@@ -205,8 +205,7 @@ private struct CompanionGroupRolesForm: View {
         .navigationTitle(host?.groupProjects?.first(where: { $0.id == target.groupID })?.name ?? "Group roles")
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
-        .onChange(of: agentID) { _, _ in mode = originalMode; notice = nil }
-        .onChange(of: role) { _, _ in mode = originalMode; notice = nil }
+        .onChange(of: "\(agentID):\(role.rawValue)") { _, _ in mode = originalMode; notice = nil }
     }
     private func load() async {
         loading = true; defer { loading = false }
@@ -223,13 +222,9 @@ private struct CompanionGroupRolesForm: View {
         read = result.current
         if result.outcome.state == .settled, let applied = result.outcome.applied {
             notice = applied ? "Role saved." : "The role was not saved. Reload and review before another Save."
-            if let code = result.outcome.error { error = "Computer result: \(code)" } else { error = nil }
+            error = result.outcome.error.map { "Computer result: \($0)" }
         } else { notice = "Role change is still unconfirmed."; error = nil }
         mode = originalMode
-    }
-    private func check() async {
-        do { apply(try await store.checkGroupRole(target)) }
-        catch { self.error = error.localizedDescription }
     }
 }
 
@@ -244,10 +239,7 @@ struct CompanionHandoffsPage: View {
     private var scope: CompanionRemoteWorkflow { .handoff(target) }
     var body: some View {
         List {
-            CompanionRemoteRecoverySection(store: store, scope: scope) {
-                do { checked = try await store.checkHandoff(target); error = nil }
-                catch { self.error = error.localizedDescription }
-            }
+            CompanionRemoteRecoverySection(store: store, scope: scope, error: $error) { checked = try await store.checkHandoff(target) }
             if let checked { CompanionHandoffResultSection(result: checked) }
             Section {
                 NavigationLink { CompanionHandoffOfferForm(store: store, target: target) } label: { Label("Offer a handoff", systemImage: "arrow.up.right") }
@@ -332,12 +324,10 @@ private struct CompanionHandoffOfferForm: View {
     @State private var error: String?
     @State private var initialized = false
     private var scope: CompanionRemoteWorkflow { .handoff(target) }
+    private var pending: Bool { store.hasPendingRemoteWorkflow(scope) }
     var body: some View {
         Form {
-            CompanionRemoteRecoverySection(store: store, scope: scope) {
-                do { result = try await store.checkHandoff(target); error = nil }
-                catch { self.error = error.localizedDescription }
-            }
+            CompanionRemoteRecoverySection(store: store, scope: scope, error: $error) { result = try await store.checkHandoff(target) }
             Section("Offer") {
                 Picker("To", selection: $destination) {
                     ForEach(choices?.choices.offers.filter(\.available) ?? []) { Text($0.label + ($0.requiresApproval ? " · Ask" : "")).tag($0.value) }
@@ -348,28 +338,20 @@ private struct CompanionHandoffOfferForm: View {
                     Text("Worktree").tag(AnnexHandoffIntent.Mode.worktree)
                     Text("Branch").tag(AnnexHandoffIntent.Mode.branch)
                 }.accessibilityIdentifier("remote-handoff-mode")
-            }.disabled(store.hasPendingRemoteWorkflow(scope))
-            if let choices, choices.choices.offers.contains(where: { !$0.available }) {
+            }.disabled(pending)
+            if let unavailable = choices?.choices.offers.filter({ !$0.available }), !unavailable.isEmpty {
                 Section("Unavailable destinations") {
-                    ForEach(choices.choices.offers.filter { !$0.available }) { choice in
-                        LabeledContent(choice.label, value: choice.reason ?? "Unavailable")
-                    }
+                    ForEach(unavailable) { LabeledContent($0.label, value: $0.reason ?? "Unavailable") }
                 }
             }
             Section {
                 Button("Save") {
-                    Task {
-                        do {
-                            result = try await store.performHandoff(.offer(to: destination, task: task, brief: brief, mode: mode), target: target, list: nil, choices: choices)
-                            error = nil
-                        } catch { self.error = error.localizedDescription }
-                    }
+                    runRemoteTask($error) { result = try await store.performHandoff(.offer(to: destination, task: task, brief: brief, mode: mode), target: target, list: nil, choices: choices) }
                 }
-                .disabled(store.host(for: target)?.canControl != true || store.host(for: target)?.connection.canOperate != true || destination.isEmpty || task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || brief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.hasPendingRemoteWorkflow(scope) || choices == nil)
+                .disabled(store.host(for: target)?.canControl != true || store.host(for: target)?.connection.canOperate != true || destination.isEmpty || task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || brief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || pending || choices == nil)
                 .accessibilityIdentifier("remote-handoff-save")
                 if let error { Text(error).foregroundStyle(.red) }
-                Button("Reload destinations", systemImage: "arrow.clockwise") { Task { await loadChoices() } }
-                    .disabled(store.hasPendingRemoteWorkflow(scope))
+                Button("Reload destinations", systemImage: "arrow.clockwise") { Task { await loadChoices() } }.disabled(pending)
             } footer: { Text("Destinations are advisory. Saving asks the computer to check the saved agent's grants, connection, secrets and transfer limits. Ask is answered only by a human.") }
             if let result { CompanionHandoffResultSection(result: result) }
         }
@@ -408,13 +390,11 @@ private struct CompanionHandoffDetail: View {
     @State private var result: CompanionHandoffToolResult?
     @State private var error: String?
     private var scope: CompanionRemoteWorkflow { .handoff(target) }
+    private var pending: Bool { store.hasPendingRemoteWorkflow(scope) }
     private var active: Bool { [.offered, .accepted, .transferring, .verifying, .applying].contains(row.state) }
     var body: some View {
         Form {
-            CompanionRemoteRecoverySection(store: store, scope: scope) {
-                do { result = try await store.checkHandoff(target); error = nil }
-                catch { self.error = error.localizedDescription }
-            }
+            CompanionRemoteRecoverySection(store: store, scope: scope, error: $error) { result = try await store.checkHandoff(target) }
             Section(row.title) {
                 Text(row.brief).textSelection(.enabled)
                 Text(row.cancellationPending ? "Cancellation pending · \(row.state.rawValue.capitalized)" : row.state.rawValue.capitalized)
@@ -447,13 +427,10 @@ private struct CompanionHandoffDetail: View {
                         let intent: AnnexHandoffIntent = row.direction == .incoming
                             ? .respond(id: row.id, accept: accept, reason: reason.isEmpty ? nil : reason, targetAgent: accept ? agentID : nil, targetProject: accept && agentID == "new_helper" ? projectID : nil)
                             : .cancel(id: row.id, reason: reason.isEmpty ? nil : reason)
-                        Task {
-                            do { result = try await store.performHandoff(intent, target: target, list: list, choices: choices); error = nil }
-                            catch { self.error = error.localizedDescription }
-                        }
+                        runRemoteTask($error) { result = try await store.performHandoff(intent, target: target, list: list, choices: choices) }
                     }
-                    .disabled(store.host(for: target)?.canControl != true || store.host(for: target)?.connection.canOperate != true || store.hasPendingRemoteWorkflow(scope) || (row.direction == .incoming && accept && (agentID.isEmpty || agentID == "new_helper" && projectID.isEmpty)))
-                }.disabled(store.hasPendingRemoteWorkflow(scope))
+                    .disabled(store.host(for: target)?.canControl != true || store.host(for: target)?.connection.canOperate != true || pending || (row.direction == .incoming && accept && (agentID.isEmpty || agentID == "new_helper" && projectID.isEmpty)))
+                }.disabled(pending)
             }
             if let result { CompanionHandoffResultSection(result: result) }
             if let error { Section { Text(error).foregroundStyle(.red) } }

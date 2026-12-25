@@ -1,29 +1,26 @@
 import SwiftUI
 import ClubhouseTransport
 
+private extension String {
+    func utf8Equals(_ other: String) -> Bool { utf8.elementsEqual(other.utf8) }
+}
+
 /// Owned by the whole settings form, not its lazy sections.
 struct CompanionDispatcherSettingsDrafts {
     enum Field { case name, emoji, personality }
 
     struct TextDraft {
-        var text = "" {
-            didSet {
-                if let baseline, text.utf8.elementsEqual(baseline.utf8) { serverChanged = false }
-            }
-        }
+        var text = "" { didSet { if let baseline, text.utf8Equals(baseline) { serverChanged = false } } }
         private var baseline: String?
         private var serverChanged = false
-
-        var hasConflict: Bool {
-            serverChanged && baseline.map { !text.utf8.elementsEqual($0.utf8) } == true
-        }
+        private var isPending: Bool { baseline.map { !text.utf8Equals($0) } ?? false }
+        var hasConflict: Bool { serverChanged && isPending }
 
         mutating func receive(_ value: String, replacing: Bool = false) {
-            let pending = baseline.map { !text.utf8.elementsEqual($0.utf8) } ?? false
-            if replacing || !pending || text.utf8.elementsEqual(value.utf8) {
+            if replacing || !isPending || text.utf8Equals(value) {
                 text = value
                 serverChanged = false
-            } else if baseline.map({ !$0.utf8.elementsEqual(value.utf8) }) == true {
+            } else if baseline.map({ !$0.utf8Equals(value) }) == true {
                 serverChanged = true
             }
             baseline = value
@@ -36,7 +33,7 @@ struct CompanionDispatcherSettingsDrafts {
     private var agentID: String?
 
     mutating func receive(_ settings: CompanionDispatcherSettings) {
-        if agentID.map({ !$0.utf8.elementsEqual(settings.agentID.utf8) }) ?? true {
+        if agentID.map({ !$0.utf8Equals(settings.agentID) }) ?? true {
             self = Self()
             agentID = settings.agentID
         }
@@ -47,7 +44,7 @@ struct CompanionDispatcherSettingsDrafts {
 
     /// A receipt acknowledges only its submitted field, never an older snapshot of unrelated fields.
     mutating func receive(_ settings: CompanionDispatcherSettings, saved field: Field?) {
-        guard agentID?.utf8.elementsEqual(settings.agentID.utf8) == true else { return }
+        guard agentID?.utf8Equals(settings.agentID) == true else { return }
         switch field {
         case .name: name.receive(settings.identity.name, replacing: true)
         case .emoji: emoji.receive(settings.identity.emoji ?? "", replacing: true)
@@ -116,7 +113,7 @@ struct CompanionDispatcherSettingsSections: View {
             ForEach(settings.behavior.choices) { choice in
                 let selected = choice.id == settings.behavior.value
                 Button {
-                    if !selected { save(control: .selectBehavior) { try await store.updateDispatcher(.init(behavior: choice.id), hostID: hostID) } }
+                    if !selected { update(.init(behavior: choice.id), control: .selectBehavior) }
                 } label: {
                     HStack(alignment: .firstTextBaseline) {
                         VStack(alignment: .leading, spacing: 2) {
@@ -149,8 +146,8 @@ struct CompanionDispatcherSettingsSections: View {
 
     @ViewBuilder private func modelsSection(_ settings: CompanionDispatcherSettings) -> some View {
         Section {
-            Toggle("Choose models yourself", isOn: Binding(get: { settings.models.byHand }, set: { on in
-                save(control: on != settings.models.byHand ? .toggleModelSelection : nil) { try await store.setDispatcherModels(.byHand(on), hostID: hostID) }
+            Toggle("Choose models yourself", isOn: Binding(get: { settings.models.byHand }, set: {
+                setModels(.byHand($0), control: $0 != settings.models.byHand ? .toggleModelSelection : nil)
             }))
             .disabled(!settings.models.editable || saving)
             .accessibilityIdentifier("dispatcher-models-by-hand")
@@ -170,41 +167,28 @@ struct CompanionDispatcherSettingsSections: View {
             if let help = role.help { Text(help).font(.caption).foregroundStyle(Color(palette.secondaryLabel)) }
         }
         .accessibilityElement(children: .combine)
-        Picker("CLI", selection: Binding(get: { provider ?? "" }, set: { id in
-            if id != provider { save(control: .selectProvider) { try await store.setDispatcherModels(.pick(role: role.id, provider: id), hostID: hostID) } }
-        })) {
+        Picker("CLI", selection: bind(provider ?? "") { setModels(.pick(role: role.id, provider: $0), control: .selectProvider) }) {
             ForEach(options.orchestrators) { Text($0.displayName).tag($0.id) }
             if let provider, options.orchestrator(provider) == nil { Text(provider).tag(provider) }
         }
         .disabled(!editable || saving)
         .accessibilityIdentifier("dispatcher-model-\(role.id)-provider")
         let models = options.models(for: provider, keeping: pick?.model)
-        Picker("Model", selection: Binding(get: { pick?.model ?? "default" }, set: { id in
-            if id != (pick?.model ?? "default") { save(control: .selectModel) { try await store.setDispatcherModels(.pick(role: role.id, model: id), hostID: hostID) } }
-        })) {
+        Picker("Model", selection: bind(pick?.model ?? "default") { setModels(.pick(role: role.id, model: $0), control: .selectModel) }) {
             ForEach(models) { Text($0.label).tag($0.id) }
         }
         .companionModelPickerStyle(count: models.count)
         .disabled(!editable || saving)
         .accessibilityIdentifier("dispatcher-model-\(role.id)-model")
-        let choices = effortChoices(current: pick?.effort)
+        let choices = efforts + (pick?.effort.flatMap { efforts.contains($0) ? nil : [$0] } ?? [])
         if !choices.isEmpty {
-            Picker("Effort", selection: Binding<String?>(get: { pick?.effort }, set: { effort in
-                guard effort != pick?.effort else { return }
-                save(control: .selectEffort) { try await store.setDispatcherModels(.pick(role: role.id, effort: effort.map { .set($0) } ?? .cliDefault), hostID: hostID) }
-            })) {
+            Picker("Effort", selection: bind(pick?.effort) { setModels(.pick(role: role.id, effort: $0.map { .set($0) } ?? .cliDefault), control: .selectEffort) }) {
                 Text("CLI default").tag(String?.none)
                 ForEach(choices, id: \.self) { Text($0.capitalized).tag(Optional($0)) }
             }
             .disabled(!editable || saving)
             .accessibilityIdentifier("dispatcher-model-\(role.id)-effort")
         }
-    }
-
-    private func effortChoices(current: String?) -> [String] {
-        var choices = efforts
-        if let current, !choices.contains(current) { choices.append(current) }
-        return choices
     }
 
     // MARK: Name and look
@@ -217,8 +201,8 @@ struct CompanionDispatcherSettingsSections: View {
                     .multilineTextAlignment(.trailing).autocorrectionDisabled().submitLabel(.done)
                     .onSubmit {
                         let name = String(drafts.name.text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(identity.maxNameLength))
-                        if name.isEmpty || name.utf8.elementsEqual(identity.name.utf8) { drafts.name.receive(identity.name, replacing: true) }
-                        else { save(.name, control: .renameDispatcher) { try await store.updateDispatcher(.init(name: name), hostID: hostID) } }
+                        if name.isEmpty || name.utf8Equals(identity.name) { drafts.name.receive(identity.name, replacing: true) }
+                        else { update(.init(name: name), field: .name, control: .renameDispatcher) }
                     }
                     .disabled(!identity.nameEditable || saving)
                     .accessibilityIdentifier("dispatcher-name")
@@ -227,11 +211,9 @@ struct CompanionDispatcherSettingsSections: View {
             if !options.colors.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Color")
+                    // The shared swatch callback owns the single selection intent.
                     CompanionColorSwatches(colors: options.colors,
-                                           selection: Binding(get: { identity.color ?? "" }, set: { color in
-                                               // The shared swatch callback owns the single selection intent.
-                                               if color != identity.color { save(control: nil) { try await store.updateDispatcher(.init(color: color), hostID: hostID) } }
-                                           }),
+                                           selection: bind(identity.color ?? "") { update(.init(color: $0), control: nil) },
                                            disabled: !identity.colorEditable || saving)
                 }
             }
@@ -241,16 +223,13 @@ struct CompanionDispatcherSettingsSections: View {
                         .multilineTextAlignment(.trailing).submitLabel(.done)
                         .onSubmit {
                             let emoji = drafts.emoji.text.trimmingCharacters(in: .whitespaces)
-                            guard !emoji.utf8.elementsEqual((identity.emoji ?? "").utf8) else {
-                                drafts.emoji.receive(identity.emoji ?? "", replacing: true)
-                                return
-                            }
+                            guard !emoji.utf8Equals(identity.emoji ?? "") else { drafts.emoji.receive(identity.emoji ?? "", replacing: true); return }
                             guard emoji.utf16.count <= 16 else { drafts.emoji.receive(identity.emoji ?? "", replacing: true); saveError = "Use a shorter emoji."; return }
-                            save(.emoji, control: .selectEmoji) { try await store.updateDispatcher(.init(emoji: emoji.isEmpty ? .clear : .set(emoji)), hostID: hostID) }
+                            update(.init(emoji: emoji.isEmpty ? .clear : .set(emoji)), field: .emoji, control: .selectEmoji)
                         }
                         .accessibilityIdentifier("dispatcher-emoji")
                     if identity.emoji != nil {
-                        Button("Clear emoji", systemImage: "xmark.circle.fill") { save(.emoji, control: .selectEmoji) { try await store.updateDispatcher(.init(emoji: .clear), hostID: hostID) } }
+                        Button("Clear emoji", systemImage: "xmark.circle.fill") { update(.init(emoji: .clear), field: .emoji, control: .selectEmoji) }
                             .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(Color(palette.secondaryLabel))
                     }
                 }
@@ -266,11 +245,7 @@ struct CompanionDispatcherSettingsSections: View {
 
     private func personalitySection(_ personality: CompanionDispatcherSettings.Personality) -> some View {
         Section {
-            Picker("Personality", selection: Binding(get: { personality.preset ?? "custom" }, set: { preset in
-                if preset != personality.preset {
-                    save(.personality, control: .selectPersonality) { try await store.updateDispatcher(.init(personality: .init(preset: preset)), hostID: hostID) }
-                }
-            })) {
+            Picker("Personality", selection: bind(personality.preset ?? "custom") { update(.init(personality: .init(preset: $0)), field: .personality, control: .selectPersonality) }) {
                 ForEach(personality.presets) { Text($0.label).tag($0.id) }
             }
             .disabled(!personality.editable || saving)
@@ -283,7 +258,7 @@ struct CompanionDispatcherSettingsSections: View {
                 .disabled(!personality.editable || saving)
                 .accessibilityIdentifier("dispatcher-personality-text")
             if drafts.personality.hasConflict { conflictNotice("personality", id: "personality") }
-            if !drafts.personality.text.utf8.elementsEqual(personality.text.utf8) {
+            if !drafts.personality.text.utf8Equals(personality.text) {
                 let text = String(drafts.personality.text.prefix(personality.maxLength))
                 HStack {
                     Button("Revert") {
@@ -291,7 +266,7 @@ struct CompanionDispatcherSettingsSections: View {
                         drafts.personality.receive(personality.text, replacing: true)
                     }.buttonStyle(.borderless)
                     Spacer()
-                    Button("Save personality") { save(.personality, control: .savePersonality) { try await store.updateDispatcher(.init(personality: .init(text: text)), hostID: hostID) } }
+                    Button("Save personality") { update(.init(personality: .init(text: text)), field: .personality, control: .savePersonality) }
                         .buttonStyle(.borderless)
                         .accessibilityIdentifier("dispatcher-personality-save")
                 }
@@ -338,18 +313,8 @@ struct CompanionDispatcherSettingsSections: View {
 
     private func resetsSection(_ settings: CompanionDispatcherSettings) -> some View {
         Section {
-            Button("Clear chat", role: .destructive) {
-                CompanionUIActions.record(.clearDispatcherChat, on: .dispatcherSettings)
-                Task { await store.askDispatcherReset(.clearChat, hostID: hostID) }
-            }
-                .disabled(resetting || settings.clearChat.expectedState == nil)
-                .accessibilityIdentifier("dispatcher-clear-chat")
-            Button("Forget everything", role: .destructive) {
-                CompanionUIActions.record(.forgetDispatcherMemory, on: .dispatcherSettings)
-                Task { await store.askDispatcherReset(.forgetEverything, hostID: hostID) }
-            }
-                .disabled(resetting || settings.forgetEverything.expectedState == nil)
-                .accessibilityIdentifier("dispatcher-forget-everything")
+            resetButton("Clear chat", .clearChat, control: .clearDispatcherChat, expectedState: settings.clearChat.expectedState, id: "dispatcher-clear-chat")
+            resetButton("Forget everything", .forgetEverything, control: .forgetDispatcherMemory, expectedState: settings.forgetEverything.expectedState, id: "dispatcher-forget-everything")
             if resetting { ProgressView().frame(maxWidth: .infinity) }
             CompanionNoticeLabel.at(.dispatcherReset(hostID: hostID), in: store, style: .outcome, identifier: "dispatcher-reset-notice")
         } header: { Text("Start over") } footer: {
@@ -369,12 +334,32 @@ struct CompanionDispatcherSettingsSections: View {
         } message: { prompt in Text(prompt.message) }
     }
 
+    private func resetButton(_ title: String, _ reset: CompanionDispatcherReset, control: AnnexUIAction.Control,
+                             expectedState: String?, id: String) -> some View {
+        Button(title, role: .destructive) {
+            CompanionUIActions.record(control, on: .dispatcherSettings)
+            Task { await store.askDispatcherReset(reset, hostID: hostID) }
+        }
+        .disabled(resetting || expectedState == nil)
+        .accessibilityIdentifier(id)
+    }
+
     // MARK: Saving
 
     private func conflictNotice(_ field: String, id: String) -> some View {
         Label("The \(field) changed on the computer. Your unsaved edit is kept.", systemImage: "info.circle")
             .font(.caption).foregroundStyle(Color(palette.secondaryLabel))
             .accessibilityIdentifier("dispatcher-\(id)-changed")
+    }
+
+    private func bind<Value: Equatable>(_ current: Value, _ apply: @escaping (Value) -> Void) -> Binding<Value> {
+        Binding(get: { current }, set: { if $0 != current { apply($0) } })
+    }
+    private func update(_ change: AnnexDispatcherUpdate, field: CompanionDispatcherSettingsDrafts.Field? = nil, control: AnnexUIAction.Control?) {
+        save(field, control: control) { try await store.updateDispatcher(change, hostID: hostID) }
+    }
+    private func setModels(_ change: AnnexDispatcherModels, control: AnnexUIAction.Control?) {
+        save(control: control) { try await store.setDispatcherModels(change, hostID: hostID) }
     }
 
     private func save(_ field: CompanionDispatcherSettingsDrafts.Field? = nil,

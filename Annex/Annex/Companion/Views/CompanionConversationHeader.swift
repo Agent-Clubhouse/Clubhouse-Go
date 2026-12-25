@@ -139,30 +139,19 @@ struct CompanionToolbarIdentityCenter: UIViewRepresentable {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 sampleQueued = false
-                guard window != nil, bounds.width > 0 else { return }
-                var ancestor = superview
-                while let view = ancestor {
-                    if let bar = view as? UINavigationBar {
-                        let frame = convert(bounds, to: bar)
-                        let transitioning = (bar.delegate as? UINavigationController)?.transitionCoordinator != nil
-                        let decision = gate.evaluate(
-                            minX: Double(frame.minX),
-                            maxX: Double(frame.maxX),
-                            barWidth: Double(bar.bounds.width),
-                            transitioning: transitioning,
-                            now: ProcessInfo.processInfo.systemUptime
-                        )
-                        // Moving an item doesn't lay this view out again, so keep polling until the frame stabilizes in bounds.
-                        if decision.needsFollowUp { requestFollowUp() }
-                        guard decision.emit else { return }
-                        correct?(frame, bar.bounds.width, decision.settled)
-                        #if DEBUG
-                        Self.onSample?(self, bar, frame, bar.bounds.width, decision.settled)
-                        #endif
-                        return
-                    }
-                    ancestor = view.superview
-                }
+                guard window != nil, bounds.width > 0, let first = superview,
+                      let bar = sequence(first: first, next: \.superview).first(where: { $0 is UINavigationBar }) as? UINavigationBar else { return }
+                let frame = convert(bounds, to: bar)
+                let transitioning = (bar.delegate as? UINavigationController)?.transitionCoordinator != nil
+                let decision = gate.evaluate(minX: Double(frame.minX), maxX: Double(frame.maxX), barWidth: Double(bar.bounds.width),
+                                             transitioning: transitioning, now: ProcessInfo.processInfo.systemUptime)
+                // Moving an item doesn't lay this view out again, so keep polling until the frame stabilizes in bounds.
+                if decision.needsFollowUp { requestFollowUp() }
+                guard decision.emit else { return }
+                correct?(frame, bar.bounds.width, decision.settled)
+                #if DEBUG
+                Self.onSample?(self, bar, frame, bar.bounds.width, decision.settled)
+                #endif
             }
         }
 

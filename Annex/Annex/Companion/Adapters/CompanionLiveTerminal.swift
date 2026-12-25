@@ -164,14 +164,18 @@ import ClubhouseTransport
 
     private func yield(_ event: CompanionTerminalChannelEvent) { continuation?.yield(event) }
 
+    private func resetShellIdentity(clearResumable: Bool = true) {
+        guard scope.resizesPTY else { return }
+        if clearResumable { resumable = false }
+        spawnUnacked = false; needsNewIdentity = true
+    }
+
     private func failed(_ error: Error) {
-        switch error as? AnnexTransportError {
-        case .disconnected?: connectionLost()
-        case .unsupportedCapability?:
-            if scope.resizesPTY { spawnUnacked = false; needsNewIdentity = true }
+        if case .disconnected? = error as? AnnexTransportError { connectionLost(); return }
+        resetShellIdentity(clearResumable: false)
+        if case .unsupportedCapability? = error as? AnnexTransportError {
             yield(.failed(CompanionTerminalAvailability.notOffered))
-        default:
-            if scope.resizesPTY { spawnUnacked = false; needsNewIdentity = true }
+        } else {
             yield(.failed(CompanionLiveService.readableError(error)))
         }
     }
@@ -204,20 +208,11 @@ import ClubhouseTransport
         case "pty:reattach-shell:ack":
             // Like an attach: a snapshot, the output that raced ahead of it after it, and only what it lacks.
             guard scope.resizesPTY, awaitingSnapshot else { return }
-            isOpen = true; resumable = true; spawnUnacked = false; reattachingUnopened = false; awaitingSnapshot = false
-            snapshotSeq = payload["outputSeq"]?.integer
-            yield(.opened(cwd: payload["cwd"]?.string, snapshot: payload["buffer"]?.string ?? "", cols: Self.int(payload["cols"]), rows: Self.int(payload["rows"])))
-            let early = pendingOutput
-            pendingOutput = []
-            for frame in early { output(frame.data, outputSeq: frame.outputSeq) }
+            resumable = true; spawnUnacked = false; reattachingUnopened = false
+            acceptSnapshot(payload, cwd: payload["cwd"]?.string)
         case "pty:attach:ack":
             guard !scope.resizesPTY else { return }
-            isOpen = true; awaitingSnapshot = false
-            snapshotSeq = payload["outputSeq"]?.integer
-            yield(.opened(cwd: nil, snapshot: payload["buffer"]?.string ?? "", cols: Self.int(payload["cols"]), rows: Self.int(payload["rows"])))
-            let early = pendingOutput
-            pendingOutput = []
-            for frame in early { output(frame.data, outputSeq: frame.outputSeq) }
+            acceptSnapshot(payload, cwd: nil)
         case "pty:data":
             guard let data = payload["data"]?.string else { return }
             let outputSeq = payload["outputSeq"]?.integer
@@ -228,8 +223,8 @@ import ClubhouseTransport
         case "pty:exit":
             guard isOpen || awaitingSnapshot else { return }
             isOpen = false; awaitingSnapshot = false
-            if scope.resizesPTY { resumable = false; spawnUnacked = false; needsNewIdentity = true }
-            yield(.exited(code: Self.int(payload["exitCode"])))
+            resetShellIdentity()
+            yield(.exited(code: payload["exitCode"]?.int))
         case "error":
             let code = payload["code"]?.string ?? payload["message"]?.string ?? ""
             // The desktop's reason may come as `code` or as `message`; a refused input is recognized in either.
@@ -241,37 +236,43 @@ import ClubhouseTransport
             case "pty:input" where refusedInput:
                 yield(.inputRejected(CompanionTerminalSession.inputRefusedMessage))
             default:
-                awaitingSnapshot = false
-                isOpen = false
+                awaitingSnapshot = false; isOpen = false
                 // A refused spawn or attach leaves no shell under this id: the next try is a new one.
-                if scope.resizesPTY { resumable = false; spawnUnacked = false; needsNewIdentity = true }
+                resetShellIdentity()
                 yield(.failed(Self.message(for: code)))
             }
         default: break
         }
     }
 
+    private func acceptSnapshot(_ payload: AnnexJSON, cwd: String?) {
+        isOpen = true; awaitingSnapshot = false
+        snapshotSeq = payload["outputSeq"]?.integer
+        yield(.opened(cwd: cwd, snapshot: payload["buffer"]?.string ?? "", cols: payload["cols"]?.int, rows: payload["rows"]?.int))
+        let early = pendingOutput
+        pendingOutput = []
+        for frame in early { output(frame.data, outputSeq: frame.outputSeq) }
+    }
+
     /// A refused reattach never becomes a spawn: the person decides. Only an unreachable shell (`terminal_unavailable`) or
     /// a temporarily busy or restarting desktop may be tried again under the same id; every other answer says the shell is gone or the id unusable, so "New shell" takes a new id.
     private func reattachFailed(_ code: String, _ payload: AnnexJSON) {
-        awaitingSnapshot = false; pendingOutput = []
-        isOpen = false
-        let unopened = reattachingUnopened
-        reattachingUnopened = false
+        awaitingSnapshot = false; pendingOutput = []; isOpen = false
+        let unopened = reattachingUnopened; reattachingUnopened = false
         if unopened, code == "session_not_found" || code == "invalid_session_id" {
             // No shell was ever made under this id. That is still a refusal, shown to the person: only their
             // "New shell" starts one, under a new id, so nothing is spawned behind their back.
-            resumable = false; spawnUnacked = false; needsNewIdentity = true
+            resetShellIdentity()
             yield(.failed(Self.neverStartedMessage))
             return
         }
         if code == "session_exited" {
-            resumable = false; spawnUnacked = false; needsNewIdentity = true
-            yield(.exited(code: Self.int(payload["exitCode"])))
+            resetShellIdentity()
+            yield(.exited(code: payload["exitCode"]?.int))
         } else if ["terminal_unavailable", "busy", "host_restarting"].contains(code) {
             yield(.failed(Self.message(for: code)))
         } else {
-            resumable = false; spawnUnacked = false; needsNewIdentity = true
+            resetShellIdentity()
             let known: Set<String> = ["session_expired", "session_not_found", "invalid_session_id", "session_in_use", "authorization_revoked",
                                       "too_many_shells", "invalid_size", "internal_error", ""]
             yield(.failed(known.contains(code) ? Self.message(for: code) : "The computer couldn't reattach this shell: \(code)"))
@@ -282,8 +283,6 @@ import ClubhouseTransport
         guard let fresh = AnnexTerminalOutput.unseen(data, outputSeq: outputSeq, snapshotSeq: snapshotSeq), !fresh.isEmpty else { return }
         yield(.output(fresh))
     }
-
-    private static func int(_ value: AnnexJSON?) -> Int? { value?.int }
 
     static let neverStartedMessage = "This shell didn't start before the connection dropped."
 
