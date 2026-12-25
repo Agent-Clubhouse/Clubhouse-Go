@@ -207,15 +207,16 @@ struct CompanionHomeLayout: Sendable, Equatable {
                       hold: CompanionListHold? = nil,
                       shared: (CompanionProjectTarget) -> CompanionProjectState? = { _ in nil },
                       projectActivity: (CompanionProjectTarget) -> Date?, agentActivity: (CompanionAgent) -> Date?) -> Self {
-        let ordered: [CompanionProjectEntry] = if sort == .recent, let hold {
+        let ordered: [CompanionProjectEntry]
+        if sort == .recent, let hold {
             // Recent is a visible-session snapshot. New peers append in catalog order;
             // no history or project-activity scan is needed to re-sort the held peers.
-            CompanionListHold.apply(entries, order: hold.projects, id: \.orderKey)
+            ordered = CompanionListHold.apply(entries, order: hold.projects, id: \.orderKey)
         } else {
             let sorted = sort == .recent
                 ? CompanionHomeProjectActivity.ordered(entries, recordedProjectActivity: projectActivity)
                 : CompanionProjectOrdering.ordered(entries, sort: sort, customOrder: customOrder, lastActivity: projectActivity)
-            hold.map { CompanionListHold.apply(sorted, order: $0.projects, id: \.orderKey) } ?? sorted
+            ordered = hold.map { CompanionListHold.apply(sorted, order: $0.projects, id: \.orderKey) } ?? sorted
         }
         var pinned: [CompanionProjectGroup] = [], active: [CompanionProjectGroup] = [], idle: [CompanionProjectGroup] = []
         for entry in ordered {

@@ -70,7 +70,7 @@ extension CompanionAgentSettings {
     /// A settings read, or an `agent.update` result (which has no `options`; see `keepingOptions(of:)`).
     init(json: AnnexJSON) throws {
         guard let settings = json["settings"], let name = settings["name"]?["value"]?.string else { throw AnnexTransportError.malformedResponse }
-        func setting<T>(_ key: String, _ value: T) -> CompanionSetting<T> {
+        func setting<T: Sendable & Equatable>(_ key: String, _ value: T) -> CompanionSetting<T> {
             .init(value: value, editable: settings[key]?["editable"]?.raw() ?? .never)
         }
         func string(_ key: String) -> String? { settings[key]?["value"]?.string }

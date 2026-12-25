@@ -119,13 +119,18 @@ nonisolated struct CompanionConsumedHelperRequests: Sendable, Equatable {
     let retention: TimeInterval
     let maxPerHost: Int
 
-    nonisolated private struct Slot: Sendable, Equatable {
+    nonisolated private struct Slot: Sendable {
         var entry: Entry
         var order: UInt64
     }
 
     private var entries: [String: Slot] = [:]
     private var nextOrder: UInt64 = 0
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.clockSkewMargin == rhs.clockSkewMargin && lhs.retention == rhs.retention
+            && lhs.maxPerHost == rhs.maxPerHost && lhs.entries.mapValues(\.entry) == rhs.entries.mapValues(\.entry)
+    }
 
     init(clockSkewMargin: TimeInterval = Self.defaultClockSkewMargin,
          retention: TimeInterval = Self.defaultRetention,
