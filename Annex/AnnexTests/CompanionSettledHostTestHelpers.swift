@@ -33,6 +33,25 @@ import ClubhouseTransport
         return host
     }
 
+    /// Takes the test's window down and gives the key window back.
+    func close(_ window: UIWindow, restoring previous: UIWindow?, stopping store: CompanionStore) {
+        window.isHidden = true
+        window.rootViewController = nil
+        previous?.makeKey()
+        store.stop()
+    }
+
+    /// Marks every streaming message of the loaded chat finished, so all of its rows are settled.
+    func finishStreaming(_ store: CompanionStore, _ target: CompanionTarget, sequence: Int) {
+        let conversation = store.conversation(for: target)
+        let items = conversation.items.map { item -> CompanionTimelineItem in
+            guard case .message(var message) = item, message.isStreaming else { return item }
+            message.isStreaming = false
+            return .message(message)
+        }
+        store.apply(.timeline(target, items: items, sequence: sequence, reset: true, sessionID: conversation.sessionID))
+    }
+
     func attach(_ view: some View, to parent: UIViewController) -> UIViewController {
         let child = UIHostingController(rootView: view)
         parent.addChild(child)
@@ -178,6 +197,45 @@ import ClubhouseTransport
 }
 
 // MARK: - Test Helpers
+
+/// Calls `onTick` once per display frame, for `frames` frames.
+@MainActor final class DisplayLinkStreamer: NSObject {
+    var remaining: Int
+    let onTick: @MainActor () -> Void
+    var link: CADisplayLink?
+    var continuation: CheckedContinuation<Void, Never>?
+    init(frames: Int, onTick: @escaping @MainActor () -> Void) {
+        self.remaining = frames
+        self.onTick = onTick
+    }
+    @objc func step(_ sender: CADisplayLink) {
+        guard remaining > 0 else {
+            finish()
+            return
+        }
+        remaining -= 1
+        onTick()
+        if remaining == 0 {
+            finish()
+        }
+    }
+    func runToCompletion() async {
+        guard remaining > 0 else { return }
+        await withCheckedContinuation { continuation in
+            self.continuation = continuation
+            let dl = CADisplayLink(target: self, selector: #selector(step(_:)))
+            dl.add(to: .main, forMode: .common)
+            self.link = dl
+        }
+    }
+    func finish() {
+        link?.invalidate()
+        link = nil
+        let cont = continuation
+        continuation = nil
+        cont?.resume()
+    }
+}
 
 @MainActor @Observable final class SettledEnvironmentTestDriver {
     var colorScheme: ColorScheme

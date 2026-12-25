@@ -88,7 +88,7 @@ import ClubhouseTransport
             CompanionReadingRestoreProbe.stopJumpController = oldStopJump
             CompanionReadingRestoreProbe.deliver = oldDeliver
             CompanionReadingOpeningProbe.record = oldOpening
-            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+            close(window, restoring: previous, stopping: store)
         }
 
         let arrived = await settles(window) {
@@ -205,7 +205,7 @@ import ClubhouseTransport
             CompanionReadingRestoreProbe.stopJumpController = oldStopJump
             CompanionReadingRestoreProbe.deliver = oldDeliver
             CompanionReadingOpeningProbe.record = oldOpening
-            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+            close(window, restoring: previous, stopping: store)
         }
 
         let arrived = await settles(window) {
@@ -396,7 +396,7 @@ import ClubhouseTransport
 
             let (window, previous) = try makeKeyWindow()
             let host = showChat(store, agent, in: window)
-            defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+            defer { close(window, restoring: previous, stopping: store) }
             try await pump(window, cycles: 8)
             XCTAssertEqual(emptyFrameProbes, 0, "Empty chat mount must not run a frames handler pass with empty frames")
             XCTAssertEqual(savedProbes, 0, "Initial mount with nothing pending must not cause an extra save")
@@ -406,11 +406,7 @@ import ClubhouseTransport
         // registers, while holding all future wakes; `initial: true` must still commit the staged frames.
         let service = NativeTopArchiveHeaderMockService()
         let store = CompanionStore(service: service)
-        let target = CompanionPreviewService.target
-        let hosts = CompanionPreviewService.hosts(now: .now)
-        store.apply(.hosts(hosts))
-        await store.load(target)
-        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+        let (target, agent) = try await loadPreviewChat(into: store)
 
         let oldBind = CompanionSettledEnvironmentProbe.onFrameSinkBind
         let oldDefer = CompanionSettledEnvironmentProbe.deferFrameSignalWake
@@ -439,7 +435,7 @@ import ClubhouseTransport
 
         let (window, previous) = try makeKeyWindow()
         showChat(store, agent, in: window)
-        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+        defer { close(window, restoring: previous, stopping: store) }
 
         let committed = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(3)) {
             window.layoutIfNeeded()
@@ -480,7 +476,7 @@ import ClubhouseTransport
             child.removeFromParent()
             hosted = nil
         }
-        defer { unmount(); window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+        defer { unmount(); close(window, restoring: previous, stopping: store) }
 
         mount()
         let bookmark = store.readingBookmark(for: target)
@@ -496,13 +492,7 @@ import ClubhouseTransport
         // Finish the preview fixture's live streaming tail (`message:reading-helper`) before remount,
         // matching `CompanionReadingOpeningTests.exactTopOpeningArrivesWithoutANumericCorrection`, so a
         // background deferred-Markdown snapshot (#959) does not emit an unrelated post-arrival re-save.
-        let settledItems = store.conversation(for: target).items.map { item -> CompanionTimelineItem in
-            guard case .message(var message) = item, message.isStreaming else { return item }
-            message.isStreaming = false
-            return .message(message)
-        }
-        store.apply(.timeline(target, items: settledItems, sequence: 100_000, reset: true,
-                              sessionID: store.conversation(for: target).sessionID))
+        finishStreaming(store, target, sequence: 100_000)
         try await pump(window, cycles: 5)
 
         unmount()
@@ -601,7 +591,7 @@ import ClubhouseTransport
             child.removeFromParent()
             hosted = nil
         }
-        defer { unmount(); window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+        defer { unmount(); close(window, restoring: previous, stopping: store) }
 
         mount()
         let bookmark = store.readingBookmark(for: target)
@@ -617,13 +607,7 @@ import ClubhouseTransport
         // Finish the preview fixture's live streaming tail (`message:reading-helper`) before remount,
         // matching `CompanionReadingOpeningTests.exactTopOpeningArrivesWithoutANumericCorrection`, so a
         // background deferred-Markdown snapshot (#959) does not emit an unrelated post-arrival re-save.
-        let settledItems = store.conversation(for: target).items.map { item -> CompanionTimelineItem in
-            guard case .message(var message) = item, message.isStreaming else { return item }
-            message.isStreaming = false
-            return .message(message)
-        }
-        store.apply(.timeline(target, items: settledItems, sequence: 100_000, reset: true,
-                              sessionID: store.conversation(for: target).sessionID))
+        finishStreaming(store, target, sequence: 100_000)
         try await pump(window, cycles: 5)
 
         unmount()
@@ -729,13 +713,7 @@ import ClubhouseTransport
         }
         defer { window.isHidden = true; window.rootViewController = nil; host = nil; previous?.makeKey(); store.stop() }
 
-        let settledItems = store.conversation(for: target).items.map { item -> CompanionTimelineItem in
-            guard case .message(var message) = item, message.isStreaming else { return item }
-            message.isStreaming = false
-            return .message(message)
-        }
-        store.apply(.timeline(target, items: settledItems, sequence: 100_500, reset: true,
-                              sessionID: store.conversation(for: target).sessionID))
+        finishStreaming(store, target, sequence: 100_500)
 
         mount()
         let bookmark = store.readingBookmark(for: target)
@@ -869,7 +847,7 @@ import ClubhouseTransport
 
         let (window, previous) = try makeKeyWindow()
         showChat(store, agent, in: window)
-        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+        defer { close(window, restoring: previous, stopping: store) }
 
         let bookmark = store.readingBookmark(for: target)
         let ready = await settles(window) {
@@ -1293,7 +1271,7 @@ import ClubhouseTransport
 
         let (window, previous) = try makeKeyWindow()
         showChat(store, agent, in: window)
-        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop() }
+        defer { close(window, restoring: previous, stopping: store) }
 
         let tested = await settles(window) {
             return observedDeceleratingDelta != nil

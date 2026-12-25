@@ -36,10 +36,7 @@ import ClubhouseTransport
         defer {
             CompanionSettledEnvironmentProbe.onHostLifecycle = oldLifecycle
             host = nil
-            window.isHidden = true
-            window.rootViewController = nil
-            previous?.makeKey()
-            store.stop()
+            close(window, restoring: previous, stopping: store)
         }
 
         try await pump(window, cycles: 25)
@@ -106,7 +103,7 @@ import ClubhouseTransport
         showChat(store, agent, in: window)
         defer {
             CompanionSettledEnvironmentProbe.onHostUpdate = oldHostUpdate
-            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+            close(window, restoring: previous, stopping: store)
         }
 
         // Let initial settled file stats confirm before measuring steady-state updates.
@@ -220,7 +217,7 @@ import ClubhouseTransport
         window.makeKeyAndVisible()
         defer {
             CompanionSettledEnvironmentProbe.onSettledRow = oldProbe
-            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+            close(window, restoring: previous, stopping: store)
         }
 
         try await pump(window, cycles: 25)
@@ -331,7 +328,7 @@ import ClubhouseTransport
         window.makeKeyAndVisible()
         defer {
             CompanionSettledEnvironmentProbe.onSettledRow = oldProbe
-            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+            close(window, restoring: previous, stopping: store)
         }
 
         let gotA = await settles(window) {
@@ -377,7 +374,7 @@ import ClubhouseTransport
         let hostVC = showChat(store, dispatcher, in: window)
         defer {
             CompanionSettledEnvironmentProbe.onHostUpdate = oldHostUpdate
-            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+            close(window, restoring: previous, stopping: store)
         }
 
         try await pump(window, cycles: 25)
@@ -479,9 +476,7 @@ import ClubhouseTransport
         let host = UIHostingController(rootView: SettledEnvironmentTestWrapper(driver: driver, store: store, agent: agent))
         window.rootViewController = host
         window.makeKeyAndVisible()
-        defer {
-            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
-        }
+        defer { close(window, restoring: previous, stopping: store) }
 
         try await pump(window, cycles: 25)
         let settledVC = try XCTUnwrap(findSettledHostController(in: host))
@@ -522,9 +517,7 @@ import ClubhouseTransport
 
         let (window, previous) = try makeKeyWindow()
         let host = showChat(store, agent, in: window)
-        defer {
-            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
-        }
+        defer { close(window, restoring: previous, stopping: store) }
 
         try await pump(window, cycles: 25)
         let settledVC = try XCTUnwrap(findSettledHostController(in: host))
@@ -575,7 +568,7 @@ import ClubhouseTransport
             CompanionPerformance.testWorkspaceIngress?.setActive(false)
             CompanionPerformance.testWorkspaceIngress = previousIngress
             CompanionPerformance.enabled = previousPerfEnabled
-            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+            close(window, restoring: previous, stopping: store)
             try? FileManager.default.removeItem(at: tempDir)
         }
 
@@ -647,7 +640,7 @@ import ClubhouseTransport
         showChat(store, agent, in: window)
         defer {
             CompanionSettledEnvironmentProbe.onHostUpdate = oldHostUpdate
-            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+            close(window, restoring: previous, stopping: store)
         }
 
         let bookmark = store.readingBookmark(for: target)
@@ -755,7 +748,7 @@ import ClubhouseTransport
         showChat(store, agent, in: window)
         defer {
             CompanionSettledEnvironmentProbe.onHostUpdate = oldHostUpdate
-            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+            close(window, restoring: previous, stopping: store)
         }
 
         let bookmark = store.readingBookmark(for: target)
@@ -1026,7 +1019,7 @@ import ClubhouseTransport
         defer {
             window.endEditing(true)
             CompanionSettledEnvironmentProbe.onHostUpdate = oldHostUpdate
-            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+            close(window, restoring: previous, stopping: store)
         }
 
         let bookmark = store.readingBookmark(for: target)
@@ -1137,7 +1130,7 @@ import ClubhouseTransport
         showChat(store, agent, in: window)
         defer {
             CompanionSettledEnvironmentProbe.onHostUpdate = oldHostUpdate
-            window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.stop()
+            close(window, restoring: previous, stopping: store)
         }
 
         let bookmark = store.readingBookmark(for: target)
