@@ -84,10 +84,13 @@ struct CompanionReadingPosition: Equatable, Sendable {
     var distanceFromEntry: Double = 0
     var offset: Double = 0
     var shownEntries = CompanionTranscriptWindow.pageSize
+    /// Decorative space between the navigation bar and the scroll origin at capture.
+    /// Explicit jumps and physical-top bookmarks have no screen position to preserve.
+    private(set) var headerClearance: Double?
 
     func showsLatestButton(_ metrics: CompanionScrollMetrics) -> Bool { !followsLatest && !metrics.isAtTrueBottom }
 
-    mutating func capture(offset: Double, frames: [String: ClosedRange<Double>]) {
+    mutating func capture(offset: Double, frames: [String: ClosedRange<Double>], headerClearance: Double? = nil) {
         self.offset = offset
         var first: (key: String, value: ClosedRange<Double>)?
         for entry in frames where entry.value.upperBound > offset + Self.minimumVisibleExtent {
@@ -96,11 +99,21 @@ struct CompanionReadingPosition: Equatable, Sendable {
         if let first {
             entryID = first.key
             distanceFromEntry = offset - first.value.lowerBound
+            self.headerClearance = offset > 1 ? headerClearance : nil
         }
     }
-    func restoredOffset(frames: [String: ClosedRange<Double>], rows: [CompanionTimelineRow] = []) -> Double {
+
+    func clearanceChange(to newClearance: Double?) -> Double {
+        guard entryID != nil, let headerClearance, let newClearance else { return 0 }
+        return newClearance - headerClearance
+    }
+
+    func restoredOffset(frames: [String: ClosedRange<Double>], rows: [CompanionTimelineRow] = [],
+                        headerClearance: Double? = nil) -> Double {
         guard let entryID, let frame = frames[entryID] else { return offset }
-        let restored = max(0, frame.lowerBound + distanceFromEntry)
+        // Row Y relative to the bar is clearance + rowTop - normalizedOffset.
+        // Keep that Y through reflow without folding keyboard or banner insets into it.
+        let restored = max(0, frame.lowerBound + distanceFromEntry + clearanceChange(to: headerClearance))
         // A legacy individual-question bookmark now aliases a shorter summary card.
         // Ordinary rows retain their existing entry-relative restoration behavior.
         let isSummary = rows.contains { row in
