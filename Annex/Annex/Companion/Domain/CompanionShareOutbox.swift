@@ -127,14 +127,19 @@ nonisolated enum CompanionShareState: Codable, Equatable, Sendable {
 }
 
 nonisolated struct CompanionShareItem: Codable, Equatable, Identifiable, Sendable {
-    /// One UUID for the entire life of the share. Annex calls its idempotency key commandId.
+    /// Stable local identity and original wire commandId, including for existing version 1 records.
     let idempotencyKey: UUID
     var id: UUID { idempotencyKey }
+    /// Only a verified rejection permits a new command. All uncertain retries use the original attempt.
+    var retryCommandID: UUID?
+    var commandID: UUID { retryCommandID ?? idempotencyKey }
     let target: CompanionShareTarget
     let createdAt: Date
     let summary: String
     let attachments: [CompanionShareAttachment]
     var state: CompanionShareState = .queued
+    /// Persist the desktop's Retry-After across notifications, app restarts and competing windows.
+    var retryAfter: Date?
 
     /// Durable write-ahead record. Changing the session or re-uploading after a lost reply would
     /// change the desktop's idempotency fingerprint, even with the same commandId.
@@ -146,6 +151,7 @@ nonisolated struct CompanionShareItem: Codable, Equatable, Identifiable, Sendabl
         let expiresAt: Date
     }
     var attempt: Attempt?
+    var requiresRemovalConfirmation: Bool { attempt != nil }
 }
 
 nonisolated struct CompanionShareIndex: Codable, Equatable, Sendable {
@@ -154,16 +160,23 @@ nonisolated struct CompanionShareIndex: Codable, Equatable, Sendable {
     var items: [CompanionShareItem] = []
 
     /// FIFO per destination. An offline Mac must never divert or stall a different computer's chat.
-    mutating func claim(online: Set<CompanionShareTarget.Route>, excluding: Set<UUID>) -> CompanionShareItem? {
+    mutating func claim(online: Set<CompanionShareTarget.Route>, excluding: Set<UUID>, now: Date)
+        -> (item: CompanionShareItem?, retryAfter: Date?) {
         var seen = Set<CompanionShareTarget.Route>()
+        var earliest: Date?
         for position in items.indices {
             let item = items[position]
-            guard seen.insert(item.target.id).inserted, online.contains(item.target.id),
-                  item.state == .queued, !excluding.contains(item.id) else { continue }
+            guard seen.insert(item.target.id).inserted, online.contains(item.target.id), item.state == .queued else { continue }
+            if let deadline = item.retryAfter, deadline > now {
+                earliest = min(earliest ?? deadline, deadline)
+                continue
+            }
+            guard !excluding.contains(item.id) else { continue }
             items[position].state = .sending
-            return items[position]
+            items[position].retryAfter = nil
+            return (items[position], nil)
         }
-        return nil
+        return (nil, earliest)
     }
 }
 

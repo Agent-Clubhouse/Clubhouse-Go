@@ -8,13 +8,20 @@ private typealias Route = CompanionShareTarget.Route
 @MainActor private final class ShareDesktop: CompanionShareDelivery {
     var epoch = "epoch"
     var acceptsFiles = true
+    var supportsImages = true
+    var refuseImages = false
+    var textOnlyOnWake = false
     var isSleeping = false
     var stopDuringUpload = false
     var lostReply = false
     var failure: AnnexTransportError?
+    var rateLimitUpload: Int?
+    var retryAfter: Int?
     var receiptStatus = "completed"
+    var wrongReceiptID = false
     var wakes = 0
     var uploads = [String]()
+    var uploadRequests = [String]()
     var commands = [AnnexCommand]()
     var recoveries = [Bool]()
     var routes = [Route]()
@@ -26,25 +33,32 @@ private typealias Route = CompanionShareTarget.Route
         let json = #"{"version":1,"epoch":"\#(epoch)","controlAuth":"mtls-pinned-client","controlAvailable":true,"commands":["chat.send","agent.start"],"idempotency":{"scope":"peer-and-epoch","maxEntries":2048,"ttlMs":3600000},"attachments":{"version":1,"imageTypes":["image/png","image/jpeg","image/gif","image/webp"],"maxImageBytes":3932160,"maxCount":10}\#(files)}"#
         return try JSONDecoder().decode(AnnexCapabilities.self, from: Data(json.utf8))
     }
-    func session(for route: Route, refresh: Bool) async throws -> String? {
-        isSleeping ? nil : sessionID
+    func session(for route: Route, refresh: Bool) async throws -> CompanionShareSession? {
+        isSleeping ? nil : .init(id: sessionID, supportsImages: supportsImages)
     }
     func wake(_ route: Route) async throws {
         wakes += 1
         isSleeping = false
+        if textOnlyOnWake { supportsImages = false }
     }
     func upload(_ attachment: CompanionShareAttachment, data: Data, image: Bool,
                 to route: Route, epoch: String) async throws -> String {
         #expect(attachment.bytes == data.count)
         #expect(epoch == self.epoch)
         #expect(!isSleeping)
+        let request = (image ? "image:" : "file:") + attachment.filename
+        uploadRequests.append(request)
+        if rateLimitUpload == uploadRequests.count {
+            throw AnnexTransportError.rateLimited(code: "limited", retryAfterSeconds: retryAfter)
+        }
+        if image && refuseImages { throw AnnexTransportError.rejected(status: 409, code: "images_not_supported") }
         if stopDuringUpload {
             stopDuringUpload = false
             isSleeping = true
             throw AnnexTransportError.rejected(status: 409, code: "not_chat")
         }
         if let failure { throw failure }
-        uploads.append((image ? "image:" : "file:") + attachment.filename)
+        uploads.append(request)
         return "attachment-\(uploads.count)"
     }
     func execute(_ command: AnnexCommand, to route: Route, recovering: Bool) async throws -> AnnexCommandReceipt {
@@ -58,7 +72,8 @@ private typealias Route = CompanionShareTarget.Route
             lostReply = false
             throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID)
         }
-        let json = #"{"version":1,"commandId":"\#(command.commandID)","epoch":"\#(epoch)","status":"\#(receiptStatus)"}"#
+        let receiptID = wrongReceiptID ? "unrelated" : command.commandID
+        let json = #"{"version":1,"commandId":"\#(receiptID)","epoch":"\#(epoch)","status":"\#(receiptStatus)"}"#
         return try JSONDecoder().decode(AnnexCommandReceipt.self, from: Data(json.utf8))
     }
 }
@@ -206,6 +221,26 @@ private typealias Route = CompanionShareTarget.Route
         #expect(!FileManager.default.fileExists(atPath: path(item.id).path))
     }
 
+    @Test func offlineRecoveryPublishesQueuedStateWithoutAnotherClaim() async throws {
+        defer { cleanup() }
+        let store = try await setup()
+        let share = try await store.enqueue(.init(text: "Interrupted"), note: "", to: mac)
+        _ = try await store.claim(online: [mac.id], excluding: [])
+        var visible = try await store.snapshot().items
+        #expect(visible.first?.state == .sending)
+        let restarted = CompanionShareOutboxFlusher(store: disk, delivery: ShareDesktop())
+        var updates = 0
+        try await restarted.flush(online: []) {
+            updates += 1
+            visible = (try? await store.snapshot().items) ?? []
+        }
+        #expect(visible == [share])
+        try await restarted.flush(online: []) { updates += 1 }
+        #expect(updates == 1)
+        try await store.remove(share.id)
+        #expect(try await disk.snapshot().items.isEmpty)
+    }
+
     @Test func concurrentWritersAndCompetingFlushers() async throws {
         defer { cleanup() }
         let store = try await setup()
@@ -229,7 +264,7 @@ private typealias Route = CompanionShareTarget.Route
             guard !raced else { return }
             raced = true
             let deferred = try? await racing.flush(online: [mac.id])
-            #expect(deferred == true)
+            #expect(deferred == 1)
             #expect(desktop.commands.isEmpty)
         }
         #expect(desktop.commands.map(\.commandID) == before.map(\.id.uuidString))
@@ -243,7 +278,7 @@ private typealias Route = CompanionShareTarget.Route
         let desktop = ShareDesktop()
         desktop.lostReply = true
         let retry = try await CompanionShareOutboxFlusher(store: store, delivery: desktop).flush(online: [mac.id])
-        #expect(retry)
+        #expect(retry == 1)
         #expect(try await disk.snapshot().items.first?.attempt?.attachmentIDs == ["attachment-1"])
         _ = try await disk.claim(online: [mac.id], excluding: []) // crash while .sending
         desktop.sessionID = "different"
@@ -340,13 +375,155 @@ private typealias Route = CompanionShareTarget.Route
         #expect(desktop.commands.map(\.commandID) == [item.id.uuidString, item.id.uuidString])
     }
 
+    @Test func confirmedRejectionAllowsOneFreshCommandAfterExplicitRetry() async throws {
+        defer { cleanup() }
+        let store = try await setup()
+        let share = try await store.enqueue(.init(files: [file("doc.pdf", "application/pdf")]), note: "", to: mac)
+        let desktop = ShareDesktop()
+        desktop.receiptStatus = "rejected"
+        let flusher = CompanionShareOutboxFlusher(store: store, delivery: desktop)
+        try await flusher.flush(online: [mac.id])
+        let rejected = try #require(try await disk.snapshot().items.first)
+        #expect(rejected.state == .failed(.refused))
+        #expect(rejected.id == share.id && rejected.commandID != share.id)
+        #expect(!rejected.requiresRemovalConfirmation)
+        #expect(rejected.attempt == nil)
+        #expect(try await disk.bytes(share.attachments[0], of: rejected).count == 12)
+        desktop.receiptStatus = "completed"
+        try await flusher.flush(online: [mac.id])
+        #expect(desktop.commands.count == 1, "A refusal must wait for the user")
+        try await disk.retry(share.id)
+        let restarted = CompanionShareOutboxFlusher(store: disk, delivery: desktop)
+        try await restarted.flush(online: [mac.id])
+        #expect(desktop.commands.map(\.commandID) == [share.id.uuidString, rejected.commandID.uuidString])
+        #expect(desktop.uploads == ["file:doc.pdf", "file:doc.pdf"])
+        #expect(desktop.commands.last?.kind == .send(agentID: "one", sessionID: "session", text: "",
+                                                     attachmentIDs: ["attachment-2"]))
+        #expect(desktop.recoveries == [false, false])
+        #expect(try await disk.snapshot().items.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: path(share.id).path))
+    }
+
+    @Test func failedAndMismatchedReceiptsKeepTheirWarningAndOriginalCommand() async throws {
+        defer { cleanup() }
+        let store = try await setup()
+        for status in ["failed", "rejected"] {
+            let share = try await store.enqueue(.init(files: [file("photo.png", "image/png")]), note: "Review", to: mac)
+            let desktop = ShareDesktop()
+            desktop.receiptStatus = status
+            desktop.wrongReceiptID = status == "rejected"
+            let flusher = CompanionShareOutboxFlusher(store: disk, delivery: desktop)
+            try await flusher.flush(online: [mac.id])
+            let uncertain = try #require(try await disk.snapshot().items.first)
+            #expect(uncertain.state == .failed(.unknown))
+            #expect(uncertain.requiresRemovalConfirmation)
+            #expect(uncertain.commandID == share.id)
+            #expect(uncertain.attempt?.attachmentIDs == ["attachment-1"])
+            try await store.retry(share.id)
+            try await flusher.flush(online: [mac.id])
+            #expect(try await disk.snapshot().items.first == uncertain)
+            #expect(desktop.commands.count == 2)
+            #expect(desktop.commands.first == desktop.commands.last)
+            #expect(desktop.uploads.count == 1)
+            try await disk.remove(share.id)
+        }
+    }
+
+    @Test func awakenedTextOnlySessionUsesFilesOrFailsBeforeUploading() async throws {
+        defer { cleanup() }
+        let store = try await setup()
+        let share = try await store.enqueue(.init(files: [file("photo.png", "image/png")]), note: "", to: mac)
+        let desktop = ShareDesktop()
+        desktop.isSleeping = true
+        desktop.textOnlyOnWake = true
+        desktop.acceptsFiles = false
+        let flusher = CompanionShareOutboxFlusher(store: disk, delivery: desktop)
+        try await flusher.flush(online: [mac.id])
+        #expect(desktop.wakes == 1)
+        #expect(desktop.uploadRequests.isEmpty && desktop.commands.isEmpty)
+        #expect(try await disk.snapshot().items.first?.state == .failed(.unsupported))
+        desktop.acceptsFiles = true
+        try await store.retry(share.id)
+        try await flusher.flush(online: [mac.id])
+        #expect(desktop.uploadRequests == ["file:photo.png"])
+        #expect(desktop.commands.first?.commandID == share.id.uuidString)
+        #expect(try await disk.snapshot().items.isEmpty)
+    }
+
+    @Test func imageRefusalFallsBackOnceForTheSessionAndHonorsFileSupport() async throws {
+        defer { cleanup() }
+        let store = try await setup()
+        let draft = try CompanionShareDraft(files: [file("a.png", "image/png"), file("b.jpg", "image/jpeg")])
+        let share = try await store.enqueue(draft, note: "", to: mac)
+        let desktop = ShareDesktop()
+        desktop.refuseImages = true
+        let flusher = CompanionShareOutboxFlusher(store: disk, delivery: desktop)
+        try await flusher.flush(online: [mac.id])
+        #expect(desktop.uploadRequests == ["image:a.png", "file:a.png", "file:b.jpg"])
+        #expect(desktop.commands.first?.commandID == share.id.uuidString)
+        #expect(desktop.commands.first?.kind == .send(agentID: "one", sessionID: "session", text: "",
+                                                     attachmentIDs: ["attachment-1", "attachment-2"]))
+        desktop.acceptsFiles = false
+        try await store.enqueue(draft, note: "", to: mac)
+        try await flusher.flush(online: [mac.id])
+        #expect(try await disk.snapshot().items.first?.state == .failed(.unsupported))
+        #expect(desktop.uploadRequests.last == "image:a.png")
+        #expect(desktop.uploads == ["file:a.png", "file:b.jpg"])
+        #expect(desktop.commands.count == 1)
+    }
+
+    @Test func rateLimitDefersFIFOAcrossRestartWhileOtherHostsSend() async throws {
+        defer { cleanup() }
+        let store = try await setup()
+        let first = try await store.enqueue(.init(files: [file("a.png", "image/png"), file("b.pdf", "application/pdf")]),
+                                            note: "", to: mac)
+        let second = try await store.enqueue(.init(text: "Second"), note: "", to: mac)
+        let other = try await store.enqueue(.init(text: "Other"), note: "", to: book)
+        let desktop = ShareDesktop()
+        desktop.rateLimitUpload = 2
+        desktop.retryAfter = 75
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let flusher = CompanionShareOutboxFlusher(store: store, delivery: desktop, now: { start })
+        let delay = try await flusher.flush(online: [mac.id, book.id], backoff: 2)
+        #expect(delay == 75)
+        #expect(desktop.routes == [book.id])
+        let queued = try await disk.snapshot().items
+        #expect(queued.map(\.state) == [.queued, .queued])
+        #expect(queued.first?.retryAfter == start.addingTimeInterval(75))
+        #expect(queued.first?.attempt == nil)
+        try await disk.retry(first.id)
+        let restarted = CompanionShareOutboxFlusher(store: disk, delivery: desktop, now: { start.addingTimeInterval(70) })
+        #expect(try await restarted.flush(online: [mac.id]) == 5)
+        #expect(desktop.uploadRequests.count == 2)
+        let due = CompanionShareOutboxFlusher(store: disk, delivery: desktop, now: { start.addingTimeInterval(75) })
+        #expect(try await due.flush(online: [mac.id]) == nil)
+        #expect(desktop.uploads == ["image:a.png", "image:a.png", "file:b.pdf"])
+        #expect(desktop.commands.map(\.commandID) == [other.id.uuidString, first.id.uuidString, second.id.uuidString])
+        #expect(try await disk.snapshot().items.isEmpty)
+    }
+
+    @Test func rateLimitWithoutHintUsesOrdinaryBackoff() async throws {
+        defer { cleanup() }
+        let store = try await setup()
+        let item = try await store.enqueue(.init(files: [file("file.pdf", "application/pdf")]), note: "", to: mac)
+        let desktop = ShareDesktop()
+        desktop.rateLimitUpload = 1
+        let start = Date()
+        let flusher = CompanionShareOutboxFlusher(store: store, delivery: desktop, now: { start })
+        #expect(try await flusher.flush(online: [mac.id], backoff: 8) == 8)
+        #expect(try await disk.snapshot().items == [item])
+        try await flusher.flush(online: [mac.id])
+        #expect(desktop.commands.map(\.commandID) == [item.id.uuidString])
+    }
+
     @Test func rasterBoundariesAndFallback() async throws {
         let desktop = ShareDesktop()
         let caps = try await desktop.capabilities(for: mac.id)
         let files = try [("image/png", 3_932_160), ("image/jpeg", 3_932_161), ("image/gif", 1), ("image/webp", 9),
                          ("image/heic", 4), ("application/pdf", 12), ("image/png", 0)]
             .map { try CompanionShareAttachment(filename: "x", mimeType: $0, bytes: $1) }
-        #expect(try CompanionShareOutboxFlusher.imageRoutes(files, caps: caps) == [true, false, true, true, false, false, false])
+        #expect(try CompanionShareOutboxFlusher.imageRoutes(files, caps: caps, supportsImages: true)
+            == [true, false, true, true, false, false, false])
     }
 
     @Test func badIndexIsNeverOverwrittenAndDiagnosticsCannotLeak() async throws {
@@ -374,13 +551,22 @@ private extension AnnexTransportRegistry {
 /// Drive the real CompanionStore, live wake, connection checks and command exclusion over a scripted wire.
 private actor ShareLiveTransport: AnnexTransporting {
     let wire: ScriptedAnnexTransport
+    private var beforeCapabilities: (@Sendable () async -> Void)?
+    private var beforeFile: (@Sendable () async -> Void)?
+    private(set) var capabilityReads = 0
+    private(set) var fileRequests = [String]()
     init(_ wire: ScriptedAnnexTransport) { self.wire = wire }
+    func retireBeforeCapabilitiesReply(_ action: @escaping @Sendable () async -> Void) { beforeCapabilities = action }
+    func retireBeforeFileReply(_ action: @escaping @Sendable () async -> Void) { beforeFile = action }
     func connect() async throws { try await wire.connect() }
     func disconnect() async { await wire.disconnect() }
     func events() async -> AsyncThrowingStream<AnnexTransportEvent, Error> { await wire.events() }
     func read(_ route: AnnexReadRoute) async throws -> AnnexJSON { try await wire.read(route) }
     func negotiatedCapabilities() async -> AnnexCapabilities? {
-        try? await wire.read(.capabilities).decode(AnnexCapabilities.self)
+        capabilityReads += 1
+        let caps = try? await wire.read(.capabilities).decode(AnnexCapabilities.self)
+        await beforeCapabilities?()
+        return caps
     }
     func execute(_ command: AnnexCommand) async throws -> AnnexCommandReceipt {
         let receipt = try await wire.execute(command)
@@ -390,9 +576,14 @@ private actor ShareLiveTransport: AnnexTransporting {
         return receipt
     }
     func uploadFile(agentID: String, data: Data, filename: String) async throws -> AnnexFileAttachmentUpload {
-        let history = await wire.executed
-        guard case .start(let id, nil, true, _, _) = history.last?.kind, id == agentID else {
-            throw AnnexTransportError.rejected(status: 409, code: "not_chat")
+        fileRequests.append(filename)
+        if let beforeFile {
+            await beforeFile()
+        } else {
+            let history = await wire.executed
+            guard case .start(let id, nil, true, _, _) = history.last?.kind, id == agentID else {
+                throw AnnexTransportError.rejected(status: 409, code: "not_chat")
+            }
         }
         return .init(version: 1, attachmentId: "file-id", kind: "file", name: filename,
                      mimeType: "application/octet-stream", bytes: data.count)
@@ -400,6 +591,27 @@ private actor ShareLiveTransport: AnnexTransporting {
 }
 
 extension CompanionShareOutboxTests {
+    @Test func leasedTransportFencesInFlightAndFutureShareOperations() async throws {
+        let wire = await ScriptedAnnexTransport()
+        let capabilities = ShareLiveTransport(wire)
+        let firstLease = CompanionLeasedTransport(capabilities)
+        #expect(await firstLease.negotiatedCapabilities() != nil)
+        await capabilities.retireBeforeCapabilitiesReply { [weak firstLease] in firstLease?.retire() }
+        #expect(await firstLease.negotiatedCapabilities() == nil)
+        #expect(await firstLease.negotiatedCapabilities() == nil)
+        #expect(await capabilities.capabilityReads == 2)
+
+        let files = ShareLiveTransport(wire)
+        let secondLease = CompanionLeasedTransport(files)
+        await files.retireBeforeFileReply { [weak secondLease] in secondLease?.retire() }
+        for name in ["inflight.pdf", "later.pdf"] {
+            await #expect(throws: AnnexTransportError.credentialMissing) {
+                try await secondLease.uploadFile(agentID: "d", data: Data([1]), filename: name)
+            }
+        }
+        #expect(await files.fileRequests == ["inflight.pdf"])
+    }
+
     @Test func liveServiceRevalidatesPairingWakesAndSendsToResumedSession() async throws {
         defer { cleanup() }
         let wire = await ScriptedAnnexTransport()
@@ -407,12 +619,15 @@ extension CompanionShareOutboxTests {
         await wire.setCapability("idempotency", .object(["scope": .string("peer-and-epoch"),
             "maxEntries": .integer(256), "ttlMs": .integer(60000)]))
         await wire.setCapability("fileAttachments", .object(["version": .integer(1), "maxFileBytes": .integer(20971520)]))
+        await wire.setCapability("attachments", .object(["version": .integer(1), "maxImageBytes": .integer(3932160),
+            "maxCount": .integer(10), "imageTypes": .array([.string("image/png")])]))
         let service = CompanionLiveService(iconStore: CompanionIconStore(directory: root.appendingPathComponent("icons")))
         let store = CompanionStore(service: service)
         let harness = LiveServiceHarness(transport: wire, service: service, store: store)
         let registry = AnnexTransportRegistry()
+        let transport = ShareLiveTransport(wire)
         let registration = AnnexTransportRegistry.Registration(host: try LiveServiceHarness.trustedHost(), alias: "Studio",
-                                                               transport: ShareLiveTransport(wire))
+                                                               transport: transport)
         store.start()
         defer { harness.stop() }
         await service.register(registration)
@@ -428,18 +643,27 @@ extension CompanionShareOutboxTests {
             "readOnly": .bool(true), "canStart": .bool(true), "events": .array([])]))
         let outbox = disk
         try await outbox.publish([destination], paired: [destination.id.hostID], resolved: [], preferred: nil)
-        let item = try await outbox.enqueue(.init(files: [file("a.pdf", "application/pdf")]), note: "Review", to: destination)
+        let item = try await outbox.enqueue(.init(files: [file("a.png", "image/png")]), note: "Review", to: destination)
         let live = CompanionLiveShareDelivery(service: service, registry: registry, store: store)
         let drain = CompanionShareOutboxFlusher(store: outbox, delivery: live)
         try await drain.flush(online: [destination.id])
         #expect(await wire.executed.isEmpty, "A stale service row alone grants no authority")
         #expect(try await outbox.snapshot().items == [item])
         await registry.installShareFixture(registration)
+        let installed = try await service.shareTransport(for: destination.id, registry: registry)
+        #expect(try await service.shareTransport(for: destination.id, registry: registry) === installed)
+        var staleScope = destination.id
+        staleScope.permissionScope = "previous-pairing"
+        await #expect(throws: CompanionShareIssue.unavailable) {
+            try await service.shareTransport(for: staleScope, registry: registry)
+        }
+        #expect(await installed.negotiatedCapabilities()?.attachments?.isUsable == true)
         try await drain.flush(online: [destination.id])
         let commands = await wire.executed
         #expect(commands.map(\.type) == ["agent.start", "chat.send"])
         #expect(commands.last?.commandID == item.id.uuidString)
         #expect(commands.last?.kind == .send(agentID: "shared-agent", sessionID: "resumed", text: "Review", attachmentIDs: ["file-id"]))
+        #expect(await transport.fileRequests == ["a.png"], "The resumed session only supports text")
         #expect(try await outbox.snapshot().items.isEmpty)
         #expect(store.pendingCommands.isEmpty)
         let stale = AnnexCommand(epoch: try #require(commands.last?.epoch),
@@ -451,6 +675,29 @@ extension CompanionShareOutboxTests {
             try await live.execute(stale, to: destination.id, recovering: true)
         }
         #expect(await wire.executed == commands)
+
+        await wire.setRead("chat", LiveServiceHarness.chatSnapshot(session: "resumed", fields: [
+            "capabilities": .object(["chat": .bool(true), "images": .bool(true)])
+        ]))
+        #expect(try await live.session(for: destination.id, refresh: true)?.supportsImages == true)
+
+        // Re-pairing begins during an upload. The registry still has the old record, but its
+        // installed lease and the in-flight reply are no longer usable.
+        let interrupted = try await outbox.enqueue(.init(files: [file("b.pdf", "application/pdf")]), note: "", to: destination)
+        await transport.retireBeforeFileReply { [weak service] in
+            await service?.beginPairing(hostID: destination.id.hostID)
+        }
+        defer { service.finishPairing(hostID: destination.id.hostID, committed: nil) }
+        #expect(try await drain.flush(online: [destination.id]) != nil)
+        #expect(!installed.isLive)
+        #expect(await installed.negotiatedCapabilities() == nil)
+        await #expect(throws: CompanionShareIssue.unavailable) {
+            try await service.shareTransport(for: destination.id, registry: registry)
+        }
+        try await drain.flush(online: [destination.id])
+        #expect(await transport.fileRequests == ["a.png", "b.pdf"])
+        #expect(await wire.executed == commands)
+        #expect(try await outbox.snapshot().items == [interrupted])
     }
 }
 

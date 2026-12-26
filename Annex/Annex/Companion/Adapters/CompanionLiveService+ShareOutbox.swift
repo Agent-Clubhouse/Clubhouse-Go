@@ -5,16 +5,17 @@ extension CompanionLiveService {
     /// Rejoin the registry to the installed service at every network boundary. Never cache a bare
     /// transport in the outbox, use a superseded registration, or follow a wrong_machine response.
     func shareTransport(for route: CompanionShareTarget.Route,
-                        registry: AnnexTransportRegistry) async throws -> any AnnexTransporting {
+                        registry: AnnexTransportRegistry) async throws -> CompanionLeasedTransport {
         let before = pairingSnapshot()
         let registrations = await registry.all()
         guard isCurrent(before, hostID: route.hostID),
               let registration = registrations.first(where: { $0.host.hostID == route.hostID }),
-              registration.contentPermissionScope == route.permissionScope, hasRegistration(registration) else {
+              registration.contentPermissionScope == route.permissionScope,
+              let lease = installedLease(for: registration) else {
             throw CompanionShareIssue.unavailable
         }
         try Task.checkCancellation()
-        return registration.transport
+        return lease
     }
 }
 
@@ -39,7 +40,7 @@ extension CompanionLiveService {
         return caps
     }
 
-    func session(for route: CompanionShareTarget.Route, refresh: Bool) async throws -> String? {
+    func session(for route: CompanionShareTarget.Route, refresh: Bool) async throws -> CompanionShareSession? {
         let target = try current(route)
         guard !store.conversation(for: target).isLoading else { throw CompanionShareIssue.unavailable }
         if refresh || store.shareCatalog.sleeping.contains(route) {
@@ -52,7 +53,7 @@ extension CompanionLiveService {
         guard store.canSend(target), let session = store.conversation(for: target).sessionID else {
             throw CompanionShareIssue.sleeping
         }
-        return session
+        return .init(id: session, supportsImages: store.attachmentLimits(for: target) != nil)
     }
 
     func wake(_ route: CompanionShareTarget.Route) async throws {
@@ -68,10 +69,14 @@ extension CompanionLiveService {
         let transport = try await service.shareTransport(for: route, registry: registry)
         let target = try current(route, epoch: epoch)
         guard store.canOperate(target) else { throw CompanionShareIssue.unavailable }
-        if image {
-            return try await transport.upload(agentID: target.agentID, data: data, mimeType: attachment.mimeType).attachmentId
+        do {
+            if image {
+                return try await transport.upload(agentID: target.agentID, data: data, mimeType: attachment.mimeType).attachmentId
+            }
+            return try await transport.uploadFile(agentID: target.agentID, data: data, filename: attachment.filename).attachmentId
+        } catch where !transport.isLive {
+            throw CompanionShareIssue.unavailable
         }
-        return try await transport.uploadFile(agentID: target.agentID, data: data, filename: attachment.filename).attachmentId
     }
 
     func execute(_ command: AnnexCommand, to route: CompanionShareTarget.Route, recovering: Bool) async throws -> AnnexCommandReceipt {

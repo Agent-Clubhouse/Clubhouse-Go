@@ -77,10 +77,13 @@ actor CompanionShareOutboxStore {
     }
 
     /// Called only under the app's exclusive drain ownership. Stale sends retain their exact attempt.
-    func recoverInterrupted() throws {
+    @discardableResult
+    func recoverInterrupted() throws -> Bool {
         try transaction { index in
+            var recovered = false
             for i in index.items.indices where index.items[i].state == .sending {
                 index.items[i].state = .queued
+                recovered = true
             }
             // A crash either side of an atomic index replacement can leave an unreferenced directory.
             let keep = Set(index.items.map(\.id))
@@ -89,11 +92,13 @@ actor CompanionShareOutboxStore {
                     try? FileManager.default.removeItem(at: url)
                 }
             }
+            return recovered
         }
     }
 
-    func claim(online: Set<CompanionShareTarget.Route>, excluding: Set<UUID>) throws -> CompanionShareItem? {
-        try transaction { $0.claim(online: online, excluding: excluding) }
+    func claim(online: Set<CompanionShareTarget.Route>, excluding: Set<UUID>, now: Date = Date()) throws
+        -> (item: CompanionShareItem?, retryAfter: Date?) {
+        try transaction { $0.claim(online: online, excluding: excluding, now: now) }
     }
 
     func checkpoint(_ id: UUID, attempt: CompanionShareItem.Attempt?) throws {
@@ -105,10 +110,25 @@ actor CompanionShareOutboxStore {
         }
     }
 
-    func deferDelivery(_ id: UUID, issue: CompanionShareIssue?) throws {
+    func deferDelivery(_ id: UUID, issue: CompanionShareIssue?, retryAfter: Date? = nil) throws {
         try transaction { index in
             guard let i = index.items.firstIndex(where: { $0.id == id }), index.items[i].state == .sending else { return }
             index.items[i].state = issue.map(CompanionShareState.failed) ?? .queued
+            index.items[i].retryAfter = retryAfter
+        }
+    }
+
+    /// A verified rejection is cached by commandId. Atomically retire that fingerprint and wait for
+    /// explicit Retry. A crash must never leave a new command queued for an unconfirmed delivery.
+    func recordRejection(_ item: CompanionShareItem) throws {
+        try transaction { index in
+            guard let i = index.items.firstIndex(where: { $0.id == item.id }), index.items[i].state == .sending,
+                  index.items[i].commandID == item.commandID, index.items[i].attempt != nil else {
+                throw CompanionShareIssue.storage
+            }
+            index.items[i].state = .failed(.refused)
+            index.items[i].attempt = nil
+            index.items[i].retryCommandID = UUID()
         }
     }
 

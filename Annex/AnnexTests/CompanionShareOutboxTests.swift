@@ -1,5 +1,6 @@
 import XCTest
 import UniformTypeIdentifiers
+import ClubhouseTransport
 @testable import ClubhouseGo
 
 @MainActor final class CompanionShareOutboxTests: XCTestCase {
@@ -100,5 +101,47 @@ import UniformTypeIdentifiers
             _ = try await ShareIntake.read([item], in: root)
             XCTFail("Accepted pairing URL")
         } catch CompanionShareIssue.privateLink { }
+    }
+
+    func testOfflineRelaunchShowsQueuedShareBeforePairingRestoration() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let disk = CompanionShareOutboxStore(container: root)
+        let target = CompanionShareTarget(id: .init(hostID: "studio", dispatcherAgentID: "dispatcher"),
+                                          computer: "Studio", dispatcher: "Dispatcher", online: false)
+        try await disk.publish([target], paired: ["studio"], resolved: [], preferred: nil)
+        let share = try await disk.enqueue(.init(text: "Waiting"), note: "", to: target)
+        _ = try await disk.claim(online: [target.id], excluding: [])
+        var visible = try await disk.snapshot().items
+        XCTAssertEqual(visible.first?.state, .sending)
+        let service = CompanionLiveService(iconStore: CompanionIconStore(directory: root.appendingPathComponent("icons")))
+        let delivery = CompanionLiveShareDelivery(service: service, registry: .init(), store: .init(service: service))
+        let flusher = CompanionShareOutboxFlusher(store: .init(container: root), delivery: delivery)
+        let retry = try await CompanionLiveShareQueue.drain(flusher, ready: [target.id], paired: nil, backoff: 1) {
+            visible = $0
+        }
+        XCTAssertNil(retry, "A stale ready catalog alone cannot authorize a network attempt")
+        XCTAssertEqual(visible, [share])
+        XCTAssertFalse(try XCTUnwrap(visible.first).requiresRemovalConfirmation)
+    }
+
+    func testSwipeDismissalCancelsLoadingAndRemovesOnlyTemporaryFiles() async throws {
+        var preparation = SharePreparation()
+        let folder = preparation.folder
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try CompanionShareOutboxStore.makeDirectory(folder)
+        let file = folder.appendingPathComponent("draft")
+        try Data([1, 2]).write(to: file)
+        let loading = Task<Void, Never> { try? await Task.sleep(for: .seconds(30)) }
+        defer { loading.cancel() }
+        preparation.loading = loading
+        preparation.didDisappear(isBeingDismissed: false)
+        XCTAssertFalse(loading.isCancelled)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        preparation.didDisappear(isBeingDismissed: true)
+        XCTAssertTrue(loading.isCancelled)
+        XCTAssertNil(preparation.loading)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        XCTAssertFalse(preparation.finish(), "A later composer callback must not complete the extension again")
     }
 }

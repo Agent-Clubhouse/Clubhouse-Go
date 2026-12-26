@@ -391,6 +391,10 @@ import ClubhouseTransport
         registeredTransportIDs[registration.host.hostID] == registration.transportID &&
             hosts[registration.host.hostID]?.contentPermissionScope == registration.contentPermissionScope
     }
+    func installedLease(for registration: AnnexTransportRegistry.Registration) -> CompanionLeasedTransport? {
+        guard hasRegistration(registration), let lease = transportLeases[registration.host.hostID], lease.isLive else { return nil }
+        return lease
+    }
     /// Addresses a connected desktop reports for itself (home Wi-Fi, Tailscale).
     var onRoutes: ((String, AnnexCapabilities.Routes) -> Void)?
     /// Runs on resume before any host reconnects, so it must not wait on a computer. Returns the hosts it is already
@@ -4837,8 +4841,20 @@ nonisolated final class CompanionLeasedTransport: AnnexTransporting, @unchecked 
     }
     func submitGroupRole(_ change: AnnexGroupRoleChange, epoch: String) async throws { try await current().submitGroupRole(change, epoch: epoch) }
     func revokeSessionPairing() async throws { try await current().revokeSessionPairing() }
+    func negotiatedCapabilities() async -> AnnexCapabilities? {
+        guard isLive else { return nil }
+        let value = await base.negotiatedCapabilities()
+        return isLive ? value : nil
+    }
+    func uploadFile(agentID: String, data: Data, filename: String) async throws -> AnnexFileAttachmentUpload {
+        let reply = try await current().uploadFile(agentID: agentID, data: data, filename: filename)
+        guard isLive else { throw AnnexTransportError.credentialMissing }
+        return reply
+    }
     func upload(agentID: String, data: Data, mimeType: String) async throws -> AnnexAttachmentUpload {
-        try await current().upload(agentID: agentID, data: data, mimeType: mimeType)
+        let reply = try await current().upload(agentID: agentID, data: data, mimeType: mimeType)
+        guard isLive else { throw AnnexTransportError.credentialMissing }
+        return reply
     }
     func terminalEvents() async -> AsyncStream<AnnexTerminalEvent> { await base.terminalEvents() }
     func sendTerminal(_ frame: AnnexTerminalFrame) async throws { try await current().sendTerminal(frame) }

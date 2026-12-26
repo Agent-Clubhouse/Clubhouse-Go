@@ -196,11 +196,12 @@ private func transport(_ io: UploadIO) async throws -> AnnexTransport {
     }
 
     @Test func routeRefusalSleepingAgentAndInvalidReceipts() async throws {
-        let io = UploadIO([capabilities(limits), json("{}", status: 404), json(#"{"error":"not_chat"}"#, status: 409), receipt(1), json("{}")])
+        let io = UploadIO([capabilities(limits), json("{}", status: 404), json(#"{"error":"not_chat"}"#, status: 409),
+                           json(#"{"error":"limited"}"#, status: 429, retryAfter: 75), receipt(1), json("{}")])
         let client = try await transport(io)
         _ = try await client.read(.capabilities)
         for error in [AnnexTransportError.unsupportedCapability("fileAttachments"), .rejected(status: 409, code: "not_chat"),
-                      .malformedResponse, .malformedResponse] {
+                      .rateLimited(code: "limited", retryAfterSeconds: 75), .malformedResponse, .malformedResponse] {
             await #expect(throws: error) {
                 try await client.uploadFile(agentID: "a", data: Data(), filename: "x")
             }

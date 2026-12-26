@@ -8,9 +8,7 @@ import ClubhouseTransport
 
 #if SHARE_EXTENSION
 final class ShareViewController: UIViewController {
-    private let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-    private var loading: Task<Void, Never>?
-    private var finished = false
+    private var preparation = SharePreparation()
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -21,8 +19,9 @@ final class ShareViewController: UIViewController {
             Button("Cancel") { [weak self] in self?.finish(cancel: true) }
         })
         let items = extensionContext?.inputItems.compactMap { $0 as? NSExtensionItem } ?? []
-        loading = Task { [weak self, folder] in
+        preparation.loading = Task { [weak self, folder = preparation.folder] in
             do {
+                try Task.checkCancellation()
                 let store = try CompanionShareOutboxStore.sharedContainer()
                 let draft = try await ShareIntake.read(items, in: folder)
                 let directory = try await store.snapshot().directory
@@ -50,6 +49,11 @@ final class ShareViewController: UIViewController {
         }
     }
 
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        preparation.didDisappear(isBeingDismissed: isBeingDismissed || parent?.isBeingDismissed == true)
+    }
+
     private func showContent<Content: View>(_ content: Content) {
         for child in children {
             child.willMove(toParent: nil)
@@ -66,10 +70,7 @@ final class ShareViewController: UIViewController {
     }
 
     private func finish(cancel: Bool) {
-        guard !finished else { return }
-        finished = true
-        loading?.cancel()
-        try? FileManager.default.removeItem(at: folder)
+        guard preparation.finish() else { return }
         if cancel {
             extensionContext?.cancelRequest(withError: CancellationError())
         } else {
@@ -80,6 +81,27 @@ final class ShareViewController: UIViewController {
 #endif
 
 #if SHARE_EXTENSION || DEBUG
+/// The system may dismiss the extension without invoking either composer button. An interactive
+/// dismissal only cleans up, since the host already owns completion in that case.
+@MainActor struct SharePreparation {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    var loading: Task<Void, Never>?
+    private var finished = false
+
+    mutating func didDisappear(isBeingDismissed: Bool) {
+        if isBeingDismissed { _ = finish() }
+    }
+
+    mutating func finish() -> Bool {
+        guard !finished else { return false }
+        finished = true
+        loading?.cancel()
+        loading = nil
+        try? FileManager.default.removeItem(at: folder)
+        return true
+    }
+}
+
 /// An NSItemProvider may advertise several encodings of one selection. Choose one, serially,
 /// and consume each file inside its callback before the host removes the temporary URL.
 nonisolated enum ShareIntake {
@@ -88,7 +110,9 @@ nonisolated enum ShareIntake {
               items.reduce(0, { $0 + ($1.attachments?.count ?? 0) }) <= CompanionShareDraft.maximumCount else {
             throw CompanionShareIssue.tooMany
         }
+        try Task.checkCancellation()
         try CompanionShareOutboxStore.makeDirectory(folder)
+        try Task.checkCancellation()
         var draft = CompanionShareDraft()
         var pieces = [String]()
         func append(_ text: String) throws {

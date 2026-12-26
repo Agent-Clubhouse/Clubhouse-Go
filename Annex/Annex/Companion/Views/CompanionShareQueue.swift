@@ -87,8 +87,8 @@ struct CompanionShareQueue: ViewModifier {
             if item.state != .sending {
                 HStack(spacing: 16) {
                     Button("Retry") { retry(item.id) }.buttonStyle(.bordered)
-                    Button(item.attempt == nil ? "Cancel" : "Remove", role: .destructive) {
-                        if item.attempt == nil { cancel(item.id) } else { removing = item }
+                    Button(item.requiresRemovalConfirmation ? "Remove" : "Cancel", role: .destructive) {
+                        if item.requiresRemovalConfirmation { removing = item } else { cancel(item.id) }
                     }
                     .buttonStyle(.bordered)
                 }
@@ -133,6 +133,16 @@ struct CompanionLiveShareQueue: ViewModifier {
         }
     }
 
+    /// Recover interrupted sends for display even before pairing restoration finishes. Only
+    /// destinations present in both the live catalog and the restored set may perform network IO.
+    static func drain(_ flusher: CompanionShareOutboxFlusher, ready: Set<CompanionShareTarget.Route>,
+                      paired: Set<String>?, backoff: TimeInterval, display: ([CompanionShareItem]) -> Void) async throws -> TimeInterval? {
+        let online = ready.filter { paired?.contains($0.hostID) == true }
+        return try await flusher.flush(online: online, backoff: backoff) {
+            if let snapshot = try? await flusher.store.snapshot() { display(snapshot.items) }
+        }
+    }
+
     /// A payload-free Darwin notification also handles iPad multitasking when the app stays active.
     /// It only requests a reread. The persisted index is authoritative, including after suspension.
     private func watch() async {
@@ -146,7 +156,7 @@ struct CompanionLiveShareQueue: ViewModifier {
             retryTask?.cancel()
         }
         continuation.yield(())
-        var delay = 1
+        var delay: TimeInterval = 1
         for await _ in changes.stream {
             guard !Task.isCancelled else { break }
             retryTask?.cancel()
@@ -165,15 +175,15 @@ struct CompanionLiveShareQueue: ViewModifier {
                 }
                 items = try await store.snapshot().items
                 storageFailed = false
-                guard isActive, !items.isEmpty, let paired = runtime.restoredHostIDs else { continue }
+                guard isActive, !items.isEmpty else { continue }
                 let delivery = CompanionLiveShareDelivery(service: runtime.service, registry: runtime.registry, store: runtime.store)
                 let flusher = CompanionShareOutboxFlusher(store: store, delivery: delivery)
-                let retry = try await flusher.flush(online: catalog.ready.filter { paired.contains($0.hostID) }) {
-                    if let snapshot = try? await store.snapshot() { items = snapshot.items }
-                }
-                if retry {
-                    retryTask = Task { [delay] in
-                        try? await Task.sleep(for: .seconds(delay))
+                let retry = try await Self.drain(flusher, ready: catalog.ready, paired: runtime.restoredHostIDs,
+                                                 backoff: delay) { items = $0 }
+                if let retry {
+                    retryTask = Task {
+                        // Recheck very long hints daily. The persisted deadline still gates transmission.
+                        try? await Task.sleep(for: .seconds(min(retry, 86_400)))
                         if !Task.isCancelled { continuation.yield(()) }
                     }
                     delay = min(30, delay * 2)
