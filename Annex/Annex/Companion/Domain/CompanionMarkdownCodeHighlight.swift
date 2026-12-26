@@ -238,6 +238,10 @@ nonisolated extension CompanionMarkdownCodeHighlight {
         case .comment: .secondary
         case .keyword: .purple
         case .number: .blue
+        case .diffAddition: .green
+        case .diffDeletion: .red
+        case .diffHunk: .blue
+        case .diffMeta: .secondary
         }
     }
 
