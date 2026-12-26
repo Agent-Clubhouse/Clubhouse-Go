@@ -4,6 +4,47 @@ import Testing
 @testable import CompanionDomain
 
 struct CompanionReadingPositionTests {
+    @Test func rotationPreservesPausedMarkerRelativeToNavigationBar() {
+        // #1319, iPhone 17. The 13 preceding messages each lose a 22pt line.
+        // Model the marker inside its padded row, retaining the half-pixel AX residual.
+        let portraitOffset = 1340 + 1.0 / 3
+        let distance = 10 + 1.0 / 6
+        let portraitTop = portraitOffset + distance - 8 - 22
+        let landscapeTop = portraitTop - 13 * 22
+        let portrait = ["176": portraitTop...(portraitTop + 96)]
+        let landscape = ["176": landscapeTop...(landscapeTop + 74)]
+        var position = CompanionReadingPosition(followsLatest: false)
+        position.capture(offset: portraitOffset, frames: portrait, headerClearance: 8)
+        #expect(position.entryID == "176")
+
+        // Reflow can precede the compact bar. The same bookmark must then absorb
+        // the clearance change exactly once, even without another row movement.
+        let reflow = position.restoredOffset(frames: landscape, headerClearance: 8)
+        #expect(abs(reflow - (1054 + 1.0 / 3)) < 1e-9)
+        let landscapeOffset = position.restoredOffset(frames: landscape, headerClearance: 0)
+        #expect(abs(landscapeTop + 22 - landscapeOffset - distance) < 1e-9)
+        let landscapeAX = landscapeTop + 22 - 1.0 / 6
+        #expect(abs(landscapeAX - reflow - 2) < 1e-9)
+        #expect(abs(landscapeAX - landscapeOffset - 10) < 1e-9)
+
+        position.capture(offset: landscapeOffset, frames: landscape, headerClearance: 0)
+        #expect(position.restoredOffset(frames: landscape, headerClearance: 0) == landscapeOffset)
+        #expect(abs(position.restoredOffset(frames: portrait, headerClearance: 8) - portraitOffset) < 1e-9)
+        #expect(!position.followsLatest)
+    }
+
+    @Test func headerClearanceDoesNotMoveTopJumpsOrMissingEntries() {
+        let frames: [String: ClosedRange<Double>] = ["row": 24...200]
+        var position = CompanionReadingPosition(followsLatest: false)
+        position.capture(offset: 0, frames: frames, headerClearance: 0)
+        #expect(position.restoredOffset(frames: frames, headerClearance: 8) == 0)
+        let jump = CompanionReadingPosition(followsLatest: false, entryID: "row")
+        #expect(jump.restoredOffset(frames: frames, headerClearance: 8) == 24)
+        position.capture(offset: 50, frames: frames, headerClearance: 8)
+        #expect(position.restoredOffset(frames: [:], headerClearance: 0) == 50)
+        #expect(position.restoredOffset(frames: ["row": 124...300], headerClearance: 8) == 150)
+    }
+
     @Test(arguments: [0.0, 0.4, 0.6]) func captureRequiresHalfAPointOfVisibleEntryWithoutMovingTheRestore(overlap: Double) {
         let frames: [String: ClosedRange<Double>] = ["previous": 0...(100 + overlap), "next": (100 + overlap)...200]
         var position = CompanionReadingPosition(followsLatest: false)

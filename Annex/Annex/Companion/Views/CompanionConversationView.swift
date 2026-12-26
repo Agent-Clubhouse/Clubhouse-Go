@@ -249,7 +249,7 @@ struct CompanionConversationView: View, Equatable {
                     }
                         .frame(maxWidth: .infinity)
                 }
-                .padding(.top, verticalSizeClass == .compact ? 0 : Self.headerPillClearance)
+                .padding(.top, headerPillClearance)
             }
         }
         }
@@ -439,7 +439,7 @@ struct CompanionConversationView: View, Equatable {
     }
 
     /// How far the identity's name pill hangs below the navigation bar, at most.
-    private static let headerPillClearance: CGFloat = 8
+    private var headerPillClearance: CGFloat { verticalSizeClass == .compact ? 0 : 8 }
 
     private var contextButton: some View {
         Button { showContextSettings = true } label: {
@@ -527,7 +527,7 @@ struct CompanionConversationView: View, Equatable {
     private var timeline: some View {
         let state = entryState
         return CompanionReadingSeedScope(store: store, target: target, bookmark: readingBookmarkOverride) { opening in
-            CompanionConversationTranscript(store: store, target: target, opening: opening,
+            CompanionConversationTranscript(store: store, target: target, opening: opening, headerClearance: headerPillClearance,
                 isPrewarming: isPrewarming, bookmark: readingBookmarkOverride, composerMemory: composerMemory.value,
                 decisionChatJump: decisionChatJumps.pending,
                 entryCapabilities: agent.capabilities, entryState: state,
@@ -640,6 +640,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
     @Bindable var store: CompanionStore
     let target: CompanionTarget
     let opening: CompanionReadingOpening
+    let headerClearance: Double
     let readingBookmarkOverride: CompanionReadingBookmark?
     let composerMemory: CompanionComposerMemory
     let entryCapabilities: CompanionCapabilities
@@ -683,7 +684,8 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
     @State private var hasInitializedMount = false
     @State private var lastTrailingEntryID: String?
 
-    init(store: CompanionStore, target: CompanionTarget, opening: CompanionReadingOpening, isPrewarming: Bool = false, bookmark: CompanionReadingBookmark? = nil,
+    init(store: CompanionStore, target: CompanionTarget, opening: CompanionReadingOpening, headerClearance: Double,
+         isPrewarming: Bool = false, bookmark: CompanionReadingBookmark? = nil,
          composerMemory: CompanionComposerMemory,
          decisionChatJump: CompanionDecisionChatJump?, entryCapabilities: CompanionCapabilities, entryState: CompanionTranscriptEntryState,
          beginDecisionChatJump: @escaping (UUID) -> Bool,
@@ -693,6 +695,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         self.store = store
         self.target = target
         self.opening = opening
+        self.headerClearance = headerClearance
         self.readingBookmarkOverride = bookmark
         self.composerMemory = composerMemory
         self.entryCapabilities = entryCapabilities
@@ -717,7 +720,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
     // still invalidate this view; only identical parent-to-child values skip the duplicate projection.
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.store === rhs.store && lhs.target == rhs.target && lhs.opening == rhs.opening
-            && lhs.isPrewarming == rhs.isPrewarming
+            && lhs.headerClearance == rhs.headerClearance && lhs.isPrewarming == rhs.isPrewarming
             && lhs.readingBookmarkOverride === rhs.readingBookmarkOverride
             && lhs.composerMemory === rhs.composerMemory
             && lhs.decisionChatJump?.id == rhs.decisionChatJump?.id
@@ -900,7 +903,8 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                                 if let currentOffset {
                                     if canRecordReadingPosition, !readingViewport.preserveBookmarkUntilUserAction {
                                         readingBookmark.position.followsLatest = false
-                                        readingBookmark.position.capture(offset: currentOffset, frames: readingViewport.frames)
+                                        readingBookmark.position.capture(offset: currentOffset, frames: readingViewport.frames,
+                                                                         headerClearance: headerClearance)
                                     }
                                     if readingScrollPosition.edge == .bottom {
                                         readingScrollPosition.scrollTo(y: currentOffset)
@@ -1056,11 +1060,14 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                     completedNativeTop = false
                 }
                 // PRIMARY frame consumer: claim any pending layout frames synchronously in the same
-                // update as scroll geometry so frames and metrics form one coherent snapshot. Steady
-                // scroll/drag frames without a layout change pay only a single Bool flag check.
+                // update as scroll geometry so frames and metrics form one coherent snapshot.
                 let savedInFramesHandler: Bool
-                if frameSink.hasPendingCommit {
-                    savedInFramesHandler = handleReadingFramesUpdated(rows: rows, entries: entries, fromScrollGeometry: true)
+                // Rotation can change the bar inset in a separate pass from the row reflow.
+                let clearanceChanged = !followLatest && !readingViewport.isInteracting
+                    && readingBookmark.position.clearanceChange(to: headerClearance) != 0
+                if frameSink.hasPendingCommit || clearanceChanged {
+                    savedInFramesHandler = handleReadingFramesUpdated(rows: rows, entries: entries, fromScrollGeometry: true,
+                                                                      clearanceChanged: clearanceChanged)
                 } else {
                     savedInFramesHandler = false
                     syncReadingFrameObservers()
@@ -1173,14 +1180,15 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
     private func handleReadingFramesUpdated(
         rows: [CompanionTimelineRow],
         entries: [CompanionTimelineEntry],
-        fromScrollGeometry: Bool = false
+        fromScrollGeometry: Bool = false,
+        clearanceChanged: Bool = false
     ) -> Bool {
         AnnexTelemetry.shared.measurePerformance(.readingPreference, messageCount: conversation.items.count) {
             guard ownsReadingViewport else { return false }
             let previousFrames = readingViewport.frames
             let previousFrameContentHeight = readingViewport.frameContentHeight
             let commit = frameSink.commitPendingWithGeneration(to: readingViewport)
-            guard commit.claimed else { return false }
+            guard commit.claimed || clearanceChanged else { return false }
             let frames = readingViewport.frames
             syncReadingFrameObservers()
             guard !frames.isEmpty else { return false }
@@ -1217,11 +1225,11 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
             }
 
             let saved = readingBookmark.position
-            let savedEntryMoved: Bool = {
+            let anchorMoved: Bool = {
                 guard let entryID = saved.entryID,
                       let oldFrame = previousFrames[entryID],
                       let newFrame = frames[entryID] else { return false }
-                return abs(newFrame.lowerBound - oldFrame.lowerBound) >= 0.5
+                return saved.clearanceChange(to: headerClearance) != 0 || abs(newFrame.lowerBound - oldFrame.lowerBound) >= 0.5
             }()
 
             // Explicit in-flight scroll hold (Show earlier prepend, jump(to:), or multi-batch compensation).
@@ -1229,28 +1237,26 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                 // Prepend hold (`restoreOffset == nil`) requires a current-generation batch measured after
                 // `showEarlier`; an in-flight compensation (`restoreOffset != nil`) also folds in a
                 // second growth batch if the saved entry moved again so multi-batch movement adds up.
-                guard commit.isCurrentGeneration || (readingViewport.restoreOffset != nil && savedEntryMoved) else {
+                guard commit.isCurrentGeneration || (readingViewport.restoreOffset != nil && anchorMoved) else {
                     return false
                 }
                 if let entryID = saved.entryID, frames[entryID] == nil { return false }
-                let offset = saved.restoredOffset(frames: frames, rows: rows)
+                let offset = saved.restoredOffset(frames: frames, rows: rows, headerClearance: headerClearance)
                 if let metrics = readingViewport.metrics,
                    abs(metrics.contentHeight - (readingViewport.frameContentHeight ?? -1)) < 1,
                    abs(metrics.normalizedOffset - min(offset, metrics.maximumOffset)) <= 1 {
                     readingViewport.isRestoring = false
                     saveReadingPosition(metrics)
                     return true
-                } else {
+                } else if commit.claimed || readingViewport.restoreOffset != offset {
                     issueCompensationScroll(to: offset, deferOffGeometry: false)
                 }
                 return false
             }
 
-            // Normal paused state: compensate ONLY if the saved bookmark has an entry, that entry
-            // has a frame in BOTH the previous and new committed maps, its position moved (>= 0.5 pt),
-            // and the batch is current generation. Otherwise never scroll; recapture from the live
-            // offset once heights match.
-            guard commit.isCurrentGeneration && savedEntryMoved else {
+            // A clearance-only update uses the current frames. An actual frame batch
+            // must still belong to the current scroll generation.
+            guard (!commit.claimed || commit.isCurrentGeneration) && anchorMoved else {
                 if let metrics = readingViewport.metrics,
                    abs(metrics.contentHeight - (readingViewport.frameContentHeight ?? -1)) < 1 {
                     let contentHeightChanged = previousFrameContentHeight.map {
@@ -1264,7 +1270,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                 return false
             }
 
-            let offset = saved.restoredOffset(frames: frames, rows: rows)
+            let offset = saved.restoredOffset(frames: frames, rows: rows, headerClearance: headerClearance)
             if let metrics = readingViewport.metrics,
                abs(metrics.contentHeight - (readingViewport.frameContentHeight ?? -1)) < 1,
                abs(metrics.normalizedOffset - min(offset, metrics.maximumOffset)) <= 1 {
@@ -1657,9 +1663,10 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
         let current = readingBookmark.position
         var candidate = current
         candidate.followsLatest = followLatest
-        candidate.capture(offset: metrics.normalizedOffset, frames: readingViewport.frames)
+        candidate.capture(offset: metrics.normalizedOffset, frames: readingViewport.frames, headerClearance: headerClearance)
         return candidate.followsLatest != current.followsLatest
             || candidate.entryID != current.entryID
+            || candidate.headerClearance != current.headerClearance
             || abs(candidate.distanceFromEntry - current.distanceFromEntry) >= 0.5
             || abs(candidate.offset - current.offset) >= 0.5
     }
@@ -1669,7 +1676,7 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
               !readingViewport.isScrollingToTop,
               readingViewport.restoration == nil || readingViewport.restoration?.outcome != nil else { return }
         readingBookmark.position.followsLatest = followLatest
-        readingBookmark.position.capture(offset: metrics.normalizedOffset, frames: readingViewport.frames)
+        readingBookmark.position.capture(offset: metrics.normalizedOffset, frames: readingViewport.frames, headerClearance: headerClearance)
         #if DEBUG
         traceOpening(.saved, firstEntryID: nil)
         #endif
@@ -1710,7 +1717,8 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
             }
             let step = attempt.next(now: ProcessInfo.processInfo.systemUptime, revision: conversation.historyRevision,
                 followsLatest: followLatest, metrics: liveMetrics, frameContentHeight: readingViewport.frameContentHeight,
-                proposedOffset: hasEntry ? saved.restoredOffset(frames: readingViewport.frames, rows: store.timelineRows(for: target)) : nil,
+                proposedOffset: hasEntry ? saved.restoredOffset(frames: readingViewport.frames, rows: store.timelineRows(for: target),
+                                                               headerClearance: headerClearance) : nil,
                 entryLowerBound: saved.entryID.flatMap { readingViewport.frames[$0]?.lowerBound })
             readingViewport.restoration = attempt
             switch step {
