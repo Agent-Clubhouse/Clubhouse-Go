@@ -1073,15 +1073,18 @@ private struct CompanionConversationTranscript<Header: View>: View, Equatable {
                 }
                 guard canRecordReadingPosition, !readingViewport.preserveBookmarkUntilUserAction else { return }
                 if readingViewport.isScrollingToTop { return }
-                // Rotation can reflow the rows and resize the inset viewport in separate passes (growing
-                // or shrinking `contentSize.height` when the settled host re-measures at the new width).
-                // The default size-change anchor alone can retain the old tail's offset.
+                // Rotation can reflow the rows, resize the inset viewport and roll back the
+                // offset in separate passes, even after the first pin reached the new bottom.
+                let viewportChanged = old.containerSize != new.containerSize || old.contentInsets != new.contentInsets
                 if followLatest, !readingViewport.isInteracting, !readingViewport.gesture.hasStarted,
                    !readingViewport.isRestoring,
-                   old.containerSize != new.containerSize || old.contentInsets != new.contentInsets
-                       || (!metrics.isAtTrueBottom && !readingViewport.isScrollingToTop && !scrolledUp
-                           && abs(new.contentSize.height - old.contentSize.height) >= 0.5) {
+                   viewportChanged || metrics.needsBottomPin(after: Self.metrics(old), scrolledUp: scrolledUp) {
                     frameSink.advancePositionGeneration()
+                    // Latest uses the proxy and can leave a previous numeric target bound.
+                    // Let the edge track subsequent changes to the available height.
+                    if viewportChanged, readingScrollPosition.edge != .bottom {
+                        readingScrollPosition.scrollTo(edge: .bottom)
+                    }
                     proxy.scrollTo("latest", anchor: .bottom)
                     let expectedGeneration = frameSink.positionGeneration
                     Task { @MainActor in
