@@ -122,6 +122,128 @@ extension CompanionHomeFrozenActions {
 
 }
 
+/// Action callbacks owned by `CompanionHomeView`, held inside `CompanionHomeRenderBox`
+/// so `CompanionHomeContent` never stores `CompanionHomeView` or any `DynamicProperty`.
+struct CompanionHomeContentActions {
+    let desktopSelection: Binding<CompanionDesktopSelection>
+    let onPair: () -> Void
+    let onNewAgent: (CompanionProjectTarget, String?) -> Void
+    let onInteraction: () -> Void
+    let onToggleOfflineHost: (String) -> Void
+    let onDismissFinished: (CompanionFinishedRun) -> Void
+    let onClearFinished: ([CompanionProjectTarget]) -> Void
+    let onArrangeProjects: () -> Void
+    let onShowProjectInfo: (CompanionProjectTarget) -> Void
+    let onProjectAction: (CompanionProjectMachineAction, CompanionProjectEntry) -> Void
+    let onScrollPhaseChange: (ScrollPhase) -> Void
+    #if DEBUG
+    var hostedProjectMenu: ((CompanionLinkedProjectStateMenuItems) -> Void)? = nil
+    #endif
+}
+
+/// Pointer-identical render input box for `CompanionHomeContent` and `CompanionHomeFrozenInputs`.
+/// While a route is pushed over Home, `CompanionHomeRenderSession` returns the exact same reference
+/// on every parent pass so `@self` cannot change even if an ancestor rebuilds.
+@MainActor final class CompanionHomeRenderBox {
+    let store: CompanionStore
+    let preferences: CompanionPreferences
+    let isPreview: Bool
+    let isFrozen: Bool
+    let snapshot: CompanionHomeRenderSnapshot?
+    let values: CompanionHomeContentValues
+    let layout: CompanionHomeLayout
+    let desktopSelectionValue: CompanionDesktopSelection
+    let rowContext: CompanionAgentRowContext
+    let palette: CompanionPalette
+    let dynamicTypeSize: DynamicTypeSize
+    let reduceMotion: Bool
+    let projectSort: CompanionProjectSort
+    let idleExpanded: Bool
+    let expandedOfflineHosts: Set<String>
+    let observedConnectedAt: [String: Date]
+    let finishedActionError: String?
+    let frozenActions: CompanionHomeFrozenActions?
+    let liveTerminal: CompanionTerminalAction?
+    let contentActions: CompanionHomeContentActions
+
+    var renderHosts: [CompanionHost] { snapshot?.hosts ?? values.hosts }
+
+    init(store: CompanionStore,
+         preferences: CompanionPreferences,
+         isPreview: Bool,
+         isFrozen: Bool,
+         snapshot: CompanionHomeRenderSnapshot?,
+         values: CompanionHomeContentValues,
+         layout: CompanionHomeLayout,
+         desktopSelectionValue: CompanionDesktopSelection,
+         rowContext: CompanionAgentRowContext,
+         palette: CompanionPalette,
+         dynamicTypeSize: DynamicTypeSize,
+         reduceMotion: Bool,
+         projectSort: CompanionProjectSort,
+         idleExpanded: Bool,
+         expandedOfflineHosts: Set<String>,
+         observedConnectedAt: [String: Date],
+         finishedActionError: String?,
+         frozenActions: CompanionHomeFrozenActions?,
+         liveTerminal: CompanionTerminalAction?,
+         contentActions: CompanionHomeContentActions) {
+        self.store = store
+        self.preferences = preferences
+        self.isPreview = isPreview
+        self.isFrozen = isFrozen
+        self.snapshot = snapshot
+        self.values = values
+        self.layout = layout
+        self.desktopSelectionValue = desktopSelectionValue
+        self.rowContext = rowContext
+        self.palette = palette
+        self.dynamicTypeSize = dynamicTypeSize
+        self.reduceMotion = reduceMotion
+        self.projectSort = projectSort
+        self.idleExpanded = idleExpanded
+        self.expandedOfflineHosts = expandedOfflineHosts
+        self.observedConnectedAt = observedConnectedAt
+        self.finishedActionError = finishedActionError
+        self.frozenActions = frozenActions
+        self.liveTerminal = liveTerminal
+        self.contentActions = contentActions
+    }
+
+    nonisolated deinit {
+        // Captured bindings, closures, action handles, Store and Preferences retire inside a real MainActor Task (#551).
+        Task { @MainActor [store, preferences, frozenActions, liveTerminal, contentActions] in
+            withExtendedLifetime((store, preferences, frozenActions, liveTerminal, contentActions)) {}
+        }
+    }
+}
+
+/// Keeps the concrete view hierarchy identical before/during/after a push while freezing every
+/// closure-bearing root environment key using the single pointer-identical `CompanionHomeRenderBox`.
+struct CompanionHomeFrozenInputs: ViewModifier {
+    let box: CompanionHomeRenderBox
+
+    func body(content: Content) -> some View {
+        let snapshot = box.isFrozen ? box.snapshot : nil
+        let actions = box.isFrozen ? box.frozenActions : nil
+        #if DEBUG
+        let _ = snapshot.map { _ in CompanionHomeBuildProbe.frozenActions?(actions?.settings, actions?.wake, actions?.terminal) }
+        let _ = {
+            if let snapshot, let actions { CompanionHomeBuildProbe.frozenRowInputs?(snapshot, actions) }
+        }()
+        #endif
+        return content
+            .environment(\.companionAgentRowContext, box.rowContext)
+            .transformEnvironment(\.companionHelperLabels) { value in if let snapshot { value = snapshot.helperLabels } }
+            .transformEnvironment(\.companionPalette) { value in if let snapshot { value = snapshot.palette } }
+            .transformEnvironment(\.companionAgentSettings) { value in if snapshot != nil { value = actions?.settings } }
+            .transformEnvironment(\.companionAgentWake) { value in if snapshot != nil { value = actions?.wake } }
+            .transformEnvironment(\.companionTerminal) { value in if snapshot != nil { value = actions?.terminal } }
+            .transformEnvironment(\.companionOpenAgent) { value in if let actions, snapshot != nil { value = actions.openAgent } }
+            .transformEnvironment(\.companionOpenReview) { value in if snapshot != nil { value = actions?.openReview } }
+    }
+}
+
 /// The modifier's concrete hierarchy is identical before/during/after a push: the List never changes branches.
 /// Transforming an environment key replaces incoming Root closure churn with the SAME captured action values.
 struct CompanionHomeRowInputs: ViewModifier {
@@ -159,27 +281,41 @@ struct CompanionHomeRowInputs: ViewModifier {
     }
 }
 
-/// SwiftUI creates this storage lazily once. Mutating these non-published display values during
-/// the owner's construction cannot schedule another body pass. Captured execution handles can
-/// retain Root's UI State, so a real MainActor task owns their final release.
+/// SwiftUI creates this storage lazily once. Mutating this non-published box during the owner's
+/// construction cannot schedule another body pass. Holds a single pointer-identical
+/// `CompanionHomeRenderBox` while pushed and clears it on pop/tab exit. Captured execution handles
+/// can retain Root's UI State, so a real MainActor task owns their final release.
 @MainActor final class CompanionHomeRenderSession: ObservableObject {
-    private(set) var snapshot: CompanionHomeRenderSnapshot?
-    private(set) var actions: CompanionHomeFrozenActions?
+    private(set) var frozenBox: CompanionHomeRenderBox? = nil
+
+    var snapshot: CompanionHomeRenderSnapshot? { frozenBox?.snapshot }
+    var actions: CompanionHomeFrozenActions? { frozenBox?.frozenActions }
 
     nonisolated deinit {
-        // Root/UI State captured by these handles must be released inside a real Swift
+        // Root/UI State captured by the frozen render box must be released inside a real Swift
         // task. The isolated-deinit runtime itself aborts during SwiftUI teardown (#551).
-        Task { @MainActor [actions, snapshot] in
-            withExtendedLifetime((actions, snapshot)) {}
+        Task { @MainActor [frozenBox] in
+            withExtendedLifetime(frozenBox) {}
         }
     }
 
     func prepare(visible: Bool, pushed: Bool,
-                 capture: () -> (CompanionHomeRenderSnapshot, CompanionHomeFrozenActions)) {
-        guard visible && pushed else { snapshot = nil; actions = nil; return }
-        guard snapshot == nil else { return }
-        let (snapshot, actions) = capture()
-        self.actions = actions
-        self.snapshot = snapshot
+                 store: CompanionStore,
+                 preferences: CompanionPreferences,
+                 capture: () -> CompanionHomeRenderBox) {
+        guard visible && pushed else { frozenBox = nil; return }
+        if let existing = frozenBox, existing.store === store, existing.preferences === preferences {
+            return
+        }
+        frozenBox = capture()
+    }
+
+    func boxForCurrentPass(store: CompanionStore,
+                           preferences: CompanionPreferences,
+                           makeLive: () -> CompanionHomeRenderBox) -> CompanionHomeRenderBox {
+        if let frozenBox, frozenBox.store === store, frozenBox.preferences === preferences {
+            return frozenBox
+        }
+        return makeLive()
     }
 }

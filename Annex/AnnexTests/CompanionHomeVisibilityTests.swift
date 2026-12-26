@@ -450,6 +450,131 @@ import ClubhouseTransport
         XCTAssertGreaterThan(fixture.counts[.rowMenuNative, default: 0], 0)
     }
 
+    func testRenderSessionReusesPointerIdenticalFrozenBoxAndInvalidatesOnScopeOrPop() async throws {
+        let suiteA = "home-render-box-a-\(UUID().uuidString)"
+        let suiteB = "home-render-box-b-\(UUID().uuidString)"
+        let defaultsA = try XCTUnwrap(UserDefaults(suiteName: suiteA))
+        let defaultsB = try XCTUnwrap(UserDefaults(suiteName: suiteB))
+        defer {
+            defaultsA.removePersistentDomain(forName: suiteA)
+            defaultsB.removePersistentDomain(forName: suiteB)
+        }
+        let storeA = CompanionStore(service: HomeVisibilityService())
+        let storeB = CompanionStore(service: HomeVisibilityService())
+        defer { storeA.shutdown(); storeB.shutdown() }
+        let prefsA = CompanionPreferences(defaults: defaultsA, systemDeviceName: "Box test A")
+        let prefsB = CompanionPreferences(defaults: defaultsB, systemDeviceName: "Box test B")
+
+        func makeBox(store: CompanionStore, preferences: CompanionPreferences, frozen: Bool) -> CompanionHomeRenderBox {
+            let layout = CompanionHomeLayout(projects: [], idle: [])
+            let catalog = CompanionProjectCatalog()
+            let palette = CompanionPalette(theme: .clubhouse, dark: true)
+            let values = CompanionHomeContentValues(hosts: [], catalog: catalog, attention: [],
+                finished: [:], finishedError: nil, states: [:], linkedStates: [:], projectActivity: [:])
+            let snapshot: CompanionHomeRenderSnapshot? = frozen ? CompanionHomeRenderSnapshot(
+                hosts: [], palette: palette, helperLabels: [:],
+                catalog: catalog, layout: layout, attention: [], rowContext: .init(),
+                finished: [:], finishedError: nil, states: [:], linkedStates: [:], projectActivity: [:],
+                dispatcherActivity: [:], agents: [], settings: [], wake: [:], terminal: [:], wakeProjects: []
+            ) : nil
+            let actions = CompanionHomeContentActions(
+                desktopSelection: .constant(.all),
+                onPair: {}, onNewAgent: { _, _ in }, onInteraction: {},
+                onToggleOfflineHost: { _ in }, onDismissFinished: { _ in }, onClearFinished: { _ in },
+                onArrangeProjects: {}, onShowProjectInfo: { _ in }, onProjectAction: { _, _ in },
+                onScrollPhaseChange: { _ in }
+            )
+            return CompanionHomeRenderBox(
+                store: store, preferences: preferences, isPreview: false, isFrozen: frozen,
+                snapshot: snapshot, values: values, layout: layout, desktopSelectionValue: .all,
+                rowContext: .init(), palette: palette,
+                dynamicTypeSize: .large, reduceMotion: false, projectSort: .recent, idleExpanded: false,
+                expandedOfflineHosts: [], observedConnectedAt: [:], finishedActionError: nil,
+                frozenActions: frozen ? .init(settings: nil, wake: nil, terminal: nil) : nil,
+                liveTerminal: nil, contentActions: actions
+            )
+        }
+
+        weak var weakSession: CompanionHomeRenderSession?
+        weak var weakFrozen: CompanionHomeRenderBox?
+        do {
+            let session = CompanionHomeRenderSession()
+            weakSession = session
+            var captures = 0
+            var liveBuilds = 0
+            for _ in 0..<4 {
+                session.prepare(visible: true, pushed: true, store: storeA, preferences: prefsA) {
+                    captures += 1
+                    return makeBox(store: storeA, preferences: prefsA, frozen: true)
+                }
+            }
+            XCTAssertEqual(captures, 1, "Repeated pushed parent passes must reuse one frozen box")
+            let first = session.boxForCurrentPass(store: storeA, preferences: prefsA) {
+                liveBuilds += 1
+                return makeBox(store: storeA, preferences: prefsA, frozen: false)
+            }
+            let second = session.boxForCurrentPass(store: storeA, preferences: prefsA) {
+                liveBuilds += 1
+                return makeBox(store: storeA, preferences: prefsA, frozen: false)
+            }
+            XCTAssertTrue(first === second, "SwiftUI bitwise identity requires the exact same frozen box pointer")
+            XCTAssertTrue(first.isFrozen)
+            XCTAssertEqual(liveBuilds, 0, "Frozen pass must not rebuild live Home inputs")
+            weakFrozen = first
+
+            // Changing Store or Preferences while pushed invalidates and re-captures once.
+            session.prepare(visible: true, pushed: true, store: storeB, preferences: prefsA) {
+                captures += 1
+                return makeBox(store: storeB, preferences: prefsA, frozen: true)
+            }
+            XCTAssertEqual(captures, 2)
+            let reboundStore = session.boxForCurrentPass(store: storeB, preferences: prefsA) {
+                liveBuilds += 1
+                return makeBox(store: storeB, preferences: prefsA, frozen: false)
+            }
+            XCTAssertFalse(reboundStore === first)
+
+            session.prepare(visible: true, pushed: true, store: storeB, preferences: prefsB) {
+                captures += 1
+                return makeBox(store: storeB, preferences: prefsB, frozen: true)
+            }
+            XCTAssertEqual(captures, 3)
+
+            // Popping clears the frozen box and resumes live construction immediately.
+            session.prepare(visible: true, pushed: false, store: storeB, preferences: prefsB) {
+                captures += 1
+                return makeBox(store: storeB, preferences: prefsB, frozen: true)
+            }
+            XCTAssertNil(session.frozenBox)
+            let thawed = session.boxForCurrentPass(store: storeB, preferences: prefsB) {
+                liveBuilds += 1
+                return makeBox(store: storeB, preferences: prefsB, frozen: false)
+            }
+            XCTAssertFalse(thawed.isFrozen)
+            XCTAssertEqual(liveBuilds, 1)
+
+            // Re-freezing then hiding Home clears the frozen box too.
+            session.prepare(visible: true, pushed: true, store: storeB, preferences: prefsB) {
+                captures += 1
+                return makeBox(store: storeB, preferences: prefsB, frozen: true)
+            }
+            XCTAssertNotNil(session.frozenBox)
+            session.prepare(visible: false, pushed: true, store: storeB, preferences: prefsB) {
+                captures += 1
+                return makeBox(store: storeB, preferences: prefsB, frozen: true)
+            }
+            XCTAssertNil(session.frozenBox)
+        }
+
+        // Drain the MainActor deinit tasks and confirm both session and box release cleanly.
+        for _ in 0..<10 where weakSession != nil || weakFrozen != nil {
+            await Task.yield()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNil(weakSession)
+        XCTAssertNil(weakFrozen)
+    }
+
     @MainActor private final class Fixture {
         let service: HomeVisibilityService
         let store: CompanionStore
