@@ -120,4 +120,63 @@ import Testing
         #expect(availability.emptyDetail.contains("may be missing"))
         #expect(availability.emptySystemImage == "wifi.slash")
     }
+
+    @Test func coldStartTier1ShowsQuietUpdatingSummaryUntilCatalogCompletes() {
+        var tier1Empty = host("a", .connected, status: .idle)
+        tier1Empty.hasLoadedCatalog = false
+        tier1Empty.freshensQuietly = true
+        #expect(tier1Empty.showsCurrentWork && !tier1Empty.isFreshening)
+        let emptyAvailability = CompanionAttentionAvailability(hosts: [tier1Empty])
+        #expect(emptyAvailability.connectionSummary == CompanionHomeSummary.fresheningLabel)
+        #expect(CompanionAttentionAvailability.connectionSummary(in: [tier1Empty]) == "Updating…")
+        #expect(emptyAvailability.emptyTitle == "No requests to show")
+        #expect(!CompanionConnectionNotice(hosts: [tier1Empty]).isVisible)
+        #expect(CompanionAttentionAvailability.subtitleText(requestCount: 0, connectionSummary: emptyAvailability.connectionSummary) == "0 requests · Updating…")
+        #expect(CompanionAttentionAvailability.subtitleText(requestCount: 0, connectionSummary: emptyAvailability.connectionSummary, isAccessibilitySize: true) == "0 requests")
+
+        var tier1NonEmpty = host("a", .connected, status: .approval)
+        tier1NonEmpty.hasLoadedCatalog = false
+        tier1NonEmpty.freshensQuietly = true
+        let activeStore = store([tier1NonEmpty])
+        #expect(activeStore.attentionItems(now: now).count == 1)
+        let nonEmptySummary = CompanionAttentionAvailability.connectionSummary(in: [tier1NonEmpty])
+        #expect(nonEmptySummary == "Updating…")
+        #expect(!CompanionConnectionNotice(hosts: [tier1NonEmpty]).isVisible)
+        #expect(CompanionAttentionAvailability.subtitleText(requestCount: 1, connectionSummary: nonEmptySummary) == "1 request · Updating…")
+        #expect(CompanionAttentionAvailability.subtitleText(requestCount: 1, connectionSummary: nonEmptySummary, isAccessibilitySize: true) == "1 request")
+
+        tier1NonEmpty.hasLoadedCatalog = true
+        #expect(CompanionAttentionAvailability(hosts: [tier1NonEmpty]).connectionSummary == nil)
+        #expect(CompanionAttentionAvailability.subtitleText(requestCount: 1, connectionSummary: nil) == "1 request")
+    }
+
+    @Test func connectionSummaryCoversFresheningMultiHostUnavailableAndEmpty() {
+        #expect(CompanionAttentionAvailability(hosts: []).connectionSummary == nil)
+
+        for connection in [CompanionConnection.connecting, .reconnecting, .synchronizing] {
+            var warm = host("a", connection, status: .approval)
+            warm.freshensQuietly = true
+            warm.hasLoadedCatalog = true
+            #expect(warm.isFreshening)
+            #expect(CompanionAttentionAvailability(hosts: [warm]).connectionSummary == "Updating…")
+        }
+
+        let complete = host("a", .connected, status: .idle)
+        var awaitingTier2 = host("b", .connected, status: .idle)
+        awaitingTier2.hasLoadedCatalog = false
+        #expect(CompanionAttentionAvailability(hosts: [complete, awaitingTier2]).connectionSummary == "Updating…")
+        awaitingTier2.hasLoadedCatalog = true
+        #expect(CompanionAttentionAvailability(hosts: [complete, awaitingTier2]).connectionSummary == nil)
+
+        var partialOnline = host("a", .connected, status: .approval)
+        partialOnline.hasLoadedCatalog = false
+        let offline = host("b", .offline, status: .idle)
+        #expect(CompanionAttentionAvailability(hosts: [partialOnline, offline]).connectionSummary == "Mac b offline")
+
+        let connecting = host("b", .connecting, status: .idle)
+        #expect(CompanionAttentionAvailability(hosts: [complete, connecting]).connectionSummary == "Mac b connecting")
+
+        let secondOffline = host("c", .failed("Lost connection"), status: .idle)
+        #expect(CompanionAttentionAvailability(hosts: [partialOnline, offline, secondOffline]).connectionSummary == "2 computers not connected")
+    }
 }

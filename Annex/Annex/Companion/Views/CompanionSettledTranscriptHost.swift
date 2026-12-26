@@ -450,14 +450,36 @@ struct CompanionTranscriptRootLayout: Layout {
     weak var controller: CompanionSettledHostViewController? = nil
 
     func acceptsLayoutWidth(_ width: CGFloat) -> Bool {
-        guard width > 0 else { return false }
-        guard let controller, controller.expectedLayoutWidth > 0 else { return true }
-        return abs(width - controller.expectedLayoutWidth) < 0.5
+        width > 0 && width < .greatestFiniteMagnitude && width == controller?.expectedLayoutWidth
     }
 
     func noteMeasuredHeight(_ height: CGFloat) {
         controller?.noteChildLayoutHeightChanged(height)
     }
+}
+
+extension CompanionTranscriptSectionCache.RowSnapshot {
+    @MainActor var settledHeightKey: CompanionSettledRowHeightKey? {
+        CompanionSettledRowHeightKey(id: id, revision: revision, entry: entry,
+                                     hasNoContentReferences: scopeMetadata?.contentIDs.isEmpty == true)
+    }
+}
+
+private nonisolated struct CompanionSettledHeightKeyValue: LayoutValueKey {
+    static let defaultValue: CompanionSettledRowHeightKey? = nil
+}
+
+/// Row revisions are unique only within a section cache. Text and timestamp metrics also
+/// depend on the child host's environment, which can change without a new section revision.
+nonisolated struct CompanionSettledTextTraits: Equatable {
+    let section: ObjectIdentifier
+    let dynamicTypeSize: DynamicTypeSize
+    let legibilityWeight: LegibilityWeight?
+    let layoutDirection: LayoutDirection
+    let displayScale: CGFloat
+    let locale: Locale
+    let calendar: Calendar
+    let timeZone: TimeZone
 }
 
 /// Vertical stack for settled rows inside the child `UIHostingController`. Computes exact row frames for
@@ -467,24 +489,49 @@ struct CompanionSettledVStackLayout: Layout {
     let heightObserver: CompanionSettledHostHeightObserver
     /// Only read by SwiftUI: a new value makes it lay the stack out again.
     let settledRevision: UInt64
+    let traits: CompanionSettledTextTraits
 
-    func makeCache(subviews: Subviews) -> CompanionStackMeasure { .init() }
-    func updateCache(_ cache: inout CompanionStackMeasure, subviews: Subviews) { cache.invalidate() }
+    typealias Cache = CompanionSettledRowHeightCache<CompanionSettledTextTraits>
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout CompanionStackMeasure) -> CGSize {
-        cache.measure(subviews, proposal: proposal)
+    func makeCache(subviews: Subviews) -> Cache { .init() }
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        // Preserve the previous constrained pass through promotion. Every lookup checks the
+        // current subview's opt-in key, width and traits, including on placement-only passes.
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout CompanionStackMeasure) {
-        let (frames, height) = cache.placeRows(subviews, in: bounds)
-        // One placement for each measurement; never reuse stale sizes in later passes.
-        cache.invalidate()
+    private var expectedWidth: CGFloat {
+        // A background sizing query cannot verify the UIKit constraint.
+        guard Thread.isMainThread else { return 0 }
+        return MainActor.assumeIsolated { heightObserver.controller?.expectedLayoutWidth ?? 0 }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil }
+        let childProposal = ProposedViewSize(width: width, height: nil)
+        return cache.layout(subviews, width: width, expectedWidth: expectedWidth, traits: traits,
+                            key: { $0[CompanionSettledHeightKeyValue.self] },
+                            measure: { $0.sizeThatFits(childProposal) })
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        let childProposal = ProposedViewSize(width: bounds.width, height: nil)
+        var frames: [String: ClosedRange<Double>] = [:]
+        frames.reserveCapacity(subviews.count)
+        let size = cache.layout(
+            subviews, width: bounds.width, expectedWidth: proposal.width == bounds.width ? expectedWidth : 0,
+            traits: traits, key: { $0[CompanionSettledHeightKeyValue.self] },
+            measure: { $0.sizeThatFits(childProposal) }
+        ) { row, top, height in
+            for id in row[CompanionEntryFrameIDsKey.self] { frames[id] = Double(top)...Double(top + height) }
+            row.place(at: CGPoint(x: bounds.minX, y: bounds.minY + top), anchor: .topLeading,
+                      proposal: ProposedViewSize(width: bounds.width, height: height))
+        }
         MainActor.assumeIsolated {
             // Ignore unconstrained-width intrinsic-sizing probes from `UIHostingController` so they
             // never overwrite width-constrained settled row frames or cached height with single-line metrics.
-            guard heightObserver.acceptsLayoutWidth(bounds.width) else { return }
+            guard proposal.width == bounds.width, heightObserver.acceptsLayoutWidth(bounds.width) else { return }
             sink.updateSettled(localFrames: frames)
-            heightObserver.noteMeasuredHeight(height)
+            heightObserver.noteMeasuredHeight(size.height)
         }
     }
 }
@@ -659,6 +706,13 @@ extension View {
 }
 
 private struct CompanionSettledRowsList: View, Equatable {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.legibilityWeight) private var legibilityWeight
+    @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.locale) private var locale
+    @Environment(\.calendar) private var calendar
+    @Environment(\.timeZone) private var timeZone
     let input: CompanionSettledHostInput
     let heightObserver: CompanionSettledHostHeightObserver
 
@@ -679,7 +733,11 @@ private struct CompanionSettledRowsList: View, Equatable {
         CompanionSettledVStackLayout(
             sink: input.frameSink,
             heightObserver: heightObserver,
-            settledRevision: input.revision
+            settledRevision: input.revision,
+            traits: CompanionSettledTextTraits(
+                section: ObjectIdentifier(cache), dynamicTypeSize: dynamicTypeSize, legibilityWeight: legibilityWeight,
+                layoutDirection: layoutDirection, displayScale: displayScale, locale: locale, calendar: calendar, timeZone: timeZone
+            )
         ) {
             ForEach(cache.rowOrder, id: \.self) { id in
                 if let row = cache.rowSnapshots[id] {
@@ -695,6 +753,7 @@ private struct CompanionSettledRowsList: View, Equatable {
                     .modifier(CompanionFarRowDrawing())
                     .environment(\.companionEntryViewportVisibility, input.refs.viewportVisibility.token(for: id))
                     .layoutValue(key: CompanionEntryFrameIDsKey.self, value: row.entry.frameIDs)
+                    .layoutValue(key: CompanionSettledHeightKeyValue.self, value: row.settledHeightKey)
                     #if DEBUG
                     .background {
                         if CompanionSettledEnvironmentProbe.onSettledRow != nil, id == cache.rowOrder.first {
@@ -896,7 +955,7 @@ enum CompanionSettledAccessibilityFocus: Equatable, Sendable {
         super.viewDidLayoutSubviews()
         guard let hosting = hostingController else { return }
         if view.bounds.width > 0 {
-            if let cached = cachedMeasuredSize, abs(cached.width - view.bounds.width) >= 0.5 {
+            if let cached = cachedMeasuredSize, cached.width != view.bounds.width {
                 cachedMeasuredSize = nil
                 needsRemeasure = true
             }
@@ -951,9 +1010,10 @@ enum CompanionSettledAccessibilityFocus: Equatable, Sendable {
     }
 
     func measureSize(forWidth width: CGFloat) -> CGSize {
+        guard width > 0, width < .greatestFiniteMagnitude else { return .zero }
         let clamped = max(1, width)
         activeLayoutWidth = clamped
-        if !needsRemeasure, let cached = cachedMeasuredSize, abs(cached.width - clamped) < 0.5 {
+        if !needsRemeasure, let cached = cachedMeasuredSize, cached.width == clamped {
             return CGSize(width: clamped, height: cached.height)
         }
         guard let hosting = hostingController else {
@@ -1382,7 +1442,7 @@ private struct CompanionSettledHostRepresentable: UIViewControllerRepresentable 
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiViewController: CompanionSettledHostViewController, context: Context) -> CGSize? {
-        guard let width = proposal.width, width > 0 else { return nil }
+        guard let width = proposal.width, width > 0, width < .greatestFiniteMagnitude else { return nil }
         return uiViewController.measureSize(forWidth: width)
     }
 

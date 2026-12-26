@@ -182,33 +182,28 @@ extension CompanionActionRun.Step {
         }
     }
 
+    private nonisolated static let kindLabels = [
+        "wake": "Wake agent", "message": "Message agent", "quick": "Quick agent", "sleep": "Sleep agent",
+        "notify": "Notify", "group_post": "Post to board", "group_tap": "Tap member"
+    ]
+
     nonisolated init(json: AnnexJSON) {
-        let label = switch json["kind"]?.string {
-        case "wake": "Wake agent"
-        case "message": "Message agent"
-        case "quick": "Quick agent"
-        case "sleep": "Sleep agent"
-        case "notify": "Notify"
-        case "group_post": "Post to board"
-        case "group_tap": "Tap member"
-        case let kind: CompanionRemoteCopy.label(forUnknown: kind ?? "")
-        }
+        let kind = json["kind"]?.string
+        let label = kind.flatMap { Self.kindLabels[$0] } ?? CompanionRemoteCopy.label(forUnknown: kind ?? "")
         self.init(label: label, outcome: CompanionActionOutcome(json["outcome"]?.string), detail: text(json["detail"]),
                   delivery: text(json["delivery"]).map(CompanionRemoteCopy.label(forUnknown:)))
     }
 }
 
 extension CompanionActionRun {
+    private nonisolated static let triggerLabels = [
+        "schedule": "Schedule", "once": "One time", "event": "Event", "catch_up": "Missed schedule time", "manual": "Run now"
+    ]
+
     nonisolated init?(json: AnnexJSON) {
         guard let id = text(json["id"]) else { return nil }
-        let trigger = switch json["trigger"]?["kind"]?.string {
-        case "schedule": "Schedule"
-        case "once": "One time"
-        case "event": "Event"
-        case "catch_up": "Missed schedule time"
-        case "manual": "Run now"
-        case let kind: CompanionRemoteCopy.label(forUnknown: kind ?? "")
-        }
+        let kind = json["trigger"]?["kind"]?.string
+        let trigger = kind.flatMap { Self.triggerLabels[$0] } ?? CompanionRemoteCopy.label(forUnknown: kind ?? "")
         self.init(id: id, outcome: CompanionActionOutcome(json["outcome"]?.string), trigger: trigger,
                   triggerDetail: text(json["trigger"]?["detail"]),
                   startedAt: date(json["startedAt"]), endedAt: date(json["endedAt"]),
@@ -248,12 +243,8 @@ extension CompanionProjectImport {
 extension CompanionProjectImport.AgentCreation {
     nonisolated init?(json: AnnexJSON) {
         guard case .object = json else { return nil }
-        let phase: Phase = switch json["phase"]?.string {
-        case "reserved": .reserved
-        case "completed": .completed
-        case "failed": .failed
-        case let raw: .unknown(raw ?? "")
-        }
+        let raw = json["phase"]?.string
+        let phase: Phase = switch raw { case "reserved": .reserved; case "completed": .completed; case "failed": .failed; default: .unknown(raw ?? "") }
         self.init(phase: phase, agentID: text(json["agentId"]), receiptUnsaved: json["receiptSaved"]?.boolOrNil == false)
     }
 }
@@ -261,11 +252,8 @@ extension CompanionProjectImport.AgentCreation {
 extension CompanionProjectImport.Retirement {
     nonisolated init?(json: AnnexJSON) {
         guard case .object = json else { return nil }
-        let phase: Phase = switch json["phase"]?.string {
-        case "pending": .pending
-        case "completed": .completed
-        case let raw: .unknown(raw ?? "")
-        }
+        let raw = json["phase"]?.string
+        let phase: Phase = switch raw { case "pending": .pending; case "completed": .completed; default: .unknown(raw ?? "") }
         self.init(phase: phase, reviewedAt: date(json["reviewedAt"]))
     }
 }
@@ -273,16 +261,20 @@ extension CompanionProjectImport.Retirement {
 /// GET only. Nothing here can change an action or an import: each call is one `read` and never a command.
 extension AnnexTransporting {
     nonisolated func readActionsCatalog() async throws -> CompanionHostRead<CompanionActionsCatalog> {
-        try await hostRead(.actionsCatalog, older: CompanionRemoteCopy.actionsUnavailable, notShared: CompanionRemoteCopy.actionsNotShared,
-                           failed: "This computer couldn't read its Actions. Try again.") { .available(try CompanionActionsCatalog(json: $0)) }
+        try await readActions(.actionsCatalog, failed: "This computer couldn't read its Actions. Try again.", decode: CompanionActionsCatalog.init(json:))
     }
     nonisolated func readActionHistory(actionID: String) async throws -> CompanionHostRead<CompanionActionHistory> {
-        try await hostRead(.actionHistory(actionID: actionID), older: CompanionRemoteCopy.actionsUnavailable, notShared: CompanionRemoteCopy.actionsNotShared,
-                           failed: "This computer couldn't read this action's history. Try again.") { .available(try CompanionActionHistory(json: $0)) }
+        try await readActions(.actionHistory(actionID: actionID), failed: "This computer couldn't read this action's history. Try again.", decode: CompanionActionHistory.init(json:))
     }
     nonisolated func readProjectImports() async throws -> CompanionHostRead<[CompanionProjectImport]> {
         try await hostRead(.projectImports, older: CompanionRemoteCopy.importsUnavailable, notShared: CompanionRemoteCopy.importsNotShared,
                            failed: "This computer couldn't read its repository imports. Try again.", decode: CompanionProjectImport.read(json:))
+    }
+
+    private nonisolated func readActions<Value>(_ route: AnnexReadRoute, failed: String, decode: (AnnexJSON) throws -> Value) async throws -> CompanionHostRead<Value> {
+        try await hostRead(route, older: CompanionRemoteCopy.actionsUnavailable, notShared: CompanionRemoteCopy.actionsNotShared, failed: failed) {
+            .available(try decode($0))
+        }
     }
 
     private nonisolated func hostRead<Value>(_ route: AnnexReadRoute, older: String, notShared: String, failed: String,

@@ -40,13 +40,12 @@ struct CompanionRGB: Hashable, Codable, Sendable {
     }
 
     /// Distance between the strongest and weakest channel: how far the color is from grey.
-    var chroma: Double { max(red, max(green, blue)) - min(red, min(green, blue)) }
+    var chroma: Double { max(red, green, blue) - min(red, green, blue) }
 
     /// HSL saturation distinguishes a colored pastel from a fitted grey or olive tone.
     var saturation: Double {
-        let maximum = max(red, max(green, blue)), minimum = min(red, min(green, blue))
-        guard maximum != minimum else { return 0 }
-        return (maximum - minimum) / (1 - abs(maximum + minimum - 1))
+        let spread = chroma
+        return spread == 0 ? 0 : spread / (1 - abs(max(red, green, blue) + min(red, green, blue) - 1))
     }
 
     /// Fits toward the better-contrast endpoint, using the smallest mix in that direction.
@@ -55,14 +54,17 @@ struct CompanionRGB: Hashable, Codable, Sendable {
         guard contrast(with: background) < ratio else { return self }
         let target: CompanionRGB = Self.white.contrast(with: background) >= Self.black.contrast(with: background) ? .white : .black
         guard target.contrast(with: background) >= ratio else { return target }
-        var lower = 0.0, upper = 1.0
-        for _ in 0..<24 {
-            let amount = (lower + upper) / 2
-            if mixed(with: target, amount: amount).contrast(with: background) >= ratio { upper = amount }
-            else { lower = amount }
-        }
-        return mixed(with: target, amount: upper)
+        return mixed(with: target, amount: bisect { mixed(with: target, amount: $0).contrast(with: background) >= ratio }.upper)
     }
+}
+
+nonisolated private func bisect(upper: Double = 1, _ holds: (Double) -> Bool) -> (lower: Double, upper: Double) {
+    var lower = 0.0, upper = upper
+    for _ in 0..<24 {
+        let mid = (lower + upper) / 2
+        if holds(mid) { upper = mid } else { lower = mid }
+    }
+    return (lower, upper)
 }
 
 /// A desktop theme as Clubhouse defines it. Only the colors the phone uses are kept.
@@ -218,13 +220,7 @@ extension CompanionPalette {
         func readable(_ opacity: Double) -> Bool {
             colors.allSatisfy { label.contrast(with: background.mixed(with: $0, amount: opacity)) >= 7 }
         }
-        if readable(ceiling) { return ceiling }
-        var lower = 0.0, upper = ceiling
-        for _ in 0..<24 {
-            let amount = (lower + upper) / 2
-            if readable(amount) { lower = amount } else { upper = amount }
-        }
-        return lower
+        return readable(ceiling) ? ceiling : bisect(upper: ceiling) { !readable($0) }.lower
     }
 
     /// Below 35% HSL saturation, fitted status colors can read as grey or olive on the opposite appearance.

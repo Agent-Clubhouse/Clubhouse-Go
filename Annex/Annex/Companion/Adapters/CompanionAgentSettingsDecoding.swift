@@ -15,7 +15,7 @@ extension CompanionAgentOptions {
                 guard let id = model["id"]?.string else { return nil }
                 return .init(id: id, label: model["label"]?.string ?? id, contextWindow: .init(creationJSON: model["contextWindow"]))
             }
-            let levels = value["accessLevels"].arrayValue.compactMap { $0.string.flatMap(CompanionPermissionLevel.init(rawValue:)) }
+            let levels = value["accessLevels"].arrayValue.compactMap { $0.raw(CompanionPermissionLevel.self) }
             return .init(id: id, displayName: CompanionProviderIdentity.label(id, reported: value["displayName"]?.string), shortName: CompanionProviderIdentity.label(id, reported: value["shortName"]?.string, short: true),
                          badge: value["badge"]?.string, available: value["available"]?.boolOrNil ?? true,
                          unavailableReason: value["unavailableReason"]?.string, permissions: value["permissions"].boolValue,
@@ -42,8 +42,7 @@ extension CompanionCreateOptions {
                       let description = row["description"]?.string, let builtin = row["builtin"]?.boolOrNil else { return nil }
                 return .init(id: id, name: name, description: description, builtin: builtin,
                              orchestrator: row["orchestrator"]?.string, model: row["model"]?.string,
-                             access: row["access"]?.string.flatMap(CompanionPermissionLevel.init(rawValue:)),
-                             contextWindow: row["contextWindow"]?.string)
+                             access: row["access"]?.raw(), contextWindow: row["contextWindow"]?.string)
             }
             managed = .init(defaultOn: defaultOn, templates: templates)
         }
@@ -62,8 +61,8 @@ extension CompanionCreateOptions {
         defaultColor = defaults?["color"]?.string ?? options.colors.first?.id ?? "indigo"
         defaultModel = defaults?["model"]?.string ?? "default"
         defaultUseWorktree = defaults?["useWorktree"]?.boolOrNil ?? isGitRepo
-        defaultAccess = defaults?["access"]?.string.flatMap(CompanionPermissionLevel.init(rawValue:))
-        quickSpawnContractVersion = json["quickSpawn"]?["contractVersion"]?.integer.flatMap(Int.init(exactly:))
+        defaultAccess = defaults?["access"]?.raw()
+        quickSpawnContractVersion = json["quickSpawn"]?["contractVersion"]?.exactInt
     }
 }
 
@@ -71,36 +70,36 @@ extension CompanionAgentSettings {
     /// A settings read, or an `agent.update` result (which has no `options`; see `keepingOptions(of:)`).
     init(json: AnnexJSON) throws {
         guard let settings = json["settings"], let name = settings["name"]?["value"]?.string else { throw AnnexTransportError.malformedResponse }
-        func editable(_ key: String) -> CompanionSettingEditable {
-            settings[key]?["editable"]?.string.flatMap(CompanionSettingEditable.init(rawValue:)) ?? .never
+        func setting<T: Sendable & Equatable>(_ key: String, _ value: T) -> CompanionSetting<T> {
+            .init(value: value, editable: settings[key]?["editable"]?.raw() ?? .never)
         }
         func string(_ key: String) -> String? { settings[key]?["value"]?.string }
         state = json["state"]?.string ?? "sleeping"
         sleeping = json["sleeping"].boolValue
-        self.name = .init(value: name, editable: editable("name"))
-        color = .init(value: string("color") ?? "indigo", editable: editable("color"))
-        emoji = .init(value: string("emoji"), editable: editable("emoji"))
+        self.name = setting("name", name)
+        color = setting("color", string("color") ?? "indigo")
+        emoji = setting("emoji", string("emoji"))
         hasImageIcon = settings["hasImageIcon"].boolValue
-        orchestrator = .init(value: string("orchestrator"), editable: editable("orchestrator"))
+        orchestrator = setting("orchestrator", string("orchestrator"))
         resolvedOrchestrator = settings["orchestrator"]?["resolved"]?.string ?? string("orchestrator") ?? ""
         changeStartsNewSession = settings["orchestrator"]?["changeStartsNewSession"]?.boolOrNil ?? false
-        model = .init(value: string("model") ?? "default", editable: editable("model"))
+        model = setting("model", string("model") ?? "default")
         contextWindow = CompanionContextWindow(json: settings["contextWindow"])
         contextWindowReset = CompanionContextWindowReset(json: json["contextWindowReset"])
         executionPolicy = CompanionExecutionPolicy(json: json)
-        runtime = .init(value: string("runtime") ?? "default", editable: editable("runtime"))
+        runtime = setting("runtime", string("runtime") ?? "default")
         resolvedRuntime = settings["runtime"]?["resolved"]?.string ?? "chat"
         if let saved = settings["access"] {
-            guard let value = saved["value"]?.string.flatMap(CompanionPermissionLevel.init(rawValue:)),
-                  let startsAt = saved["startsAt"]?.string.flatMap(CompanionPermissionLevel.init(rawValue:)),
-                  let defaultLevel = saved["default"]?.string.flatMap(CompanionPermissionLevel.init(rawValue:)),
-                  let accessEditable = saved["editable"]?.string.flatMap(CompanionSettingEditable.init(rawValue:)),
+            guard let value: CompanionPermissionLevel = saved["value"]?.raw(),
+                  let startsAt: CompanionPermissionLevel = saved["startsAt"]?.raw(),
+                  let defaultLevel: CompanionPermissionLevel = saved["default"]?.raw(),
+                  let accessEditable: CompanionSettingEditable = saved["editable"]?.raw(),
                   saved["applies"]?.string == "next_start" else { throw AnnexTransportError.malformedResponse }
             access = .init(value: value, editable: accessEditable, choices: CompanionAccessChoice.decode(saved["choices"]),
                            startsAt: startsAt, defaultLevel: defaultLevel)
         }
         let idle = settings["idleSleep"]
-        idleSleep = .init(value: Self.idleSleep(idle?["value"]), editable: editable("idleSleep"))
+        idleSleep = setting("idleSleep", Self.idleSleep(idle?["value"]))
         idleSleepApplies = idle?["applies"]?.boolOrNil ?? true
         if let options = json["options"] {
             self.options = CompanionAgentOptions(json: options)
@@ -136,45 +135,31 @@ extension CompanionContextWindow {
     /// A small wire seam: no provider/model IDs, inferred capacities or locally invented choices.
     init?(json: AnnexJSON?) {
         guard let json, case .object = json,
-              let rawValue = json["value"], rawValue == .null || rawValue.string?.isEmpty == false,
-              let editable = json["editable"]?.string.flatMap(CompanionSettingEditable.init(rawValue:)),
+              let rawValue = json["value"], rawValue == .null || rawValue.nonEmptyString != nil,
+              let editable: CompanionSettingEditable = json["editable"]?.raw(),
               let configurable = json["configurable"]?.boolOrNil,
               case .array(let offered)? = json["choices"],
-              case .array(let applies)? = json["applies"] else { return nil }
-        for key in ["kind", "label", "description", "defaultLabel", "costNote", "state", "reason", "notice"] {
-            if let value = json[key], value != .null, value.string == nil { return nil }
-        }
-        for key in ["defaultTokens", "maxTokens"] {
-            if let count = json[key], count != .null, count.integer.map({ $0 > 0 }) != true { return nil }
-        }
-        var choices: [Choice] = []
-        var seen: Set<String> = []
+              case .array(let applies)? = json["applies"], applies.allSatisfy({ $0.string != nil }),
+              json.validOptionalStrings(["kind", "label", "description", "defaultLabel", "costNote", "state", "reason", "notice"]),
+              json.validPositiveInts(["defaultTokens", "maxTokens"]) else { return nil }
+        var choices: [Choice] = [], seen: Set<String> = []
         for choice in offered {
-            guard let id = choice["id"]?.string, !id.isEmpty,
-                  seen.insert(id).inserted else { return nil }
-            if let label = choice["label"], label != .null, label.string == nil { return nil }
-            if let tokens = choice["tokens"], tokens != .null, tokens.integer.map({ $0 > 0 }) != true { return nil }
-            choices.append(.init(id: id, label: choice["label"]?.string.flatMap { $0.isEmpty ? nil : $0 } ?? id,
-                                 tokens: choice["tokens"]?.integer.flatMap { Int(exactly: $0) }))
+            guard let id = choice["id"]?.nonEmptyString, seen.insert(id).inserted,
+                  choice.validOptionalStrings(["label"]), choice.validPositiveInts(["tokens"]) else { return nil }
+            choices.append(.init(id: id, label: choice["label"]?.nonEmptyString ?? id, tokens: choice["tokens"]?.exactInt))
         }
-        guard applies.allSatisfy({ $0.string != nil }) else { return nil }
-        func text(_ key: String) -> String? { json[key]?.string.flatMap { $0.isEmpty ? nil : $0 } }
         self.init(value: rawValue.string, editable: editable, configurable: configurable,
-                  kind: text("kind").flatMap(Kind.init(rawValue:)), label: text("label"), description: text("description"),
-                  defaultLabel: text("defaultLabel"), choices: choices,
-                  defaultTokens: json["defaultTokens"]?.integer.flatMap { Int(exactly: $0) },
-                  maxTokens: json["maxTokens"]?.integer.flatMap { Int(exactly: $0) }, costNote: text("costNote"),
-                  applies: applies.compactMap { $0.string.flatMap(Applies.init(rawValue:)) },
-                  state: text("state").flatMap(State.init(rawValue:)), reason: text("reason"), notice: text("notice"))
+                  kind: json["kind"]?.raw(), label: json["label"]?.nonEmptyString, description: json["description"]?.nonEmptyString,
+                  defaultLabel: json["defaultLabel"]?.nonEmptyString, choices: choices,
+                  defaultTokens: json["defaultTokens"]?.exactInt, maxTokens: json["maxTokens"]?.exactInt,
+                  costNote: json["costNote"]?.nonEmptyString, applies: applies.compactMap { $0.raw() },
+                  state: json["state"]?.raw(), reason: json["reason"]?.nonEmptyString, notice: json["notice"]?.nonEmptyString)
     }
 }
 
 extension CompanionContextWindowReset {
     init?(json: AnnexJSON?) {
-        guard let json, case .object = json else { return nil }
-        for key in ["previous", "reason"] {
-            if let value = json[key], value != .null, value.string == nil { return nil }
-        }
+        guard let json, case .object = json, json.validOptionalStrings(["previous", "reason"]) else { return nil }
         self.init(previous: json["previous"]?.string, reason: json["reason"]?.string)
     }
 }
@@ -200,7 +185,7 @@ extension CompanionOrchestration {
         controls = strings("controls") ?? Self.defaultControls
         accessLevels = strings("accessLevels") ?? Self.defaultAccessLevels
         if case .object(let sources)? = json["sources"] {
-            self.sources = sources.compactMapValues { $0.string.flatMap(Source.init(rawValue:)) }
+            self.sources = sources.compactMapValues { $0.raw() }
         }
     }
 }
@@ -208,10 +193,9 @@ extension CompanionOrchestration {
 extension CompanionAgentWorkspace {
     /// The settings route's `details` (#157). Anything missing or of the wrong type is left out.
     init(json: AnnexJSON) {
-        func text(_ key: String) -> String? { json[key]?.string.flatMap { $0.isEmpty ? nil : $0 } }
-        branch = text("branch")
-        worktreePath = text("worktreePath")
-        worktree = text("worktree") ?? worktreePath
+        branch = json["branch"]?.nonEmptyString
+        worktreePath = json["worktreePath"]?.nonEmptyString
+        worktree = json["worktree"]?.nonEmptyString ?? worktreePath
         mcpIDs = json["mcpIds"].arrayValue.compactMap(\.string)
         if let changes = json["changes"], case .object = changes {
             func count(_ key: String) -> Int? { changes[key]?.integer.map { max(0, Int($0)) } }
@@ -234,7 +218,7 @@ extension AnnexAgentUpdate {
 extension CompanionAccessChoice {
     static func decode(_ json: AnnexJSON?) -> [Self] {
         json.arrayValue.compactMap { choice in
-            guard let id = choice["id"]?.string.flatMap(CompanionPermissionLevel.init(rawValue:)),
+            guard let id: CompanionPermissionLevel = choice["id"]?.raw(),
                   let label = choice["label"]?.string,
                   let description = choice["description"]?.string else { return nil }
             return .init(id: id, label: label, description: description)
@@ -244,40 +228,41 @@ extension CompanionAccessChoice {
 
 extension AnnexJSON {
     nonisolated var boolOrNil: Bool? { if case .bool(let value) = self { value } else { nil } }
+    fileprivate nonisolated var nonEmptyString: String? { string.flatMap { $0.isEmpty ? nil : $0 } }
+    fileprivate nonisolated var exactInt: Int? { integer.flatMap(Int.init(exactly:)) }
+    fileprivate nonisolated func raw<T: RawRepresentable>(_ type: T.Type = T.self) -> T? where T.RawValue == String { string.flatMap(T.init(rawValue:)) }
+    fileprivate nonisolated func validOptionalStrings(_ keys: [String]) -> Bool { keys.allSatisfy { self[$0].map { $0 == .null || $0.string != nil } ?? true } }
+    fileprivate nonisolated func validPositiveInts(_ keys: [String]) -> Bool { keys.allSatisfy { self[$0].map { $0 == .null || ($0.integer ?? 0) > 0 } ?? true } }
 }
-
 
 extension CompanionCreatedContext {
     init?(json: AnnexJSON?, choice: CompanionContextWindow.Choice? = nil) {
-        guard let json, let saved = json["savedDesired"], saved == .null || saved.string?.isEmpty == false,
-              let activation = json["activation"]?.string, !activation.isEmpty else { return nil }
+        guard let json, let saved = json["savedDesired"], saved == .null || saved.nonEmptyString != nil,
+              let activation = json["activation"]?.nonEmptyString else { return nil }
         savedDesired = saved.string
-        if let choice, choice.id == saved.string { savedLabel = choice.label }
-        else { savedLabel = saved.string ?? "Default" }
+        savedLabel = choice?.id == saved.string ? (choice?.label ?? "Default") : (saved.string ?? "Default")
         launchRequested = json["launchRequested"]?.string
-        runtimeEffectiveTokens = json["runtimeEffectiveTokens"]?.integer.flatMap { Int(exactly: $0) }
+        runtimeEffectiveTokens = json["runtimeEffectiveTokens"]?.exactInt
         self.activation = activation
     }
 }
 
-
 extension CompanionExecutionPolicy {
     init?(json: AnnexJSON) {
         guard json["isDispatcher"]?.boolOrNil != true, json["sleeping"]?.boolOrNil != nil,
-              let epoch = json["epoch"]?.string, !epoch.isEmpty,
+              let epoch = json["epoch"]?.nonEmptyString,
               let metadata = json["executionPolicy"], metadata["version"] == .integer(1),
               metadata["provider"] == .string("codex-cli"),
               json["settings"]?["orchestrator"]?["resolved"] == .string("codex-cli"),
-              let runtime = metadata["runtime"]?.string, !runtime.isEmpty,
+              let runtime = metadata["runtime"]?.nonEmptyString,
               json["settings"]?["runtime"]?["resolved"]?.string == runtime,
               let expected = metadata["expectedState"]?.string, expected.utf8.count == 48,
               expected.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
         func axis<Value: RawRepresentable & Sendable & Equatable>(_ key: String, _ type: Value.Type) -> CompanionSetting<Value?>? where Value.RawValue == String {
             guard let field = json["settings"]?[key], let value = field["value"],
-                  let editable = field["editable"]?.string.flatMap(CompanionSettingEditable.init(rawValue:)) else { return nil }
+                  let editable: CompanionSettingEditable = field["editable"]?.raw() else { return nil }
             if value == .null { return .init(value: nil, editable: editable) }
-            guard let raw = value.string, let typed = Value(rawValue: raw) else { return nil }
-            return .init(value: typed, editable: editable)
+            return value.raw(Value.self).map { .init(value: $0, editable: editable) }
         }
         guard let sandbox = axis("sandbox", Sandbox.self), let approval = axis("approvalPolicy", ApprovalPolicy.self) else { return nil }
         self.init(epoch: epoch, expectedState: expected, provider: "codex-cli", runtime: runtime,

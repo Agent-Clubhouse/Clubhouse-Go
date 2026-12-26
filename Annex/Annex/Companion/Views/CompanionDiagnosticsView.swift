@@ -29,74 +29,39 @@ struct CompanionDiagnosticsView: View {
                         Text(mode.label).tag(mode)
                     }
                 }.accessibilityIdentifier("diagnostics.capture")
-                Text("Off by default. This session stops on app restart; Always remembers collection on future launches. Both keep only bounded traces in memory. No messages, addresses, paths, credentials or screenshots. Off clears traces. Collection also sends random W3C trace IDs to your paired computer for correlation, never to a collector automatically.")
-                    .font(.caption).foregroundStyle(.secondary)
+                caption("Off by default. This session stops on app restart; Always remembers collection on future launches. Both keep only bounded traces in memory. No messages, addresses, paths, credentials or screenshots. Off clears traces. Collection also sends random W3C trace IDs to your paired computer for correlation, never to a collector automatically.")
                 if AnnexTelemetry.shared.capturesForEnrollment {
-                    Text("You're enrolled in developer feedback, so these diagnostics are also captured, with random trace IDs sent to your paired computer, and sent to the developer as telemetry, even with Capture off. Clearing enrollment in Settings stops it.")
-                        .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("diagnostics.enrollment-capture")
+                    caption("You're enrolled in developer feedback, so these diagnostics are also captured, with random trace IDs sent to your paired computer, and sent to the developer as telemetry, even with Capture off. Clearing enrollment in Settings stops it.")
+                        .accessibilityIdentifier("diagnostics.enrollment-capture")
                 }
             }
             Section("Export") {
                 Label(settings.remoteEnabled ? (settings.mode == .off ? "Collector paused (capture off)" : "Collector export enabled") : "Remote export disabled", systemImage: settings.remoteEnabled ? "network" : "network.slash")
                 if let exportHealth {
-                    Text("Collector accepted: \(exportHealth.delivered) · dropped: \(exportHealth.dropped) · latest result: \(exportHealth.failure.rawValue)")
-                        .font(.caption)
-                    Text("Acceptance does not prove downstream ingestion. Refresh to update; counts are process-local.").font(.caption).foregroundStyle(.secondary)
+                    Text("Collector accepted: \(exportHealth.delivered) · dropped: \(exportHealth.dropped) · latest result: \(exportHealth.failure.rawValue)").font(.caption)
+                    caption("Acceptance does not prove downstream ingestion. Refresh to update; counts are process-local.")
                 }
                 NavigationLink("Tracing destination") { CompanionTelemetryDestinationView() }
-                Text("A tracing collector is separate from developer feedback. Collection alone does not enable sharing. You can also review a sanitized JSON snapshot before sharing it yourself.")
-                    .font(.caption).foregroundStyle(.secondary)
+                caption("A tracing collector is separate from developer feedback. Collection alone does not enable sharing. You can also review a sanitized JSON snapshot before sharing it yourself.")
                 Button("Review diagnostic export") {
                     CompanionUIActions.record(.openDiagnosticExport, on: .connectionDiagnostics)
-                    do {
-                        reviewedExport = String(decoding: try AnnexTelemetry.shared.exportJSON(), as: UTF8.self)
-                    } catch { exportError = true }
+                    do { reviewedExport = String(decoding: try AnnexTelemetry.shared.exportJSON(), as: UTF8.self) }
+                    catch { exportError = true }
                 }.disabled(snapshot.records.isEmpty)
                 Toggle("Detailed performance diagnostics", isOn: $detailedCapture)
                     .accessibilityIdentifier("diagnostics.detailed-capture")
                     .onChange(of: detailedCapture) { _, value in Task { await CompanionDetailedPerformance.setEnabled(value, remember: false) } }
-                Text("A private timeline of updates, refreshes, stalls and input timing for investigating lag. It stays on this device until you choose to share it.")
-                    .font(.caption).foregroundStyle(.secondary)
-                Button("Review local performance log") {
-                    guard !preparingPerformance else { return }
-                    preparingPerformance = true
-                    exportGeneration += 1
-                    let generation = exportGeneration
-                    let fence = AnnexDiagnosticsCaptureFence.capture()
-                    performancePreparation = Task {
-                        defer { if generation == exportGeneration { preparingPerformance = false; performancePreparation = nil } }
-                        guard !Task.isCancelled, generation == exportGeneration else { return }
-                        if let store {
-                            let batch = CompanionPerformance.capture(store: store, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled,
-                                                                     thermal: ProcessInfo.processInfo.thermalState.rawValue)
-                            try? await CompanionPerformance.persist(batch)
-                        }
-                        do {
-                            guard !Task.isCancelled, generation == exportGeneration else { return }
-                            await CompanionDetailedPerformance.flush(forceCoalesced: true)
-                            guard !Task.isCancelled, generation == exportGeneration else { return }
-                            let base = try await AnnexPerformanceLog.shared.localSnapshot()
-                            guard !Task.isCancelled, generation == exportGeneration else { return }
-                            let artifact = try await AnnexDetailedPerformanceLog.shared.export(base: base, fence: fence)
-                            guard !Task.isCancelled, generation == exportGeneration, AnnexDiagnosticsCaptureFence.isCurrent(fence) else {
-                                try? await AnnexDetailedPerformanceLog.shared.release(artifact.lease); return
-                            }
-                            reviewedPerformance = artifact
-                        } catch { if generation == exportGeneration { exportError = true } }
-                    }
-                }
-                .disabled(preparingPerformance)
-                Text("Performance diagnostics use bounded local storage and contain no chat content or names. Review and share only when you choose; never sent as automatic telemetry.")
-                    .font(.caption).foregroundStyle(.secondary)
+                caption("A private timeline of updates, refreshes, stalls and input timing for investigating lag. It stays on this device until you choose to share it.")
+                Button("Review local performance log", action: preparePerformanceExport).disabled(preparingPerformance)
+                caption("Performance diagnostics use bounded local storage and contain no chat content or names. Review and share only when you choose; never sent as automatic telemetry.")
                 Button("Clear captured diagnostics", role: .destructive) {
                     CompanionUIActions.record(.clearDiagnostics, on: .connectionDiagnostics)
-                    cancelPreparation(); settings.clear(); reviewedExport = nil; releasePerformance(); refresh()
+                    resetPerformance(); settings.clear(); reviewedExport = nil; refresh()
                     Task { do { try await CompanionPerformance.clearAll() } catch { exportError = true } }
                 }
             }
             Section("Recent operations") {
-                Text("\(snapshot.records.count) retained · \(snapshot.dropped) dropped at capacity")
-                    .font(.caption).foregroundStyle(.secondary)
+                caption("\(snapshot.records.count) retained · \(snapshot.dropped) dropped at capacity")
                 ForEach(snapshot.records.reversed()) { record in
                     DisclosureGroup {
                         Text("Trace \(record.traceID)").font(.caption.monospaced()).textSelection(.enabled)
@@ -111,24 +76,19 @@ struct CompanionDiagnosticsView: View {
                     } label: {
                         VStack(alignment: .leading) {
                             Text(record.operation.rawValue)
-                            Text("\(record.durationMs, specifier: "%.1f") ms · \(record.failure.rawValue)")
-                                .font(.caption).foregroundStyle(.secondary)
+                            caption("\(String(format: "%.1f", record.durationMs)) ms · \(record.failure.rawValue)")
                         }
                     }
                 }
             }
             // #1073: local only. Not part of the export above, the collector or developer feedback.
             Section {
-                if callStarts.isEmpty {
-                    Text("No voice call started since the app opened.").font(.caption).foregroundStyle(.secondary)
-                }
+                if callStarts.isEmpty { caption("No voice call started since the app opened.") }
                 ForEach(callStarts.reversed(), id: \.attempt) { receipt in
                     Text(receipt.readout).font(.caption.monospaced()).textSelection(.enabled)
                         .accessibilityIdentifier("diagnostics.call-start.\(receipt.attempt)")
                 }
-            } header: {
-                Text("Call start receipts")
-            } footer: {
+            } header: { Text("Call start receipts") } footer: {
                 Text("How each voice call's start went with the system call screen since the app opened. Only fixed steps, reasons and error codes. Kept on this device in memory, never exported or sent.")
             }
         }
@@ -141,11 +101,9 @@ struct CompanionDiagnosticsView: View {
             }.companionToolbarSecondary()
         }
         .onAppear(perform: refresh)
-        .onDisappear { cancelPreparation(); releasePerformance() }
-        .onReceive(NotificationCenter.default.publisher(for: CompanionPerformance.cleared)) { _ in
-            cancelPreparation(); releasePerformance()
-        }
-        .sheet(isPresented: Binding(get: { reviewedExport != nil || reviewedPerformance != nil }, set: { if !$0 { reviewedExport = nil; releasePerformance() } }), onDismiss: { releasePerformance() }) {
+        .onDisappear(perform: resetPerformance)
+        .onReceive(NotificationCenter.default.publisher(for: CompanionPerformance.cleared)) { _ in resetPerformance() }
+        .sheet(isPresented: Binding(get: { reviewedExport != nil || reviewedPerformance != nil }, set: { if !$0 { dismissExport() } }), onDismiss: { releasePerformance() }) {
             NavigationStack {
                 ScrollView {
                     if let artifact = reviewedPerformance {
@@ -160,19 +118,19 @@ struct CompanionDiagnosticsView: View {
                             .accessibilityIdentifier("diagnostics-export-json")
                     }
                 }
-                    .navigationTitle("Review export")
-                    .companionSheetChrome(kind: .readOnly, onDismiss: {
-                        CompanionUIActions.record(.done, on: .diagnosticsExport)
-                        reviewedExport = nil; releasePerformance()
-                    })
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            if reviewedPerformance != nil {
-                                Button("Share", systemImage: "square.and.arrow.up") { sharingPerformance = true }
-                                    .companionToolbarSecondary().accessibilityIdentifier("diagnostics-performance-share")
-                            } else if let reviewedExport { ShareLink(item: reviewedExport).companionToolbarSecondary() }
-                        }
+                .navigationTitle("Review export")
+                .companionSheetChrome(kind: .readOnly, onDismiss: {
+                    CompanionUIActions.record(.done, on: .diagnosticsExport)
+                    dismissExport()
+                })
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        if reviewedPerformance != nil {
+                            Button("Share", systemImage: "square.and.arrow.up") { sharingPerformance = true }
+                                .companionToolbarSecondary().accessibilityIdentifier("diagnostics-performance-share")
+                        } else if let reviewedExport { ShareLink(item: reviewedExport).companionToolbarSecondary() }
                     }
+                }
             }
             .sheet(isPresented: $sharingPerformance, onDismiss: { releasePerformance() }) {
                 if let artifact = reviewedPerformance {
@@ -182,6 +140,35 @@ struct CompanionDiagnosticsView: View {
         }
         .alert("Could not prepare bounded export", isPresented: $exportError) {
             Button("OK") { CompanionUIActions.record(.close, on: .connectionDiagnostics) }
+        }
+    }
+    private func dismissExport() { reviewedExport = nil; releasePerformance() }
+    private func resetPerformance() { cancelPreparation(); releasePerformance() }
+    private func preparePerformanceExport() {
+        guard !preparingPerformance else { return }
+        preparingPerformance = true; exportGeneration += 1
+        let generation = exportGeneration, fence = AnnexDiagnosticsCaptureFence.capture()
+        func isCurrent() -> Bool { !Task.isCancelled && generation == exportGeneration }
+        performancePreparation = Task {
+            defer { if generation == exportGeneration { preparingPerformance = false; performancePreparation = nil } }
+            guard isCurrent() else { return }
+            if let store {
+                let batch = CompanionPerformance.capture(store: store, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled,
+                                                         thermal: ProcessInfo.processInfo.thermalState.rawValue)
+                try? await CompanionPerformance.persist(batch)
+            }
+            do {
+                guard isCurrent() else { return }
+                await CompanionDetailedPerformance.flush(forceCoalesced: true)
+                guard isCurrent() else { return }
+                let base = try await AnnexPerformanceLog.shared.localSnapshot()
+                guard isCurrent() else { return }
+                let artifact = try await AnnexDetailedPerformanceLog.shared.export(base: base, fence: fence)
+                guard isCurrent(), AnnexDiagnosticsCaptureFence.isCurrent(fence) else {
+                    try? await AnnexDetailedPerformanceLog.shared.release(artifact.lease); return
+                }
+                reviewedPerformance = artifact
+            } catch { if generation == exportGeneration { exportError = true } }
         }
     }
     private func cancelPreparation() {
@@ -205,6 +192,8 @@ struct CompanionDiagnosticsView: View {
     }
 }
 
+private func caption(_ text: String) -> some View { Text(text).font(.caption).foregroundStyle(.secondary) }
+
 struct CompanionTelemetryDestinationView: View {
     @State private var settings = AnnexDiagnosticSettings.shared
     @State private var address = ""
@@ -221,8 +210,7 @@ struct CompanionTelemetryDestinationView: View {
                     do { try settings.configureDestination(address: address.trimmingCharacters(in: .whitespacesAndNewlines)); error = false }
                     catch { self.error = true }
                 }
-                Text("HTTPS and the complete /v1/traces route are required. No secrets in the URL. This route uses standard TLS trust, refuses redirects, and sends no authorization credentials. A collector requiring authentication needs a separately approved auth adapter.")
-                    .font(.caption).foregroundStyle(.secondary)
+                caption("HTTPS and the complete /v1/traces route are required. No secrets in the URL. This route uses standard TLS trust, refuses redirects, and sends no authorization credentials. A collector requiring authentication needs a separately approved auth adapter.")
             }
             if let destination = settings.destination {
                 Section("Reviewed destination") {

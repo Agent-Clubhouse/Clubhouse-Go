@@ -87,19 +87,22 @@ struct CompanionNavigation: Equatable {
     var dispatcherTarget: CompanionTarget? { dispatcherDesktops.first { $0.id == dispatcherHostID }?.target }
     /// Resolve from the visible desktop's current catalog, rather than a cached desktop label or another chat.
     func dispatcherTitle(hosts: [CompanionHost]) -> String {
-        hosts.first { $0.id == dispatcherHostID }?.dispatcherDisplayName
-            ?? dispatcherDesktops.first { $0.id == dispatcherHostID }?.displayName ?? CompanionDispatcher.name
+        dispatcherTitle(live: hosts.first { $0.id == dispatcherHostID }?.dispatcherDisplayName)
     }
     func dispatcherTitle(metadata: CompanionHostMetadata?) -> String {
-        metadata?.dispatcherDisplayName
-            ?? dispatcherDesktops.first { $0.id == dispatcherHostID }?.displayName ?? CompanionDispatcher.name
+        dispatcherTitle(live: metadata?.dispatcherDisplayName)
+    }
+    private func dispatcherTitle(live: String?) -> String {
+        live ?? dispatcherDesktops.first { $0.id == dispatcherHostID }?.displayName ?? CompanionDispatcher.name
+    }
+    private func hasDispatcherDesktop(_ id: String?) -> Bool {
+        id.map { target in dispatcherDesktops.contains { $0.id == target } } ?? false
     }
     var visibleAgent: CompanionTarget? { paths[tab]?.last?.agent ?? (tab == .dispatcher && (paths[tab] ?? []).isEmpty ? dispatcherTarget : nil) }
     mutating func interact() { awaitingFirstReport = false; pendingDispatcherLink = nil }
 
     mutating func select(_ tab: CompanionTab) {
         interact()
-        pendingDispatcherLink = nil
         if tab == .dispatcher {
             if hasDispatcher { self.tab = .dispatcher }
         } else if tabs.contains(tab) {
@@ -115,23 +118,13 @@ struct CompanionNavigation: Equatable {
         let available = tabs.contains(requested) || (requested == .dispatcher && hasDispatcher)
         select(requested)
         guard available, source != tab else { return nil }
-        let screen: AnnexUIAction.Screen = switch source {
-        case .home: .home
-        case .dispatcher: .dispatcher
-        case .needsYou: .needsYou
-        case .search: .search
-        }
-        let control: AnnexUIAction.Control = switch tab {
-        case .home: .homeTab
-        case .dispatcher: .dispatcherTab
-        case .needsYou: .needsYouTab
-        case .search: .searchTab
-        }
-        return .init(screen: screen, control: control)
+        let screens: [CompanionTab: AnnexUIAction.Screen] = [.home: .home, .dispatcher: .dispatcher, .needsYou: .needsYou, .search: .search]
+        let controls: [CompanionTab: AnnexUIAction.Control] = [.home: .homeTab, .dispatcher: .dispatcherTab, .needsYou: .needsYouTab, .search: .searchTab]
+        return .init(screen: screens[source]!, control: controls[tab]!)
     }
 
     mutating func chooseDispatcher(hostID: String) {
-        guard dispatcherDesktops.contains(where: { $0.id == hostID }) else { return }
+        guard hasDispatcherDesktop(hostID) else { return }
         interact()
         dispatcherHostID = hostID
         paths[.dispatcher] = []
@@ -174,36 +167,33 @@ struct CompanionNavigation: Equatable {
             let order = $0.displayName.localizedStandardCompare($1.displayName)
             return (order == .orderedSame ? $0.name.localizedStandardCompare($1.name) : order) == .orderedAscending
         }
+        let hasReport = hosts.contains { $0.dispatcher != nil || $0.connection.canOperate }
         // An unknown catalog before the first report cannot invalidate a saved choice.
         // A real report (including removal of all previously observed hosts) still can.
-        let canResolve = !removed.isEmpty || hosts.contains { $0.dispatcher != nil || $0.connection.canOperate }
-        if !dispatcherDesktops.contains(where: { $0.id == dispatcherHostID }),
-           canResolve || !dispatcherDesktops.isEmpty {
+        if !hasDispatcherDesktop(dispatcherHostID), !removed.isEmpty || hasReport || !dispatcherDesktops.isEmpty {
             dispatcherHostID = dispatcherDesktops.first?.id
         }
-        if awaitingFirstReport, hosts.contains(where: { $0.dispatcher != nil || $0.connection.canOperate }) {
+        if awaitingFirstReport, hasReport {
             awaitingFirstReport = false
-            if !dispatcherDesktops.isEmpty { tab = .dispatcher }
+            if hasDispatcher { tab = .dispatcher }
         }
         // Selection changes in the same value update as visibility, before SwiftUI removes the Tab.
-        if tab == .dispatcher, previousDispatcherHostID != nil, !dispatcherDesktops.contains(where: { $0.id == previousDispatcherHostID }) { tab = baseTab }
+        if tab == .dispatcher, previousDispatcherHostID != nil, !hasDispatcherDesktop(previousDispatcherHostID) { tab = baseTab }
         if let target = pendingDispatcherLink, hosts.contains(where: { $0.id == target.hostID && $0.dispatcher != nil }) {
             pendingDispatcherLink = nil
             // A notification arriving before the catalog overrides last-tab restoration.
-            if dispatcherDesktops.contains(where: { $0.id == target.hostID }) { open(target, hosts: hosts) }
+            if hasDispatcherDesktop(target.hostID) { open(target, hosts: hosts) }
         }
         for key in paths.keys {
             paths[key] = paths[key]?.filter { route in
-                !removed.contains(route.hostID)
-                    && !(isDispatcher(route.agent, hosts: hosts) && dispatcherDesktops.contains { $0.id == route.hostID })
+                !removed.contains(route.hostID) && !(isDispatcher(route.agent, hosts: hosts) && hasDispatcherDesktop(route.hostID))
             }
         }
     }
 
     mutating func open(_ target: CompanionTarget, hosts: [CompanionHost], projects: [CompanionProjectEntry] = []) {
         interact()
-        pendingDispatcherLink = nil
-        if isDispatcher(target, hosts: hosts), dispatcherDesktops.contains(where: { $0.id == target.hostID }) {
+        if isDispatcher(target, hosts: hosts), hasDispatcherDesktop(target.hostID) {
             for key in paths.keys { paths[key] = paths[key]?.filter { !isDispatcher($0.agent, hosts: hosts) } }
             dispatcherHostID = target.hostID
             paths[.dispatcher] = []
@@ -233,8 +223,9 @@ struct CompanionNavigation: Equatable {
     mutating func setPath(_ path: [CompanionRoute], for which: CompanionTab, hosts: [CompanionHost]) {
         interact()
         paths[which] = path
-        if let target = path.last?.agent, isDispatcher(target, hosts: hosts),
-           dispatcherDesktops.contains(where: { $0.id == target.hostID }) { open(target, hosts: hosts) }
+        if let target = path.last?.agent, isDispatcher(target, hosts: hosts), hasDispatcherDesktop(target.hostID) {
+            open(target, hosts: hosts)
+        }
     }
 
     private func isDispatcher(_ target: CompanionTarget?, hosts: [CompanionHost]) -> Bool {

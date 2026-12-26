@@ -18,6 +18,15 @@ struct CompanionScrollMetrics: Equatable, Sendable {
     var maximumOffset: Double { max(0, contentHeight + topInset + bottomInset - containerHeight) }
     var isAtLatest: Bool { normalizedOffset >= maximumOffset - 16 }
     var isAtTrueBottom: Bool { normalizedOffset >= maximumOffset - 1 }
+
+    /// While following, a resize can publish the new bottom and then restore the old
+    /// offset with unchanged dimensions. Repair that loss of the pin once, leaving
+    /// native upward scrolling and intermediate samples of a jump to Latest alone.
+    func needsBottomPin(after old: Self, scrolledUp: Bool) -> Bool {
+        guard !isAtTrueBottom, !scrolledUp else { return false }
+        return old.isAtTrueBottom || abs(contentHeight - old.contentHeight) >= 0.5
+    }
+
     /// Unexplained upward motion covers non-pan input, but concurrent layout is not user intent.
     func didScrollUp(from old: Self, beforeLast: Self? = nil, currentViewport: Self? = nil) -> Bool {
         guard old.containerHeight == containerHeight, old.topInset == topInset, old.bottomInset == bottomInset,

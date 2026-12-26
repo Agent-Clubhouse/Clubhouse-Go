@@ -238,6 +238,62 @@ import Testing
         #expect(names(h) == ["agent", "napper"])
     }
 
+    @Test(arguments: [false, true]) func coldStartShowsUpdatingUntilTier2OrFallbackSurfacesSleepingAgentRequests(usesFallback: Bool) async throws {
+        let manual = AnnexManualClock(), origin = manual.now, base = ContinuousClock.now
+        let sleepingHelperRequest: AnnexJSON = .object([
+            "requestId": .string("hreq-sleeping"),
+            "kind": .string("start"),
+            "projectId": .string("project"),
+            "requester": .object(["agentId": .string("napper"), "name": .string("Napper")]),
+            "helper": .object(["name": .string("Scout")]),
+            "summary": .string("Wants to start the helper Scout"),
+        ])
+        let sleepingGrantRequest: AnnexJSON = .object([
+            "requestId": .string("greq-sleeping"),
+            "kind": .string("call"),
+            "projectId": .string("project"),
+            "agent": .object(["agentId": .string("napper"), "name": .string("Napper")]),
+            "summary": .string("Asks to link a project."),
+        ])
+        let activeWaiting = Self.row("agent", "running", [
+            "detailedStatus": .object(["state": .string("needs_permission"), "toolName": .string("Bash"), "message": .string("Run tests")])
+        ])
+        let first = Self.tier1(active: ["project": [activeWaiting]], fields: [
+            "helperRequests": .array([sleepingHelperRequest]),
+            "grantRequests": .array([sleepingGrantRequest]),
+        ])
+        let h = try await start(first, configure: { transport in
+            await transport.setAgents(.array([activeWaiting, Self.row("napper", name: "Napper")]))
+        }, prepare: { service in
+            if usesFallback {
+                service.statusRefreshClock = .init(now: { base + .seconds(manual.now.timeIntervalSince(origin)) }, timer: manual.clock)
+            }
+        })
+        defer { h.stop() }
+
+        #expect(h.host?.connection == .connected)
+        #expect(h.host?.hasLoadedCatalog == false)
+        #expect(h.host?.isFreshening == false)
+        // Even though the active agent already appears in Needs you, the quiet Updating… state stays until Tier 2 or fallback completes.
+        #expect(h.store.attentionItems().map(\.agent.id.agentID) == ["agent"])
+        #expect(CompanionAttentionAvailability(hosts: h.store.hosts).connectionSummary == CompanionHomeSummary.fresheningLabel)
+        #expect(!CompanionConnectionNotice(hosts: h.store.hosts).isVisible)
+
+        if usesFallback {
+            await manual.waitForSleeper(due: CompanionLiveService.tier2WaitBound)
+            manual.advance(by: CompanionLiveService.tier2WaitBound)
+        } else {
+            await send(h, Self.tier2(sleeping: ["project": [Self.row("napper", name: "Napper")]]))
+        }
+        try await whole(h)
+
+        #expect(h.host?.hasLoadedCatalog == true)
+        #expect(CompanionAttentionAvailability(hosts: h.store.hosts).connectionSummary == nil)
+        let items = h.store.attentionItems()
+        #expect(items.contains { $0.helperRequest?.id == "hreq-sleeping" && $0.agent.id.agentID == "napper" })
+        #expect(items.contains { $0.grantRequest?.id == "greq-sleeping" && $0.agent.id.agentID == "napper" })
+    }
+
     // MARK: Patches
 
     @Test func oneAgentOrProjectChangesInPlace() async throws {

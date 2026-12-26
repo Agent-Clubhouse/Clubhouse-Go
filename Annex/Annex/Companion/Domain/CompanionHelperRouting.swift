@@ -119,8 +119,18 @@ nonisolated struct CompanionConsumedHelperRequests: Sendable, Equatable {
     let retention: TimeInterval
     let maxPerHost: Int
 
-    private var entries: [String: Entry] = [:]
-    private var keysByHost: [String: [String]] = [:]
+    nonisolated private struct Slot: Sendable {
+        var entry: Entry
+        var order: UInt64
+    }
+
+    private var entries: [String: Slot] = [:]
+    private var nextOrder: UInt64 = 0
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.clockSkewMargin == rhs.clockSkewMargin && lhs.retention == rhs.retention
+            && lhs.maxPerHost == rhs.maxPerHost && lhs.entries.mapValues(\.entry) == rhs.entries.mapValues(\.entry)
+    }
 
     init(clockSkewMargin: TimeInterval = Self.defaultClockSkewMargin,
          retention: TimeInterval = Self.defaultRetention,
@@ -132,15 +142,10 @@ nonisolated struct CompanionConsumedHelperRequests: Sendable, Equatable {
 
     var count: Int { entries.count }
     var isEmpty: Bool { entries.isEmpty }
-    func count(hostID: String) -> Int { keysByHost[hostID]?.count ?? 0 }
-
-    func contains(_ requestKey: String) -> Bool {
-        entries[requestKey] != nil
-    }
-
+    func count(hostID: String) -> Int { entries.values.filter { $0.entry.hostID == hostID }.count }
+    func contains(_ requestKey: String) -> Bool { entries[requestKey] != nil }
     func contains(_ request: CompanionHelperRequest, at now: Date) -> Bool {
-        guard let entry = entries[request.requestKey] else { return false }
-        return !isPrunable(entry, at: now)
+        entries[request.requestKey].map { now < $0.entry.retainUntil } ?? false
     }
 
     mutating func record(_ request: CompanionHelperRequest, listed: CompanionHelperRequest? = nil, at now: Date) {
@@ -148,104 +153,45 @@ nonisolated struct CompanionConsumedHelperRequests: Sendable, Equatable {
         guard maxPerHost > 0 else { return }
         let key = request.requestKey
         let incomingExpiresAt = listed.map { Self.mergedExpiresAt(request.expiresAt, $0.expiresAt) } ?? request.expiresAt
-        if let existing = entries[key] {
-            let incomingRetainUntil = retainDeadline(for: request.expiresAt, listed: listed?.expiresAt, hasListed: listed != nil, at: existing.recordedAt)
-            entries[key] = Entry(
-                requestKey: key,
-                hostID: existing.hostID,
-                recordedAt: existing.recordedAt,
-                expiresAt: Self.mergedExpiresAt(existing.expiresAt, incomingExpiresAt),
-                retainUntil: max(existing.retainUntil, incomingRetainUntil)
-            )
+        if var slot = entries[key] {
+            let incomingRetainUntil = retainDeadline(for: request.expiresAt, listed: listed, at: slot.entry.recordedAt)
+            slot.entry = Entry(requestKey: key, hostID: slot.entry.hostID, recordedAt: slot.entry.recordedAt,
+                               expiresAt: Self.mergedExpiresAt(slot.entry.expiresAt, incomingExpiresAt),
+                               retainUntil: max(slot.entry.retainUntil, incomingRetainUntil))
+            entries[key] = slot
             return
         }
-        let retainUntil = retainDeadline(for: request.expiresAt, listed: listed?.expiresAt, hasListed: listed != nil, at: now)
-        let hostID = request.hostID
-        let entry = Entry(requestKey: key, hostID: hostID, recordedAt: now, expiresAt: incomingExpiresAt, retainUntil: retainUntil)
-        guard !isPrunable(entry, at: now) else { return }
-        entries[key] = entry
-        var hostKeys = keysByHost[hostID] ?? []
-        hostKeys.append(key)
-        if hostKeys.count > maxPerHost {
-            let excess = hostKeys.count - maxPerHost
-            let ordered = hostKeys.enumerated().compactMap { offset, candidateKey -> (offset: Int, entry: Entry)? in
-                guard let candidate = entries[candidateKey] else { return nil }
-                return (offset, candidate)
-            }.sorted { lhs, rhs in
-                // Prefer already-expired entries first, then oldest-recorded entries.
-                let lhsExpired = lhs.entry.expiresAt.map { $0 <= now } ?? false
-                let rhsExpired = rhs.entry.expiresAt.map { $0 <= now } ?? false
-                if lhsExpired != rhsExpired { return lhsExpired }
-                if lhsExpired, let lhsExpiry = lhs.entry.expiresAt, let rhsExpiry = rhs.entry.expiresAt, lhsExpiry != rhsExpiry {
-                    return lhsExpiry < rhsExpiry
-                }
-                if lhs.entry.recordedAt != rhs.entry.recordedAt {
-                    return lhs.entry.recordedAt < rhs.entry.recordedAt
-                }
-                return lhs.offset < rhs.offset
+        let retainUntil = retainDeadline(for: request.expiresAt, listed: listed, at: now)
+        guard now < retainUntil else { return }
+        let entry = Entry(requestKey: key, hostID: request.hostID, recordedAt: now, expiresAt: incomingExpiresAt, retainUntil: retainUntil)
+        entries[key] = Slot(entry: entry, order: nextOrder)
+        nextOrder += 1
+        let hostSlots = entries.values.filter { $0.entry.hostID == request.hostID }
+        guard hostSlots.count > maxPerHost else { return }
+        // Prefer already-expired entries first, then oldest-recorded entries.
+        if let victim = hostSlots.min(by: { lhs, rhs in
+            let lhsExpired = lhs.entry.expiresAt.map { $0 <= now } ?? false
+            let rhsExpired = rhs.entry.expiresAt.map { $0 <= now } ?? false
+            if lhsExpired != rhsExpired { return lhsExpired }
+            if lhsExpired, let lhsExpiry = lhs.entry.expiresAt, let rhsExpiry = rhs.entry.expiresAt, lhsExpiry != rhsExpiry {
+                return lhsExpiry < rhsExpiry
             }
-            let evicted = Set(ordered.prefix(excess).map(\.entry.requestKey))
-            for evictedKey in evicted {
-                entries.removeValue(forKey: evictedKey)
-            }
-            hostKeys.removeAll { evicted.contains($0) }
-        }
-        keysByHost[hostID] = hostKeys
-    }
-
-    mutating func remove(hostID: String) {
-        guard let hostKeys = keysByHost.removeValue(forKey: hostID) else { return }
-        for key in hostKeys {
-            entries.removeValue(forKey: key)
+            return lhs.entry.recordedAt != rhs.entry.recordedAt ? lhs.entry.recordedAt < rhs.entry.recordedAt : lhs.order < rhs.order
+        }) {
+            entries.removeValue(forKey: victim.entry.requestKey)
         }
     }
 
-    mutating func prune(at now: Date) {
-        guard !entries.isEmpty else { return }
-        var emptyHosts: [String] = []
-        for (hostID, var hostKeys) in keysByHost {
-            let originalCount = hostKeys.count
-            hostKeys.removeAll { key in
-                guard let entry = entries[key] else { return true }
-                if isPrunable(entry, at: now) {
-                    entries.removeValue(forKey: key)
-                    return true
-                }
-                return false
-            }
-            if hostKeys.isEmpty {
-                emptyHosts.append(hostID)
-            } else if hostKeys.count != originalCount {
-                keysByHost[hostID] = hostKeys
-            }
-        }
-        for hostID in emptyHosts {
-            keysByHost.removeValue(forKey: hostID)
-        }
-    }
+    mutating func remove(hostID: String) { entries = entries.filter { $0.value.entry.hostID != hostID } }
+    mutating func prune(at now: Date) { entries = entries.filter { now < $0.value.entry.retainUntil } }
 
-    private func retainDeadline(for expiresAt: Date?, at anchor: Date) -> Date {
-        if let expiresAt {
-            return expiresAt.addingTimeInterval(clockSkewMargin)
-        }
-        return anchor.addingTimeInterval(retention)
-    }
-
-    private func retainDeadline(for requestExpiry: Date?, listed listedExpiry: Date?, hasListed: Bool, at anchor: Date) -> Date {
-        let primary = retainDeadline(for: requestExpiry, at: anchor)
-        guard hasListed else { return primary }
-        return max(primary, retainDeadline(for: listedExpiry, at: anchor))
+    private func retainDeadline(for requestExpiry: Date?, listed: CompanionHelperRequest?, at anchor: Date) -> Date {
+        let deadline: (Date?) -> Date = { $0?.addingTimeInterval(clockSkewMargin) ?? anchor.addingTimeInterval(retention) }
+        return listed.map { max(deadline(requestExpiry), deadline($0.expiresAt)) } ?? deadline(requestExpiry)
     }
 
     private static func mergedExpiresAt(_ lhs: Date?, _ rhs: Date?) -> Date? {
-        switch (lhs, rhs) {
-        case (let a?, let b?): max(a, b)
-        case (nil, _), (_, nil): nil
-        }
-    }
-
-    private func isPrunable(_ entry: Entry, at now: Date) -> Bool {
-        now >= entry.retainUntil
+        lhs.flatMap { a in rhs.map { max(a, $0) } }
     }
 }
 
