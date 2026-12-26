@@ -360,32 +360,25 @@ private func json(_ text: String) -> AnnexJSON { try! JSONDecoder().decode(Annex
         let voice = CompanionVoiceController(
             broker: voiceBroker, makePeer: { CompanionMockVoicePeer() }, audio: CompanionMockVoiceAudio(), pathMonitor: CompanionMockVoicePath(),
             disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion), clock: clock.clock)
-        let pairing = CompanionVoicePairingBinding(hostID: "host-a", incarnation: UUID(), epoch: UUID())
-        var sent: [(AnnexVoiceRoute, AnnexJSON?)] = []
-        var session = ""
-        var current = ""
-        var answer: (AnnexVoiceRoute) -> AnnexHTTPResponse = { _ in reply(500, "") }
-        let transport = CompanionLiveGroupCallTransport(
-            binding: { host, id in host == "host-a" && id == session ? pairing : nil },
-            catalog: { _ in .init(version: 1, enabled: true) }, isEnabled: { true }) { _, route, body in
-            sent.append((route, try body.map { try JSONDecoder().decode(AnnexJSON.self, from: $0) }))
-            return answer(route)
-        }
-        var peers: [CompanionMockVoicePeer] = []
+        let wire = Wire()
+        let transport = try #require(wire.transport)
         let group = CompanionGroupCallController(voice: voice, transport: transport,
-                                                 makePeer: { let p = CompanionMockVoicePeer(); peers.append(p); return p },
+                                                 makePeer: { CompanionMockVoicePeer() },
                                                  clock: clock.clock, isEnabled: { true })
         defer { group.shutdown(); voice.shutdown() }
-        func push(_ snapshot: String) { transport.receive(hostID: "host-a", payload: json(Desktop.event(session, snapshot))) }
 
         try await groupStep("start scripted 1:1 voice") {
             await voice.start(hostID: "host-a", hostName: "Studio Mac", targetName: "Navi")
         }
-        session = try #require(voice.sessionID)
+        let session = try #require(voice.sessionID)
+        wire.sessions = [session]
+        func push(_ snapshot: String) { transport.receive(hostID: "host-a", payload: json(Desktop.event(session, snapshot))) }
+        var pulls: Int { wire.sent.count { $0.route == .groupSnapshot(callID: session) } }
         #expect(group.showsAdd)
         let people = [Desktop.participant("\(session)-1", host: "this-computer", label: "Navi", status: "listening", primary: true, hearsMic: true),
                       Desktop.participant("\(session)-2", host: "peer:laptop", label: "Nova", status: "listening", primary: false, hearsMic: true)]
-        answer = { route in
+        var current = ""
+        wire.answer = { route, _ in
             switch route {
             case .groupHosts: return reply(200, Desktop.hosts)
             case .groupPrepareAdd: return reply(200, Desktop.consent(upgradeOf: session))
@@ -400,27 +393,26 @@ private func json(_ text: String) -> AnnexJSON { try! JSONDecoder().decode(Annex
         guard case .confirming(let consent) = group.sheet else { Issue.record("no consent sheet"); return }
         #expect(consent.upgradeOf == session)
         try await group.confirmTestAdd(consent)
-        try await waitForGroup("initial empty snapshot request") { sent.contains { if case .groupSnapshot = $0.0 { true } else { false } } }
+        try await waitForGroup("initial empty snapshot request") { pulls == 1 && !group.isPullingForTesting }
         // The desktop pushes the first snapshot (seq 1, a delta).
         current = Desktop.snapshot(session, seq: 1, participants: people, transcript: [("\(session)-t0", "hello")], delta: false)
         push(Desktop.snapshot(session, seq: 1, participants: people, transcript: [("\(session)-t0", "hello")], delta: true))
         try await waitForGroup("first delta triggers full snapshot") { group.snapshot?.seq == 1 }
         #expect(group.snapshot?.seq == 1 && group.snapshot?.participants.count == 2)
-        #expect(sent.map(\.0).prefix(3) == [.groupHosts(sessionID: session), .groupPrepareAdd, .groupAdd])
+        #expect(wire.sent.map(\.route).prefix(3) == [.groupHosts(sessionID: session), .groupPrepareAdd, .groupAdd])
 
         // A delta adds an entry; a keepalive (same seq, empty transcript) keeps it.
         push(Desktop.snapshot(session, seq: 2, participants: people, transcript: [("g1", "nova, check")], delta: true))
         push(Desktop.snapshot(session, seq: 2, participants: people, delta: true))
         #expect(group.snapshot?.seq == 2)
         #expect(group.transcriptRows.compactMap { if case .entry(let e) = $0 { e.text } else { nil } }.suffix(2) == ["hello", "nova, check"])
-        let pullsBefore = sent.filter { if case .groupSnapshot = $0.0 { true } else { false } }.count
+        let pullsBefore = pulls
 
         // A gap (seq 2 → 5) pulls the whole snapshot over the session's pairing.
         current = Desktop.snapshot(session, seq: 5, participants: people,
                                    transcript: [("\(session)-t0", "hello"), ("g1", "nova, check the calendar")], delta: false)
         push(Desktop.snapshot(session, seq: 5, participants: people, transcript: [("g1", "nova, check the calendar")], delta: true))
         try await waitForGroup("gap resync to sequence 5") { group.snapshot?.seq == 5 }
-        let pulls = sent.filter { if case .groupSnapshot = $0.0 { true } else { false } }.count
         #expect(pulls == pullsBefore + 1)
         #expect(group.snapshot?.seq == 5)
         // An older push after that is ignored.
@@ -430,8 +422,8 @@ private func json(_ text: String) -> AnnexJSON { try! JSONDecoder().decode(Annex
         // Controls go over the route in the desktop's shape.
         group.address("\(session)-2")
         try await waitForGroup("live address control") { !group.isSendingControlForTesting }
-        let control = try #require(sent.last)
-        #expect(control.0 == .groupControl(callID: session) && control.1 == json(#"{"action":"address","legId":"\#(session)-2"}"#))
+        let control = try #require(wire.sent.last)
+        #expect(control.route == .groupControl(callID: session) && control.body == json(#"{"action":"address","legId":"\#(session)-2"}"#))
     }
 }
 
@@ -480,10 +472,14 @@ private extension LiveServiceHarness {
 
 /// The catalog's group block is kept per pairing: only an answer replaces it, and a new pairing forgets it.
 @Suite @MainActor struct CompanionVoiceGroupCatalogTests {
-    @Test func theGroupCapabilityFollowsTheCatalogAndThePairing() async throws {
+    @MainActor private final class Catalog {
         var pairing = CompanionVoicePairingBinding(hostID: "host-a", incarnation: UUID(), epoch: UUID())
         var next: Result<AnnexHTTPResponse, Error> = .success(reply(200, Desktop.catalog(version: 1, enabled: true)))
-        let availability = CompanionVoiceAvailability(binding: { _ in pairing }, fetch: { _ in try next.get() }, log: { _ in })
+    }
+
+    @Test func theGroupCapabilityFollowsTheCatalogAndThePairing() async throws {
+        let catalog = Catalog()
+        let availability = CompanionVoiceAvailability(binding: { _ in catalog.pairing }, fetch: { _ in try catalog.next.get() }, log: { _ in })
         func refresh(_ step: String) async throws {
             let task = try #require(availability.refresh(hostID: "host-a", enabledLocally: true, force: true))
             defer { task.cancel() }
@@ -493,20 +489,20 @@ private extension LiveServiceHarness {
         try await refresh("initial group catalog")
         #expect(availability.groupCapability(hostID: "host-a") == .init(version: 1, enabled: true))
         // A failed request keeps what was read.
-        next = .failure(AnnexTransportError.disconnected)
+        catalog.next = .failure(AnnexTransportError.disconnected)
         try await refresh("failed catalog fetch")
         #expect(availability.groupCapability(hostID: "host-a") == .init(version: 1, enabled: true))
         // An answer without the block (an older computer) clears it.
-        next = .success(reply(200, #"{"providers":[],"availability":{"voice":{"enabled":true,"disclosureVersion":2}}}"#))
+        catalog.next = .success(reply(200, #"{"providers":[],"availability":{"voice":{"enabled":true,"disclosureVersion":2}}}"#))
         try await refresh("catalog without group capability")
         #expect(availability.groupCapability(hostID: "host-a") == nil)
-        next = .success(reply(200, Desktop.catalog(version: 1, enabled: false, reasons: #""group_calls_off""#)))
+        catalog.next = .success(reply(200, Desktop.catalog(version: 1, enabled: false, reasons: #""group_calls_off""#)))
         try await refresh("disabled group catalog")
         #expect(availability.groupCapability(hostID: "host-a") == .init(version: 1, enabled: false))
         // A replaced pairing: what the old one said no longer counts.
-        next = .success(reply(200, Desktop.catalog(version: 1, enabled: true)))
+        catalog.next = .success(reply(200, Desktop.catalog(version: 1, enabled: true)))
         try await refresh("catalog before pairing replacement")
-        pairing = .init(hostID: "host-a", incarnation: UUID(), epoch: UUID())
+        catalog.pairing = .init(hostID: "host-a", incarnation: UUID(), epoch: UUID())
         #expect(availability.groupCapability(hostID: "host-a") == nil)
     }
 }
