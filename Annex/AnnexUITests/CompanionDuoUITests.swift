@@ -26,14 +26,17 @@ import XCTest
         capture(app, "02-unfolded-conversation")
         XCTAssertLessThan(river.frame.maxX, composer.frame.minX)
         assertMinimumTarget(river, "Agent")
-        assertMinimumTarget(app.navigationBars.buttons["Settings"], "Settings")
-        assertMinimumTarget(app.navigationBars.buttons["New agent"], "New agent")
-        assertMinimumTarget(element(app, "companion-chat-header"), "Chat header")
-        assertMinimumTarget(element(app, "conversation-actions-menu"), "Chat actions")
+        let header = element(app, "companion-chat-header")
+        let actions = element(app, "conversation-actions-menu")
+        XCTAssertTrue(header.isHittable && actions.isHittable)
+        assertMinimumTarget(header, "Chat header")
+        assertMinimumTarget(actions, "Chat actions")
+        app.scrollViews["companion-transcript"].swipeDown(velocity: .slow)
+        capture(app, "06-unfolded-transcript")
 
         hinge.angle = .pi * 0.72
         let terminal = app.buttons["Terminal"]
-        waitAndTap(app.navigationBars.buttons["Conversation actions"], until: terminal)
+        waitAndTap(actions, until: terminal)
         let output = element(app, "terminal-output")
         waitAndTap(terminal, until: output)
         XCTAssertTrue(waitFor(output, NSPredicate(format: "value CONTAINS %@", "river %"), timeout: 10))
@@ -47,6 +50,8 @@ import XCTest
         assertMinimumTarget(close, "Close")
         waitAndTap(close, untilGone: output)
         XCTAssertTrue(river.isHittable && composer.isHittable)
+        assertMinimumTarget(app.navigationBars.buttons["Settings"], "Settings")
+        assertMinimumTarget(app.navigationBars.buttons["New agent"], "New agent")
         hinge.angle = 0
         XCTAssertTrue(waitFor(app, NSPredicate { _, _ in app.frame.width == foldedWidth && composer.exists && composer.isHittable }, timeout: 20))
         XCTAssertFalse(river.exists && river.isHittable)
@@ -79,6 +84,14 @@ import XCTest
         let close = element(app, "companion-preview-done")
         assertMinimumTarget(close, "Close")
         let wide = app.frame.width
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        XCTAssertTrue(waitFor(app, NSPredicate { _, _ in app.frame.height > app.frame.width && close.exists }, timeout: 15))
+        capture(app, "07-stacked-file")
+        XCTAssertLessThan(app.staticTexts["Phone notes"].frame.maxY, composer.frame.minY)
+        XCTAssertTrue(close.isHittable)
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(waitFor(app, NSPredicate { _, _ in app.frame.width == wide }, timeout: 15))
         hinge.angle = 0
         XCTAssertTrue(waitFor(app, NSPredicate { _, _ in app.frame.width < wide && close.exists }, timeout: 20))
         capture(app, "05-folded-file")
