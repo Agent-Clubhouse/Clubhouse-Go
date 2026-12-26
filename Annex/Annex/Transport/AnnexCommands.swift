@@ -3,7 +3,7 @@ import Foundation
 nonisolated public struct AnnexCommand: Sendable, Equatable {
     public enum Delivery: String, Sendable { case auto, prompt, steer, queued }
     public enum Kind: Sendable, Equatable {
-        /// `attachmentIDs` name images uploaded with `AnnexTransporting.upload`; `text` may then be empty.
+        /// `attachmentIDs` name uploaded images and files; `text` may then be empty.
         case send(agentID: String, sessionID: String, text: String, delivery: Delivery = .auto, attachmentIDs: [String] = [])
         case interrupt(agentID: String, sessionID: String)
         case removeQueued(agentID: String, sessionID: String, messageIDs: [String])
@@ -61,11 +61,11 @@ nonisolated public struct AnnexCommand: Sendable, Equatable {
     public let commandID: String
     public let epoch: String
     public let kind: Kind
-    public init(commandID: String = UUID().uuidString, epoch: String, kind: Kind) {
-        self.createdAt = Date()
+    public init(commandID: String = UUID().uuidString, epoch: String, kind: Kind, createdAt: Date = Date()) {
+        self.createdAt = createdAt
         self.commandID = commandID; self.epoch = epoch; self.kind = kind
     }
-    /// Images named by a `chat.send`.
+    /// Images and files named by a `chat.send`.
     public var attachmentCount: Int {
         if case .send(_, _, _, _, let ids) = kind { ids.count } else { 0 }
     }
@@ -580,6 +580,7 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
         public var isUsable: Bool { version == 1 && maxImageBytes > 0 && maxCount > 0 && !imageTypes.isEmpty }
     }
     public let attachments: Attachments?
+    public let fileAttachments: FileAttachments?
     /// Project and agent shells and attached agent terminals (`terminal` v1).
     public let terminal: Terminal?
     public var supportsTerminal: Bool { controlAvailable == true && terminal?.isUsable == true }
@@ -623,6 +624,7 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
         commandReceipts = optional(.commandReceipts)
         helperRouting = optional(.helperRouting)
         attachments = optional(.attachments)
+        fileAttachments = optional(.fileAttachments)
         terminal = optional(.terminal)
         shellReattach = optional(.shellReattach)
         dispatcher = optional(.dispatcher)
@@ -635,7 +637,7 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
     }
     private enum CodingKeys: String, CodingKey {
         case version, epoch, controlAuth, controlAvailable, commands, fullEvents, pairing, network, agentAddress, idempotency, routes
-        case providerControlV2, providerStartV2, commandReceipts, iconRefs, attachments, terminal, dispatcher, helperRouting, shellReattach
+        case providerControlV2, providerStartV2, commandReceipts, iconRefs, attachments, fileAttachments, terminal, dispatcher, helperRouting, shellReattach
         case richContent, client, agentArtifacts
         case chatDelta, wsResume, backgroundLease, progressiveSnapshot, conditionalGet, compression
     }

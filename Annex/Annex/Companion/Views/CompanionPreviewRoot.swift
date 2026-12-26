@@ -77,7 +77,9 @@ struct CompanionPreviewRoot: View {
     @State private var groupCall: CompanionGroupCallController?
     @State private var rootSettings = CompanionRootSettings()
     var body: some View {
-        if ProcessInfo.processInfo.arguments.contains("--companion-preview-agent-artifacts") {
+        if ProcessInfo.processInfo.arguments.contains("--companion-preview-share-outbox") {
+            normalPreview.modifier(CompanionSharePreview()).preferredColorScheme(Self.forcedColorScheme)
+        } else if ProcessInfo.processInfo.arguments.contains("--companion-preview-agent-artifacts") {
             NavigationStack {
                 CompanionAgentArtifactListView(store: store, target: CompanionPreviewService.target)
             }

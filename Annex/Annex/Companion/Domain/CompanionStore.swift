@@ -14,8 +14,11 @@ import Observation
             if hasHosts != present { hasHosts = present }
             reconcileFileStatHosts(previous: oldValue); rebuildProjectCatalog()
             synchronizeHostObservationStates()
+            let catalog = CompanionShareCatalog(hosts: hosts)
+            if catalog != shareCatalog { shareCatalog = catalog }
         }
     }
+    private(set) var shareCatalog: CompanionShareCatalog = .init()
     /// Non-observable mirror of `hosts` so lazy per-host/per-agent slices seed without subscribing to `hosts`.
     @ObservationIgnored private var rawHosts: [CompanionHost] = []
     @ObservationIgnored private var hostStates: [String: CompanionHostState] = [:]
@@ -561,6 +564,17 @@ import Observation
     func liveConversationRevision(for target: CompanionTarget) -> UInt64 { conversationState(for: target).liveRevision }
     func canOperate(_ target: CompanionTarget) -> Bool {
         !isShutDown && !dispatcherRecoveryUnknown.contains(target) && !hasPendingExecutionPolicyUpdate(target) && settingsMutationOwners[target] == nil && !sleepRequests.contains(target) && !hasPendingProviderAction(target) && hostMetadata(for: target)?.connection.canOperate == true && !conversationDecisions(for: target).requiresResync && !conversationDecisions(for: target).isLoading
+    }
+    /// Shares use the same pending-command exclusion as the composer. A connection or session
+    /// change before admission is a proven non-send, not permission to start another conversation.
+    func executeShare(_ command: AnnexCommand, target: CompanionTarget,
+                      transport: any AnnexTransporting) async throws -> AnnexCommandReceipt {
+        guard case .send(let agentID, let sessionID, _, _, _) = command.kind,
+              agentID == target.agentID, isDispatcher(target), canSend(target),
+              conversation(for: target).sessionID == sessionID,
+              let owner = reserveCommand(target) else { throw AnnexTransportError.commandNotSent }
+        defer { releaseCommand(target, owner: owner) }
+        return try await transport.execute(command)
     }
     func canWake(_ target: CompanionTarget) -> Bool {
         return canOperate(target) && !pendingCommands.contains(target) && agent(for: target)?.capabilities.contains(.wake) == true
