@@ -27,13 +27,14 @@ final class ShareViewController: UIViewController {
                 let draft = try await ShareIntake.read(items, in: folder)
                 let directory = try await store.snapshot().directory
                 try Task.checkCancellation()
-                self?.preferredContentSize.height = min(680, 370 + CGFloat(draft.files.count + (draft.text.isEmpty ? 0 : 1)) * 76)
+                let rows = CGFloat(draft.files.count + (draft.text.isEmpty ? 0 : 1))
+                self?.preferredContentSize.height = min(800, UIFontMetrics.default.scaledValue(for: 316 + rows * 76))
                 self?.showContent(ShareComposerView(draft: draft, directory: directory, submit: { [weak self] target, note in
                     self?.isModalInPresentation = true
                     defer { self?.isModalInPresentation = false }
                     try await store.enqueue(draft, note: note, to: target)
                     try? FileManager.default.removeItem(at: folder)
-                    self?.preferredContentSize.height = 360
+                    self?.preferredContentSize.height = min(800, UIFontMetrics.default.scaledValue(for: 346))
                     notify_post(CompanionShareOutboxStore.notification)
                 }, cancel: { [weak self] in self?.finish(cancel: true) }, done: { [weak self] in self?.finish(cancel: false) }))
             } catch {

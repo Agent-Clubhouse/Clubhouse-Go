@@ -154,9 +154,16 @@ actor CompanionShareOutboxStore {
         return try result.get()
     }
 
+    #if os(iOS)
+    static let protectionClass = FileProtectionType.completeUntilFirstUserAuthentication
+    static let writingOptions: Data.WritingOptions = [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+    #else
+    static let writingOptions: Data.WritingOptions = .atomic
+    #endif
+
     static func makeDirectory(_ url: URL) throws {
         #if os(iOS)
-        let attributes: [FileAttributeKey: Any] = [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+        let attributes: [FileAttributeKey: Any] = [.protectionKey: protectionClass]
         #else
         let attributes: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
         #endif
@@ -168,11 +175,9 @@ actor CompanionShareOutboxStore {
     }
 
     private static func write(_ data: Data, to url: URL) throws {
-        #if os(iOS)
-        try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        #else
-        try data.write(to: url, options: .atomic)
-        #endif
+        // Apply protection during the atomic write. A fallible operation after publishing the index
+        // could make the producer report failure (and remove blobs) for a committed share.
+        try data.write(to: url, options: writingOptions)
     }
 
     /// Consume provider URLs inside their callback. Never decode a full-resolution image, map a

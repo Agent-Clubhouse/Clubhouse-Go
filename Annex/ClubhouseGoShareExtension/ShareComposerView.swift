@@ -59,7 +59,8 @@ struct ShareComposerView: View {
                                  icon: attachment.mimeType.hasPrefix("image/") ? "photo" : "doc.text")
                         }
                     }
-                    TextField("Add a note (optional)", text: $note, axis: .vertical)
+                    TextField("Optional note", text: $note,
+                              prompt: Text("Add a note (optional)").foregroundColor(.primary.opacity(0.68)), axis: .vertical)
                         .lineLimit(2...6).focused($writing)
                         .padding(14).background(.background, in: RoundedRectangle(cornerRadius: 16))
                         .accessibilityLabel("Optional note")
@@ -103,7 +104,7 @@ struct ShareComposerView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(current.dispatcher).font(.headline)
                     Text("\(current.computer) · \(current.online ? "Online" : "Offline")")
-                        .font(.subheadline).foregroundStyle(.secondary)
+                        .font(.subheadline).foregroundStyle(Color.primary.opacity(0.72))
                 }
                 .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
@@ -129,7 +130,7 @@ struct ShareComposerView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.subheadline.weight(.medium)).lineLimit(typeSize.isAccessibilitySize ? 5 : 2)
                     .truncationMode(.middle)
-                Text(subtitle).font(.footnote).foregroundStyle(.secondary)
+                Text(subtitle).font(.footnote).foregroundStyle(Color.primary.opacity(0.72))
             }
             Spacer(minLength: 0)
         }
@@ -146,7 +147,7 @@ struct ShareComposerView: View {
                 Text("\(target.dispatcher) · \(target.computer)").font(.headline)
             }
             Text("Open Clubhouse Go to connect or manage pending shares.")
-                .foregroundStyle(.secondary).multilineTextAlignment(.center)
+                .foregroundStyle(Color.primary.opacity(0.72)).multilineTextAlignment(.center)
             Button("Done", action: done).buttonStyle(.borderedProminent).controlSize(.large).tint(accent)
                 .accessibilityIdentifier("share.done")
         }

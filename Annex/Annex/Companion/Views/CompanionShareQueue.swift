@@ -11,59 +11,61 @@ struct CompanionShareQueue: ViewModifier {
     @State private var removing: CompanionShareItem?
 
     func body(content: Content) -> some View {
-        content
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if !items.isEmpty || storageFailed {
-                    Button { presented = true } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: storageFailed ? "exclamationmark.triangle" : "tray.full")
-                            Text(storageFailed ? "Check local shares" : "Pending shares").font(.subheadline.weight(.semibold))
-                            if !items.isEmpty {
-                                Text(items.count, format: .number).font(.footnote.bold()).monospacedDigit()
-                                    .padding(.horizontal, 8).padding(.vertical, 3)
-                                    .background(Color.secondary.opacity(0.15), in: Capsule())
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right").font(.footnote.bold())
+        VStack(spacing: 0) {
+            // The root TabView owns a UIKit navigation bar which can paint through safeAreaInset.
+            // Reserve actual layout space, leaving the existing toolbar controls fully tappable.
+            if !items.isEmpty || storageFailed {
+                Button { presented = true } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: storageFailed ? "exclamationmark.triangle" : "tray.full")
+                        Text(storageFailed ? "Check local shares" : "Pending shares").font(.subheadline.weight(.semibold))
+                        if !items.isEmpty {
+                            Text(items.count, format: .number).font(.footnote.bold()).monospacedDigit()
+                                .padding(.horizontal, 8).padding(.vertical, 3)
+                                .background(Color.secondary.opacity(0.15), in: Capsule())
                         }
-                        .padding(.horizontal, 16).frame(minHeight: 44).contentShape(Rectangle())
-                        .background(.regularMaterial)
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.footnote.bold())
                     }
-                    .buttonStyle(.plain).accessibilityIdentifier("share.pending")
+                    .padding(.horizontal, 16).frame(minHeight: 44).contentShape(Rectangle())
+                    .background(.regularMaterial)
                 }
+                .buttonStyle(.plain).accessibilityIdentifier("share.pending")
             }
-            .onAppear { presented = initiallyPresented }
-            .sheet(isPresented: $presented) {
-                NavigationStack {
-                    List {
-                        if storageFailed {
-                            Label(CompanionShareIssue.storage.localizedDescription, systemImage: "exclamationmark.triangle")
-                        }
-                        if items.contains(where: { $0.state == .queued }) {
-                            Label("Queued locally — will send when connected", systemImage: "clock")
-                                .font(.subheadline.weight(.medium))
-                                .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
-                        }
-                        ForEach(items) { item in
-                            Section { row(item) }
-                        }
+            content.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .onAppear { presented = initiallyPresented }
+        .sheet(isPresented: $presented) {
+            NavigationStack {
+                List {
+                    if storageFailed {
+                        Label(CompanionShareIssue.storage.localizedDescription, systemImage: "exclamationmark.triangle")
                     }
-                    .overlay {
-                        if items.isEmpty && !storageFailed {
-                            ContentUnavailableView("No pending shares", systemImage: "tray")
-                        }
+                    if items.contains(where: { $0.state == .queued }) {
+                        Label("Queued locally — will send when connected", systemImage: "clock")
+                            .font(.subheadline.weight(.medium))
+                            .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
                     }
-                    .navigationTitle("Pending shares").navigationBarTitleDisplayMode(.inline)
-                    .toolbar { Button("Done") { presented = false } }
-                    .confirmationDialog("Remove local copy?", isPresented: Binding(get: { removing != nil },
-                        set: { if !$0 { removing = nil } }), presenting: removing) { item in
-                        Button("Remove local copy", role: .destructive) { cancel(item.id) }
-                    } message: { _ in
-                        Text("Delivery may already have happened. Removing this copy can’t undo a sent message.")
+                    ForEach(items) { item in
+                        Section { row(item) }
                     }
                 }
-                .presentationDetents([.large]).presentationDragIndicator(.visible)
+                .overlay {
+                    if items.isEmpty && !storageFailed {
+                        ContentUnavailableView("No pending shares", systemImage: "tray")
+                    }
+                }
+                .navigationTitle("Pending shares").navigationBarTitleDisplayMode(.inline)
+                .toolbar { Button("Done") { presented = false } }
+                .confirmationDialog("Remove local copy?", isPresented: Binding(get: { removing != nil },
+                    set: { if !$0 { removing = nil } }), presenting: removing) { item in
+                    Button("Remove local copy", role: .destructive) { cancel(item.id) }
+                } message: { _ in
+                    Text("Delivery may already have happened. Removing this copy can’t undo a sent message.")
+                }
             }
+            .presentationDetents([.large]).presentationDragIndicator(.visible)
+        }
     }
 
     private func row(_ item: CompanionShareItem) -> some View {
@@ -77,10 +79,10 @@ struct CompanionShareQueue: ViewModifier {
             }
             switch item.state {
             case .sending: ProgressView("Sending…")
-            case .queued: Text("Queued").font(.subheadline).foregroundStyle(.secondary)
+            case .queued: Text("Queued").font(.subheadline).foregroundStyle(Color.primary.opacity(0.72))
             case .failed(let issue):
                 Label(issue.localizedDescription, systemImage: "exclamationmark.circle")
-                    .font(.subheadline).foregroundStyle(.secondary)
+                    .font(.subheadline).foregroundStyle(Color.primary.opacity(0.72))
             }
             if item.state != .sending {
                 HStack(spacing: 16) {
@@ -187,9 +189,9 @@ struct CompanionLiveShareQueue: ViewModifier {
 /// Deterministic presentation fixture. It has no access to the real App Group or paired computers.
 struct CompanionSharePreview: ViewModifier {
     private static let primary = CompanionShareTarget(id: .init(hostID: "studio", dispatcherAgentID: "dispatcher"),
-                                                       computer: "Studio", dispatcher: "Dispatcher", online: false)
+                                                       computer: "Travel MacBook", dispatcher: "Dispatcher", online: false)
     private static let other = CompanionShareTarget(id: .init(hostID: "book", dispatcherAgentID: "dispatcher"),
-                                                     computer: "MacBook Pro", dispatcher: "Dispatcher", online: true)
+                                                     computer: "Studio", dispatcher: "Dispatcher", online: true)
     private static let draft = CompanionShareDraft(text: "https://developer.apple.com/design/", files: [
         file("Workshop notes.jpg", "image/jpeg", 1_400_000), file("Design brief.pdf", "application/pdf", 384_000)
     ])
@@ -197,6 +199,7 @@ struct CompanionSharePreview: ViewModifier {
         .init(attachment: try! .init(filename: name, mimeType: mime, bytes: size), source: URL(fileURLWithPath: "/dev/null"))
     }
     private static let arguments = ProcessInfo.processInfo.arguments
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var composer = arguments.contains("--share-composer") || arguments.contains("--share-confirmation")
     @State private var items: [CompanionShareItem] = [
         .init(idempotencyKey: UUID(), target: primary, createdAt: Date(), summary: "Review the workshop notes for Friday.",
@@ -212,13 +215,16 @@ struct CompanionSharePreview: ViewModifier {
                     if let i = items.firstIndex(where: { $0.id == id }) { items[i].state = .queued }
                 }, cancel: { id in items.removeAll { $0.id == id } }))
             .sheet(isPresented: $composer) {
-                ShareComposerView(draft: Self.draft, directory: .init(targets: [Self.primary, Self.other], lastUsed: Self.primary.id),
+                ShareComposerView(draft: Self.draft, directory: .init(targets: [Self.primary, Self.other],
+                    lastUsed: Self.arguments.contains("--share-online") ? Self.other.id : Self.primary.id),
                     queued: Self.arguments.contains("--share-confirmation"),
                     submit: { target, note in
                         items.append(.init(idempotencyKey: UUID(), target: target, createdAt: Date(),
                                            summary: try Self.draft.message(note: note), attachments: Self.draft.files.map(\.attachment)))
                     }, cancel: { composer = false }, done: { composer = false })
-                .presentationDetents([.height(598), .large]).presentationDragIndicator(.visible)
+                .presentationDetents(typeSize >= .xxLarge ? [.large] : [
+                    .height(Self.arguments.contains("--share-confirmation") ? 346 : 544), .large
+                ]).presentationDragIndicator(.visible)
             }
     }
 }

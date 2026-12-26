@@ -52,10 +52,32 @@ import UniformTypeIdentifiers
         let folder = reader.root.appendingPathComponent(share.id.uuidString)
         let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
         XCTAssertEqual(files.count, 4)
-        for url in files + [reader.root.appendingPathComponent("index.json")] {
-            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-            XCTAssertEqual(attributes[.protectionKey] as? FileProtectionType, .completeUntilFirstUserAuthentication, url.lastPathComponent)
+        XCTAssertEqual(CompanionShareOutboxStore.protectionClass, .completeUntilFirstUserAuthentication)
+        XCTAssertTrue(CompanionShareOutboxStore.writingOptions.contains(.completeFileProtectionUntilFirstUserAuthentication))
+        XCTAssertTrue(CompanionShareOutboxStore.writingOptions.contains(.atomic))
+        // Foundation may return NSString rather than FileProtectionType. Use an independently
+        // protected control to distinguish a simulator without metadata from an unprotected share.
+        let control = root.appendingPathComponent("control")
+        try Data([1]).write(to: control, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+                                              ofItemAtPath: control.path)
+        func protection(_ url: URL) throws -> String? {
+            let raw = try FileManager.default.attributesOfItem(atPath: url.path)[.protectionKey]
+            let value = (raw as? FileProtectionType)?.rawValue ?? raw as? String
+            let resource = try url.resourceValues(forKeys: [.fileProtectionKey]).fileProtection?.rawValue
+            for reported in [value, resource].compactMap({ $0 }) {
+                XCTAssertEqual(reported, FileProtectionType.completeUntilFirstUserAuthentication.rawValue)
+            }
+            return value ?? resource
         }
+        let reference = try protection(control)
+        let persisted = try (files + [reader.root.appendingPathComponent("index.json")]).map(protection)
+        #if !targetEnvironment(simulator)
+        XCTAssertNotNil(reference, "A device must report protection for the control file")
+        #endif
+        if reference != nil { XCTAssertTrue(persisted.allSatisfy { $0 == reference }) }
+        print("SHARE_PROTECTION control=\(reference != nil) reported=\(persisted.compactMap { $0 }.count)/\(persisted.count) atomic=true untilFirstAuth=true")
+        XCTAssertTrue(try reader.root.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
         try await reader.remove(share.id)
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
     }
