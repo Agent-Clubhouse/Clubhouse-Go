@@ -8,6 +8,33 @@ import Testing
 @MainActor @Suite struct CompanionDispatcherSettingsTests {
     private let hostID = CompanionPreviewService.dispatcherTarget.hostID
 
+    @Test func agentAndDispatcherOptionsKeepStringIDsInOrderAndOnlyDefaultMissingLabels() throws {
+        let rows: AnnexJSON = .array([
+            .object(["id": .string("a"), "label": .string(""), "name": .string("Server")]),
+            .object(["label": .string("Missing ID")]), .object(["id": .integer(1)]), .null,
+            .object(["id": .string("a"), "label": .bool(false)]),
+            .object(["id": .string(""), "label": .string("Last")])
+        ])
+        let create = try CompanionCreateOptions(json: .object([
+            "orchestrators": .array([.object(["id": .string("cli"), "models": rows])]), "colors": rows,
+            "mcp": .object(["catalog": rows, "defaults": .array([.string("a"), .null, .string("a")])])
+        ]))
+        let dispatcher = try CompanionDispatcherSettings(json: .object([
+            "agentId": .string("dispatcher"), "identity": .object(["name": .object(["value": .string("D")])]),
+            "behavior": .object(["value": .string("a"), "choices": rows]),
+            "models": .object(["roles": rows]), "personality": .object(["presets": rows])
+        ]))
+        let labels = ["", "a", "Last"]
+        #expect(create.options.orchestrators.first?.models.map(\.label) == labels)
+        #expect(create.options.colors.map(\.label) == labels)
+        #expect(create.mcpCatalog.map(\.name) == ["Server", "a", ""])
+        #expect(create.mcpDefaults == ["a", "a"] && !create.mcpDefaultsReported)
+        #expect(dispatcher.behavior.choices.map(\.id) == ["a", "a", ""])
+        #expect(dispatcher.behavior.choices.map(\.label) == labels)
+        #expect(dispatcher.models.roles.map(\.label) == labels)
+        #expect(dispatcher.personality?.presets.map(\.label) == labels)
+    }
+
     @Test(arguments: [
         ("next_start", "now", "Its chat woke up, so it would start over at once."),
         ("now", "next_start", "Its chat went to sleep, so it would start over when it next wakes."),

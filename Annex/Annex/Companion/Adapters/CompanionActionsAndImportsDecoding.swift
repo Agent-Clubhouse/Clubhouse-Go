@@ -11,7 +11,9 @@ extension CompanionActionsCatalog {
         guard case .array(let rows)? = json["actions"] else { throw AnnexTransportError.malformedResponse }
         let names = CompanionActionNames(json: json["context"])
         // Clubhouse's own actions are hidden from every list on the computer too.
-        self.init(actions: rows.filter { $0["owner"]?["kind"]?.string != "app" }.compactMap { CompanionActionSummary(json: $0, names: names) })
+        self.init(actions: rows.compactMap { row in
+            row["owner"]?["kind"]?.string == "app" ? nil : CompanionActionSummary(json: row, names: names)
+        })
     }
 }
 
@@ -32,7 +34,7 @@ nonisolated struct CompanionActionNames {
 
     init(json: AnnexJSON?) {
         func names(_ list: String, id: String = "id", name: String = "name") -> [String: String] {
-            Dictionary((json?[list]).arrayValue.compactMap { row in
+            Dictionary((json?[list]).arrayValue.lazy.compactMap { row in
                 guard let id = text(row[id]), let name = text(row[name]) else { return nil }
                 return (id, name)
             }, uniquingKeysWith: { first, _ in first })
@@ -78,13 +80,14 @@ nonisolated struct CompanionActionNames {
 extension CompanionActionSummary {
     nonisolated init?(json: AnnexJSON, names: CompanionActionNames) {
         guard let id = text(json["id"]) else { return nil }
-        let steps = json["steps"].arrayValue.map { CompanionActionRun.Step.describe($0, names: names) }
+        let steps = json["steps"].arrayValue.enumerated().map { index, row in
+            let step = CompanionActionRun.Step.describe(row, names: names)
+            return index == 0 ? step : step.prefix(1).lowercased() + step.dropFirst()
+        }
         self.init(id: id, name: text(json["name"]) ?? "Untitled action",
                   enabled: json["enabled"].boolValue, running: json["running"].boolValue,
                   trigger: CompanionActionTrigger(json: json["trigger"], names: names),
-                  steps: steps.isEmpty ? nil : steps.enumerated().map { index, step in
-                      index == 0 ? step : step.prefix(1).lowercased() + step.dropFirst()
-                  }.joined(separator: ", then "),
+                  steps: steps.isEmpty ? nil : steps.joined(separator: ", then "),
                   scope: names.owner(json["owner"]), nextRunAt: date(json["nextRunAt"]),
                   endsAt: date(json["endsAt"]),
                   runsLeft: json["maxRuns"]?.int.map { RunsLeft(remaining: max(0, $0 - max(0, json["runsUsed"]?.int ?? 0)), maximum: $0) },
@@ -112,7 +115,7 @@ extension CompanionActionTrigger {
         switch json?["kind"]?.string {
         case "schedule": self = .schedule(Self.scheduleText(cron: text(json?["cron"]) ?? ""))
         case "once": self = .once(date(json?["at"]))
-        case "event": self = .event(([Self.eventText(json, names: names)] + Self.conditions(json)).joined(separator: ", "))
+        case "event": self = .event(Self.eventSummary(json, names: names))
         case let kind: self = .other(CompanionRemoteCopy.label(forUnknown: kind ?? ""))
         }
     }
@@ -137,12 +140,11 @@ extension CompanionActionTrigger {
     }
     /// What else must hold before it runs. A condition this version can't read is still mentioned, so a limited action
     /// never looks unlimited.
-    private nonisolated static func conditions(_ json: AnnexJSON?) -> [String] {
-        func present(_ key: String) -> AnnexJSON? { json?[key].flatMap { $0 == .null || $0 == .bool(false) ? nil : $0 } }
-        var parts: [String] = []
+    private nonisolated static func eventSummary(_ json: AnnexJSON?, names: CompanionActionNames) -> String {
+        var parts = [eventText(json, names: names)]
         var unread = false
         func add(_ key: String, _ describe: (AnnexJSON) -> String?) {
-            guard let value = present(key) else { return }
+            guard let value = json?[key], value != .null, value != .bool(false) else { return }
             if let part = describe(value) { parts.append(part) } else { unread = true }
         }
         if json?["source"]?["kind"]?.string == "group_project", let topic = text(json?["source"]?["topic"]) { parts.append("topic \(topic)") }
@@ -153,12 +155,13 @@ extension CompanionActionTrigger {
             return "at most \(count(runs, "run")) per \(minutes(window))"
         }
         add("afterLocalTime") { value in
-            let time = (value.string ?? "").split(separator: ":").map { Int($0) }
-            guard time.count == 2, let hour = time[0], let minute = time[1], (0...23).contains(hour), (0...59).contains(minute) else { return nil }
+            let time = (value.string ?? "").split(separator: ":")
+            guard time.count == 2, let hour = Int(time[0]), let minute = Int(time[1]), (0...23).contains(hour), (0...59).contains(minute) else { return nil }
             return "at or after \(clock(hour: hour, minute: minute))"
         }
         add("oncePerDay") { $0 == .bool(true) ? "once per day" : nil }
-        return unread ? parts + ["more conditions on your computer"] : parts
+        if unread { parts.append("more conditions on your computer") }
+        return parts.joined(separator: ", ")
     }
     private nonisolated static func count(_ value: Int, _ unit: String) -> String { "\(value) \(unit)\(value == 1 ? "" : "s")" }
     private nonisolated static func minutes(_ value: Int) -> String {

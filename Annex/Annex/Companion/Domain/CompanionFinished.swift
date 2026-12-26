@@ -32,7 +32,7 @@ struct CompanionFinishedRun: Identifiable, Sendable, Equatable {
 
     /// Markdown as one line of text, as the desktop's `markdownToPlainText`: formatting, links and code fences dropped.
     static func plainText(_ markdown: String) -> String {
-        var words: [String] = []
+        var words = ""
         func walk(_ markup: any Markup) {
             switch markup {
             case let text as Text: words.append(text.string)
@@ -45,7 +45,7 @@ struct CompanionFinishedRun: Identifiable, Sendable, Equatable {
             }
         }
         walk(Document(parsing: markdown))
-        return words.joined().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return words.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
     /// The desktop's `ago`: "just now", then minutes, hours and days, each rounded.
@@ -68,7 +68,7 @@ enum CompanionFinishedRuns {
     /// desktop hasn't listed yet (its snapshot follows the exit). For an agent in both, the desktop's entry wins.
     /// Agents dismissed on this phone stay out.
     static func merged(desktop: [CompanionFinishedRun], exited agents: [CompanionAgent], dismissed: Set<CompanionTarget>, now: Date) -> [CompanionFinishedRun] {
-        let listed = Set(desktop.map(\.target))
+        let listed = Set(desktop.lazy.map(\.target))
         var runs = desktop
         for agent in agents where hasFinished(agent) && !listed.contains(agent.id) && !dismissed.contains(agent.id) {
             // The desktop stamps the run when it exits; its last activity is that moment.

@@ -60,6 +60,15 @@ struct CompanionActionsAndImportsTests {
         #expect(catalog.actions[2].scope == "Navi" && catalog.actions[2].stateLabel == "Running")
     }
 
+    @Test func duplicateAgentNamesKeepTheFirstUsableNameForEveryStep() throws {
+        let catalog = try CompanionActionsCatalog(json: json(#"""
+        {"context":{"agents":[{"id":"a","name":" "},{"id":"a","name":" River "},{"id":"a","name":"Other"}]},
+         "actions":[{"id":"first","steps":[{"kind":"wake","agentId":"a"},{"kind":"message","agentId":"a"}]},
+                    {"id":"second","steps":[]}]}
+        """#))
+        #expect(catalog.actions.map(\.steps) == ["Wake River, then message River", nil])
+    }
+
     @Test func futureActionValuesKeepTheirRowsWithReadableLabels() throws {
         let catalog = try CompanionActionsCatalog(json: json(#"""
         {"actions": [
@@ -124,6 +133,20 @@ struct CompanionActionsAndImportsTests {
         #expect(imports.filter(\.isRunning).map(\.id) == running)
         #expect(imports.last?.phase == .unknown("verifying_signature") && imports.last?.statusLabel == "Verifying signature")
         #expect(imports.dropLast().allSatisfy { if case .unknown = $0.phase { false } else { true } })
+    }
+
+    @Test func importsKeepDesktopOrderForTiedDatesWithinEachGroup() throws {
+        let imports = try #require(try CompanionProjectImport.read(json: json(#"""
+        {"imports": [
+          {"id":"finished","phase":"completed","updatedAt":300},
+          {"id":"old","phase":"cloned","updatedAt":100},
+          {"id":"z","phase":"fetching","updatedAt":200},
+          {"id":"missing","phase":"failed"},
+          {"id":"a","phase":"reserved","updatedAt":200},
+          {"id":"also-finished","phase":"failed","updatedAt":300}
+        ]}
+        """#)).value)
+        #expect(imports.map(\.id) == ["z", "a", "old", "finished", "also-finished", "missing"])
     }
 
     @Test func importReceiptKeepsItsPlanFailureAgentAndRetirement() throws {

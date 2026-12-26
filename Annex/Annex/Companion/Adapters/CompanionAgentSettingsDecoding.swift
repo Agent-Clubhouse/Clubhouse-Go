@@ -11,9 +11,8 @@ extension CompanionAgentOptions {
     init(json: AnnexJSON?) {
         orchestrators = json?["orchestrators"].arrayValue.compactMap { value -> CompanionOrchestratorOption? in
             guard let id = value["id"]?.string else { return nil }
-            let models = value["models"].arrayValue.compactMap { model -> CompanionModelOption? in
-                guard let id = model["id"]?.string else { return nil }
-                return .init(id: id, label: model["label"]?.string ?? id, contextWindow: .init(creationJSON: model["contextWindow"]))
+            let models = value.labeledOptions("models") { id, label, model in
+                CompanionModelOption(id: id, label: label, contextWindow: .init(creationJSON: model["contextWindow"]))
             }
             let levels = value["accessLevels"].arrayValue.compactMap { $0.raw(CompanionPermissionLevel.self) }
             return .init(id: id, displayName: CompanionProviderIdentity.label(id, reported: value["displayName"]?.string), shortName: CompanionProviderIdentity.label(id, reported: value["shortName"]?.string, short: true),
@@ -22,9 +21,8 @@ extension CompanionAgentOptions {
                          chat: value["chat"].boolValue, models: models,
                          accessLevels: levels)
         } ?? []
-        colors = json?["colors"].arrayValue.compactMap { value -> CompanionColorOption? in
-            guard let id = value["id"]?.string else { return nil }
-            return .init(id: id, label: value["label"]?.string ?? id, hex: value["hex"]?.string ?? "")
+        colors = json?.labeledOptions("colors") { id, label, value in
+            .init(id: id, label: label, hex: value["hex"]?.string ?? "")
         } ?? []
         accessLevels = CompanionAccessChoice.decode(json?["accessLevels"])
     }
@@ -46,13 +44,13 @@ extension CompanionCreateOptions {
             }
             managed = .init(defaultOn: defaultOn, templates: templates)
         }
-        mcpCatalog = json["mcp"]?["catalog"].arrayValue.compactMap { value -> CompanionMCPOption? in
-            guard let id = value["id"]?.string else { return nil }
-            return .init(id: id, name: value["name"]?.string ?? id, description: value["description"]?.string)
+        let mcp = json["mcp"]
+        mcpCatalog = mcp?.labeledOptions("catalog", labelKey: "name") { id, name, value in
+            .init(id: id, name: name, description: value["description"]?.string)
         } ?? []
-        mcpDefaults = json["mcp"]?["defaults"].arrayValue.compactMap(\.string) ?? []
-        if case .array(let values)? = json["mcp"]?["defaults"] {
-            mcpDefaultsReported = values.allSatisfy { $0.string != nil }
+        if case .array(let values)? = mcp?["defaults"] {
+            mcpDefaults = values.compactMap(\.string)
+            mcpDefaultsReported = mcpDefaults.count == values.count
         } else { mcpDefaultsReported = false }
         isGitRepo = json["isGitRepo"].boolValue
         suggestedName = json["suggestedName"]?.string ?? ""
@@ -81,7 +79,7 @@ extension CompanionAgentSettings {
         emoji = setting("emoji", string("emoji"))
         hasImageIcon = settings["hasImageIcon"].boolValue
         orchestrator = setting("orchestrator", string("orchestrator"))
-        resolvedOrchestrator = settings["orchestrator"]?["resolved"]?.string ?? string("orchestrator") ?? ""
+        resolvedOrchestrator = settings["orchestrator"]?["resolved"]?.string ?? orchestrator.value ?? ""
         changeStartsNewSession = settings["orchestrator"]?["changeStartsNewSession"]?.boolOrNil ?? false
         model = setting("model", string("model") ?? "default")
         contextWindow = CompanionContextWindow(json: settings["contextWindow"])
@@ -103,7 +101,7 @@ extension CompanionAgentSettings {
         idleSleepApplies = idle?["applies"]?.boolOrNil ?? true
         if let options = json["options"] {
             self.options = CompanionAgentOptions(json: options)
-            let minutes = options["idleSleep"]?["minutes"].arrayValue.compactMap(\.integer).map(Int.init) ?? []
+            let minutes = options["idleSleep"]?["minutes"].arrayValue.compactMap(\.exactInt) ?? []
             idleSleepMinutes = minutes.isEmpty ? [15, 30, 60, 240] : minutes
             appIdleMinutes = options["idleSleep"]?["appMinutes"]?.integer.map(Int.init) ?? 30
         }
@@ -227,8 +225,16 @@ extension CompanionAccessChoice {
 }
 
 extension AnnexJSON {
+    /// Agent and Dispatcher option lists keep the desktop's order and fall back to the ID for a missing label.
+    nonisolated func labeledOptions<Option>(_ key: String, labelKey: String = "label", _ build: (String, String, AnnexJSON) -> Option) -> [Option] {
+        self[key].arrayValue.compactMap { row in
+            guard let id = row["id"]?.string else { return nil }
+            return build(id, row[labelKey]?.string ?? id, row)
+        }
+    }
+
     nonisolated var boolOrNil: Bool? { if case .bool(let value) = self { value } else { nil } }
-    fileprivate nonisolated var nonEmptyString: String? { string.flatMap { $0.isEmpty ? nil : $0 } }
+    nonisolated var nonEmptyString: String? { string.flatMap { $0.isEmpty ? nil : $0 } }
     fileprivate nonisolated var exactInt: Int? { integer.flatMap(Int.init(exactly:)) }
     fileprivate nonisolated func raw<T: RawRepresentable>(_ type: T.Type = T.self) -> T? where T.RawValue == String { string.flatMap(T.init(rawValue:)) }
     fileprivate nonisolated func validOptionalStrings(_ keys: [String]) -> Bool { keys.allSatisfy { self[$0].map { $0 == .null || $0.string != nil } ?? true } }

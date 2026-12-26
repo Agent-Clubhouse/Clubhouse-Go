@@ -107,7 +107,7 @@ nonisolated enum CompanionActionTrigger: Equatable, Sendable {
 
     /// The computer's five-field schedule in plain words. Anything beyond the presets shows its cron line.
     static func scheduleText(cron: String) -> String {
-        let fields = cron.split(whereSeparator: \.isWhitespace).map(String.init)
+        let fields = cron.split(whereSeparator: \.isWhitespace)
         let custom = cron.isEmpty ? "On a schedule" : "Custom schedule: \(cron)"
         guard fields.count == 5, fields[2] == "*", fields[3] == "*",
               let minute = number(fields[0], in: 0...59) else { return custom }
@@ -130,7 +130,7 @@ nonisolated enum CompanionActionTrigger: Equatable, Sendable {
     static func clock(hour: Int, minute: Int) -> String {
         "\(hour % 12 == 0 ? 12 : hour % 12):\(minute < 10 ? "0" : "")\(minute) \(hour < 12 ? "AM" : "PM")"
     }
-    private static func number(_ text: String, in range: ClosedRange<Int>) -> Int? {
+    private static func number(_ text: Substring, in range: ClosedRange<Int>) -> Int? {
         guard !text.isEmpty, text.allSatisfy({ $0.isASCII && $0.isNumber }), let value = Int(text), range.contains(value) else { return nil }
         return value
     }
@@ -310,10 +310,9 @@ nonisolated struct CompanionProjectImport: Identifiable, Equatable, Sendable {
 
     /// Running first, then the most recently updated.
     static func ordered(_ imports: [Self]) -> [Self] {
-        imports.enumerated().sorted { first, second in
-            if first.element.isRunning != second.element.isRunning { return first.element.isRunning }
-            let dates = (first.element.updatedAt ?? .distantPast, second.element.updatedAt ?? .distantPast)
-            return dates.0 == dates.1 ? first.offset < second.offset : dates.0 > dates.1
-        }.map(\.element)
+        imports.sorted { first, second in
+            if first.isRunning != second.isRunning { return first.isRunning }
+            return (first.updatedAt ?? .distantPast) > (second.updatedAt ?? .distantPast)
+        }
     }
 }
