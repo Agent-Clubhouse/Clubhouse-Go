@@ -34,6 +34,7 @@ nonisolated public extension AnnexWebSocket {
 /// Injection boundary for deterministic protocol tests. Implementations MUST
 /// honor TrustedAnnexHost before sending any credential or application bytes.
 nonisolated public protocol AnnexIO: Sendable {
+    func performArtifactAsset(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse
     func performFullEvent(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse
     func perform(_ request: URLRequest) async throws -> AnnexHTTPResponse
     func openWebSocket(_ request: URLRequest) async throws -> any AnnexWebSocket
@@ -43,6 +44,9 @@ nonisolated public protocol AnnexIO: Sendable {
 }
 
 nonisolated public extension AnnexIO {
+    func performArtifactAsset(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse {
+        try await perform(request, maximumBytes: min(AnnexAgentArtifact.caps.snapshotBytes, maximumBytes))
+    }
     func performContent(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse {
         throw AnnexTransportError.unsupportedCapability("streaming-bounded-content")
     }

@@ -285,6 +285,36 @@ public actor AnnexTransport: AnnexTransporting {
         }
         return request
     }
+    /// One pinned request. No retry or command replay for worksheet writes.
+    public func agentArtifact(_ operation: AnnexAgentArtifact.Request) async throws -> AnnexAgentArtifact.Reply {
+        guard let witness = capabilities, witness.supportsAgentArtifacts else {
+            throw AnnexTransportError.unsupportedCapability("agentArtifacts")
+        }
+        let current = generation
+        let route = try operation.route()
+        var request = try await authorizedRequest(path: route.path, query: route.query)
+        request.httpShouldHandleCookies = false
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        if let etag = route.etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
+        if let body = route.body {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = body
+        }
+        func checkAuthority() throws {
+            try Task.checkCancellation()
+            guard generation == current, capabilities?.epoch == witness.epoch,
+                  capabilities?.supportsAgentArtifacts == true else { throw AnnexTransportError.disconnected }
+        }
+        try checkAuthority()
+        let response = try await route.asset
+            ? io.performArtifactAsset(request, maximumBytes: route.maximumBytes)
+            : io.perform(request, maximumBytes: route.maximumBytes)
+        try checkAuthority()
+        guard response.data.count <= route.maximumBytes else { throw AnnexTransportError.responseTooLarge }
+        return try operation.decode(response)
+    }
+
     /// Icon reads have their own smaller streaming budget; REST/WS defaults remain unchanged.
     public func icon(kind: String, id: String, version: String, ifNoneMatch: String? = nil) async throws -> AnnexHTTPResponse {
         guard socketUsesIconRefs, ["agent", "project"].contains(kind), !id.isEmpty,

@@ -48,6 +48,34 @@ import ClubhouseTransport
 
     // ARC-only teardown; reviewed in docs/isolated-deinit.md.
     nonisolated deinit {}
+    #if canImport(CryptoKit)
+    private var artifactFixture: CompanionAgentArtifactFixture = CompanionAgentArtifactFixture()
+
+    func agentArtifactScope(for target: CompanionTarget) -> CompanionAgentArtifactScope? { artifactFixture.scope(target) }
+
+    func agentArtifact(_ request: AnnexAgentArtifact.Request, scope: CompanionAgentArtifactScope) async throws -> AnnexAgentArtifact.Reply {
+        guard artifactFixture.scope(scope.target) == scope else { throw AnnexTransportError.disconnected }
+        let (reply, change) = try artifactFixture.request(request)
+        if let change { continuation?.yield(.agentArtifact(hostID: scope.target.hostID, change)) }
+        #if DEBUG
+        if case .data("tides", .get) = request, artifactFixture.schedulesPublication,
+           ProcessInfo.processInfo.arguments.contains("--companion-preview-agent-artifacts") {
+            artifactFixture.schedulesPublication = false
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(8))
+                self?.previewArtifactChange("tides", action: .published)
+            }
+        }
+        #endif
+        return reply
+    }
+
+    func previewArtifactChange(_ id: String, action: AnnexAgentArtifact.Change.Action) {
+        guard let change = try? artifactFixture.change(id, action: action) else { return }
+        continuation?.yield(.agentArtifact(hostID: Self.target.hostID, change))
+    }
+    #endif
+
     private var continuation: AsyncStream<CompanionEvent>.Continuation?
     /// Sample hook reviews, answered in memory. Nothing is registered or run.
     private var sampleManagedHooks: [CompanionTarget: CompanionManagedHooksSample] = [:]

@@ -1124,7 +1124,15 @@ struct CompanionHistory: Sendable {
     var capabilities: CompanionCapabilities?
 }
 
+/// A page loaded under one pairing must never submit a worksheet write to its replacement.
+nonisolated struct CompanionAgentArtifactScope: Equatable, Sendable {
+    let target: CompanionTarget
+    let transportID: UUID
+    let epoch: String
+}
+
 enum CompanionEvent: Sendable {
+    case agentArtifact(hostID: String, AnnexAgentArtifact.Change)
     case hosts([CompanionHost])
     case helperStartWarning(CompanionHelperStartWarning)
     case timeline(CompanionTarget, items: [CompanionTimelineItem], sequence: Int, reset: Bool, sessionID: String? = nil, diagnostics: AnnexPerformanceReceipt? = nil)
@@ -1246,6 +1254,8 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
 
 /// Presentation boundary. Wire decoding, credentials and reconnect policy belong to the transport adapter.
 @MainActor protocol CompanionService: AnyObject {
+    func agentArtifactScope(for target: CompanionTarget) -> CompanionAgentArtifactScope?
+    func agentArtifact(_ request: AnnexAgentArtifact.Request, scope: CompanionAgentArtifactScope) async throws -> AnnexAgentArtifact.Reply
     func events() -> AsyncStream<CompanionEvent>
     func history(for target: CompanionTarget) async throws -> CompanionHistory
     func agentBuffer(for target: CompanionTarget) async throws -> AnnexAgentBuffer
@@ -1334,6 +1344,10 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
 }
 
 @MainActor extension CompanionService {
+    func agentArtifactScope(for target: CompanionTarget) -> CompanionAgentArtifactScope? { nil }
+    func agentArtifact(_ request: AnnexAgentArtifact.Request, scope: CompanionAgentArtifactScope) async throws -> AnnexAgentArtifact.Reply {
+        throw AnnexTransportError.unsupportedCapability("agentArtifacts")
+    }
     func agentBuffer(for target: CompanionTarget) async throws -> AnnexAgentBuffer {
         throw CompanionServiceError.unavailable("The terminal snapshot is unavailable from this computer.")
     }

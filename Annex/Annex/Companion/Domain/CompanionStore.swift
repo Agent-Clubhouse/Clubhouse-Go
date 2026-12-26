@@ -284,6 +284,32 @@ import Observation
     private var fetchedReviews: [CompanionTarget: [String: CompanionFullReview]] = [:]
     var fullReviews: [CompanionTarget: [String: CompanionFullReview]] = [:]
     @ObservationIgnored private let service: any CompanionService
+    @ObservationIgnored private var artifactObservers: [UUID: (CompanionAgentArtifactScope, AsyncStream<AnnexAgentArtifact.Change>.Continuation)] = [:]
+
+    func agentArtifactScope(for target: CompanionTarget) -> CompanionAgentArtifactScope? {
+        isShutDown ? nil : service.agentArtifactScope(for: target)
+    }
+
+    func agentArtifact(_ request: AnnexAgentArtifact.Request, scope: CompanionAgentArtifactScope) async throws -> AnnexAgentArtifact.Reply {
+        try Task.checkCancellation()
+        guard agentArtifactScope(for: scope.target) == scope else { throw AnnexTransportError.disconnected }
+        let reply = try await service.agentArtifact(request, scope: scope)
+        try Task.checkCancellation()
+        guard agentArtifactScope(for: scope.target) == scope else { throw AnnexTransportError.disconnected }
+        return reply
+    }
+
+    /// Multicast so a list and one or more panes can observe the same socket independently.
+    func agentArtifactChanges(_ scope: CompanionAgentArtifactScope) -> AsyncStream<AnnexAgentArtifact.Change> {
+        let id = UUID()
+        let (stream, continuation) = AsyncStream<AnnexAgentArtifact.Change>.makeStream()
+        guard agentArtifactScope(for: scope.target) == scope else { continuation.finish(); return stream }
+        artifactObservers[id] = (scope, continuation)
+        continuation.onTermination = { [weak self] _ in
+            Task { @MainActor in self?.artifactObservers.removeValue(forKey: id) }
+        }
+        return stream
+    }
     @ObservationIgnored private let draftPersistence: (any CompanionDraftPersistence)?
     @ObservationIgnored private var draftSaveTask: Task<Void, Never>?
     @ObservationIgnored private var draftsNeedSaving = false
@@ -401,6 +427,8 @@ import Observation
 
     func shutdown() {
         isShutDown = true
+        for (_, observer) in artifactObservers.values { observer.finish() }
+        artifactObservers.removeAll()
         loadChats(for: [])
         clearFileStatWork()
         stop()
@@ -2932,12 +2960,18 @@ import Observation
                 let hostIDs = Set(hosts.map(\.id))
                 timelineProjections = timelineProjections.filter { hostIDs.contains($0.key.hostID) && conversations[$0.key] != nil }
                 readingBookmarks = readingBookmarks.filter { hostIDs.contains($0.key.hostID) && conversations[$0.key] != nil }
-            case .resyncRequired, .helperStartWarning: break
+            case .resyncRequired, .helperStartWarning, .agentArtifact: break
             }
         }
     }
     private func applyEvent(_ event: CompanionEvent) {
         switch event {
+        case .agentArtifact(let hostID, let change):
+            for (scope, observer) in artifactObservers.values where scope.target.hostID == hostID
+                && scope.target.agentID == change.agentId && scope.target.projectID == change.projectId
+                && agentArtifactScope(for: scope.target) == scope {
+                observer.yield(change)
+            }
         case .helperStartWarning(let warning): notices.set(CompanionNotice(warning), for: .helperStartWarning)
         case .hosts(let incoming):
             if !hasReceivedHostReport { hasReceivedHostReport = true }

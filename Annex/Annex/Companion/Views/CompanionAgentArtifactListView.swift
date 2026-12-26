@@ -1,0 +1,100 @@
+import SwiftUI
+import ClubhouseTransport
+
+/// Push inside an existing navigation stack. The caller supplies the agent's full identity.
+struct CompanionAgentArtifactListView: View {
+    let store: CompanionStore
+    let target: CompanionTarget
+
+    private enum State {
+        case loading, unavailable, retry
+        case ready(CompanionAgentArtifactScope, [AnnexAgentArtifact.Summary])
+    }
+    @State private var state = State.loading
+    @State private var attempt = UUID()
+
+    var body: some View {
+        Group {
+            switch state {
+            case .loading:
+                ProgressView("Loading artifacts…")
+            case .unavailable:
+                ContentUnavailableView {
+                    Label("Artifacts unavailable", systemImage: "desktopcomputer")
+                } description: {
+                    Text("Connect to a computer that supports agent artifacts.")
+                } actions: { retry }
+            case .retry:
+                ContentUnavailableView {
+                    Label("Couldn’t load artifacts", systemImage: "arrow.clockwise")
+                } description: {
+                    Text("Check the connection to your computer and try again.")
+                } actions: { retry }
+            case .ready(let scope, let items):
+                if items.isEmpty {
+                    ContentUnavailableView {
+                        Label("No artifacts yet", systemImage: "square.stack.3d.up")
+                    } description: {
+                        Text("New work from this agent will appear here.")
+                    } actions: { retry }
+                } else {
+                    List {
+                        Section {
+                            ForEach(items) { item in
+                                NavigationLink {
+                                    CompanionAgentArtifactViewer(store: store, scope: scope, items: items, initial: item)
+                                } label: { row(item) }
+                                .accessibilityIdentifier("artifact-row-\(item.id)")
+                            }
+                        } header: {
+                            if let name = store.agent(for: target)?.name, !name.isEmpty, UUID(uuidString: name) == nil {
+                                Text("Published by \(name)")
+                            } else { Text("Published artifacts") }
+                        }
+                    }
+                    .listStyle(.insetGrouped)
+                    .refreshable { attempt = UUID() }
+                }
+            }
+        }
+        .navigationTitle("Artifacts")
+        .task(id: attempt) {
+            guard let scope = store.agentArtifactScope(for: target) else { state = .unavailable; return }
+            let changes = store.agentArtifactChanges(scope)
+            await load(scope)
+            for await change in changes {
+                if change.action == .published || change.action == .deleted { await load(scope) }
+            }
+        }
+    }
+
+    private var retry: some View {
+        Button("Try again") { state = .loading; attempt = UUID() }
+    }
+
+    private func load(_ scope: CompanionAgentArtifactScope) async {
+        do {
+            let rows = try await store.agentArtifacts(scope)
+            if !Task.isCancelled { state = .ready(scope, rows) }
+        } catch {
+            if !Task.isCancelled { state = .retry }
+        }
+    }
+
+    private func row(_ item: AnnexAgentArtifact.Summary) -> some View {
+        let count = item.latest.fileCount
+        let size = ByteCountFormatter.string(fromByteCount: Int64(item.latest.bytes), countStyle: .file)
+        return HStack(spacing: 14) {
+            Image(systemName: count == 1 ? "doc.richtext" : "square.stack.3d.up")
+                .font(.title2.weight(.medium)).foregroundStyle(.tint)
+                .frame(width: 48, height: 48)
+                .background(.tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 13))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(CompanionAgentArtifactSnapshot.title(item.title)).font(.headline)
+                Text("v\(item.latestVersion)  ·  \(count == 1 ? "1 file" : "\(count) files")  ·  \(size)")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+        }.padding(.vertical, 10)
+    }
+}

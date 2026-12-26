@@ -232,6 +232,7 @@ nonisolated public enum AnnexVoiceRoute: Sendable, Equatable {
 
 /// A gateway can implement this interface later without weakening direct-host trust.
 nonisolated public protocol AnnexTransporting: Sendable {
+    func agentArtifact(_ request: AnnexAgentArtifact.Request) async throws -> AnnexAgentArtifact.Reply
     func events() async -> AsyncThrowingStream<AnnexTransportEvent, Error>
     func connect() async throws
     /// As `connect()`, continuing from the last event the caller applied when the desktop can (`wsResume` v1). Nil, a
@@ -294,6 +295,9 @@ nonisolated public protocol AnnexTransporting: Sendable {
 }
 
 nonisolated public extension AnnexTransporting {
+    func agentArtifact(_ request: AnnexAgentArtifact.Request) async throws -> AnnexAgentArtifact.Reply {
+        throw AnnexTransportError.unsupportedCapability("agentArtifacts")
+    }
     /// Nil means the paired Desktop has no Usage Summary route.
     func readUsageSummary(days: Int, refreshQuota: Bool) async throws -> AnnexJSON? {
         guard days == 1 || days == 7 else { throw AnnexTransportError.invalidEndpoint }
