@@ -8,20 +8,20 @@ extension EnvironmentValues {
 /// In a split, agent rows select a detail instead of pushing the sidebar.
 /// A NavigationLink can commit a local push when the app ignores an identical
 /// selection. Write the projected binding directly so that never happens.
-struct CompanionAgentLink<Label: View>: View {
+struct CompanionAgentLink<RowLabel: View>: View {
     @Environment(\.companionDuoSidebarPath) private var sidebar
     let value: CompanionTarget
-    @ViewBuilder let label: () -> Label
+    @ViewBuilder let label: RowLabel
 
     var body: some View {
         if let sidebar {
             Button {
                 sidebar.wrappedValue.append(.agent(value))
             } label: {
-                label().frame(minHeight: 44).contentShape(Rectangle())
+                label.frame(minHeight: 44).contentShape(Rectangle())
             }
         } else {
-            NavigationLink(value: CompanionRoute.agent(value), label: label)
+            NavigationLink(value: CompanionRoute.agent(value)) { label }
         }
     }
 }
