@@ -4,13 +4,20 @@ struct CompanionHTMLFileView: View {
     @Environment(\.scenePhase) private var scenePhase
     let content: CompanionContent
     var origin: String? = nil
+    var onZoomScaleChange: ((Double) -> Void)? = nil
     @State private var showingInfo = false
     @State private var sourceMode = false
     @State private var reason: String?
     @State private var retry = 0
     @State private var ownerID = UUID()
-    @State private var zoomScale: CGFloat = CGFloat(CompanionHTMLZoom.minimumScale)
+    @State private var zoomScale = CompanionHTMLZoom.minimumScale
     @State private var zoomResetToken = 0
+
+    private func updateZoom(_ scale: Double) {
+        zoomScale = scale
+        onZoomScaleChange?(scale)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
@@ -26,23 +33,34 @@ struct CompanionHTMLFileView: View {
                 CompanionSourceReader(source: content.text ?? "")
             } else if let reason {
                 Text(reason).foregroundStyle(.secondary).accessibilityIdentifier("companion-html-unavailable")
-                Button("Try isolated preview again") { self.reason = nil; zoomScale = CGFloat(CompanionHTMLZoom.minimumScale); retry += 1 }
-                Button("Show Source") { sourceMode = true }
+                Button {
+                    self.reason = nil
+                    updateZoom(CompanionHTMLZoom.minimumScale)
+                    retry += 1
+                } label: {
+                    Text("Try isolated preview again").frame(minHeight: 44)
+                }
+                Button { sourceMode = true } label: {
+                    Text("Show Source").frame(minHeight: 44)
+                }
                 Spacer(minLength: 0)
             } else {
-                let showsZoomPill = CompanionHTMLZoom.shouldShowResetPill(Double(zoomScale))
+                let showsZoomPill = CompanionHTMLZoom.shouldShowResetPill(zoomScale)
                 CompanionHTMLSandbox(
                     source: content.text ?? "",
-                    stopped: { reason = $0; zoomScale = CGFloat(CompanionHTMLZoom.minimumScale) },
+                    stopped: {
+                        reason = $0
+                        updateZoom(CompanionHTMLZoom.minimumScale)
+                    },
                     ownerID: ownerID,
                     zoomResetToken: zoomResetToken,
-                    onZoomScaleChange: { zoomScale = $0 }
+                    onZoomScaleChange: { updateZoom(Double($0)) }
                 )
                 .id(retry)
                 .frame(maxHeight: .infinity)
                 .overlay(alignment: .bottomTrailing) {
                     if showsZoomPill {
-                        let label = CompanionHTMLZoom.formattedLabel(Double(zoomScale))
+                        let label = CompanionHTMLZoom.formattedLabel(zoomScale)
                         Button {
                             zoomResetToken &+= 1
                         } label: {
@@ -71,7 +89,6 @@ struct CompanionHTMLFileView: View {
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)
-        .interactiveDismissDisabled(CompanionHTMLZoom.shouldDisableInteractiveDismiss(Double(zoomScale)))
         .sheet(isPresented: $showingInfo) {
             NavigationStack {
                 ScrollView {
@@ -106,13 +123,14 @@ struct CompanionHTMLFileView: View {
             .presentationDetents([.large])
         }
         .onChange(of: sourceMode) { _, isSource in
-            if isSource { zoomScale = CGFloat(CompanionHTMLZoom.minimumScale) }
+            if isSource { updateZoom(CompanionHTMLZoom.minimumScale) }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active {
-                zoomScale = CGFloat(CompanionHTMLZoom.minimumScale)
+                updateZoom(CompanionHTMLZoom.minimumScale)
                 reason = "Page stopped while the app left the foreground. Source remains available."
             }
         }
+        .onDisappear { updateZoom(CompanionHTMLZoom.minimumScale) }
     }
 }
