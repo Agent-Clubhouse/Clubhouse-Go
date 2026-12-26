@@ -858,7 +858,6 @@ private struct CompanionContentPage: View {
     @State private var imageMetadata: CompanionImageMetadata?
     @State private var imageZoomScale: Double = CompanionImageZoomMath.minimumZoomScale
     @State private var htmlZoomScale: Double = CompanionHTMLZoom.minimumScale
-    @State private var showingTextExport = false
     @State private var zoomResetToken = 0
     @State private var showsCheckerboard = false
     @State private var savingToPhotos = false
@@ -877,6 +876,9 @@ private struct CompanionContentPage: View {
     @State private var loadedSource: Source?
     @State private var saveArtifact: CompanionArtifactExport?
     @State private var shareArtifact: CompanionArtifactExport?
+    @State private var saveFile: CompanionFileExport?
+    @State private var shareFile: CompanionFileExport?
+    @State private var quickLookFile: CompanionFileExport?
     @State private var saving = false
     @State private var exportError: String?
 
@@ -1127,15 +1129,17 @@ private struct CompanionContentPage: View {
                     // Leave the reader's full height available for text, tables and source controls.
                     if CompanionFilePreview.canOfferExport(content, sourceMatches: loadedSource == source) {
                         ToolbarItem(placement: .topBarTrailing) {
-                            Button { showingTextExport = true } label: {
-                                Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44)
-                            }
-                            .accessibilityLabel("Export file")
-                            .accessibilityIdentifier("companion-file-export")
-                            .popover(isPresented: $showingTextExport) {
-                                CompanionFileExportBar(content: content)
-                                    .padding()
-                                    .presentationCompactAdaptation(.popover)
+                            HStack(spacing: 0) {
+                                Menu {
+                                    Button("Share", systemImage: "square.and.arrow.up") { presentFile(.share) }
+                                    Button("Save to Files", systemImage: "folder.badge.plus") { presentFile(.save) }
+                                } label: {
+                                    Image(systemName: "square.and.arrow.up")
+                                        .frame(minWidth: 44, minHeight: 44)
+                                        .contentShape(Rectangle())
+                                }
+                                .accessibilityLabel("Export file")
+                                .accessibilityIdentifier("companion-file-export")
                             }
                         }
                     }
@@ -1147,10 +1151,10 @@ private struct CompanionContentPage: View {
                 .accessibilityIdentifier("companion-media-player")
             Text("Playback starts only when you press Play.").font(.caption).foregroundStyle(.secondary)
             if CompanionFilePreview.canOfferExport(content, sourceMatches: loadedSource == source) {
-                CompanionFileExportBar(content: content)
+                CompanionFileExportBar(perform: presentFile)
             }
         } else if !loading, loadedSource == source {
-            CompanionFallbackFileView(content: content)
+            CompanionFallbackFileView(content: content, perform: presentFile)
         }
     }
     @ViewBuilder private func exportControls(for content: CompanionContent) -> some View {
@@ -1251,6 +1255,27 @@ private struct CompanionContentPage: View {
             }
             .companionSheetChrome(kind: .system, size: .compact)
         }
+        .fileExporter(isPresented: $saveFile.isPresent(), document: saveFile.map(CompanionFileExportDocument.init(file:)),
+                      contentType: saveFile?.saveContentType ?? .data, defaultFilename: saveFile?.filename) { result in
+            if case .failure(let error) = result {
+                exportError = CompanionFileExport.failureMessage(error)
+            }
+        }
+        .sheet(item: $shareFile) { file in
+            CompanionFileShareView(file: file) { error in
+                shareFile = nil
+                exportError = error
+            }
+            .companionSheetChrome(kind: .system, size: .compact)
+        }
+        .sheet(item: $quickLookFile) { file in
+            NavigationStack {
+                CompanionQuickLookController(file: file)
+                    .navigationTitle(file.filename)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .companionSheetChrome(kind: .readOnly)
+            }
+        }
         .alert("Couldn't export this file", isPresented: showsExportError) {
             Button("OK", role: .cancel) { exportError = nil }
         } message: { Text(exportMessage) }
@@ -1258,8 +1283,9 @@ private struct CompanionContentPage: View {
             Button("OK", role: .cancel) { photoSaveError = nil }
         } message: { Text(photoSaveMessage) }
         .onDisappear {
-            // System export presentations may cover the preview without ending its lifetime.
-            guard !saving, shareArtifact == nil, !savingToPhotos, !showingTextExport else { return }
+            // Keep the source mounted while a system presentation covers this page.
+            guard !saving, shareArtifact == nil, !savingToPhotos,
+                  saveFile == nil, shareFile == nil, quickLookFile == nil else { return }
             photoConfirmationTask?.cancel()
             photoConfirmationTask = nil
             // A cover (the player's own full screen, a system sheet) also fires onDisappear. Tearing media
@@ -1321,6 +1347,20 @@ private struct CompanionContentPage: View {
         }
     }
 
+    private func presentFile(_ action: CompanionFileAction) {
+        guard loadedSource == source, let content else { return }
+        do {
+            let file = try CompanionFileExport(content: content)
+            switch action {
+            case .share: shareFile = file
+            case .save: saveFile = file
+            case .quickLook: quickLookFile = file
+            }
+        } catch {
+            exportError = error.localizedDescription
+        }
+    }
+
     private func prepareExport(sharing: Bool) {
         do {
             guard loadedSource == source, let content else {
@@ -1339,7 +1379,7 @@ private struct CompanionContentPage: View {
         loading = true; error = nil; linkError = nil; content = nil; image = nil; imageMetadata = nil
         imageZoomScale = CompanionImageZoomMath.minimumZoomScale; showsCheckerboard = false
         htmlZoomScale = CompanionHTMLZoom.minimumScale
-        showingTextExport = false
+        saveFile = nil; shareFile = nil; quickLookFile = nil
         savingToPhotos = false; savedToPhotos = false; photoSaveError = nil; photoConfirmationTask?.cancel(); photoConfirmationTask = nil
         pdf = nil; loadedSource = nil; clearPlayback()
         saving = false; saveArtifact = nil; shareArtifact = nil; exportError = nil

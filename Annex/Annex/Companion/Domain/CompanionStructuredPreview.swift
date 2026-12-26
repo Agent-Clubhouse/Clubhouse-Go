@@ -2,9 +2,26 @@ import Foundation
 import CoreFoundation
 
 nonisolated enum CompanionFilePreview {
-    /// Text exports use the received UTF-8 string and may have no separate byte buffer.
+    /// Follow CompanionFileExport's payload choice without allocating a second copy of the text.
     static func canOfferExport(_ content: CompanionContent, sourceMatches: Bool) -> Bool {
-        sourceMatches && !content.tooLarge && !content.truncated
+        guard sourceMatches, !content.tooLarge, !content.truncated, content.folder == nil,
+              content.kind != "folder" else { return false }
+        let count: Int
+        switch content.kind {
+        case "audio", "video":
+            return (try? CompanionMediaPreview.payload(content)) != nil
+        case "image", "pdf":
+            count = content.bytes?.count ?? 0
+        default:
+            if let text = content.text, content.kind == "text" || content.bytes == nil {
+                count = text.utf8.count
+            } else {
+                count = content.bytes?.count ?? 0
+            }
+        }
+        guard (1...CompanionContent.maximumPreviewBytes).contains(count) else { return false }
+        if let size = content.size, size >= 0 { return size == count }
+        return true
     }
 
     static func mediaSummary(_ payload: CompanionMediaPreview.Payload) -> String {

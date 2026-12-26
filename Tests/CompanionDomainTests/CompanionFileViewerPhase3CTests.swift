@@ -29,6 +29,42 @@ import Testing
         }
     }
 
+    @Test func exportChecksTheSelectedPayloadInUTF8Bytes() {
+        var content = CompanionContent(kind: "text", name: "__init__.py", bytes: Data([0]), text: "")
+        #expect(!CompanionFilePreview.canOfferExport(content, sourceMatches: true))
+        content.text = "é"
+        content.size = 1
+        #expect(!CompanionFilePreview.canOfferExport(content, sourceMatches: true))
+        content.size = 2
+        #expect(CompanionFilePreview.canOfferExport(content, sourceMatches: true))
+        content.size = -1
+        #expect(CompanionFilePreview.canOfferExport(content, sourceMatches: true))
+        content.kind = "other"
+        content.size = 2
+        #expect(!CompanionFilePreview.canOfferExport(content, sourceMatches: true))
+        content.size = 1
+        #expect(CompanionFilePreview.canOfferExport(content, sourceMatches: true))
+    }
+
+    @Test func exportRequiresNonemptyBoundedBytesEvenWithoutSizeFlags() {
+        let limit = CompanionContent.maximumPreviewBytes
+        var text = CompanionContent(kind: "text", name: "__init__.py", text: "")
+        #expect(!CompanionFilePreview.canOfferExport(text, sourceMatches: true))
+        text.text = String(repeating: "x", count: limit)
+        #expect(CompanionFilePreview.canOfferExport(text, sourceMatches: true))
+        text.text?.append("x")
+        #expect(!CompanionFilePreview.canOfferExport(text, sourceMatches: true))
+
+        var file = CompanionContent(kind: "other", name: "sample.bin")
+        #expect(!CompanionFilePreview.canOfferExport(file, sourceMatches: true))
+        file.bytes = Data()
+        #expect(!CompanionFilePreview.canOfferExport(file, sourceMatches: true))
+        file.bytes = Data(count: limit + 1)
+        #expect(!CompanionFilePreview.canOfferExport(file, sourceMatches: true))
+        let media = CompanionContent(kind: "video", name: "clip.mp4", mimeType: "video/mp4", size: 2, bytes: Data([0]))
+        #expect(!CompanionFilePreview.canOfferExport(media, sourceMatches: true))
+    }
+
     @Test func mediaSummaryUsesPlaybackFormatAndLocalizedByteCount() throws {
         let audio = CompanionContent(kind: "audio", name: "track", mimeType: "audio/mpeg", bytes: Data(count: 412_000))
         let video = CompanionContent(kind: "video", name: "clip.bin", mimeType: "video/mp4",
