@@ -1,10 +1,11 @@
 import SwiftUI
 import ClubhouseTransport
 
-/// Push inside an existing navigation stack. The caller supplies the agent's full identity.
+/// Supply close at the root of a sheet or inspector. Pushed lists use the stack's Back button.
 struct CompanionAgentArtifactListView: View {
     let store: CompanionStore
     let target: CompanionTarget
+    var close: (() -> Void)? = nil
 
     private enum LoadState {
         case loading, unavailable, retry
@@ -58,6 +59,22 @@ struct CompanionAgentArtifactListView: View {
             }
         }
         .navigationTitle("Artifacts")
+        .toolbar {
+            if let close {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(role: .close, action: close) {
+                        Image(systemName: "xmark")
+                            .foregroundStyle(.primary)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Close")
+                    .accessibilityIdentifier("artifact-list-close")
+                    .companionDuoToolbarTarget()
+                }
+                .companionDuoToolbarBackground()
+            }
+        }
         .task(id: attempt) {
             guard let scope = store.agentArtifactScope(for: target) else { state = .unavailable; return }
             let changes = store.agentArtifactChanges(scope)

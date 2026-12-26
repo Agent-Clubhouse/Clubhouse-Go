@@ -207,6 +207,61 @@ import UIKit
         #endif
     }
 
+    func testArtifactInspectorKeepsWorksheetAcrossRotationAndFold() throws {
+        #if compiler(>=6.4.4) && targetEnvironment(simulator)
+        guard #available(iOS 27.3, *), let hinge = XCUIDevice.shared.hinge else {
+            throw XCTSkip("Requires an iPhone Duo simulator")
+        }
+        let initial = hinge.angle
+        defer { hinge.angle = initial }
+        hinge.angle = .pi
+        let app = launchApp(["--companion-preview", "--companion-preview-start-home", "--companion-preview-hide-banner",
+                             "--companion-preview-dark"], attempts: 1)
+        let river = element(app, "agent-preview-studio-river")
+        XCTAssertTrue(river.waitForExistence(timeout: 15))
+        XCTAssertTrue(scrollTo(river, in: app))
+        let composer = element(app, "companion-composer")
+        waitAndTap(river, until: composer)
+        let artifacts = app.buttons["Artifacts"]
+        waitAndTap(element(app, "conversation-actions-menu"), until: artifacts)
+        let tides = app.buttons["artifact-row-tides"]
+        waitAndTap(artifacts, until: tides)
+        let close = app.buttons["artifact-list-close"]
+        XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        assertMinimumTarget(close, "Close artifacts")
+        try checkContrast(close)
+        XCTAssertLessThan(tides.frame.maxX, composer.frame.minX)
+        waitAndTap(tides, until: app.staticTexts["Worksheet connected · Ready to save"], timeout: 20)
+        XCTAssertTrue(composer.isHittable)
+        let title = app.buttons["artifact-title"]
+        XCTAssertLessThan(title.frame.maxX, composer.frame.minX)
+        let shot = XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
+        shot.name = "09-duo-artifact-split"
+        shot.lifetime = .keepAlways
+        add(shot)
+
+        // An unsaved change lives only in the mounted web view.
+        let time = app.staticTexts["1 PM"]
+        waitAndTap(app.buttons["Later"], until: time)
+        let wide = app.frame.width
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        XCTAssertTrue(waitFor(app, NSPredicate { _, _ in app.frame.height > app.frame.width && time.exists }, timeout: 15))
+        XCTAssertLessThan(title.frame.maxY, composer.frame.minY)
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(waitFor(app, NSPredicate { _, _ in app.frame.width == wide && time.exists }, timeout: 15))
+        hinge.angle = 0
+        XCTAssertTrue(waitFor(app, NSPredicate { _, _ in app.frame.width < wide && time.exists }, timeout: 20))
+        hinge.angle = .pi
+        XCTAssertTrue(waitFor(app, NSPredicate { _, _ in app.frame.width == wide && time.exists && composer.isHittable }, timeout: 20))
+        waitAndTap(app.buttons["Back to artifacts"], until: close)
+        waitAndTap(close, untilGone: tides)
+        XCTAssertTrue(river.isHittable && composer.isHittable)
+        #else
+        throw XCTSkip("Requires Xcode 27.3 and an iPhone Duo simulator")
+        #endif
+    }
+
     func testFileInspectorAcrossDivision() throws {
         #if compiler(>=6.4.4) && targetEnvironment(simulator)
         guard #available(iOS 27.3, *), let hinge = XCUIDevice.shared.hinge else {
