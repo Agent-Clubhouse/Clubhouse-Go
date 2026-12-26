@@ -35,6 +35,9 @@ import XCTest
         XCTAssertLessThan(header.frame.maxX, actions.frame.minX)
         assertMinimumTarget(app.navigationBars.buttons["Settings"], "Settings")
         assertMinimumTarget(app.navigationBars.buttons["New agent"], "New agent")
+        assertMinimumTarget(element(app, "companion-open-review"), "Review")
+        assertMinimumTarget(element(app, "project-sort-menu"), "Sort projects")
+        assertMinimumTarget(app.buttons["Review details"], "Approval details")
         app.scrollViews["companion-transcript"].swipeDown(velocity: .slow)
         capture(app, "06-unfolded-transcript")
 
@@ -53,10 +56,11 @@ import XCTest
         XCTAssertLessThan(output.frame.maxX, composer.frame.minX)
         let close = element(app, "terminal-done")
         assertMinimumTarget(close, "Close")
+        assertMinimumTarget(element(app, "terminal-menu"), "Terminal actions")
+        assertMinimumTarget(element(app, "terminal-keyboard"), "Terminal keyboard")
+        assertMinimumTarget(element(app, "terminal-key-esc"), "Terminal Escape")
         waitAndTap(close, untilGone: output)
         XCTAssertTrue(river.isHittable && composer.isHittable)
-        assertMinimumTarget(app.navigationBars.buttons["Settings"], "Settings")
-        assertMinimumTarget(app.navigationBars.buttons["New agent"], "New agent")
         hinge.angle = 0
         XCTAssertTrue(waitFor(app, NSPredicate { _, _ in app.frame.width == foldedWidth && composer.exists && composer.isHittable }, timeout: 20))
         XCTAssertFalse(river.exists && river.isHittable)
@@ -88,6 +92,8 @@ import XCTest
         XCTAssertFalse(river.exists && river.isHittable)
         let close = element(app, "companion-preview-done")
         assertMinimumTarget(close, "Close")
+        assertMinimumTarget(element(app, "companion-markdown-file-copy"), "Copy preview")
+        assertMinimumTarget(app.buttons.matching(identifier: "companion-content-details").firstMatch, "Load file details")
         let wide = app.frame.width
         XCUIDevice.shared.orientation = .landscapeLeft
         defer { XCUIDevice.shared.orientation = .portrait }

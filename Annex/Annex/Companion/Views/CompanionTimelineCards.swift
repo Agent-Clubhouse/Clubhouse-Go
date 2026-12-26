@@ -676,7 +676,7 @@ struct CompanionActivityCard: View, Equatable {
                         }
                         Spacer()
                         Image(systemName: open ? "chevron.up" : "chevron.down").font(.caption)
-                    }.contentShape(Rectangle())
+                    }.companionDuoHitTarget()
                 }
                 .buttonStyle(.plain)
                 .transaction { $0.disablesAnimations = true }
@@ -883,10 +883,12 @@ struct CompanionApprovalCard: View, Equatable {
                     .font(.body).textSelection(.enabled).companionExactText(summary)
             }
             if let detail = approval.detail, !detail.isEmpty {
-                DisclosureGroup("Review details", isExpanded: showDetails) {
+                DisclosureGroup(isExpanded: showDetails) {
                     ScrollView(.horizontal) {
                         Text(detail).font(.callout.monospaced()).textSelection(.enabled).companionExactText(detail).padding(.vertical, 8)
                     }
+                } label: {
+                    Text("Review details").companionDuoHitTarget()
                 }.font(.subheadline)
             }
             if let reference = approval.eventReference, approval.isIncomplete || fullEventPresenter?.reason(approval) != nil {

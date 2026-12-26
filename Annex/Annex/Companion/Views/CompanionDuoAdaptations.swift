@@ -92,6 +92,14 @@ private extension View {
 }
 
 extension View {
+    /// Size the label itself. Applying the same frame outside Button leaves
+    /// VoiceOver and direct touches with the smaller intrinsic label bounds.
+    @ViewBuilder func companionDuoHitTarget() -> some View {
+        if #available(iOS 27.1, *) {
+            frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        } else { contentShape(Rectangle()) }
+    }
+
     /// The Duo's native bar-item substitution reduces even framed buttons to
     /// 40 points. Use a SwiftUI button host, as in CompanionSheetChrome.
     @ViewBuilder func companionDuoToolbarTarget() -> some View {

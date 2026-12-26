@@ -79,8 +79,10 @@ struct CompanionMarkdownFileView: View {
                 Text("Preview truncated by computer.").font(.caption).foregroundStyle(.secondary)
                     .accessibilityIdentifier("companion-markdown-file-truncated")
             }
-            Button("Copy preview", systemImage: "doc.on.doc") { UIPasteboard.general.string = source }
-                .accessibilityIdentifier("companion-markdown-file-copy")
+            Button { UIPasteboard.general.string = source } label: {
+                Label("Copy preview", systemImage: "doc.on.doc").companionDuoHitTarget()
+            }
+            .accessibilityIdentifier("companion-markdown-file-copy")
         }
         .frame(maxHeight: .infinity, alignment: .top)
         .companionMarkdownBlockPreviews()

@@ -103,7 +103,9 @@ struct CompanionTerminalScreenView: View {
                                 Image(systemName: "link").foregroundStyle(Color(colors.foreground)).accessibilityLabel("Links")
                             }
                             .accessibilityIdentifier("terminal-links")
+                            .companionDuoToolbarTarget()
                         }
+                        .companionDuoToolbarBackground()
                     }
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
@@ -127,7 +129,9 @@ struct CompanionTerminalScreenView: View {
                             if let cwd = session.cwd { Section(cwd) {} }
                         } label: { Label("Terminal actions", systemImage: "ellipsis") }
                         .accessibilityIdentifier("terminal-menu")
+                        .companionDuoToolbarTarget()
                     }
+                    .companionDuoToolbarBackground()
                 }
             }
         }

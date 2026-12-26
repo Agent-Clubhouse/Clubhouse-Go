@@ -62,15 +62,20 @@ struct CompanionMarkdownBlockFrame<Content: View>: View {
             HStack(spacing: 16) {
                 Text(caption).font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("Open", systemImage: "arrow.up.left.and.arrow.down.right", action: open)
-                    .labelStyle(.iconOnly)
-                    .accessibilityLabel(preview.content.isTable ? "Open table" : "Open code")
-                    .accessibilityIdentifier("companion-markdown-open")
-                Button("Copy", systemImage: "doc.on.doc", action: copy)
-                    .accessibilityLabel(preview.copyTitle)
+                Button(action: open) {
+                    Label("Open", systemImage: "arrow.up.left.and.arrow.down.right")
+                        .labelStyle(.iconOnly).companionDuoHitTarget()
+                }
+                .accessibilityLabel(preview.content.isTable ? "Open table" : "Open code")
+                .accessibilityIdentifier("companion-markdown-open")
+                Button(action: copy) {
+                    Label("Copy", systemImage: "doc.on.doc").companionDuoHitTarget()
+                }
+                .accessibilityLabel(preview.copyTitle)
             }
             .font(.caption)
-            .padding(12)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 44)
             Divider()
             ScrollView(.horizontal) { content }
                 .scrollIndicators(.automatic)
@@ -81,7 +86,8 @@ struct CompanionMarkdownBlockFrame<Content: View>: View {
             if let showAll {
                 Divider()
                 Button(action: open) {
-                    Label(showAll, systemImage: "arrow.up.left.and.arrow.down.right").frame(maxWidth: .infinity, alignment: .leading)
+                    Label(showAll, systemImage: "arrow.up.left.and.arrow.down.right")
+                        .frame(maxWidth: .infinity, alignment: .leading).companionDuoHitTarget()
                 }
                 .font(.subheadline)
                 .padding(12)
