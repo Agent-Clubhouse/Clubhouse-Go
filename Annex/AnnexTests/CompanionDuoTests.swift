@@ -28,17 +28,17 @@ import Testing
                                                       archiveLinkRules: nil, loaded: { _ in })
         for inspector in [CompanionDuoPresentation.Inspector.terminal(agent), .file(file)] {
             var duo = CompanionDuoPresentation(split: true)
-            #expect(duo.present(inspector, in: navigation))
-            #expect(navigation.setStackPath([.project(page)], for: .home, split: true, hosts: []))
+            #expect(duo.present(inspector, in: navigation) == true)
+            #expect(navigation.setStackPath([.project(page)], for: .home, split: true, hosts: []) == true)
             #expect(navigation.stackPath(.home, split: true) == [.project(page)])
             #expect(navigation.visibleAgent == duo.inspector?.target)
             #expect(navigation.stackPath(.home, split: false) == [.project(page), .agent(agent)])
-            #expect(navigation.setStackPath([], for: .home, split: true, hosts: []))
+            #expect(navigation.setStackPath([], for: .home, split: true, hosts: []) == true)
             #expect(navigation.visibleAgent == agent)
             #expect(navigation.stackPath(.home, split: true).isEmpty)
         }
         // The same pop on the folded display really does leave the chat.
-        #expect(navigation.setStackPath([], for: .home, split: false, hosts: []))
+        #expect(navigation.setStackPath([], for: .home, split: false, hosts: []) == true)
         #expect(navigation.visibleAgent == nil)
     }
 
@@ -49,11 +49,11 @@ import Testing
         for tab in [CompanionTab.home, .needsYou, .search] {
             navigation.select(tab)
             let selection: [CompanionRoute] = [.project(project), .agent(agent)]
-            #expect(navigation.setStackPath(selection, for: tab, split: true, hosts: []))
-            #expect(!navigation.setStackPath(selection, for: tab, split: true, hosts: []))
-            #expect(!navigation.setStackPath(selection + [.agent(agent)], for: tab, split: true, hosts: []))
+            #expect(navigation.setStackPath(selection, for: tab, split: true, hosts: []) == true)
+            #expect(navigation.setStackPath(selection, for: tab, split: true, hosts: []) == false)
+            #expect(navigation.setStackPath(selection + [.agent(agent)], for: tab, split: true, hosts: []) == false)
             #expect(navigation.stackPath(tab, split: false) == selection)
-            #expect(navigation.setStackPath(selection + [.agent(other)], for: tab, split: true, hosts: []))
+            #expect(navigation.setStackPath(selection + [.agent(other)], for: tab, split: true, hosts: []) == true)
             #expect(navigation.stackPath(tab, split: true) == [.project(project)])
             #expect(navigation.stackPath(tab, split: false) == [.project(project), .agent(other)])
             #expect(navigation.visibleAgent == other)
