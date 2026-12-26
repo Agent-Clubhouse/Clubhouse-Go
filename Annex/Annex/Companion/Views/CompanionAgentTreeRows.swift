@@ -130,7 +130,7 @@ private struct CompanionAgentTreeNavigationRow: View, Equatable {
             } else if hasDisclosureColumn {
                 Color.clear.frame(width: 44, height: 1).accessibilityHidden(true)
             }
-            NavigationLink(value: row.id) {
+            CompanionAgentLink(value: row.id) {
                 CompanionAgentListRow(agent: row.agent, parentLine: parentLine, helperRollup: collapsed ? row.rollup : nil)
             }
             .accessibilityIdentifier("agent-\(row.id.hostID)-\(row.id.agentID)")
@@ -242,7 +242,7 @@ struct CompanionAgentTreeQuietFold: View {
             }
             .accessibilityElement(children: .combine)
         }
-        if canOpen { NavigationLink(value: run.target) { label } }
+        if canOpen { CompanionAgentLink(value: run.target) { label } }
         else { label }
     }
 }

@@ -58,7 +58,8 @@ import UIKit
         let composer = element(app, "companion-composer")
         waitAndTap(river, until: composer)
         river.tap()
-        XCTAssertTrue(river.isHittable && composer.isHittable)
+        XCTAssertTrue(river.isHittable)
+        XCTAssertTrue(composer.isHittable)
         XCTAssertEqual(app.buttons.matching(identifier: "companion-chat-header").count, 1)
         let project = element(app, "open-project-preview-studio-clubhouse")
         if !project.exists || !project.isHittable { river.swipeUp(velocity: .slow) }
@@ -72,10 +73,10 @@ import UIKit
         // agent shell in the selected conversation.
         let output = element(app, "terminal-output")
         waitAndTap(app.buttons["project-terminal"], until: output)
-        XCTAssertGreaterThan(output.frame.width, wide * 0.75)
-        XCTAssertFalse(options.exists && options.isHittable)
         XCTAssertTrue(waitFor(output, NSPredicate(format: "value CONTAINS %@", "clubhouse %"), timeout: 10))
         capture(app, "12-unfolded-project-terminal")
+        XCTAssertGreaterThan(output.frame.width, wide * 0.75)
+        XCTAssertFalse(options.exists && options.isHittable)
         waitAndTap(app.buttons["terminal-done"], untilGone: output)
         XCTAssertTrue(options.isHittable && composer.isHittable)
         #else
@@ -98,7 +99,7 @@ import UIKit
         let close = app.buttons["companion-dispatcher-close"]
         waitAndTap(companionDispatcherLauncher(in: app), until: close)
         XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 10))
-        let transcript = app.scrollViews["companion-transcript"]
+        let transcript = app.scrollViews.matching(identifier: "companion-transcript").firstMatch
         XCTAssertTrue(transcript.waitForExistence(timeout: 10))
         XCTAssertGreaterThan(transcript.frame.width, app.frame.width * 0.75)
         XCTAssertFalse(home.exists && home.isHittable)
@@ -111,10 +112,12 @@ import UIKit
         let done = app.buttons["review-done"]
         waitAndTap(element(app, "companion-open-review"), until: done)
         XCTAssertTrue(done.wait(for: \.isHittable, toEqual: true, timeout: 10))
-        XCTAssertLessThan(done.frame.midX, app.frame.width * 0.3)
-        XCTAssertGreaterThan(element(app, "conversation-actions-menu").frame.midX, app.frame.width * 0.7)
-        XCTAssertFalse(home.exists && home.isHittable)
+        // Measure the presented content. The system can inset or reposition
+        // toolbar items independently of the full-screen presentation.
+        XCTAssertTrue(transcript.waitForExistence(timeout: 10))
         capture(app, "10-unfolded-review")
+        XCTAssertGreaterThan(transcript.frame.width, app.frame.width * 0.75)
+        XCTAssertFalse(home.exists && home.isHittable)
         waitAndTap(done, untilGone: done)
         XCTAssertTrue(home.wait(for: \.isHittable, toEqual: true, timeout: 10))
         #else

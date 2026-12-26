@@ -584,12 +584,13 @@ struct CompanionRootView: View {
     }
 
     private func stack<Content: View>(_ which: CompanionTab, split: Bool = false, readOnly: Bool = false, @ViewBuilder _ content: () -> Content) -> some View {
-        NavigationStack(path: Binding(get: { readOnly ? [] : navigation.stackPath(which, split: split) }, set: { path in
+        let path = Binding(get: { readOnly ? [] : navigation.stackPath(which, split: split) }, set: { path in
             guard !readOnly, navigation.setStackPath(path, for: which, split: split, hosts: store.hosts) else { return }
             guard which == navigation.tab || navigation.tab == .dispatcher else { return }
             mirrorSelection()
             if let hostID = navigation.paths[which]?.last?.hostID { preferences.lastHostID = hostID }
-        })) {
+        })
+        return NavigationStack(path: path) {
             content().navigationDestination(for: CompanionRoute.self) { route in
                 switch route {
                 case .agent(let target): destination(target, visible: which == navigation.tab)
@@ -600,6 +601,7 @@ struct CompanionRootView: View {
                 }
             }
         }
+        .environment(\.companionDuoSidebarPath, split ? path : nil)
     }
 
     private var launchPairedIDs: Set<String>? {
@@ -782,14 +784,6 @@ struct CompanionPreviewLabel: View {
         Text(dynamicTypeSize.isAccessibilitySize ? "Preview" : "UI PREVIEW · NO COMPUTER CONNECTED")
             .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
             .accessibilityLabel("UI preview. No computer connected. Actions are disabled.")
-    }
-}
-
-extension NavigationLink where Destination == Never {
-    /// `NavigationLink(value: agent.id)` pushes the agent's chat route. More specific than SwiftUI's generic
-    /// initializer, so every agent link picks it up.
-    init(value: CompanionTarget, @ViewBuilder label: () -> Label) {
-        self.init(value: CompanionRoute.agent(value), label: label)
     }
 }
 
@@ -1534,7 +1528,7 @@ private struct CompanionHomeContent: View {
                     .listRowBackground(CompanionCardBackground())
             }
             ForEach(items) { item in
-                NavigationLink(value: item.agent.id) {
+                CompanionAgentLink(value: item.agent.id) {
                     CompanionAgentListRow(agent: item.agent, hostTag: multipleHosts ? item.hostName : nil, detail: item.detail)
                 }
                 .accessibilityIdentifier("agent-\(item.agent.id.hostID)-\(item.agent.id.agentID)")
@@ -2459,7 +2453,7 @@ struct CompanionAttentionCard: View {
                 .disabled(!canRespond || approval.resolution != .pending)
                 if let reason = reviewReason {
                     Text(reason).font(.caption).foregroundStyle(.secondary)
-                    NavigationLink(value: item.agent.id) { Text("Review full request in chat") }
+                    CompanionAgentLink(value: item.agent.id) { Text("Review full request in chat") }
                 }
             }
         case .helperRequest(let request):
@@ -2475,7 +2469,7 @@ struct CompanionAttentionCard: View {
                 CompanionDispatcherHelperPermissionActions(permission: permission, store: store)
             }
         default:
-            NavigationLink(value: item.agent.id) { Text(item.kind == .failure ? "Open chat" : "Answer in chat") }
+            CompanionAgentLink(value: item.agent.id) { Text(item.kind == .failure ? "Open chat" : "Answer in chat") }
                 .buttonStyle(.bordered).buttonBorderShape(.capsule)
         }
     }
@@ -2686,7 +2680,7 @@ struct CompanionGrantRequestActions: View {
                         // Switch tabs directly instead of pushing a route that immediately reroutes to the Dispatcher.
                         Button("Open chat") { openAgent(request.agentTarget) }
                     } else {
-                        NavigationLink(value: request.agentTarget) { Text("Open chat") }
+                        CompanionAgentLink(value: request.agentTarget) { Text("Open chat") }
                     }
                 }
                 .buttonStyle(.bordered).buttonBorderShape(.capsule)
@@ -2807,7 +2801,7 @@ struct CompanionSearchView: View {
 
     private func agentRow(_ agent: CompanionAgent, parentLine: String?, identifier: String) -> some View {
         let host = store.host(for: agent.id)
-        return NavigationLink(value: agent.id) {
+        return CompanionAgentLink(value: agent.id) {
             CompanionAgentListRow(agent: agent, hostTag: host?.showsCurrentWork == false ? "Offline" : (store.hosts.count > 1 ? host?.name : nil),
                                   detail: store.projectName(for: agent.id), parentLine: parentLine)
         }
