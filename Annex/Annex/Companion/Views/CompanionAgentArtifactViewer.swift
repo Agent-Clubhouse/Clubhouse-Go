@@ -54,7 +54,7 @@ struct CompanionAgentArtifactViewer: View {
             }
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .overlay(alignment: .topTrailing) {
+        .overlay(alignment: .bottomTrailing) {
             if fullScreen {
                 Button("Exit full screen", systemImage: "arrow.down.right.and.arrow.up.left") { fullScreen = false }
                     .labelStyle(.iconOnly).buttonStyle(.bordered).buttonBorderShape(.circle)
@@ -169,6 +169,7 @@ struct CompanionAgentArtifactViewer: View {
                zoomed: { isZoomed = $0 }, external: { link = $0 }, remote: { remote = true },
                failed: { if owner == loadID { failed = true; ready = false; self.snapshot = nil; capture = nil } })
                 .id(owner)
+                .ignoresSafeArea(.container, edges: .bottom)
         } else { ProgressView("Opening artifact…") }
     }
 

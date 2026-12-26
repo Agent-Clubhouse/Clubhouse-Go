@@ -114,6 +114,9 @@ import ClubhouseTransport
             lastZoomReset = page.zoomReset
         }
 
+        /// On iOS 27.3, sandbox allow-scripts alone runs the relative script and stylesheet but fetch('./data.json')
+        /// rejects. With allow-same-origin the fetch succeeds. Each mount has its own random .invalid authority,
+        /// nonpersistent data store and manifest-only handler. Nothing is served from an Annex origin.
         func mount(sameOrigin: Bool = true) -> WKWebView {
             let config = WKWebViewConfiguration()
             config.websiteDataStore = .nonPersistent()

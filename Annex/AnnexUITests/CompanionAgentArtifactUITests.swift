@@ -20,7 +20,7 @@ import XCTest
         return app
     }
 
-    func testMultiFileWorksheetPublicationVersionsFullscreenAndRotation() {
+    func testMultiFileWorksheetPublicationVersionsFullscreenAndRotation() async throws {
         let app = open("tides")
         let save = app.buttons["Save time"]
         XCTAssertTrue(save.waitForExistence(timeout: 20))
@@ -49,10 +49,19 @@ import XCTest
         full.tap()
         let exit = app.buttons["artifact-exit-fullscreen"]
         XCTAssertTrue(exit.waitForExistence(timeout: 5))
+        capture("06-fullscreen")
         XCUIDevice.shared.orientation = .landscapeLeft
         defer { XCUIDevice.shared.orientation = .portrait }
         XCTAssertTrue(save.waitForExistence(timeout: 8))
-        capture("06-landscape")
+        // Existence alone can be true while iOS is still rotating a cached portrait snapshot.
+        let deadline = Date().addingTimeInterval(12)
+        while Date() < deadline {
+            if app.frame.width > app.frame.height, save.frame.midX > app.frame.midX, save.isHittable { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertGreaterThan(save.frame.midX, app.frame.midX)
+        try await Task.sleep(for: .milliseconds(750))
+        capture("07-landscape")
         exit.tap()
         XCTAssertTrue(app.buttons["artifact-actions"].waitForExistence(timeout: 10))
     }
@@ -62,7 +71,7 @@ import XCTest
         XCTAssertTrue(app.staticTexts["Worksheet connected · Ready to save"].waitForExistence(timeout: 20))
         app.buttons["Save tilt"].tap()
         XCTAssertTrue(app.staticTexts["Worksheet · 24° saved · Rev 1"].waitForExistence(timeout: 10))
-        capture("07-orbit-studio")
+        capture("08-orbit-studio")
         app.buttons["artifact-title"].tap()
         let tides = app.buttons["Tide Almanac"]
         XCTAssertTrue(tides.waitForExistence(timeout: 5))

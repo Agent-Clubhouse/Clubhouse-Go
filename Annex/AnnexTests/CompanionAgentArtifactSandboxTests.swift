@@ -73,6 +73,7 @@ import ClubhouseTransport
             print("AGENT_ARTIFACT_WEBKIT sameOrigin=\(sameOrigin) \(probe)")
             hosts.insert(try XCTUnwrap(view?.url?.host()))
             if sameOrigin { XCTAssertEqual(probe, "true|rgb(12, 34, 56)|42") }
+            else if #available(iOS 27.3, *) { XCTAssertEqual(probe, "true|rgb(12, 34, 56)|blocked") }
         }
         XCTAssertEqual(hosts.count, 2)
     }
@@ -85,7 +86,9 @@ import ClubhouseTransport
                 document.querySelector('svg').getBoundingClientRect().width > 0 &&
                 document.querySelector('canvas').getContext('2d').getImageData(0,0,document.querySelector('canvas').width,document.querySelector('canvas').height).data.some(v=>v!==0)
                 """)
-            XCTAssertEqual(visible, "true")
+            XCTAssertEqual(visible, "true", id)
+            let retina = try await evaluate("document.querySelector('canvas').width === document.querySelector('canvas').clientWidth * devicePixelRatio")
+            XCTAssertEqual(retina, "true", id)
             _ = try await evaluate("document.getElementById('save').click()")
             try await wait("document.getElementById('sheet').textContent.includes('Rev 1')")
             XCTAssertFalse(try XCTUnwrap(view).configuration.websiteDataStore.isPersistent)
