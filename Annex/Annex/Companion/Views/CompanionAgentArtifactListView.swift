@@ -6,11 +6,11 @@ struct CompanionAgentArtifactListView: View {
     let store: CompanionStore
     let target: CompanionTarget
 
-    private enum State {
+    private enum LoadState {
         case loading, unavailable, retry
         case ready(CompanionAgentArtifactScope, [AnnexAgentArtifact.Summary])
     }
-    @State private var state = State.loading
+    @State private var state = LoadState.loading
     @State private var attempt = UUID()
 
     var body: some View {
