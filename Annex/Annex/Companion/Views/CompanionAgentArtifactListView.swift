@@ -62,17 +62,22 @@ struct CompanionAgentArtifactListView: View {
         .toolbar {
             if let close {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button(role: .close, action: close) {
-                        Image(systemName: "xmark")
-                            .foregroundStyle(.primary)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
+                    // Keep SwiftUI's sizing when iOS 26 substitutes compact native bar buttons.
+                    HStack(spacing: 0) {
+                        Button(role: .close, action: close) {
+                            Image(systemName: "xmark")
+                                .foregroundStyle(.primary)
+                        }
+                        .buttonStyle(.glass)
+                        .controlSize(.extraLarge)
+                        .buttonSizing(.flexible)
+                        .frame(minWidth: 48, minHeight: 48)
+                        .contentShape(Rectangle())
+                        .accessibilityLabel("Close")
+                        .accessibilityIdentifier("artifact-list-close")
                     }
-                    .accessibilityLabel("Close")
-                    .accessibilityIdentifier("artifact-list-close")
-                    .companionDuoToolbarTarget()
                 }
-                .companionDuoToolbarBackground()
+                .sharedBackgroundVisibility(.hidden)
             }
         }
         .task(id: attempt) {
