@@ -1,4 +1,8 @@
 import Foundation
+#if canImport(CoreGraphics)
+// Apple SDKs declare CGRect operations here under MemberImportVisibility.
+import CoreGraphics
+#endif
 
 /// All rectangles are in the same local, leading-to-trailing coordinate space.
 /// The caller supplies the already inset viewport. A window can start away from
