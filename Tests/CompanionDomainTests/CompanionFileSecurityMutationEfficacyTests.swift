@@ -18,7 +18,7 @@ import UniformTypeIdentifiers
 /// Deterministic mutation-efficacy tests for Track M8 file, archive, export, temporary-copy,
 /// and pasted-image security invariants (`CompanionZIPListing`, `CompanionMediaPreview`,
 /// `CompanionArtifactExport`, `CompanionHTMLTemporaryCopy`, `CompanionPastedImages`).
-@Suite(.serialized) struct CompanionFileSecurityMutationEfficacyTests {
+@Suite struct CompanionFileSecurityMutationEfficacyTests {
 
     // MARK: - ZIP Listing & Media Preview Helpers
 
@@ -453,243 +453,6 @@ import UniformTypeIdentifiers
     }
     #endif
 
-    // MARK: - M3: CompanionHTMLTemporaryCopy
-
-    #if canImport(Darwin) && canImport(CryptoKit)
-    private static func lstatFile(_ url: URL) throws -> stat {
-        var info = stat()
-        let rc = lstat(url.path, &info)
-        try #require(rc == 0)
-        return info
-    }
-
-    private static func setMtime(_ url: URL, seconds: Int, nanos: Int) throws {
-        let ts = timespec(tv_sec: seconds, tv_nsec: nanos)
-        let times = [ts, ts]
-        let rc = utimensat(AT_FDCWD, url.path, times, AT_SYMLINK_NOFOLLOW)
-        try #require(rc == 0)
-    }
-
-    private static func sha256Hex(_ data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-    }
-
-    private static func makeOwnerJSON(data: Data, info: stat, expiresAt: Date) throws -> Data {
-        let payload: [String: Any] = [
-            "hash": sha256Hex(data),
-            "expiresAt": expiresAt.timeIntervalSinceReferenceDate,
-            "stamp": [
-                "device": UInt64(info.st_dev),
-                "inode": UInt64(info.st_ino),
-                "size": Int64(info.st_size),
-                "modifiedSeconds": Int64(info.st_mtimespec.tv_sec),
-                "modifiedNanos": Int64(info.st_mtimespec.tv_nsec)
-            ]
-        ]
-        return try JSONSerialization.data(withJSONObject: payload)
-    }
-
-    @Test func htmlCopyDetectsMtimeSecondNanosecondInodeAndInPlaceHashTampering() throws {
-        // 1) mtime seconds change only (same inode, size, nanos, bytes) -> preserved.
-        let secCopy = try CompanionHTMLTemporaryCopy.create("<h1>MtimeSec</h1>")
-        defer {
-            try? FileManager.default.removeItem(at: secCopy.url)
-            try? FileManager.default.removeItem(at: secCopy.url.appendingPathExtension("owner"))
-        }
-        let secStat = try Self.lstatFile(secCopy.url)
-        try Self.setMtime(secCopy.url, seconds: secStat.st_mtimespec.tv_sec + 2, nanos: secStat.st_mtimespec.tv_nsec)
-        #expect(!secCopy.removeIfUnchanged())
-        #expect(FileManager.default.fileExists(atPath: secCopy.url.path))
-
-        // 2) mtime nanoseconds change only (same inode, size, seconds, bytes) -> preserved.
-        let nsecCopy = try CompanionHTMLTemporaryCopy.create("<h1>MtimeNsec</h1>")
-        defer {
-            try? FileManager.default.removeItem(at: nsecCopy.url)
-            try? FileManager.default.removeItem(at: nsecCopy.url.appendingPathExtension("owner"))
-        }
-        let nsecStat = try Self.lstatFile(nsecCopy.url)
-        let bumpedNsec = (nsecStat.st_mtimespec.tv_nsec + 123_456) % 999_000_000
-        try #require(bumpedNsec != nsecStat.st_mtimespec.tv_nsec)
-        try Self.setMtime(nsecCopy.url, seconds: nsecStat.st_mtimespec.tv_sec, nanos: bumpedNsec)
-        #expect(!nsecCopy.removeIfUnchanged())
-        #expect(FileManager.default.fileExists(atPath: nsecCopy.url.path))
-
-        // 3) Inode change only (identical bytes, size, device, exact tv_sec and tv_nsec) -> preserved.
-        let inodeCopy = try CompanionHTMLTemporaryCopy.create("<h1>InodeOnly</h1>")
-        let keptOriginal = inodeCopy.url.appendingPathExtension("keep")
-        defer {
-            for url in [inodeCopy.url, keptOriginal, inodeCopy.url.appendingPathExtension("owner")] {
-                try? FileManager.default.removeItem(at: url)
-            }
-        }
-        let origStat = try Self.lstatFile(inodeCopy.url)
-        let origBytes = try Data(contentsOf: inodeCopy.url)
-        try FileManager.default.moveItem(at: inodeCopy.url, to: keptOriginal)
-        try origBytes.write(to: inodeCopy.url)
-        try Self.setMtime(inodeCopy.url, seconds: origStat.st_mtimespec.tv_sec, nanos: origStat.st_mtimespec.tv_nsec)
-        let replacedStat = try Self.lstatFile(inodeCopy.url)
-        #expect(replacedStat.st_ino != origStat.st_ino)
-        #expect(replacedStat.st_mtimespec.tv_sec == origStat.st_mtimespec.tv_sec)
-        #expect(replacedStat.st_mtimespec.tv_nsec == origStat.st_mtimespec.tv_nsec)
-        #expect(!inodeCopy.removeIfUnchanged())
-        #expect(FileManager.default.fileExists(atPath: inodeCopy.url.path))
-
-        // 4) In-place byte tamper with restored identical mtime/inode/size -> SHA-256 hash rejects deletion.
-        let hashCopy = try CompanionHTMLTemporaryCopy.create("<h1>OriginalHTML</h1>")
-        defer {
-            try? FileManager.default.removeItem(at: hashCopy.url)
-            try? FileManager.default.removeItem(at: hashCopy.url.appendingPathExtension("owner"))
-        }
-        let hashStat = try Self.lstatFile(hashCopy.url)
-        let tampered = Data("<h1>TamperedHTML</h1>".utf8)
-        #expect(tampered.count == Int(hashStat.st_size))
-        let fd = open(hashCopy.url.path, O_WRONLY | O_NOFOLLOW)
-        try #require(fd >= 0)
-        let written = tampered.withUnsafeBytes { raw in
-            pwrite(fd, raw.baseAddress, tampered.count, 0)
-        }
-        close(fd)
-        #expect(written == tampered.count)
-        try Self.setMtime(hashCopy.url, seconds: hashStat.st_mtimespec.tv_sec, nanos: hashStat.st_mtimespec.tv_nsec)
-        let afterTamper = try Self.lstatFile(hashCopy.url)
-        #expect(afterTamper.st_ino == hashStat.st_ino)
-        #expect(afterTamper.st_size == hashStat.st_size)
-        #expect(afterTamper.st_mtimespec.tv_sec == hashStat.st_mtimespec.tv_sec)
-        #expect(afterTamper.st_mtimespec.tv_nsec == hashStat.st_mtimespec.tv_nsec)
-        #expect(!hashCopy.removeIfUnchanged())
-        #expect(try Data(contentsOf: hashCopy.url) == tampered)
-    }
-
-    @Test func htmlCopyCleanupRemovesMatchingManifestAndPreservesMismatchedManifests() throws {
-        // Normal cleanup deletes both .html and .owner.
-        let cleanCopy = try CompanionHTMLTemporaryCopy.create("<h1>Clean</h1>")
-        let cleanOwner = cleanCopy.url.appendingPathExtension("owner")
-        #expect(FileManager.default.fileExists(atPath: cleanOwner.path))
-        #expect(cleanCopy.removeIfUnchanged())
-        #expect(!FileManager.default.fileExists(atPath: cleanCopy.url.path))
-        #expect(!FileManager.default.fileExists(atPath: cleanOwner.path))
-
-        // Manifest with mismatched hash must be preserved even after .html is removed.
-        let hashMismatchCopy = try CompanionHTMLTemporaryCopy.create("<h1>HashMismatch</h1>")
-        let hashMismatchOwner = hashMismatchCopy.url.appendingPathExtension("owner")
-        defer { try? FileManager.default.removeItem(at: hashMismatchOwner) }
-        var hashJSON = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: hashMismatchOwner)) as? [String: Any])
-        hashJSON["hash"] = String(repeating: "0", count: 64)
-        try JSONSerialization.data(withJSONObject: hashJSON).write(to: hashMismatchOwner)
-        #expect(hashMismatchCopy.removeIfUnchanged())
-        #expect(!FileManager.default.fileExists(atPath: hashMismatchCopy.url.path))
-        #expect(FileManager.default.fileExists(atPath: hashMismatchOwner.path))
-
-        // Manifest with mismatched stamp must be preserved even after .html is removed.
-        let stampMismatchCopy = try CompanionHTMLTemporaryCopy.create("<h1>StampMismatch</h1>")
-        let stampMismatchOwner = stampMismatchCopy.url.appendingPathExtension("owner")
-        defer { try? FileManager.default.removeItem(at: stampMismatchOwner) }
-        var stampJSON = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: stampMismatchOwner)) as? [String: Any])
-        var stampObj = try #require(stampJSON["stamp"] as? [String: Any])
-        let inode = try #require((stampObj["inode"] as? NSNumber)?.uint64Value)
-        stampObj["inode"] = inode &+ 1
-        stampJSON["stamp"] = stampObj
-        try JSONSerialization.data(withJSONObject: stampJSON).write(to: stampMismatchOwner)
-        #expect(stampMismatchCopy.removeIfUnchanged())
-        #expect(!FileManager.default.fileExists(atPath: stampMismatchCopy.url.path))
-        #expect(FileManager.default.fileExists(atPath: stampMismatchOwner.path))
-    }
-
-    @Test func htmlCopyExpirySweepEnforcesTTLBoundaryManifestCapExtensionAndPathGuards() throws {
-        // 1) TTL is 600s: survives at +300s, sweeps at exact expiresAt + 0.001s, NOT at exact expiresAt.
-        let ttlCopy = try CompanionHTMLTemporaryCopy.create("<h1>TTLCheck</h1>")
-        let ttlOwner = ttlCopy.url.appendingPathExtension("owner")
-        defer {
-            try? FileManager.default.removeItem(at: ttlCopy.url)
-            try? FileManager.default.removeItem(at: ttlOwner)
-        }
-        let ownerObj = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: ttlOwner)) as? [String: Any])
-        let expiresInterval = try #require((ownerObj["expiresAt"] as? NSNumber)?.doubleValue)
-        let exactExpiry = Date(timeIntervalSinceReferenceDate: expiresInterval)
-
-        CompanionHTMLTemporaryCopy.sweepExpired(now: Date().addingTimeInterval(300))
-        #expect(FileManager.default.fileExists(atPath: ttlCopy.url.path))
-
-        CompanionHTMLTemporaryCopy.sweepExpired(now: exactExpiry)
-        #expect(FileManager.default.fileExists(atPath: ttlCopy.url.path))
-
-        CompanionHTMLTemporaryCopy.sweepExpired(now: exactExpiry.addingTimeInterval(0.001))
-        #expect(!FileManager.default.fileExists(atPath: ttlCopy.url.path))
-        #expect(!FileManager.default.fileExists(atPath: ttlOwner.path))
-
-        // 2) create() triggers sweepExpired() automatically.
-        let expiredBeforeCreate = try CompanionHTMLTemporaryCopy.create("<h1>ExpiredForCreate</h1>")
-        let expiredOwner = expiredBeforeCreate.url.appendingPathExtension("owner")
-        defer {
-            try? FileManager.default.removeItem(at: expiredBeforeCreate.url)
-            try? FileManager.default.removeItem(at: expiredOwner)
-        }
-        var expObj = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: expiredOwner)) as? [String: Any])
-        expObj["expiresAt"] = Date.distantPast.timeIntervalSinceReferenceDate
-        try JSONSerialization.data(withJSONObject: expObj).write(to: expiredOwner)
-
-        let trigger = try CompanionHTMLTemporaryCopy.create("<h1>TriggerSweep</h1>")
-        defer { trigger.removeIfUnchanged() }
-        #expect(!FileManager.default.fileExists(atPath: expiredBeforeCreate.url.path))
-
-        // 3) Forged expired manifest for non-.html file (<UUID>.txt) or non-UUID file (notes-<id>.html) must not unlink.
-        let nonHTMLURL = CompanionHTMLTemporaryCopy.root.appendingPathComponent(UUID().uuidString).appendingPathExtension("txt")
-        let nonHTMLOwner = nonHTMLURL.appendingPathExtension("owner")
-        let nonUUIDURL = CompanionHTMLTemporaryCopy.root.appendingPathComponent("not-a-uuid-\(UUID().uuidString.prefix(8))").appendingPathExtension("html")
-        let nonUUIDOwner = nonUUIDURL.appendingPathExtension("owner")
-        defer {
-            for url in [nonHTMLURL, nonHTMLOwner, nonUUIDURL, nonUUIDOwner] {
-                try? FileManager.default.removeItem(at: url)
-            }
-        }
-        let payload = Data("<h1>KeepMe</h1>".utf8)
-        try payload.write(to: nonHTMLURL)
-        try Self.makeOwnerJSON(data: payload, info: try Self.lstatFile(nonHTMLURL), expiresAt: .distantPast).write(to: nonHTMLOwner)
-        try payload.write(to: nonUUIDURL)
-        try Self.makeOwnerJSON(data: payload, info: try Self.lstatFile(nonUUIDURL), expiresAt: .distantPast).write(to: nonUUIDOwner)
-
-        CompanionHTMLTemporaryCopy.sweepExpired()
-        #expect(FileManager.default.fileExists(atPath: nonHTMLURL.path))
-        #expect(FileManager.default.fileExists(atPath: nonUUIDURL.path))
-
-        // 4) Non-.owner sibling manifest (.alt) containing valid expired JSON must be ignored by sweepExpired.
-        let altCopy = try CompanionHTMLTemporaryCopy.create("<h1>IgnoreAlt</h1>")
-        let altManifest = altCopy.url.appendingPathExtension("alt")
-        defer {
-            altCopy.removeIfUnchanged()
-            try? FileManager.default.removeItem(at: altManifest)
-        }
-        let altStat = try Self.lstatFile(altCopy.url)
-        let altData = try Data(contentsOf: altCopy.url)
-        try Self.makeOwnerJSON(data: altData, info: altStat, expiresAt: .distantPast).write(to: altManifest)
-        CompanionHTMLTemporaryCopy.sweepExpired()
-        #expect(FileManager.default.fileExists(atPath: altCopy.url.path))
-
-        // 5) Manifest > 2048 bytes is refused by sweepExpired; exact 2048-byte manifest is accepted.
-        let capCopy = try CompanionHTMLTemporaryCopy.create("<h1>ManifestCap</h1>")
-        let capOwner = capCopy.url.appendingPathExtension("owner")
-        defer {
-            try? FileManager.default.removeItem(at: capCopy.url)
-            try? FileManager.default.removeItem(at: capOwner)
-        }
-        let capStat = try Self.lstatFile(capCopy.url)
-        let capData = try Data(contentsOf: capCopy.url)
-        let compactOwner = try Self.makeOwnerJSON(data: capData, info: capStat, expiresAt: .distantPast)
-        try #require(compactOwner.count < 2048)
-
-        let overCapOwner = compactOwner + Data(repeating: 0x20, count: 2049 - compactOwner.count)
-        try overCapOwner.write(to: capOwner)
-        CompanionHTMLTemporaryCopy.sweepExpired()
-        #expect(FileManager.default.fileExists(atPath: capCopy.url.path))
-
-        let exactCapOwner = compactOwner + Data(repeating: 0x20, count: 2048 - compactOwner.count)
-        try exactCapOwner.write(to: capOwner)
-        CompanionHTMLTemporaryCopy.sweepExpired()
-        #expect(!FileManager.default.fileExists(atPath: capCopy.url.path))
-        #expect(!FileManager.default.fileExists(atPath: capOwner.path))
-    }
-    #endif
-
     // MARK: - M4: CompanionPastedImages
 
     #if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
@@ -800,3 +563,271 @@ import UniformTypeIdentifiers
     }
     #endif
 }
+
+// MARK: - M3: CompanionHTMLTemporaryCopy (Serialized With CompanionHTMLPreviewPolicyTests)
+
+#if canImport(Darwin) && canImport(CryptoKit)
+extension CompanionHTMLPreviewPolicyTests {
+    /// Nested under `CompanionHTMLPreviewPolicyTests` so Swift Testing strictly serializes all
+    /// tests touching the shared `clubhouse-html-full-view` temporary root.
+    @Suite(.serialized) struct CompanionFileSecurityMutationEfficacyHTMLTemporaryCopyTests {
+        private static func lstatFile(_ url: URL) throws -> stat {
+            var info = stat()
+            let rc = lstat(url.path, &info)
+            try #require(rc == 0)
+            return info
+        }
+
+        private static func setMtime(_ url: URL, seconds: Int, nanos: Int) throws {
+            let ts = timespec(tv_sec: seconds, tv_nsec: nanos)
+            let times = [ts, ts]
+            let rc = utimensat(AT_FDCWD, url.path, times, AT_SYMLINK_NOFOLLOW)
+            try #require(rc == 0)
+        }
+
+        private static func sha256Hex(_ data: Data) -> String {
+            SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        }
+
+        private static func makeOwnerJSON(data: Data, info: stat, expiresAt: Date) throws -> Data {
+            let payload: [String: Any] = [
+                "hash": sha256Hex(data),
+                "expiresAt": expiresAt.timeIntervalSinceReferenceDate,
+                "stamp": [
+                    "device": UInt64(info.st_dev),
+                    "inode": UInt64(info.st_ino),
+                    "size": Int64(info.st_size),
+                    "modifiedSeconds": Int64(info.st_mtimespec.tv_sec),
+                    "modifiedNanos": Int64(info.st_mtimespec.tv_nsec)
+                ]
+            ]
+            return try JSONSerialization.data(withJSONObject: payload)
+        }
+
+        @Test func htmlCopyDetectsMtimeSecondNanosecondInodeAndInPlaceHashTampering() throws {
+            // 1) mtime seconds change only (same inode, size, nanos, bytes) -> preserved.
+            let secCopy = try CompanionHTMLTemporaryCopy.create("<h1>MtimeSec</h1>")
+            defer {
+                try? FileManager.default.removeItem(at: secCopy.url)
+                try? FileManager.default.removeItem(at: secCopy.url.appendingPathExtension("owner"))
+            }
+            let secStat = try Self.lstatFile(secCopy.url)
+            try Self.setMtime(secCopy.url, seconds: secStat.st_mtimespec.tv_sec + 2, nanos: secStat.st_mtimespec.tv_nsec)
+            #expect(!secCopy.removeIfUnchanged())
+            #expect(FileManager.default.fileExists(atPath: secCopy.url.path))
+
+            // 2) mtime nanoseconds change only (same inode, size, seconds, bytes) -> preserved.
+            let nsecCopy = try CompanionHTMLTemporaryCopy.create("<h1>MtimeNsec</h1>")
+            defer {
+                try? FileManager.default.removeItem(at: nsecCopy.url)
+                try? FileManager.default.removeItem(at: nsecCopy.url.appendingPathExtension("owner"))
+            }
+            let nsecStat = try Self.lstatFile(nsecCopy.url)
+            let bumpedNsec = (nsecStat.st_mtimespec.tv_nsec + 123_456) % 999_000_000
+            try #require(bumpedNsec != nsecStat.st_mtimespec.tv_nsec)
+            try Self.setMtime(nsecCopy.url, seconds: nsecStat.st_mtimespec.tv_sec, nanos: bumpedNsec)
+            #expect(!nsecCopy.removeIfUnchanged())
+            #expect(FileManager.default.fileExists(atPath: nsecCopy.url.path))
+
+            // 3) Inode change only (identical bytes, size, device, exact tv_sec and tv_nsec) -> preserved.
+            let inodeCopy = try CompanionHTMLTemporaryCopy.create("<h1>InodeOnly</h1>")
+            let keptOriginal = inodeCopy.url.appendingPathExtension("keep")
+            defer {
+                for url in [inodeCopy.url, keptOriginal, inodeCopy.url.appendingPathExtension("owner")] {
+                    try? FileManager.default.removeItem(at: url)
+                }
+            }
+            let origStat = try Self.lstatFile(inodeCopy.url)
+            let origBytes = try Data(contentsOf: inodeCopy.url)
+            try FileManager.default.moveItem(at: inodeCopy.url, to: keptOriginal)
+            try origBytes.write(to: inodeCopy.url)
+            try Self.setMtime(inodeCopy.url, seconds: origStat.st_mtimespec.tv_sec, nanos: origStat.st_mtimespec.tv_nsec)
+            let replacedStat = try Self.lstatFile(inodeCopy.url)
+            #expect(replacedStat.st_ino != origStat.st_ino)
+            #expect(replacedStat.st_mtimespec.tv_sec == origStat.st_mtimespec.tv_sec)
+            #expect(replacedStat.st_mtimespec.tv_nsec == origStat.st_mtimespec.tv_nsec)
+            #expect(!inodeCopy.removeIfUnchanged())
+            #expect(FileManager.default.fileExists(atPath: inodeCopy.url.path))
+
+            // 4) In-place byte tamper with restored identical mtime/inode/size -> SHA-256 hash rejects deletion.
+            let hashCopy = try CompanionHTMLTemporaryCopy.create("<h1>OriginalHTML</h1>")
+            defer {
+                try? FileManager.default.removeItem(at: hashCopy.url)
+                try? FileManager.default.removeItem(at: hashCopy.url.appendingPathExtension("owner"))
+            }
+            let hashStat = try Self.lstatFile(hashCopy.url)
+            let tampered = Data("<h1>TamperedHTML</h1>".utf8)
+            #expect(tampered.count == Int(hashStat.st_size))
+            let fd = open(hashCopy.url.path, O_WRONLY | O_NOFOLLOW)
+            try #require(fd >= 0)
+            let written = tampered.withUnsafeBytes { raw in
+                pwrite(fd, raw.baseAddress, tampered.count, 0)
+            }
+            close(fd)
+            #expect(written == tampered.count)
+            try Self.setMtime(hashCopy.url, seconds: hashStat.st_mtimespec.tv_sec, nanos: hashStat.st_mtimespec.tv_nsec)
+            let afterTamper = try Self.lstatFile(hashCopy.url)
+            #expect(afterTamper.st_ino == hashStat.st_ino)
+            #expect(afterTamper.st_size == hashStat.st_size)
+            #expect(afterTamper.st_mtimespec.tv_sec == hashStat.st_mtimespec.tv_sec)
+            #expect(afterTamper.st_mtimespec.tv_nsec == hashStat.st_mtimespec.tv_nsec)
+            #expect(!hashCopy.removeIfUnchanged())
+            #expect(try Data(contentsOf: hashCopy.url) == tampered)
+        }
+
+        @Test func htmlCopyCleanupRemovesMatchingManifestAndPreservesMismatchedManifests() throws {
+            // Normal cleanup deletes both .html and .owner.
+            let cleanCopy = try CompanionHTMLTemporaryCopy.create("<h1>Clean</h1>")
+            let cleanOwner = cleanCopy.url.appendingPathExtension("owner")
+            defer {
+                try? FileManager.default.removeItem(at: cleanCopy.url)
+                try? FileManager.default.removeItem(at: cleanOwner)
+            }
+            #expect(FileManager.default.fileExists(atPath: cleanOwner.path))
+            #expect(cleanCopy.removeIfUnchanged())
+            #expect(!FileManager.default.fileExists(atPath: cleanCopy.url.path))
+            #expect(!FileManager.default.fileExists(atPath: cleanOwner.path))
+
+            // Manifest with mismatched hash must be preserved even after .html is removed.
+            let hashMismatchCopy = try CompanionHTMLTemporaryCopy.create("<h1>HashMismatch</h1>")
+            let hashMismatchOwner = hashMismatchCopy.url.appendingPathExtension("owner")
+            defer {
+                try? FileManager.default.removeItem(at: hashMismatchCopy.url)
+                try? FileManager.default.removeItem(at: hashMismatchOwner)
+            }
+            var hashJSON = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: hashMismatchOwner)) as? [String: Any])
+            hashJSON["hash"] = String(repeating: "0", count: 64)
+            try JSONSerialization.data(withJSONObject: hashJSON).write(to: hashMismatchOwner)
+            #expect(hashMismatchCopy.removeIfUnchanged())
+            #expect(!FileManager.default.fileExists(atPath: hashMismatchCopy.url.path))
+            #expect(FileManager.default.fileExists(atPath: hashMismatchOwner.path))
+
+            // Manifest with mismatched stamp must be preserved even after .html is removed.
+            let stampMismatchCopy = try CompanionHTMLTemporaryCopy.create("<h1>StampMismatch</h1>")
+            let stampMismatchOwner = stampMismatchCopy.url.appendingPathExtension("owner")
+            defer {
+                try? FileManager.default.removeItem(at: stampMismatchCopy.url)
+                try? FileManager.default.removeItem(at: stampMismatchOwner)
+            }
+            var stampJSON = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: stampMismatchOwner)) as? [String: Any])
+            var stampObj = try #require(stampJSON["stamp"] as? [String: Any])
+            let inode = try #require((stampObj["inode"] as? NSNumber)?.uint64Value)
+            stampObj["inode"] = inode &+ 1
+            stampJSON["stamp"] = stampObj
+            try JSONSerialization.data(withJSONObject: stampJSON).write(to: stampMismatchOwner)
+            #expect(stampMismatchCopy.removeIfUnchanged())
+            #expect(!FileManager.default.fileExists(atPath: stampMismatchCopy.url.path))
+            #expect(FileManager.default.fileExists(atPath: stampMismatchOwner.path))
+        }
+
+        @Test func htmlCopyExpirySweepEnforcesTTLBoundaryManifestCapExtensionAndPathGuards() throws {
+            // 1) TTL is 600s; verify persisted expiresAt window and deterministic before/at/after sweep boundaries
+            // using a controlled past timestamp so no unrelated snapshot in the shared root is touched.
+            let beforeCreate = Date()
+            let ttlCopy = try CompanionHTMLTemporaryCopy.create("<h1>TTLCheck</h1>")
+            let afterCreate = Date()
+            let ttlOwner = ttlCopy.url.appendingPathExtension("owner")
+            defer {
+                try? FileManager.default.removeItem(at: ttlCopy.url)
+                try? FileManager.default.removeItem(at: ttlOwner)
+            }
+            var ownerObj = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: ttlOwner)) as? [String: Any])
+            let expiresInterval = try #require((ownerObj["expiresAt"] as? NSNumber)?.doubleValue)
+            let createdExpiry = Date(timeIntervalSinceReferenceDate: expiresInterval)
+            #expect(createdExpiry >= beforeCreate.addingTimeInterval(590))
+            #expect(createdExpiry <= afterCreate.addingTimeInterval(610))
+
+            let controlledExpiry = Date(timeIntervalSinceReferenceDate: 1_000_000)
+            ownerObj["expiresAt"] = controlledExpiry.timeIntervalSinceReferenceDate
+            try JSONSerialization.data(withJSONObject: ownerObj).write(to: ttlOwner)
+
+            CompanionHTMLTemporaryCopy.sweepExpired(now: controlledExpiry.addingTimeInterval(-1))
+            #expect(FileManager.default.fileExists(atPath: ttlCopy.url.path))
+
+            CompanionHTMLTemporaryCopy.sweepExpired(now: controlledExpiry)
+            #expect(FileManager.default.fileExists(atPath: ttlCopy.url.path))
+
+            CompanionHTMLTemporaryCopy.sweepExpired(now: controlledExpiry.addingTimeInterval(0.001))
+            #expect(!FileManager.default.fileExists(atPath: ttlCopy.url.path))
+            #expect(!FileManager.default.fileExists(atPath: ttlOwner.path))
+
+            // 2) create() triggers sweepExpired() automatically.
+            let expiredBeforeCreate = try CompanionHTMLTemporaryCopy.create("<h1>ExpiredForCreate</h1>")
+            let expiredOwner = expiredBeforeCreate.url.appendingPathExtension("owner")
+            defer {
+                try? FileManager.default.removeItem(at: expiredBeforeCreate.url)
+                try? FileManager.default.removeItem(at: expiredOwner)
+            }
+            var expObj = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: expiredOwner)) as? [String: Any])
+            expObj["expiresAt"] = Date.distantPast.timeIntervalSinceReferenceDate
+            try JSONSerialization.data(withJSONObject: expObj).write(to: expiredOwner)
+
+            let trigger = try CompanionHTMLTemporaryCopy.create("<h1>TriggerSweep</h1>")
+            let triggerOwner = trigger.url.appendingPathExtension("owner")
+            defer {
+                try? FileManager.default.removeItem(at: trigger.url)
+                try? FileManager.default.removeItem(at: triggerOwner)
+            }
+            #expect(!FileManager.default.fileExists(atPath: expiredBeforeCreate.url.path))
+
+            // 3) Forged expired manifest for non-.html file (<UUID>.txt) or non-UUID file (notes-<id>.html) must not unlink.
+            let nonHTMLURL = CompanionHTMLTemporaryCopy.root.appendingPathComponent(UUID().uuidString).appendingPathExtension("txt")
+            let nonHTMLOwner = nonHTMLURL.appendingPathExtension("owner")
+            let nonUUIDURL = CompanionHTMLTemporaryCopy.root.appendingPathComponent("not-a-uuid-\(UUID().uuidString.prefix(8))").appendingPathExtension("html")
+            let nonUUIDOwner = nonUUIDURL.appendingPathExtension("owner")
+            defer {
+                for url in [nonHTMLURL, nonHTMLOwner, nonUUIDURL, nonUUIDOwner] {
+                    try? FileManager.default.removeItem(at: url)
+                }
+            }
+            let payload = Data("<h1>KeepMe</h1>".utf8)
+            try payload.write(to: nonHTMLURL)
+            try Self.makeOwnerJSON(data: payload, info: try Self.lstatFile(nonHTMLURL), expiresAt: .distantPast).write(to: nonHTMLOwner)
+            try payload.write(to: nonUUIDURL)
+            try Self.makeOwnerJSON(data: payload, info: try Self.lstatFile(nonUUIDURL), expiresAt: .distantPast).write(to: nonUUIDOwner)
+
+            CompanionHTMLTemporaryCopy.sweepExpired()
+            #expect(FileManager.default.fileExists(atPath: nonHTMLURL.path))
+            #expect(FileManager.default.fileExists(atPath: nonUUIDURL.path))
+
+            // 4) Non-.owner sibling manifest (.alt) containing valid expired JSON must be ignored by sweepExpired.
+            let altCopy = try CompanionHTMLTemporaryCopy.create("<h1>IgnoreAlt</h1>")
+            let altOwner = altCopy.url.appendingPathExtension("owner")
+            let altManifest = altCopy.url.appendingPathExtension("alt")
+            defer {
+                try? FileManager.default.removeItem(at: altCopy.url)
+                try? FileManager.default.removeItem(at: altOwner)
+                try? FileManager.default.removeItem(at: altManifest)
+            }
+            let altStat = try Self.lstatFile(altCopy.url)
+            let altData = try Data(contentsOf: altCopy.url)
+            try Self.makeOwnerJSON(data: altData, info: altStat, expiresAt: .distantPast).write(to: altManifest)
+            CompanionHTMLTemporaryCopy.sweepExpired()
+            #expect(FileManager.default.fileExists(atPath: altCopy.url.path))
+
+            // 5) Manifest > 2048 bytes is refused by sweepExpired; exact 2048-byte manifest is accepted.
+            let capCopy = try CompanionHTMLTemporaryCopy.create("<h1>ManifestCap</h1>")
+            let capOwner = capCopy.url.appendingPathExtension("owner")
+            defer {
+                try? FileManager.default.removeItem(at: capCopy.url)
+                try? FileManager.default.removeItem(at: capOwner)
+            }
+            let capStat = try Self.lstatFile(capCopy.url)
+            let capData = try Data(contentsOf: capCopy.url)
+            let compactOwner = try Self.makeOwnerJSON(data: capData, info: capStat, expiresAt: .distantPast)
+            try #require(compactOwner.count < 2048)
+
+            let overCapOwner = compactOwner + Data(repeating: 0x20, count: 2049 - compactOwner.count)
+            try overCapOwner.write(to: capOwner)
+            CompanionHTMLTemporaryCopy.sweepExpired()
+            #expect(FileManager.default.fileExists(atPath: capCopy.url.path))
+
+            let exactCapOwner = compactOwner + Data(repeating: 0x20, count: 2048 - compactOwner.count)
+            try exactCapOwner.write(to: capOwner)
+            CompanionHTMLTemporaryCopy.sweepExpired()
+            #expect(!FileManager.default.fileExists(atPath: capCopy.url.path))
+            #expect(!FileManager.default.fileExists(atPath: capOwner.path))
+        }
+    }
+}
+#endif
