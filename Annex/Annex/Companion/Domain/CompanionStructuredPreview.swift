@@ -1,6 +1,40 @@
 import Foundation
 import CoreFoundation
 
+nonisolated enum CompanionFilePreview {
+    /// Follow CompanionFileExport's payload choice without allocating a second copy of the text.
+    static func canOfferExport(_ content: CompanionContent, sourceMatches: Bool) -> Bool {
+        guard sourceMatches, !content.tooLarge, !content.truncated, content.folder == nil,
+              content.kind != "folder" else { return false }
+        let count: Int
+        switch content.kind {
+        case "audio", "video":
+            return (try? CompanionMediaPreview.payload(content)) != nil
+        case "image", "pdf":
+            count = content.bytes?.count ?? 0
+        default:
+            if let text = content.text, content.kind == "text" || content.bytes == nil {
+                count = text.utf8.count
+            } else {
+                count = content.bytes?.count ?? 0
+            }
+        }
+        guard (1...CompanionContent.maximumPreviewBytes).contains(count) else { return false }
+        if let size = content.size, size >= 0 { return size == count }
+        return true
+    }
+
+    static func mediaSummary(_ payload: CompanionMediaPreview.Payload) -> String {
+        "\(payload.fileExtension.uppercased()) · \(CompanionContent.byteLabel(payload.bytes.count))"
+    }
+
+    #if canImport(ImageIO)
+    static func shouldDisableInteractiveDismiss(imageZoomScale: Double, htmlZoomScale: Double) -> Bool {
+        imageZoomScale > CompanionImageZoomMath.zoomedThreshold || CompanionHTMLZoom.shouldDisableInteractiveDismiss(htmlZoomScale)
+    }
+    #endif
+}
+
 /// Rendering budgets only. The original received string always remains available as Source.
 nonisolated enum CompanionStructuredPreviewError: Error, LocalizedError {
     case limit, malformed(String)
@@ -158,6 +192,13 @@ nonisolated enum CompanionSyntaxPreview {
         "tsv", "diff", "patch", "xml", "plist", "ini", "env", "graphql", "proto", "log",
         "scss", "html", "htm", "vue", "svelte", "makefile", "dockerfile"
     ]
+
+    static func isSupportedFileName(_ name: String) -> Bool {
+        let leaf = (name.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent.lowercased()
+        if leaf == "makefile" || leaf == "dockerfile" { return true }
+        let ext = (leaf as NSString).pathExtension
+        return extensions.contains(ext) || CompanionCSVPreview.delimiter(forExtension: ext) != nil
+    }
 
     private static let diffGitPrefix: [UInt16] = Array("diff --git".utf16)
     private static let indexPrefix: [UInt16] = Array("index ".utf16)

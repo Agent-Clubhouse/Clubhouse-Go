@@ -152,12 +152,13 @@ struct CompanionFileShareView: UIViewControllerRepresentable {
     }
 }
 
+enum CompanionFileAction {
+    case share, save, quickLook
+}
+
+/// Presentation belongs to the page so covering this row never tears down its own sheet.
 struct CompanionFileExportBar: View {
-    let content: CompanionContent
-    @State private var sharing: CompanionFileExport?
-    @State private var saving: CompanionFileExport?
-    @State private var showingExporter = false
-    @State private var exportError: String?
+    let perform: (CompanionFileAction) -> Void
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -165,51 +166,21 @@ struct CompanionFileExportBar: View {
             VStack { actions }
         }
         .buttonStyle(.bordered)
-        .fileExporter(isPresented: $showingExporter, document: saving.map(CompanionFileExportDocument.init(file:)),
-                      contentType: saving?.saveContentType ?? .data, defaultFilename: saving?.filename) { result in
-            if case .failure(let error) = result {
-                exportError = CompanionFileExport.failureMessage(error)
-            }
-        }
-        .onChange(of: showingExporter) { _, presented in if !presented { saving = nil } }
-        .sheet(item: $sharing) { file in
-            CompanionFileShareView(file: file) { error in
-                sharing = nil
-                exportError = error
-            }
-            .companionSheetChrome(kind: .system, size: .compact)
-        }
-        .alert("Couldn't export this file", isPresented: Binding(
-            get: { exportError != nil }, set: { if !$0 { exportError = nil } }
-        )) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(exportError ?? "")
-        }
     }
 
     @ViewBuilder private var actions: some View {
-        Button {
-            prepare { sharing = $0 }
-        } label: {
+        Button { perform(.share) } label: {
             Label("Share", systemImage: "square.and.arrow.up").frame(minWidth: 44, minHeight: 44)
         }
-        Button {
-            prepare { saving = $0; showingExporter = true }
-        } label: {
+        Button { perform(.save) } label: {
             Label("Save to Files", systemImage: "folder.badge.plus").frame(minWidth: 44, minHeight: 44)
         }
-    }
-
-    private func prepare(_ present: (CompanionFileExport) -> Void) {
-        do { present(try CompanionFileExport(content: content)) }
-        catch { exportError = error.localizedDescription }
     }
 }
 
 struct CompanionFallbackFileView: View {
     let content: CompanionContent
-    @State private var preview: CompanionFileExport?
+    let perform: (CompanionFileAction) -> Void
 
     var body: some View {
         ScrollView {
@@ -220,15 +191,15 @@ struct CompanionFallbackFileView: View {
                     .padding(.vertical, 5).padding(.horizontal, 10)
                     .background(.quaternary, in: Capsule())
                 Text(content.sizeLabel).font(.subheadline).foregroundStyle(.secondary)
-                if let file = try? CompanionFileExport(content: content) {
+                if (try? CompanionFileExport(content: content)) != nil {
                     Text("Quick Look can open a local copy if it supports this format.")
                         .font(.callout).foregroundStyle(.secondary)
                     Button {
-                        preview = file
+                        perform(.quickLook)
                     } label: {
                         Label("Quick Look", systemImage: "eye").frame(minWidth: 44, minHeight: 44)
                     }.buttonStyle(.borderedProminent)
-                    CompanionFileExportBar(content: content)
+                    CompanionFileExportBar(perform: perform)
                 } else {
                     Text("Only file details are available. Open the file on your computer.")
                         .font(.callout).foregroundStyle(.secondary)
@@ -237,14 +208,6 @@ struct CompanionFallbackFileView: View {
             .multilineTextAlignment(.center)
             .frame(maxWidth: .infinity)
             .padding(.vertical)
-        }
-        .sheet(item: $preview) { file in
-            NavigationStack {
-                CompanionQuickLookController(file: file)
-                    .navigationTitle(file.filename)
-                    .navigationBarTitleDisplayMode(.inline)
-                    .companionSheetChrome(kind: .readOnly)
-            }
         }
     }
 }
