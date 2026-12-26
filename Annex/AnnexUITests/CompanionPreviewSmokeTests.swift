@@ -470,7 +470,16 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         scrollToTop()
         let website = element("project-preview-studio-website"), clubhouse = element("project-preview-studio-clubhouse")
         reveal(website)
-        XCTAssertTrue(clubhouse.waitForExistence(timeout: 5))
+        // Home's lazy List can expose Website at the bottom before it creates Clubhouse (#1483).
+        // Pan in small steps so both headers are measured at the same scroll position.
+        for _ in 0..<4 {
+            if clubhouse.exists { break }
+            checkTimeLeft("bringing the next project into view below Website")
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        XCTAssertTrue(website.exists && clubhouse.exists, "Both project headers must be in the same viewport")
         XCTAssertLessThan(website.frame.minY, clubhouse.frame.minY, "A pinned project goes first")
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.name = "Home with a pinned project and the idle section"
