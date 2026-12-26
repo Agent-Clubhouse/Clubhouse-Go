@@ -1,6 +1,15 @@
 import XCTest
 
 @MainActor final class CompanionDuoUITests: ReliableUITestCase {
+    /// Report all the shortfalls in a pane together. Gesture and navigation
+    /// failures still stop the test before interacting with the wrong screen.
+    private func checkTargets(_ controls: [(XCUIElement, String)]) {
+        let previous = continueAfterFailure
+        continueAfterFailure = true
+        defer { continueAfterFailure = previous }
+        for (element, name) in controls { assertMinimumTarget(element, name) }
+    }
+
     func testFoldUnfoldAndInspectWithoutLosingChat() throws {
         #if compiler(>=6.4.4) && targetEnvironment(simulator)
         guard #available(iOS 27.3, *), let hinge = XCUIDevice.shared.hinge else {
@@ -25,19 +34,17 @@ import XCTest
         }, timeout: 20))
         capture(app, "02-unfolded-conversation")
         XCTAssertLessThan(river.frame.maxX, composer.frame.minX)
-        assertMinimumTarget(river, "Agent")
         let header = element(app, "companion-chat-header")
         let actions = element(app, "conversation-actions-menu")
         XCTAssertTrue(header.isHittable && actions.isHittable)
-        assertMinimumTarget(header, "Chat header")
-        assertMinimumTarget(actions, "Chat actions")
+        checkTargets([(river, "Agent"), (header, "Chat header"), (actions, "Chat actions"),
+                      (app.navigationBars.buttons["Settings"], "Settings"),
+                      (app.navigationBars.buttons["New agent"], "New agent"),
+                      (element(app, "companion-open-review"), "Review"),
+                      (element(app, "project-sort-menu"), "Sort projects"),
+                      (app.buttons["Review details"], "Approval details")])
         XCTAssertGreaterThan(header.frame.width, 44, "Leave space for the River name pill")
         XCTAssertLessThan(header.frame.maxX, actions.frame.minX)
-        assertMinimumTarget(app.navigationBars.buttons["Settings"], "Settings")
-        assertMinimumTarget(app.navigationBars.buttons["New agent"], "New agent")
-        assertMinimumTarget(element(app, "companion-open-review"), "Review")
-        assertMinimumTarget(element(app, "project-sort-menu"), "Sort projects")
-        assertMinimumTarget(app.buttons["Review details"], "Approval details")
         app.scrollViews["companion-transcript"].swipeDown(velocity: .slow)
         capture(app, "06-unfolded-transcript")
 
@@ -48,6 +55,11 @@ import XCTest
         let output = element(app, "terminal-output")
         waitAndTap(terminal, until: output)
         XCTAssertTrue(waitFor(output, NSPredicate(format: "value CONTAINS %@", "river %"), timeout: 10))
+        // The preview service handles these locally. A restarted session
+        // would lose the directory listing on the next fold.
+        app.typeText("pwd\nls\n")
+        let listing = NSPredicate(format: "value CONTAINS %@", "Package.swift")
+        XCTAssertTrue(waitFor(output, listing, timeout: 10))
         if app.keyboards.firstMatch.exists {
             element(app, "terminal-keyboard").tap()
             XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
@@ -55,10 +67,15 @@ import XCTest
         capture(app, "03-partial-terminal")
         XCTAssertLessThan(output.frame.maxX, composer.frame.minX)
         let close = element(app, "terminal-done")
-        assertMinimumTarget(close, "Close")
-        assertMinimumTarget(element(app, "terminal-menu"), "Terminal actions")
-        assertMinimumTarget(element(app, "terminal-keyboard"), "Terminal keyboard")
-        assertMinimumTarget(element(app, "terminal-key-esc"), "Terminal Escape")
+        checkTargets([(close, "Close"), (element(app, "terminal-menu"), "Terminal actions"),
+                      (element(app, "terminal-keyboard"), "Terminal keyboard"),
+                      (element(app, "terminal-key-esc"), "Terminal Escape")])
+        hinge.angle = 0
+        XCTAssertTrue(waitFor(app, NSPredicate { _, _ in app.frame.width == foldedWidth && close.isHittable }, timeout: 20))
+        XCTAssertTrue(waitFor(output, listing, timeout: 10))
+        hinge.angle = .pi
+        XCTAssertTrue(waitFor(app, NSPredicate { _, _ in app.frame.width > foldedWidth && composer.isHittable }, timeout: 20))
+        XCTAssertTrue(waitFor(output, listing, timeout: 10))
         waitAndTap(close, untilGone: output)
         XCTAssertTrue(river.isHittable && composer.isHittable)
         hinge.angle = 0
@@ -91,9 +108,8 @@ import XCTest
         XCTAssertLessThan(app.staticTexts["Phone notes"].frame.maxX, composer.frame.minX)
         XCTAssertFalse(river.exists && river.isHittable)
         let close = element(app, "companion-preview-done")
-        assertMinimumTarget(close, "Close")
-        assertMinimumTarget(element(app, "companion-markdown-file-copy"), "Copy preview")
-        assertMinimumTarget(app.buttons.matching(identifier: "companion-content-details").firstMatch, "Load file details")
+        checkTargets([(close, "Close"), (element(app, "companion-markdown-file-copy"), "Copy preview"),
+                      (app.buttons.matching(identifier: "companion-content-details").firstMatch, "Load file details")])
         let wide = app.frame.width
         XCUIDevice.shared.orientation = .landscapeLeft
         defer { XCUIDevice.shared.orientation = .portrait }
