@@ -145,34 +145,42 @@ import XCTest
 
         func check(_ state: String, messageStill: Bool) throws -> Geometry {
             let current = try settledGeometry(app)
+            let messageMaxY = sent.frame.maxY
             capture(app, geometry: current, state: "turn \(state)")
             let region = try XCTUnwrap(current.frames["companion-composer-region"])
-            print("TURN_DELTA \(state) composerMinY=\(region.minY - composer.minY) messageMaxY=\(sent.frame.maxY - message.maxY)")
+            print("TURN_DELTA \(state) composerMinY=\(region.minY - composer.minY) messageMaxY=\(messageMaxY - message.maxY)")
             XCTAssertEqual(region.minY, composer.minY, accuracy: 1, "The composer stays put (\(state))")
             XCTAssertEqual(current.keyboardTop ?? -1, keyboard ?? -1, accuracy: 1, "The keyboard stays as it was (\(state))")
             if messageStill {
-                XCTAssertEqual(sent.frame.maxY, message.maxY, accuracy: 1, "The transcript doesn't move a line (\(state))")
+                XCTAssertEqual(messageMaxY, message.maxY, accuracy: 1, "The transcript doesn't move a line (\(state))")
             }
             return current
         }
         let next = app.buttons["turn-fixture-next"]
-        func advance(to step: Int) {
+        func advance(until predicate: NSPredicate) {
             next.tap()
-            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
-                predicate: NSPredicate(format: "value == %@", String(step)), object: next)], timeout: 5), .completed)
+            XCTAssertTrue(predicate.evaluate(with: next) || waitFor(next, predicate, timeout: 5))
         }
-        advance(to: 1)
+        advance(until: NSPredicate(format: "value == %@", "1"))
         let working = try check("working", messageStill: true)
         XCTAssertNotNil(working.frames["companion-chat-activity"], "Working shows the activity line")
-        advance(to: 2)
-        let doneAt = Date()
+        // XCTest can spend over a second polling after the app has already started the grace (#1474).
+        // The fixture and runner share system uptime. Measure from the idle transition, excluding tap latency.
+        let requestedAt = ProcessInfo.processInfo.systemUptime
+        advance(until: NSPredicate(format: "value BEGINSWITH %@", "2@"))
+        let observedAt = ProcessInfo.processInfo.systemUptime
         let done = try check("done", messageStill: true)
         XCTAssertNil(done.frames["companion-chat-activity"], "A finished turn shows no activity text, only its held room")
+        let step = try XCTUnwrap(next.value as? String)
+        let doneAt = try XCTUnwrap(TimeInterval(step.dropFirst(2)))
+        XCTAssertTrue((requestedAt...observedAt).contains(doneAt), "Expected an idle timestamp from this tap: \(step)")
 
         // Past the grace: the composer still doesn't move; the transcript gets its line back.
         let released = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in sent.frame.maxY > message.maxY + 4 }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [released], timeout: grace + 10), .completed, "The held room is given back after the grace")
-        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(doneAt), grace - 1, "Not before the grace ends")
+        let elapsed = ProcessInfo.processInfo.systemUptime - doneAt
+        print("TURN_GRACE observationLag=\(observedAt - doneAt) elapsed=\(elapsed) required=\(grace)")
+        XCTAssertGreaterThanOrEqual(elapsed, grace, "Not before the grace ends")
         _ = try check("grace expired", messageStill: false)
         app.terminate()
     }
