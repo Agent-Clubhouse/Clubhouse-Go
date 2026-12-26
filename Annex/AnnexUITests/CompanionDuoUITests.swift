@@ -70,6 +70,10 @@ import XCTest
         checkTargets([(close, "Close"), (element(app, "terminal-menu"), "Terminal actions"),
                       (element(app, "terminal-keyboard"), "Terminal keyboard"),
                       (element(app, "terminal-key-esc"), "Terminal Escape")])
+        try app.performAccessibilityAudit(for: .contrast) { issue in
+            guard let element = issue.element else { return false }
+            return element.identifier != "terminal-done" && element.label != "Close"
+        }
         hinge.angle = 0
         XCTAssertTrue(waitFor(app, NSPredicate { _, _ in app.frame.width == foldedWidth && close.isHittable }, timeout: 20))
         XCTAssertTrue(waitFor(output, listing, timeout: 10))

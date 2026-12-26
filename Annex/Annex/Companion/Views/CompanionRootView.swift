@@ -1194,7 +1194,7 @@ struct CompanionHomeView: View {
             .companionProminentLabel()
             .disabled(!isVisible || isPushed || !scopedHosts.contains { $0.connection.canOperate && $0.canControl && !$0.projects.isEmpty })
             .keyboardShortcut("n", modifiers: .command)
-            .companionDuoToolbarTarget()
+            .companionDuoToolbarTarget(fill: Color(palette.tint))
         }
         .companionDuoToolbarBackground()
     }

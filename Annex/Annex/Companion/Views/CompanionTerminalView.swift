@@ -137,6 +137,9 @@ struct CompanionTerminalScreenView: View {
         }
         .companionTelemetryScreen(.terminal)
         .tint(Color(colors.foreground))
+        // An inline shell inherits the adjacent chat's light or dark theme.
+        // Its close glyph and keyboard toggle belong to the terminal palette.
+        .foregroundStyle(Color(colors.foreground))
         .sensoryFeedback(.success, trigger: copied) { _, now in now }
         .task(id: copied) {
             guard copied else { return }
