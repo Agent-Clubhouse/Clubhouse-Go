@@ -61,22 +61,19 @@ import UniformTypeIdentifiers
         try Data([1]).write(to: control, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
                                               ofItemAtPath: control.path)
-        func protection(_ url: URL) throws -> String? {
+        func verifyProtection(_ url: URL) throws {
             let raw = try FileManager.default.attributesOfItem(atPath: url.path)[.protectionKey]
-            let value = (raw as? FileProtectionType)?.rawValue ?? raw as? String
-            let resource = try url.resourceValues(forKeys: [.fileProtectionKey]).fileProtection?.rawValue
-            for reported in [value, resource].compactMap({ $0 }) {
-                XCTAssertEqual(reported, FileProtectionType.completeUntilFirstUserAuthentication.rawValue)
+            if let value = (raw as? FileProtectionType)?.rawValue ?? raw as? String {
+                XCTAssertEqual(value, FileProtectionType.completeUntilFirstUserAuthentication.rawValue)
             }
-            return value ?? resource
+            // URLFileProtection and FileProtectionType have distinct raw values (NSURL… vs NS…).
+            let resource = try url.resourceValues(forKeys: [.fileProtectionKey])
+            XCTAssertEqual(try XCTUnwrap(resource.fileProtection), .completeUntilFirstUserAuthentication)
         }
-        let reference = try protection(control)
-        let persisted = try (files + [reader.root.appendingPathComponent("index.json")]).map(protection)
-        #if !targetEnvironment(simulator)
-        XCTAssertNotNil(reference, "A device must report protection for the control file")
-        #endif
-        if reference != nil { XCTAssertTrue(persisted.allSatisfy { $0 == reference }) }
-        print("SHARE_PROTECTION control=\(reference != nil) reported=\(persisted.compactMap { $0 }.count)/\(persisted.count) atomic=true untilFirstAuth=true")
+        try verifyProtection(control)
+        let persisted = files + [reader.root.appendingPathComponent("index.json")]
+        for url in persisted { try verifyProtection(url) }
+        print("SHARE_PROTECTION control=true checked=\(persisted.count) atomic=true untilFirstAuth=true")
         XCTAssertTrue(try reader.root.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
         try await reader.remove(share.id)
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
