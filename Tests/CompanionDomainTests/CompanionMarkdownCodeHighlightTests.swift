@@ -32,6 +32,7 @@ import Testing
                 case .comment: text.inlinePresentationIntent = .strikethrough
                 case .keyword: text.inlinePresentationIntent = .stronglyEmphasized
                 case .number: text.inlinePresentationIntent = .code
+                case .diffAddition, .diffDeletion, .diffHunk, .diffMeta: Issue.record("Unexpected diff token kind: \(kind)")
                 }
             }
             #expect(Array(String(attributed.characters).utf8) == Array(source.utf8))
