@@ -43,13 +43,17 @@ import ObjectiveC
 
     /// A key window holding `root`; call the returned closure to tear it down.
     static func host<V: View>(_ root: V, size: CGSize = CGSize(width: 393, height: 852)) throws -> (UIWindow, UIHostingController<V>, () -> Void) {
+        try host(controller: UIHostingController(rootView: root), size: size)
+    }
+
+    static func host<C: UIViewController>(controller: C, size: CGSize = CGSize(width: 393, height: 852)) throws -> (UIWindow, C, () -> Void) {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previous = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(origin: .zero, size: size)
-        let controller = UIHostingController(rootView: root)
         window.rootViewController = controller
         window.makeKeyAndVisible()
+        window.layoutIfNeeded()
         return (window, controller, { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() })
     }
 

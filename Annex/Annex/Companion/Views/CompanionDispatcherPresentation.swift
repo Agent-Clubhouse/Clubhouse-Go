@@ -63,8 +63,25 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
 }
 
 @MainActor final class CompanionDispatcherPresentationOwner: NSObject {
-    let anchor: UIView = {
-        let view = UIView(frame: .zero)
+    final class Anchor: UIView {
+        // Armed only when bounded polling ran out. Never keep a detached owner alive.
+        fileprivate weak var waitingOwner: CompanionDispatcherPresentationOwner?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil { waitingOwner?.scheduleReconciliation() }
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            // A controller can join the responder chain after the window move. Only wake
+            // for a usable container, so layouts alone cannot keep restarting the timer.
+            if let waitingOwner, !waitingOwner.awaitsContainer { waitingOwner.scheduleReconciliation() }
+        }
+    }
+
+    let anchor: Anchor = {
+        let view = Anchor(frame: .zero)
         view.isUserInteractionEnabled = false; view.accessibilityElementsHidden = true
         return view
     }()
@@ -197,12 +214,18 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         // Keep the currently visible graph through zoom-out; install the hidden snapshot after completion.
         if presented || (!shown && !working && warmedKey == nil) { updateHostedContent() }
         if !active {
+            anchor.waitingOwner = nil
             scheduled?.cancel(); scheduled = nil
             cancelAnimation(); lastProgress = 0
             snapToVisibility(presented)
             return
         }
-        guard scheduled == nil else { return }
+        scheduleReconciliation()
+    }
+
+    private func scheduleReconciliation() {
+        guard !disposed, scheduled == nil else { return }
+        anchor.waitingOwner = nil
         scheduled = Task { @MainActor [weak self, clock] in
             await Task.yield()
             // SwiftUI can publish the first desktop before its native anchor enters the hierarchy.
@@ -211,16 +234,17 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
                 guard !Task.isCancelled, self?.awaitsContainer == true else { break }
                 do { try await clock.sleep(.milliseconds(16)) } catch { return }
             }
-            guard !Task.isCancelled, self?.disposed == false else { return }
-            self?.scheduled = nil
-            // A detached scene must not keep waking MainActor. A later update gets a fresh attempt.
-            guard self?.awaitsContainer == false else { return }
-            self?.reconcile()
+            guard !Task.isCancelled, let self, !disposed else { return }
+            scheduled = nil
+            // Stop polling, but a later UIKit attachment can finish the same request
+            // even if SwiftUI never calls updateUIView again (#1325).
+            if awaitsContainer { anchor.waitingOwner = self; return }
+            reconcile()
         }
     }
 
     private var awaitsContainer: Bool {
-        !disposed && (presented || shown) && parentController() == nil && hosting?.parent == nil
+        !disposed && (presented || shown) && hosting?.parent == nil && (anchor.window == nil || parentController() == nil)
     }
 
     private func installPanIfNeeded() {
@@ -543,6 +567,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         #endif
         if working { CompanionDispatcherMotionTrace.end(self, appearing: shown) }
         disposed = true; animationGeneration &+= 1
+        anchor.waitingOwner = nil
         let retiredAdmission = scheduled, retiredWarmup = warmup, retainedWarmupContent = warmupContent
         scheduled = nil; warmup = nil; warmupContent = nil
         let retired = hosting, retiredAnimator = animator, retainedContent = content
