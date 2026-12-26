@@ -184,6 +184,75 @@ import Testing
         #expect(names(h, "added") == ["inside"])
     }
 
+    @Test func aRecreatedProjectCannotInheritAgentsFromBeforeItsDeletion() throws {
+        var patches = CompanionCatalogPatches()
+        let old: AnnexJSON = .object(["projects": .array([Self.project("project")]),
+                                     "agents": .object(["project": .array([Self.row("old")])]),
+                                     "quickAgents": .object(["project": .array([Self.row("quick")])]),
+                                     "agentsMeta": .object(["old": .object([:]), "quick": .object([:])])])
+        for envelope in [Self.projectPatch(101, "project", nil), Self.projectPatch(102, "project", Self.project("project", name: "New")),
+                         Self.agentPatch(103, "fresh", Self.row("fresh", "running"))] {
+            let payload = try #require(envelope.payload)
+            let patch = try #require(CompanionEntityPatch(type: envelope.type, payload: payload))
+            patches.note(patch, sequence: UInt64(try #require(envelope.seq)))
+        }
+        let rebuilt = patches.applied(to: old, after: 100)
+        #expect(rebuilt["projects"].arrayValue.first?["name"] == .string("New"))
+        #expect(rebuilt["agents"]?["project"].arrayValue.map { $0["id"]?.string } == ["fresh"])
+        #expect(rebuilt["quickAgents"]?["project"] == nil)
+        #expect(rebuilt["agentsMeta"] == .object([:]))
+        // A targeted read that already saw the recreation must keep its newly fetched agents.
+        patches.settle(through: 103, agents: ["fresh"], projects: ["project"])
+        #expect(patches.applied(to: rebuilt)["agents"] == rebuilt["agents"])
+    }
+
+    @Test func aRecreatedProjectCannotInheritQuickAgentsFromTheLiveCache() async throws {
+        let h = try await H.startForChaos {
+            await $0.setProvideConnectCapabilities(true)
+            await $0.setFeature("progressiveSnapshot", .object(["version": .integer(1)]))
+            await $0.setSnapshotOnConnect {
+                Self.tier1(fields: ["quickAgents": .object(["project": .array([Self.row("quick", "running", ["kind": .string("quick")])])])])
+            }
+        }
+        defer { h.stop() }
+        let events = h.service.events()
+        await send(h, Self.projectPatch(101, "project", nil), Self.projectPatch(102, "project", Self.project("project", name: "New")),
+                   Self.agentPatch(103, "fresh", Self.row("fresh", "running")), Self.tier2())
+        for await event in events {
+            guard case .hosts(let hosts) = event, let host = hosts.first, host.hasLoadedCatalog else { continue }
+            #expect(host.projects.first?.name == "New")
+            #expect(host.projects.first?.agents.map(\.name) == ["fresh"])
+            break
+        }
+    }
+
+    @Test func aLateTier2CannotUndoNewerLinksOrTheme() async throws {
+        let manual = AnnexManualClock()
+        let h = try await H.startForChaos(clock: manual) {
+            await $0.setProvideConnectCapabilities(true)
+            await $0.setFeature("progressiveSnapshot", .object(["version": .integer(1)]))
+            await $0.setSnapshotOnConnect { Self.tier1() }
+        }
+        defer { h.stop() }
+        await manual.waitForSleeper(due: CompanionLiveService.tier2WaitBound)
+        let theme = AnnexJSON.object(["base": .string("#101010"), "text": .string("#fafafa"), "accent": .string("#7c3aed"),
+                                      "terminalColors": .object(["background": .string("#000000")])])
+        let oldTheme = AnnexJSON.object(["base": .string("#202020"), "text": .string("#ffffff"), "accent": .string("#112233")])
+        let links = AnnexJSON.object(["projectLinks": .array([]), "projectLinksTruncated": .bool(false)])
+        let events = h.service.events()
+        await send(h, .init(type: "theme:changed", payload: theme, seq: 101),
+                   .init(type: "project-links:changed", payload: links, seq: 102),
+                   Self.tier2(["theme": oldTheme, "projectLinks": .array([]), "projectLinksTruncated": .bool(true)]))
+        for await event in events {
+            guard case .hosts(let hosts) = event, let host = hosts.first, host.hasLoadedCatalog else { continue }
+            #expect(host.theme == CompanionLiveService.theme(from: theme, terminal: theme["terminalColors"]))
+            #expect(host.projectLinks?.projectLinksTruncated == false)
+            #expect(host.projects.first?.agents.count == 3)
+            break
+        }
+        #expect(manual.sleeperCount == 0)
+    }
+
     @Test(arguments: ["snapshot", "epoch"]) func anotherSnapshotsTier2IsNeverApplied(fault: String) async throws {
         let h = try await start(); defer { h.stop() }
         await send(h, fault == "epoch" ? Self.tier2(epoch: "other") : Self.tier2(id: "snap-0"))

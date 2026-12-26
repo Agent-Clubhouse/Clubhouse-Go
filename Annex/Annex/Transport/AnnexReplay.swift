@@ -39,8 +39,10 @@ nonisolated public struct AnnexReplayCursor: Sendable {
     public mutating func accept(_ envelope: AnnexEnvelope) -> Decision {
         if envelope.isBaseline {
             guard let sequence = envelope.snapshotSequence, sequence >= 0 else { return .resync(.sequenceGap) }
+            // A progressive snapshot carries the desktop run inside Tier 1, not on its envelope.
+            let nextEpoch = envelope.epoch ?? (envelope.type == AnnexEnvelope.tier1Type ? envelope.payload?["epoch"]?.string : nil)
             if !needsSnapshot, let lastSequence {
-                if let nextEpoch = envelope.epoch, let epoch, nextEpoch != epoch { return .resync(.serverRestart) }
+                if let nextEpoch, let epoch, nextEpoch != epoch { return .resync(.serverRestart) }
                 if sequence < lastSequence { return .duplicate }
                 // A catalog snapshot does not contain chat deltas. Keep the
                 // previous cursor so replay can recover every skipped event.
@@ -48,10 +50,10 @@ nonisolated public struct AnnexReplayCursor: Sendable {
                 return .deliver
             }
             needsSnapshot = false
-            let restarted = (envelope.epoch != nil && epoch != nil && envelope.epoch != epoch)
-                || (envelope.snapshotSequence != nil && lastSequence != nil && envelope.snapshotSequence! < lastSequence!)
+            let restarted = (nextEpoch != nil && epoch != nil && nextEpoch != epoch)
+                || lastSequence.map { sequence < $0 } == true
             lastSequence = sequence
-            epoch = envelope.epoch
+            epoch = nextEpoch
             return restarted ? .resync(.serverRestart) : .deliver
         }
         if envelope.type == "replay:gap" { return .resync(.replayGap) }

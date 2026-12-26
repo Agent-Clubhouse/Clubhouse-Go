@@ -1,7 +1,7 @@
 import SwiftUI
 
 extension EnvironmentValues {
-    @Entry var companionDuoDetail = false
+    @Entry var companionDuoPresentation: Binding<CompanionDuoPresentation>?
     @Entry var companionDuoSidebarPath: Binding<[CompanionRoute]>?
 }
 
@@ -59,11 +59,12 @@ extension CompanionNavigation {
 struct CompanionDuoPresentation {
     enum Inspector {
         case terminal(CompanionTarget)
+        case artifacts(CompanionTarget)
         case file(CompanionRootContentPreviewRequest)
 
         var target: CompanionTarget {
             switch self {
-            case .terminal(let target): target
+            case .terminal(let target), .artifacts(let target): target
             case .file(let request): request.target
             }
         }
@@ -77,8 +78,14 @@ struct CompanionDuoPresentation {
     }
 
     mutating func present(_ item: Inspector, in navigation: CompanionNavigation) -> Bool {
-        guard split, !navigation.isDispatcherPresented, item.target == navigation.visibleAgent else { return false }
-        // Do not tear down a live shell when opening a file from chat.
+        guard !navigation.isDispatcherPresented, item.target == navigation.visibleAgent else { return false }
+        return presentInDetail(item)
+    }
+
+    /// The split detail already owns the visible conversation. Keep a live
+    /// shell mounted and let other requests use their modal fallback.
+    mutating func presentInDetail(_ item: Inspector) -> Bool {
+        guard split else { return false }
         if case .terminal = inspector {
             if case .terminal = item { return true }
             return false
@@ -222,7 +229,7 @@ struct CompanionDuoWorkspace<Tabs: View, Detail: View>: View {
                             .position(x: (layout.primary.maxX + frame.minX) / 2, y: proxy.size.height / 2)
                             .allowsHitTesting(false)
                     }
-                    NavigationStack { detail().environment(\.companionDuoDetail, true) }.pane(frame)
+                    NavigationStack { detail().environment(\.companionDuoPresentation, $presentation) }.pane(frame)
                 }
                 // Keep one TabView and its mounted roots across hinge changes.
                 // Only the projected paths, frame and bar preferences change.
@@ -244,6 +251,12 @@ struct CompanionDuoWorkspace<Tabs: View, Detail: View>: View {
         case .terminal(let target):
             CompanionTerminalScreenView(store: store, scope: .agentShell(target), closeInspector: { presentation.inspector = nil })
                 .companionTheme(preferences.theme(forHost: target.hostID, metadata: store.hostMetadata(for: target)))
+        case .artifacts(let target):
+            NavigationStack {
+                CompanionAgentArtifactListView(store: store, target: target, close: { presentation.inspector = nil })
+            }
+            .id(target)
+            .companionTheme(preferences.theme(forHost: target.hostID, metadata: store.hostMetadata(for: target)))
         case .file(let request):
             CompanionContentView(reference: request.reference, store: store, target: request.target,
                                  archiveLinkRules: request.archiveLinkRules, loaded: request.loaded) {

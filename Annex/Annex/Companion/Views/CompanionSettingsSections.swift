@@ -144,6 +144,7 @@ struct CompanionSettingsRowLabel: View {
     var value: String?
     @Environment(\.companionPalette) private var palette
     @Environment(\.dynamicTypeSize) private var textSize
+    @ScaledMetric(relativeTo: .subheadline) private var tileSize: CGFloat = 30
     init(_ title: String, symbol: String, tone: Tone = .accent, value: String? = nil) {
         self.title = title; self.symbol = symbol; self.tone = tone; self.value = value
     }
@@ -162,10 +163,14 @@ struct CompanionSettingsRowLabel: View {
         return palette.label
     }
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: symbol).font(.system(size: 15, weight: .medium))
+        // At the largest sizes the scaled tile would take a third of a narrow settings row.
+        let layout = textSize >= .accessibility3
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 12))
+        layout {
+            Image(systemName: symbol).font(.subheadline.weight(.medium))
                 .foregroundStyle(Color(CompanionPalette.glyph(on: tile)))
-                .frame(width: 30, height: 30).background(Color(tile), in: RoundedRectangle(cornerRadius: 7))
+                .frame(width: tileSize, height: tileSize).background(Color(tile), in: RoundedRectangle(cornerRadius: tileSize * 0.23))
                 .accessibilityHidden(true)
             if textSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 4) {

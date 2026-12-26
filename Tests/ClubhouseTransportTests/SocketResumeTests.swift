@@ -303,6 +303,79 @@ private actor SyncIO: AnnexIO {
         await f.transport.disconnect()
     }
 
+    /// Even a replay with a matching end can be truncated relative to the offer. A Tier 1 baseline puts its
+    /// epoch inside the payload, so an event from a different run must still be caught during this exchange.
+    @Test(arguments: ["shorter", "mixedEpoch", "secondStart", "missingSequence"])
+    func brokenBurstDiscardsTheWholeExchange(_ fault: String) async throws {
+        var f = try await Fixture(features: SyncIO.progressive)
+        await f.io.set(openings: [[SyncIO.tier1(100), SyncIO.tier2(100)]])
+        try await f.connect()
+        _ = try await f.through { if case .message(let e) = $0 { e.type == AnnexEnvelope.tier2Type } else { false } }
+        let end = fault == "shorter" ? 102 : 104
+        var frames = [Self.accepted(await f.session()), Self.start(to: end), Self.event(101)]
+        switch fault {
+        case "mixedEpoch": frames.append(#"{"type":"agent:status","epoch":"ep_2","seq":102,"replayed":true}"#)
+        case "secondStart": frames += [Self.start(), Self.event(102)]
+        case "missingSequence": frames += [#"{"type":"chat:event","replayed":true,"payload":{}}"#, Self.event(102)]
+        default: frames.append(Self.event(102))
+        }
+        if end > 102 { frames += [Self.event(103), Self.event(104)] }
+        await f.io.set(openings: [frames + [Self.end(end)], [SyncIO.snapshot(200)]])
+        try await f.drop()
+        let seen = try await f.through {
+            switch $0 { case .connection(.connected), .connection(.reconnecting): true; default: false }
+        }
+        #expect(!seen.contains { if case .message = $0 { true } else { false } })
+        #expect(resumption(seen) == nil && seen.contains(where: isResync))
+        if case .connection(.reconnecting(_, let delay))? = seen.last {
+            await f.clock.waitForSleeper(due: .seconds(delay))
+            f.clock.advance(by: .seconds(delay))
+            _ = try await f.connected()
+            #expect(await f.io.query(2)["sinceSeq"] == nil)
+        } else { Issue.record("A broken replay must reconnect for a snapshot") }
+        await f.transport.disconnect()
+    }
+
+    @Test func duplicateBurstFramesDoNotRepeatOrAdvancePastTheLastEvent() async throws {
+        var f = try await Fixture(); try await f.connect()
+        await f.io.set(openings: [[Self.accepted(await f.session()), Self.start(), Self.event(101), Self.event(102),
+                                   Self.event(101), Self.event(103), Self.event(104), Self.event(104), Self.end(104)]])
+        try await f.drop()
+        let resumed = try #require(resumption(try await f.connected()))
+        #expect(resumed.events.map(\.seq) == [101, 102, 103, 104])
+        #expect(resumed.lastSequence == 104)
+        await f.transport.disconnect()
+    }
+
+    @Test func tier1PayloadBindsTheCursorBeforeAndAfterAReconnect() throws {
+        var cursor = AnnexReplayCursor()
+        func tier1(_ epoch: String) throws -> AnnexEnvelope {
+            try JSONDecoder().decode(AnnexEnvelope.self, from: Data(SyncIO.tier1(100, epoch: epoch).utf8))
+        }
+        #expect(try cursor.accept(tier1("first")) == .deliver)
+        #expect(cursor.epoch == "first")
+        #expect(cursor.accept(.init(type: "agent:status", seq: 101, epoch: "other")) == .resync(.serverRestart))
+        #expect(cursor.lastSequence == 100)
+        cursor.beginConnection()
+        #expect(try cursor.accept(tier1("second")) == .resync(.serverRestart))
+        #expect(cursor.epoch == "second")
+        #expect(cursor.accept(.init(type: "agent:status", seq: 101, epoch: "second")) == .deliver)
+    }
+
+    @Test func aReplayOverBudgetCannotMoveTheLiveCursor() throws {
+        var live = AnnexReplayCursor()
+        #expect(live.accept(.init(type: "snapshot", lastSeq: 100)) == .deliver)
+        var exchange = AnnexResumeExchange(epoch: "ep", sessionID: "session", cursor: live, sinceSequence: 100, socketSurvived: true)
+        let start = AnnexEnvelope(type: "replay:start", fromSeq: 101, toSeq: 102, epoch: "ep")
+        #expect(try exchange.accept(start, bytes: 1, live: live) == .consumed)
+        let first = AnnexEnvelope(type: "agent:status", seq: 101, replayed: true)
+        #expect(try exchange.accept(first, bytes: AnnexResumeExchange.maximumReplayBytes, live: live) == .consumed)
+        #expect(throws: AnnexResumeExchange.Violation.self) {
+            try exchange.accept(.init(type: "agent:status", seq: 102, replayed: true), bytes: 1, live: live)
+        }
+        #expect(live.lastSequence == 100)
+    }
+
     @Test func aReplayCutShortIsAskedForAgainWhole() async throws {
         var f = try await Fixture(); try await f.connect()
         let session = await f.session()

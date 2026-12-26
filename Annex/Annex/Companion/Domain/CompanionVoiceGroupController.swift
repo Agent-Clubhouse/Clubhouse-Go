@@ -70,18 +70,6 @@ import ClubhouseTransport
     private let clock: AnnexClock
     private let isEnabled: @MainActor () -> Bool
 
-    /// Resumes its waiter once: with the work's outcome, or false at the time limit, whichever comes first.
-    @MainActor private final class FirstAnswer {
-        // ARC-only: a continuation and a cancellable timer, both finished before release.
-        nonisolated deinit {}
-        var continuation: CheckedContinuation<Bool, Never>?
-        var timer: Task<Void, Never>?
-        func finish(_ value: Bool) {
-            timer?.cancel(); timer = nil
-            continuation?.resume(returning: value); continuation = nil
-        }
-    }
-
     private final class LegMedia {
         nonisolated deinit {}
         let legID: String
@@ -95,14 +83,26 @@ import ClubhouseTransport
     @ObservationIgnored private var joiningPeer: (any CompanionVoicePeer)?
     @ObservationIgnored private var pendingConsent: CompanionGroupCallConsentRequest?
     @ObservationIgnored private var staleTask: Task<Void, Never>?
-    @ObservationIgnored private var pulling = false
+    @ObservationIgnored private var pullTask: Task<Void, Never>?
     /// After a stale primary or a reconnect, no added leg is sent the mic or played until a fresh snapshot is applied.
     @ObservationIgnored private var routesHeld = false
     /// A newer push the phone couldn't place yet (seq gap, no base): until a snapshot at least this new is applied,
     /// every route is also bounded by this one's, so it can close the mic or playback but never open them.
     @ObservationIgnored private var pendingBound: CompanionGroupCallSnapshot?
     /// Controls go to the primary one at a time, in the order they were made.
-    @ObservationIgnored private var controlChain: Task<Void, Never>?
+    @ObservationIgnored private var pendingControls: [CompanionGroupCallControl] = []
+    @ObservationIgnored private var controlTask: Task<Void, Never>?
+    @ObservationIgnored private var controlTimer: Task<Void, Never>?
+
+    #if DEBUG
+    /// Like the 1:1 controller, expose which loops must park before a manual clock tick.
+    var expectedClockSleeperCountForTesting: Int {
+        (staleTask != nil ? 1 : 0) + (drainDetector?.isPollingForTesting == true ? 1 : 0) + (controlTimer != nil ? 1 : 0)
+    }
+    var isSendingControlForTesting: Bool { controlTask != nil }
+    var isPullingForTesting: Bool { pullTask != nil }
+    #endif
+
     /// An `add` is waiting for its answer; Cancel or the toggle mark it abandoned (the answer still decides).
     @ObservationIgnored private var addInFlight = false
     @ObservationIgnored private var addAbandoned = false
@@ -349,7 +349,7 @@ import ClubhouseTransport
                 send(.endLeg(legID: newLeg.id))
             }
             sheet = wanted ? .failed(CompanionGroupCallError.failed.message) : nil
-            Task { await pull() }
+            requestPull()
             return
         }
         let media = LegMedia(legID: newLeg.id, peer: peer)
@@ -362,7 +362,7 @@ import ClubhouseTransport
         sheet = nil
         selectedHostID = nil
         // The first snapshot after `add`: pull it, so routing never waits for the next push.
-        Task { await pull() }
+        requestPull()
         do {
             try await peer.accept(answerSDP: answer)
         } catch {
@@ -468,46 +468,45 @@ import ClubhouseTransport
         drainTurn = nil
     }
 
+    /// One ordered queue, with only the current request and its deadline running. Dropping a chain's
+    /// last task wouldn't cancel its predecessors, an unanswered transport request or its timer.
     private func send(_ control: CompanionGroupCallControl) {
-        guard let host = primaryHostID, let callID else { return }
-        send(control, host: host, callID: callID)
+        guard isGroup else { return }
+        pendingControls.append(control)
+        startNextControl()
     }
 
-    /// One ordered queue: each control waits for the one before it, at most `controlTimeout` each. A refused,
-    /// failed or unanswered control resyncs from a full snapshot (outside the queue), so the call screen never
-    /// shows a state the primary didn't take and a stuck answer never blocks the rest. Teardown starts a fresh queue.
-    private func send(_ control: CompanionGroupCallControl, host: String, callID: String) {
-        let transport = transport, clock = clock, previous = controlChain, current = generation
-        controlChain = Task { [weak self] in
-            await previous?.value
-            let answered = await Self.answered(within: Self.controlTimeout, clock: clock) {
-                try await transport.control(primaryHostID: host, callID: callID, control)
-            }
-            guard !answered, let self, current == self.generation, self.callID == callID else { return }
-            Task { await self.pull() }
+    private func startNextControl() {
+        guard controlTask == nil, !pendingControls.isEmpty, let host = primaryHostID, let callID else { return }
+        let control = pendingControls.removeFirst()
+        controlTimer = clock.after(Self.controlTimeout) { [weak self] in
+            // Don't join a transport that may ignore cancellation. A late answer can't advance the new queue.
+            self?.controlTask?.cancel()
+            self?.finishControl(answered: false)
         }
+        controlTask = Task { [weak self, transport] in
+            guard !Task.isCancelled else { return }
+            let answered: Bool
+            do {
+                try await transport.control(primaryHostID: host, callID: callID, control)
+                answered = true
+            } catch { answered = false }
+            guard !Task.isCancelled else { return }
+            self?.finishControl(answered: answered)
+        }
+    }
+
+    private func finishControl(answered: Bool) {
+        controlTimer?.cancel(); controlTimer = nil
+        controlTask = nil
+        if !answered { requestPull() }
+        startNextControl()
     }
 
     /// Outside the queue, never waiting on it: teardown's `end_all`. Best effort.
     private func sendNow(_ control: CompanionGroupCallControl, host: String, callID: String) {
         let transport = transport
         Task { try? await transport.control(primaryHostID: host, callID: callID, control) }
-    }
-
-    /// Whether `work` finished without error before `limit`. Returns at the limit even if `work` never answers.
-    private static func answered(within limit: Duration, clock: AnnexClock,
-                                 _ work: @escaping @MainActor () async throws -> Void) async -> Bool {
-        let once = FirstAnswer()
-        return await withCheckedContinuation { continuation in
-            once.continuation = continuation
-            once.timer = Task { @MainActor in
-                do { try await clock.sleep(limit) } catch { return }
-                once.finish(false)
-            }
-            Task { @MainActor in
-                do { try await work(); once.finish(true) } catch { once.finish(false) }
-            }
-        }
     }
 
     // MARK: Snapshots
@@ -526,22 +525,30 @@ import ClubhouseTransport
             endedByPrimary(incoming.endReason ?? .stopped); return
         }
         // Can't be placed yet: it still narrows the mic and playback now while a full snapshot is pulled.
-        if needsPull { bound(by: incoming); Task { await pull() }; return }
+        if needsPull { bound(by: incoming); requestPull(); return }
         let hadBase = snapshot != nil
         // seq + 1 is a change; the same seq is a keepalive (empty delta, every other field complete).
         apply(snapshot.map { incoming.merged(onto: $0) } ?? incoming)
         // A participant without the required `hearsMic` makes the snapshot invalid: its mic stays off; pull.
-        if hadBase, incoming.participants.contains(where: { $0.hearsMic == nil }) { Task { await pull() } }
+        if hadBase, incoming.participants.contains(where: { $0.hearsMic == nil }) { requestPull() }
     }
 
     /// `GET group/{callId}/snapshot`: replaces state. After a gap, a reconnect, a stale primary, or the first add.
-    func pull() async {
-        guard let host = primaryHostID, let callID, !pulling else { return }
-        pulling = true
-        defer { pulling = false }
+    /// A released call's outstanding pull must neither block the next call nor clear its in-flight marker.
+    private func requestPull() {
+        guard let host = primaryHostID, let callID, pullTask == nil else { return }
         let current = generation
-        guard let full = try? await transport.snapshot(primaryHostID: host, callID: callID),
-              current == generation, full.callID == callID else { return }
+        pullTask = Task { [weak self, transport] in
+            guard !Task.isCancelled else { return }
+            let full = try? await transport.snapshot(primaryHostID: host, callID: callID)
+            guard let self, current == generation else { return }
+            pullTask = nil
+            guard let full, full.callID == callID else { return }
+            replaceSnapshot(full)
+        }
+    }
+
+    private func replaceSnapshot(_ full: CompanionGroupCallSnapshot) {
         // An invalid snapshot (a participant without `hearsMic`) is replaced by the pull whatever its seq.
         if let snapshot, full.seq < snapshot.seq, !snapshot.participants.contains(where: { $0.hearsMic == nil }) { return }
         var replacement = full
@@ -663,7 +670,7 @@ import ClubhouseTransport
     private func reconnected() {
         guard isGroup else { return }
         holdRoutes()
-        Task { await pull() }
+        requestPull()
     }
 
     // MARK: Drained (the floor-holder's playback finished on this phone)
@@ -715,28 +722,17 @@ import ClubhouseTransport
 
     /// With no snapshot or keepalive for `snapshotStale`, the group is degraded (added legs held) and a full pull is
     /// asked for, retried with bounded backoff until one is applied (which re-arms this and cancels the retries).
-    private func armStale() {
+    private func armStale(after delay: Duration = CompanionGroupCall.snapshotStale,
+                          retry: Duration = CompanionGroupCallController.staleRetryInitial) {
         staleTask?.cancel()
-        let clock = clock, current = generation
-        staleTask = Task { [weak self] in
-            do { try await clock.sleep(CompanionGroupCall.snapshotStale) } catch { return }
-            var backoff = Self.staleRetryInitial
-            while true {
-                // Held strongly only for one attempt, never through the backoff sleep.
-                guard await self?.staleAttempt(current) == true, !Task.isCancelled else { return }
-                do { try await clock.sleep(backoff) } catch { return }
-                backoff = min(backoff * 2, Self.staleRetryMaximum)
-            }
+        staleTask = clock.after(delay) { [weak self] in
+            guard let self, isGroup else { return }
+            isDegraded = true
+            holdRoutes()
+            // Keep the watchdog independent of transport cancellation. Only one pull can be in flight.
+            requestPull()
+            armStale(after: retry, retry: min(retry * 2, Self.staleRetryMaximum))
         }
-    }
-
-    /// One degraded attempt: hold the added legs and pull. False once the group it was for is gone.
-    private func staleAttempt(_ current: Int) async -> Bool {
-        guard current == generation, isGroup else { return false }
-        isDegraded = true
-        holdRoutes()
-        await pull()
-        return true
     }
 
     // MARK: Lifecycle
@@ -752,7 +748,6 @@ import ClubhouseTransport
     func shutdown() {
         cancelSheet()
         callReleased()
-        controlChain?.cancel(); controlChain = nil
         voice.onGroupMicrophoneChanged = nil
         voice.onGroupReleased = nil
         voice.onGroupReconnected = nil
@@ -765,7 +760,10 @@ import ClubhouseTransport
         // A call the phone dropped (CallKit End, failure, unpair): the primary ends the group too, never waiting on
         // a stuck control. The old queue is dropped; the next call starts a fresh one.
         sendEndAllIfNeeded()
-        controlChain?.cancel(); controlChain = nil
+        pendingControls.removeAll()
+        controlTask?.cancel(); controlTask = nil
+        controlTimer?.cancel(); controlTimer = nil
+        pullTask?.cancel(); pullTask = nil
         generation += 1
         addInFlight = false; addAbandoned = false
         for legID in Array(legs.keys) { releaseLeg(legID) }

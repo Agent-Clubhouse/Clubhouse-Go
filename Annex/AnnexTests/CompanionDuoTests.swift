@@ -26,7 +26,7 @@ import Testing
         navigation.open(agent, hosts: [])
         let file = CompanionRootContentPreviewRequest(reference: .file("README.md"), target: agent,
                                                       archiveLinkRules: nil, loaded: { _ in })
-        for inspector in [CompanionDuoPresentation.Inspector.terminal(agent), .file(file)] {
+        for inspector in [CompanionDuoPresentation.Inspector.terminal(agent), .file(file), .artifacts(agent)] {
             var duo = CompanionDuoPresentation(split: true)
             #expect(duo.present(inspector, in: navigation) == true)
             #expect(navigation.setStackPath([.project(page)], for: .home, split: true, hosts: []) == true)
@@ -35,6 +35,7 @@ import Testing
             #expect(navigation.stackPath(.home, split: false) == [.project(page), .agent(agent)])
             #expect(navigation.setStackPath([], for: .home, split: true, hosts: []) == true)
             #expect(navigation.visibleAgent == agent)
+            #expect(duo.inspector?.target == agent)
             #expect(navigation.stackPath(.home, split: true).isEmpty)
         }
         // The same pop on the folded display really does leave the chat.
@@ -69,15 +70,18 @@ import Testing
         navigation.open(agent, hosts: [])
         duo.split = false
         #expect(duo.present(shell, in: navigation) == false)
+        #expect(duo.presentInDetail(.artifacts(agent)) == false)
         duo.split = true
         let other = CompanionTarget(hostID: "other", projectID: "go", agentID: "river")
         #expect(duo.present(.terminal(other), in: navigation) == false)
+        #expect(duo.present(.artifacts(other), in: navigation) == false)
         let request = CompanionRootContentPreviewRequest(reference: .file("README.md"), target: agent,
                                                          archiveLinkRules: nil, loaded: { _ in })
         #expect(duo.present(.file(request), in: navigation) == true)
         #expect(duo.preview?.id == request.id)
         #expect(duo.present(shell, in: navigation) == true)
         #expect(duo.present(.file(request), in: navigation) == false)
+        #expect(duo.presentInDetail(.artifacts(agent)) == false)
         duo.split = false
         #expect(duo.inspector?.target == agent)
         #expect(duo.preview == nil)

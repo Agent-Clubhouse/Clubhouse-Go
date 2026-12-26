@@ -18,7 +18,7 @@ nonisolated public enum AnnexRediscovery {
                                       probe: @escaping @Sendable (AnnexEndpoint) async throws -> AnnexCertificatePin) async -> AnnexEndpoint? {
         var unique: [AnnexEndpoint] = []
         for route in routes where !unique.contains(where: { $0.sameAddress(as: route) }) { unique.append(route) }
-        guard !unique.isEmpty else { return nil }
+        guard !Task.isCancelled, !unique.isEmpty else { return nil }
         let pin = host.certificatePin
         let deadline = -1, graceOver = -2
         let best: Int? = await withTaskGroup(of: Int?.self) { group in
@@ -40,7 +40,8 @@ nonisolated public enum AnnexRediscovery {
             group.cancelAll()
             return best
         }
-        return best.map { unique[$0] }
+        // Cancellation during grace also cancels the timer. Its completion must not promote a provisional route.
+        return Task.isCancelled ? nil : best.map { unique[$0] }
     }
 
     public static func locate(_ host: TrustedAnnexHost, in candidates: [AnnexDiscoveredHost],
@@ -50,8 +51,12 @@ nonisolated public enum AnnexRediscovery {
         // desktops, but the pinned certificate alone decides.
         let hinted = fresh.filter { $0.identityFingerprintHint?.lowercased() == host.hostID }
         let unhinted = fresh.filter { $0.identityFingerprintHint == nil }
-        for candidate in (hinted + unhinted).prefix(probeLimit) {
-            if (try? await probe(candidate.endpoint)) == host.certificatePin { return candidate.endpoint }
+        var tried: [AnnexEndpoint] = []
+        for candidate in hinted + unhinted {
+            guard !Task.isCancelled, tried.count < probeLimit else { break }
+            guard !tried.contains(where: { $0.sameAddress(as: candidate.endpoint) }) else { continue }
+            tried.append(candidate.endpoint)
+            if (try? await probe(candidate.endpoint)) == host.certificatePin, !Task.isCancelled { return candidate.endpoint }
         }
         return nil
     }
