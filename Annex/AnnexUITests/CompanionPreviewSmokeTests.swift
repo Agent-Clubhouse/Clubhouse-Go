@@ -856,20 +856,60 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         let paths = ["~/.clubhouse/scratch/acceptance.pdf", "~/.clubhouse/scratch/original.png"]
         let picker = app.otherElements["Browse View (Picker)"]
         let localRoot = picker.otherElements["DOC.browsingRoot Source: com.apple.FileProvider.LocalStorage, Title: On My iPhone"]
+        // On a reused simulator On My iPhone keeps what earlier runs saved, and the export picker cannot delete it (#1176).
+        // Every save and check below happens in a device-local folder this run creates, so the empty listing, the single
+        // earlier PDF and the filenames describe only this run's own exports. Nothing outside that folder is read or changed.
+        let runFolder = "ClubhouseGo-UITest-" + UUID().uuidString.prefix(8)
+        // The browsing root's identifier keeps the title it was opened with, so the navigation bar names the location.
+        let deviceLocal = picker.otherElements.matching(NSPredicate(format: "identifier BEGINSWITH %@", "DOC.browsingRoot Source: com.apple.FileProvider.LocalStorage,"))
+        let navigation = picker.navigationBars["FullDocumentManagerViewControllerNavigationBar"]
+        let back = navigation.buttons["BackButton"]
+        let runTitle = navigation.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", runFolder)).firstMatch
+        var createdRunFolder = false
         func openLocalDestination() {
             XCTAssertTrue(picker.waitForExistence(timeout: 10))
-            if !localRoot.exists {
-                let browse = picker.navigationBars.buttons["Browse"]
-                if browse.exists {
-                    XCTAssertTrue(browse.isHittable)
-                    browse.tap()
+            XCTAssertTrue(navigation.waitForExistence(timeout: 10))
+            if !(runTitle.exists && back.label == "On My iPhone") {
+                // The picker reopens where it was last left, which can be any folder; go up to the device-local root first.
+                var steps = 0
+                while back.exists && back.label != "Browse" && steps < 6 {
+                    XCTAssertTrue(back.isHittable)
+                    back.tap()
+                    steps += 1
                 }
-                let local = picker.staticTexts["On My iPhone"]
-                XCTAssertTrue(local.waitForExistence(timeout: 10), "Device-local Files must be offered; do not silently substitute cloud-only export")
-                XCTAssertTrue(local.isHittable)
-                local.tap()
+                if !(localRoot.exists && navigation.staticTexts["On My iPhone"].exists) {
+                    let browse = picker.navigationBars.buttons["Browse"]
+                    if browse.exists {
+                        XCTAssertTrue(browse.isHittable)
+                        browse.tap()
+                    }
+                    let local = picker.staticTexts["On My iPhone"]
+                    XCTAssertTrue(local.waitForExistence(timeout: 10), "Device-local Files must be offered; do not silently substitute cloud-only export")
+                    XCTAssertTrue(local.isHittable)
+                    local.tap()
+                }
+                XCTAssertTrue(localRoot.waitForExistence(timeout: 10))
+                XCTAssertTrue(navigation.staticTexts["On My iPhone"].waitForExistence(timeout: 10))
+                if createdRunFolder {
+                    let folder = localRoot.cells.matching(NSPredicate(format: "identifier BEGINSWITH %@", runFolder + ", ")).firstMatch
+                    XCTAssertTrue(folder.waitForExistence(timeout: 10), "This run's device-local folder must remain")
+                    XCTAssertTrue(folder.isHittable)
+                    folder.tap()
+                } else {
+                    let more = navigation.buttons["OverflowBarButtonItem"]
+                    XCTAssertTrue(more.waitForExistence(timeout: 10) && more.isHittable)
+                    more.tap()
+                    let newFolder = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'New Folder' AND (elementType == %d OR elementType == %d)",
+                        XCUIElement.ElementType.button.rawValue, XCUIElement.ElementType.menuItem.rawValue)).firstMatch
+                    XCTAssertTrue(newFolder.waitForExistence(timeout: 10), "Files must offer a new device-local folder")
+                    newFolder.tap()
+                    app.typeText(runFolder + "\n")
+                    createdRunFolder = true
+                }
             }
-            XCTAssertTrue(localRoot.waitForExistence(timeout: 10))
+            XCTAssertTrue(runTitle.waitForExistence(timeout: 10), "Exports must target this run's own folder")
+            XCTAssertEqual(back.label, "On My iPhone", "This run's folder must sit directly in device-local Files")
+            XCTAssertEqual(deviceLocal.count, 1, "The destination must be device-local Files")
         }
         for (index, path) in paths.enumerated() {
             let reference = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label == %@", path))
@@ -911,10 +951,12 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
             contentAcceptanceCapture(app, name: "Cancelled Files export returned to original preview \(name)")
             save.tap()
             openLocalDestination()
-            let files = localRoot.collectionViews["File View"]
+            let destination = deviceLocal.element
+            let files = destination.collectionViews["File View"]
             XCTAssertTrue(files.waitForExistence(timeout: 10))
             if index == 0 {
-                XCTAssertTrue(localRoot.staticTexts["On My iPhone is Empty"].waitForExistence(timeout: 10))
+                let empty = destination.staticTexts.matching(NSPredicate(format: "label ENDSWITH ' is Empty'")).firstMatch
+                XCTAssertTrue(empty.waitForExistence(timeout: 10), "The cancelled first export must leave this run's folder empty")
             }
             let expectedFiles = NSPredicate { _, _ in files.cells.count == index }
             XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: expectedFiles, object: nil)], timeout: 10), .completed,
