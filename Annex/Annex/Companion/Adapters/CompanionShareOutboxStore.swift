@@ -137,7 +137,7 @@ actor CompanionShareOutboxStore {
         var error: NSError?
         var result: Result<T, Error>?
         NSFileCoordinator().coordinate(writingItemAt: root, options: .forMerging, error: &error) { folder in
-            result = Result {
+            do {
                 let url = folder.appendingPathComponent("index.json")
                 var index = CompanionShareIndex()
                 // A locked, corrupt or newer index must never look like an empty outbox.
@@ -147,8 +147,8 @@ actor CompanionShareOutboxStore {
                 let original = index
                 let value = try update(&index)
                 if index != original { try Self.write(try JSONEncoder().encode(index), to: url) }
-                return value
-            }
+                result = .success(value)
+            } catch { result = .failure(error) }
         }
         guard error == nil, let result else { throw CompanionShareIssue.storage }
         return try result.get()

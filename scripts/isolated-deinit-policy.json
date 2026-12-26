@@ -128,7 +128,7 @@
   },
   "captureSites": {
     "Annex/Annex/AnnexApp.swift": {
-      "constructor:CompanionStateLifetime": "b252bf03aca81f0f"
+      "constructor:CompanionStateLifetime": "300a0db7600807f0"
     },
     "Annex/Annex/Companion/Views/CompanionAppRoot.swift": {
       "callback:onConnectStalled": "e5d9e29c54848740",
