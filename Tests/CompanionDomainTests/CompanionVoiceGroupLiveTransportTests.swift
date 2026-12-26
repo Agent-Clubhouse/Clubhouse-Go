@@ -375,12 +375,12 @@ private func json(_ text: String) -> AnnexJSON { try! JSONDecoder().decode(Annex
         let group = CompanionGroupCallController(voice: voice, transport: transport,
                                                  makePeer: { let p = CompanionMockVoicePeer(); peers.append(p); return p },
                                                  clock: clock.clock, isEnabled: { true })
-        defer { group.shutdown() }
-        func settle() async { for _ in 0..<30 { await Task.yield() } }
+        defer { group.shutdown(); voice.shutdown() }
         func push(_ snapshot: String) { transport.receive(hostID: "host-a", payload: json(Desktop.event(session, snapshot))) }
 
-        await voice.start(hostID: "host-a", hostName: "Studio Mac", targetName: "Navi")
-        await settle()
+        try await groupStep("start scripted 1:1 voice") {
+            await voice.start(hostID: "host-a", hostName: "Studio Mac", targetName: "Navi")
+        }
         session = try #require(voice.sessionID)
         #expect(group.showsAdd)
         let people = [Desktop.participant("\(session)-1", host: "this-computer", label: "Navi", status: "listening", primary: true, hearsMic: true),
@@ -394,25 +394,23 @@ private func json(_ text: String) -> AnnexJSON { try! JSONDecoder().decode(Annex
             default: return reply(200, Desktop.controlAnswer)
             }
         }
-        await group.beginAdd()
+        try await group.beginTestAdd()
         group.select("peer:laptop")
-        await group.review()
+        try await group.reviewTestAdd()
         guard case .confirming(let consent) = group.sheet else { Issue.record("no consent sheet"); return }
         #expect(consent.upgradeOf == session)
-        await group.addParticipant(consent: consent)
-        await settle()
+        try await group.confirmTestAdd(consent)
+        try await waitForGroup("initial empty snapshot request") { sent.contains { if case .groupSnapshot = $0.0 { true } else { false } } }
         // The desktop pushes the first snapshot (seq 1, a delta).
         current = Desktop.snapshot(session, seq: 1, participants: people, transcript: [("\(session)-t0", "hello")], delta: false)
         push(Desktop.snapshot(session, seq: 1, participants: people, transcript: [("\(session)-t0", "hello")], delta: true))
-        await settle()
+        try await waitForGroup("first delta triggers full snapshot") { group.snapshot?.seq == 1 }
         #expect(group.snapshot?.seq == 1 && group.snapshot?.participants.count == 2)
         #expect(sent.map(\.0).prefix(3) == [.groupHosts(sessionID: session), .groupPrepareAdd, .groupAdd])
 
         // A delta adds an entry; a keepalive (same seq, empty transcript) keeps it.
         push(Desktop.snapshot(session, seq: 2, participants: people, transcript: [("g1", "nova, check")], delta: true))
-        await settle()
         push(Desktop.snapshot(session, seq: 2, participants: people, delta: true))
-        await settle()
         #expect(group.snapshot?.seq == 2)
         #expect(group.transcriptRows.compactMap { if case .entry(let e) = $0 { e.text } else { nil } }.suffix(2) == ["hello", "nova, check"])
         let pullsBefore = sent.filter { if case .groupSnapshot = $0.0 { true } else { false } }.count
@@ -421,20 +419,42 @@ private func json(_ text: String) -> AnnexJSON { try! JSONDecoder().decode(Annex
         current = Desktop.snapshot(session, seq: 5, participants: people,
                                    transcript: [("\(session)-t0", "hello"), ("g1", "nova, check the calendar")], delta: false)
         push(Desktop.snapshot(session, seq: 5, participants: people, transcript: [("g1", "nova, check the calendar")], delta: true))
-        await settle()
+        try await waitForGroup("gap resync to sequence 5") { group.snapshot?.seq == 5 }
         let pulls = sent.filter { if case .groupSnapshot = $0.0 { true } else { false } }.count
         #expect(pulls == pullsBefore + 1)
         #expect(group.snapshot?.seq == 5)
         // An older push after that is ignored.
         push(Desktop.snapshot(session, seq: 4, state: "ended", participants: people, delta: true))
-        await settle()
         #expect(group.snapshot?.seq == 5 && group.snapshot?.state == .active)
 
         // Controls go over the route in the desktop's shape.
         group.address("\(session)-2")
-        await settle()
+        try await waitForGroup("live address control") { !group.isSendingControlForTesting }
         let control = try #require(sent.last)
         #expect(control.0 == .groupControl(callID: session) && control.1 == json(#"{"action":"address","legId":"\#(session)-2"}"#))
+    }
+}
+
+private extension LiveServiceHarness {
+    static func startGroupStream(prepare: @escaping (CompanionLiveService) -> Void) async throws -> LiveServiceHarness {
+        let harness = try await groupStep("register group event stream") {
+            let harness = try await Self.start(waitForConnection: false, prepare: prepare)
+            if Task.isCancelled { harness.stop(); throw CancellationError() }
+            return harness
+        }
+        do {
+            try await waitForGroup("group stream connection") { harness.host?.connection == .connected }
+            return harness
+        } catch {
+            harness.stop()
+            throw error
+        }
+    }
+
+    func emitGroupEvent(_ envelope: AnnexEnvelope) async throws {
+        try await groupStep("emit \(envelope.type) seq \(envelope.seq ?? -1)") {
+            await self.transport.emit(.message(envelope))
+        }
     }
 }
 
@@ -443,16 +463,16 @@ private func json(_ text: String) -> AnnexJSON { try! JSONDecoder().decode(Annex
     @Test func liveGroupSnapshotsGoToTheGroupAndReplaysDont() async throws {
         var group: [(String, AnnexJSON)] = []
         var voice: [CompanionVoiceEvent] = []
-        let harness = try await LiveServiceHarness.start(prepare: { service in
+        let harness = try await LiveServiceHarness.startGroupStream(prepare: { service in
             service.onVoiceGroupSnapshot = { host, payload in group.append((host, payload)) }
             service.onVoiceEvent = { _, event in voice.append(event) }
         })
         defer { harness.stop() }
         let payload = json(Desktop.event("s_1", Desktop.snapshot("s_1", seq: 1, delta: true)))
-        await harness.transport.emit(.message(.init(type: "voice.group.snapshot", payload: payload, seq: 201, replayed: true)))
-        await harness.transport.emit(.message(.init(type: "voice.group.snapshot", payload: payload, seq: 202)))
-        await harness.transport.emit(.message(.init(type: "voice.ended", payload: json(#"{"type":"voice.ended","sessionId":"s_1","reason":"hangup"}"#), seq: 203)))
-        try await harness.waitUntil { !voice.isEmpty }
+        try await harness.emitGroupEvent(.init(type: "voice.group.snapshot", payload: payload, seq: 201, replayed: true))
+        try await harness.emitGroupEvent(.init(type: "voice.group.snapshot", payload: payload, seq: 202))
+        try await harness.emitGroupEvent(.init(type: "voice.ended", payload: json(#"{"type":"voice.ended","sessionId":"s_1","reason":"hangup"}"#), seq: 203))
+        try await waitForGroup("voice.ended after replay and live group snapshot") { !voice.isEmpty }
         #expect(group.count == 1 && group.first?.0 == LiveServiceHarness.hostID && group.first?.1 == payload)
         #expect(voice.count == 1, "the group snapshot is not also a 1:1 voice event")
     }
@@ -460,27 +480,32 @@ private func json(_ text: String) -> AnnexJSON { try! JSONDecoder().decode(Annex
 
 /// The catalog's group block is kept per pairing: only an answer replaces it, and a new pairing forgets it.
 @Suite @MainActor struct CompanionVoiceGroupCatalogTests {
-    @Test func theGroupCapabilityFollowsTheCatalogAndThePairing() async {
+    @Test func theGroupCapabilityFollowsTheCatalogAndThePairing() async throws {
         var pairing = CompanionVoicePairingBinding(hostID: "host-a", incarnation: UUID(), epoch: UUID())
         var next: Result<AnnexHTTPResponse, Error> = .success(reply(200, Desktop.catalog(version: 1, enabled: true)))
         let availability = CompanionVoiceAvailability(binding: { _ in pairing }, fetch: { _ in try next.get() }, log: { _ in })
+        func refresh(_ step: String) async throws {
+            let task = try #require(availability.refresh(hostID: "host-a", enabledLocally: true, force: true))
+            defer { task.cancel() }
+            try await groupStep(step) { await task.value }
+        }
         #expect(availability.groupCapability(hostID: "host-a") == nil)
-        await availability.refresh(hostID: "host-a", enabledLocally: true, force: true)?.value
+        try await refresh("initial group catalog")
         #expect(availability.groupCapability(hostID: "host-a") == .init(version: 1, enabled: true))
         // A failed request keeps what was read.
         next = .failure(AnnexTransportError.disconnected)
-        await availability.refresh(hostID: "host-a", enabledLocally: true, force: true)?.value
+        try await refresh("failed catalog fetch")
         #expect(availability.groupCapability(hostID: "host-a") == .init(version: 1, enabled: true))
         // An answer without the block (an older computer) clears it.
         next = .success(reply(200, #"{"providers":[],"availability":{"voice":{"enabled":true,"disclosureVersion":2}}}"#))
-        await availability.refresh(hostID: "host-a", enabledLocally: true, force: true)?.value
+        try await refresh("catalog without group capability")
         #expect(availability.groupCapability(hostID: "host-a") == nil)
         next = .success(reply(200, Desktop.catalog(version: 1, enabled: false, reasons: #""group_calls_off""#)))
-        await availability.refresh(hostID: "host-a", enabledLocally: true, force: true)?.value
+        try await refresh("disabled group catalog")
         #expect(availability.groupCapability(hostID: "host-a") == .init(version: 1, enabled: false))
         // A replaced pairing: what the old one said no longer counts.
         next = .success(reply(200, Desktop.catalog(version: 1, enabled: true)))
-        await availability.refresh(hostID: "host-a", enabledLocally: true, force: true)?.value
+        try await refresh("catalog before pairing replacement")
         pairing = .init(hostID: "host-a", incarnation: UUID(), epoch: UUID())
         #expect(availability.groupCapability(hostID: "host-a") == nil)
     }
@@ -734,22 +759,21 @@ private func json(_ text: String) -> AnnexJSON { try! JSONDecoder().decode(Annex
         [Desktop.participant("\(session)-1", host: "this-computer", label: "Navi", status: "listening", primary: true, hearsMic: true),
          Desktop.participant("\(session)-2", host: "peer:laptop", label: "Nova", status: "listening", primary: false, hearsMic: true)]
     }
-    func settle() async { for _ in 0..<30 { await Task.yield() } }
     func push(_ snapshot: String) { transport.receive(hostID: "host-a", payload: json(Desktop.event(session, snapshot))) }
     var controls: [AnnexJSON?] { sent.filter { if case .groupControl = $0.0 { true } else { false } }.map(\.1) }
 
     func added() async throws {
-        await voice.start(hostID: "host-a", hostName: "Studio Mac", targetName: "Navi")
-        await settle()
+        try await groupStep("start scripted 1:1 voice") {
+            await self.voice.start(hostID: "host-a", hostName: "Studio Mac", targetName: "Navi")
+        }
         session = try #require(voice.sessionID)
-        await group.beginAdd()
+        try await group.beginTestAdd()
         group.select("peer:laptop")
-        await group.review()
+        try await group.reviewTestAdd()
         guard case .confirming(let consent) = group.sheet else { Issue.record("no consent sheet"); return }
-        await group.addParticipant(consent: consent)
-        await settle()
+        try await group.confirmTestAdd(consent)
+        try await waitForGroup("desktop first snapshot") { group.snapshot?.seq == 1 }
         push(Desktop.snapshot(session, seq: 1, participants: people, audible: "\(session)-2", delta: true))
-        await settle()
         #expect(group.snapshot?.seq == 1 && voice.phase == .live)
     }
 }
@@ -761,18 +785,16 @@ private func json(_ text: String) -> AnnexJSON { try! JSONDecoder().decode(Annex
                       ("turned_off", .dispatcherStopped), ("a_future_reason", .hangup)])
     func theBrokersFinalEndedSnapshotEndsTheCallOnce(_ wire: String, _ reason: CompanionVoiceEndReason) async throws {
         let g = LiveGroup()
-        defer { g.group.shutdown() }
+        defer { g.group.shutdown(); g.voice.shutdown() }
         try await g.added()
         let leg = try #require(g.peers.last)
         g.push(Desktop.snapshot(g.session, seq: 2, state: "ended", participants: g.people, delta: true, endReason: wire))
-        await g.settle()
         #expect(g.voice.phase == .ended(reason))
         #expect(leg.closeCount == 1)
         #expect(g.group.snapshot == nil && g.voice.groupLines == nil)
         // The 1:1 end that follows changes nothing.
         g.voice.handle(.ended(.hangup, sessionID: g.session), hostID: "host-a")
         g.push(Desktop.snapshot(g.session, seq: 2, state: "ended", participants: g.people, delta: true, endReason: wire))
-        await g.settle()
         #expect(g.voice.phase == .ended(reason) && leg.closeCount == 1)
         #expect(g.controls.isEmpty, "the broker ended it: no end_all from the phone")
     }
@@ -780,14 +802,13 @@ private func json(_ text: String) -> AnnexJSON { try! JSONDecoder().decode(Annex
     /// Should the 1:1 end arrive first anyway, the call still ends once and a later ended snapshot is ignored.
     @Test func aOneToOneEndBeforeTheFinalSnapshotStillEndsOnce() async throws {
         let g = LiveGroup()
-        defer { g.group.shutdown() }
+        defer { g.group.shutdown(); g.voice.shutdown() }
         try await g.added()
         let leg = try #require(g.peers.last)
         g.voice.handle(.ended(.hangup, sessionID: g.session), hostID: "host-a")
-        await g.settle()
+        try await waitForGroup("end_all after 1:1 end") { !g.controls.isEmpty }
         #expect(g.voice.phase == .ended(.hangup) && leg.closeCount == 1 && g.group.snapshot == nil)
         g.push(Desktop.snapshot(g.session, seq: 2, state: "ended", participants: g.people, delta: true, endReason: "idle"))
-        await g.settle()
         #expect(g.voice.phase == .ended(.hangup) && leg.closeCount == 1 && g.group.snapshot == nil)
         #expect(g.controls.count <= 1)
     }
@@ -795,17 +816,15 @@ private func json(_ text: String) -> AnnexJSON { try! JSONDecoder().decode(Annex
     /// Desktop #5420: voice.attention keeps flowing in a group call; the approval card shows and the group goes on.
     @Test func approvalsStillArriveDuringAGroupCall() async throws {
         let g = LiveGroup()
-        defer { g.group.shutdown() }
+        defer { g.group.shutdown(); g.voice.shutdown() }
         try await g.added()
         var raised: [CompanionVoiceAttention] = []
         g.voice.onAttention = { raised.append($0) }
         g.voice.handle(.attention(agentID: "agent-7", sessionID: g.session), hostID: "host-a")
-        await g.settle()
         #expect(g.voice.attention == [CompanionVoiceAttention(hostID: "host-a", agentID: "agent-7")] && raised.count == 1)
         #expect(g.group.isGroup && g.voice.phase == .live && g.group.snapshot?.seq == 1)
         // A later group push keeps the card (it is cleared only by answering it or by the call ending).
         g.push(Desktop.snapshot(g.session, seq: 2, participants: g.people, transcript: [("g1", "checking")], delta: true))
-        await g.settle()
         #expect(g.voice.attention.count == 1 && g.group.snapshot?.seq == 2)
     }
 }
@@ -861,20 +880,23 @@ private func json(_ text: String) -> AnnexJSON { try! JSONDecoder().decode(Annex
                       Desktop.participant("\(session)-2", host: "peer:laptop", label: "Nova", status: addedStatus, primary: false, hearsMic: hears)]
         return Desktop.snapshot(session, seq: seq, participants: people, audible: audible ?? "\(session)-2", delta: false)
     }
-    func settle() async { for _ in 0..<100 { await Task.yield() } }
     func push(_ snapshot: String) { transport.receive(hostID: host, payload: json(Desktop.event(session, snapshot))) }
     var leg: CompanionMockVoicePeer? { peers.last }
 
     /// Live, consent reviewed and confirmed; `pullFirst` false leaves the call with no base snapshot.
     func added(pullFirst: Bool = true) async throws {
         pullFails = !pullFirst
-        await voice.start(hostID: host, hostName: "Fixture", targetName: "Navi")
-        await settle()
+        try await groupStep("start scripted 1:1 voice") {
+            await self.voice.start(hostID: self.host, hostName: "Fixture", targetName: "Navi")
+        }
         session = try #require(voice.sessionID)
-        await group.beginAdd(); group.select("peer:laptop"); await group.review()
+        try await group.beginTestAdd()
+        group.select("peer:laptop")
+        try await group.reviewTestAdd()
         guard case .confirming(let consent) = group.sheet else { Issue.record("no consent"); return }
         reviewedCap = consent.capSeconds
-        await group.addParticipant(consent: consent); await settle()
+        try await group.confirmTestAdd(consent)
+        try await waitForGroup("reviewed group first snapshot request") { pulls == 1 }
         #expect(group.isGroup && voice.phase == .live)
         if pullFirst { #expect(group.snapshot?.seq == 1 && voice.groupRoute?.sendMicrophone == true) } else { #expect(group.snapshot == nil) }
     }
@@ -886,11 +908,11 @@ private func json(_ text: String) -> AnnexJSON { try! JSONDecoder().decode(Annex
     /// reason, the added leg closes once, and the phone sends no end_all.
     @Test(arguments: [2, 4]) func attentionAndTheFinalSnapshotThroughLiveService(_ finalSeq: Int) async throws {
         let g = ReviewFlow()
-        try await g.added()
         defer { g.group.shutdown(); g.voice.shutdown() }
+        try await g.added()
         #expect(g.reviewedCap == 1387 && CompanionGroupCall.capText(g.reviewedCap!) == "23 min 7 s")
         var voiceEvents = 0
-        let h = try await LiveServiceHarness.start(prepare: { service in
+        let h = try await LiveServiceHarness.startGroupStream(prepare: { service in
             service.onVoiceGroupSnapshot = { host, payload in g.transport.receive(hostID: host, payload: payload) }
             service.onVoiceEvent = { host, event in voiceEvents += 1; g.voice.handle(event, hostID: host) }
         })
@@ -898,16 +920,15 @@ private func json(_ text: String) -> AnnexJSON { try! JSONDecoder().decode(Annex
         // annex-voice-broker.test.ts:2685 (voice.attention during a group call).
         let attention: AnnexJSON = .object(["type": .string("voice.attention"), "sessionId": .string(g.session), "kind": .string("approval"),
                                             "agentId": .string("agent-7"), "requestId": .string("r1"), "cardKind": .string("grant")])
-        await h.transport.emit(.message(.init(type: "voice.attention", payload: attention, seq: 201)))
-        try await h.waitUntil { g.voice.attention.count == 1 }
+        try await h.emitGroupEvent(.init(type: "voice.attention", payload: attention, seq: 201))
+        try await waitForGroup("voice.attention delivery") { g.voice.attention.count == 1 }
         #expect(g.group.isGroup && g.voice.phase == .live)
         let pulls = g.pulls
         let final = Desktop.snapshot(g.session, seq: finalSeq, state: "ended", delta: true, endReason: "idle")
-        await h.transport.emit(.message(.init(type: "voice.group.snapshot", payload: json(Desktop.event(g.session, final)), seq: 202)))
-        await h.transport.emit(.message(.init(type: "voice.ended", payload: .object(["type": .string("voice.ended"),
-            "sessionId": .string(g.session), "reason": .string("hangup")]), seq: 203)))
-        try await h.waitUntil { voiceEvents == 2 }
-        await g.settle()
+        try await h.emitGroupEvent(.init(type: "voice.group.snapshot", payload: json(Desktop.event(g.session, final)), seq: 202))
+        try await h.emitGroupEvent(.init(type: "voice.ended", payload: .object(["type": .string("voice.ended"),
+            "sessionId": .string(g.session), "reason": .string("hangup")]), seq: 203))
+        try await waitForGroup("terminal group snapshot followed by voice.ended") { voiceEvents == 2 }
         #expect(g.voice.phase == .ended(.quietPeriod) && g.group.snapshot == nil && !g.group.isGroup)
         #expect(g.leg?.closeCount == 1 && g.controls == 0 && g.pulls == pulls, "no end_all, no resync")
     }
@@ -916,48 +937,43 @@ private func json(_ text: String) -> AnnexJSON { try! JSONDecoder().decode(Annex
     @Test(arguments: [("idle", CompanionVoiceEndReason.quietPeriod), ("cap", .lifetimeCap), ("stopped", .hangup)])
     func anEndedPushWithNoBaseEndsTheCall(_ wire: String, _ reason: CompanionVoiceEndReason) async throws {
         let g = ReviewFlow()
-        try await g.added(pullFirst: false)
         defer { g.group.shutdown(); g.voice.shutdown() }
+        try await g.added(pullFirst: false)
         let pulls = g.pulls
         g.push(Desktop.snapshot(g.session, seq: 3, state: "ended", delta: true, endReason: wire))
-        await g.settle()
         #expect(g.voice.phase == .ended(reason) && !g.group.isGroup)
         #expect(g.leg?.closeCount == 1 && g.controls == 0 && g.pulls == pulls)
         // The 1:1 end that follows changes nothing.
         g.voice.handle(.ended(.hangup, sessionID: g.session), hostID: g.host)
-        await g.settle()
         #expect(g.voice.phase == .ended(reason) && g.leg?.closeCount == 1 && g.controls == 0)
     }
 
     /// An older ended push (behind the applied seq) is ignored; another call's is never terminal for this one.
     @Test func onlyThisCallsCurrentEndIsTerminal() async throws {
         let g = ReviewFlow()
-        try await g.added()
         defer { g.group.shutdown(); g.voice.shutdown() }
+        try await g.added()
         g.pullBody = g.snapshot(seq: 5)
         g.push(g.snapshot(seq: 5))
-        await g.settle()
+        try await waitForGroup("current call gap to sequence 5") { g.group.snapshot?.seq == 5 }
         #expect(g.group.snapshot?.seq == 5)
         g.push(Desktop.snapshot(g.session, seq: 4, state: "ended", delta: true, endReason: "idle"))
         g.transport.receive(hostID: g.host, payload: json(Desktop.event(g.session,
             Desktop.snapshot("other_call", seq: 9, state: "ended", delta: true, endReason: "idle"))))
-        await g.settle()
         #expect(g.group.isGroup && g.voice.phase == .live && g.group.snapshot?.seq == 5 && g.leg?.closeCount == 0)
     }
 
     /// An unknown status on the primary closes the primary's mic and playback at once (not after staleness).
     @Test func anUnknownStatusOnThePrimaryClosesItAndAKnownOneReopensIt() async throws {
         let g = ReviewFlow()
-        try await g.added()
         defer { g.group.shutdown(); g.voice.shutdown() }
+        try await g.added()
         g.push(g.snapshot(seq: 2, primaryStatus: "future-paused-state", audible: "\(g.session)-1"))
-        await g.settle()
         #expect(g.group.snapshot?.seq == 2, "the snapshot is kept, not dropped")
         #expect(g.voice.groupRoute == .closed)
         #expect(g.group.participants.first { $0.isPrimary }?.status == .unknown)
         #expect(g.leg?.microphoneEnabled == true, "the added leg it doesn't name stays as routed")
         g.push(g.snapshot(seq: 3, audible: "\(g.session)-1"))
-        await g.settle()
         #expect(g.voice.groupRoute == .init(sendMicrophone: true, play: true))
     }
 
@@ -965,30 +981,28 @@ private func json(_ text: String) -> AnnexJSON { try! JSONDecoder().decode(Annex
     /// the call (its peer kept) and a known status reopens it.
     @Test func anUnknownStatusOnAnAddedLegClosesItAndAKnownOneReopensIt() async throws {
         let g = ReviewFlow()
-        try await g.added()
         defer { g.group.shutdown(); g.voice.shutdown() }
+        try await g.added()
         let leg = try #require(g.leg)
         #expect(leg.microphoneEnabled && leg.remoteAudioEnabled)
         g.push(g.snapshot(seq: 2, addedStatus: "future-state"))
-        await g.settle()
         #expect(!leg.microphoneEnabled && !leg.remoteAudioEnabled && leg.closeCount == 0)
         #expect(g.group.participants.contains { $0.id == "\(g.session)-2" && $0.status == .unknown })
         #expect(g.voice.groupRoute?.sendMicrophone == true, "the primary is unaffected")
         g.push(g.snapshot(seq: 3))
-        await g.settle()
         #expect(leg.microphoneEnabled && leg.remoteAudioEnabled && g.peers.count == 1)
     }
 
     /// Across a gap the unknown status still bounds the routes (pending bound) until the pull places it.
     @Test func anUnknownStatusAcrossAGapClosesTheLegBeforeTheResync() async throws {
         let g = ReviewFlow()
-        try await g.added()
         defer { g.group.shutdown(); g.voice.shutdown() }
+        try await g.added()
         let leg = try #require(g.leg)
         let unknown = g.snapshot(seq: 5, primaryStatus: "future-state", addedStatus: "future-state")
         g.pullBody = unknown
         g.push(unknown)
-        await g.settle()
+        try await waitForGroup("unknown status gap resync") { g.group.snapshot?.seq == 5 }
         #expect(g.voice.groupRoute == .closed && !leg.microphoneEnabled && !leg.remoteAudioEnabled)
         #expect(g.group.snapshot?.seq == 5 && g.group.isGroup && g.voice.phase == .live)
     }

@@ -32,7 +32,9 @@ import ClubhouseTransport
     var oneToOneTranscript: [(person: Bool, text: String)] = []
     /// The simulator flow: joins, speaks, frees the floor and sends keepalives by itself.
     var demo = false
-    /// The primary doesn't answer pulls (a stale or unreachable primary).
+    /// Suspends the next snapshot request until it is cancelled, to exercise teardown.
+    var holdNextSnapshot = false
+    /// The primary refuses pulls (a stale or unreachable primary).
     var holdPulls = false
     /// Holds the next control's answer until `releaseControl()`: a slow answer, so a later control could overtake it.
     var holdNextControl = false
@@ -68,8 +70,60 @@ import ClubhouseTransport
     private(set) var controls: [CompanionGroupCallControl] = []
     /// Controls in the order their answers came back.
     private(set) var controlsAnswered: [CompanionGroupCallControl] = []
-    private var heldControl: CheckedContinuation<Void, Never>?
     private(set) var pushes: [CompanionGroupCallSnapshot] = []
+
+    // MARK: Scripted delays
+
+    nonisolated enum HeldRequest: String, Sendable { case add, control, snapshot }
+    nonisolated struct HoldTimeout: Error, Equatable, CustomStringConvertible {
+        let request: HeldRequest
+        var description: String { "Timed out waiting to release mock group \(request.rawValue)" }
+    }
+    var holdTimeout: Duration = .seconds(15)
+    /// Controllers translate transport errors into UI state. Let fixtures report the original timeout too.
+    var onHoldTimeout: (@MainActor (HoldTimeout) -> Void)?
+    private var held: [UUID: (request: HeldRequest, reply: AsyncThrowingStream<Void, Error>.Continuation)] = [:]
+    func heldCount(_ request: HeldRequest) -> Int { held.values.count { $0.request == request } }
+
+    /// One cancellable stream per request so concurrent callers can't overwrite each other's waiter.
+    /// The backstop uses real time even when the call's clock is frozen.
+    private func waitForRelease(_ request: HeldRequest) async throws {
+        try Task.checkCancellation()
+        let id = UUID()
+        let (stream, reply) = AsyncThrowingStream<Void, Error>.makeStream()
+        held[id] = (request, reply)
+        let timer = Task { [weak self, holdTimeout] in
+            try await Task.sleep(for: holdTimeout)
+            guard let self, held[id] != nil, !Task.isCancelled else { return }
+            let error = HoldTimeout(request: request)
+            onHoldTimeout?(error)
+            reply.finish(throwing: error)
+        }
+        defer { timer.cancel(); held[id] = nil }
+        var iterator = stream.makeAsyncIterator()
+        guard try await iterator.next() != nil else { throw CancellationError() }
+        try Task.checkCancellation()
+    }
+
+    private func release(_ request: HeldRequest) {
+        for (id, hold) in held where hold.request == request {
+            held[id] = nil
+            hold.reply.yield(())
+            hold.reply.finish()
+        }
+    }
+
+    // Disarm before releasing so a release that beats registration isn't lost.
+    func releaseAdd() { holdAdd = false; release(.add) }
+    func releaseControl() { holdNextControl = false; release(.control) }
+
+    func cancelHolds() {
+        holdAdd = false
+        holdNextControl = false
+        holdNextSnapshot = false
+        for hold in held.values { hold.reply.finish(throwing: CancellationError()) }
+        held.removeAll()
+    }
 
     // MARK: The simulated coordinator
 
@@ -95,7 +149,6 @@ import ClubhouseTransport
     private var changed: [String] = []
     private var notices: [CompanionGroupCallNotice] = []
     private var entryCount = 0
-    private var heldAdd: CheckedContinuation<Void, Never>?
     private var demoTask: Task<Void, Never>?
 
     func capability(hostID: String) -> CompanionGroupCallCapability? {
@@ -130,7 +183,7 @@ import ClubhouseTransport
         adds.append((consentID, offerSDP))
         // Used once, whatever the outcome.
         guard let consent = consents.removeValue(forKey: consentID) else { throw CompanionGroupCallError.noConsent }
-        if holdAdd { await withCheckedContinuation { heldAdd = $0 } }
+        if holdAdd { try await waitForRelease(.add) }
         if let addFailure { throw addFailure }
         guard offerSDP.hasPrefix("v=0") else { throw CompanionGroupCallError.badMedia }
         // A new call (the last one ended, or another session): a fresh group. Like the desktop, only that first
@@ -165,20 +218,17 @@ import ClubhouseTransport
         ])
     }
 
-    func releaseAdd() { let held = heldAdd; heldAdd = nil; held?.resume() }
-
     func snapshot(primaryHostID: String, callID: String) async throws -> CompanionGroupCallSnapshot {
         pulls += 1
+        if holdNextSnapshot { holdNextSnapshot = false; try await waitForRelease(.snapshot) }
         if holdPulls { throw CompanionGroupCallError.hostOffline }
         guard callID == self.callID else { throw CompanionGroupCallError.notActive }
         return current(delta: false)
     }
 
-    func releaseControl() { let held = heldControl; heldControl = nil; held?.resume() }
-
     func control(primaryHostID: String, callID: String, _ control: CompanionGroupCallControl) async throws {
         controls.append(control)
-        if holdNextControl { holdNextControl = false; await withCheckedContinuation { heldControl = $0 } }
+        if holdNextControl { holdNextControl = false; try await waitForRelease(.control) }
         defer { controlsAnswered.append(control) }
         if let failure = controlFailure { controlFailure = nil; throw failure }
         guard callID == self.callID, state == .active else { throw CompanionGroupCallError.notActive }
