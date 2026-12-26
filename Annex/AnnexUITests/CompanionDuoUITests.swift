@@ -96,12 +96,15 @@ import UIKit
                              "--companion-preview-hide-banner"], attempts: 1)
         let home = app.buttons["desktop-chip-all"]
         XCTAssertTrue(home.waitForExistence(timeout: 15))
+        // XCTest can report the application's unrotated frame for the inner
+        // display. The book posture uses the longer edge for each full page.
+        let sceneWidth = max(app.frame.width, app.frame.height)
         let close = app.buttons["companion-dispatcher-close"]
         waitAndTap(companionDispatcherLauncher(in: app), until: close)
         XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 10))
         let transcript = app.scrollViews.matching(identifier: "companion-transcript").firstMatch
         XCTAssertTrue(transcript.waitForExistence(timeout: 10))
-        XCTAssertGreaterThan(transcript.frame.width, app.frame.width * 0.75)
+        XCTAssertGreaterThan(transcript.frame.width, sceneWidth * 0.95)
         XCTAssertFalse(home.exists && home.isHittable)
         XCTAssertFalse(app.tabBars.firstMatch.exists && app.tabBars.firstMatch.isHittable)
         XCTAssertTrue(element(app, "companion-composer").isHittable)
@@ -116,7 +119,7 @@ import UIKit
         // toolbar items independently of the full-screen presentation.
         XCTAssertTrue(transcript.waitForExistence(timeout: 10))
         capture(app, "10-unfolded-review")
-        XCTAssertGreaterThan(transcript.frame.width, app.frame.width * 0.75)
+        XCTAssertGreaterThan(transcript.frame.width, sceneWidth * 0.95)
         XCTAssertFalse(home.exists && home.isHittable)
         waitAndTap(done, untilGone: done)
         XCTAssertTrue(home.wait(for: \.isHittable, toEqual: true, timeout: 10))

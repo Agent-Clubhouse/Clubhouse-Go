@@ -91,14 +91,18 @@ struct CompanionRootView: View {
             }
         })
         .fullScreenCover(item: $terminal, onDismiss: resumeDispatcherLaunch) { scope in
+            let theme = preferences.theme(forHost: scope.hostID, metadata: store.hostMetadata(forHostID: scope.hostID))
             CompanionTerminalScreenView(store: store, scope: scope)
-                .companionTheme(preferences.theme(forHost: scope.hostID, metadata: store.hostMetadata(forHostID: scope.hostID)))
+                .companionTheme(theme)
+                .companionDuoChrome(split: duo.split)
+                .preferredColorScheme(duo.split ? (theme.terminal.background.luminance < 0.4 ? .dark : .light) : nil)
         }
         .fullScreenCover(item: $review, onDismiss: resumeDispatcherLaunch) { launch in
             CompanionReviewView(store: store, launch: launch, theme: { [store, preferences] in preferences.theme(forHost: $0.hostID, metadata: store.hostMetadata(forHostID: $0.hostID)) }) { target in
                 review = nil
                 open(target)
             }
+            .companionDuoChrome(split: duo.split)
             .companionTheme(preferences.sharedTheme(hostThemes: store.hostThemes))
             .environment(\.companionVoiceReturn, nil)
             .environment(\.companionRootContentPreview, nil)

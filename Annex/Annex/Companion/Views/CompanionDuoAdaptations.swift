@@ -106,8 +106,11 @@ extension CompanionDuoLayout {
     }
 }
 
-private extension View {
-    @ViewBuilder func paneChrome(split: Bool) -> some View {
+extension View {
+    /// Use horizontal bars on a divided display. In a full-screen pager the
+    /// vertical bar's trailing inset would reveal the edge of the next chat.
+    /// Changing bar policy never resizes a cover to either workspace pane.
+    @ViewBuilder func companionDuoChrome(split: Bool) -> some View {
         #if compiler(>=6.4.4)
         if #available(iOS 27.3, *) {
             toolbarContainerBehavior(split ? .local : .automatic)
@@ -120,20 +123,18 @@ private extension View {
         #endif
     }
 
-    func pane(_ rect: CGRect, split: Bool = true) -> some View {
+    fileprivate func pane(_ rect: CGRect, split: Bool = true) -> some View {
         // Native navigation and tab bars extend into the safe-area margins.
         // Clipping to the proposal hides them, including their hit regions.
         // Each navigation controller already clips scrolling to its own bounds.
-        paneChrome(split: split)
+        companionDuoChrome(split: split)
             .transformEnvironment(\.horizontalSizeClass) { widthClass in
                 if split { widthClass = rect.width < 600 ? .compact : .regular }
             }
             .frame(width: rect.width, height: rect.height)
             .position(x: rect.midX, y: rect.midY)
     }
-}
 
-extension View {
     /// Size the label itself. Applying the same frame outside Button leaves
     /// VoiceOver and direct touches with the smaller intrinsic label bounds.
     @ViewBuilder func companionDuoHitTarget() -> some View {
