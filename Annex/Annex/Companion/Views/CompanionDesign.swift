@@ -467,6 +467,8 @@ struct CompanionAccessoryLabel: View {
         }
         .font(.subheadline.weight(.semibold))
         .foregroundStyle(Color(palette.tint))
+        .frame(minWidth: 44, minHeight: 44)
+        .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
     }

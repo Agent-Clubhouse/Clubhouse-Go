@@ -83,7 +83,7 @@ struct CompanionRootView: View {
             tabContent(split: split)
         } detail: {
             if let target = navigation.paths[navigation.baseTab]?.last?.agent {
-                destination(target, visible: !navigation.isDispatcherPresented)
+                destination(target, visible: !navigation.isDispatcherPresented, split: true)
             } else {
                 ContentUnavailableView("Select an agent", systemImage: "bubble.left.and.bubble.right",
                                        description: Text("Choose a conversation to read alongside your projects."))
@@ -752,9 +752,11 @@ struct CompanionRootView: View {
         return copy
     }
 
-    @ViewBuilder private func destination(_ target: CompanionTarget, visible: Bool) -> some View {
+    @ViewBuilder private func destination(_ target: CompanionTarget, visible: Bool, split: Bool = false) -> some View {
         if let agent = store.agent(for: target) {
-            conversation(agent, visible: visible, showsActions: true)
+            // The split has no Back button. Mirroring the status area's large
+            // trailing inset into a hidden leading item would overflow this bar.
+            conversation(agent, visible: visible, showsActions: true, hasExternalLeadingControls: split)
             // The composer owns the bottom edge in a chat, as in Messages.
             .toolbar(.hidden, for: .tabBar)
             .id(target)
@@ -1177,7 +1179,9 @@ struct CompanionHomeView: View {
 
     @ToolbarContentBuilder private var homeToolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
-            Button("Settings", systemImage: "gearshape", action: onSettings).companionToolbarSecondary()
+            Button("Settings", systemImage: "gearshape", action: onSettings)
+                .companionToolbarSecondary()
+                .companionDuoToolbarTarget()
         }
         ToolbarItem(placement: .topBarTrailing) {
             Button("New agent", systemImage: "plus") {
@@ -1191,6 +1195,7 @@ struct CompanionHomeView: View {
             .companionProminentLabel()
             .disabled(!isVisible || isPushed || !scopedHosts.contains { $0.connection.canOperate && $0.canControl && !$0.projects.isEmpty })
             .keyboardShortcut("n", modifiers: .command)
+            .companionDuoToolbarTarget()
         }
     }
 
@@ -1721,7 +1726,7 @@ private struct CompanionHomeContent: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(Color(palette.secondaryLabel))
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1741,9 +1746,10 @@ private struct CompanionHomeContent: View {
             }
             if multipleHosts && !entry.isLinked { CompanionHostTag(name: entry.host.name) }
             Spacer(minLength: 0)
-            Button { box.contentActions.onNewAgent(entry.id, scope.selectedHostID) } label: { Image(systemName: "plus") }
+            Button { box.contentActions.onNewAgent(entry.id, scope.selectedHostID) } label: {
+                Image(systemName: "plus").frame(width: 44, height: 44).contentShape(Rectangle())
+            }
                 .buttonStyle(.borderless)
-                .frame(minWidth: 44, minHeight: 44)
                 .disabled(!entry.canSpawn)
                 .contextMenu { menu }
                 .accessibilityActions { menu }

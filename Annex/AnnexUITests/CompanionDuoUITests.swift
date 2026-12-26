@@ -26,7 +26,10 @@ import XCTest
         capture(app, "02-unfolded-conversation")
         XCTAssertLessThan(river.frame.maxX, composer.frame.minX)
         assertMinimumTarget(river, "Agent")
+        assertMinimumTarget(app.navigationBars.buttons["Settings"], "Settings")
+        assertMinimumTarget(app.navigationBars.buttons["New agent"], "New agent")
         assertMinimumTarget(element(app, "companion-chat-header"), "Chat header")
+        assertMinimumTarget(element(app, "conversation-actions-menu"), "Chat actions")
 
         hinge.angle = .pi * 0.72
         let terminal = app.buttons["Terminal"]
@@ -77,7 +80,9 @@ import XCTest
         assertMinimumTarget(close, "Close")
         let wide = app.frame.width
         hinge.angle = 0
-        XCTAssertTrue(waitFor(app, NSPredicate { _, _ in app.frame.width < wide && close.exists && close.isHittable }, timeout: 20))
+        XCTAssertTrue(waitFor(app, NSPredicate { _, _ in app.frame.width < wide && close.exists }, timeout: 20))
+        capture(app, "05-folded-file")
+        XCTAssertTrue(close.isHittable)
         XCTAssertTrue(app.staticTexts["Phone notes"].exists)
         waitAndTap(close, untilGone: close)
         XCTAssertTrue(composer.wait(for: \.isHittable, toEqual: true, timeout: 10))

@@ -77,16 +77,31 @@ private extension View {
     }
 
     func pane(_ rect: CGRect) -> some View {
+        // Native navigation and tab bars extend into the safe-area margins.
+        // Clipping to the proposal hides them, including their hit regions.
+        // Each navigation controller already clips scrolling to its own bounds.
         paneChrome()
             .environment(\.horizontalSizeClass, rect.width < 600 ? .compact : .regular)
             .frame(width: rect.width, height: rect.height)
-            .clipped()
-            .contentShape(Rectangle())
             .position(x: rect.midX, y: rect.midY)
     }
 }
 
 extension View {
+    /// The Duo's native bar-item substitution reduces even framed buttons to
+    /// 40 points. Use a SwiftUI button host, as in CompanionSheetChrome.
+    @ViewBuilder func companionDuoToolbarTarget() -> some View {
+        if #available(iOS 27.1, *) {
+            HStack(spacing: 0) {
+                self.labelStyle(.iconOnly)
+                    .controlSize(.extraLarge)
+                    .buttonSizing(.flexible)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+        } else { self }
+    }
+
     /// Modal and hosted surfaces (including Dispatcher) have their own
     /// coordinate spaces. A sheet entirely on one side needs no extra inset.
     /// Keep content in one structural branch so rotation cannot end a shell.
@@ -97,7 +112,6 @@ extension View {
                 let layout = CompanionDuoLayout(proxy: proxy, regularWidth: false)
                 let frame = layout.detail ?? layout.primary
                 self.frame(width: frame.width, height: frame.height)
-                    .clipped()
                     .position(x: frame.midX, y: frame.midY)
             }
         } else { self }
