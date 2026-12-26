@@ -6,6 +6,9 @@ struct ClubhouseGoApp: App {
     @UIApplicationDelegateAdaptor(CompanionLaunchAppDelegate.self) private var launchDelegate
     #if DEBUG
     private static let unitTestHost = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    private static let testMode = unitTestHost || ProcessInfo.processInfo.environment["CLUBHOUSE_COMPANION_TEST_INVITATION"] != nil
+        || ["--pairing-review-ui-testing", "--scene-runtime-testing", "--companion-root-ui-testing"]
+            .contains(where: ProcessInfo.processInfo.arguments.contains)
     #endif
     @Environment(\.scenePhase) private var scenePhase
     /// The process owns clients and transports; reconnecting a scene only mounts another view.
@@ -37,13 +40,19 @@ struct ClubhouseGoApp: App {
             } else if ProcessInfo.processInfo.arguments.contains("--companion-component-gallery") {
                 CompanionComponentGallery()
             } else if ProcessInfo.processInfo.arguments.contains("--companion-preview")
-                        || ProcessInfo.processInfo.arguments.contains("--companion-preview-agent-artifacts") {
+                        || ProcessInfo.processInfo.arguments.contains("--companion-preview-agent-artifacts")
+                        || ProcessInfo.processInfo.arguments.contains("--companion-preview-share-outbox") {
                 CompanionPreviewRoot()
+            } else if Self.testMode {
+                // An isolated test registry must never publish an empty real directory or drain personal shares.
+                CompanionAppRoot(runtimeLifetime: runtimeLifetime)
             } else {
                 CompanionAppRoot(runtimeLifetime: runtimeLifetime)
+                    .modifier(CompanionLiveShareQueue(runtime: runtimeLifetime.value))
             }
             #else
             CompanionAppRoot(runtimeLifetime: runtimeLifetime)
+                .modifier(CompanionLiveShareQueue(runtime: runtimeLifetime.value))
             #endif
         }
         .onChange(of: scenePhase) { _, newPhase in
@@ -59,7 +68,7 @@ struct ClubhouseGoApp: App {
         #if DEBUG
         // Hosting ClubhouseGoTests (XCTest injected; never set in the app UI tests launch): no Keychain feedback
         // client, telemetry bridge or feedback pump sharing notifications and AnnexTelemetry.shared with the tests (#340).
-        let testMode = ProcessInfo.processInfo.arguments.contains("--pairing-review-ui-testing") || Self.unitTestHost || ProcessInfo.processInfo.environment["CLUBHOUSE_COMPANION_TEST_INVITATION"] != nil || (ProcessInfo.processInfo.arguments.contains("--scene-runtime-testing") || ProcessInfo.processInfo.arguments.contains("--companion-root-ui-testing"))
+        let testMode = Self.testMode
         _runtimeLifetime = State(initialValue: CompanionStateLifetime {
             // Lazy: previews/probes never reset the install or construct a feedback client.
             if !testMode { CompanionInstallReset.clearLeftoversIfFreshInstall() }

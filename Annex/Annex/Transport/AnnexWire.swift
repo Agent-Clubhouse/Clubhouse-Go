@@ -253,6 +253,9 @@ nonisolated public protocol AnnexTransporting: Sendable {
     /// One human Save only. Its acknowledgement proves no outcome; recover by the original operation GET.
     func submitGroupRole(_ change: AnnexGroupRoleChange, epoch: String) async throws
     func revokeSessionPairing() async throws
+    /// The last negotiated capabilities. Does not refresh or grant control.
+    func negotiatedCapabilities() async -> AnnexCapabilities?
+    func uploadFile(agentID: String, data: Data, filename: String) async throws -> AnnexFileAttachmentUpload
     /// Uploads one image's raw bytes for a later `chat.send`. Not idempotent: each call returns a new id.
     func upload(agentID: String, data: Data, mimeType: String) async throws -> AnnexAttachmentUpload
     /// Answers a Dispatcher helper's permission request (`agentState.dispatcherHelpers` v1). Helpers have no chat
@@ -320,6 +323,10 @@ nonisolated public extension AnnexTransporting {
     func agentBuffer(agentID: String) async throws -> AnnexAgentBuffer { throw AnnexTransportError.unsupportedCapability("agent-buffer") }
     func icon(kind: String, id: String, version: String, ifNoneMatch: String? = nil) async throws -> AnnexHTTPResponse { throw AnnexTransportError.unsupportedCapability("iconRefs") }
     func revokeSessionPairing() async throws { throw AnnexTransportError.unsupportedCapability("session-revocation") }
+    func negotiatedCapabilities() async -> AnnexCapabilities? { nil }
+    func uploadFile(agentID: String, data: Data, filename: String) async throws -> AnnexFileAttachmentUpload {
+        throw AnnexTransportError.unsupportedCapability("fileAttachments")
+    }
     func upload(agentID: String, data: Data, mimeType: String) async throws -> AnnexAttachmentUpload { throw AnnexTransportError.unsupportedCapability("attachments") }
     func respondToHelperPermission(agentID: String, requestID: String, allow: Bool) async throws { throw AnnexTransportError.unsupportedCapability("dispatcherHelpers") }
     func terminalEvents() async -> AsyncStream<AnnexTerminalEvent> { AsyncStream { $0.finish() } }

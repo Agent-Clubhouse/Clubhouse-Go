@@ -7,6 +7,14 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		D15A202612260000000000D4 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = D15A20261226000000000064 /* ShareViewController.swift */; };
+		D15A202612260000000000C8 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = D15A20261226000000000064 /* ShareViewController.swift */; };
+		D15A202612260000000000C9 /* ShareComposerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D15A20261226000000000065 /* ShareComposerView.swift */; };
+		D15A202612260000000000CA /* CompanionShareOutbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = D15A20261226000000000066 /* CompanionShareOutbox.swift */; };
+		D15A202612260000000000CB /* CompanionShareOutboxStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D15A20261226000000000067 /* CompanionShareOutboxStore.swift */; };
+		D15A202612260000000000CC /* AnnexFileAttachments.swift in Sources */ = {isa = PBXBuildFile; fileRef = D15A20261226000000000068 /* AnnexFileAttachments.swift */; };
+		D15A202612260000000000D2 /* ShareComposerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D15A20261226000000000065 /* ShareComposerView.swift */; };
+		D15A202612260000000000D3 /* ClubhouseGoShareExtension.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = D15A20261226000000000002 /* ClubhouseGoShareExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
         AA8180000000000000000001 /* AnnexTestSupport in Frameworks */ = {isa = PBXBuildFile; productRef = AA8180000000000000000002 /* AnnexTestSupport */; };
         202610230000000000000001 /* ClubhouseTransport in Frameworks */ = {isa = PBXBuildFile; productRef = 202610230000000000000002 /* ClubhouseTransport */; };
         FB2026102300000000000001 /* FramebriarUI in Frameworks */ = {isa = PBXBuildFile; productRef = FB2026102300000000000002 /* FramebriarUI */; };
@@ -38,6 +46,7 @@
                 Transport/AnnexAgentArtifacts.swift,
                 Transport/AnnexAgentBuffer.swift,
                 Transport/AnnexZIPListing.swift,
+                Transport/AnnexFileAttachments.swift,
                 Transport/AnnexFullEvent.swift,
                 Transport/AnnexConnectionFailure.swift,
                 Transport/AnnexHelperRouting.swift,
@@ -93,6 +102,13 @@
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXContainerItemProxy section */
+		D15A20261226000000000006 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = ACF46E1A2F4A5C73007272FE /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = D15A20261226000000000001;
+			remoteInfo = ClubhouseGoShareExtension;
+		};
 		ACF46E302F4A5C73007272FE /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = ACF46E1A2F4A5C73007272FE /* Project object */;
@@ -109,7 +125,29 @@
 		};
 /* End PBXContainerItemProxy section */
 
+/* Begin PBXCopyFilesBuildPhase section */
+		D15A20261226000000000004 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				D15A202612260000000000D3 /* ClubhouseGoShareExtension.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
+		D15A20261226000000000002 /* ClubhouseGoShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ClubhouseGoShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		D15A20261226000000000064 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClubhouseGoShareExtension/ShareViewController.swift; sourceTree = SOURCE_ROOT; };
+		D15A20261226000000000065 /* ShareComposerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClubhouseGoShareExtension/ShareComposerView.swift; sourceTree = SOURCE_ROOT; };
+		D15A20261226000000000066 /* CompanionShareOutbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Annex/Companion/Domain/CompanionShareOutbox.swift; sourceTree = SOURCE_ROOT; };
+		D15A20261226000000000067 /* CompanionShareOutboxStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Annex/Companion/Adapters/CompanionShareOutboxStore.swift; sourceTree = SOURCE_ROOT; };
+		D15A20261226000000000068 /* AnnexFileAttachments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Annex/Transport/AnnexFileAttachments.swift; sourceTree = SOURCE_ROOT; };
+		D15A20261226000000000069 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = ClubhouseGoShareExtension/Info.plist; sourceTree = SOURCE_ROOT; };
+		D15A2026122600000000006A /* ClubhouseGoShareExtension.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ClubhouseGoShareExtension/ClubhouseGoShareExtension.entitlements; sourceTree = SOURCE_ROOT; };
 		ACF46E222F4A5C73007272FE /* ClubhouseGo.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ClubhouseGo.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		ACF46E2F2F4A5C73007272FE /* ClubhouseGoTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ClubhouseGoTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		ACF46E392F4A5C73007272FE /* ClubhouseGoUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ClubhouseGoUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -165,10 +203,25 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		D15A20261226000000000008 /* ClubhouseGoShareExtension */ = {
+			isa = PBXGroup;
+			children = (
+				D15A20261226000000000064 /* ShareViewController.swift */,
+				D15A20261226000000000065 /* ShareComposerView.swift */,
+				D15A20261226000000000066 /* CompanionShareOutbox.swift */,
+				D15A20261226000000000067 /* CompanionShareOutboxStore.swift */,
+				D15A20261226000000000068 /* AnnexFileAttachments.swift */,
+				D15A20261226000000000069 /* Info.plist */,
+				D15A2026122600000000006A /* ClubhouseGoShareExtension.entitlements */,
+			);
+			name = ClubhouseGoShareExtension;
+			sourceTree = "<group>";
+		};
 		ACF46E192F4A5C73007272FE = {
 			isa = PBXGroup;
 			children = (
 				ACF46E242F4A5C73007272FE /* Annex */,
+				D15A20261226000000000008 /* ClubhouseGoShareExtension */,
 				ACF46E322F4A5C73007272FE /* AnnexTests */,
 				ACF46E3C2F4A5C73007272FE /* AnnexUITests */,
 				ACF46E232F4A5C73007272FE /* Products */,
@@ -179,6 +232,7 @@
 			isa = PBXGroup;
 			children = (
 				ACF46E222F4A5C73007272FE /* ClubhouseGo.app */,
+				D15A20261226000000000002 /* ClubhouseGoShareExtension.appex */,
 				ACF46E2F2F4A5C73007272FE /* ClubhouseGoTests.xctest */,
 				ACF46E392F4A5C73007272FE /* ClubhouseGoUITests.xctest */,
 			);
@@ -188,6 +242,19 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		D15A20261226000000000001 /* ClubhouseGoShareExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = D15A20261226000000000007 /* Build configuration list for PBXNativeTarget "ClubhouseGoShareExtension" */;
+			buildPhases = (
+				D15A20261226000000000003 /* Sources */,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = ClubhouseGoShareExtension;
+			productName = ClubhouseGoShareExtension;
+			productReference = D15A20261226000000000002 /* ClubhouseGoShareExtension.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 		ACF46E212F4A5C73007272FE /* ClubhouseGo */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = ACF46E432F4A5C73007272FE /* Build configuration list for PBXNativeTarget "ClubhouseGo" */;
@@ -195,10 +262,12 @@
 				ACF46E1E2F4A5C73007272FE /* Sources */,
 				ACF46E1F2F4A5C73007272FE /* Frameworks */,
 				ACF46E202F4A5C73007272FE /* Resources */,
+				D15A20261226000000000004 /* Embed App Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				D15A20261226000000000005 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				ACF46E242F4A5C73007272FE /* Annex */,
@@ -300,6 +369,7 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
+				D15A20261226000000000001 /* ClubhouseGoShareExtension */,
 				ACF46E212F4A5C73007272FE /* ClubhouseGo */,
 				ACF46E2E2F4A5C73007272FE /* ClubhouseGoTests */,
 				ACF46E382F4A5C73007272FE /* ClubhouseGoUITests */,
@@ -332,10 +402,24 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		D15A20261226000000000003 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D15A202612260000000000C8 /* ShareViewController.swift in Sources */,
+				D15A202612260000000000C9 /* ShareComposerView.swift in Sources */,
+				D15A202612260000000000CA /* CompanionShareOutbox.swift in Sources */,
+				D15A202612260000000000CB /* CompanionShareOutboxStore.swift in Sources */,
+				D15A202612260000000000CC /* AnnexFileAttachments.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		ACF46E1E2F4A5C73007272FE /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				D15A202612260000000000D2 /* ShareComposerView.swift in Sources */,
+				D15A202612260000000000D4 /* ShareViewController.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -356,6 +440,11 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		D15A20261226000000000005 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = D15A20261226000000000001 /* ClubhouseGoShareExtension */;
+			targetProxy = D15A20261226000000000006 /* PBXContainerItemProxy */;
+		};
 		ACF46E312F4A5C73007272FE /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = ACF46E212F4A5C73007272FE /* ClubhouseGo */;
@@ -411,6 +500,52 @@
 /* End XCSwiftPackageProductDependency section */
 
 /* Begin XCBuildConfiguration section */
+		D15A2026122600000000012D /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = ClubhouseGoShareExtension/ClubhouseGoShareExtension.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 4Z8XC9T77W;
+				INFOPLIST_FILE = ClubhouseGoShareExtension/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", );
+				MARKETING_VERSION = 2.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.Agent-Clubhouse.Go.ShareExtension";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) SHARE_EXTENSION";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		D15A2026122600000000012C /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = ClubhouseGoShareExtension/ClubhouseGoShareExtension.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 4Z8XC9T77W;
+				INFOPLIST_FILE = ClubhouseGoShareExtension/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", );
+				MARKETING_VERSION = 2.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.Agent-Clubhouse.Go.ShareExtension";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) SHARE_EXTENSION";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
 		ACF46E412F4A5C73007272FE /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -536,6 +671,8 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Annex/ClubhouseGo.entitlements;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
@@ -580,6 +717,8 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Annex/ClubhouseGo.entitlements;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
@@ -707,6 +846,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		D15A20261226000000000007 /* Build configuration list for PBXNativeTarget "ClubhouseGoShareExtension" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				D15A2026122600000000012C /* Debug */,
+				D15A2026122600000000012D /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		ACF46E1D2F4A5C73007272FE /* Build configuration list for PBXProject "Annex" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (

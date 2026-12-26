@@ -794,6 +794,34 @@ public actor AnnexTransport: AnnexTransporting {
         throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID)
     }
 
+    public func negotiatedCapabilities() async -> AnnexCapabilities? { capabilities }
+
+    public func uploadFile(agentID: String, data: Data, filename: String) async throws -> AnnexFileAttachmentUpload {
+        try await telemetry.measure(.upload) {
+            guard let capabilities, capabilities.controlAvailable == true, capabilities.commands.contains("chat.send"),
+                  let limits = capabilities.fileAttachments, limits.isUsable else {
+                throw AnnexTransportError.unsupportedCapability("fileAttachments")
+            }
+            guard data.count <= limits.byteLimit else { throw AnnexTransportError.rejected(status: 413, code: "too_large") }
+            let current = generation
+            var request = try await authorizedRequest(path: ["api", "v1", "mobile", "agents", agentID, "file-attachments"])
+            guard generation == current, self.capabilities?.epoch == capabilities.epoch,
+                  self.capabilities?.fileAttachments == limits, self.capabilities?.controlAvailable == true,
+                  self.capabilities?.commands.contains("chat.send") == true else { throw AnnexTransportError.disconnected }
+            try Task.checkCancellation()
+            request.httpMethod = "POST"
+            request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+            request.setValue(AnnexAttachmentFilename.header(filename), forHTTPHeaderField: "x-clubhouse-attachment-name")
+            request.httpBody = data
+            request.timeoutInterval = 60
+            let response = try await io.perform(request)
+            guard generation == current, self.capabilities?.epoch == capabilities.epoch else { throw AnnexTransportError.disconnected }
+            if response.status == 404 { throw AnnexTransportError.unsupportedCapability("fileAttachments") }
+            guard response.status == 200 else { throw AnnexHTTPValidation.error(response) }
+            return try AnnexFileAttachmentUpload.validated(response.data, byteCount: data.count)
+        }
+    }
+
     /// Raw bytes over the pinned client certificate, like commands. Never retried here: an upload whose reply
     /// is lost only leaves an unused id on the desktop, and the caller decides whether to upload again.
     public func upload(agentID: String, data: Data, mimeType: String) async throws -> AnnexAttachmentUpload {
