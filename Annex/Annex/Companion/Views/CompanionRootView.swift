@@ -2805,8 +2805,12 @@ struct CompanionSearchView: View {
 
     private func agentRow(_ agent: CompanionAgent, parentLine: String?, identifier: String) -> some View {
         let host = store.host(for: agent.id)
+        let hostTag = host.flatMap { host -> String? in
+            if host.showsCurrentWork { return store.hosts.count > 1 ? host.name : nil }
+            return store.hosts.count > 1 ? "\(host.name) · Offline" : "Offline"
+        }
         return CompanionAgentLink(value: agent.id) {
-            CompanionAgentListRow(agent: agent, hostTag: host?.showsCurrentWork == false ? "Offline" : (store.hosts.count > 1 ? host?.name : nil),
+            CompanionAgentListRow(agent: agent, hostTag: hostTag,
                                   detail: store.projectName(for: agent.id), parentLine: parentLine)
         }
         .accessibilityIdentifier(identifier)

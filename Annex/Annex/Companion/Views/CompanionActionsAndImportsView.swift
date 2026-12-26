@@ -16,10 +16,12 @@ struct CompanionComputerStatusSections: View {
         ForEach(hosts, id: \.id) { host in
             Section {
                 NavigationLink { CompanionActionsView(store: store, hostID: host.id) } label: { Label("Actions", systemImage: "bolt") }
+                    .accessibilityLabel("Actions on \(host.name)")
                     .accessibilityIdentifier("project-info-actions-\(host.id)")
                 NavigationLink { CompanionProjectImportsView(store: store, hostID: host.id) } label: {
                     Label("Repository imports", systemImage: "square.and.arrow.down")
                 }
+                .accessibilityLabel("Repository imports on \(host.name)")
                 .accessibilityIdentifier("project-info-imports-\(host.id)")
             } header: { Text("On \(host.name)") }
             .listRowBackground(CompanionCardBackground())

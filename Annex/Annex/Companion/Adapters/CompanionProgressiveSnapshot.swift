@@ -19,6 +19,9 @@ nonisolated struct CompanionPendingTier2: Sendable {
     var rereadProjects: Set<String> = []
     /// The whole catalog was read since. Tier 2 still brings everything else.
     var rereadCatalog = false
+    /// Live updates received after Tier 1 supersede the corresponding fields of this snapshot.
+    var themeChanged = false
+    var projectLinksChanged = false
 }
 
 /// One agent or project that changed or was removed, in place of a whole snapshot.
@@ -67,7 +70,12 @@ nonisolated struct CompanionEntityPatch: Sendable, Equatable {
                 if agents[id] == nil { agents[id] = .array([]) }
             } else {
                 if let index { projects.remove(at: index) }
-                for agent in agents.removeValue(forKey: id).arrayValue { if let agentID = agent["id"]?.string { meta.removeValue(forKey: agentID) } }
+                var removed = agents.removeValue(forKey: id).arrayValue
+                if case .object(var quick)? = object["quickAgents"] {
+                    removed += quick.removeValue(forKey: id).arrayValue
+                    object["quickAgents"] = .object(quick)
+                }
+                for agent in removed { if let agentID = agent["id"]?.string { meta.removeValue(forKey: agentID) } }
             }
             object["projects"] = .array(projects)
         }
@@ -81,6 +89,8 @@ nonisolated struct CompanionEntityPatch: Sendable, Equatable {
 nonisolated struct CompanionCatalogPatches: Sendable {
     private var statuses: [String: (sequence: UInt64, fields: [String: AnnexJSON])] = [:]
     private var entities: [CompanionEntityPatch.Entity: (sequence: UInt64, patch: CompanionEntityPatch)] = [:]
+    /// Recreating a project replaces its row, but must still clear its previous agents from an older read.
+    private var projectDeletions: [String: (sequence: UInt64, patch: CompanionEntityPatch)] = [:]
 
     mutating func note(status fields: [String: AnnexJSON], agentID: String, sequence: UInt64) { statuses[agentID] = (sequence, fields) }
     mutating func note(_ patch: CompanionEntityPatch, sequence: UInt64) {
@@ -88,14 +98,18 @@ nonisolated struct CompanionCatalogPatches: Sendable {
         case .agent(_, let id): statuses.removeValue(forKey: id) // the row has a newer one
         case .project(let id) where patch.row == nil:
             entities = entities.filter { if case .agent(id, _) = $0.key { false } else { true } }
+            entities.removeValue(forKey: patch.entity)
+            projectDeletions[id] = (sequence, patch)
+            return
         case .project: break
         }
         entities[patch.entity] = (sequence, patch)
     }
     mutating func forgetStatus(agentID: String) { statuses.removeValue(forKey: agentID) }
     /// Drops what a read that began at `mark` already reflects, for these agents or for everything.
-    mutating func settle(through mark: UInt64, agents: Set<String>? = nil) {
+    mutating func settle(through mark: UInt64, agents: Set<String>? = nil, projects: Set<String> = []) {
         statuses = statuses.filter { $0.value.sequence > mark || agents?.contains($0.key) == false }
+        projectDeletions = projectDeletions.filter { $0.value.sequence > mark || (agents != nil && !projects.contains($0.key)) }
         entities = entities.filter { entity, value in
             if value.sequence > mark { return true }
             guard let agents else { return false }
@@ -108,6 +122,7 @@ nonisolated struct CompanionCatalogPatches: Sendable {
         for (id, value) in statuses where value.sequence > mark {
             changes.append((value.sequence, { CompanionProgressiveSnapshot.patching($0, agentID: id, status: value.fields) }))
         }
+        for value in projectDeletions.values where value.sequence > mark { changes.append((value.sequence, value.patch.applied(to:))) }
         for value in entities.values where value.sequence > mark { changes.append((value.sequence, value.patch.applied(to:))) }
         return changes.sorted { $0.sequence < $1.sequence }.reduce(catalog) { $1.apply($0) }
     }

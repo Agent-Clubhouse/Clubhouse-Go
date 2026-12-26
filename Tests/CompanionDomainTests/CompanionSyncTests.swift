@@ -127,6 +127,54 @@ import Testing
         #expect(ids(items1) == messages(3...5))
     }
 
+    /// The projector accepts only increasing sequences. A malformed final page must not make an earlier
+    /// event disappear forever by committing its lastSeq / ETag along with a partial transcript.
+    @Test(arguments: ["outOfOrder", "overlap", "foreign", "wrongAgent", "missing", "wrongStart", "gap", "rewind", "overrun",
+                      "missingMore", "missingType"])
+    func brokenBurstTailRestartsFromHistory(_ fault: String) async throws {
+        let h = try await H.startForChaos { await $0.setFeature("chatDelta", .object(["version": .integer(1)])) }
+        defer { h.stop() }
+        await h.transport.enqueueRead("chatHistory", Self.answer(1...2, last: 2, delta: false))
+        _ = try await h.service.history(for: h.target)
+        await h.transport.enqueueRead("chatTail", Self.answer(3...4, last: 6, delta: true, after: 2, hasMore: true))
+        let fields: [String: AnnexJSON] = switch fault {
+        case "outOfOrder": ["events": .array([Self.said(6), Self.said(5)])]
+        case "overlap": ["events": .array([Self.said(4), Self.said(6)])]
+        case "foreign": ["events": .array([Self.said(5, session: "other"), Self.said(6)])]
+        case "wrongAgent": ["agentId": .string("another")]
+        case "missing": ["events": .null]
+        case "missingMore": ["hasMore": .null]
+        case "missingType": ["events": .array([.object(["seq": .integer(5), "sessionId": .string("s1")]), Self.said(6)])]
+        case "wrongStart": ["afterSeq": .integer(5)]
+        case "gap": ["gap": .bool(true)]
+        case "rewind": ["events": .array([Self.said(5)]), "lastSeq": .integer(5)]
+        default: ["lastSeq": .integer(5)]
+        }
+        await h.transport.enqueueRead("chatTail", Self.answer(5...6, last: 6, delta: true, after: 4, fields: fields), etag: "broken")
+        await h.transport.enqueueRead("chatHistory", Self.answer(1...7, last: 7, delta: false), etag: "whole")
+        let history = try await h.service.history(for: h.target)
+        #expect(ids(history.items) == messages(1...7))
+        #expect(await chatRoutes(h).map(\.afterSeq) == [nil, 2, 4, nil])
+        await h.transport.enqueueRead("chatTail", nil, etag: "whole")
+        _ = try await h.service.history(for: h.target)
+        #expect(await h.transport.validators.last == .some("whole"))
+    }
+
+    @Test func exhaustingTheTailBudgetDiscardsEveryPartialPage() async throws {
+        let h = try await H.startForChaos { await $0.setFeature("chatDelta", .object(["version": .integer(1)])) }
+        defer { h.stop() }
+        await h.transport.enqueueRead("chatHistory", Self.answer(1...2, last: 2, delta: false))
+        _ = try await h.service.history(for: h.target)
+        let limit = Int64(CompanionChatBase.maximumTailReads)
+        for seq in 3...(2 + limit) {
+            await h.transport.enqueueRead("chatTail", Self.answer(seq...seq, last: 100, delta: true, after: seq - 1, hasMore: true))
+        }
+        await h.transport.enqueueRead("chatHistory", Self.answer(99...100, last: 100, delta: false, truncated: true))
+        let history = try await h.service.history(for: h.target)
+        #expect(ids(history.items) == messages(99...100) && history.hasEarlierMessages)
+        #expect(await chatRoutes(h).map(\.afterSeq) == [nil] + Array(2...(1 + limit)) + [nil])
+    }
+
     @Test func aNewDesktopRunIsNeverAskedForATail() async throws {
         let h = try await start(); defer { h.stop() }
         await h.transport.enqueueRead("chatHistory", Self.answer(1...2, last: 2, delta: false), etag: "v1")

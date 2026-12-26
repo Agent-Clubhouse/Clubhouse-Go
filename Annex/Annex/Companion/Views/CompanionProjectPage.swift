@@ -122,10 +122,13 @@ struct CompanionProjectPage: View {
                 ForEach(members.filter { !$0.host.showsCurrentWork }) { member in
                     VStack(alignment: .leading, spacing: 6) {
                         Text("\(entry.label(for: member)) · \(projectMachineDetail(member.host))")
-                        Button("Retry") {
+                        Button {
                             AnnexTelemetry.shared.recordAction(screen: .project, control: .retry)
                             Task { await store.reconnect(hostID: member.host.id) }
+                        } label: {
+                            Text("Retry").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                         }
+                        .accessibilityLabel("Retry connection to \(entry.label(for: member))")
                     }
                     .listRowBackground(CompanionCardBackground())
                     .accessibilityIdentifier("project-offline-\(member.host.id)-\(member.project.id)")
@@ -496,11 +499,16 @@ struct CompanionFinishedRow: View {
     let run: CompanionFinishedRun
     let now: Date
     @Environment(\.companionPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var textSize
     var body: some View {
+        let heading = textSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
         VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(run.title).lineLimit(2)
-                Spacer(minLength: 4)
+            heading {
+                Text(run.title).lineLimit(textSize.isAccessibilitySize ? nil : 2)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !textSize.isAccessibilitySize { Spacer(minLength: 4) }
                 Text(CompanionFinishedRun.ago(run.completedAt, now: now))
                     .font(.footnote).foregroundStyle(Color(palette.secondaryLabel))
             }
@@ -605,12 +613,29 @@ struct CompanionWakeSheet: View {
 struct CompanionWakeSessionPicker: View {
     let hasSession: Bool?
     @Binding var selection: CompanionWakeChoice?
+    @Environment(\.dynamicTypeSize) private var textSize
     private var choices: [CompanionWakeChoice] { CompanionWakeChoice.firstMessageChoices(hasSession: hasSession) }
     var body: some View {
-        Picker("First message", selection: Binding(get: { selection.flatMap { choices.contains($0) ? $0 : nil } ?? choices[0] }, set: { selection = $0 })) {
+        let selected = Binding<CompanionWakeChoice>(get: { selection.flatMap { choices.contains($0) ? $0 : nil } ?? choices[0] },
+                                                     set: { selection = $0 })
+        let picker = Picker("First message", selection: selected) {
             ForEach(choices) { Text($0.messageLabel).tag($0) }
         }
-        .pickerStyle(.segmented)
-        .accessibilityIdentifier("wake-first-message-session")
+        Group {
+            if textSize.isAccessibilitySize {
+                Menu {
+                    picker.pickerStyle(.inline)
+                } label: {
+                    Label(selected.wrappedValue.messageLabel, systemImage: "chevron.up.chevron.down")
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("First message")
+                .accessibilityValue(selected.wrappedValue.messageLabel)
+            } else {
+                picker.pickerStyle(.segmented)
+            }
+        }.accessibilityIdentifier("wake-first-message-session")
     }
 }

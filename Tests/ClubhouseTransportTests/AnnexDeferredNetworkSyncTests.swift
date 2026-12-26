@@ -170,6 +170,28 @@ private func hosts(_ incarnations: [String: UUID] = ["a": first, "b": second], n
     #expect(leadsAgain)
 }
 
+@Test func deferredBurstDoesNotLetRepeatedOrInvalidRemovalsEvictAValidOne() {
+    var deferred = AnnexDeferredNetworkSync()
+    let limit = AnnexDeferredNetworkSync.maximumRemovals
+    let repeated = Array(repeating: removal("a"), count: limit)
+    let invalid = (0..<limit).map { removal("b\($0)", removedAt: "invalid") }
+    deferred.deferView(answer(repeated + invalid + [removal("z")]), from: "a", incarnation: first, hosts: hosts())
+    #expect(deferred.removalCount == 2)
+    #expect(deferred["a"]?.snapshot?.removals.last == removal("z"))
+}
+
+@Test func deferredQueueDropsRepairedViewsBeforeTheIncarnationLimit() {
+    var deferred = AnnexDeferredNetworkSync()
+    _ = deferred.enqueue(.init(hostID: "a", snapshot: answer([removal("old")]), incarnation: first, deferWhenLocked: true))
+    _ = deferred.enqueue(.init(hostID: "b", snapshot: answer(), incarnation: second, deferWhenLocked: true))
+    deferred.hostRepaired("a", replacing: first)
+    for _ in 0..<AnnexDeferredNetworkSync.maximumRepairedIncarnations { deferred.hostRepaired("a", replacing: UUID()) }
+    #expect(deferred.nextView()?.hostID == "b")
+    #expect(deferred.nextView() == nil)
+    deferred.finishQueue()
+    #expect(!deferred.isSyncing)
+}
+
 @Test func retriesAskTheHandlerOnlyOutsideARunningReapply() {
     let asked = OSAllocatedUnfairLock(initialState: 0)
     var deferred = AnnexDeferredNetworkSync()

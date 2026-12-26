@@ -73,12 +73,12 @@ struct CompanionManagedHooksView: View {
                 .foregroundStyle(Color(status.isEligible ? palette.label : palette.error))
                 .accessibilityIdentifier("managed-hook-reason-\(status.accessibilityKey)")
             CompanionManagedHookDigestRow(title: "Plan digest", digest: status.planDigest)
-            action("Propose", systemImage: "square.and.pencil", id: "managed-hook-propose-\(status.accessibilityKey)",
+            action("Propose", for: status.key, systemImage: "square.and.pencil", id: "managed-hook-propose-\(status.accessibilityKey)",
                    hint: "Starts a new review of this hook's current plan.", enabled: canAct && status.canPropose) {
                 hooks.clearInspection()
                 run(.propose(status.key), label: "Proposing…")
             }
-            action("Review full plan", systemImage: "doc.text.magnifyingglass", id: "managed-hook-review-\(status.accessibilityKey)",
+            action("Review full plan", for: status.key, systemImage: "doc.text.magnifyingglass", id: "managed-hook-review-\(status.accessibilityKey)",
                    hint: status.canReview ? "Loads and verifies every file before approval." : "Propose the plan first.",
                    enabled: canAct && status.canReview) { review(status) }
             if let work, work.key == status.key {
@@ -94,20 +94,20 @@ struct CompanionManagedHooksView: View {
         let block = hooks.approvalBlock(for: status, now: Date())
         let key = status.accessibilityKey
         return Section {
-            action("Approve", systemImage: "checkmark", id: "managed-hook-approve-\(key)",
+            action("Approve", for: status.key, systemImage: "checkmark", id: "managed-hook-approve-\(key)",
                    hint: block?.message ?? "Approves the exact plan shown above.", enabled: canAct && block == nil) {
                 approving = status.pin
                 confirmsApproval = true
             }
-            action("Deny", systemImage: "xmark", id: "managed-hook-deny-\(key)", enabled: canAct && status.canDeny) {
+            action("Deny", for: status.key, systemImage: "xmark", id: "managed-hook-deny-\(key)", enabled: canAct && status.canDeny) {
                 record(.deny)
                 decide(status) { .deny($0) }
             }
-            action("Revoke", systemImage: "arrow.uturn.backward", id: "managed-hook-revoke-\(key)",
+            action("Revoke", for: status.key, systemImage: "arrow.uturn.backward", id: "managed-hook-revoke-\(key)",
                    hint: "Withdraws an earlier approval.", enabled: canAct && status.canRevoke) {
                 decide(status) { .revoke($0) }
             }
-            action("Cancel review", systemImage: "stop", id: "managed-hook-cancel-\(key)", enabled: canAct && status.canCancel) {
+            action("Cancel review", for: status.key, systemImage: "stop", id: "managed-hook-cancel-\(key)", enabled: canAct && status.canCancel) {
                 record(.cancel)
                 decide(status) { .cancel($0) }
             }
@@ -127,14 +127,19 @@ struct CompanionManagedHooksView: View {
             .accessibilityIdentifier("managed-hooks-message")
     }
 
-    private func action(_ title: LocalizedStringKey, systemImage: String, id: String, hint: String = "", enabled: Bool,
+    private func action(_ title: LocalizedStringKey, for key: CompanionManagedHookStatus.Key? = nil,
+                        systemImage: String, id: String, hint: String = "", enabled: Bool,
                         perform: @escaping () -> Void) -> some View {
-        Button(action: perform) {
+        // The VoiceOver buttons rotor can jump here without reading either section header.
+        let spokenTitle = key.map { Text("\(Text(title)), \(Text(verbatim: $0.pluginID)), \(Text(verbatim: $0.constituentKey))") } ?? Text(title)
+        return Button(action: perform) {
             Label(title, systemImage: systemImage)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
         }
         .disabled(!enabled)
+        .accessibilityLabel(spokenTitle)
         .accessibilityHint(Text(verbatim: hint))
         .accessibilityIdentifier(id)
     }
@@ -289,9 +294,10 @@ private struct CompanionManagedHookPlanSections: View {
     private func row(_ title: LocalizedStringKey, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title).font(.subheadline).foregroundStyle(.secondary)
-            Text(verbatim: value).textSelection(.enabled)
+            Text(verbatim: value).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
         }
-        .accessibilityElement(children: .combine)
+        // The value must remain a separate selectable element for the Copy action.
+        .accessibilityElement(children: .contain)
     }
 }
 
@@ -301,9 +307,10 @@ private struct CompanionManagedHookDigestRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title).font(.subheadline).foregroundStyle(.secondary)
-            Text(verbatim: digest ?? "None").font(.footnote.monospaced()).textSelection(.enabled)
+            Text(verbatim: digest ?? "None").font(.footnote.monospaced())
+                .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
     }
 }
 
