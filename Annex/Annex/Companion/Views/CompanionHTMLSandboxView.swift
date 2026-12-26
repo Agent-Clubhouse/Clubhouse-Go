@@ -3,12 +3,22 @@ import SwiftUI
 import WebKit
 
 /// Review-gated iOS mapping. Never shares the app's bridge, persistent website data or file access.
-struct CompanionHTMLSandbox: UIViewRepresentable {
+@MainActor struct CompanionHTMLSandbox: UIViewRepresentable {
     let source: String
     let stopped: @MainActor (String) -> Void
     var ownerID = UUID()
-    func makeCoordinator() -> Coordinator { Coordinator(ownerID: ownerID, stopped: stopped) }
+    var zoomResetToken: Int = 0
+    var onZoomScaleChange: (@MainActor @Sendable (CGFloat) -> Void)? = nil
+    func makeCoordinator() -> Coordinator { Coordinator(ownerID: ownerID, stopped: stopped, onZoomScaleChange: onZoomScaleChange) }
     func makeUIView(context: Context) -> WKWebView { Self.makeWebView(coordinator: context.coordinator) }
+    static func configureZoom(on scrollView: UIScrollView) {
+        let minScale = CGFloat(CompanionHTMLZoom.minimumScale)
+        let maxScale = CGFloat(CompanionHTMLZoom.maximumScale)
+        if scrollView.minimumZoomScale != minScale { scrollView.minimumZoomScale = minScale }
+        if scrollView.maximumZoomScale != maxScale { scrollView.maximumZoomScale = maxScale }
+        if !scrollView.bouncesZoom { scrollView.bouncesZoom = true }
+        if scrollView.decelerationRate != .normal { scrollView.decelerationRate = .normal }
+    }
     static func makeWebView(coordinator: Coordinator, scripts: Bool = true, documentHandler: (any WKURLSchemeHandler)? = nil) -> WKWebView {
         if scripts { CompanionHTMLThumbnail.admitForeground(coordinator) }
         let configuration = WKWebViewConfiguration()
@@ -21,17 +31,28 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
         configuration.allowsPictureInPictureMediaPlayback = false
         configuration.mediaTypesRequiringUserActionForPlayback = .all
         configuration.defaultWebpagePreferences.allowsContentJavaScript = scripts
+        configuration.ignoresViewportScaleLimits = scripts
         configuration.userContentController = WKUserContentController()
         configuration.userContentController.addUserScript(.init(source: CompanionHTMLPreviewPolicy.disableRealtime, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         configuration.setURLSchemeHandler(documentHandler ?? coordinator.document, forURLScheme: CompanionHTMLPreviewPolicy.scheme)
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = coordinator; view.uiDelegate = coordinator
+        if scripts {
+            // Do not implement viewForZooming(in:) on Coordinator so WKScrollView's internal delegate keeps pinch-to-zoom.
+            view.scrollView.delegate = coordinator
+            Self.configureZoom(on: view.scrollView)
+        }
         view.allowsLinkPreview = false
         view.accessibilityIdentifier = "companion-html-preview"
         coordinator.webView = view
         return view
     }
     func updateUIView(_ view: WKWebView, context: Context) {
+        context.coordinator.onZoomScaleChange = onZoomScaleChange
+        if context.coordinator.lastZoomResetToken != zoomResetToken {
+            context.coordinator.lastZoomResetToken = zoomResetToken
+            context.coordinator.resetZoom(animated: true)
+        }
         context.coordinator.update(source: source)
     }
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) { coordinator.retire() }
@@ -81,10 +102,15 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
         func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) { completionHandler(nil) }
     }
 
-    @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+    @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, UIScrollViewDelegate {
         let document = Document()
         weak var webView: WKWebView?
         let stopped: @MainActor (String) -> Void
+        var onZoomScaleChange: (@MainActor @Sendable (CGFloat) -> Void)?
+        var lastZoomResetToken = 0
+        private var lastReportedZoomScale: CGFloat = CGFloat(CompanionHTMLZoom.minimumScale)
+        private var pendingZoomScale: CGFloat?
+        private var zoomPublishTask: Task<Void, Never>?
         var current: String?
         var allowedInitial: URL?
         var generation = UUID()
@@ -108,10 +134,55 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
         private let ownerID: UUID
         private var admitted = false
         init(ownerID: UUID = UUID(), stopped: @escaping @MainActor (String) -> Void,
+             onZoomScaleChange: (@MainActor @Sendable (CGFloat) -> Void)? = nil,
              compileRules: @escaping RuleCompiler = { identifier, source in
                  try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: source)
              }) {
-            self.ownerID = ownerID; self.stopped = stopped; self.compileRules = compileRules
+            self.ownerID = ownerID; self.stopped = stopped; self.onZoomScaleChange = onZoomScaleChange; self.compileRules = compileRules
+        }
+        func resetZoom(animated: Bool) {
+            guard !retired, let scrollView = webView?.scrollView else { return }
+            let minScale = CGFloat(CompanionHTMLZoom.minimumScale)
+            CompanionHTMLSandbox.configureZoom(on: scrollView)
+            scrollView.setZoomScale(minScale, animated: animated)
+            if abs(scrollView.zoomScale - minScale) < 0.001 {
+                publishZoomScale(minScale)
+            }
+        }
+        private func publishZoomScale(_ rawScale: CGFloat) {
+            guard !retired else { return }
+            let clamped = CGFloat(CompanionHTMLZoom.clamped(Double(rawScale)))
+            pendingZoomScale = clamped
+            guard zoomPublishTask == nil else { return }
+            zoomPublishTask = Task { @MainActor [weak self] in
+                defer { self?.zoomPublishTask = nil }
+                await Task.yield()
+                guard let self, !self.retired, let scale = self.pendingZoomScale else { return }
+                self.pendingZoomScale = nil
+                let minScale = CGFloat(CompanionHTMLZoom.minimumScale)
+                let wasShowingPill = CompanionHTMLZoom.shouldShowResetPill(Double(self.lastReportedZoomScale))
+                let nowShowingPill = CompanionHTMLZoom.shouldShowResetPill(Double(scale))
+                let wasBlockingDismiss = CompanionHTMLZoom.shouldDisableInteractiveDismiss(Double(self.lastReportedZoomScale))
+                let nowBlockingDismiss = CompanionHTMLZoom.shouldDisableInteractiveDismiss(Double(scale))
+                guard abs(scale - self.lastReportedZoomScale) >= 0.01
+                        || wasShowingPill != nowShowingPill
+                        || wasBlockingDismiss != nowBlockingDismiss
+                        || (scale == minScale && self.lastReportedZoomScale != minScale)
+                else { return }
+                self.lastReportedZoomScale = scale
+                self.onZoomScaleChange?(scale)
+            }
+        }
+        func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
+            // WebKit resets scrollView.maximumZoomScale to its default 5.0 after layout commits; re-apply on zoom begin/end.
+            CompanionHTMLSandbox.configureZoom(on: scrollView)
+        }
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            publishZoomScale(scrollView.zoomScale)
+        }
+        func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+            CompanionHTMLSandbox.configureZoom(on: scrollView)
+            publishZoomScale(scrollView.zoomScale)
         }
         func update(source: String) {
             guard !retired, current != source else { return }
@@ -199,6 +270,10 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
         }
         func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
             guard !retired, isCurrent(navigation, in: webView) else { return }
+            if webView.configuration.defaultWebpagePreferences.allowsContentJavaScript {
+                CompanionHTMLSandbox.configureZoom(on: webView.scrollView)
+                publishZoomScale(webView.scrollView.zoomScale)
+            }
             awaitingCommit = false; hasCommitted = true
             setupWatchdog?.cancel(); setupWatchdog = nil
             pendingProbe = nil; watchdog?.cancel(); watchdog = nil
@@ -207,6 +282,10 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
         }
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             guard !retired, isCurrent(navigation, in: webView) else { return }
+            if webView.configuration.defaultWebpagePreferences.allowsContentJavaScript {
+                CompanionHTMLSandbox.configureZoom(on: webView.scrollView)
+                publishZoomScale(webView.scrollView.zoomScale)
+            }
             if !hasCommitted { self.webView(webView, didCommit: navigation) }
             else { ping() }
         }
@@ -243,11 +322,13 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
         func retire() {
             guard !retired else { return }; retired = true
             generation = UUID(); watchdog?.cancel(); heartbeat?.cancel(); setupWatchdog?.cancel()
+            zoomPublishTask?.cancel(); zoomPublishTask = nil; pendingZoomScale = nil; onZoomScaleChange = nil
             watchdog = nil; heartbeat = nil; setupWatchdog = nil
             pendingProbe = nil; currentNavigation = nil; awaitingCommit = false; hasCommitted = false
             if admitted, Self.active === self { Self.active = nil }
             admitted = false
             allowedInitial = nil
+            if webView?.scrollView.delegate === self { webView?.scrollView.delegate = nil }
             webView?.stopLoading()
             // UIKit may retain a transitioning/retired view. Its deny policy must outlive this owner.
             webView?.navigationDelegate = RetiredDelegate.shared; webView?.uiDelegate = RetiredDelegate.shared
