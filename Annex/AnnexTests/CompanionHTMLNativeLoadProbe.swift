@@ -35,7 +35,8 @@ import WebKit
         note("observer installed; attached=\(view.window != nil)")
     }
     var diagnostics: String {
-        (events + ["now=\(started.duration(to: clock.now)); served=\(coordinator.document.served); retired=\(coordinator.retired)"]).joined(separator: "\n")
+        // A readiness gap far above the 25 ms poll means the main actor stalled, not only the guest.
+        (events + ["now=\(started.duration(to: clock.now)); served=\(coordinator.document.served); retired=\(coordinator.retired); attached=\(view?.window != nil); maximumReadinessGap=\(maximumReadinessGap); readinessTicks=\(readinessTicks)"]).joined(separator: "\n")
     }
     private func note(_ event: String) { events.append("\(started.duration(to: clock.now)): \(event)") }
     private func progress() {
