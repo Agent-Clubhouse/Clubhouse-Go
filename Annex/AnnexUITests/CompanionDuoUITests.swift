@@ -242,7 +242,10 @@ import UIKit
 
         // An unsaved change lives only in the mounted web view.
         let time = app.staticTexts["1 PM"]
-        waitAndTap(app.buttons["Later"], until: time)
+        let later = app.buttons["Later"]
+        if !later.isHittable { app.webViews["agent-artifact-web"].swipeUp(velocity: .slow) }
+        XCTAssertTrue(later.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        waitAndTap(later, until: time)
         let wide = app.frame.width
         XCUIDevice.shared.orientation = .landscapeLeft
         defer { XCUIDevice.shared.orientation = .portrait }
