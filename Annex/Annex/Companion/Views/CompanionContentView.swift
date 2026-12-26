@@ -874,13 +874,63 @@ private struct CompanionContentPage: View {
     @State private var linkError: CompanionLinkError?
     @State private var loadID = UUID()
     @State private var loadedSource: Source?
-    @State private var saveArtifact: CompanionArtifactExport?
-    @State private var shareArtifact: CompanionArtifactExport?
-    @State private var saveFile: CompanionFileExport?
-    @State private var shareFile: CompanionFileExport?
-    @State private var quickLookFile: CompanionFileExport?
-    @State private var saving = false
+    @State private var pendingSave: PendingSave?
+    @State private var activeSheet: PreviewSheet?
     @State private var exportError: String?
+
+    private enum PendingSave: Sendable {
+        case artifact(CompanionArtifactExport)
+        case file(CompanionFileExport)
+
+        var filename: String {
+            switch self {
+            case .artifact(let artifact): artifact.filename
+            case .file(let file): file.filename
+            }
+        }
+
+        var contentType: UTType {
+            switch self {
+            case .artifact(let artifact): artifact.contentType
+            case .file(let file): file.saveContentType
+            }
+        }
+    }
+
+    /// One exporter for the page. Each document still checks its own exact writable type.
+    private struct PreviewDocument: FileDocument {
+        static var readableContentTypes: [UTType] { CompanionFileExport.supportedContentTypes }
+        static var writableContentTypes: [UTType] { CompanionFileExport.supportedContentTypes }
+        private let document: any FileDocument
+
+        init(_ save: PendingSave) {
+            switch save {
+            case .artifact(let artifact): document = CompanionArtifactDocument(artifact: artifact)
+            case .file(let file): document = CompanionFileExportDocument(file: file)
+            }
+        }
+
+        init(configuration: ReadConfiguration) throws {
+            document = try CompanionFileExportDocument(configuration: configuration)
+        }
+
+        func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+            try document.fileWrapper(configuration: configuration)
+        }
+    }
+
+    private enum PreviewSheet: Identifiable {
+        case shareArtifact(CompanionArtifactExport)
+        case shareFile(CompanionFileExport)
+        case quickLook(CompanionFileExport)
+
+        var id: UUID {
+            switch self {
+            case .shareArtifact(let artifact): artifact.id
+            case .shareFile(let file), .quickLook(let file): file.id
+            }
+        }
+    }
 
     private var compactHTML: Bool {
         guard let content else { return false }
@@ -1183,16 +1233,37 @@ private struct CompanionContentPage: View {
                 exportError = error.localizedDescription
             }
         }
-        saveArtifact = nil
     }
+
+    @ViewBuilder private func sheetContent(_ sheet: PreviewSheet) -> some View {
+        switch sheet {
+        case .shareArtifact(let artifact):
+            CompanionArtifactShareView(artifact: artifact, completed: finishSharing)
+                .companionSheetChrome(kind: .system, size: .compact)
+        case .shareFile(let file):
+            CompanionFileShareView(file: file, completed: finishSharing)
+                .companionSheetChrome(kind: .system, size: .compact)
+        case .quickLook(let file):
+            NavigationStack {
+                CompanionQuickLookController(file: file)
+                    .navigationTitle(file.filename)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .companionSheetChrome(kind: .readOnly)
+            }
+        }
+    }
+
+    private func finishSharing(_ error: String?) {
+        activeSheet = nil
+        exportError = error
+    }
+
     var body: some View {
         // Typed arguments: left to inference, this modifier chain took over a second to type-check.
         let title: String = content?.name ?? "Computer preview"
-        let document: CompanionArtifactDocument? = saveArtifact.map { (artifact: CompanionArtifactExport) -> CompanionArtifactDocument in
-            CompanionArtifactDocument(artifact: artifact)
-        }
-        let contentType: UTType = saveArtifact?.contentType ?? UTType.pdf
-        let filename: String? = saveArtifact?.filename
+        // SwiftUI may clear the presentation binding before delivering the save result.
+        let save = pendingSave
+        let document = save.map(PreviewDocument.init)
         let showsExportError = Binding<Bool>(get: { () -> Bool in exportError != nil },
                                              set: { (shown: Bool) -> Void in if !shown { exportError = nil } })
         let exportMessage: String = exportError ?? ""
@@ -1245,37 +1316,20 @@ private struct CompanionContentPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .companionSheetChrome(kind: .readOnly, dismissIdentifier: "companion-preview-done", onDismiss: close)
         .task(id: source) { if loadedSource != source { await load() } }
-        .fileExporter(isPresented: $saving, document: document, contentType: contentType, defaultFilename: filename,
-                      onCompletion: finishExport)
-        .onChange(of: saving) { _, presented in if !presented { saveArtifact = nil } }
-        .sheet(item: $shareArtifact) { artifact in
-            CompanionArtifactShareView(artifact: artifact) { error in
-                shareArtifact = nil
-                exportError = error
-            }
-            .companionSheetChrome(kind: .system, size: .compact)
-        }
-        .fileExporter(isPresented: $saveFile.isPresent(), document: saveFile.map(CompanionFileExportDocument.init(file:)),
-                      contentType: saveFile?.saveContentType ?? .data, defaultFilename: saveFile?.filename) { result in
-            if case .failure(let error) = result {
-                exportError = CompanionFileExport.failureMessage(error)
+        .fileExporter(isPresented: $pendingSave.isPresent(), document: document,
+                      contentType: save?.contentType ?? .data, defaultFilename: save?.filename) { result in
+            switch save {
+            case .artifact:
+                finishExport(result)
+            case .file:
+                if case .failure(let error) = result {
+                    exportError = CompanionFileExport.failureMessage(error)
+                }
+            case nil:
+                break
             }
         }
-        .sheet(item: $shareFile) { file in
-            CompanionFileShareView(file: file) { error in
-                shareFile = nil
-                exportError = error
-            }
-            .companionSheetChrome(kind: .system, size: .compact)
-        }
-        .sheet(item: $quickLookFile) { file in
-            NavigationStack {
-                CompanionQuickLookController(file: file)
-                    .navigationTitle(file.filename)
-                    .navigationBarTitleDisplayMode(.inline)
-                    .companionSheetChrome(kind: .readOnly)
-            }
-        }
+        .sheet(item: $activeSheet, content: sheetContent)
         .alert("Couldn't export this file", isPresented: showsExportError) {
             Button("OK", role: .cancel) { exportError = nil }
         } message: { Text(exportMessage) }
@@ -1284,8 +1338,7 @@ private struct CompanionContentPage: View {
         } message: { Text(photoSaveMessage) }
         .onDisappear {
             // Keep the source mounted while a system presentation covers this page.
-            guard !saving, shareArtifact == nil, !savingToPhotos,
-                  saveFile == nil, shareFile == nil, quickLookFile == nil else { return }
+            guard pendingSave == nil, !savingToPhotos, activeSheet == nil else { return }
             photoConfirmationTask?.cancel()
             photoConfirmationTask = nil
             // A cover (the player's own full screen, a system sheet) also fires onDisappear. Tearing media
@@ -1352,9 +1405,9 @@ private struct CompanionContentPage: View {
         do {
             let file = try CompanionFileExport(content: content)
             switch action {
-            case .share: shareFile = file
-            case .save: saveFile = file
-            case .quickLook: quickLookFile = file
+            case .share: activeSheet = .shareFile(file)
+            case .save: pendingSave = .file(file)
+            case .quickLook: activeSheet = .quickLook(file)
             }
         } catch {
             exportError = error.localizedDescription
@@ -1367,7 +1420,7 @@ private struct CompanionContentPage: View {
                 throw CompanionContentError.unavailable("Wait for this file to finish loading before saving or sharing.")
             }
             let artifact = try CompanionArtifactExport(content: content)
-            if sharing { shareArtifact = artifact } else { saveArtifact = artifact; saving = true }
+            if sharing { activeSheet = .shareArtifact(artifact) } else { pendingSave = .artifact(artifact) }
         } catch {
             exportError = error.localizedDescription
         }
@@ -1379,10 +1432,9 @@ private struct CompanionContentPage: View {
         loading = true; error = nil; linkError = nil; content = nil; image = nil; imageMetadata = nil
         imageZoomScale = CompanionImageZoomMath.minimumZoomScale; showsCheckerboard = false
         htmlZoomScale = CompanionHTMLZoom.minimumScale
-        saveFile = nil; shareFile = nil; quickLookFile = nil
         savingToPhotos = false; savedToPhotos = false; photoSaveError = nil; photoConfirmationTask?.cancel(); photoConfirmationTask = nil
         pdf = nil; loadedSource = nil; clearPlayback()
-        saving = false; saveArtifact = nil; shareArtifact = nil; exportError = nil
+        pendingSave = nil; activeSheet = nil; exportError = nil
         defer { if loadID == id { loading = false } }
         var ownFile: URL?
         do {
