@@ -14,7 +14,7 @@ nonisolated struct CompanionDuoLayout: Equatable, Sendable {
     private static let minimumWidth: CGFloat = 300
     private static let minimumStackedHeight: CGFloat = 220
 
-    init(safeBounds: CGRect, regularWidth: Bool, divisions: [CGRect] = [], occlusions: [CGRect] = []) {
+    init(safeBounds: CGRect, divisions: [CGRect] = [], occlusions: [CGRect] = []) {
         guard Self.valid(safeBounds), !safeBounds.isEmpty else {
             primary = .zero
             detail = nil
@@ -28,29 +28,19 @@ nonisolated struct CompanionDuoLayout: Equatable, Sendable {
                 : frame.insetBy(dx: 0, dy: -max(0, 6 - frame.height / 2))
         }.filter { $0.intersects(safeBounds) }
         let obstacles = occlusions.filter(Self.valid) + cuts
-        let first: CGRect
-        let second: CGRect
-        let stacked: Bool
-        if let cut = cuts.first {
-            stacked = cut.width > cut.height
-            let axis: CGRectEdge = stacked ? .minYEdge : .minXEdge
-            let start = stacked ? cut.minY - safeBounds.minY : cut.minX - safeBounds.minX
-            let end = stacked ? cut.maxY - safeBounds.minY : cut.maxX - safeBounds.minX
-            first = safeBounds.divided(atDistance: max(0, start), from: axis).slice
-            second = safeBounds.divided(atDistance: end, from: axis).remainder
-        } else if regularWidth && safeBounds.width >= 680 {
-            // A regular, undivided window gets a bounded sidebar, leaving the
-            // majority of the space to the transcript.
-            stacked = false
-            let width = min(400, max(320, (safeBounds.width * 0.38).rounded()))
-            first = safeBounds.divided(atDistance: width, from: .minXEdge).slice
-            second = safeBounds.divided(atDistance: width + 1, from: .minXEdge).remainder
-        } else {
+        // Size class alone cannot distinguish a Duo from a landscape phone
+        // or an iPad. Leave undivided windows to the native tab container.
+        guard let cut = cuts.first else {
             primary = Self.available(safeBounds, avoiding: obstacles)
             detail = nil
             return
         }
-
+        let stacked = cut.width > cut.height
+        let axis: CGRectEdge = stacked ? .minYEdge : .minXEdge
+        let start = stacked ? cut.minY - safeBounds.minY : cut.minX - safeBounds.minX
+        let end = stacked ? cut.maxY - safeBounds.minY : cut.maxX - safeBounds.minX
+        let first = safeBounds.divided(atDistance: max(0, start), from: axis).slice
+        let second = safeBounds.divided(atDistance: end, from: axis).remainder
         let a = Self.available(first, avoiding: obstacles)
         let b = Self.available(second, avoiding: obstacles)
         if min(a.width, b.width) >= Self.minimumWidth,
@@ -60,8 +50,7 @@ nonisolated struct CompanionDuoLayout: Equatable, Sendable {
         } else {
             // A keyboard, occlusion or window resize may leave only one usable
             // pane. Never fall back to spanning a physical division.
-            primary = cuts.isEmpty ? Self.available(safeBounds, avoiding: obstacles)
-                : (a.width * a.height > b.width * b.height ? a : b)
+            primary = a.width * a.height > b.width * b.height ? a : b
             detail = nil
         }
     }

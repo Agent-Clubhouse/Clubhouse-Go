@@ -92,7 +92,6 @@ struct CompanionRootView: View {
         })
         .fullScreenCover(item: $terminal, onDismiss: resumeDispatcherLaunch) { scope in
             CompanionTerminalScreenView(store: store, scope: scope)
-                .companionDuoSurface()
                 .companionTheme(preferences.theme(forHost: scope.hostID, metadata: store.hostMetadata(forHostID: scope.hostID)))
         }
         .fullScreenCover(item: $review, onDismiss: resumeDispatcherLaunch) { launch in
@@ -100,7 +99,6 @@ struct CompanionRootView: View {
                 review = nil
                 open(target)
             }
-            .companionDuoSurface()
             .companionTheme(preferences.sharedTheme(hostThemes: store.hostThemes))
             .environment(\.companionVoiceReturn, nil)
             .environment(\.companionRootContentPreview, nil)
@@ -110,7 +108,6 @@ struct CompanionRootView: View {
                                  archiveLinkRules: request.archiveLinkRules, loaded: request.loaded) {
                 contentPreview = nil
             }
-            .companionDuoSurface()
             .companionTheme(preferences.theme(forHost: request.target.hostID, metadata: store.hostMetadata(forHostID: request.target.hostID)))
         }
         .sheet(item: $spawnLaunch, onDismiss: resumeDispatcherLaunch) { launch in
@@ -189,7 +186,6 @@ struct CompanionRootView: View {
                     })
                     .id(DispatcherPresentationID(store: ObjectIdentifier(store), generation: dispatcherPresentationGeneration))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .companionDuoSurface()
                     .ignoresSafeArea()
             }
         }
@@ -589,11 +585,10 @@ struct CompanionRootView: View {
 
     private func stack<Content: View>(_ which: CompanionTab, split: Bool = false, readOnly: Bool = false, @ViewBuilder _ content: () -> Content) -> some View {
         NavigationStack(path: Binding(get: { readOnly ? [] : navigation.stackPath(which, split: split) }, set: { path in
-            guard !readOnly, !split || path != navigation.stackPath(which, split: true) else { return }
-            navigation.setPath(path, for: which, hosts: store.hosts)
+            guard !readOnly, navigation.setStackPath(path, for: which, split: split, hosts: store.hosts) else { return }
             guard which == navigation.tab || navigation.tab == .dispatcher else { return }
             mirrorSelection()
-            if let hostID = path.last?.hostID { preferences.lastHostID = hostID }
+            if let hostID = navigation.paths[which]?.last?.hostID { preferences.lastHostID = hostID }
         })) {
             content().navigationDestination(for: CompanionRoute.self) { route in
                 switch route {

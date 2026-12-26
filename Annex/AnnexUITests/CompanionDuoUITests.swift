@@ -26,6 +26,92 @@ import UIKit
         XCTAssertGreaterThanOrEqual(sample.contrast, 3, button.label)
     }
 
+    func testHomeScopeSurvivesFoldingAndProjectBrowsingKeepsOneChat() throws {
+        #if compiler(>=6.4.4) && targetEnvironment(simulator)
+        guard #available(iOS 27.3, *), let hinge = XCUIDevice.shared.hinge else {
+            throw XCTSkip("Requires an iPhone Duo simulator")
+        }
+        let initial = hinge.angle
+        defer { hinge.angle = initial }
+        hinge.angle = .pi
+        let app = launchApp(["--companion-preview", "--companion-preview-start-home", "--companion-preview-hide-banner"], attempts: 1)
+        // Home owns this selection as local @State. A replacement TabView
+        // would silently revert it to All even with the same navigation path.
+        let chip = app.buttons["desktop-chip-host-preview-studio"]
+        XCTAssertTrue(chip.waitForExistence(timeout: 15))
+        chip.tap()
+        XCTAssertTrue(chip.isSelected)
+        let wide = app.frame.width
+        hinge.angle = 0
+        XCTAssertTrue(waitFor(app, NSPredicate { _, _ in app.frame.width < wide && chip.exists && chip.isSelected }, timeout: 15))
+        hinge.angle = .pi
+        XCTAssertTrue(waitFor(app, NSPredicate { _, _ in app.frame.width == wide && chip.exists && chip.isSelected }, timeout: 15))
+        let river = element(app, "agent-preview-studio-river")
+        let composer = element(app, "companion-composer")
+        waitAndTap(river, until: composer)
+        river.tap()
+        XCTAssertTrue(river.isHittable && composer.isHittable)
+        XCTAssertEqual(app.buttons.matching(identifier: "companion-chat-header").count, 1)
+        let project = element(app, "open-project-preview-studio-clubhouse")
+        if !project.exists || !project.isHittable { river.swipeUp(velocity: .slow) }
+        let options = app.buttons["project-page-options"]
+        waitAndTap(project, until: options)
+        XCTAssertTrue(composer.isHittable)
+        XCTAssertLessThan(options.frame.maxX, composer.frame.minX)
+        capture(app, "08-unfolded-project-chat")
+
+        // A project shell is a full-screen cover, distinct from an inline
+        // agent shell in the selected conversation.
+        let output = element(app, "terminal-output")
+        waitAndTap(app.buttons["project-terminal"], until: output)
+        XCTAssertGreaterThan(output.frame.width, wide * 0.75)
+        XCTAssertFalse(options.exists && options.isHittable)
+        waitAndTap(app.buttons["terminal-done"], untilGone: output)
+        XCTAssertTrue(options.isHittable && composer.isHittable)
+        #else
+        throw XCTSkip("Requires Xcode 27.3 and an iPhone Duo simulator")
+        #endif
+    }
+
+    func testDispatcherAndReviewOwnTheUnfoldedScene() throws {
+        #if compiler(>=6.4.4) && targetEnvironment(simulator)
+        guard #available(iOS 27.3, *), let hinge = XCUIDevice.shared.hinge else {
+            throw XCTSkip("Requires an iPhone Duo simulator")
+        }
+        let initial = hinge.angle
+        defer { hinge.angle = initial }
+        hinge.angle = .pi
+        let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-home",
+                             "--companion-preview-hide-banner"], attempts: 1)
+        let home = app.buttons["desktop-chip-all"]
+        XCTAssertTrue(home.waitForExistence(timeout: 15))
+        let close = app.buttons["companion-dispatcher-close"]
+        waitAndTap(companionDispatcherLauncher(in: app), until: close)
+        XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        let transcript = app.scrollViews["companion-transcript"]
+        XCTAssertTrue(transcript.waitForExistence(timeout: 10))
+        XCTAssertGreaterThan(transcript.frame.width, app.frame.width * 0.75)
+        XCTAssertFalse(home.exists && home.isHittable)
+        XCTAssertFalse(app.tabBars.firstMatch.exists && app.tabBars.firstMatch.isHittable)
+        XCTAssertTrue(element(app, "companion-composer").isHittable)
+        capture(app, "09-unfolded-dispatcher")
+        waitAndTap(close, untilGone: close)
+        XCTAssertTrue(home.wait(for: \.isHittable, toEqual: true, timeout: 10))
+
+        let done = app.buttons["review-done"]
+        waitAndTap(element(app, "companion-open-review"), until: done)
+        XCTAssertTrue(done.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertLessThan(done.frame.midX, app.frame.width * 0.3)
+        XCTAssertGreaterThan(element(app, "conversation-actions-menu").frame.midX, app.frame.width * 0.7)
+        XCTAssertFalse(home.exists && home.isHittable)
+        capture(app, "10-unfolded-review")
+        waitAndTap(done, untilGone: done)
+        XCTAssertTrue(home.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        #else
+        throw XCTSkip("Requires Xcode 27.3 and an iPhone Duo simulator")
+        #endif
+    }
+
     func testFoldUnfoldAndInspectWithoutLosingChat() throws {
         #if compiler(>=6.4.4) && targetEnvironment(simulator)
         guard #available(iOS 27.3, *), let hinge = XCUIDevice.shared.hinge else {

@@ -20,6 +20,46 @@ import Testing
         }
     }
 
+    @Test func sidebarProjectPushAndPopKeepTheSelectedChatAndInspectorTarget() {
+        let page = CompanionProjectTarget(hostID: "mac", projectID: "other")
+        var navigation = CompanionNavigation()
+        navigation.open(agent, hosts: [])
+        let file = CompanionRootContentPreviewRequest(reference: .file("README.md"), target: agent,
+                                                      archiveLinkRules: nil, loaded: { _ in })
+        for inspector in [CompanionDuoPresentation.Inspector.terminal(agent), .file(file)] {
+            var duo = CompanionDuoPresentation(split: true)
+            #expect(duo.present(inspector, in: navigation))
+            #expect(navigation.setStackPath([.project(page)], for: .home, split: true, hosts: []))
+            #expect(navigation.stackPath(.home, split: true) == [.project(page)])
+            #expect(navigation.visibleAgent == duo.inspector?.target)
+            #expect(navigation.stackPath(.home, split: false) == [.project(page), .agent(agent)])
+            #expect(navigation.setStackPath([], for: .home, split: true, hosts: []))
+            #expect(navigation.visibleAgent == agent)
+            #expect(navigation.stackPath(.home, split: true).isEmpty)
+        }
+        // The same pop on the folded display really does leave the chat.
+        #expect(navigation.setStackPath([], for: .home, split: false, hosts: []))
+        #expect(navigation.visibleAgent == nil)
+    }
+
+    @Test func repeatedAgentLinksNeverPushAChatOntoTheSidebar() {
+        let project = CompanionProjectTarget(hostID: "mac", projectID: "go")
+        let other = CompanionTarget(hostID: "mac", projectID: "go", agentID: "maple")
+        var navigation = CompanionNavigation()
+        for tab in [CompanionTab.home, .needsYou, .search] {
+            navigation.select(tab)
+            let selection: [CompanionRoute] = [.project(project), .agent(agent)]
+            #expect(navigation.setStackPath(selection, for: tab, split: true, hosts: []))
+            #expect(!navigation.setStackPath(selection, for: tab, split: true, hosts: []))
+            #expect(!navigation.setStackPath(selection + [.agent(agent)], for: tab, split: true, hosts: []))
+            #expect(navigation.stackPath(tab, split: false) == selection)
+            #expect(navigation.setStackPath(selection + [.agent(other)], for: tab, split: true, hosts: []))
+            #expect(navigation.stackPath(tab, split: true) == [.project(project)])
+            #expect(navigation.stackPath(tab, split: false) == [.project(project), .agent(other)])
+            #expect(navigation.visibleAgent == other)
+        }
+    }
+
     @Test func inspectorOnlyOpensAlongsideItsOwnConversation() {
         var navigation = CompanionNavigation()
         var duo = CompanionDuoPresentation()
@@ -46,10 +86,10 @@ import Testing
     @Test func actualRuntimeCanUseBothCompactAndHingeGeometry() throws {
         let bounds = CGRect(x: 0, y: 0, width: 820, height: 710)
         let crease = CGRect(x: 380, y: 0, width: 26, height: 710)
-        let layout = CompanionDuoLayout(safeBounds: bounds, regularWidth: true, divisions: [crease])
+        let layout = CompanionDuoLayout(safeBounds: bounds, divisions: [crease])
         let chat = try #require(layout.detail)
         #expect(chat.minX == crease.maxX)
         #expect(layout.primary.maxX == crease.minX)
-        #expect(CompanionDuoLayout(safeBounds: bounds, regularWidth: false).detail == nil)
+        #expect(CompanionDuoLayout(safeBounds: bounds).detail == nil)
     }
 }
