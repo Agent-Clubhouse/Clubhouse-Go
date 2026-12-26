@@ -150,10 +150,15 @@ struct CompanionDuoWorkspace<Tabs: View, Detail: View>: View {
                     NavigationStack { detail() }.pane(frame)
                 }
                 Group {
-                    if split || layout.primary.size != proxy.size {
-                        tabs(split).pane(layout.primary)
+                    if split {
+                        tabs(true).pane(layout.primary)
                     } else {
+                        // A compact vertical bar can change the safe proposal as
+                        // it appears. Never use that change to replace TabView
+                        // or toggle the bar policy during a layout pass.
                         tabs(false)
+                            .frame(width: layout.primary.width, height: layout.primary.height)
+                            .position(x: layout.primary.midX, y: layout.primary.midY)
                     }
                 }
                 .opacity(covered ? 0 : 1)
