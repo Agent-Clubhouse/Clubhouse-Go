@@ -114,8 +114,8 @@ final class CompanionAgentTreeUITests: ReliableUITestCase {
         XCTAssertTrue(scrollTo(parent, in: app))
         XCTAssertEqual(parent.value as? String, "Collapsed")
         XCTAssertFalse(child.exists)
-        XCTAssertTrue(scrollUntilExists(moss, in: app))
-        XCTAssertTrue(scrollUntilExists(quick, in: app))
+        XCTAssertTrue(scrollTo(moss, in: app))
+        XCTAssertTrue(scrollTo(quick, in: app))
         completeMilestone("persisted tree assertions")
     }
 
