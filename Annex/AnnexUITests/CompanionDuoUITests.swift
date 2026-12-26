@@ -34,13 +34,21 @@ import UIKit
         let initial = hinge.angle
         defer { hinge.angle = initial }
         hinge.angle = .pi
-        let app = launchApp(["--companion-preview", "--companion-preview-start-home", "--companion-preview-hide-banner"], attempts: 1)
+        let app = launchApp(["--companion-preview", "--companion-preview-start-home", "--companion-preview-hide-banner",
+                             "--companion-preview-light"], attempts: 1)
+        let offline = app.buttons["desktop-chip-host-preview-laptop"]
+        let newAgent = app.navigationBars.buttons["New agent"]
+        XCTAssertTrue(offline.waitForExistence(timeout: 15))
+        offline.tap()
+        XCTAssertTrue(newAgent.wait(for: \.isEnabled, toEqual: false, timeout: 5))
+        capture(app, "11-unfolded-offline")
         // Home owns this selection as local @State. A replacement TabView
         // would silently revert it to All even with the same navigation path.
         let chip = app.buttons["desktop-chip-host-preview-studio"]
         XCTAssertTrue(chip.waitForExistence(timeout: 15))
         chip.tap()
         XCTAssertTrue(chip.isSelected)
+        XCTAssertTrue(newAgent.wait(for: \.isEnabled, toEqual: true, timeout: 5))
         let wide = app.frame.width
         hinge.angle = 0
         XCTAssertTrue(waitFor(app, NSPredicate { _, _ in app.frame.width < wide && chip.exists && chip.isSelected }, timeout: 15))
@@ -66,6 +74,8 @@ import UIKit
         waitAndTap(app.buttons["project-terminal"], until: output)
         XCTAssertGreaterThan(output.frame.width, wide * 0.75)
         XCTAssertFalse(options.exists && options.isHittable)
+        XCTAssertTrue(waitFor(output, NSPredicate(format: "value CONTAINS %@", "clubhouse %"), timeout: 10))
+        capture(app, "12-unfolded-project-terminal")
         waitAndTap(app.buttons["terminal-done"], untilGone: output)
         XCTAssertTrue(options.isHittable && composer.isHittable)
         #else
