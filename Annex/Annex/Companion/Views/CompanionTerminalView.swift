@@ -57,6 +57,7 @@ struct CompanionTerminalMenuItem: View {
 struct CompanionTerminalScreenView: View {
     @Bindable var store: CompanionStore
     let scope: CompanionTerminalScope
+    var closeInspector: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var session: CompanionTerminalSession?
     @State private var openError: String?
@@ -87,7 +88,7 @@ struct CompanionTerminalScreenView: View {
             .navigationBarTitleDisplayMode(.inline)
             .companionSheetChrome(kind: .readOnly, usesTheme: false, dismissIdentifier: "terminal-done", onDismiss: {
                 CompanionUIActions.record(.done, on: .terminal)
-                dismiss()
+                if let closeInspector { closeInspector() } else { dismiss() }
             })
             .toolbarBackground(Color(colors.background), for: .navigationBar)
             .toolbarColorScheme(colors.background.luminance < 0.4 ? .dark : .light, for: .navigationBar)

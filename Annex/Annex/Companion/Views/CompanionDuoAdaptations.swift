@@ -1,0 +1,170 @@
+import SwiftUI
+
+extension CompanionNavigation {
+    /// Keep one canonical path. Only project the top chat into the second pane,
+    /// so folding, deep links and Back all see the same project ancestry.
+    func stackPath(_ which: CompanionTab, split: Bool) -> [CompanionRoute] {
+        let path = paths[which] ?? []
+        guard split, path.last?.agent != nil else { return path }
+        return Array(path.dropLast())
+    }
+}
+
+/// Choose the presentation when opening. An inspector stays mounted as a
+/// full-width overlay after folding, so resizing never restarts a shell or
+/// re-fetches a file. Compact launches still use the original modal presenters.
+struct CompanionDuoPresentation {
+    enum Inspector {
+        case terminal(CompanionTarget)
+        case file(CompanionRootContentPreviewRequest)
+
+        var target: CompanionTarget {
+            switch self {
+            case .terminal(let target): target
+            case .file(let request): request.target
+            }
+        }
+    }
+
+    var split = false
+    var inspector: Inspector?
+    var preview: CompanionRootContentPreviewRequest? {
+        if case .file(let request) = inspector { return request }
+        return nil
+    }
+
+    mutating func present(_ item: Inspector, in navigation: CompanionNavigation) -> Bool {
+        guard split, !navigation.isDispatcherPresented, item.target == navigation.visibleAgent else { return false }
+        // Do not tear down a live shell when opening a file from chat.
+        if case .terminal = inspector {
+            if case .terminal = item { return true }
+            return false
+        }
+        inspector = item
+        return true
+    }
+}
+
+extension CompanionDuoLayout {
+    /// GeometryReader's proposal is already inside the window's safe area
+    /// (including keyboard and side bars). Subtracting safeAreaInsets again
+    /// would double-inset. SwiftUI mirrors the region coordinates in RTL.
+    init(proxy: GeometryProxy, regularWidth: Bool) {
+        let bounds = CGRect(origin: .zero, size: proxy.size)
+        #if compiler(>=6.4.4)
+        if #available(iOS 27.1, *) {
+            self.init(safeBounds: bounds, regularWidth: regularWidth,
+                      divisions: proxy.reservedRegions(kind: .division, options: .includeInactive).map(\.frame),
+                      occlusions: proxy.reservedRegions(kind: .occlusion).map(\.frame))
+            return
+        }
+        #endif
+        self.init(safeBounds: bounds, regularWidth: regularWidth)
+    }
+}
+
+private extension View {
+    @ViewBuilder func paneChrome() -> some View {
+        #if compiler(>=6.4.4)
+        if #available(iOS 27.3, *) {
+            toolbarContainerBehavior(.local).toolbarVerticalBehavior(.disabled)
+        } else if #available(iOS 27.1, *) {
+            toolbarVerticalBehavior(.disabled)
+        } else { self }
+        #else
+        self
+        #endif
+    }
+
+    func pane(_ rect: CGRect) -> some View {
+        paneChrome()
+            .environment(\.horizontalSizeClass, rect.width < 600 ? .compact : .regular)
+            .frame(width: rect.width, height: rect.height)
+            .clipped()
+            .contentShape(Rectangle())
+            .position(x: rect.midX, y: rect.midY)
+    }
+}
+
+extension View {
+    /// Modal and hosted surfaces (including Dispatcher) have their own
+    /// coordinate spaces. A sheet entirely on one side needs no extra inset.
+    /// Keep content in one structural branch so rotation cannot end a shell.
+    @ViewBuilder func companionDuoSurface() -> some View {
+        #if compiler(>=6.4.4)
+        if #available(iOS 27.1, *) {
+            GeometryReader { proxy in
+                let layout = CompanionDuoLayout(proxy: proxy, regularWidth: false)
+                let frame = layout.detail ?? layout.primary
+                self.frame(width: frame.width, height: frame.height)
+                    .clipped()
+                    .position(x: frame.midX, y: frame.midY)
+            }
+        } else { self }
+        #else
+        self
+        #endif
+    }
+}
+
+/// The same live Home, Needs You and Search stacks drive both layouts.
+/// Only the leading pane is covered by an inspector. The chat keeps its
+/// identity, scroll position, composer and content presenter.
+struct CompanionDuoWorkspace<Tabs: View, Detail: View>: View {
+    @Environment(\.horizontalSizeClass) private var widthClass
+    @Environment(\.companionPalette) private var palette
+    @Environment(\.displayScale) private var scale
+    @Binding var presentation: CompanionDuoPresentation
+    let store: CompanionStore
+    let preferences: CompanionPreferences
+    @ViewBuilder let tabs: (Bool) -> Tabs
+    @ViewBuilder let detail: () -> Detail
+
+    var body: some View {
+        GeometryReader { proxy in
+            let layout = CompanionDuoLayout(proxy: proxy, regularWidth: widthClass == .regular)
+            let split = layout.detail != nil
+            let covered = presentation.inspector != nil
+            ZStack(alignment: .topLeading) {
+                if let frame = layout.detail {
+                    Color(palette.background).ignoresSafeArea()
+                    if layout.primary.maxX <= frame.minX {
+                        Color(palette.separator).frame(width: 1 / max(1, scale), height: proxy.size.height)
+                            .position(x: (layout.primary.maxX + frame.minX) / 2, y: proxy.size.height / 2)
+                            .allowsHitTesting(false)
+                    }
+                    NavigationStack { detail() }.pane(frame)
+                }
+                Group {
+                    if split || layout.primary.size != proxy.size {
+                        tabs(split).pane(layout.primary)
+                    } else {
+                        tabs(false)
+                    }
+                }
+                .opacity(covered ? 0 : 1)
+                .allowsHitTesting(!covered)
+                .accessibilityHidden(covered)
+                if let inspector = presentation.inspector {
+                    accessory(inspector).pane(layout.primary)
+                }
+            }
+            .onChange(of: split, initial: true) { _, value in presentation.split = value }
+        }
+    }
+
+    @ViewBuilder private func accessory(_ inspector: CompanionDuoPresentation.Inspector) -> some View {
+        switch inspector {
+        case .terminal(let target):
+            CompanionTerminalScreenView(store: store, scope: .agentShell(target), closeInspector: { presentation.inspector = nil })
+                .companionTheme(preferences.theme(forHost: target.hostID, metadata: store.hostMetadata(for: target)))
+        case .file(let request):
+            CompanionContentView(reference: request.reference, store: store, target: request.target,
+                                 archiveLinkRules: request.archiveLinkRules, loaded: request.loaded) {
+                presentation.inspector = nil
+            }
+            .id(request.id)
+            .companionTheme(preferences.theme(forHost: request.target.hostID, metadata: store.hostMetadata(forHostID: request.target.hostID)))
+        }
+    }
+}
