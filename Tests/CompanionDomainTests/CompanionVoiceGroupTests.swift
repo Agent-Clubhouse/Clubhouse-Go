@@ -32,6 +32,7 @@ import Testing
             voice: voice, transport: transport,
             makePeer: { let peer = CompanionMockVoicePeer(); peer.level = 0; box.groupPeers.append(peer); return peer },
             clock: clock.clock, isEnabled: { [weak enabledBox] in enabledBox?.on ?? false })
+        transport.onHoldTimeout = { Issue.record("\($0)") }
         transport.oneToOneTranscript = [(true, "What is the build doing?"), (false, "Step 3 of 5.")]
     }
 
@@ -40,57 +41,215 @@ import Testing
     var primaryPeer: CompanionMockVoicePeer { box.voicePeers.last! }
     var legPeer: CompanionMockVoicePeer { box.groupPeers.last! }
 
-    func settle() async { for _ in 0..<30 { await Task.yield() } }
+    func shutdown() {
+        group.shutdown()
+        voice.shutdown()
+        transport.cancelHolds()
+    }
 
-    func live() async {
-        await voice.start(hostID: "host-a", hostName: "Studio Mac", targetName: "Navi")
-        await settle()
-        #expect(voice.phase == .live)
+    func live() async throws {
+        try await groupStep("start 1:1 voice") {
+            await self.voice.start(hostID: "host-a", hostName: "Studio Mac", targetName: "Navi")
+        }
+        try #require(voice.phase == .live)
     }
 
     /// Add → choose Atlas → consent listed. Nothing connected yet.
-    @discardableResult
-    func reachConsent(_ hostID: String = "mock-host-b") async -> CompanionGroupCallConsentRequest? {
-        await group.beginAdd()
+    func reachConsent(_ hostID: String = "mock-host-b") async throws -> CompanionGroupCallConsentRequest {
+        try await group.beginTestAdd()
         group.select(hostID)
-        await group.review()
-        guard case .confirming(let consent) = group.sheet else { return nil }
-        return consent
+        try await group.reviewTestAdd()
+        let consent: CompanionGroupCallConsentRequest? = if case .confirming(let listed) = group.sheet { listed } else { nil }
+        return try #require(consent, "missing consent for \(hostID)")
     }
 
-    /// A full add: consent, confirm, upgrade, B joins.
-    func added() async {
-        await live()
-        let consent = await reachConsent()
-        await group.addParticipant(consent: consent!)
-        await settle()
+    /// A full add: consent, confirm, upgrade, B joins. Mock pushes are synchronous.
+    func added() async throws {
+        try await live()
+        let consent = try await reachConsent()
+        try await group.confirmTestAdd(consent)
+        try await waitForGroup("initial group snapshot") { group.snapshot != nil }
+        try #require(transport.legIDs.count == 2)
         transport.join(legB)
-        await settle()
+    }
+
+    /// Exercise the exact window between sending an atomic add and receiving its answer.
+    func whileAdding(_ consent: CompanionGroupCallConsentRequest, perform action: () -> Void) async throws {
+        transport.holdAdd = true
+        let adding = Task { await group.addParticipant(consent: consent) }
+        defer { adding.cancel() }
+        try await waitForGroup("mock add registered") { transport.heldCount(.add) == 1 }
+        action()
+        transport.releaseAdd()
+        try await groupStep("released addParticipant returns") { await adding.value }
+        if group.isGroup {
+            try await waitForGroup("released add snapshot") { group.snapshot != nil }
+            try await waitForGroup("end_leg after released add") {
+                !group.isSendingControlForTesting || transport.heldCount(.control) == 1
+            }
+        }
+    }
+
+    func waitForHeldControl() async throws {
+        try await waitForGroup("mock control registered") { transport.heldCount(.control) == 1 }
     }
 
     var legA: String { transport.legIDs[0] }
     var legB: String { transport.legIDs[1] }
     var sent: [CompanionGroupCallControl] { transport.controls }
 
-    func advance(milliseconds total: Int, step: Int = 50) async {
+    /// Wait for each active loop to finish the previous tick and register its next sleep. A held
+    /// control owns a timeout sleeper too. A normal control must finish before the next tick.
+    func parkClock(_ step: String, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        try await waitForGroup(step, sourceLocation: sourceLocation) {
+            let expected = voice.expectedClockSleeperCountForTesting + group.expectedClockSleeperCountForTesting
+            return clock.sleeperCount == expected && !group.isPullingForTesting
+                && (!group.isSendingControlForTesting || transport.heldCount(.control) == 1)
+        }
+    }
+
+    func advance(milliseconds total: Int, step: Int = 50, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        try await parkClock("clock before advancing \(total) ms", sourceLocation: sourceLocation)
         var remaining = total
         while remaining > 0 {
             let chunk = min(step, remaining)
             clock.advance(by: .milliseconds(chunk))
-            await settle()
             remaining -= chunk
+            try await parkClock("clock after \(total - remaining)/\(total) ms", sourceLocation: sourceLocation)
         }
     }
 }
 
 @Suite(.timeLimit(.minutes(1))) @MainActor struct CompanionVoiceGroupTests {
 
+    // MARK: Wait and teardown regressions (#1234)
+
+    @Test func earlyReleaseDisarmsBothHolds() async throws {
+        let h = GroupHarness()
+        defer { h.shutdown() }
+        h.transport.holdAdd = true
+        h.transport.holdNextControl = true
+        h.transport.releaseAdd()
+        h.transport.releaseControl()
+        try await h.added()
+        h.group.address(h.legB)
+        try await waitForGroup("early-released address") { h.group.snapshot?.addressedID == h.legB }
+        #expect(h.transport.heldCount(.add) == 0 && h.transport.heldCount(.control) == 0)
+    }
+
+    @Test(arguments: [true, false])
+    func cancellationOrFixtureTeardownUnblocksHeldAdd(cancel: Bool) async throws {
+        let h = GroupHarness()
+        defer { h.shutdown() }
+        try await h.live()
+        let consent = try await h.reachConsent()
+        h.transport.holdAdd = true
+        let adding = Task { try await h.group.confirmTestAdd(consent) }
+        defer { adding.cancel() }
+        try await waitForGroup("held add before cancellation") { h.transport.heldCount(.add) == 1 }
+        if cancel {
+            adding.cancel()
+            await #expect(throws: CancellationError.self) {
+                try await groupStep("cancelled add returns without release") { try await adding.value }
+            }
+        } else {
+            h.shutdown()
+            try await groupStep("add returns after fixture shutdown") { try await adding.value }
+        }
+        try await waitForGroup("held add unwound") { h.transport.heldCount(.add) == 0 && h.legPeer.closed }
+        #expect(h.legPeer.closeCount == 1 && !h.group.isGroup)
+        h.transport.releaseAdd()
+        #expect(h.transport.callID == nil)
+    }
+
+    @Test func releasingACallCancelsItsOutstandingSnapshot() async throws {
+        let h = GroupHarness()
+        defer { h.shutdown() }
+        try await h.added()
+        h.transport.holdNextSnapshot = true
+        h.transport.skipSeq()
+        try await waitForGroup("held gap pull") { h.transport.heldCount(.snapshot) == 1 }
+        h.voice.end()
+        try await waitForGroup("cancelled gap pull and end_all") {
+            h.transport.heldCount(.snapshot) == 0 && h.sent.contains(.endAll)
+        }
+        try await h.added()
+        #expect(h.group.snapshot?.callID == "mock-session-2")
+    }
+
+    @Test func heldControlsCannotOverwriteEachOther() async throws {
+        let h = GroupHarness()
+        defer { h.shutdown() }
+        try await h.added()
+        let id = try #require(h.group.callID)
+        func hold() -> Task<Void, Error> {
+            h.transport.holdNextControl = true
+            return Task { try await h.transport.control(primaryHostID: "host-a", callID: id, .interrupt) }
+        }
+        let first = hold()
+        defer { first.cancel() }
+        try await h.waitForHeldControl()
+        let second = hold()
+        defer { second.cancel() }
+        try await waitForGroup("two held controls") { h.transport.heldCount(.control) == 2 }
+        first.cancel()
+        try await waitForGroup("one held control after cancellation") { h.transport.heldCount(.control) == 1 }
+        h.transport.releaseControl()
+        await #expect(throws: CancellationError.self) {
+            try await groupStep("cancelled first control") { try await first.value }
+        }
+        try await groupStep("released second control") { try await second.value }
+        #expect(h.transport.controlsAnswered == [.interrupt])
+    }
+
+    @Test func mockHoldTimesOutOnRealTimeWithTheCallClockFrozen() async throws {
+        let transport = CompanionMockGroupCallTransport()
+        defer { transport.cancelHolds() }
+        transport.holdTimeout = .zero
+        transport.holdNextControl = true
+        await #expect(throws: CompanionMockGroupCallTransport.HoldTimeout(request: .control)) {
+            try await groupStep("mock control timeout") {
+                try await transport.control(primaryHostID: "host-a", callID: "call", .interrupt)
+            }
+        }
+        #expect(transport.heldCount(.control) == 0)
+    }
+
+    @Test func timeoutReportsTheStalledStepWithoutJoiningTheLoser() async throws {
+        let location = #_sourceLocation
+        let (stream, release) = AsyncStream<Void>.makeStream()
+        let blocker = Task { for await _ in stream {} }
+        // Keep this regression bounded even if groupStep were to start joining its loser.
+        let backstop = Task {
+            try await Task.sleep(for: .seconds(5))
+            Issue.record("The timeout waited for the blocked operation to finish")
+            release.finish()
+        }
+        defer { backstop.cancel(); release.finish(); blocker.cancel() }
+        do {
+            try await groupStep("held group answer", timeout: .zero, sourceLocation: location) { await blocker.value }
+            Issue.record("a held answer completed without a release")
+        } catch let timeout as VoiceGroupTimeout {
+            #expect(timeout.description.contains("held group answer"))
+            #expect(timeout.sourceLocation == location)
+        }
+        release.finish()
+        try await groupStep("test blocker returned") { await blocker.value }
+        do {
+            try await waitForGroup("missing snapshot", timeout: .zero) { false }
+            Issue.record("an unmet predicate succeeded")
+        } catch let timeout as VoiceGroupTimeout {
+            #expect(timeout.description.contains("missing snapshot"))
+        }
+    }
+
     // MARK: Visibility
 
-    @Test func addIsHiddenWithTheToggleOffWithoutVoiceOrWithAnOldPrimary() async {
+    @Test func addIsHiddenWithTheToggleOffWithoutVoiceOrWithAnOldPrimary() async throws {
         let h = GroupHarness()
+        defer { h.shutdown() }
         #expect(!h.group.showsAdd, "no call, no Add")
-        await h.live()
+        try await h.live()
         #expect(h.group.showsAdd && h.group.canAdd)
         h.enabled = false
         #expect(!h.group.showsAdd && !h.group.canAdd)
@@ -105,9 +264,10 @@ import Testing
         #expect(h.group.showsAdd)
     }
 
-    @Test func theUnavailableTransportNeverOffersAdd() async {
+    @Test func theUnavailableTransportNeverOffersAdd() async throws {
         let h = GroupHarness()
-        await h.live()
+        defer { h.shutdown() }
+        try await h.live()
         let group = CompanionGroupCallController(voice: h.voice, transport: CompanionUnavailableGroupCallTransport(),
                                                  makePeer: { CompanionMockVoicePeer() }, isEnabled: { true })
         #expect(!group.showsAdd)
@@ -118,8 +278,9 @@ import Testing
 
     @Test func nothingConnectsBeforeTheExactConsentIsConfirmed() async throws {
         let h = GroupHarness()
-        await h.live()
-        let consent = try #require(await h.reachConsent())
+        defer { h.shutdown() }
+        try await h.live()
+        let consent = try await h.reachConsent()
         #expect(consent.participants.map(\.hostID) == ["host-a", "mock-host-b"], "the current participant first, then the new one")
         #expect(consent.capSeconds == CompanionGroupCall.defaultCapSeconds)
         #expect(consent.upgradeOf == h.voice.sessionID)
@@ -128,29 +289,31 @@ import Testing
         // A consent the person didn't see is refused.
         let altered = CompanionGroupCallConsentRequest(id: consent.id, participants: consent.participants, capSeconds: consent.capSeconds * 2,
                                                        upgradeOf: consent.upgradeOf)
-        await h.group.addParticipant(consent: altered)
+        try await h.group.confirmTestAdd(altered)
         #expect(h.transport.adds.isEmpty && h.box.groupPeers.isEmpty)
         // Cancel: the listed consent can't be used afterwards.
         h.group.cancelSheet()
-        await h.group.addParticipant(consent: consent)
+        try await h.group.confirmTestAdd(consent)
         #expect(h.transport.adds.isEmpty && h.box.groupPeers.isEmpty)
         #expect(!h.group.isGroup)
     }
 
     @Test func aConsentIsUsedOnce() async throws {
         let h = GroupHarness()
-        await h.live()
-        let consent = try #require(await h.reachConsent())
-        await h.group.addParticipant(consent: consent)
-        await h.group.addParticipant(consent: consent)
+        defer { h.shutdown() }
+        try await h.live()
+        let consent = try await h.reachConsent()
+        try await h.group.confirmTestAdd(consent)
+        try await h.group.confirmTestAdd(consent)
         #expect(h.transport.adds.count == 1)
         #expect(h.box.groupPeers.count == 1)
     }
 
     @Test func azureHostsShowButCantBeSelected() async throws {
         let h = GroupHarness()
-        await h.live()
-        await h.group.beginAdd()
+        defer { h.shutdown() }
+        try await h.live()
+        try await h.group.beginTestAdd()
         guard case .choose(let hosts) = h.group.sheet else { Issue.record("no list"); return }
         #expect(hosts.eligible.map(\.hostID) == ["mock-host-b"])
         #expect(hosts.unavailable.contains { $0.hostID == "mock-host-c" && $0.reason == .providerNeedsDataChannel })
@@ -166,12 +329,13 @@ import Testing
 
     @Test func phoneJoinableFromTheHostDecidesNotTheProviderID() async throws {
         let h = GroupHarness()
+        defer { h.shutdown() }
         // A host that marks a candidate not phone-joinable: shown as unavailable, whatever its provider id.
         h.transport.hostsFixture = .init(eligible: [CompanionGroupCallCandidate(
             hostID: "mock-host-b", label: "Atlas", providerID: "openai-realtime", providerLabel: "X", audioRecipient: "X", voice: "v",
             voiceLabel: "V", activePerMinute: nil, requiresDataChannel: true, phoneJoinable: false)], unavailable: [])
-        await h.live()
-        await h.group.beginAdd()
+        try await h.live()
+        try await h.group.beginTestAdd()
         guard case .choose(let hosts) = h.group.sheet else { Issue.record("no list"); return }
         #expect(hosts.eligible.isEmpty)
         #expect(hosts.unavailable.first?.reason == .providerNeedsDataChannel)
@@ -181,16 +345,17 @@ import Testing
     @Test(arguments: ["providerID", "providerLabel", "audioRecipient", "voice", "voiceLabel"])
     func aConsentMissingADisclosureFieldIsNeverConfirmable(_ field: String) async throws {
         let h = GroupHarness()
+        defer { h.shutdown() }
         func value(_ name: String, _ normal: String) -> String { name == field ? "  " : normal }
         h.transport.hostsFixture = .init(eligible: [CompanionGroupCallCandidate(
             hostID: "mock-host-b", label: "Atlas", providerID: value("providerID", "openai-realtime"),
             providerLabel: value("providerLabel", "OpenAI"), audioRecipient: value("audioRecipient", "OpenAI"),
             voice: value("voice", "cedar"), voiceLabel: value("voiceLabel", "Cedar"), activePerMinute: nil,
             requiresDataChannel: false, phoneJoinable: true)], unavailable: [])
-        await h.live()
-        await h.group.beginAdd()
+        try await h.live()
+        try await h.group.beginTestAdd()
         h.group.select("mock-host-b")
-        await h.group.review()
+        try await h.group.reviewTestAdd()
         #expect(h.group.sheet == .failed(CompanionGroupCallError.failed.message))
         #expect(h.transport.adds.isEmpty && h.box.groupPeers.isEmpty, "nothing connected")
     }
@@ -199,8 +364,9 @@ import Testing
 
     @Test func addUpgradesTheOneToOneCallInPlace() async throws {
         let h = GroupHarness()
+        defer { h.shutdown() }
         let session = "mock-session-1"
-        await h.added()
+        try await h.added()
         #expect(h.group.isGroup)
         #expect(h.group.callID == session, "the group call id is the 1:1 session id")
         #expect(h.voice.sessionID == session && h.voice.phase == .live, "the same 1:1 session carries on")
@@ -221,21 +387,23 @@ import Testing
 
     @Test func atMostTwoParticipants() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         #expect(!h.group.canAdd)
-        await h.group.beginAdd()
+        try await h.group.beginTestAdd()
         #expect(h.group.sheet == nil)
         #expect(CompanionGroupCall.maximumParticipants == 2)
     }
 
     @Test func aConsentListingMoreThanTwoIsRefused() async throws {
         let h = GroupHarness()
+        defer { h.shutdown() }
         h.transport.hostsFixture = .init(eligible: CompanionMockGroupCallTransport.fixture.eligible, unavailable: [])
-        await h.live()
-        await h.group.beginAdd()
+        try await h.live()
+        try await h.group.beginTestAdd()
         h.group.select("mock-host-b")
         h.transport.prepareFailure = .tooMany
-        await h.group.review()
+        try await h.group.reviewTestAdd()
         #expect(h.group.sheet == .failed(CompanionGroupCallError.tooMany.message))
     }
 
@@ -243,14 +411,15 @@ import Testing
 
     @Test func aFailedAddLeavesTheOneToOneCallExactlyAsItWas() async throws {
         let h = GroupHarness()
-        await h.live()
+        defer { h.shutdown() }
+        try await h.live()
         h.voice.handle(.transcript(speaker: .person, text: "Hello", itemID: "u1", isFinal: true, sessionID: "mock-session-1"), hostID: "host-a")
         let lines = h.voice.lines
+        try await h.parkClock("initial heartbeat")
         let beatsBefore = h.broker.heartbeats.count
-        let consent = try #require(await h.reachConsent())
+        let consent = try await h.reachConsent()
         h.transport.addFailure = .hostOffline
-        await h.group.addParticipant(consent: consent)
-        await h.settle()
+        try await h.group.confirmTestAdd(consent)
         #expect(h.group.sheet == .failed(CompanionGroupCallError.hostOffline.message))
         #expect(!h.group.isGroup && h.group.snapshot == nil && h.group.transcriptRows.isEmpty, "no group entries, no notices")
         #expect(h.voice.phase == .live && h.voice.sessionID == "mock-session-1")
@@ -261,12 +430,12 @@ import Testing
         #expect(h.legPeer.closeCount == 1, "the unused leg peer is closed once")
         // The heartbeat to the primary carries on.
         h.clock.advance(by: CompanionVoiceController.heartbeatInterval)
-        await h.settle()
+        try await waitForGroup("next heartbeat") { h.broker.heartbeats.count > beatsBefore }
         #expect(h.broker.heartbeats.count > beatsBefore)
         // The consent was used up: retrying needs a fresh prepare-add.
         h.transport.addFailure = nil
         h.group.cancelSheet()
-        await h.group.addParticipant(consent: consent)
+        try await h.group.confirmTestAdd(consent)
         #expect(h.transport.adds.count == 1)
         // Pushes for a call that never upgraded are ignored.
         h.group.receive(.init(callID: "mock-session-1", seq: 5, state: .active, participants: [], addressedID: nil, audibleID: nil,
@@ -278,11 +447,11 @@ import Testing
     @Test func aFailedAddLeavesCallKitUntouched() async throws {
         let system = RecordingSystemCall()
         let h = GroupHarness(systemCall: system)
-        await h.live()
-        let consent = try #require(await h.reachConsent())
+        defer { h.shutdown() }
+        try await h.live()
+        let consent = try await h.reachConsent()
         h.transport.addFailure = .failed
-        await h.group.addParticipant(consent: consent)
-        await h.settle()
+        try await h.group.confirmTestAdd(consent)
         #expect(system.starts == 1 && system.ends.isEmpty, "the one system call is untouched")
         #expect(h.voice.usesSystemCall)
     }
@@ -291,20 +460,20 @@ import Testing
 
     @Test func micGoesToEveryNonMutedLegAndAddressOnlyMovesTheIndicator() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         // Both connected: both hear the person; neither is played (nobody holds the floor).
         #expect(h.voice.groupRoute == .init(sendMicrophone: true, play: false))
         #expect(h.primaryPeer.microphoneEnabled && h.legPeer.microphoneEnabled)
         #expect(!h.primaryPeer.remoteAudioEnabled && !h.legPeer.remoteAudioEnabled)
         // Address B: only the indicator moves.
         h.group.address(h.legB)
-        await h.settle()
+        try await waitForGroup("address B") { h.group.snapshot?.addressedID == h.legB }
         #expect(h.sent.contains(.address(legID: h.legB)))
         #expect(h.group.snapshot?.addressedID == h.legB)
         #expect(h.primaryPeer.microphoneEnabled && h.legPeer.microphoneEnabled, "addressing never gates the mic")
         // Self-mute closes every leg's mic; unmute opens them all again.
         h.voice.toggleMute()
-        await h.settle()
         #expect(!h.legPeer.microphoneEnabled && !h.primaryPeer.microphoneEnabled)
         h.voice.toggleMute()
         #expect(h.legPeer.microphoneEnabled && h.primaryPeer.microphoneEnabled)
@@ -312,45 +481,44 @@ import Testing
 
     @Test func aMutedDispatcherIsListenOnly() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         h.group.setMuted(h.legB, muted: true)
-        await h.settle()
+        try await waitForGroup("mute B") { h.group.participants.last?.status == .muted }
         #expect(h.group.snapshot?.participants[1].hearsMic == true, "the host says a muted leg still hears")
         #expect(h.group.participants[1].status == .muted)
         #expect(h.legPeer.microphoneEnabled, "listen-only: it still hears the person")
         h.transport.speak(h.legB, "Can I say something?")
-        await h.settle()
         #expect(!h.legPeer.remoteAudioEnabled, "never voiced")
         #expect(h.group.snapshot?.audibleID != h.legB, "never holds the floor")
     }
 
     @Test func playbackComesOnlyFromTheFloorHolder() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         h.transport.speak(h.legB, "Atlas here.")
-        await h.settle()
         #expect(h.legPeer.remoteAudioEnabled && !h.primaryPeer.remoteAudioEnabled)
     }
 
     @Test func aLegProducingAudioWhileAnotherIsAudibleStaysSilent() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         h.transport.speak(h.legA, "Navi first.")
-        await h.settle()
         #expect(h.primaryPeer.remoteAudioEnabled)
         // B's own host produces a reply anyway (only the phone can gate it): B's track stays off.
         h.legPeer.level = 0.8
         h.transport.speak(h.legB, "Talking over.")
-        await h.settle()
         #expect(!h.legPeer.remoteAudioEnabled)
         #expect(h.primaryPeer.remoteAudioEnabled)
     }
 
     @Test func anAudibleSwitchNeverOverlaps() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         h.transport.speak(h.legA, "Navi first.")
-        await h.settle()
         // Watch both tracks at every change: never both on.
         var overlapped = false
         let check = { overlapped = overlapped || (h.primaryPeer.remoteAudioEnabled && h.legPeer.remoteAudioEnabled) }
@@ -375,12 +543,12 @@ import Testing
 
     @Test func aStalePrimarySilencesAddedLegsUntilAFreshSnapshot() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         h.transport.speak(h.legB, "Atlas here.")
-        await h.settle()
         #expect(h.legPeer.remoteAudioEnabled)
         h.transport.holdPulls = true
-        await h.advance(milliseconds: 10_500, step: 500)
+        try await h.advance(milliseconds: 10_500, step: 500)
         #expect(h.group.isDegraded)
         #expect(!h.legPeer.remoteAudioEnabled, "stale: default off")
         // The person's mute or a route re-apply can't turn it back on while stale.
@@ -388,63 +556,61 @@ import Testing
         #expect(!h.legPeer.remoteAudioEnabled)
         h.transport.holdPulls = false
         h.transport.keepalive()
-        await h.settle()
         #expect(!h.group.isDegraded)
         #expect(h.legPeer.remoteAudioEnabled, "a fresh snapshot naming B audible restores it")
     }
 
     @Test func aReconnectSilencesAddedLegsUntilTheFirstSnapshot() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         h.transport.speak(h.legB, "Atlas here.")
-        await h.settle()
         #expect(h.legPeer.remoteAudioEnabled)
         h.transport.holdPulls = true
+        let pulls = h.transport.pulls
         h.primaryPeer.drop()
-        await h.settle()
+        try await waitForGroup("reconnect snapshot attempt") { h.transport.pulls > pulls }
         #expect(h.voice.phase == .live)
         #expect(!h.legPeer.remoteAudioEnabled, "silent until the first snapshot after the reconnect")
         h.transport.holdPulls = false
         h.transport.keepalive()
-        await h.settle()
         #expect(h.legPeer.remoteAudioEnabled)
     }
 
     @Test func aNewLegGetsNoAudioBeforeItsFirstSnapshot() async throws {
         let h = GroupHarness()
-        await h.live()
-        let consent = try #require(await h.reachConsent())
-        h.transport.holdAdd = true
-        let adding = Task { await h.group.addParticipant(consent: consent) }
-        await h.settle()
-        #expect(!h.legPeer.microphoneEnabled && !h.legPeer.remoteAudioEnabled)
-        h.transport.releaseAdd()
-        await adding.value
+        defer { h.shutdown() }
+        try await h.live()
+        let consent = try await h.reachConsent()
+        try await h.whileAdding(consent) {
+            #expect(!h.legPeer.microphoneEnabled && !h.legPeer.remoteAudioEnabled)
+        }
         #expect(!h.legPeer.microphoneEnabled, "connecting, not addressed: no mic")
     }
 
     @Test func repliesWaitInLineAndShowAsQueued() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         h.transport.speak(h.legA, "First.")
         h.transport.speak(h.legB, "Me next.")
-        await h.settle()
         #expect(h.group.participants[0].status == .speaking)
         #expect(h.group.participants[1].queued == 1)
         #expect(!h.legPeer.remoteAudioEnabled && h.primaryPeer.remoteAudioEnabled)
         h.group.interrupt()
-        await h.settle()
+        try await waitForGroup("interrupt answer") { h.sent.contains(.interrupt) }
         #expect(h.sent.contains(.interrupt))
         #expect(h.group.snapshot?.audibleID == nil, "no auto-advance after an interrupt")
     }
 
     @Test func controlsAreSentOnlyWhenValid() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         h.group.address(h.legA)       // already addressed
         h.group.setMuted(h.legA, muted: false)  // not muted
         h.group.interrupt()           // nobody audible
-        await h.settle()
+        #expect(!h.group.isSendingControlForTesting)
         #expect(h.sent.isEmpty)
     }
 
@@ -452,25 +618,25 @@ import Testing
 
     @Test func drainedIsSentAfterTheFloorHolderWasHeardThenWentQuiet() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         h.transport.speak(h.legB, "Atlas here.")
-        await h.settle()
         h.legPeer.level = 0.5
-        await h.advance(milliseconds: 200)
+        try await h.advance(milliseconds: 200)
         #expect(!h.sent.contains(.drained(legID: h.legB)))
         h.legPeer.level = 0
-        await h.advance(milliseconds: 500)
+        try await h.advance(milliseconds: 500)
         #expect(!h.sent.contains(.drained(legID: h.legB)), "still inside the quiet window")
-        await h.advance(milliseconds: 400)
+        try await h.advance(milliseconds: 400)
         #expect(h.sent.filter { $0 == .drained(legID: h.legB) }.count == 1)
     }
 
     @Test func drainedIsNotSentWhenNothingWasHeard() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         h.transport.speak(h.legB, "Atlas here.")
-        await h.settle()
-        await h.advance(milliseconds: 2_000)
+        try await h.advance(milliseconds: 2_000)
         #expect(!h.sent.contains(.drained(legID: h.legB)))
     }
 
@@ -478,15 +644,15 @@ import Testing
 
     @Test func aDroppedLegStopsItsAudioAndLeavesTheOtherAlone() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         let peer = h.legPeer
         peer.drop()
-        await h.settle()
+        try await waitForGroup("media lost for B") { h.sent.contains(.mediaLost(legID: h.legB)) }
         #expect(peer.closeCount == 1)
         #expect(h.sent.contains(.mediaLost(legID: h.legB)))
         #expect(h.voice.phase == .live && !h.primaryPeer.closed)
         h.transport.leave(h.legB)
-        await h.settle()
         #expect(h.group.participants[1].status == .paused || h.group.participants[1].status == .left)
         #expect(peer.closeCount == 1, "released once")
         if case .notice(let notice) = h.group.transcriptRows.last { #expect(notice.text == "Atlas left") }
@@ -494,28 +660,29 @@ import Testing
 
     @Test func aLeftParticipantComesBackOnlyWithFreshConsent() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         h.legPeer.drop()
-        await h.settle()
+        try await waitForGroup("media lost before leave") { h.sent.contains(.mediaLost(legID: h.legB)) }
         h.transport.leave(h.legB)
-        await h.settle()
         #expect(h.group.canAdd, "room again once B has left")
-        let consent = try #require(await h.reachConsent())
+        let consent = try await h.reachConsent()
         #expect(consent.upgradeOf == nil, "already a group call")
         #expect(h.transport.prepares.count == 2)
-        await h.group.addParticipant(consent: consent)
-        await h.settle()
+        try await h.group.confirmTestAdd(consent)
+        try await waitForGroup("replacement leg snapshot") { h.group.participants.count == 3 }
         #expect(h.box.groupPeers.count == 2)
         #expect(h.group.callID == "mock-session-1")
     }
 
     @Test func anAddedLegThatFailsAtTheHostShowsEndedAndTheCallContinues() async throws {
         let h = GroupHarness()
+        defer { h.shutdown() }
         h.transport.newLegFails = true
-        await h.live()
-        let consent = try #require(await h.reachConsent())
-        await h.group.addParticipant(consent: consent)
-        await h.settle()
+        try await h.live()
+        let consent = try await h.reachConsent()
+        try await h.group.confirmTestAdd(consent)
+        try await waitForGroup("failed leg snapshot and end") { h.group.snapshot != nil && !h.group.isSendingControlForTesting }
         #expect(h.group.isGroup)
         #expect(h.legPeer.closeCount == 1)
         #expect(h.group.participants.last?.status == .ended)
@@ -526,10 +693,11 @@ import Testing
 
     @Test func endingTheAddedLegKeepsTheCall() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         #expect(!h.group.endingEndsCall(h.legB))
         h.group.endLeg(h.legB)
-        await h.settle()
+        try await waitForGroup("end B") { h.sent.contains(.endLeg(legID: h.legB)) }
         #expect(h.sent.contains(.endLeg(legID: h.legB)))
         #expect(h.legPeer.closeCount == 1)
         #expect(h.voice.phase == .live && h.group.isGroup)
@@ -537,25 +705,26 @@ import Testing
 
     @Test func endingThePrimaryEndsEverythingOnce() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         #expect(h.group.endingEndsCall(h.legA))
         h.group.endLeg(h.legA)
-        await h.settle()
+        try await waitForGroup("primary end_all") { h.sent.contains(.endAll) }
         #expect(h.sent.filter { $0 == .endAll }.count == 1)
         #expect(h.voice.phase == .idle)
         #expect(h.legPeer.closeCount == 1 && h.primaryPeer.closed)
         #expect(!h.group.isGroup)
         h.group.endAll()
-        await h.settle()
         #expect(h.sent.filter { $0 == .endAll }.count == 1)
         #expect(h.legPeer.closeCount == 1)
     }
 
     @Test func theCallsOwnEndTearsTheGroupDownExactlyOnce() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         h.voice.end()  // the in-app End, or the system's End
-        await h.settle()
+        try await waitForGroup("voice end_all") { h.sent.contains(.endAll) }
         #expect(h.legPeer.closeCount == 1)
         #expect(h.sent.filter { $0 == .endAll }.count == 1)
         #expect(!h.group.isGroup && h.group.snapshot == nil)
@@ -566,9 +735,9 @@ import Testing
 
     @Test func theCapEndsTheWholeCall() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         h.transport.endCall(.cap)
-        await h.settle()
         #expect(h.voice.phase == .ended(.lifetimeCap))
         #expect(h.legPeer.closeCount == 1 && h.primaryPeer.closed)
         #expect(!h.audio.active)
@@ -577,25 +746,23 @@ import Testing
 
     @Test func turningGroupCallsOffEndsTheGroupCall() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         h.enabled = false
         h.group.settingDisabled()
-        await h.settle()
+        try await waitForGroup("setting disabled end_all") { h.sent.contains(.endAll) }
         #expect(h.voice.phase == .idle)
         #expect(h.legPeer.closeCount == 1)
     }
 
     @Test func teardownDuringAnAddClosesTheJoiningPeerOnce() async throws {
         let h = GroupHarness()
-        await h.live()
-        let consent = try #require(await h.reachConsent())
-        h.transport.holdAdd = true
-        let adding = Task { await h.group.addParticipant(consent: consent) }
-        await h.settle()
-        h.voice.end()
-        h.transport.releaseAdd()
-        await adding.value
-        await h.settle()
+        defer { h.shutdown() }
+        try await h.live()
+        let consent = try await h.reachConsent()
+        try await h.whileAdding(consent) {
+            h.voice.end()
+        }
         #expect(h.legPeer.closeCount == 1)
         #expect(!h.group.isGroup)
     }
@@ -604,10 +771,11 @@ import Testing
 
     @Test func seqGapsPullTheFullSnapshotAndOlderPushesAreIgnored() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         let pulls = h.transport.pulls
         h.transport.skipSeq(by: 3)
-        await h.settle()
+        try await waitForGroup("sequence gap snapshot") { h.transport.pulls > pulls }
         #expect(h.transport.pulls == pulls + 1)
         #expect(h.group.snapshot?.seq == h.transport.pushes.last?.seq)
         let seq = try #require(h.group.snapshot?.seq)
@@ -619,27 +787,27 @@ import Testing
 
     @Test func keepalivesHoldOffDegradedAndStalenessPulls() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         let rows = h.group.transcriptRows
-        await h.advance(milliseconds: 8_000, step: 1_000)
+        try await h.advance(milliseconds: 8_000, step: 1_000)
         h.transport.keepalive()
-        await h.settle()
-        await h.advance(milliseconds: 8_000, step: 1_000)
+        try await h.advance(milliseconds: 8_000, step: 1_000)
         #expect(!h.group.isDegraded)
         #expect(h.group.transcriptRows == rows, "a keepalive's empty delta keeps the transcript")
         let pulls = h.transport.pulls
-        await h.advance(milliseconds: 3_000, step: 1_000)
+        try await h.advance(milliseconds: 3_000, step: 1_000)
         #expect(h.transport.pulls > pulls, "stale past 10 s: pull")
     }
 
     @Test func aReconnectPullsTheFullSnapshot() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         let pulls = h.transport.pulls
         h.primaryPeer.drop()
-        await h.settle()
+        try await waitForGroup("reconnect snapshot") { h.transport.pulls > pulls }
         #expect(h.voice.phase == .reconnecting || h.voice.phase == .live)
-        await h.settle()
         #expect(h.transport.pulls > pulls)
     }
 
@@ -681,7 +849,8 @@ import Testing
 
     @Test func aSnapshotMissingHearsMicIsPulled() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         let current = try #require(h.group.snapshot)
         let invalid = CompanionGroupCallSnapshot(
             callID: current.callID, seq: current.seq + 1, state: .active,
@@ -690,16 +859,16 @@ import Testing
         let pulls = h.transport.pulls
         h.group.receive(invalid, primaryHostID: "host-a", sessionID: current.callID)
         #expect(!h.legPeer.microphoneEnabled && !h.primaryPeer.microphoneEnabled)
-        await h.settle()
+        try await waitForGroup("missing hearsMic snapshot") { h.transport.pulls > pulls }
         #expect(h.transport.pulls == pulls + 1)
         #expect(h.legPeer.microphoneEnabled, "the full snapshot restores it")
     }
 
     @Test func aStoppedPrimaryDispatcherEndsTheCallWithFixedText() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         h.transport.endCall(.turnedOff)
-        await h.settle()
         #expect(h.voice.phase == .ended(.dispatcherStopped))
         #expect(CompanionVoiceEndReason.dispatcherStopped.message == "The Dispatcher was stopped or turned off on your computer, so the call ended.")
         #expect(h.legPeer.closeCount == 1)
@@ -707,9 +876,9 @@ import Testing
 
     @Test func aQuietGroupCallEndsWithFixedText() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         h.transport.endCall(.idle)
-        await h.settle()
         #expect(h.voice.phase == .ended(.quietPeriod))
         #expect(CompanionVoiceEndReason.quietPeriod.message == "The call ended after a quiet period.")
         #expect(h.legPeer.closeCount == 1)
@@ -717,9 +886,9 @@ import Testing
 
     @Test func anUnknownEndReasonEndsWithGenericText() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         h.transport.endCall(CompanionGroupCallEndReason(wire: "something_new"))
-        await h.settle()
         #expect(h.voice.phase == .ended(.hangup))
         #expect(CompanionVoiceEndReason.hangup.message == "Call ended.", "unknown reasons show the generic text")
         #expect(h.legPeer.closeCount == 1)
@@ -740,18 +909,15 @@ import Testing
 
     @Test func turningGroupCallsOffDuringAnAcceptedAddUpgradesThenEndsTheNewLeg() async throws {
         let h = GroupHarness()
-        await h.live()
-        let consent = try #require(await h.reachConsent())
-        h.transport.holdAdd = true
-        let adding = Task { await h.group.addParticipant(consent: consent) }
-        await h.settle()
-        h.enabled = false
-        h.group.settingDisabled()
-        #expect(h.box.groupPeers.allSatisfy { $0.closed }, "the joining peer closes at once")
-        #expect(h.voice.phase == .live, "flipping the toggle mid-add doesn't end the person's call")
-        h.transport.releaseAdd()
-        await adding.value
-        await h.settle()
+        defer { h.shutdown() }
+        try await h.live()
+        let consent = try await h.reachConsent()
+        try await h.whileAdding(consent) {
+            h.enabled = false
+            h.group.settingDisabled()
+            #expect(h.box.groupPeers.allSatisfy { $0.closed }, "the joining peer closes at once")
+            #expect(h.voice.phase == .live, "flipping the toggle mid-add doesn't end the person's call")
+        }
         #expect(h.group.isGroup, "add succeeded: the call is a group from then on")
         #expect(h.group.callID == h.voice.sessionID, "same call id")
         #expect(!h.group.showsGroupLayout, "only the primary: drawn as the 1:1 call")
@@ -763,18 +929,15 @@ import Testing
 
     @Test func cancelWhileAddingUpgradesThenEndsTheNewLeg() async throws {
         let h = GroupHarness()
-        await h.live()
-        let consent = try #require(await h.reachConsent())
-        h.transport.holdAdd = true
-        let adding = Task { await h.group.addParticipant(consent: consent) }
-        await h.settle()
-        #expect(h.group.sheet == .joining)
-        h.group.cancelSheet()
-        #expect(h.legPeer.closed)
-        #expect(!h.group.isGroup, "nothing changes before the answer")
-        h.transport.releaseAdd()
-        await adding.value
-        await h.settle()
+        defer { h.shutdown() }
+        try await h.live()
+        let consent = try await h.reachConsent()
+        try await h.whileAdding(consent) {
+            #expect(h.group.sheet == .joining)
+            h.group.cancelSheet()
+            #expect(h.legPeer.closed)
+            #expect(!h.group.isGroup, "nothing changes before the answer")
+        }
         #expect(h.group.isGroup && !h.group.showsGroupLayout)
         #expect(h.legPeer.closeCount == 1)
         #expect(h.sent == [.endLeg(legID: h.legB)])
@@ -784,16 +947,13 @@ import Testing
 
     @Test func cancelWhileAddingStaysOneToOneWhenTheAddFails() async throws {
         let h = GroupHarness()
-        await h.live()
-        let consent = try #require(await h.reachConsent())
-        h.transport.holdAdd = true
+        defer { h.shutdown() }
+        try await h.live()
+        let consent = try await h.reachConsent()
         h.transport.addFailure = .hostOffline
-        let adding = Task { await h.group.addParticipant(consent: consent) }
-        await h.settle()
-        h.group.cancelSheet()
-        h.transport.releaseAdd()
-        await adding.value
-        await h.settle()
+        try await h.whileAdding(consent) {
+            h.group.cancelSheet()
+        }
         #expect(!h.group.isGroup)
         #expect(h.group.sheet == nil, "abandoned: no failure shown")
         #expect(h.sent.isEmpty)
@@ -802,51 +962,41 @@ import Testing
 
     @Test func anAbandonedAddStillHearsTheGroupEnd() async throws {
         let h = GroupHarness()
-        await h.live()
-        let consent = try #require(await h.reachConsent())
-        h.transport.holdAdd = true
-        let adding = Task { await h.group.addParticipant(consent: consent) }
-        await h.settle()
-        h.group.cancelSheet()
-        h.transport.releaseAdd()
-        await adding.value
-        await h.settle()
+        defer { h.shutdown() }
+        try await h.live()
+        let consent = try await h.reachConsent()
+        try await h.whileAdding(consent) {
+            h.group.cancelSheet()
+        }
         // The primary adopted the 1:1 session as a group; it now ends it (idle). The phone must end the call.
         h.transport.endCall(.idle)
-        await h.settle()
         #expect(h.voice.phase == .ended(.quietPeriod))
     }
 
     @Test func anUpgradedCallWithOnlyThePrimaryShowsTheGroupTranscript() async throws {
         let h = GroupHarness()
-        await h.live()
+        defer { h.shutdown() }
+        try await h.live()
         let session = try #require(h.voice.sessionID)
         h.voice.handle(.transcript(speaker: .person, text: "Phone-only line.", itemID: "p1", isFinal: true, sessionID: session), hostID: "host-a")
         #expect(h.voice.lines.map(\.text) == ["Phone-only line."])
-        let consent = try #require(await h.reachConsent())
-        h.transport.holdAdd = true
-        let adding = Task { await h.group.addParticipant(consent: consent) }
-        await h.settle()
-        h.group.cancelSheet()
-        h.transport.releaseAdd()
-        await adding.value
-        await h.settle()
+        let consent = try await h.reachConsent()
+        try await h.whileAdding(consent) {
+            h.group.cancelSheet()
+        }
         #expect(h.group.isGroup && !h.group.showsGroupLayout, "drawn as the 1:1 call")
         // The group transcript replaces the 1:1 one: the earlier turns, carried over by the primary.
         #expect(h.voice.lines.map(\.text) == ["What is the build doing?", "Step 3 of 5."])
         #expect(h.voice.lines.map(\.speaker) == [.person, .voice])
         // New group turns appear; a late 1:1 transcript event does not.
         h.transport.speak(h.legA, "Build is green.")
-        await h.settle()
         h.voice.handle(.transcript(speaker: .voice, text: "Late 1:1 line.", itemID: "late", isFinal: true, sessionID: session), hostID: "host-a")
-        await h.settle()
         #expect(h.voice.lines.map(\.text) == ["What is the build doing?", "Step 3 of 5.", "Build is green."])
         let ids = h.voice.lines.map(\.id)
         h.transport.keepalive()
-        await h.settle()
         #expect(h.voice.lines.map(\.id) == ids, "stable line ids")
         h.voice.end()
-        await h.settle()
+        try await waitForGroup("primary-only end_all") { h.sent.contains(.endAll) }
         #expect(h.voice.lines.isEmpty, "nothing kept after the call")
     }
 
@@ -854,95 +1004,87 @@ import Testing
 
     @Test func reAddingIntoAnExistingGroupUsesTheDesktopAnswerShape() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         let firstB = h.legB
         h.transport.leave(firstB)
-        await h.settle()
         #expect(h.group.canAdd, "room again after Atlas left")
-        let consent = try #require(await h.reachConsent())
-        await h.group.addParticipant(consent: consent)
-        await h.settle()
+        let consent = try await h.reachConsent()
+        try await h.group.confirmTestAdd(consent)
+        try await waitForGroup("second B snapshot") { h.group.participants.count == 3 }
         let secondB = try #require(h.transport.legIDs.last)
         #expect(secondB != firstB)
         #expect(h.group.sheet == nil, "the answer names only the new leg: still a success")
         #expect(!h.legPeer.closed, "the new leg's peer stays open")
         #expect(!h.sent.contains(.endLeg(legID: secondB)))
         h.transport.join(secondB)
-        await h.settle()
         #expect(h.group.showsGroupLayout)
         #expect(h.legPeer.microphoneEnabled)
     }
 
     @Test func reAddingAfterACancelledAddWorks() async throws {
         let h = GroupHarness()
-        await h.live()
-        let consent = try #require(await h.reachConsent())
-        h.transport.holdAdd = true
-        let adding = Task { await h.group.addParticipant(consent: consent) }
-        await h.settle()
-        h.group.cancelSheet()
-        h.transport.releaseAdd()
-        await adding.value
-        await h.settle()
-        h.transport.holdAdd = false
+        defer { h.shutdown() }
+        try await h.live()
+        let consent = try await h.reachConsent()
+        try await h.whileAdding(consent) {
+            h.group.cancelSheet()
+        }
         #expect(h.group.isGroup && h.group.canAdd)
-        let again = try #require(await h.reachConsent())
-        await h.group.addParticipant(consent: again)
-        await h.settle()
+        let again = try await h.reachConsent()
+        try await h.group.confirmTestAdd(again)
+        try await waitForGroup("new leg after cancelled add") { h.group.participants.count == 3 }
         #expect(h.group.sheet == nil)
         h.transport.join(h.legB)
-        await h.settle()
         #expect(h.group.showsGroupLayout && !h.legPeer.closed)
     }
 
     @Test func anAnswerThatIsNeitherAnUpgradeNorThisGroupEndsTheLegItNames() async throws {
         let h = GroupHarness()
-        await h.live()
+        defer { h.shutdown() }
+        try await h.live()
         h.group.shutdown()
         let group = CompanionGroupCallController(voice: h.voice, transport: NoAdoptedLegTransport(h.transport),
                                                  makePeer: { CompanionMockVoicePeer() }, clock: h.clock.clock, isEnabled: { true })
-        await group.beginAdd()
+        defer { group.shutdown() }
+        try await group.beginTestAdd()
         group.select("mock-host-b")
-        await group.review()
+        try await group.reviewTestAdd()
         guard case .confirming(let consent) = group.sheet else { Issue.record("no consent"); return }
-        await group.addParticipant(consent: consent)
-        await h.settle()
+        try await group.confirmTestAdd(consent)
+        try await waitForGroup("unadopted end_leg") { !h.sent.isEmpty }
         #expect(!group.isGroup, "stays 1:1")
         #expect(group.sheet == .failed(CompanionGroupCallError.failed.message))
         #expect(h.sent == [.endLeg(legID: h.legB)], "the billed leg the answer named is ended")
         #expect(h.voice.phase == .live)
-        group.shutdown()
     }
 
     @Test func aCancelledAddNeverFlashesTheGroupLayout() async throws {
         let h = GroupHarness()
-        await h.live()
-        let consent = try #require(await h.reachConsent())
-        h.transport.holdAdd = true
-        let adding = Task { await h.group.addParticipant(consent: consent) }
-        await h.settle()
-        h.group.cancelSheet()
-        h.transport.releaseAdd()
-        await adding.value
-        var flashed = false
-        for _ in 0..<60 { flashed = flashed || h.group.showsGroupLayout; await Task.yield() }
-        #expect(h.group.isGroup)
-        #expect(!flashed)
-        #expect(h.group.participants.first { !$0.isPrimary }?.status != .connecting, "drawn ended, with no problem text")
+        defer { h.shutdown() }
+        try await h.live()
+        let consent = try await h.reachConsent()
+        // Freeze the end_leg so the initial snapshot still shows the abandoned leg connecting.
+        h.transport.holdNextControl = true
+        try await h.whileAdding(consent) { h.group.cancelSheet() }
+        try await h.waitForHeldControl()
+        #expect(h.group.snapshot?.participants.last?.status == .connecting)
+        #expect(h.group.isGroup && !h.group.showsGroupLayout)
+        #expect(h.group.participants.last?.status == .ended, "drawn ended, with no problem text")
+        h.transport.releaseControl()
+        try await waitForGroup("abandoned end_leg answer") { !h.group.isSendingControlForTesting }
+        #expect(!h.group.showsGroupLayout)
     }
 
     @Test func theOneToOneLayoutNamesALeftParticipantsWords() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         h.transport.speak(h.legB, "Atlas words before leaving.")
-        await h.settle()
         h.transport.floorFreed()
         h.transport.speak(h.legA, "Navi again.")
-        await h.settle()
         h.transport.floorFreed()
-        await h.settle()
         h.transport.leave(h.legB)
-        await h.settle()
         #expect(h.group.isGroup && !h.group.showsGroupLayout, "back to the 1:1 layout")
         let atlas = try #require(h.voice.lines.first { $0.text == "Atlas words before leaving." })
         #expect(atlas.speakerName == "Atlas")
@@ -955,17 +1097,14 @@ import Testing
 
     @Test func aGroupLeftWithOnlyThePrimaryHangsUpWithEndAll() async throws {
         let h = GroupHarness()
-        await h.live()
-        let consent = try #require(await h.reachConsent())
-        h.transport.holdAdd = true
-        let adding = Task { await h.group.addParticipant(consent: consent) }
-        await h.settle()
-        h.group.cancelSheet()
-        h.transport.releaseAdd()
-        await adding.value
-        await h.settle()
+        defer { h.shutdown() }
+        try await h.live()
+        let consent = try await h.reachConsent()
+        try await h.whileAdding(consent) {
+            h.group.cancelSheet()
+        }
         h.voice.end()
-        await h.settle()
+        try await waitForGroup("abandoned add end_all") { h.sent.last == .endAll }
         #expect(h.sent.last == .endAll)
         #expect(h.sent.filter { $0 == .endAll }.count == 1)
         #expect(!h.group.isGroup)
@@ -973,15 +1112,13 @@ import Testing
 
     @Test func theCallEndingWhileAddingEndsTheGroupTheAnswerMade() async throws {
         let h = GroupHarness()
-        await h.live()
-        let consent = try #require(await h.reachConsent())
-        h.transport.holdAdd = true
-        let adding = Task { await h.group.addParticipant(consent: consent) }
-        await h.settle()
-        h.voice.end()
-        h.transport.releaseAdd()
-        await adding.value
-        await h.settle()
+        defer { h.shutdown() }
+        try await h.live()
+        let consent = try await h.reachConsent()
+        try await h.whileAdding(consent) {
+            h.voice.end()
+        }
+        try await waitForGroup("late adopted answer end_all") { !h.sent.isEmpty }
         #expect(!h.group.isGroup)
         #expect(h.legPeer.closeCount == 1)
         #expect(h.sent == [.endAll], "adopted by the primary on a call that is over")
@@ -989,7 +1126,8 @@ import Testing
 
     @Test func aGapPushThatClosesALegsMicClosesItAtOnce() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         #expect(h.legPeer.microphoneEnabled)
         let snap = try #require(h.group.snapshot)
         let parts = snap.participants.map { p -> CompanionGroupParticipant in
@@ -997,6 +1135,7 @@ import Testing
             if !p.isPrimary { p.status = .paused; p.hearsMic = false }
             return p
         }
+        let pulls = h.transport.pulls
         h.transport.holdPulls = true
         let gap = CompanionGroupCallSnapshot(callID: snap.callID, seq: snap.seq + 3, state: .active, participants: parts,
                                              addressedID: snap.addressedID, audibleID: nil, transcript: [], transcriptDelta: true,
@@ -1004,16 +1143,16 @@ import Testing
         h.group.receive(gap, primaryHostID: "host-a", sessionID: snap.callID)
         #expect(!h.legPeer.microphoneEnabled, "synchronously, before any pull")
         #expect(h.primaryPeer.microphoneEnabled, "the primary still hears the mic")
-        await h.settle()
+        try await waitForGroup("bounded gap snapshot") { h.transport.pulls > pulls }
         #expect(!h.legPeer.microphoneEnabled, "a failed pull doesn't reopen it")
         h.voice.toggleMute(); h.voice.toggleMute()
-        await h.settle()
         #expect(!h.legPeer.microphoneEnabled, "re-routing still honours the newer push")
     }
 
     @Test func aGapPushThatSaysEndedReleasesTheAddedLegsAtOnce() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         let snap = try #require(h.group.snapshot)
         h.transport.holdPulls = true
         let gap = CompanionGroupCallSnapshot(callID: snap.callID, seq: snap.seq + 3, state: .ended, endReason: .stopped,
@@ -1027,20 +1166,21 @@ import Testing
 
     @Test func aStaleGroupClosesTheAddedMicAndRetriesThePullWithBackoff() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         #expect(h.legPeer.microphoneEnabled)
         h.transport.holdPulls = true
-        await h.advance(milliseconds: 10_500, step: 500)
+        try await h.advance(milliseconds: 10_500, step: 500)
         #expect(h.group.isDegraded)
         #expect(!h.legPeer.microphoneEnabled, "degraded: no mic to added legs")
         #expect(!h.legPeer.remoteAudioEnabled)
         let pulls = h.transport.pulls
-        await h.advance(milliseconds: 25_000, step: 500)
+        try await h.advance(milliseconds: 25_000, step: 500)
         let retries = h.transport.pulls - pulls
         #expect(retries >= 3, "retried")
         #expect(retries <= 6, "bounded: 1, 2, 4, then every 8 s")
         h.transport.holdPulls = false
-        await h.advance(milliseconds: 8_500, step: 500)
+        try await h.advance(milliseconds: 8_500, step: 500)
         #expect(!h.group.isDegraded)
         #expect(h.legPeer.microphoneEnabled, "a fresh snapshot restores the route")
     }
@@ -1060,7 +1200,8 @@ import Testing
 
         // And through the controller: a full snapshot with a repeated id.
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         let snap = try #require(h.group.snapshot)
         let full = CompanionGroupCallSnapshot(callID: snap.callID, seq: snap.seq + 1, state: .active, participants: snap.participants,
                                               addressedID: snap.addressedID, audibleID: snap.audibleID,
@@ -1072,139 +1213,146 @@ import Testing
 
     @Test func controlsGoInOrderEvenWhenAnAnswerIsSlow() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         h.transport.holdNextControl = true
         h.group.address(h.legB)
         h.group.setMuted(h.legA, muted: true)
-        await h.settle()
+        try await h.waitForHeldControl()
         #expect(h.sent == [.address(legID: h.legB)], "the second waits for the first's answer")
         h.transport.releaseControl()
-        await h.settle()
+        try await waitForGroup("ordered address and mute answers") { h.transport.controlsAnswered.count == 2 }
         #expect(h.transport.controlsAnswered == [.address(legID: h.legB), .mute(legID: h.legA)])
     }
 
     @Test func aRefusedControlResyncsFromAFullSnapshot() async throws {
         let h = GroupHarness()
-        await h.added()
-        await h.settle()
+        defer { h.shutdown() }
+        try await h.added()
         let pulls = h.transport.pulls
         h.transport.controlFailure = .notActive
         h.group.address(h.legB)
-        await h.settle()
+        try await waitForGroup("refused control resync") { h.transport.pulls > pulls }
         #expect(h.transport.pulls == pulls + 1)
     }
 
     @Test func anInterruptedTurnIsNeverReportedDrained() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         h.transport.speak(h.legB, "Atlas here.")
-        await h.settle()
         h.legPeer.level = 0.5
-        await h.advance(milliseconds: 200)
+        try await h.advance(milliseconds: 200)
         h.transport.holdNextControl = true
         h.group.interrupt()
-        await h.settle()
+        try await h.waitForHeldControl()
         // The primary hasn't taken the interrupt yet: its keepalive still names Atlas audible.
         h.transport.keepalive()
-        await h.settle()
         h.legPeer.level = 0.5
-        await h.advance(milliseconds: 200)
+        try await h.advance(milliseconds: 200)
         h.legPeer.level = 0
-        await h.advance(milliseconds: 1_500)
+        try await h.advance(milliseconds: 1_500)
         #expect(!h.sent.contains(.drained(legID: h.legB)))
         h.transport.releaseControl()
-        await h.settle()
+        try await waitForGroup("interrupt after keepalive") { !h.group.isSendingControlForTesting }
         #expect(!h.sent.contains(.drained(legID: h.legB)))
     }
 
     @Test func aHungControlNeverBlocksEndAll() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         h.transport.holdNextControl = true   // never answered
         h.group.address(h.legB)
-        await h.settle()
+        try await h.waitForHeldControl()
+        h.group.setMuted(h.legA, muted: true)
+        try await h.parkClock("held address timeout armed")
         h.group.endAll()
-        await h.settle()
-        #expect(h.sent.contains(.endAll))
+        try await waitForGroup("end_all cancels held address and its timer") {
+            h.sent.contains(.endAll) && h.transport.heldCount(.control) == 0 && h.clock.sleeperCount == 0
+        }
+        h.transport.releaseControl()
+        #expect(h.sent == [.address(legID: h.legB), .endAll], "the queued mute was discarded")
+        #expect(h.transport.controlsAnswered == [.endAll])
     }
 
     @Test func anUnansweredControlTimesOutResyncsAndTheQueueMovesOn() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         h.transport.holdNextControl = true
         h.group.address(h.legB)
         h.group.setMuted(h.legA, muted: true)
-        await h.settle()
+        try await h.waitForHeldControl()
         #expect(h.sent == [.address(legID: h.legB)])
         let pulls = h.transport.pulls
-        await h.advance(milliseconds: 10_500, step: 500)
+        try await h.advance(milliseconds: 10_500, step: 500)
         #expect(h.sent == [.address(legID: h.legB), .mute(legID: h.legA)], "the next control goes after the timeout")
+        try await waitForGroup("timed out address cancelled") { h.transport.heldCount(.control) == 0 }
+        #expect(h.transport.controlsAnswered == [.mute(legID: h.legA)])
         #expect(h.transport.pulls > pulls, "resynced")
     }
 
     @Test func theNextCallsControlsDontWaitOnTheLastCallsStuckOne() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         h.transport.holdNextControl = true
         h.group.address(h.legB)
-        await h.settle()
+        try await h.waitForHeldControl()
         h.group.endAll()
-        await h.settle()
+        try await waitForGroup("previous end_all") { h.sent.contains(.endAll) }
         // A new call, a new group: its controls go at once.
-        await h.voice.start(hostID: "host-a", hostName: "Studio Mac", targetName: "Navi")
-        await h.settle()
-        let consent = try #require(await h.reachConsent())
-        await h.group.addParticipant(consent: consent)
-        await h.settle()
+        try await h.live()
+        let consent = try await h.reachConsent()
+        try await h.group.confirmTestAdd(consent)
+        try await waitForGroup("next call snapshot") { h.group.snapshot != nil }
         let newB = try #require(h.group.participants.first { !$0.isPrimary }?.id)
         h.transport.join(newB)
-        await h.settle()
         let before = h.sent.count
         h.group.setMuted(newB, muted: true)
-        await h.settle()
+        try await waitForGroup("next call mute") { h.sent.count > before }
         #expect(h.sent.count == before + 1 && h.sent.last == .mute(legID: newB))
         h.transport.releaseControl()
     }
 
     @Test func aLaterTurnOfAnInterruptedLegStillDrains() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         h.transport.speak(h.legB, "Atlas here.")
-        await h.settle()
         h.group.interrupt()
-        await h.settle()
+        try await waitForGroup("interrupt frees floor") { h.group.snapshot?.audibleID == nil }
         #expect(h.group.snapshot?.audibleID == nil)
         h.transport.speak(h.legB, "Next turn.")
-        await h.settle()
         h.legPeer.level = 0.5
-        await h.advance(milliseconds: 200)
+        try await h.advance(milliseconds: 200)
         h.legPeer.level = 0
-        await h.advance(milliseconds: 1_000)
+        try await h.advance(milliseconds: 1_000)
         #expect(h.sent.filter { $0 == .drained(legID: h.legB) }.count == 1)
     }
 
     @Test func aNewTurnOfTheSameLegDrainsEvenIfTheFreeFloorWasNeverSeen() async throws {
         let h = GroupHarness()
-        await h.added()
+        defer { h.shutdown() }
+        try await h.added()
         h.transport.speak(h.legB, "Atlas here.")
-        await h.settle()
         h.transport.holdNextControl = true   // the primary hasn't taken the interrupt: Atlas stays audible
         h.group.interrupt()
-        await h.settle()
+        try await h.waitForHeldControl()
         h.legPeer.level = 0.5
-        await h.advance(milliseconds: 200)
+        try await h.advance(milliseconds: 200)
         h.legPeer.level = 0
-        await h.advance(milliseconds: 1_000)
+        try await h.advance(milliseconds: 1_000)
         #expect(!h.sent.contains(.drained(legID: h.legB)), "the interrupted turn never drains")
         // A new reply from Atlas (the free floor in between was coalesced away): a new turn.
         h.transport.speak(h.legB, "Second reply.")
-        await h.settle()
         h.legPeer.level = 0.5
-        await h.advance(milliseconds: 200)
+        try await h.advance(milliseconds: 200)
         h.legPeer.level = 0
-        await h.advance(milliseconds: 1_000)
+        try await h.advance(milliseconds: 1_000)
         h.transport.releaseControl()          // drained queues behind the interrupt, in order
-        await h.settle()
+        try await waitForGroup("drained after interrupt") { !h.group.isSendingControlForTesting }
         #expect(h.sent.filter { $0 == .drained(legID: h.legB) }.count == 1)
         let interruptAt = try #require(h.sent.firstIndex(of: .interrupt))
         let drainedAt = try #require(h.sent.firstIndex(of: .drained(legID: h.legB)))
@@ -1213,15 +1361,16 @@ import Testing
 
     @Test func addsHintSaysWhyItIsDimmed() async throws {
         let h = GroupHarness()
-        await h.live()
+        defer { h.shutdown() }
+        try await h.live()
         #expect(h.group.addUnavailableReason == nil)
-        await h.group.beginAdd()
+        try await h.group.beginTestAdd()
         #expect(h.group.addUnavailableReason == "Adding is already in progress.")
         h.group.cancelSheet()
-        await h.group.addParticipant(consent: try #require(await h.reachConsent()))
-        await h.settle()
+        let consent = try await h.reachConsent()
+        try await h.group.confirmTestAdd(consent)
+        try await waitForGroup("added participant snapshot") { h.group.snapshot != nil }
         h.transport.join(h.legB)
-        await h.settle()
         #expect(h.group.addUnavailableReason == "The call already has 2 Dispatchers.")
     }
 
