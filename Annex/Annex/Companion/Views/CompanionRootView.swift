@@ -866,13 +866,8 @@ struct CompanionHomeView: View {
     @State private var heldSort: CompanionProjectSort = .recent
     @State private var holdGeneration: UInt64 = 0
     @StateObject private var renderSession = CompanionHomeRenderSession()
-    // Lazy List closures can retain earlier Home value copies. All copies consult the same
-    // non-observable session so none can fall back to live Store reads during a push.
     fileprivate var display: CompanionHomeRenderSnapshot? { renderSession.snapshot }
     private var frozenInputs: CompanionHomeRenderSnapshot? { display }
-    private var frozenActions: CompanionHomeFrozenActions? { renderSession.actions }
-    /// Set on the value copy handed to Content. The owner alone may use live fallbacks.
-    var contentValues: CompanionHomeContentValues? = nil
     @State private var arrangingEntries: [CompanionProjectEntry] = []
     @Environment(\.companionPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -884,27 +879,11 @@ struct CompanionHomeView: View {
     @Environment(\.companionOpenReview) private var openReview
     @Environment(\.scenePhase) private var scenePhase
 
-    private var renderHosts: [CompanionHost] { display?.hosts ?? contentValues?.hosts ?? store.hosts }
-    private var renderCatalog: CompanionProjectCatalog { display?.catalog ?? contentValues?.catalog ?? store.projectCatalog }
-    private func renderFinished(_ target: CompanionProjectTarget) -> [CompanionFinishedRun] {
-        if let display { return display.finished[target] ?? [] }
-        if let contentValues { return contentValues.finished[target] ?? [] }
-        return store.finished(in: target)
-    }
+    private var renderHosts: [CompanionHost] { display?.hosts ?? store.hosts }
+    private var renderCatalog: CompanionProjectCatalog { display?.catalog ?? store.projectCatalog }
     private func renderState(_ target: CompanionProjectTarget) -> CompanionProjectState? {
         if let display { return display.states[target]?.state }
-        if let contentValues { return contentValues.states[target]?.state }
         return store.sharedProjectState(target)
-    }
-    private func renderLinked(_ entry: CompanionProjectEntry) -> CompanionProjectState? {
-        if let display { return display.linkedStates[entry.orderKey]?.state }
-        if let contentValues { return contentValues.linkedStates[entry.orderKey]?.state }
-        return store.linkedProjectState(entry)
-    }
-    private func renderHasAgent(_ target: CompanionTarget) -> Bool {
-        if let display { return display.agents.contains(target) }
-        if let contentValues { return contentValues.hosts.contains { $0.allAgents.contains { $0.id == target } } }
-        return store.agent(for: target) != nil
     }
 
     private var scope: CompanionHomeScope {
@@ -914,23 +893,16 @@ struct CompanionHomeView: View {
         return .init(hosts: renderHosts, selectedHostID: desktopSelection.hostID)
     }
     private var scopedHosts: [CompanionHost] { scope.hosts }
-    private var scopedAttention: [CompanionAttentionItem] {
-        #if DEBUG
-        CompanionHomeBuildProbe.record?(.attention)
-        #endif
-        return (display?.attention ?? contentValues?.attention ?? store.homeAttentionItems()).filter { scope.contains($0.agent.id) }
-    }
-    private var multipleHosts: Bool { scope.showsHostTags }
     /// Agents of a desktop that was never reached drop out of the list. One seen before keeps its place with its cached
     /// catalog, labelled offline, so projects don't vanish when a long reconnect settles.
-    private func isListed(_ host: CompanionHost) -> Bool {
+    fileprivate static func isListed(_ host: CompanionHost) -> Bool {
         switch host.connection {
-        case .offline: Self.keepsOfflineCatalog(host)
+        case .offline: keepsOfflineCatalog(host)
         case .failed: false
         default: true
         }
     }
-    private static func keepsOfflineCatalog(_ host: CompanionHost) -> Bool {
+    fileprivate static func keepsOfflineCatalog(_ host: CompanionHost) -> Bool {
         host.connection == .offline && host.lastSeen != nil && host.hasLoadedCatalog
     }
 
@@ -939,23 +911,45 @@ struct CompanionHomeView: View {
         let _ = CompanionHomeBuildProbe.record?(.owner)
         #endif
         // Freeze synchronously before constructing any pushed List content; no onChange gap.
-        let _ = renderSession.prepare(visible: isVisible, pushed: isPushed) {
-            let snapshot = makeFrozenInputs()
-            let live = CompanionHomeFrozenActions(settings: agentSettings, wake: agentWake, terminal: terminal,
-                                                  openAgent: openAgent, openReview: openReview)
-            return (snapshot, live.capturingDisplay(snapshot, store: store))
+        let _ = renderSession.prepare(visible: isVisible, pushed: isPushed, store: store, preferences: preferences) {
+            makeFrozenBox()
         }
         // A concrete owner keeps pending Home sheets alive across content removal.
         VStack(spacing: 0) {
             if isVisible {
-                visibleContent
+                let box = renderSession.boxForCurrentPass(store: store, preferences: preferences) {
+                    makeLiveBox()
+                }
+                let renderedScope = box.desktopSelectionValue
+                let renderedSort = box.projectSort
+                let renderedGeneration = holdGeneration
+                CompanionHomeContent(box: box)
                     // Environment readers belong ABOVE the equality boundary. They cannot leave
                     // live Store dependencies registered on the frozen content or its rows.
-                    .modifier(CompanionHomeRowInputs(store: store, snapshot: isPushed ? frozenInputs : nil,
-                        impliedHostID: isPushed ? frozenInputs?.rowContext.impliedHostID : scope.impliedHostID,
-                        actions: isPushed ? frozenActions : nil))
-                    .tint(Color((isPushed ? frozenInputs?.palette : nil)?.tint ?? palette.tint))
-                    .foregroundStyle(Color((isPushed ? frozenInputs?.palette : nil)?.label ?? palette.label))
+                    .modifier(CompanionHomeFrozenInputs(box: box))
+                    .tint(Color(box.palette.tint))
+                    .foregroundStyle(Color(box.palette.label))
+                    .onChange(of: box.layoutHold, initial: true) { _, current in
+                        if !isPushed && scenePhase == .active && preferences.projectSort == .recent {
+                            setHold(current, scope: renderedScope, sort: renderedSort, generation: renderedGeneration)
+                        }
+                    }
+                    .onChange(of: !isPushed && scenePhase == .active && hold == nil, initial: true) { _, needsSnapshot in
+                        if needsSnapshot && preferences.projectSort == .recent {
+                            setHold(box.layoutHold, scope: renderedScope, sort: renderedSort, generation: renderedGeneration)
+                        }
+                    }
+                    .onAppear {
+                        observeConnectedHosts(box.renderHosts)
+                        expandedOfflineHosts.formIntersection(Set(box.renderHosts.map(\.id)))
+                        #if DEBUG
+                        CompanionHomeBuildProbe.state?($desktopSelection)
+                        #endif
+                    }
+                    .onChange(of: box.renderHosts) { _, hosts in
+                        observeConnectedHosts(hosts)
+                        expandedOfflineHosts.formIntersection(Set(hosts.map(\.id)))
+                    }
             }
             else { Color.clear }
         }
@@ -987,11 +981,170 @@ struct CompanionHomeView: View {
         .modifier(CompanionProjectActionSheets(store: store, flow: $projectActions, screen: .home))
     }
 
-    private var visibleContent: some View {
+    private func makeFrozenBox() -> CompanionHomeRenderBox {
+        let snapshot = makeFrozenInputs()
+        let live = CompanionHomeFrozenActions(settings: agentSettings, wake: agentWake, terminal: terminal,
+                                              openAgent: openAgent, openReview: openReview)
+        let frozenActions = live.capturingDisplay(snapshot, store: store)
+        let values = CompanionHomeContentValues(snapshot: snapshot)
+        let layoutHold = snapshot.layout.hold
+        return CompanionHomeRenderBox(
+            store: store,
+            preferences: preferences,
+            isPreview: isPreview,
+            isFrozen: true,
+            snapshot: snapshot,
+            values: values,
+            layout: snapshot.layout,
+            layoutHold: layoutHold,
+            desktopSelectionValue: desktopSelection,
+            rowContext: snapshot.rowContext,
+            palette: snapshot.palette,
+            dynamicTypeSize: dynamicTypeSize,
+            reduceMotion: reduceMotion,
+            projectSort: preferences.projectSort,
+            idleExpanded: preferences.idleExpanded,
+            expandedOfflineHosts: expandedOfflineHosts,
+            observedConnectedAt: observedConnectedAt,
+            finishedActionError: finishedActionError,
+            frozenActions: frozenActions,
+            liveTerminal: nil,
+            contentActions: makeContentActions(layoutHold: layoutHold)
+        )
+    }
+
+    private func makeLiveBox() -> CompanionHomeRenderBox {
         let currentLayout = layout
-        var contentHome = self
-        contentHome.contentValues = makeContentValues(layout: currentLayout)
-        return CompanionHomeContent(home: contentHome, layout: currentLayout).equatable()
+        let layoutHold = currentLayout.hold
+        let values = makeContentValues(layout: currentLayout)
+        let currentScope = CompanionHomeScope(hosts: values.hosts, selectedHostID: desktopSelection.hostID)
+        let rowContext = CompanionAgentRowContext(
+            hostNames: Dictionary(values.hosts.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first }),
+            impliedHostID: currentScope.impliedHostID,
+            projectAccessDefaults: store.projectAccessDefaults,
+            agentAccessDefaults: store.agentAccessDefaults
+        )
+        return CompanionHomeRenderBox(
+            store: store,
+            preferences: preferences,
+            isPreview: isPreview,
+            isFrozen: false,
+            snapshot: nil,
+            values: values,
+            layout: currentLayout,
+            layoutHold: layoutHold,
+            desktopSelectionValue: desktopSelection,
+            rowContext: rowContext,
+            palette: palette,
+            dynamicTypeSize: dynamicTypeSize,
+            reduceMotion: reduceMotion,
+            projectSort: preferences.projectSort,
+            idleExpanded: preferences.idleExpanded,
+            expandedOfflineHosts: expandedOfflineHosts,
+            observedConnectedAt: observedConnectedAt,
+            finishedActionError: finishedActionError,
+            frozenActions: nil,
+            liveTerminal: terminal,
+            contentActions: makeContentActions(layoutHold: layoutHold)
+        )
+    }
+
+    private func makeContentActions(layoutHold: CompanionListHold) -> CompanionHomeContentActions {
+        // Capture only independent @State bindings and local values — never `self` — so the
+        // frozen box held by `renderSession` cannot form a retain cycle back to `renderSession`.
+        let store = self.store
+        let preferences = self.preferences
+        let onPair = self.onPair
+        let onNewAgent = self.onNewAgent
+        let onInteraction = self.onInteraction
+        let reduceMotion = self.reduceMotion
+        let terminal = self.terminal
+        let desktopSelectionBinding = $desktopSelection
+        let expandedOfflineHostsBinding = $expandedOfflineHosts
+        let finishedActionErrorBinding = $finishedActionError
+        let arrangingBinding = $arranging
+        let arrangingEntriesBinding = $arrangingEntries
+        let infoProjectBinding = $infoProject
+        let projectActionsBinding = $projectActions
+        let holdBinding = $hold
+        let heldScopeBinding = $heldScope
+        let heldSortBinding = $heldSort
+        let holdGenerationBinding = $holdGeneration
+        let renderedScope = desktopSelection
+        let renderedSort = preferences.projectSort
+        let renderedGeneration = holdGeneration
+        var actions = CompanionHomeContentActions(
+            desktopSelection: desktopSelectionBinding,
+            onPair: onPair,
+            onNewAgent: onNewAgent,
+            onInteraction: onInteraction,
+            onToggleOfflineHost: { hostID in
+                withAnimation(reduceMotion ? nil : .snappy) {
+                    if expandedOfflineHostsBinding.wrappedValue.contains(hostID) {
+                        expandedOfflineHostsBinding.wrappedValue.remove(hostID)
+                    } else {
+                        expandedOfflineHostsBinding.wrappedValue.insert(hostID)
+                    }
+                }
+            },
+            onDismissFinished: { run in
+                finishedActionErrorBinding.wrappedValue = nil
+                Task {
+                    await store.dismissFinished(run.target)
+                    finishedActionErrorBinding.wrappedValue = store.notices[.finished]
+                }
+            },
+            onClearFinished: { targets in
+                finishedActionErrorBinding.wrappedValue = nil
+                Task {
+                    var firstError: String?
+                    for target in targets {
+                        await store.clearFinished(in: target)
+                        if firstError == nil { firstError = store.notices[.finished] }
+                    }
+                    finishedActionErrorBinding.wrappedValue = firstError
+                }
+            },
+            onArrangeProjects: {
+                arrangingEntriesBinding.wrappedValue = Self.orderedProjects(
+                    store: store,
+                    preferences: preferences,
+                    desktopSelection: desktopSelectionBinding.wrappedValue
+                )
+                arrangingBinding.wrappedValue = true
+            },
+            onShowProjectInfo: { target in
+                infoProjectBinding.wrappedValue = target
+            },
+            onProjectAction: { action, entry in
+                projectActionsBinding.wrappedValue.begin(
+                    action,
+                    entry: entry,
+                    selection: desktopSelectionBinding.wrappedValue,
+                    store: store,
+                    terminal: terminal
+                )
+            },
+            onScrollPhaseChange: { phase in
+                if phase == .interacting { onInteraction() }
+                if preferences.projectSort != .recent {
+                    if phase == .idle {
+                        withAnimation(reduceMotion ? nil : .snappy) { holdBinding.wrappedValue = nil }
+                    } else if holdBinding.wrappedValue == nil {
+                        guard renderedGeneration == holdGenerationBinding.wrappedValue,
+                              renderedScope == desktopSelectionBinding.wrappedValue,
+                              renderedSort == preferences.projectSort else { return }
+                        heldScopeBinding.wrappedValue = renderedScope
+                        heldSortBinding.wrappedValue = renderedSort
+                        if holdBinding.wrappedValue != layoutHold { holdBinding.wrappedValue = layoutHold }
+                    }
+                }
+            }
+        )
+        #if DEBUG
+        actions.hostedProjectMenu = self.hostedProjectMenu
+        #endif
+        return actions
     }
 
     @ToolbarContentBuilder private var homeToolbar: some ToolbarContent {
@@ -1013,120 +1166,9 @@ struct CompanionHomeView: View {
         }
     }
 
-    // Evaluate the live projection in the owner, not under the content observation scope.
-    // A pushed content body must not retain the live conversation-activity subscription.
-    fileprivate func content(_ layout: CompanionHomeLayout) -> some View {
-        let renderedScope = desktopSelection, renderedSort = preferences.projectSort
-        let renderedGeneration = holdGeneration
-        #if DEBUG
-        let _ = CompanionHomeBuildProbe.record?(.content)
-        let _ = CompanionHomeBuildProbe.renderedSort?(renderedSort)
-        let _ = CompanionHomeBuildProbe.projection?(layout)
-        let _ = CompanionHomeBuildProbe.frozen?(display != nil)
-        let _ = CompanionHomeBuildProbe.frame?(display != nil, CompanionConnectionNotice(hosts: presentationHosts).title)
-        #endif
-        return List {
-            if !renderHosts.isEmpty {
-                summary
-
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-                    .accessibilityIdentifier("home-summary")
-                    .accessibilityAddTraits(.isHeader)
-            }
-            // Keep the scope owner mounted when the visible chip row disappears;
-            // removing a selected desktop must restore All before filtering Home.
-            CompanionDesktopChips(hosts: renderHosts, selection: $desktopSelection, onSelect: onInteraction)
-
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-            if isPreview { CompanionPreviewLabel().listRowBackground(Color.clear) }
-            if renderHosts.isEmpty {
-                ContentUnavailableView {
-                    Label("Pair a computer", systemImage: "laptopcomputer")
-                } description: {
-                    Text("Open Clubhouse on your computer, then go to Settings → Annex to pair this device.")
-                } actions: {
-                    Button("Pair a computer", action: onPair).buttonStyle(.glassProminent).companionProminentLabel().controlSize(.large)
-                }
-                .listRowBackground(Color.clear)
-            } else {
-                // Notices get their own section and the card ground, so they're a rounded card like their
-                // neighbours. Sharing the summary/chip rows' section made them middle rows with square corners.
-                let linkErrorHosts = scopedHosts.filter { $0.canControl && $0.projectLinksError != nil }
-                let updateHosts = scopedHosts.filter(\.hasAppUpdateAffordance)
-                if !linkErrorHosts.isEmpty || !updateHosts.isEmpty {
-                    Section {
-                        ForEach(linkErrorHosts) { host in
-                            Label(host.projectLinksError ?? "", systemImage: "exclamationmark.triangle")
-                                .foregroundStyle(Color(palette.warning))
-                                .listRowBackground(CompanionCardBackground())
-                        }
-                        ForEach(updateHosts) { host in
-                            CompanionAppUpdateLink(store: store, host: presentationHost(host))
-                                .listRowBackground(CompanionCardBackground())
-                        }
-                    }
-                }
-                if CompanionConnectionNotice(hosts: scopedHosts).isVisible {
-                    CompanionDesktopConnectionBanner(store: store, identifierPrefix: "home", presentationHosts: presentationHosts, capturedHosts: display?.hosts ?? contentValues?.hosts)
-                        .listRowBackground(Color.clear)
-                        .listRowInsets(EdgeInsets())
-                }
-                needsYou
-                dispatchers
-                projects(layout)
-                if let error = finishedActionError ?? (display != nil ? display?.finishedError : contentValues?.finishedError) {
-                    CompanionNoticeLabel(error, style: .warning)
-                        .accessibilityIdentifier("home-finished-error")
-                }
-            }
-        }
-        .companionListStyle()
-        .companionTelemetryScreen(.home)
-        #if DEBUG
-        .environment(\.companionHomeBuildCounting, true)
-        #endif
-        .onChange(of: layout.hold, initial: true) { _, current in
-            if !isPushed && scenePhase == .active && preferences.projectSort == .recent { setHold(current, scope: renderedScope, sort: renderedSort, generation: renderedGeneration) }
-        }
-        .onChange(of: !isPushed && scenePhase == .active && hold == nil, initial: true) { _, needsSnapshot in
-            if needsSnapshot && preferences.projectSort == .recent { setHold(layout.hold, scope: renderedScope, sort: renderedSort, generation: renderedGeneration) }
-        }
-        .onAppear {
-            observeConnectedHosts(renderHosts)
-            expandedOfflineHosts.formIntersection(Set(renderHosts.map(\.id)))
-        }
-        .onAppear {
-            #if DEBUG
-            CompanionHomeBuildProbe.state?($desktopSelection)
-            #endif
-        }
-        .onChange(of: renderHosts) { _, hosts in
-            observeConnectedHosts(hosts)
-            expandedOfflineHosts.formIntersection(Set(hosts.map(\.id)))
-        }
-        .onScrollPhaseChange { _, phase in
-            if phase == .interacting { onInteraction() }
-            if preferences.projectSort != .recent {
-                if phase == .idle { withAnimation(reduceMotion ? nil : .snappy) { hold = nil } }
-                else if hold == nil { setHold(layout.hold, scope: renderedScope, sort: renderedSort, generation: renderedGeneration) }
-            }
-        }
-        .animation(reduceMotion ? nil : .snappy, value: layout.hold)
-    }
-
     private func renderCanWake(_ member: CompanionProjectMember) -> Bool {
         if let display { return display.wakeProjects.contains(member.id) }
         return CompanionProjectMachineAction.wake.isAvailable(member, store: store, terminal: terminal)
-    }
-
-    private func renderTerminal(_ target: CompanionTerminalScope) -> CompanionTerminalAvailability {
-        if let display { return display.terminal[target] ?? .hidden }
-        return terminal?.availability(target) ?? .hidden
     }
 
     /// Build once in the owner. Deferred List/ForEach closures never establish live
@@ -1189,12 +1231,12 @@ struct CompanionHomeView: View {
         }
         var rowAgents: [CompanionTarget: CompanionAgent] = [:]
         for group in shown {
-            let key = "quiet:" + quietKey(group)
+            let key = "quiet:" + Self.quietKey(group)
             let rows = group.tree.active + (preferences.expandedFolds.contains(key) ? group.tree.sleeping + group.tree.finishedQuick : [])
             for row in group.tree.visible(rows, collapsed: preferences.collapsedAgents(in: rows)) { rowAgents[row.id] = row.agent }
         }
         for item in attention { rowAgents[item.agent.id] = item.agent }
-        for host in scoped.hosts where isListed(host) && host.dispatcher?.isVisible == true {
+        for host in scoped.hosts where Self.isListed(host) && host.dispatcher?.isVisible == true {
             if let agent = host.dispatcherAgent { rowAgents[agent.id] = agent }
         }
         var settings: Set<CompanionTarget> = []
@@ -1226,18 +1268,122 @@ struct CompanionHomeView: View {
         if hold != next { hold = next }
     }
 
-    private func linkedQuiet(_ entry: CompanionProjectEntry) -> CompanionHomeLinkedRows {
-        #if DEBUG
-        CompanionHomeBuildProbe.record?(.quiet)
-        #endif
-        return .init(entry: entry, finished: renderFinished)
-    }
-
-    private func quietKey(_ group: CompanionProjectGroup) -> String {
+    private static func quietKey(_ group: CompanionProjectGroup) -> String {
         group.entry.isLinked ? group.entry.orderKey : "\(group.entry.host.id)-\(group.entry.project.id)"
     }
 
-    /// If the former row disappeared or moved into a closed fold, restoration explicitly falls back to the top.
+    private var listedEntries: [CompanionProjectEntry] { scope.projects(renderCatalog.entries).filter { scope.selectedHostID != nil || $0.members.contains { Self.isListed($0.host) } } }
+
+    private static func orderedProjects(store: CompanionStore, preferences: CompanionPreferences,
+                                        desktopSelection: CompanionDesktopSelection) -> [CompanionProjectEntry] {
+        let hosts = store.hosts
+        let scope = CompanionHomeScope(hosts: hosts, selectedHostID: desktopSelection.hostID)
+        let listed = scope.projects(store.projectCatalog.entries).filter {
+            scope.selectedHostID != nil || $0.members.contains { isListed($0.host) }
+        }
+        func activity(_ target: CompanionProjectTarget) -> Date? {
+            let marked = store.sharedProjectState(target)?.lastActivity
+            let agents = hosts.first { $0.id == target.hostID }?.projects.first { $0.id == target.projectID }?.agents ?? []
+            return ([marked] + agents.flatMap { [$0.lastActivity, $0.turnStartedAt] })
+                .compactMap { $0 }.filter { $0.timeIntervalSinceReferenceDate.isFinite }.max()
+        }
+        return preferences.projectSort == .recent
+            ? CompanionHomeProjectActivity.ordered(listed, recordedProjectActivity: activity)
+            : CompanionProjectOrdering.ordered(listed, sort: preferences.projectSort,
+                                               customOrder: preferences.projectOrder, lastActivity: activity)
+    }
+
+    /// Recorded catalog and turn activity, plus the project's own from its desktop.
+    private func projectActivity(_ target: CompanionProjectTarget) -> Date? {
+        if let display { return display.projectActivity[target] }
+        let marked = renderState(target)?.lastActivity
+        let agents = renderHosts.first { $0.id == target.hostID }?.projects.first { $0.id == target.projectID }?.agents ?? []
+        // Recorded catalog/turn times are stable between reports; per-tool chat timestamps churn.
+        return ([marked] + agents.flatMap { [$0.lastActivity, $0.turnStartedAt] })
+            .compactMap { $0 }.filter { $0.timeIntervalSinceReferenceDate.isFinite }.max()
+    }
+
+    private var layout: CompanionHomeLayout {
+        if let display { return display.layout }
+        #if DEBUG
+        CompanionHomeBuildProbe.record?(.layout)
+        #endif
+        return CompanionHomeLayout.build(listedEntries, sort: preferences.projectSort, customOrder: preferences.projectOrder,
+                                  hold: heldScope == desktopSelection && heldSort == preferences.projectSort ? hold : nil, shared: renderState,
+                                  projectActivity: projectActivity, agentActivity: store.lastActivity(of:))
+    }
+
+    private func observeConnectedHosts(_ hosts: [CompanionHost]) {
+        let present = Set(hosts.map(\.id))
+        observedConnectedAt = observedConnectedAt.filter { present.contains($0.key) }
+        for host in hosts where host.connection.canOperate { observedConnectedAt[host.id] = now() }
+    }
+}
+
+/// On a push install one pointer-identical `CompanionHomeRenderBox` held by `renderSession`.
+/// Because `box` is the only stored input (and no `@Environment`/`@Bindable`/`@State` is read here),
+/// SwiftUI's bitwise identity check skips `body` across ancestor updates without relying on `.equatable()`.
+private struct CompanionHomeContent: View {
+    let box: CompanionHomeRenderBox
+
+    private var store: CompanionStore { box.store }
+    private var preferences: CompanionPreferences { box.preferences }
+    private var display: CompanionHomeRenderSnapshot? { box.snapshot }
+    private var values: CompanionHomeContentValues { box.values }
+    private var layout: CompanionHomeLayout { box.layout }
+    private var palette: CompanionPalette { box.palette }
+    private var dynamicTypeSize: DynamicTypeSize { box.dynamicTypeSize }
+    private var reduceMotion: Bool { box.reduceMotion }
+    private var renderHosts: [CompanionHost] { box.renderHosts }
+    private var renderCatalog: CompanionProjectCatalog { display?.catalog ?? values.catalog }
+
+    private func renderFinished(_ target: CompanionProjectTarget) -> [CompanionFinishedRun] {
+        if let display { return display.finished[target] ?? [] }
+        return values.finished[target] ?? []
+    }
+
+    private func renderState(_ target: CompanionProjectTarget) -> CompanionProjectState? {
+        if let display { return display.states[target]?.state }
+        return values.states[target]?.state
+    }
+
+    private func renderLinked(_ entry: CompanionProjectEntry) -> CompanionProjectState? {
+        if let display { return display.linkedStates[entry.orderKey]?.state }
+        return values.linkedStates[entry.orderKey]?.state
+    }
+
+    private func renderHasAgent(_ target: CompanionTarget) -> Bool {
+        if let display { return display.agents.contains(target) }
+        return values.hosts.contains { $0.allAgents.contains { $0.id == target } }
+    }
+
+    private func renderCanWake(_ member: CompanionProjectMember) -> Bool {
+        if let display { return display.wakeProjects.contains(member.id) }
+        return CompanionProjectMachineAction.wake.isAvailable(member, store: store, terminal: box.liveTerminal)
+    }
+
+    private func renderTerminal(_ target: CompanionTerminalScope) -> CompanionTerminalAvailability {
+        if let display { return display.terminal[target] ?? .hidden }
+        return box.liveTerminal?.availability(target) ?? .hidden
+    }
+
+    private var scope: CompanionHomeScope {
+        #if DEBUG
+        CompanionHomeBuildProbe.record?(.scope)
+        #endif
+        return .init(hosts: renderHosts, selectedHostID: box.desktopSelectionValue.hostID)
+    }
+
+    private var scopedHosts: [CompanionHost] { scope.hosts }
+
+    private var scopedAttention: [CompanionAttentionItem] {
+        #if DEBUG
+        CompanionHomeBuildProbe.record?(.attention)
+        #endif
+        return (display?.attention ?? values.attention).filter { scope.contains($0.agent.id) }
+    }
+
+    private var multipleHosts: Bool { scope.showsHostTags }
     private var presentationHosts: [CompanionHost] { scopedHosts.map(presentationHost) }
 
     private func presentationHost(_ host: CompanionHost) -> CompanionHost {
@@ -1249,6 +1395,90 @@ struct CompanionHomeView: View {
 
     private func machineLabel(_ entry: CompanionProjectEntry, _ member: CompanionProjectMember) -> String {
         renderHosts.count == 1 ? member.project.name : entry.label(for: member)
+    }
+
+    private func linkedQuiet(_ entry: CompanionProjectEntry) -> CompanionHomeLinkedRows {
+        #if DEBUG
+        CompanionHomeBuildProbe.record?(.quiet)
+        #endif
+        return .init(entry: entry, finished: renderFinished)
+    }
+
+    var body: some View {
+        #if DEBUG
+        let _ = CompanionHomeBuildProbe.record?(.content)
+        let _ = CompanionHomeBuildProbe.renderedSort?(box.projectSort)
+        let _ = CompanionHomeBuildProbe.projection?(layout)
+        let _ = CompanionHomeBuildProbe.frozen?(box.isFrozen)
+        let _ = CompanionHomeBuildProbe.frame?(box.isFrozen, CompanionConnectionNotice(hosts: presentationHosts).title)
+        #endif
+        return List {
+            if !renderHosts.isEmpty {
+                summary
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .accessibilityIdentifier("home-summary")
+                    .accessibilityAddTraits(.isHeader)
+            }
+            // Keep the scope owner mounted when the visible chip row disappears;
+            // removing a selected desktop must restore All before filtering Home.
+            CompanionDesktopChips(hosts: renderHosts, selection: box.contentActions.desktopSelection, onSelect: box.contentActions.onInteraction)
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+            if box.isPreview { CompanionPreviewLabel().listRowBackground(Color.clear) }
+            if renderHosts.isEmpty {
+                ContentUnavailableView {
+                    Label("Pair a computer", systemImage: "laptopcomputer")
+                } description: {
+                    Text("Open Clubhouse on your computer, then go to Settings → Annex to pair this device.")
+                } actions: {
+                    Button("Pair a computer", action: box.contentActions.onPair).buttonStyle(.glassProminent).companionProminentLabel().controlSize(.large)
+                }
+                .listRowBackground(Color.clear)
+            } else {
+                // Notices get their own section and the card ground, so they're a rounded card like their
+                // neighbours. Sharing the summary/chip rows' section made them middle rows with square corners.
+                let linkErrorHosts = scopedHosts.filter { $0.canControl && $0.projectLinksError != nil }
+                let updateHosts = scopedHosts.filter(\.hasAppUpdateAffordance)
+                if !linkErrorHosts.isEmpty || !updateHosts.isEmpty {
+                    Section {
+                        ForEach(linkErrorHosts) { host in
+                            Label(host.projectLinksError ?? "", systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(Color(palette.warning))
+                                .listRowBackground(CompanionCardBackground())
+                        }
+                        ForEach(updateHosts) { host in
+                            CompanionAppUpdateLink(store: store, host: presentationHost(host))
+                                .listRowBackground(CompanionCardBackground())
+                        }
+                    }
+                }
+                if CompanionConnectionNotice(hosts: scopedHosts).isVisible {
+                    CompanionDesktopConnectionBanner(store: store, identifierPrefix: "home", presentationHosts: presentationHosts, capturedHosts: renderHosts)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets())
+                }
+                needsYou
+                dispatchers
+                projects(layout)
+                if let error = box.finishedActionError ?? (display != nil ? display?.finishedError : values.finishedError) {
+                    CompanionNoticeLabel(error, style: .warning)
+                        .accessibilityIdentifier("home-finished-error")
+                }
+            }
+        }
+        .companionListStyle()
+        .companionTelemetryScreen(.home)
+        #if DEBUG
+        .environment(\.companionHomeBuildCounting, true)
+        #endif
+        .onScrollPhaseChange { _, phase in
+            box.contentActions.onScrollPhaseChange(phase)
+        }
+        .animation(reduceMotion ? nil : .snappy, value: box.layoutHold)
     }
 
     /// The first scrolling content row: the native title slot cannot fit the full summary at XXXL.
@@ -1284,7 +1514,6 @@ struct CompanionHomeView: View {
                 }
                 .accessibilityIdentifier("agent-\(item.agent.id.hostID)-\(item.agent.id.agentID)")
                 .modifier(CompanionAgentMenu(target: item.agent.id))
-
                 .listRowBackground(CompanionCardBackground())
             }
         } header: {
@@ -1297,11 +1526,9 @@ struct CompanionHomeView: View {
         }
     }
 
-    private var listedEntries: [CompanionProjectEntry] { scope.projects(renderCatalog.entries).filter { scope.selectedHostID != nil || $0.members.contains { isListed($0.host) } } }
-
     /// Each listed desktop's Dispatcher while it's on: a pinned row above the projects, as on the desktop's sidebar.
     @ViewBuilder private var dispatchers: some View {
-        let shown = scopedHosts.filter { isListed($0) && $0.dispatcher?.isVisible == true }
+        let shown = scopedHosts.filter { CompanionHomeView.isListed($0) && $0.dispatcher?.isVisible == true }
         if !shown.isEmpty {
             Section {
                 ForEach(shown) { host in
@@ -1314,43 +1541,10 @@ struct CompanionHomeView: View {
     private func dispatcherRow(for host: CompanionHost) -> some View {
         let hostTag: String? = multipleHosts ? host.name : nil
         let activity: CompanionCapturedActivity? = host.dispatcherAgent.flatMap { display?.dispatcherActivity[$0.id] }
-        let openAgent: CompanionOpenAgentAction?
-        if display == nil {
-            openAgent = nil
-        } else {
-            openAgent = frozenActions?.openAgent
-        }
+        let openAgent: CompanionOpenAgentAction? = display == nil ? nil : box.frozenActions?.openAgent
         return CompanionDispatcherRow(store: store, host: host, hostTag: hostTag,
                                capturedActivity: activity, capturedOpenAgent: openAgent)
             .listRowBackground(CompanionCardBackground())
-    }
-
-    private var orderedProjects: [CompanionProjectEntry] {
-        preferences.projectSort == .recent
-            ? CompanionHomeProjectActivity.ordered(listedEntries, recordedProjectActivity: projectActivity)
-            : CompanionProjectOrdering.ordered(listedEntries, sort: preferences.projectSort,
-                                                customOrder: preferences.projectOrder, lastActivity: projectActivity)
-    }
-
-    /// Recorded catalog and turn activity, plus the project's own from its desktop.
-    private func projectActivity(_ target: CompanionProjectTarget) -> Date? {
-        if let display { return display.projectActivity[target] }
-        if let contentValues { return contentValues.projectActivity[target] }
-        let marked = renderState(target)?.lastActivity
-        let agents = renderHosts.first { $0.id == target.hostID }?.projects.first { $0.id == target.projectID }?.agents ?? []
-        // Recorded catalog/turn times are stable between reports; per-tool chat timestamps churn.
-        return ([marked] + agents.flatMap { [$0.lastActivity, $0.turnStartedAt] })
-            .compactMap { $0 }.filter { $0.timeIntervalSinceReferenceDate.isFinite }.max()
-    }
-
-    private var layout: CompanionHomeLayout {
-        if let display { return display.layout }
-        #if DEBUG
-        CompanionHomeBuildProbe.record?(.layout)
-        #endif
-        return CompanionHomeLayout.build(listedEntries, sort: preferences.projectSort, customOrder: preferences.projectOrder,
-                                  hold: heldScope == desktopSelection && heldSort == preferences.projectSort ? hold : nil, shared: renderState,
-                                  projectActivity: projectActivity, agentActivity: store.lastActivity(of:))
     }
 
     @ViewBuilder private func projects(_ layout: CompanionHomeLayout) -> some View {
@@ -1377,32 +1571,31 @@ struct CompanionHomeView: View {
                 Button {
                     withAnimation(reduceMotion ? nil : .snappy) { preferences.idleExpanded.toggle() }
                 } label: {
-                    CompanionFoldLabel(text: "\(layout.idle.count) idle project\(layout.idle.count == 1 ? "" : "s")", isOpen: preferences.idleExpanded)
+                    CompanionFoldLabel(text: "\(layout.idle.count) idle project\(layout.idle.count == 1 ? "" : "s")", isOpen: box.idleExpanded)
                 }
                 .accessibilityIdentifier("idle-projects-fold")
-
                 .listRowBackground(CompanionCardBackground())
             } footer: {
-                if preferences.idleExpanded { EmptyView() } else {
+                if box.idleExpanded { EmptyView() } else {
                     Text(idleFooter(layout.idle))
                 }
             }
-            if preferences.idleExpanded { ForEach(layout.idle) { group in projectSection(group, parentLines: parentLines) } }
+            if box.idleExpanded { ForEach(layout.idle) { group in projectSection(group, parentLines: parentLines) } }
         }
     }
 
     private var projectSortMenu: some View {
         Menu {
-            Picker("Sort projects", selection: $preferences.projectSort) {
+            Picker("Sort projects", selection: Binding(get: { box.projectSort }, set: { preferences.projectSort = $0 })) {
                 ForEach(CompanionProjectSort.allCases) { Text($0.label).tag($0) }
             }
-            if preferences.projectSort == .custom {
-                Button("Arrange projects…", systemImage: "line.3.horizontal") { arrangingEntries = orderedProjects; arranging = true }
+            if box.projectSort == .custom {
+                Button("Arrange projects…", systemImage: "line.3.horizontal") { box.contentActions.onArrangeProjects() }
             }
         } label: {
-            CompanionAccessoryLabel(title: preferences.projectSort.label, isMenu: true)
+            CompanionAccessoryLabel(title: box.projectSort.label, isMenu: true)
         }
-        .accessibilityLabel("Sort projects, \(preferences.projectSort.label)")
+        .accessibilityLabel("Sort projects, \(box.projectSort.label)")
         .accessibilityIdentifier("project-sort-menu")
     }
 
@@ -1411,21 +1604,22 @@ struct CompanionHomeView: View {
         let projectID = "\(entry.host.id)-\(entry.project.id)"
         return Section {
             projectHeader(group)
-
                 .buttonStyle(.borderless)
                 .navigationLinkIndicatorVisibility(.hidden)
                 .listRowSeparator(.hidden)
                 .listRowBackground(CompanionCardBackground())
             if entry.isLinked {
                 CompanionHomeLinkedProjectRows(group: group, quiet: linkedQuiet(entry),
-                    preferences: preferences, parentLines: parentLines, onDismissFinished: dismissFinished,
-                    onClearFinished: clearFinished, canOpenFinished: { renderHasAgent($0) })
+                    preferences: preferences, parentLines: parentLines,
+                    onDismissFinished: box.contentActions.onDismissFinished,
+                    onClearFinished: box.contentActions.onClearFinished,
+                    canOpenFinished: { renderHasAgent($0) })
                 ForEach(entry.members.filter { !$0.host.showsCurrentWork }) { member in
                     offlineMember(entry, member)
                 }
             } else if entry.host.showsCurrentWork {
                 projectRows(tree: group.tree, projectID: projectID, target: entry.id, isLoaded: entry.host.hasLoadedCatalog, parentLines: parentLines)
-            } else if Self.keepsOfflineCatalog(entry.host), let member = entry.members.first {
+            } else if CompanionHomeView.keepsOfflineCatalog(entry.host), let member = entry.members.first {
                 offlineMember(entry, member)
             } else {
                 Text("Agents appear when this computer reconnects.")
@@ -1445,7 +1639,7 @@ struct CompanionHomeView: View {
         #if DEBUG
         // Hosted coverage observes the same pure production value factory; native Menu
         // bodies are lazy. No additional work unless this explicit test observer is set.
-        if hostedProjectMenu != nil { _ = sharedLinkedStateMenu(renderCatalog.entry(containing: entry.id) ?? entry, isIdle: group.isIdle) }
+        if box.contentActions.hostedProjectMenu != nil { _ = sharedLinkedStateMenu(renderCatalog.entry(containing: entry.id) ?? entry, isIdle: group.isIdle) }
         #endif
         let projectID = "\(entry.host.id)-\(entry.project.id)"
         // Bound the Debug builder's generic value storage. Reuse one erased menu for
@@ -1491,6 +1685,20 @@ struct CompanionHomeView: View {
         })
     }
 
+    /// A project's name opens its page (#158).
+    private func projectLink(_ entry: CompanionProjectEntry) -> some View {
+        NavigationLink(value: CompanionRoute.project(entry.id)) {
+            HStack(spacing: 4) {
+                Text(entry.project.name).lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: true)
+                Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(Color(palette.secondaryLabel))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
     private func projectHeaderActions(_ group: CompanionProjectGroup, menu: CompanionHomeProjectHeaderMenu) -> AnyView {
         let entry = group.entry
         let projectID = "\(entry.host.id)-\(entry.project.id)"
@@ -1505,7 +1713,7 @@ struct CompanionHomeView: View {
             }
             if multipleHosts && !entry.isLinked { CompanionHostTag(name: entry.host.name) }
             Spacer(minLength: 0)
-            Button { onNewAgent(entry.id, scope.selectedHostID) } label: { Image(systemName: "plus") }
+            Button { box.contentActions.onNewAgent(entry.id, scope.selectedHostID) } label: { Image(systemName: "plus") }
                 .buttonStyle(.borderless)
                 .frame(minWidth: 44, minHeight: 44)
                 .disabled(!entry.canSpawn)
@@ -1516,31 +1724,22 @@ struct CompanionHomeView: View {
         })
     }
 
-    private func observeConnectedHosts(_ hosts: [CompanionHost]) {
-        let present = Set(hosts.map(\.id))
-        observedConnectedAt = observedConnectedAt.filter { present.contains($0.key) }
-        for host in hosts where host.connection.canOperate { observedConnectedAt[host.id] = now() }
-    }
-
     private func lastSeen(_ host: CompanionHost) -> Date? {
         // Presence is read-only context. Never infer desktop reachability from an agent's activity.
         let reported = renderHosts.flatMap { $0.dispatcherPresence?.remotes ?? [] }
             .filter { $0.machineId.caseInsensitiveCompare(host.id) == .orderedSame }
             .compactMap { CompanionLastSeen.date(presence: $0.lastSeen) }
-        return (reported + [observedConnectedAt[host.id], host.lastSeen].compactMap { $0 })
+        return (reported + [box.observedConnectedAt[host.id], host.lastSeen].compactMap { $0 })
             .filter { $0.timeIntervalSinceReferenceDate.isFinite }.max()
     }
 
     @ViewBuilder private func offlineMember(_ entry: CompanionProjectEntry, _ member: CompanionProjectMember) -> some View {
-        let expanded = expandedOfflineHosts.contains(member.host.id)
+        let expanded = box.expandedOfflineHosts.contains(member.host.id)
         let cached = member.project.agents.filter { !CompanionFinishedRuns.hasFinished($0) }
         let count: Int? = member.host.hasLoadedCatalog || !member.project.agents.isEmpty ? cached.count : nil
         let summary = CompanionHomeOfflineMachineSummary(name: machineLabel(entry, member), lastSeen: lastSeen(member.host), agentCount: count)
         Button {
-            withAnimation(reduceMotion ? nil : .snappy) {
-                if expanded { expandedOfflineHosts.remove(member.host.id) }
-                else { expandedOfflineHosts.insert(member.host.id) }
-            }
+            box.contentActions.onToggleOfflineHost(member.host.id)
         } label: {
             CompanionLastSeenClock(isActive: summary.lastSeen != nil) { now in
                 CompanionFoldLabel(text: summary.text(now: now), isOpen: expanded)
@@ -1550,12 +1749,11 @@ struct CompanionHomeView: View {
         }
         .buttonStyle(.borderless)
         .accessibilityIdentifier("project-machine-\(member.host.id)-\(member.project.id)")
-
         .listRowBackground(CompanionCardBackground())
         if expanded {
             ForEach(cached) { agent in
                 CompanionAgentListRow(agent: agent)
-                    .modifier(CompanionHomeRowInputs(store: store, snapshot: display, impliedHostID: member.host.id, actions: display == nil ? nil : frozenActions))
+                    .modifier(CompanionHomeRowInputs(store: store, snapshot: display, impliedHostID: member.host.id, actions: display == nil ? nil : box.frozenActions))
                     .environment(\.companionAgentSettings, nil)
                     .environment(\.companionAgentWake, nil)
                     .environment(\.companionTerminal, nil)
@@ -1563,7 +1761,6 @@ struct CompanionHomeView: View {
                     .opacity(0.5)
                     .accessibilityLabel("\(agent.name), cached on \(machineLabel(entry, member)), computer not connected")
                     .accessibilityIdentifier("cached-agent-\(agent.id.hostID)-\(agent.id.projectID)-\(agent.id.agentID)")
-
                     .listRowBackground(CompanionCardBackground())
             }
         }
@@ -1575,36 +1772,12 @@ struct CompanionHomeView: View {
         CompanionAgentTreeRows(tree: tree, rows: tree.active, preferences: preferences, parentLines: parentLines)
         CompanionAgentTreeQuietFold(projectID: projectID, tree: tree, preferences: preferences,
                                    parentLines: parentLines, finishedRuns: runs,
-                                   onDismissFinished: dismissFinished,
-                                   onClearFinished: { clearFinished(target) },
+                                   onDismissFinished: box.contentActions.onDismissFinished,
+                                   onClearFinished: { box.contentActions.onClearFinished([target]) },
                                    canOpenFinished: { renderHasAgent($0) })
         if tree.all.isEmpty && runs.isEmpty && isLoaded {
             Text("No agents yet").foregroundStyle(Color(palette.secondaryLabel))
                 .listRowBackground(CompanionCardBackground())
-        }
-    }
-
-    private func dismissFinished(_ run: CompanionFinishedRun) {
-        finishedActionError = nil
-        Task {
-            await store.dismissFinished(run.target)
-            finishedActionError = store.notices[.finished]
-        }
-    }
-
-    private func clearFinished(_ target: CompanionProjectTarget) {
-        clearFinished([target])
-    }
-
-    private func clearFinished(_ targets: [CompanionProjectTarget]) {
-        finishedActionError = nil
-        Task {
-            var firstError: String?
-            for target in targets {
-                await store.clearFinished(in: target)
-                if firstError == nil { firstError = store.notices[.finished] }
-            }
-            finishedActionError = firstError
         }
     }
 
@@ -1622,7 +1795,7 @@ struct CompanionHomeView: View {
         CompanionProjectMenuItems(store: store, entry: catalogEntry,
             canWake: entry.members.contains { renderCanWake($0) },
             capturedDisplay: display?.states[entry.id],
-            onWake: { beginProjectAction(.wake, entry: entry) }, onInfo: { infoProject = entry.id })
+            onWake: { box.contentActions.onProjectAction(.wake, entry) }, onInfo: { box.contentActions.onShowProjectInfo(entry.id) })
         if let menu = sharedLinkedStateMenu(catalogEntry, isIdle: group.isIdle) {
             menu
         } else if entry.isLinked {
@@ -1641,7 +1814,7 @@ struct CompanionHomeView: View {
         if entry.members.contains(where: { renderTerminal(.project($0.id)).isShown }) {
             Button("Terminal", systemImage: "terminal") {
                 CompanionUIActions.record(.openProjectTerminal, on: .home)
-                beginProjectAction(.terminal, entry: entry)
+                box.contentActions.onProjectAction(.terminal, entry)
             }
             .disabled(!entry.members.contains { renderTerminal(.project($0.id)).isAvailable })
         }
@@ -1651,13 +1824,9 @@ struct CompanionHomeView: View {
         guard renderLinked(entry) != nil else { return nil }
         let menu = CompanionLinkedProjectStateMenuItems(store: store, entry: entry, isIdle: isIdle, capturedDisplay: display?.linkedStates[entry.orderKey])
         #if DEBUG
-        hostedProjectMenu?(menu)
+        box.contentActions.hostedProjectMenu?(menu)
         #endif
         return menu
-    }
-
-    private func beginProjectAction(_ action: CompanionProjectMachineAction, entry: CompanionProjectEntry) {
-        projectActions.begin(action, entry: entry, selection: desktopSelection, store: store, terminal: terminal)
     }
 
     private func projectMenuItems(_ group: CompanionProjectGroup, expectedLinkID: String? = nil) -> some View {
@@ -1683,17 +1852,6 @@ struct CompanionHomeView: View {
         }
         .disabled(renderState(project) == nil || display == nil && store.pendingProjectStates[project] != nil)
     }
-}
-
-/// On a push install captured display inputs once; subsequent parent updates do not rebuild the List.
-/// Descendants receive value presentation inputs too, so Observation cannot bypass this boundary.
-private struct CompanionHomeContent: View, Equatable {
-    let home: CompanionHomeView
-    let layout: CompanionHomeLayout
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.home.isPushed && rhs.home.isPushed && lhs.home.display != nil && rhs.home.display != nil
-    }
-    var body: some View { home.content(layout) }
 }
 
 /// A concrete boundary keeps the Home header's menu out of its inline generic row type.
@@ -1723,22 +1881,6 @@ struct CompanionFoldLabel: View {
         .accessibilityLabel(text)
         .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
         .accessibilityHint(isOpen ? "Hides them" : "Shows them")
-    }
-}
-
-extension CompanionHomeView {
-    /// A project's name opens its page (#158).
-    func projectLink(_ entry: CompanionProjectEntry) -> some View {
-        NavigationLink(value: CompanionRoute.project(entry.id)) {
-            HStack(spacing: 4) {
-                Text(entry.project.name).lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-                    .fixedSize(horizontal: false, vertical: true)
-                Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(Color(palette.secondaryLabel))
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 }
 
