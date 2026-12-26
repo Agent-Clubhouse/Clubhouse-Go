@@ -16,6 +16,7 @@ struct CompanionConversationView: View, Equatable {
     var reviewPosition: String? = nil
     /// The full-screen Dispatcher supplies Close and Settings; do not add a third, hidden toolbar item.
     var hasExternalLeadingControls = false
+    @Environment(\.companionDuoDetail) private var inSplitDetail
     #if DEBUG
     /// Initial value only for the recovery component's private State; normal callers leave it false.
     var initiallyShowsRecoveryDetails = false
@@ -111,8 +112,11 @@ struct CompanionConversationView: View, Equatable {
         #endif
     }
 
-    func headerPrincipalWidth(_ availableWidth: CGFloat) -> CGFloat {
-        max(44, (headerBarWidth > 0 ? headerBarWidth : availableWidth) - 2 * (headerSideSpan + 16))
+    func headerPrincipalWidth(_ availableWidth: CGFloat, split: Bool = false) -> CGFloat {
+        // A split detail has no Back item. Mirroring the status area's large
+        // trailing inset into the empty leading side can hide the agent name.
+        let leading = split ? headerLeadingOrigin : headerSideSpan
+        return max(44, (headerBarWidth > 0 ? headerBarWidth : availableWidth) - leading - headerSideSpan - 2 * 16)
     }
 
     /// The grant footer and composer, with the minimized-call capsule in the same bottom bar (#1041).
@@ -262,7 +266,7 @@ struct CompanionConversationView: View, Equatable {
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar {
             if showsActions {
-                if reservesHeaderLeadingAlignment {
+                if reservesHeaderLeadingAlignment && !inSplitDetail {
                     // A semantic reservation avoids the native Back/blank-item AX snapshot stall on iOS 26.
                     ToolbarItem(placement: .topBarLeading) {
                         Button("Header alignment", systemImage: "circle") {}
@@ -285,8 +289,7 @@ struct CompanionConversationView: View, Equatable {
                                                         isVisible: !isPrewarming && (isVisible ?? true),
                                                         reviewPosition: reviewPosition,
                                                         detailsLackRoom: headerDetailsLackRoom)
-                        // Keep the native 16pt title clearance on both sides of the equal reservations.
-                        .modifier(CompanionHeaderPrincipalWidth(maximumWidth: headerPrincipalWidth(available.size.width)))
+                        .modifier(CompanionHeaderPrincipalWidth(maximumWidth: headerPrincipalWidth(available.size.width, split: inSplitDetail)))
                 }
                 .sharedBackgroundVisibility(.hidden)
                 ToolbarItem(placement: .topBarTrailing) {

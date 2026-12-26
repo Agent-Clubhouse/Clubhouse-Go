@@ -48,6 +48,7 @@ struct CompanionRootView: View {
     @State private var settingsTarget: CompanionTarget?
     @State private var detailsTarget: CompanionTarget?
     @State private var review: CompanionReviewLaunch?
+    @State private var duo = CompanionDuoPresentation()
     @State private var terminal: CompanionTerminalScope?
     @State private var contentPreview: CompanionRootContentPreviewRequest?
     @State private var decisionsLifetime: CompanionStateLifetime<CompanionDecisionQueue>
@@ -78,16 +79,30 @@ struct CompanionRootView: View {
     }
 
     private var presentedTabs: some View {
-        rootActions(tabContent)
+        rootActions(CompanionDuoWorkspace(presentation: $duo, store: store, preferences: preferences) { split in
+            tabContent(split: split)
+        } detail: {
+            if let target = navigation.paths[navigation.baseTab]?.last?.agent {
+                destination(target, visible: !navigation.isDispatcherPresented)
+            } else {
+                ContentUnavailableView("Select an agent", systemImage: "bubble.left.and.bubble.right",
+                                       description: Text("Choose a conversation to read alongside your projects."))
+                    .companionBackground()
+            }
+        })
         .fullScreenCover(item: $terminal, onDismiss: resumeDispatcherLaunch) { scope in
+            let theme = preferences.theme(forHost: scope.hostID, metadata: store.hostMetadata(forHostID: scope.hostID))
             CompanionTerminalScreenView(store: store, scope: scope)
-                .companionTheme(preferences.theme(forHost: scope.hostID, metadata: store.hostMetadata(forHostID: scope.hostID)))
+                .companionTheme(theme)
+                .companionDuoChrome(split: duo.split)
+                .preferredColorScheme(duo.split ? (theme.terminal.background.luminance < 0.4 ? .dark : .light) : nil)
         }
         .fullScreenCover(item: $review, onDismiss: resumeDispatcherLaunch) { launch in
             CompanionReviewView(store: store, launch: launch, theme: { [store, preferences] in preferences.theme(forHost: $0.hostID, metadata: store.hostMetadata(forHostID: $0.hostID)) }) { target in
                 review = nil
                 open(target)
             }
+            .companionDuoChrome(split: duo.split)
             .companionTheme(preferences.sharedTheme(hostThemes: store.hostThemes))
             .environment(\.companionVoiceReturn, nil)
             .environment(\.companionRootContentPreview, nil)
@@ -199,7 +214,10 @@ struct CompanionRootView: View {
             }
             mirrorSelection()
         }
-        .onChange(of: navigation.visibleAgent) { _, _ in mirrorSelection() }
+        .onChange(of: navigation.visibleAgent) { _, next in
+            if duo.inspector?.target != next { duo.inspector = nil }
+            mirrorSelection()
+        }
         .background {
             CompanionRootHostObserver(
                 store: store,
@@ -247,7 +265,7 @@ struct CompanionRootView: View {
         }
         .onChange(of: contentPreviewScope) { previous, current in
             if let previous, let current, previous.id == current.id, previous != current {
-                contentPreview = nil
+                if duo.preview?.id == current.id { duo.inspector = nil } else { contentPreview = nil }
             }
         }
     }
@@ -260,7 +278,7 @@ struct CompanionRootView: View {
     }
 
     private var contentPreviewScope: ContentPreviewScope? {
-        guard let preview = contentPreview else { return nil }
+        guard let preview = contentPreview ?? duo.preview else { return nil }
         return .init(id: preview.id,
                      richContentAvailable: store.richContentAvailable(for: preview.target),
                      rules: preview.archiveLinkRules ?? store.fileLinkRules(for: preview.target),
@@ -283,7 +301,7 @@ struct CompanionRootView: View {
         handleDispatcherLaunch()
     }
 
-    private var tabContent: some View {
+    private func tabContent(split: Bool) -> some View {
         TabView(selection: Binding(get: { navigation.baseTab }, set: {
             // SwiftUI can write back the current baseTab during startup or dynamic Tab insertion;
             // never let a no-op write-back dismiss a presented full-screen Dispatcher.
@@ -294,12 +312,12 @@ struct CompanionRootView: View {
             mirrorSelection()
         })) {
             Tab("Home", systemImage: "house", value: CompanionTab.home) {
-                stack(.home) { homeRoot.companionVoiceReturnInset() }
+                stack(.home, split: split) { homeRoot(split: split).companionVoiceReturnInset() }
                     .toolbar(navigation.isDispatcherPresented ? .hidden : .automatic, for: .tabBar)
             }
             Tab("Needs you", systemImage: "tray", value: CompanionTab.needsYou) {
-                let isPushed = !(navigation.paths[.needsYou] ?? []).isEmpty
-                stack(.needsYou) {
+                let isPushed = !navigation.stackPath(.needsYou, split: split).isEmpty
+                stack(.needsYou, split: split) {
                     CompanionNeedsYouView(store: store, decisions: decisions,
                                           isVisible: navigation.tab == .needsYou, isPushed: isPushed)
                 }
@@ -307,7 +325,7 @@ struct CompanionRootView: View {
             }
             .badge(store.needsYouBadgeCount)
             Tab("Search", systemImage: "magnifyingglass", value: CompanionTab.search) {
-                stack(.search) { CompanionSearchView(store: store, recentAgents: preferences.recentAgents).companionVoiceReturnInset() }
+                stack(.search, split: split) { CompanionSearchView(store: store, recentAgents: preferences.recentAgents).companionVoiceReturnInset() }
                     .toolbar(navigation.isDispatcherPresented ? .hidden : .automatic, for: .tabBar)
             }
             if navigation.hasDispatcher {
@@ -331,6 +349,7 @@ struct CompanionRootView: View {
         let settingsBinding = $settingsTarget
         let detailsBinding = $detailsTarget
         let reviewBinding = $review
+        let duoBinding = $duo
         let terminalBinding = $terminal
         let contentPreviewBinding = $contentPreview
         let bridge = rootActionBridgeLifetime.value
@@ -351,9 +370,17 @@ struct CompanionRootView: View {
             wake: { target, choice in Task { await store.wake(target, choice) } },
             openReview: { reviewBinding.wrappedValue = $0 },
             terminalAvailability: { store.terminalAvailability($0) },
-            terminalOpen: { terminalBinding.wrappedValue = $0 },
-            rootContentPreviewOpen: { contentPreviewBinding.wrappedValue = $0 },
+            terminalOpen: { scope in
+                if case .agentShell(let target) = scope,
+                   duoBinding.wrappedValue.present(.terminal(target), in: navigationBinding.wrappedValue) { return }
+                terminalBinding.wrappedValue = scope
+            },
+            rootContentPreviewOpen: { request in
+                if duoBinding.wrappedValue.present(.file(request), in: navigationBinding.wrappedValue) { return }
+                contentPreviewBinding.wrappedValue = request
+            },
             rootContentPreviewDismiss: { target in
+                if duoBinding.wrappedValue.preview?.target == target { duoBinding.wrappedValue.inspector = nil }
                 if contentPreviewBinding.wrappedValue?.target == target { contentPreviewBinding.wrappedValue = nil }
             }
         )
@@ -543,7 +570,7 @@ struct CompanionRootView: View {
     }
 
     /// Home's root, built apart from the tab view's `body` so that expression stays cheap to type-check.
-    private var homeRoot: some View {
+    private func homeRoot(split: Bool) -> some View {
         let pair: () -> Void = { navigation.interact(); onPair() }
         let settings: () -> Void = {
             navigation.interact()
@@ -554,20 +581,20 @@ struct CompanionRootView: View {
             navigation.interact()
             spawnLaunch = .init(project: target, hostID: hostID)
         }
-        let isPushed = !(navigation.paths[.home] ?? []).isEmpty
+        let path = navigation.stackPath(.home, split: split)
         return CompanionHomeView(store: store, preferences: preferences, onPair: pair, onSettings: settings,
                                  onNewAgent: newAgent, isPreview: isPreview, onInteraction: { navigation.interact() },
-                                 isVisible: navigation.tab == .home, isPushed: isPushed, path: navigation.paths[.home] ?? [])
+                                 isVisible: navigation.tab == .home, isPushed: !path.isEmpty, path: path)
     }
 
-    private func stack<Content: View>(_ which: CompanionTab, readOnly: Bool = false, @ViewBuilder _ content: () -> Content) -> some View {
-        NavigationStack(path: Binding(get: { readOnly ? [] : navigation.paths[which] ?? [] }, set: { path in
-            guard !readOnly else { return }
-            navigation.setPath(path, for: which, hosts: store.hosts)
+    private func stack<Content: View>(_ which: CompanionTab, split: Bool = false, readOnly: Bool = false, @ViewBuilder _ content: () -> Content) -> some View {
+        let path = Binding(get: { readOnly ? [] : navigation.stackPath(which, split: split) }, set: { path in
+            guard !readOnly, navigation.setStackPath(path, for: which, split: split, hosts: store.hosts) else { return }
             guard which == navigation.tab || navigation.tab == .dispatcher else { return }
             mirrorSelection()
-            if let hostID = path.last?.hostID { preferences.lastHostID = hostID }
-        })) {
+            if let hostID = navigation.paths[which]?.last?.hostID { preferences.lastHostID = hostID }
+        })
+        return NavigationStack(path: path) {
             content().navigationDestination(for: CompanionRoute.self) { route in
                 switch route {
                 case .agent(let target): destination(target, visible: which == navigation.tab)
@@ -578,6 +605,7 @@ struct CompanionRootView: View {
                 }
             }
         }
+        .environment(\.companionDuoSidebarPath, split ? path : nil)
     }
 
     private var launchPairedIDs: Set<String>? {
@@ -613,6 +641,7 @@ struct CompanionRootView: View {
     }
 
     private func clearExternalLaunchPresentations() {
+        duo.inspector = nil
         spawnLaunch = nil; settingsTarget = nil; detailsTarget = nil; review = nil; terminal = nil; contentPreview = nil
     }
 
@@ -759,14 +788,6 @@ struct CompanionPreviewLabel: View {
         Text(dynamicTypeSize.isAccessibilitySize ? "Preview" : "UI PREVIEW · NO COMPUTER CONNECTED")
             .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
             .accessibilityLabel("UI preview. No computer connected. Actions are disabled.")
-    }
-}
-
-extension NavigationLink where Destination == Never {
-    /// `NavigationLink(value: agent.id)` pushes the agent's chat route. More specific than SwiftUI's generic
-    /// initializer, so every agent link picks it up.
-    init(value: CompanionTarget, @ViewBuilder label: () -> Label) {
-        self.init(value: CompanionRoute.agent(value), label: label)
     }
 }
 
@@ -1149,21 +1170,23 @@ struct CompanionHomeView: View {
 
     @ToolbarContentBuilder private var homeToolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
-            Button("Settings", systemImage: "gearshape", action: onSettings).companionToolbarSecondary()
+            Button("Settings", systemImage: "gearshape", action: onSettings)
+                .companionToolbarSecondary()
+                .companionDuoToolbarTarget()
         }
+        .companionDuoToolbarBackground()
         ToolbarItem(placement: .topBarTrailing) {
-            Button("New agent", systemImage: "plus") {
+            CompanionDuoNewAgentButton {
                 // Existing launch semantics; no unrelated action-authority changes in this PR.
                 let current = layout
                 if let entry = (current.projects + current.idle).map(\.entry).first(where: \.canSpawn) {
                     onNewAgent(entry.id, scope.selectedHostID)
                 }
             }
-            .labelStyle(.iconOnly).buttonStyle(.glassProminent).buttonBorderShape(.circle)
-            .companionProminentLabel()
             .disabled(!isVisible || isPushed || !scopedHosts.contains { $0.connection.canOperate && $0.canControl && !$0.projects.isEmpty })
             .keyboardShortcut("n", modifiers: .command)
         }
+        .companionDuoToolbarBackground()
     }
 
     private func renderCanWake(_ member: CompanionProjectMember) -> Bool {
@@ -1509,7 +1532,7 @@ private struct CompanionHomeContent: View {
                     .listRowBackground(CompanionCardBackground())
             }
             ForEach(items) { item in
-                NavigationLink(value: item.agent.id) {
+                CompanionAgentLink(value: item.agent.id) {
                     CompanionAgentListRow(agent: item.agent, hostTag: multipleHosts ? item.hostName : nil, detail: item.detail)
                 }
                 .accessibilityIdentifier("agent-\(item.agent.id.hostID)-\(item.agent.id.agentID)")
@@ -1693,7 +1716,7 @@ private struct CompanionHomeContent: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(Color(palette.secondaryLabel))
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1713,9 +1736,10 @@ private struct CompanionHomeContent: View {
             }
             if multipleHosts && !entry.isLinked { CompanionHostTag(name: entry.host.name) }
             Spacer(minLength: 0)
-            Button { box.contentActions.onNewAgent(entry.id, scope.selectedHostID) } label: { Image(systemName: "plus") }
+            Button { box.contentActions.onNewAgent(entry.id, scope.selectedHostID) } label: {
+                Image(systemName: "plus").frame(width: 44, height: 44).contentShape(Rectangle())
+            }
                 .buttonStyle(.borderless)
-                .frame(minWidth: 44, minHeight: 44)
                 .disabled(!entry.canSpawn)
                 .contextMenu { menu }
                 .accessibilityActions { menu }
@@ -2433,7 +2457,7 @@ struct CompanionAttentionCard: View {
                 .disabled(!canRespond || approval.resolution != .pending)
                 if let reason = reviewReason {
                     Text(reason).font(.caption).foregroundStyle(.secondary)
-                    NavigationLink(value: item.agent.id) { Text("Review full request in chat") }
+                    CompanionAgentLink(value: item.agent.id) { Text("Review full request in chat") }
                 }
             }
         case .helperRequest(let request):
@@ -2449,7 +2473,7 @@ struct CompanionAttentionCard: View {
                 CompanionDispatcherHelperPermissionActions(permission: permission, store: store)
             }
         default:
-            NavigationLink(value: item.agent.id) { Text(item.kind == .failure ? "Open chat" : "Answer in chat") }
+            CompanionAgentLink(value: item.agent.id) { Text(item.kind == .failure ? "Open chat" : "Answer in chat") }
                 .buttonStyle(.bordered).buttonBorderShape(.capsule)
         }
     }
@@ -2660,7 +2684,7 @@ struct CompanionGrantRequestActions: View {
                         // Switch tabs directly instead of pushing a route that immediately reroutes to the Dispatcher.
                         Button("Open chat") { openAgent(request.agentTarget) }
                     } else {
-                        NavigationLink(value: request.agentTarget) { Text("Open chat") }
+                        CompanionAgentLink(value: request.agentTarget) { Text("Open chat") }
                     }
                 }
                 .buttonStyle(.bordered).buttonBorderShape(.capsule)
@@ -2781,7 +2805,7 @@ struct CompanionSearchView: View {
 
     private func agentRow(_ agent: CompanionAgent, parentLine: String?, identifier: String) -> some View {
         let host = store.host(for: agent.id)
-        return NavigationLink(value: agent.id) {
+        return CompanionAgentLink(value: agent.id) {
             CompanionAgentListRow(agent: agent, hostTag: host?.showsCurrentWork == false ? "Offline" : (store.hosts.count > 1 ? host?.name : nil),
                                   detail: store.projectName(for: agent.id), parentLine: parentLine)
         }

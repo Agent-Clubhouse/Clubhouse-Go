@@ -158,7 +158,9 @@ struct CompanionContentChip: View {
             .accessibilityIdentifier("companion-content-link")
             if detail == nil && !isHTML {
                 Button(action: triggerLoadDetails) {
-                    if loadingDetails { ProgressView() } else { Image(systemName: "arrow.down.circle") }
+                    Group {
+                        if loadingDetails { ProgressView() } else { Image(systemName: "arrow.down.circle") }
+                    }.companionDuoHitTarget()
                 }
                 .frame(minWidth: 44, minHeight: 44).disabled(loadingDetails)
                 .accessibilityLabel("Load details for \(reference.label)")
