@@ -17,7 +17,7 @@ nonisolated public struct AnnexDetailedPerformanceRecord: Codable, Sendable {
             case "snapshot", "snapshot:tier1", "snapshot:tier2": .snapshot
             case "chat:event": .chatEvent
             case "agent:status", "agent:completed": .status
-            case "agent:spawned", "agent:deleted", "project-links:changed", "dispatcher:changed", "agent:updated", "project:updated": .catalog
+            case "agent:spawned", "agent:deleted", "project-links:changed", "agent-artifact:changed", "dispatcher:changed", "agent:updated", "project:updated": .catalog
             case "permission:request", "permission:response": .grant
             case "network:changed", "network:updated": .network
             default: .other

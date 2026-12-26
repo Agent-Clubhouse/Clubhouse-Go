@@ -175,6 +175,10 @@ nonisolated public final class PinnedAnnexIO: AnnexIO, Sendable {
     public func performContent(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse {
         try await perform(request, maximumBytes: maximumBytes)
     }
+    /// Dedicated streaming admission. Ordinary REST and WebSocket budgets remain unchanged.
+    public func performArtifactAsset(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse {
+        try await performBounded(request, limit: min(AnnexAgentArtifact.caps.snapshotBytes, max(1, maximumBytes)))
+    }
     public func performFullEvent(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse {
         try await performBounded(request, limit: min(AnnexFullEvent.maximumBytes, max(1, maximumBytes)), fullEvent: true)
     }

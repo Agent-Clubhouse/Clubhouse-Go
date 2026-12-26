@@ -124,6 +124,9 @@
   ],
   "transport_sources": [
     "Annex/Annex/Transport/AnnexAgentAddress.swift",
+    "Annex/Annex/Transport/AnnexAgentArtifactData.swift",
+    "Annex/Annex/Transport/AnnexAgentArtifactRequest.swift",
+    "Annex/Annex/Transport/AnnexAgentArtifacts.swift",
     "Annex/Annex/Transport/AnnexAgentBuffer.swift",
     "Annex/Annex/Transport/AnnexAppTelemetry.swift",
     "Annex/Annex/Transport/AnnexAppUpdate.swift",

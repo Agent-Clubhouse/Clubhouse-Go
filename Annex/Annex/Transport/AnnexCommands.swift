@@ -510,6 +510,8 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
         public struct ZIPListing: Decodable, Sendable { public let version: Int; public let caps: AnnexZIPListingCaps }
         public let zipListing: ZIPListing?
     }
+    public let agentArtifacts: AgentArtifacts?
+    public var supportsAgentArtifacts: Bool { controlAvailable == true && agentArtifacts?.isSupported == true }
     public let richContent: RichContent?
     public var supportsZIPListing: Bool { richContent?.enabled == true && richContent?.zipListing?.version == 1 && richContent?.zipListing?.caps.isSupported == true }
     public struct CommandReceipts: Decodable, Sendable {
@@ -615,6 +617,7 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
         providerControlV2 = optional(.providerControlV2)
         providerStartV2 = optional(.providerStartV2)
         providerControlV2Advertised = c.contains(.providerControlV2)
+        agentArtifacts = optional(.agentArtifacts)
         richContent = optional(.richContent)
         iconRefs = optional(.iconRefs)
         commandReceipts = optional(.commandReceipts)
@@ -633,7 +636,7 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case version, epoch, controlAuth, controlAvailable, commands, fullEvents, pairing, network, agentAddress, idempotency, routes
         case providerControlV2, providerStartV2, commandReceipts, iconRefs, attachments, terminal, dispatcher, helperRouting, shellReattach
-        case richContent, client
+        case richContent, client, agentArtifacts
         case chatDelta, wsResume, backgroundLease, progressiveSnapshot, conditionalGet, compression
     }
 }

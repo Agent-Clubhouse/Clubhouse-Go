@@ -77,7 +77,13 @@ struct CompanionPreviewRoot: View {
     @State private var groupCall: CompanionGroupCallController?
     @State private var rootSettings = CompanionRootSettings()
     var body: some View {
-        if ProcessInfo.processInfo.arguments.contains("--companion-preview-html-gallery") {
+        if ProcessInfo.processInfo.arguments.contains("--companion-preview-agent-artifacts") {
+            NavigationStack {
+                CompanionAgentArtifactListView(store: store, target: CompanionPreviewService.target)
+            }
+            .preferredColorScheme(Self.forcedColorScheme)
+            .task { store.start() }
+        } else if ProcessInfo.processInfo.arguments.contains("--companion-preview-html-gallery") {
             CompanionHTMLFixtureGallery()
         } else if ProcessInfo.processInfo.arguments.contains("--companion-preview-sheet-chrome") {
             CompanionSheetChromeFixture(store: store, preferences: preferences)

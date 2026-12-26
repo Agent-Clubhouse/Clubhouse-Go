@@ -2503,6 +2503,19 @@ import ClubhouseTransport
         guard let session = projections[target]?.sessionID else { throw CompanionServiceError.unavailable("Refresh the conversation before sending a command.") }
         return session
     }
+    func agentArtifactScope(for target: CompanionTarget) -> CompanionAgentArtifactScope? {
+        guard !isSuspended, let caps = capabilities[target.hostID], caps.supportsAgentArtifacts,
+              let id = registeredTransportIDs[target.hostID], transportLeases[target.hostID]?.isLive == true else { return nil }
+        return .init(target: target, transportID: id, epoch: caps.epoch)
+    }
+
+    func agentArtifact(_ request: AnnexAgentArtifact.Request, scope: CompanionAgentArtifactScope) async throws -> AnnexAgentArtifact.Reply {
+        guard agentArtifactScope(for: scope.target) == scope else { throw AnnexTransportError.disconnected }
+        let reply = try await transport(for: scope.target.hostID).agentArtifact(request)
+        guard agentArtifactScope(for: scope.target) == scope else { throw AnnexTransportError.disconnected }
+        return reply
+    }
+
     private func transport(for hostID: String) throws -> any AnnexTransporting {
         guard let transport = transports[hostID] else { throw CompanionServiceError.unavailable("This computer is not paired.") }
         return transport
@@ -2832,6 +2845,10 @@ import ClubhouseTransport
                     scheduleRefresh(hostID: hostID, requireCatalogRead: true)
                 }
             case "agent:deleted": scheduleRefresh(hostID: hostID, requireCatalogRead: true)
+            case "agent-artifact:changed":
+                guard capabilities[hostID]?.supportsAgentArtifacts == true,
+                      let change = AnnexAgentArtifact.Change.decode(payload) else { return }
+                emit(.agentArtifact(hostID: hostID, change))
             case "dispatcher:changed":
                 let structuralChange = applyDispatcherChange(
                     enabled: payload["enabled"].boolValue == true,
@@ -4758,6 +4775,11 @@ nonisolated final class CompanionLeasedTransport: AnnexTransporting, @unchecked 
     private func current() throws -> any AnnexTransporting {
         guard isLive else { throw AnnexTransportError.credentialMissing }
         return base
+    }
+    func agentArtifact(_ request: AnnexAgentArtifact.Request) async throws -> AnnexAgentArtifact.Reply {
+        let reply = try await current().agentArtifact(request)
+        guard isLive else { throw AnnexTransportError.credentialMissing }
+        return reply
     }
     func events() async -> AsyncThrowingStream<AnnexTransportEvent, Error> { await base.events() }
     func connect() async throws { try await current().connect() }

@@ -36,7 +36,8 @@ struct ClubhouseGoApp: App {
                 CompanionColdAppearanceFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--companion-component-gallery") {
                 CompanionComponentGallery()
-            } else if ProcessInfo.processInfo.arguments.contains("--companion-preview") {
+            } else if ProcessInfo.processInfo.arguments.contains("--companion-preview")
+                        || ProcessInfo.processInfo.arguments.contains("--companion-preview-agent-artifacts") {
                 CompanionPreviewRoot()
             } else {
                 CompanionAppRoot(runtimeLifetime: runtimeLifetime)
