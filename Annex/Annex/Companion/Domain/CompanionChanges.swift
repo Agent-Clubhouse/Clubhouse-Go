@@ -132,10 +132,10 @@ enum CompanionDiff {
         for i in 0..<prefix { context(i, i) }
         let aEnd = a.count - suffix, bEnd = b.count - suffix
         let n = aEnd - prefix, m = bEnd - prefix
-        if n * m > maximumCells {
+        if n == 0 || m == 0 || n * m > maximumCells {
             for i in prefix..<aEnd { removed(i) }
             for j in prefix..<bEnd { added(j) }
-        } else if n > 0 || m > 0 {
+        } else {
             // Compare numbers, not strings, in the n × m loop.
             var ids: [String: Int] = [:]
             let x = a[prefix..<aEnd].map { line -> Int in
@@ -147,11 +147,9 @@ enum CompanionDiff {
             // dp[i][j]: the common subsequence length of x[i...] and y[j...].
             let width = m + 1
             var dp = [Int32](repeating: 0, count: (n + 1) * width)
-            if n > 0 && m > 0 {
-                for i in stride(from: n - 1, through: 0, by: -1) {
-                    for j in stride(from: m - 1, through: 0, by: -1) {
-                        dp[i * width + j] = x[i] == y[j] ? dp[(i + 1) * width + j + 1] + 1 : max(dp[(i + 1) * width + j], dp[i * width + j + 1])
-                    }
+            for i in stride(from: n - 1, through: 0, by: -1) {
+                for j in stride(from: m - 1, through: 0, by: -1) {
+                    dp[i * width + j] = x[i] == y[j] ? dp[(i + 1) * width + j + 1] + 1 : max(dp[(i + 1) * width + j], dp[i * width + j + 1])
                 }
             }
             var i = 0, j = 0
@@ -171,11 +169,9 @@ enum CompanionDiff {
 
     /// Changes with `context` unchanged lines around each, and a `@@ -a,b +c,d @@` header before every hunk.
     static func hunks(_ lines: [CompanionDiffLine], context: Int) -> [CompanionDiffLine] {
-        let changed = lines.indices.filter { lines[$0].kind != .context }
-        guard !changed.isEmpty else { return [] }
         // Ranges of rows to keep, merged when their context touches.
         var ranges: [ClosedRange<Int>] = []
-        for index in changed {
+        for index in lines.indices where lines[index].kind != .context {
             let range = max(0, index - context)...min(lines.count - 1, index + context)
             if let last = ranges.last, range.lowerBound <= last.upperBound + 1 {
                 ranges[ranges.count - 1] = last.lowerBound...max(last.upperBound, range.upperBound)

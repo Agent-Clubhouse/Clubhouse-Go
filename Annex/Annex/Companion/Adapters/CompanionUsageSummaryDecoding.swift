@@ -6,7 +6,7 @@ import ClubhouseTransport
 extension CompanionUsageSummary {
     nonisolated init(json: AnnexJSON) throws {
         guard let days = usageCount(json["days"]), days == 1 || days == 7,
-              let since = json["since"]?.string, !since.isEmpty,
+              let since = json["since"]?.nonEmptyString,
               case .array(let providers)? = json["providers"],
               case .array(let roles)? = json["roles"],
               case .array(let otherProviders)? = json["otherProviders"],
@@ -23,14 +23,14 @@ extension CompanionUsageSummary {
 
 extension CompanionUsageSummary.OtherProvider {
     nonisolated init(json: AnnexJSON) throws {
-        guard let provider = json["provider"]?.string, !provider.isEmpty else { throw AnnexTransportError.malformedResponse }
+        guard let provider = json["provider"]?.nonEmptyString else { throw AnnexTransportError.malformedResponse }
         self.init(provider: provider, totals: try .init(json: json))
     }
 }
 
 extension CompanionUsageSummaryProvider {
     nonisolated init(json: AnnexJSON) throws {
-        guard let id = json["id"]?.string, !id.isEmpty, let name = json["name"]?.string,
+        guard let id = json["id"]?.nonEmptyString, let name = json["name"]?.string,
               let kind = json["quotaKind"]?.string.flatMap(QuotaKind.init(rawValue:)) else {
             throw AnnexTransportError.malformedResponse
         }
@@ -65,14 +65,14 @@ extension CompanionUsageRollupTotals {
 
 extension CompanionUsageRoleRow {
     nonisolated init(json: AnnexJSON) throws {
-        guard let role = json["role"]?.string, !role.isEmpty else { throw AnnexTransportError.malformedResponse }
+        guard let role = json["role"]?.nonEmptyString else { throw AnnexTransportError.malformedResponse }
         self.init(role: role, totals: try .init(json: json))
     }
 }
 
 extension CompanionProviderQuotaHistorySeries {
     nonisolated init?(json: AnnexJSON) {
-        guard let key = json["windowKey"]?.string, !key.isEmpty, let label = json["label"]?.string,
+        guard let key = json["windowKey"]?.nonEmptyString, let label = json["label"]?.string,
               case .array(let samples)? = json["samples"] else { return nil }
         self.init(windowKey: key, label: label, group: json["group"]?.string,
                   samples: samples.compactMap(CompanionQuotaHistorySampleV2.init(json:)))

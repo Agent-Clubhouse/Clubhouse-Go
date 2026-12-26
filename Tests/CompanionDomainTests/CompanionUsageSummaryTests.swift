@@ -152,6 +152,17 @@ struct CompanionUsageSummaryTests {
         #expect(unknownToTimed.resetMarkers.first?.timeIntervalSince1970 == (base + hour) / 1000)
     }
 
+    @Test func tiedReadingsKeepTheirOrderAndCompareResetsWithTheirImmediateNeighbor() {
+        let history = CompanionUsageBurnHistory(samples: [
+            .init(at: 2, usedPercent: 10, resetsAt: 1_000_000),
+            .init(at: 1, usedPercent: 80, resetsAt: .nan),
+            .init(at: 2, usedPercent: 30, resetsAt: 1_300_000),
+            .init(at: 2, usedPercent: 20, resetsAt: 1_600_000)
+        ])
+        #expect(history.segments.map { $0.map(\.usedPercent) } == [[80], [10, 30, 20]])
+        #expect(history.resetMarkers == [Date(timeIntervalSince1970: 0.002)])
+    }
+
     @Test func burnHistoryFiltersNonfinitePointsAndBoundsTheWindow() {
         let latest = 1_800_000_000_000.0
         let span = CompanionUsageBurnHistory.duration * 1_000

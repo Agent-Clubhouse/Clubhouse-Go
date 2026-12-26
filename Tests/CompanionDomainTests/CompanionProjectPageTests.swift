@@ -450,6 +450,28 @@ private func host(_ agents: [CompanionAgent], connection: CompanionConnection = 
 // MARK: - Changes
 
 @Suite struct CompanionChangesTests {
+    @Test func pathsAndFinishedIDsRejectEmptyStringsButKeepWhitespace() throws {
+        let rows = AnnexJSON.array([AnnexJSON.null, .integer(7), .string(""), .string(" ")].map {
+            .object(["path": $0, "agentId": $0])
+        })
+        let changes = try CompanionChanges(json: .object(["hasGit": .bool(true), "status": rows]))
+        #expect(changes.files.map(\.path) == [" "])
+        #expect(CompanionFinishedRun.desktopList(rows, project: project).map(\.target.agentID) == [" "])
+    }
+
+    @Test func aOneSidedEditBetweenMatchingLinesKeepsBothLineNumbers() {
+        let short = "start\nend", long = "start\nx\ny\nend"
+        let inserted = CompanionDiff.lines(old: short, new: long)
+        let deleted = CompanionDiff.lines(old: long, new: short)
+        #expect(inserted.map(\.kind) == [.context, .added, .added, .context])
+        #expect(inserted.map(\.oldNumber) == [1, nil, nil, 2])
+        #expect(inserted.map(\.newNumber) == [1, 2, 3, 4])
+        #expect(deleted.map(\.kind) == [.context, .removed, .removed, .context])
+        #expect(deleted.map(\.oldNumber) == inserted.map(\.newNumber))
+        #expect(deleted.map(\.newNumber) == inserted.map(\.oldNumber))
+        #expect(CompanionDiff.hunks(deleted, context: 0).map(\.text) == ["@@ -2,2 +1,0 @@", "x", "y"])
+    }
+
     static let statusCases: [(String, Bool, CompanionChangedFile.Status)] = [
         ("M", false, .modified), ("MM", true, .modified), ("A", true, .added), ("AM", true, .added),
         ("??", false, .added), ("D", true, .deleted), ("AD", true, .added), ("R", true, .renamed), ("RM", true, .renamed),

@@ -12,7 +12,7 @@ extension CompanionChanges {
         isRepository = hasGit
         branch = json["branch"]?.string ?? ""
         files = json["status"].arrayValue.compactMap { value in
-            guard let path = value["path"]?.string, !path.isEmpty else { return nil }
+            guard let path = value["path"]?.nonEmptyString else { return nil }
             return CompanionChangedFile(path: path, originalPath: value["origPath"]?.string, code: value["status"]?.string ?? "",
                                         staged: value["staged"].boolValue)
         }

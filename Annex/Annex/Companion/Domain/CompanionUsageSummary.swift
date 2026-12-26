@@ -20,7 +20,7 @@ nonisolated struct CompanionUsageSummary: Sendable, Equatable {
     /// burn history always come from the newly requested summary.
     func retainingPlanLimits(from previous: Self?) -> (summary: Self, retainedProviderIDs: Set<String>) {
         guard let previous else { return (self, []) }
-        let held = Dictionary(previous.providers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let held = Dictionary(previous.providers.lazy.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var summary = self
         var retained: Set<String> = []
         for index in summary.providers.indices {
@@ -158,29 +158,26 @@ nonisolated struct CompanionUsageBurnHistory: Sendable, Equatable {
     var points: [Point] { segments.flatMap { $0 } }
 
     init(samples: [CompanionQuotaHistorySampleV2]) {
-        let ordered = samples.filter { CompanionQuotaHistorySampleV2.validTimestamp($0.at) && $0.usedPercent.isFinite }
-            .sorted { $0.at < $1.at }
+        var ordered = samples.filter { CompanionQuotaHistorySampleV2.validTimestamp($0.at) && $0.usedPercent.isFinite }
+        ordered.sort { $0.at < $1.at }
         guard let latest = ordered.last else { return }
         let recent = ordered.drop { $0.at < latest.at - Self.duration * 1_000 }
-        var previous: CompanionQuotaHistorySampleV2?
+        var previous: (at: Double, reset: Double?)?
         for sample in recent {
             let point = Point(at: Self.date(sample.at), usedPercent: min(100, max(0, sample.usedPercent)),
                               limitReached: sample.limitReached == true)
-            if let previous {
-                let oldReset = Self.validReset(previous.resetsAt)
-                let newReset = Self.validReset(sample.resetsAt)
-                if Self.sameReset(oldReset, newReset) {
-                    segments[segments.count - 1].append(point)
-                } else {
-                    segments.append([point])
-                    // Prefer the reported boundary when it falls between the readings.
-                    let boundary = oldReset.flatMap { (previous.at...sample.at).contains($0) ? $0 : nil }
-                    resetMarkers.append(Self.date(boundary ?? sample.at))
-                }
+            let reset = Self.validReset(sample.resetsAt)
+            if let previous, Self.sameReset(previous.reset, reset) {
+                segments[segments.count - 1].append(point)
             } else {
                 segments.append([point])
+                if let previous {
+                    // Prefer the reported boundary when it falls between the readings.
+                    let boundary = previous.reset.flatMap { (previous.at...sample.at).contains($0) ? $0 : nil }
+                    resetMarkers.append(Self.date(boundary ?? sample.at))
+                }
             }
-            previous = sample
+            previous = (sample.at, reset)
         }
     }
 

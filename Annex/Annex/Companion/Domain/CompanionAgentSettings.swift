@@ -39,8 +39,7 @@ nonisolated struct CompanionSavedAccess: Sendable, Equatable {
     static let unsupported = "This agent's CLI sets its own access, so this control isn't supported."
     static let applicationNote = "Applies at next start. Saving does not change the running session."
     var selectedLabel: String {
-        let label = choices.first { $0.id == value }?.label ?? value.label
-        return choices.contains { $0.id == value } ? label : "\(label) (not available for this CLI)"
+        choices.first { $0.id == value }?.label ?? "\(value.label) (not available for this CLI)"
     }
     func canEdit(sleeping: Bool) -> Bool { editable.canEdit(sleeping: sleeping) }
     func applicationSummary(live: CompanionPermissionLevel?) -> String {
@@ -106,14 +105,15 @@ nonisolated struct CompanionContextWindow: Sendable, Equatable, Hashable {
     static let nextStartNote = "Applies the next time the agent starts."
     var displayLabel: String { label ?? kind?.fallbackLabel ?? "Context" }
     var displayDefaultLabel: String { defaultLabel ?? "Default" }
+    private var appliedChoice: Choice? {
+        guard state == nil, let value else { return nil }
+        return choices.first { $0.id == value }
+    }
     var selectedLabel: String {
         guard let value else { return displayDefaultLabel }
-        if isSavedNotApplied { return "\(value) (saved; not applied)" }
-        return choices.first { $0.id == value }?.label ?? "\(value) (saved; not applied)"
+        return appliedChoice?.label ?? "\(value) (saved; not applied)"
     }
-    var isSavedNotApplied: Bool {
-        value.map { value in state != nil || !choices.contains { $0.id == value } } ?? false
-    }
+    var isSavedNotApplied: Bool { value != nil && appliedChoice == nil }
     var availabilityReason: String? {
         reason ?? state?.fallbackReason ?? (configurable ? nil : "Unavailable for this provider and model.")
     }
@@ -338,7 +338,7 @@ nonisolated struct CompanionAgentSettings: Sendable, Equatable {
         return CompanionProviderIdentity.label(id, reported: options.orchestrator(id)?.displayName)
     }
     var modelLabel: String {
-        options.models(for: orchestrator.value ?? resolvedOrchestrator, keeping: model.value).first { $0.id == model.value }?.label ?? model.value
+        options.models(for: orchestrator.value ?? resolvedOrchestrator).first { $0.id == model.value }?.label ?? model.value
     }
     static let lockedHint = "Sleep the agent to change these"
 
