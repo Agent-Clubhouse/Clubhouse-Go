@@ -102,7 +102,7 @@ extension View {
 
     /// The Duo's native bar-item substitution reduces even framed buttons to
     /// 40 points. Use a SwiftUI button host, as in CompanionSheetChrome.
-    @ViewBuilder func companionDuoToolbarTarget(fill: Color? = nil) -> some View {
+    @ViewBuilder func companionDuoToolbarTarget() -> some View {
         if #available(iOS 27.1, *) {
             HStack(spacing: 0) {
                 self.labelStyle(.iconOnly)
@@ -111,11 +111,6 @@ extension View {
                     .buttonSizing(.flexible)
                     .frame(minWidth: 48, minHeight: 48)
                     .contentShape(Rectangle())
-            }
-            // Local bar hosts can suppress the prominent button's native
-            // backing. Keep its on-tint glyph over the same theme color.
-            .background {
-                if let fill { Circle().fill(fill).frame(width: 48, height: 48) }
             }
         } else { self }
     }
@@ -136,6 +131,35 @@ extension View {
         #else
         self
         #endif
+    }
+}
+
+/// A local bar can remove the native prominent background along with the
+/// shared glass. Keep both the fill and its matching glyph inside the label.
+struct CompanionDuoNewAgentButton: View {
+    @Environment(\.companionPalette) private var palette
+    let action: () -> Void
+
+    var body: some View {
+        if #available(iOS 27.1, *) {
+            HStack(spacing: 0) {
+                Button(action: action) {
+                    ZStack {
+                        Circle().fill(Color(palette.tint))
+                        Image(systemName: "plus").font(.title3.weight(.medium))
+                            .foregroundStyle(Color(palette.onTint))
+                    }
+                    .frame(width: 48, height: 48)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("New agent")
+            }
+        } else {
+            Button("New agent", systemImage: "plus", action: action)
+                .labelStyle(.iconOnly).buttonStyle(.glassProminent).buttonBorderShape(.circle)
+                .companionProminentLabel()
+        }
     }
 }
 

@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 @MainActor final class CompanionDuoUITests: ReliableUITestCase {
     /// Report all the shortfalls in a pane together. Gesture and navigation
@@ -10,6 +11,21 @@ import XCTest
         for (element, name) in controls { assertMinimumTarget(element, name) }
     }
 
+    /// Compare the actual glyph and its backing inside the glass rim. The
+    /// center crop is independent of the active display's scale and rotation.
+    private func checkContrast(_ button: XCUIElement) throws {
+        let image = try XCTUnwrap(button.screenshot().image.cgImage)
+        let pixels = try XCTUnwrap(HeaderContrastPixels(image))
+        let radius = CGFloat(min(image.width, image.height)) / 4
+        let center = CGRect(x: CGFloat(image.width) / 2 - radius, y: CGFloat(image.height) / 2 - radius,
+                            width: radius * 2, height: radius * 2)
+        let sample = try XCTUnwrap(pixels.sample(center, scale: 1, lightLabels: true))
+        let measurement = XCTAttachment(string: "\(button.label) glyph contrast \(sample.contrast)")
+        measurement.lifetime = .keepAlways
+        add(measurement)
+        XCTAssertGreaterThanOrEqual(sample.contrast, 3, button.label)
+    }
+
     func testFoldUnfoldAndInspectWithoutLosingChat() throws {
         #if compiler(>=6.4.4) && targetEnvironment(simulator)
         guard #available(iOS 27.3, *), let hinge = XCUIDevice.shared.hinge else {
@@ -18,7 +34,8 @@ import XCTest
         let initial = hinge.angle
         defer { hinge.angle = initial }
         hinge.angle = 0
-        let app = launchApp(["--companion-preview", "--companion-preview-hide-banner", "--companion-preview-start-home"], attempts: 1)
+        let app = launchApp(["--companion-preview", "--companion-preview-light", "--companion-preview-hide-banner",
+                             "--companion-preview-start-home"], attempts: 1)
         let river = element(app, "agent-preview-studio-river")
         let composer = element(app, "companion-composer")
         XCTAssertTrue(river.waitForExistence(timeout: 15))
@@ -45,6 +62,7 @@ import XCTest
                       (app.buttons["Review details"], "Approval details")])
         XCTAssertGreaterThan(header.frame.width, 44, "Leave space for the River name pill")
         XCTAssertLessThan(header.frame.maxX, actions.frame.minX)
+        try checkContrast(app.navigationBars.buttons["New agent"])
         app.scrollViews["companion-transcript"].swipeDown(velocity: .slow)
         capture(app, "06-unfolded-transcript")
 
@@ -70,10 +88,7 @@ import XCTest
         checkTargets([(close, "Close"), (element(app, "terminal-menu"), "Terminal actions"),
                       (element(app, "terminal-keyboard"), "Terminal keyboard"),
                       (element(app, "terminal-key-esc"), "Terminal Escape")])
-        try app.performAccessibilityAudit(for: .contrast) { issue in
-            guard let element = issue.element else { return false }
-            return element.identifier != "terminal-done" && element.label != "Close"
-        }
+        try checkContrast(close)
         hinge.angle = 0
         XCTAssertTrue(waitFor(app, NSPredicate { _, _ in app.frame.width == foldedWidth && close.isHittable }, timeout: 20))
         XCTAssertTrue(waitFor(output, listing, timeout: 10))

@@ -1183,18 +1183,15 @@ struct CompanionHomeView: View {
         }
         .companionDuoToolbarBackground()
         ToolbarItem(placement: .topBarTrailing) {
-            Button("New agent", systemImage: "plus") {
+            CompanionDuoNewAgentButton {
                 // Existing launch semantics; no unrelated action-authority changes in this PR.
                 let current = layout
                 if let entry = (current.projects + current.idle).map(\.entry).first(where: \.canSpawn) {
                     onNewAgent(entry.id, scope.selectedHostID)
                 }
             }
-            .labelStyle(.iconOnly).buttonStyle(.glassProminent).buttonBorderShape(.circle)
-            .companionProminentLabel()
             .disabled(!isVisible || isPushed || !scopedHosts.contains { $0.connection.canOperate && $0.canControl && !$0.projects.isEmpty })
             .keyboardShortcut("n", modifiers: .command)
-            .companionDuoToolbarTarget(fill: Color(palette.tint))
         }
         .companionDuoToolbarBackground()
     }
