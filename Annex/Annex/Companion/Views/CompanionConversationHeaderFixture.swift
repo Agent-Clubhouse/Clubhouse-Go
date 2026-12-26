@@ -16,6 +16,7 @@ struct CompanionConversationHeaderFixture: View {
     @State private var imageVersion = 0
     @State private var activityStep = 0
     @State private var turnStep = 0
+    @State private var turnIdleAt: TimeInterval?
     @State private var reflowRecorder = CompanionHeaderReflowRecorder()
     /// The feedback screenshot path's own render of the window, shown over it for comparison.
     @State private var feedbackCapture: UIImage?
@@ -236,7 +237,7 @@ struct CompanionConversationHeaderFixture: View {
         ToolbarItem(placement: .topBarLeading) {
             Button { Task { await advanceTurn() } } label: { Image(systemName: "forward.end") }
                 .accessibilityLabel("Next turn fixture state")
-                .accessibilityValue(String(turnStep))
+                .accessibilityValue(turnIdleAt.map { "\(turnStep)@\($0)" } ?? String(turnStep))
                 .accessibilityIdentifier("turn-fixture-next")
         }
     }
@@ -313,6 +314,8 @@ struct CompanionConversationHeaderFixture: View {
             host.projects[project].agents[index].status = arguments.contains("--companion-header-turn-ends-sleeping") ? .sleeping : .idle
             if arguments.contains("--companion-header-turn-ends-sleeping") { host.projects[project].agents[index].capabilities.insert(.wake) }
             host.projects[project].agents[index].turnStartedAt = nil
+            // Timestamp the event that starts the grace, before the UI test can observe it over accessibility.
+            if host.projects[project].agents[index].status == .idle { turnIdleAt = ProcessInfo.processInfo.systemUptime }
             store.apply(.hosts([host]))
         }
     }
