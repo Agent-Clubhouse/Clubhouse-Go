@@ -46,6 +46,9 @@ struct CompanionAttentionAvailability {
     }
 
     var unavailableHosts: [UnavailableHost]
+    /// Quiet status beside the Needs you request count: unavailable computer(s), or `"Updating…"` while a host
+    /// is quietly freshening or awaiting Tier 2 / its complete catalog (`!hasLoadedCatalog`). Nil when complete.
+    var connectionSummary: String?
     var emptyTitle: String
     var emptyDetail: String
     var emptySystemImage: String
@@ -54,6 +57,7 @@ struct CompanionAttentionAvailability {
         unavailableHosts = hosts.filter { !$0.showsCurrentWork }.map { host in
             .init(id: host.id, name: host.name, title: host.connectionSentence(now: now), isConnecting: host.connection.isRecovering)
         }
+        connectionSummary = Self.connectionSummary(in: hosts)
         if hosts.isEmpty {
             (emptyTitle, emptyDetail, emptySystemImage) = ("No computers paired", "Pair a computer to see what needs you.", "desktopcomputer")
         } else if !unavailableHosts.isEmpty {
@@ -66,6 +70,30 @@ struct CompanionAttentionAvailability {
                 working == 0 ? "Nothing is waiting on you." : "\(working) agents are working. They'll show up here when they need you.",
                 "checkmark.circle")
         }
+    }
+
+    /// Quiet availability line for the Needs you header (or first scrolling row at accessibility text sizes).
+    static func connectionSummary(in hosts: [CompanionHost]) -> String? {
+        let unavailable = hosts.filter { !$0.showsCurrentWork }
+        if unavailable.count == 1 {
+            let host = unavailable[0]
+            return "\(host.name) \(host.connection.label.lowercased())"
+        }
+        if !unavailable.isEmpty {
+            return "\(unavailable.count) computers not connected"
+        }
+        if hosts.contains(where: { !$0.hasLoadedCatalog || $0.isFreshening }) {
+            return CompanionHomeSummary.fresheningLabel
+        }
+        return nil
+    }
+
+    /// The Needs you navigation subtitle text for `requestCount` and `connectionSummary`.
+    /// At accessibility sizes, availability moves to the first scrolling row so the native subtitle does not clip.
+    static func subtitleText(requestCount: Int, connectionSummary: String?, isAccessibilitySize: Bool = false) -> String {
+        let count = "\(requestCount) \(requestCount == 1 ? "request" : "requests")"
+        let connection = isAccessibilitySize ? nil : connectionSummary
+        return [count, connection].compactMap { $0 }.joined(separator: " · ")
     }
 }
 

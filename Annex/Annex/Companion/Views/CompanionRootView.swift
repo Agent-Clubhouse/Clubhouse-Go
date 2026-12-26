@@ -2048,19 +2048,9 @@ struct CompanionNeedsYouView: View {
             decisionNotices: store.attentionDecisionNotices,
             pendingQueue: decisions.pending,
             cardDisplay: cardDisplay,
-            connectionSummary: connectionSummary(in: hosts),
+            connectionSummary: CompanionAttentionAvailability.connectionSummary(in: hosts),
             palette: palette
         )
-    }
-
-    private func connectionSummary(in hosts: [CompanionHost]) -> String? {
-        let unavailable = hosts.filter { !$0.showsCurrentWork }
-        if unavailable.isEmpty, hosts.contains(where: \.isFreshening) { return CompanionHomeSummary.fresheningLabel }
-        if unavailable.count == 1 {
-            let host = unavailable[0]
-            return "\(host.name) \(host.connection.label.lowercased())"
-        }
-        return unavailable.isEmpty ? nil : "\(unavailable.count) computers not connected"
     }
 
     private func swipeOption(_ item: CompanionAttentionItem, kind: CompanionApprovalOption.Kind) -> CompanionApprovalOption? {
@@ -2183,12 +2173,14 @@ private struct CompanionNeedsYouContent: View {
     }
 
     private func subtitle(requestCount: Int, connectionSummary: String?, palette: CompanionPalette) -> Text {
-        let count = "\(requestCount) \(requestCount == 1 ? "request" : "requests")"
         // The native subtitle has one line at accessibility sizes. Availability
         // remains visible in the first scrolling row instead of a clipped line.
-        let connection = box.dynamicTypeSize.isAccessibilitySize ? nil : connectionSummary
-        return Text([count, connection].compactMap { $0 }.joined(separator: " · "))
-            .foregroundColor(Color(palette.secondaryLabel))
+        Text(CompanionAttentionAvailability.subtitleText(
+            requestCount: requestCount,
+            connectionSummary: connectionSummary,
+            isAccessibilitySize: box.dynamicTypeSize.isAccessibilitySize
+        ))
+        .foregroundColor(Color(palette.secondaryLabel))
     }
 
     private func attentionRow(_ cardBox: CompanionNeedsYouCardBox) -> some View {
