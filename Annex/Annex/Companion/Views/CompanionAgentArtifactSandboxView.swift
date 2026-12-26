@@ -56,16 +56,17 @@ import ClubhouseTransport
                                    replyHandler: @escaping (Any?, String?) -> Void) {
             guard let owner, !owner.retired, let view = owner.webView, message.webView === view,
                   message.frameInfo.isMainFrame, message.frameInfo.request.url == owner.policy.entryURL,
-                  message.name == "worksheet", let text = message.body as? String,
+                  let text = message.body as? String,
                   let action = try? owner.policy.message(text) else { replyHandler(nil, "Denied"); return }
-            switch action {
-            case .remote:
+            // The page's handler can only perform worksheet operations, even with a valid nonce.
+            switch (message.name, action) {
+            case ("artifactNavigation", .remote) where message.world == .defaultClient:
                 owner.page.remote()
                 replyHandler(nil, nil)
-            case .link(let url):
+            case ("artifactNavigation", .link(let url)) where message.world == .defaultClient:
                 owner.page.external(url)
                 replyHandler(nil, nil)
-            case .worksheet(let operation):
+            case ("worksheet", .worksheet(let operation)) where message.world == .page:
                 guard owner.pending.count < 16 else { replyHandler(nil, "Busy"); return }
                 let id = UUID()
                 owner.pending[id] = Task { [weak owner] in
@@ -86,6 +87,8 @@ import ClubhouseTransport
                         replyHandler(nil, "Worksheet unavailable")
                     }
                 }
+            default:
+                replyHandler(nil, "Denied")
             }
         }
     }
@@ -133,6 +136,9 @@ import ClubhouseTransport
             config.setURLSchemeHandler(proxy, forURLScheme: CompanionAgentArtifactPolicy.scheme)
             config.userContentController.addScriptMessageHandler(proxy, contentWorld: .page, name: "worksheet")
             config.userContentController.addUserScript(.init(source: policy.guardScript, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+            config.userContentController.addScriptMessageHandler(proxy, contentWorld: .defaultClient, name: "artifactNavigation")
+            config.userContentController.addUserScript(.init(source: policy.navigationScript, injectionTime: .atDocumentStart,
+                                                            forMainFrameOnly: true, in: .defaultClient))
             let view = WKWebView(frame: .zero, configuration: config)
             view.accessibilityIdentifier = "agent-artifact-web"
             view.allowsLinkPreview = false
@@ -186,7 +192,7 @@ import ClubhouseTransport
         template.innerHTML = source;
         const scripts = [], styles = [];
         for (const element of template.content.querySelectorAll('script:not([src]),style')) {
-          const type = (element.getAttribute('type') || '').trim().toLowerCase().split(';')[0];
+          const type = (element.getAttribute('type') || '').toLowerCase().split(';')[0].trim();
           if (element.localName === 'style') styles.push(element.textContent);
           else if (!element.hasAttribute('href') && !element.hasAttribute('xlink:href') &&
                    (!type || type === 'module' || /^(text|application)\/(x-)?(java|ecma)script$/.test(type))) {
@@ -274,6 +280,7 @@ import ClubhouseTransport
             for task in pending.values { task.cancel() }
             pending.removeAll()
             webView?.configuration.userContentController.removeScriptMessageHandler(forName: "worksheet", contentWorld: .page)
+            webView?.configuration.userContentController.removeScriptMessageHandler(forName: "artifactNavigation", contentWorld: .defaultClient)
             webView?.navigationDelegate = CompanionHTMLSandbox.RetiredDelegate.shared
             webView?.scrollView.delegate = nil
             webView?.stopLoading()

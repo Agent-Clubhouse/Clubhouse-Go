@@ -2,7 +2,7 @@
  "_source": "Median per-class XCTest seconds on the hosted iPhone lane, PR runs 51411815299 51426782797 51429786630 (2026-12-23). CompanionHostsFanoutLagTests and CompanionConnectionRetryLatchTests are lowered by the 31.5 s and 9.5 s of waiting removed since. Refresh from hosted logs with scripts/ci/hosted_shards.py measure.",
  "swift_testing_seconds": 101.4,
  "xctest_seconds": {
-  "CompanionAgentArtifactSandboxTests": 8.0,
+  "CompanionAgentArtifactSandboxTests": 11.0,
   "CompanionAgentDefaultCacheTests": 0.1,
   "CompanionAgentRowTests": 13.8,
   "CompanionAnimatedGIFRouteTests": 30.6,

@@ -10,6 +10,7 @@ import ClubhouseTransport
     private var failure = false
     private var requests: [AnnexAgentArtifact.Operation] = []
     private var links: [URL] = []
+    private var remoteRequests = 0
     private var image: Data?
     private var fixture = CompanionAgentArtifactFixture()
 
@@ -33,7 +34,9 @@ import ClubhouseTransport
             let (result, _) = try fixture.request(.data(id: id, operation: operation))
             guard case .data(let data) = result else { throw AnnexTransportError.malformedResponse }
             return data
-        }, captured: { [weak self] _, png in self?.image = png }, changes: { changes }, external: { [weak self] in self?.links.append($0) }, failed: { [weak self] in self?.failure = true })
+        }, captured: { [weak self] _, png in self?.image = png }, changes: { changes },
+           external: { [weak self] in self?.links.append($0) }, remote: { [weak self] in self?.remoteRequests += 1 },
+           failed: { [weak self] in self?.failure = true })
         let coordinator = Sandbox.Coordinator(page)
         owner = coordinator
         let web = coordinator.mount(sameOrigin: sameOrigin)
@@ -147,6 +150,53 @@ import ClubhouseTransport
         XCTAssertEqual(count, "1")
     }
 
+    func testPagePrototypeCannotReadNonceOrSpoofNativeLinks() async throws {
+        try open(["index.html": Data(#"<body><a href="https://example.invalid/">Example</a></body>"#.utf8)])
+        try await wait()
+        let web = try XCTUnwrap(view)
+        let result = try await web.callAsyncJavaScript(#"""
+            let observed = false;
+            Object.prototype.toJSON = function() {
+              if (typeof this.nonce === 'string') observed = true;
+              return this;
+            };
+            try {
+              await clubhouse.data.get('probe');
+              const anchor = document.querySelector('a');
+              anchor.addEventListener('click', event => event.preventDefault());
+              anchor.click();
+              document.dispatchEvent(new SecurityPolicyViolationEvent('securitypolicyviolation',
+                {blockedURI:'https://example.invalid/'}));
+            } finally { delete Object.prototype.toJSON; }
+            return [observed, typeof window.webkit.messageHandlers.artifactNavigation].join('|');
+            """#, contentWorld: .page)
+        XCTAssertEqual(result as? String, "false|undefined")
+        XCTAssertEqual(requests, [.get("probe")])
+
+        // Even given the correct test nonce, the page channel must reject both privileged actions.
+        let nonce = try XCTUnwrap(owner?.policy.nonce)
+        let denied = try await web.callAsyncJavaScript(#"""
+            let count = 0;
+            for (const message of [{nonce,link:'https://example.invalid/'},{nonce,remote:true}]) {
+              try { await window.webkit.messageHandlers.worksheet.postMessage(JSON.stringify(message)) }
+              catch { count++ }
+            }
+            return count;
+            """#, arguments: ["nonce": nonce], contentWorld: .page)
+        XCTAssertEqual(denied as? Int, 2)
+        XCTAssertTrue(links.isEmpty)
+        XCTAssertEqual(remoteRequests, 0)
+        XCTAssertEqual(web.url, owner?.policy.entryURL)
+
+        // Exercise the native confirmation route in the client world without opening a browser.
+        _ = try await web.callAsyncJavaScript(#"""
+            await window.webkit.messageHandlers.artifactNavigation.postMessage(
+              JSON.stringify({nonce,link:'https://example.invalid/'}));
+            """#, arguments: ["nonce": nonce], contentWorld: .defaultClient)
+        XCTAssertEqual(links.map(\.absoluteString), ["https://example.invalid/"])
+        XCTAssertEqual(web.url, owner?.policy.entryURL)
+    }
+
     func testLiveWorksheetBurstsAndDeletionAreScopedToPage() async throws {
         let (changes, source) = AsyncStream<AnnexAgentArtifact.Change>.makeStream()
         defer { source.finish() }
@@ -174,6 +224,7 @@ import ClubhouseTransport
         <!doctype html>
         <!-- <script>window.commentRan=true</script> -->
         <script type="application/json">window.dataRan=true</script>
+        <script type="text/javascript ; charset=utf-8">window.classicRan=true</script>
         <script src="./app.js">window.sourceRan=true</script>
         <style type="text/css">body{margin:17px}</style>
         <script type="module">
@@ -184,8 +235,8 @@ import ClubhouseTransport
                   "app.js": Data("window.assetRan=true".utf8)])
         try await wait("window.assetRan && window.moduleRan")
         let csp = try XCTUnwrap(owner?.csp)
-        // One script hash, plus the same style hash on style-src and style-src-elem.
-        XCTAssertEqual(csp.components(separatedBy: "'sha256-").count - 1, 3)
+        // Two script hashes, plus the same style hash on style-src and style-src-elem.
+        XCTAssertEqual(csp.components(separatedBy: "'sha256-").count - 1, 4)
         let margin = try await evaluate("getComputedStyle(document.body).margin")
         XCTAssertEqual(margin, "17px")
     }
@@ -234,6 +285,7 @@ import ClubhouseTransport
         try await Task.sleep(for: .milliseconds(550))
         XCTAssertEqual(view?.url, owner?.policy.entryURL)
         XCTAssertTrue(links.isEmpty)
+        XCTAssertGreaterThan(remoteRequests, 0)
         XCTAssertEqual(trap.snapshot.tcpConnections, 0)
         XCTAssertEqual(trap.snapshot.datagrams, 0)
     }

@@ -95,11 +95,12 @@ import Testing
             #expect(csp.contains(directive))
         }
         #expect(throws: AnnexTransportError.responseTooLarge) { try Policy.csp(scripts: Array(repeating: "", count: 513), styles: [], sameOrigin: false) }
-        for external in ["<img src='https://example.com/a'>", "url(//example.org/p)", "fetch('http://example.org/')", "//host.test/file.js"] {
+        for external in ["<img src='https://example.com/a'>", "url(//example.org/p)", "fetch('http://example.org/')", "//host.test/file.js",
+                         "fetch('//localhost:4000/list')", "url(//[::1]/a)", "http://intranet", "//127.0.0.1"] {
             #expect(Policy.containsRemoteURL(Data(external.utf8)))
         }
         for local in [#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">"#,
-                      "fetch('./data.json')", "const size=10; // a comment", "data:image/png;base64,AA"] {
+                      "fetch('./data.json')", "const size=10; // a comment", "//TODO", "  //note: redraw", "data:image/png;base64,AA"] {
             #expect(!Policy.containsRemoteURL(Data(local.utf8)))
         }
     }
@@ -219,6 +220,12 @@ import Testing
             h.store.apply(.agentArtifact(hostID: "other", valid))
             await h.transport.emit(.message(.init(type: "agent-artifact:changed", payload: payload)))
             try await h.waitUntil { received.last == valid && other.last == valid }
+            if action == .published {
+                // A late publication may describe a different version's digest.
+                fields["version"] = .integer(2)
+                selection.receive(try #require(A.Change.decode(.object(fields))))
+                #expect(selection.latest == 2 && selection.offer == nil)
+            }
             selection.receive(valid)
             if action == .published {
                 #expect(selection.version == 2 && selection.offer == 3)

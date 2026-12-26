@@ -72,8 +72,9 @@ nonisolated struct CompanionAgentArtifactPolicy: Sendable {
     static func containsRemoteURL(_ data: Data) -> Bool {
         let text = String(decoding: data, as: UTF8.self)
         // Include CSS url(//...), JS strings, unquoted HTML attributes and literal HTTP(S).
-        // Namespace identifiers in inline vector artwork don't initiate a load.
-        let pattern = #"(?i)(?:https?:|(?:^|[\s"'(=\x60]))//(?!(?:www\.)?w3\.org/(?:2000/svg|1999/xlink)(?=$|[\s"']))[a-z0-9\[]"#
+        // Avoid treating //TODO comments or inline SVG namespaces as remote resources.
+        let relative = #"(?:^|[\s"'(=\x60])(?=//(?:localhost\b|\[|[a-z0-9_-]+\.[a-z0-9]))"#
+        let pattern = #"(?i)(?:https?:|\#(relative))//(?!(?:www\.)?w3\.org/(?:2000/svg|1999/xlink)(?=$|[\s"']))[a-z0-9\[]"#
         return text.range(of: pattern, options: .regularExpression) != nil
     }
 

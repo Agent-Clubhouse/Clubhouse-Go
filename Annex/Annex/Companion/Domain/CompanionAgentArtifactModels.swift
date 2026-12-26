@@ -118,7 +118,7 @@ nonisolated struct CompanionAgentArtifactSelection: Sendable {
             deleted = true
             offer = nil
         case .published:
-            guard change.latestVersion > latest else { return }
+            guard change.version == change.latestVersion, change.latestVersion > latest else { return }
             title = CompanionAgentArtifactSnapshot.title(change.title)
             latest = change.latestVersion
             latestDigest = change.digest
