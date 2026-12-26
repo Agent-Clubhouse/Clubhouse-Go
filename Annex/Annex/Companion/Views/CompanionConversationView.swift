@@ -16,7 +16,8 @@ struct CompanionConversationView: View, Equatable {
     var reviewPosition: String? = nil
     /// The full-screen Dispatcher supplies Close and Settings; do not add a third, hidden toolbar item.
     var hasExternalLeadingControls = false
-    @Environment(\.companionDuoDetail) private var inSplitDetail
+    @Environment(\.companionDuoPresentation) private var duoPresentation
+    private var inSplitDetail: Bool { duoPresentation != nil }
     #if DEBUG
     /// Initial value only for the recovery component's private State; normal callers leave it false.
     var initiallyShowsRecoveryDetails = false
@@ -29,9 +30,11 @@ struct CompanionConversationView: View, Equatable {
     /// moment the agent stops, then rise again when the next turn starts.
     @State private var activityGraceUntil: Date?
     @State private var confirmSleep = false
-    @State private var showDispatcherRecovery = false
-    @State private var showArchive = false
-    @State private var showContextSettings = false
+    private enum ConversationSheet: Identifiable {
+        case dispatcherRecovery, archive, contextSettings, artifacts
+        var id: Self { self }
+    }
+    @State private var activeSheet: ConversationSheet?
     @State private var showHeaderDetails = false
     @State private var headerDetailsLackRoom = false
     @State private var headerLeadingOrigin: CGFloat = 20
@@ -298,12 +301,19 @@ struct CompanionConversationView: View, Equatable {
                         Rectangle().fill(Color(palette.separator)).frame(width: 1, height: 20).accessibilityHidden(true)
                         Menu {
                             if store.isDispatcher(target) {
-                                Button("Dispatcher recovery", systemImage: "lifepreserver") { showDispatcherRecovery = true }
+                                Button("Dispatcher recovery", systemImage: "lifepreserver") { activeSheet = .dispatcherRecovery }
                                     .accessibilityIdentifier("dispatcher-recovery-menu")
                             }
                             Button("Refresh conversation", systemImage: "arrow.clockwise") { Task { await store.load(target, force: true) } }
-                            Button("Conversation archive", systemImage: "clock.arrow.circlepath") { showArchive = true }
-                            Button("Context and plan limits", systemImage: "circle") { showContextSettings = true }
+                            Button("Conversation archive", systemImage: "clock.arrow.circlepath") { activeSheet = .archive }
+                            if store.agentArtifactScope(for: target) != nil {
+                                Button("Artifacts", systemImage: "square.stack.3d.up") {
+                                    if duoPresentation?.wrappedValue.presentInDetail(.artifacts(target)) != true {
+                                        activeSheet = .artifacts
+                                    }
+                                }
+                            }
+                            Button("Context and plan limits", systemImage: "circle") { activeSheet = .contextSettings }
                                 .accessibilityIdentifier("companion-context-settings-menu")
                             if let agentSettings { CompanionAgentMenuItems(target: target, actions: agentSettings) }
                             CompanionSleepAction(store: store, target: target) { confirmSleep = true }
@@ -351,11 +361,7 @@ struct CompanionConversationView: View, Equatable {
             }
         }
         .safeAreaBar(edge: .bottom, spacing: 0) { bottomBar(available: available.size) }
-        .sheet(isPresented: $showContextSettings) { CompanionConversationUsageSheet(store: store, target: target) }
-        .sheet(isPresented: $showArchive) {
-            CompanionArchiveView(store: store, target: target)
-                .environment(\.companionRootContentPreview, nil)
-        }
+        .sheet(item: $activeSheet, content: conversationSheet)
         .task(id: CompanionConversationLoadIdentity(target: target, prewarming: isPrewarming)) {
             guard !isPrewarming else { return }
             await store.loadOnOpen(target)
@@ -393,13 +399,28 @@ struct CompanionConversationView: View, Equatable {
             Button("Interrupt turn", role: .destructive) { Task { await store.cancel(target) } }
             Button("Cancel", role: .cancel) {}
         } message: { Text("The current turn will be interrupted. You can then send a new direction in the same conversation.") }
-        .sheet(isPresented: $showDispatcherRecovery) { CompanionDispatcherRecoveryView(store: store, target: target) }
         .companionNoticeAlert("Request no longer waiting", .grantRequestGone, store: store, when: showsActions && isVisible != false && !isPrewarming, shared: true)
         .modifier(CompanionSleepConfirmation(store: store, target: target, isPresented: $confirmSleep))
         }
         // The transcript's viewport can end inside an overflowing glass footer. Draw one
         // continuous ground behind both bar hosts, including keyboard and bottom safe areas.
         .companionBackground()
+        }
+    }
+
+    @ViewBuilder private func conversationSheet(_ sheet: ConversationSheet) -> some View {
+        switch sheet {
+        case .dispatcherRecovery:
+            CompanionDispatcherRecoveryView(store: store, target: target)
+        case .archive:
+            CompanionArchiveView(store: store, target: target)
+                .environment(\.companionRootContentPreview, nil)
+        case .contextSettings:
+            CompanionConversationUsageSheet(store: store, target: target)
+        case .artifacts:
+            NavigationStack {
+                CompanionAgentArtifactListView(store: store, target: target, close: { activeSheet = nil })
+            }
         }
     }
 
@@ -445,7 +466,7 @@ struct CompanionConversationView: View, Equatable {
     private var headerPillClearance: CGFloat { verticalSizeClass == .compact ? 0 : 8 }
 
     private var contextButton: some View {
-        Button { showContextSettings = true } label: {
+        Button { activeSheet = .contextSettings } label: {
             HStack(spacing: 0) {
                 CompanionContextRing(percent: agent.contextUsage?.percent, monochrome: true)
             }
@@ -548,7 +569,7 @@ struct CompanionConversationView: View, Equatable {
     /// Recovery owns loading/errors above the transcript; archive and settled empty-state content stay here.
     @ViewBuilder private func timelineHeader(recoveryIsVisible: Bool) -> some View {
         if conversation.hasEarlierMessages {
-            Button("Read earlier messages in archive", systemImage: "clock.arrow.circlepath") { showArchive = true }
+            Button("Read earlier messages in archive", systemImage: "clock.arrow.circlepath") { activeSheet = .archive }
                 .font(.caption).frame(maxWidth: .infinity)
         }
         if (conversation.itemCount == 0) && !recoveryIsVisible {

@@ -14,10 +14,54 @@ import XCTest
         let app = launchApp(["--companion-preview-agent-artifacts", "--companion-preview-light"], attempts: 1)
         let row = app.buttons["artifact-row-\(id)"]
         XCTAssertTrue(row.waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["artifact-list-close"].exists)
         if id == "tides" { capture("01-artifacts") }
         row.tap()
         XCTAssertTrue(app.buttons["artifact-versions"].waitForExistence(timeout: 10))
         return app
+    }
+
+    private func openActions(for agent: String) -> XCUIApplication {
+        continueAfterFailure = false
+        let app = launchApp(["--companion-preview", "--companion-preview-start-home", "--companion-preview-hide-banner"])
+        let row = element(app, "agent-preview-studio-\(agent)")
+        scrollUntilExists(row, in: app)
+        XCTAssertTrue(scrollTo(row, in: app))
+        let actions = element(app, "conversation-actions-menu")
+        waitAndTap(row, until: actions)
+        waitAndTap(actions, until: app.buttons["Conversation archive"])
+        return app
+    }
+
+    func testConversationWithoutArtifactScopeOmitsArtifacts() {
+        let app = openActions(for: "cedar")
+        XCTAssertFalse(app.buttons["Artifacts"].exists)
+    }
+
+    func testConversationArtifactsSheetDismissesBackToChat() {
+        #if compiler(>=6.4.4) && targetEnvironment(simulator)
+        if #available(iOS 27.3, *), let hinge = XCUIDevice.shared.hinge {
+            let initial = hinge.angle
+            defer { hinge.angle = initial }
+            hinge.angle = 0
+            return checkArtifactsSheet()
+        }
+        #endif
+        checkArtifactsSheet()
+    }
+
+    private func checkArtifactsSheet() {
+        let app = openActions(for: "river")
+        let row = app.buttons["artifact-row-tides"]
+        waitAndTap(app.buttons["Artifacts"], until: row)
+        let close = app.buttons["artifact-list-close"]
+        XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        assertMinimumTarget(close, "Close artifacts")
+        let actions = element(app, "conversation-actions-menu")
+        XCTAssertFalse(actions.exists && actions.isHittable)
+        waitAndTap(close, untilGone: row)
+        XCTAssertTrue(actions.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertTrue(element(app, "companion-composer").isHittable)
     }
 
     func testMultiFileWorksheetPublicationVersionsFullscreenAndRotation() async throws {
