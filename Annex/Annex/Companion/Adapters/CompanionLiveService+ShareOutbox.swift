@@ -74,13 +74,22 @@ extension CompanionLiveService {
         return try await transport.uploadFile(agentID: target.agentID, data: data, filename: attachment.filename).attachmentId
     }
 
-    func execute(_ command: AnnexCommand, to route: CompanionShareTarget.Route) async throws -> AnnexCommandReceipt {
-        let target = try current(route, epoch: command.epoch)
-        await store.loadOnOpen(target)
-        let transport = try await service.shareTransport(for: route, registry: registry)
-        guard try current(route, epoch: command.epoch) == target else { throw CompanionShareIssue.unavailable }
+    func execute(_ command: AnnexCommand, to route: CompanionShareTarget.Route, recovering: Bool) async throws -> AnnexCommandReceipt {
+        let target: CompanionTarget
+        let transport: any AnnexTransporting
+        do {
+            target = try current(route, epoch: command.epoch)
+            await store.loadOnOpen(target)
+            transport = try await service.shareTransport(for: route, registry: registry)
+            guard try current(route, epoch: command.epoch) == target else { throw CompanionShareIssue.unavailable }
+        } catch {
+            // No command left the device in this call. Only a first attempt may drop its
+            // checkpoint, so even an extended disconnect here can resume with fresh upload IDs.
+            throw AnnexTransportError.commandNotSent
+        }
         guard case .send(_, let session, _, _, _) = command.kind,
               store.conversation(for: target).sessionID == session else {
+            guard recovering else { throw AnnexTransportError.commandNotSent }
             // A late recovery must never post into another chat.
             return try await transport.recoverCommandReceipt(command)
         }

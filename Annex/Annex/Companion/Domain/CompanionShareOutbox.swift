@@ -184,7 +184,10 @@ struct CompanionShareCatalog: Equatable, Sendable {
             let route = CompanionShareTarget.Route(hostID: host.id, dispatcherAgentID: agent.id.agentID,
                                                    permissionScope: host.contentPermissionScope)
             targets.append(.init(id: route, computer: host.name, dispatcher: host.dispatcherDisplayName, online: online))
-            if online, host.canControl, host.dispatcher?.voiceCallActive != true {
+            // A busy chat without steer or queue cannot accept a send yet. Its transition to
+            // ready should wake the drain without requiring a manual retry or another reconnect.
+            let busy = agent.status == .working && agent.capabilities.intersection([.steer, .queue]).isEmpty
+            if online, host.canControl, host.dispatcher?.voiceCallActive != true, agent.status != .starting, !busy {
                 ready.insert(route)
                 if agent.status == .sleeping || agent.status == .stopped { sleeping.insert(route) }
             }

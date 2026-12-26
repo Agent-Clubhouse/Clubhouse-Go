@@ -16,6 +16,7 @@ private typealias Route = CompanionShareTarget.Route
     var wakes = 0
     var uploads = [String]()
     var commands = [AnnexCommand]()
+    var recoveries = [Bool]()
     var routes = [Route]()
     var delivered = Set<String>()
     var sessionID = "session"
@@ -46,8 +47,9 @@ private typealias Route = CompanionShareTarget.Route
         uploads.append((image ? "image:" : "file:") + attachment.filename)
         return "attachment-\(uploads.count)"
     }
-    func execute(_ command: AnnexCommand, to route: Route) async throws -> AnnexCommandReceipt {
+    func execute(_ command: AnnexCommand, to route: Route, recovering: Bool) async throws -> AnnexCommandReceipt {
         commands.append(command)
+        recoveries.append(recovering)
         routes.append(route)
         await Task.yield()
         if let failure { throw failure }
@@ -142,6 +144,19 @@ private typealias Route = CompanionShareTarget.Route
         store.hosts = [host]
         #expect(store.shareCatalog.ready == [mac.id])
         #expect(store.shareCatalog.sleeping == [mac.id])
+        host.dispatcher?.agent?.status = .starting
+        store.hosts = [host]
+        #expect(store.shareCatalog.ready.isEmpty)
+        host.dispatcher?.agent?.status = .working
+        store.hosts = [host]
+        #expect(store.shareCatalog.ready.isEmpty)
+        host.dispatcher?.agent?.capabilities = [.queue]
+        store.hosts = [host]
+        #expect(store.shareCatalog.ready == [mac.id])
+        host.dispatcher?.agent?.status = .idle
+        host.dispatcher?.agent?.capabilities = [.chat]
+        store.hosts = [host]
+        #expect(store.shareCatalog.ready == [mac.id])
         host.dispatcher?.voiceCallActive = true
         store.hosts = [host]
         #expect(store.shareCatalog.ready.isEmpty)
@@ -235,6 +250,7 @@ private typealias Route = CompanionShareTarget.Route
         try await CompanionShareOutboxFlusher(store: disk, delivery: desktop).flush(online: [mac.id])
         #expect(desktop.uploads == ["image:a.jpg"])
         #expect(desktop.commands.count == 2)
+        #expect(desktop.recoveries == [false, true])
         #expect(desktop.commands.first == desktop.commands.last)
         #expect(desktop.delivered == [item.id.uuidString])
         #expect(try await store.snapshot().items.isEmpty)
@@ -254,6 +270,34 @@ private typealias Route = CompanionShareTarget.Route
             #expect(desktop.commands.isEmpty)
             try await store.remove(item.id)
         }
+    }
+
+    @Test func preflightFailureOnlyReleasesANeverDispatchedAttempt() async throws {
+        defer { cleanup() }
+        let store = try await setup()
+        let item = try await store.enqueue(.init(text: "Keep my place"), note: "", to: mac)
+        let desktop = ShareDesktop()
+        let flusher = CompanionShareOutboxFlusher(store: store, delivery: desktop)
+        desktop.failure = .commandNotSent
+        try await flusher.flush(online: [mac.id])
+        #expect(try await disk.snapshot().items == [item])
+        desktop.epoch = "reconnected"
+        desktop.sessionID = "new-session"
+        desktop.failure = nil
+        desktop.lostReply = true
+        try await flusher.flush(online: [mac.id])
+        let journal = try #require(try await disk.snapshot().items.first?.attempt)
+        #expect(journal.epoch == "reconnected" && journal.sessionID == "new-session")
+        desktop.failure = .commandNotSent
+        try await flusher.flush(online: [mac.id])
+        #expect(try await disk.snapshot().items.first?.attempt == journal)
+        desktop.failure = nil
+        try await flusher.flush(online: [mac.id])
+        #expect(try await disk.snapshot().items.isEmpty)
+        #expect(desktop.recoveries == [false, false, true, true])
+        #expect(Set(desktop.commands.map(\.commandID)) == [item.id.uuidString])
+        #expect(desktop.commands.dropFirst().first == desktop.commands.last)
+        #expect(desktop.delivered.count == 1)
     }
 
     @Test func asleepRaceAndUnsupportedHostRetryWithoutReordering() async throws {
@@ -398,6 +442,15 @@ extension CompanionShareOutboxTests {
         #expect(commands.last?.kind == .send(agentID: "shared-agent", sessionID: "resumed", text: "Review", attachmentIDs: ["file-id"]))
         #expect(try await outbox.snapshot().items.isEmpty)
         #expect(store.pendingCommands.isEmpty)
+        let stale = AnnexCommand(epoch: try #require(commands.last?.epoch),
+            kind: .send(agentID: "shared-agent", sessionID: "previous", text: "Stale session"))
+        await #expect(throws: AnnexTransportError.commandNotSent) {
+            try await live.execute(stale, to: destination.id, recovering: false)
+        }
+        await #expect(throws: AnnexTransportError.commandOutcomeUnknown(commandID: stale.commandID)) {
+            try await live.execute(stale, to: destination.id, recovering: true)
+        }
+        #expect(await wire.executed == commands)
     }
 }
 

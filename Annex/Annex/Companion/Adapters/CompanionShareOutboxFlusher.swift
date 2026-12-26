@@ -8,7 +8,7 @@ import ClubhouseTransport
     func wake(_ route: CompanionShareTarget.Route) async throws
     func upload(_ attachment: CompanionShareAttachment, data: Data, image: Bool,
                 to route: CompanionShareTarget.Route, epoch: String) async throws -> String
-    func execute(_ command: AnnexCommand, to route: CompanionShareTarget.Route) async throws -> AnnexCommandReceipt
+    func execute(_ command: AnnexCommand, to route: CompanionShareTarget.Route, recovering: Bool) async throws -> AnnexCommandReceipt
 }
 
 @MainActor struct CompanionShareOutboxFlusher {
@@ -89,7 +89,7 @@ import ClubhouseTransport
                         attachmentIDs: attempt.attachmentIDs), createdAt: attempt.startedAt)
         let receipt: AnnexCommandReceipt
         do {
-            receipt = try await delivery.execute(command, to: route)
+            receipt = try await delivery.execute(command, to: route, recovering: item.attempt != nil)
         } catch AnnexTransportError.commandNotSent where item.attempt == nil {
             // Proven pre-dispatch failure. Uploaded ids can expire during an extended disconnect.
             try await store.checkpoint(item.id, attempt: nil)
