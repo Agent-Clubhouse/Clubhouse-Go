@@ -929,14 +929,14 @@ struct CompanionHomeView: View {
                     .modifier(CompanionHomeFrozenInputs(box: box))
                     .tint(Color(box.palette.tint))
                     .foregroundStyle(Color(box.palette.label))
-                    .onChange(of: box.layout.hold, initial: true) { _, current in
+                    .onChange(of: box.layoutHold, initial: true) { _, current in
                         if !isPushed && scenePhase == .active && preferences.projectSort == .recent {
                             setHold(current, scope: renderedScope, sort: renderedSort, generation: renderedGeneration)
                         }
                     }
                     .onChange(of: !isPushed && scenePhase == .active && hold == nil, initial: true) { _, needsSnapshot in
                         if needsSnapshot && preferences.projectSort == .recent {
-                            setHold(box.layout.hold, scope: renderedScope, sort: renderedSort, generation: renderedGeneration)
+                            setHold(box.layoutHold, scope: renderedScope, sort: renderedSort, generation: renderedGeneration)
                         }
                     }
                     .onAppear {
@@ -987,6 +987,7 @@ struct CompanionHomeView: View {
                                               openAgent: openAgent, openReview: openReview)
         let frozenActions = live.capturingDisplay(snapshot, store: store)
         let values = CompanionHomeContentValues(snapshot: snapshot)
+        let layoutHold = snapshot.layout.hold
         return CompanionHomeRenderBox(
             store: store,
             preferences: preferences,
@@ -995,6 +996,7 @@ struct CompanionHomeView: View {
             snapshot: snapshot,
             values: values,
             layout: snapshot.layout,
+            layoutHold: layoutHold,
             desktopSelectionValue: desktopSelection,
             rowContext: snapshot.rowContext,
             palette: snapshot.palette,
@@ -1007,12 +1009,13 @@ struct CompanionHomeView: View {
             finishedActionError: finishedActionError,
             frozenActions: frozenActions,
             liveTerminal: nil,
-            contentActions: makeContentActions(layoutHold: snapshot.layout.hold)
+            contentActions: makeContentActions(layoutHold: layoutHold)
         )
     }
 
     private func makeLiveBox() -> CompanionHomeRenderBox {
         let currentLayout = layout
+        let layoutHold = currentLayout.hold
         let values = makeContentValues(layout: currentLayout)
         let currentScope = CompanionHomeScope(hosts: values.hosts, selectedHostID: desktopSelection.hostID)
         let rowContext = CompanionAgentRowContext(
@@ -1029,6 +1032,7 @@ struct CompanionHomeView: View {
             snapshot: nil,
             values: values,
             layout: currentLayout,
+            layoutHold: layoutHold,
             desktopSelectionValue: desktopSelection,
             rowContext: rowContext,
             palette: palette,
@@ -1041,7 +1045,7 @@ struct CompanionHomeView: View {
             finishedActionError: finishedActionError,
             frozenActions: nil,
             liveTerminal: terminal,
-            contentActions: makeContentActions(layoutHold: currentLayout.hold)
+            contentActions: makeContentActions(layoutHold: layoutHold)
         )
     }
 
@@ -1474,7 +1478,7 @@ private struct CompanionHomeContent: View {
         .onScrollPhaseChange { _, phase in
             box.contentActions.onScrollPhaseChange(phase)
         }
-        .animation(reduceMotion ? nil : .snappy, value: layout.hold)
+        .animation(reduceMotion ? nil : .snappy, value: box.layoutHold)
     }
 
     /// The first scrolling content row: the native title slot cannot fit the full summary at XXXL.

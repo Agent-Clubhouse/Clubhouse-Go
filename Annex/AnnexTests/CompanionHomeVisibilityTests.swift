@@ -462,17 +462,25 @@ import ClubhouseTransport
         let storeA = CompanionStore(service: HomeVisibilityService())
         let storeB = CompanionStore(service: HomeVisibilityService())
         defer { storeA.shutdown(); storeB.shutdown() }
+        let hostA = CompanionHost(id: "scope-host-a", name: "Desktop A", endpoint: "", connection: .connected, projects: [])
+        let hostB = CompanionHost(id: "scope-host-b", name: "Desktop B", endpoint: "", connection: .connected, projects: [])
+        storeA.apply(.hosts([hostA]))
+        storeB.apply(.hosts([hostB]))
         let prefsA = CompanionPreferences(defaults: defaultsA, systemDeviceName: "Box test A")
         let prefsB = CompanionPreferences(defaults: defaultsB, systemDeviceName: "Box test B")
 
-        func makeBox(store: CompanionStore, preferences: CompanionPreferences, frozen: Bool) -> CompanionHomeRenderBox {
+        func makeBox(store: CompanionStore, preferences: CompanionPreferences,
+                     session: CompanionHomeRenderSession? = nil, frozen: Bool) -> CompanionHomeRenderBox {
+            // Mirror CompanionHomeView.renderHosts: if session.snapshot were not cleared
+            // before rebind capture, this would carry the previous scope's hosts forward.
+            let hosts = session?.snapshot?.hosts ?? store.hosts
             let layout = CompanionHomeLayout(projects: [], idle: [])
-            let catalog = CompanionProjectCatalog()
+            let catalog = CompanionProjectCatalog(hosts: hosts)
             let palette = CompanionPalette(theme: .clubhouse, dark: true)
-            let values = CompanionHomeContentValues(hosts: [], catalog: catalog, attention: [],
+            let values = CompanionHomeContentValues(hosts: hosts, catalog: catalog, attention: [],
                 finished: [:], finishedError: nil, states: [:], linkedStates: [:], projectActivity: [:])
             let snapshot: CompanionHomeRenderSnapshot? = frozen ? CompanionHomeRenderSnapshot(
-                hosts: [], palette: palette, helperLabels: [:],
+                hosts: hosts, palette: palette, helperLabels: [:],
                 catalog: catalog, layout: layout, attention: [], rowContext: .init(),
                 finished: [:], finishedError: nil, states: [:], linkedStates: [:], projectActivity: [:],
                 dispatcherActivity: [:], agents: [], settings: [], wake: [:], terminal: [:], wakeProjects: []
@@ -486,8 +494,8 @@ import ClubhouseTransport
             )
             return CompanionHomeRenderBox(
                 store: store, preferences: preferences, isPreview: false, isFrozen: frozen,
-                snapshot: snapshot, values: values, layout: layout, desktopSelectionValue: .all,
-                rowContext: .init(), palette: palette,
+                snapshot: snapshot, values: values, layout: layout, layoutHold: layout.hold,
+                desktopSelectionValue: .all, rowContext: .init(), palette: palette,
                 dynamicTypeSize: .large, reduceMotion: false, projectSort: .recent, idleExpanded: false,
                 expandedOfflineHosts: [], observedConnectedAt: [:], finishedActionError: nil,
                 frozenActions: frozen ? .init(settings: nil, wake: nil, terminal: nil) : nil,
@@ -504,8 +512,9 @@ import ClubhouseTransport
             var liveBuilds = 0
             for _ in 0..<4 {
                 session.prepare(visible: true, pushed: true, store: storeA, preferences: prefsA) {
+                    XCTAssertNil(session.snapshot, "Previous snapshot must be cleared before capture()")
                     captures += 1
-                    return makeBox(store: storeA, preferences: prefsA, frozen: true)
+                    return makeBox(store: storeA, preferences: prefsA, session: session, frozen: true)
                 }
             }
             XCTAssertEqual(captures, 1, "Repeated pushed parent passes must reuse one frozen box")
@@ -519,13 +528,15 @@ import ClubhouseTransport
             }
             XCTAssertTrue(first === second, "SwiftUI bitwise identity requires the exact same frozen box pointer")
             XCTAssertTrue(first.isFrozen)
+            XCTAssertEqual(first.renderHosts.map(\.id), ["scope-host-a"])
             XCTAssertEqual(liveBuilds, 0, "Frozen pass must not rebuild live Home inputs")
             weakFrozen = first
 
-            // Changing Store or Preferences while pushed invalidates and re-captures once.
+            // Changing Store or Preferences while pushed clears stale A state before capturing B.
             session.prepare(visible: true, pushed: true, store: storeB, preferences: prefsA) {
+                XCTAssertNil(session.snapshot, "Rebinding Store must clear A's snapshot before capturing B")
                 captures += 1
-                return makeBox(store: storeB, preferences: prefsA, frozen: true)
+                return makeBox(store: storeB, preferences: prefsA, session: session, frozen: true)
             }
             XCTAssertEqual(captures, 2)
             let reboundStore = session.boxForCurrentPass(store: storeB, preferences: prefsA) {
@@ -533,17 +544,21 @@ import ClubhouseTransport
                 return makeBox(store: storeB, preferences: prefsA, frozen: false)
             }
             XCTAssertFalse(reboundStore === first)
+            XCTAssertEqual(reboundStore.renderHosts.map(\.id), ["scope-host-b"],
+                           "Rebound frozen box must capture Store B's hosts, never stale Store A data")
 
             session.prepare(visible: true, pushed: true, store: storeB, preferences: prefsB) {
+                XCTAssertNil(session.snapshot, "Rebinding Preferences must clear the prior snapshot before capture")
                 captures += 1
-                return makeBox(store: storeB, preferences: prefsB, frozen: true)
+                return makeBox(store: storeB, preferences: prefsB, session: session, frozen: true)
             }
             XCTAssertEqual(captures, 3)
+            XCTAssertEqual(session.snapshot?.hosts.map(\.id), ["scope-host-b"])
 
             // Popping clears the frozen box and resumes live construction immediately.
             session.prepare(visible: true, pushed: false, store: storeB, preferences: prefsB) {
                 captures += 1
-                return makeBox(store: storeB, preferences: prefsB, frozen: true)
+                return makeBox(store: storeB, preferences: prefsB, session: session, frozen: true)
             }
             XCTAssertNil(session.frozenBox)
             let thawed = session.boxForCurrentPass(store: storeB, preferences: prefsB) {
@@ -555,13 +570,14 @@ import ClubhouseTransport
 
             // Re-freezing then hiding Home clears the frozen box too.
             session.prepare(visible: true, pushed: true, store: storeB, preferences: prefsB) {
+                XCTAssertNil(session.snapshot)
                 captures += 1
-                return makeBox(store: storeB, preferences: prefsB, frozen: true)
+                return makeBox(store: storeB, preferences: prefsB, session: session, frozen: true)
             }
             XCTAssertNotNil(session.frozenBox)
             session.prepare(visible: false, pushed: true, store: storeB, preferences: prefsB) {
                 captures += 1
-                return makeBox(store: storeB, preferences: prefsB, frozen: true)
+                return makeBox(store: storeB, preferences: prefsB, session: session, frozen: true)
             }
             XCTAssertNil(session.frozenBox)
         }

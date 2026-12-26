@@ -152,6 +152,7 @@ struct CompanionHomeContentActions {
     let snapshot: CompanionHomeRenderSnapshot?
     let values: CompanionHomeContentValues
     let layout: CompanionHomeLayout
+    let layoutHold: CompanionListHold
     let desktopSelectionValue: CompanionDesktopSelection
     let rowContext: CompanionAgentRowContext
     let palette: CompanionPalette
@@ -175,6 +176,7 @@ struct CompanionHomeContentActions {
          snapshot: CompanionHomeRenderSnapshot?,
          values: CompanionHomeContentValues,
          layout: CompanionHomeLayout,
+         layoutHold: CompanionListHold,
          desktopSelectionValue: CompanionDesktopSelection,
          rowContext: CompanionAgentRowContext,
          palette: CompanionPalette,
@@ -195,6 +197,7 @@ struct CompanionHomeContentActions {
         self.snapshot = snapshot
         self.values = values
         self.layout = layout
+        self.layoutHold = layoutHold
         self.desktopSelectionValue = desktopSelectionValue
         self.rowContext = rowContext
         self.palette = palette
@@ -307,6 +310,9 @@ struct CompanionHomeRowInputs: ViewModifier {
         if let existing = frozenBox, existing.store === store, existing.preferences === preferences {
             return
         }
+        // Clear the previous scope's snapshot before evaluating `capture()` so live owner
+        // readers (`renderHosts`, `layout`, `makeContentValues`) cannot fall back to stale A data.
+        frozenBox = nil
         frozenBox = capture()
     }
 
