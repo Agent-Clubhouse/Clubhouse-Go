@@ -87,6 +87,7 @@
   "CompanionSettledHostReadingOwnershipTests": 29.9,
   "CompanionSettledHostSizingTests": 18.9,
   "CompanionSettledRowHeightCacheTests": 1.0,
+  "CompanionShareOutboxTests": 0.5,
   "CompanionThemeContrastVisualTests": 1.0,
   "CompanionUnicodeFocusTests": 14.1,
   "CompanionVideoPreviewLifecycleTests": 13.6,

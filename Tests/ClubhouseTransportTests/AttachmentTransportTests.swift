@@ -132,3 +132,78 @@ private func transport(_ io: UploadIO) async throws -> AnnexTransport {
         try await transport.upload(agentID: "a", data: png, mimeType: "image/png")
     }
 }
+
+@Suite struct FileAttachmentTests {
+    private let limits = #""fileAttachments":{"version":1,"maxFileBytes":20971520}"#
+    private func receipt(_ bytes: Int) -> AnnexHTTPResponse {
+        json(#"{"version":1,"attachmentId":"f1","name":"paper.pdf","bytes":\#(bytes),"kind":"file","mimeType":"application/octet-stream"}"#)
+    }
+
+    @Test func filenameIsOneBoundedRFC3986Value() throws {
+        let header = AnnexAttachmentFilename.header("../folder\\résumé 1#2%?+\r\n\u{0}.pdf")
+        #expect(header == "r%C3%A9sum%C3%A9%201%232%25_%2B___.pdf")
+        #expect(AnnexAttachmentFilename.header("..") == "Attachment")
+        #expect(AnnexAttachmentFilename.header(String(repeating: "A", count: 513)).utf8.count == 512)
+        let unicode = AnnexAttachmentFilename.header(String(repeating: "🗺", count: 500) + ".pdf")
+        #expect(unicode.utf8.count <= 512)
+        #expect(unicode.removingPercentEncoding?.hasSuffix(".pdf") == true)
+        #expect(!header.contains("%0A") && !header.contains("%0D") && !header.contains("%00"))
+    }
+
+    @Test func rawFileRouteAndBothInclusiveLimits() async throws {
+        let io = UploadIO([capabilities(limits), receipt(0), receipt(20_971_520)])
+        let client = try await transport(io)
+        _ = try await client.read(.capabilities)
+        #expect(await client.negotiatedCapabilities()?.fileAttachments?.byteLimit == 20_971_520)
+        for count in [0, 20_971_520] {
+            let bytes = Data(repeating: 42, count: count)
+            let result = try await client.uploadFile(agentID: "a/1", data: bytes, filename: "paper 1.pdf")
+            let request = try #require(await io.last())
+            #expect(result.attachmentId == "f1")
+            #expect(request.httpMethod == "POST")
+            #expect(request.url?.path(percentEncoded: true) == "/api/v1/mobile/agents/a%2F1/file-attachments")
+            #expect(request.url?.query == nil)
+            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer fake-token")
+            #expect(request.value(forHTTPHeaderField: "Content-Type") == "application/octet-stream")
+            #expect(request.value(forHTTPHeaderField: "x-clubhouse-attachment-name") == "paper%201.pdf")
+            #expect(request.httpBody == bytes)
+        }
+    }
+
+    @Test func honorsHardAndAdvertisedBounds() async throws {
+        for (limit, size) in [(2, 3), (99_000_000, 20_971_521)] {
+            let io = UploadIO([capabilities(#""fileAttachments":{"version":1,"maxFileBytes":\#(limit)}"#)])
+            let client = try await transport(io)
+            _ = try await client.read(.capabilities)
+            await #expect(throws: AnnexTransportError.rejected(status: 413, code: "too_large")) {
+                try await client.uploadFile(agentID: "a", data: Data(count: size), filename: "x")
+            }
+            #expect(await io.count() == 1)
+        }
+    }
+
+    @Test func oldOrBrokenCapabilityDoesNotPost() async throws {
+        for block in ["", #""fileAttachments":"bad""#, #""fileAttachments":{"version":1,"maxFileBytes":0}"#,
+                      #""fileAttachments":{"version":2,"maxFileBytes":10}"#] {
+            let io = UploadIO([capabilities(block)])
+            let client = try await transport(io)
+            _ = try await client.read(.capabilities)
+            await #expect(throws: AnnexTransportError.unsupportedCapability("fileAttachments")) {
+                try await client.uploadFile(agentID: "a", data: Data(), filename: "x")
+            }
+            #expect(await io.count() == 1)
+        }
+    }
+
+    @Test func routeRefusalSleepingAgentAndInvalidReceipts() async throws {
+        let io = UploadIO([capabilities(limits), json("{}", status: 404), json(#"{"error":"not_chat"}"#, status: 409), receipt(1), json("{}")])
+        let client = try await transport(io)
+        _ = try await client.read(.capabilities)
+        for error in [AnnexTransportError.unsupportedCapability("fileAttachments"), .rejected(status: 409, code: "not_chat"),
+                      .malformedResponse, .malformedResponse] {
+            await #expect(throws: error) {
+                try await client.uploadFile(agentID: "a", data: Data(), filename: "x")
+            }
+        }
+    }
+}
