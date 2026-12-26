@@ -1,5 +1,9 @@
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var companionDuoDetail = false
+}
+
 extension CompanionNavigation {
     /// Keep one canonical path. Only project the top chat into the second pane,
     /// so folding, deep links and Back all see the same project ancestry.
@@ -94,9 +98,10 @@ extension View {
         if #available(iOS 27.1, *) {
             HStack(spacing: 0) {
                 self.labelStyle(.iconOnly)
+                    .buttonStyle(.glass)
                     .controlSize(.extraLarge)
                     .buttonSizing(.flexible)
-                    .frame(width: 44, height: 44)
+                    .frame(minWidth: 48, minHeight: 48)
                     .contentShape(Rectangle())
             }
         } else { self }
@@ -118,6 +123,14 @@ extension View {
         #else
         self
         #endif
+    }
+}
+
+extension ToolbarContent {
+    @ToolbarContentBuilder func companionDuoToolbarBackground() -> some ToolbarContent {
+        if #available(iOS 27.1, *) {
+            sharedBackgroundVisibility(.hidden)
+        } else { self }
     }
 }
 
@@ -147,7 +160,7 @@ struct CompanionDuoWorkspace<Tabs: View, Detail: View>: View {
                             .position(x: (layout.primary.maxX + frame.minX) / 2, y: proxy.size.height / 2)
                             .allowsHitTesting(false)
                     }
-                    NavigationStack { detail() }.pane(frame)
+                    NavigationStack { detail().environment(\.companionDuoDetail, true) }.pane(frame)
                 }
                 Group {
                     if split {

@@ -31,10 +31,15 @@ import XCTest
         XCTAssertTrue(header.isHittable && actions.isHittable)
         assertMinimumTarget(header, "Chat header")
         assertMinimumTarget(actions, "Chat actions")
+        XCTAssertGreaterThan(header.frame.width, 44, "Leave space for the River name pill")
+        XCTAssertLessThan(header.frame.maxX, actions.frame.minX)
+        assertMinimumTarget(app.navigationBars.buttons["Settings"], "Settings")
+        assertMinimumTarget(app.navigationBars.buttons["New agent"], "New agent")
         app.scrollViews["companion-transcript"].swipeDown(velocity: .slow)
         capture(app, "06-unfolded-transcript")
 
         hinge.angle = .pi * 0.72
+        XCTAssertTrue(actions.wait(for: \.isHittable, toEqual: true, timeout: 10))
         let terminal = app.buttons["Terminal"]
         waitAndTap(actions, until: terminal)
         let output = element(app, "terminal-output")

@@ -83,7 +83,7 @@ struct CompanionRootView: View {
             tabContent(split: split)
         } detail: {
             if let target = navigation.paths[navigation.baseTab]?.last?.agent {
-                destination(target, visible: !navigation.isDispatcherPresented, split: true)
+                destination(target, visible: !navigation.isDispatcherPresented)
             } else {
                 ContentUnavailableView("Select an agent", systemImage: "bubble.left.and.bubble.right",
                                        description: Text("Choose a conversation to read alongside your projects."))
@@ -752,11 +752,9 @@ struct CompanionRootView: View {
         return copy
     }
 
-    @ViewBuilder private func destination(_ target: CompanionTarget, visible: Bool, split: Bool = false) -> some View {
+    @ViewBuilder private func destination(_ target: CompanionTarget, visible: Bool) -> some View {
         if let agent = store.agent(for: target) {
-            // The split has no Back button. Mirroring the status area's large
-            // trailing inset into a hidden leading item would overflow this bar.
-            conversation(agent, visible: visible, showsActions: true, hasExternalLeadingControls: split)
+            conversation(agent, visible: visible, showsActions: true)
             // The composer owns the bottom edge in a chat, as in Messages.
             .toolbar(.hidden, for: .tabBar)
             .id(target)
@@ -1183,6 +1181,7 @@ struct CompanionHomeView: View {
                 .companionToolbarSecondary()
                 .companionDuoToolbarTarget()
         }
+        .companionDuoToolbarBackground()
         ToolbarItem(placement: .topBarTrailing) {
             Button("New agent", systemImage: "plus") {
                 // Existing launch semantics; no unrelated action-authority changes in this PR.
@@ -1197,6 +1196,7 @@ struct CompanionHomeView: View {
             .keyboardShortcut("n", modifiers: .command)
             .companionDuoToolbarTarget()
         }
+        .companionDuoToolbarBackground()
     }
 
     private func renderCanWake(_ member: CompanionProjectMember) -> Bool {
