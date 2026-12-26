@@ -35,7 +35,7 @@ import ClubhouseTransport
         let identifier: String = "agent-artifact-" + UUID().uuidString
         nonisolated deinit {
             Task { @MainActor [identifier] in
-                WKContentRuleListStore.default().removeContentRuleList(forIdentifier: identifier) { _ in }
+                try? await WKContentRuleListStore.default().removeContentRuleList(forIdentifier: identifier)
             }
         }
 
@@ -164,7 +164,7 @@ import ClubhouseTransport
                     // WebKit's HTML tokenizer handles comments, raw-text elements, quoting and line endings.
                     // A detached template in the initial empty document never executes or connects its contents.
                     let blocks = try await view.callAsyncJavaScript(Self.parseBlocks, arguments: ["source": source],
-                                                                    in: nil, in: .defaultClient)
+                                                                    contentWorld: .defaultClient)
                     guard !retired, let blocks = blocks as? [String: [String]],
                           let scripts = blocks["scripts"], let styles = blocks["styles"] else { throw AnnexTransportError.malformedResponse }
                     csp = try CompanionAgentArtifactPolicy.csp(scripts: scripts, styles: styles, sameOrigin: sameOrigin)

@@ -10,6 +10,7 @@ import ClubhouseTransport
     private var failure = false
     private var requests: [AnnexAgentArtifact.Operation] = []
     private var links: [URL] = []
+    private var image: Data?
     private var fixture = CompanionAgentArtifactFixture()
 
     override func tearDown() {
@@ -32,7 +33,7 @@ import ClubhouseTransport
             let (result, _) = try fixture.request(.data(id: id, operation: operation))
             guard case .data(let data) = result else { throw AnnexTransportError.malformedResponse }
             return data
-        }, changes: { changes }, external: { [weak self] in self?.links.append($0) }, failed: { [weak self] in self?.failure = true })
+        }, captured: { [weak self] _, png in self?.image = png }, changes: { changes }, external: { [weak self] in self?.links.append($0) }, failed: { [weak self] in self?.failure = true })
         let coordinator = Sandbox.Coordinator(page)
         owner = coordinator
         let web = coordinator.mount(sameOrigin: sameOrigin)
@@ -91,6 +92,19 @@ import ClubhouseTransport
         }
     }
 
+    func testExportCapturesOnlyPassiveViewportPixels() async throws {
+        try open(CompanionAgentArtifactFixture.files(id: "tides", version: 2))
+        try await wait("document.body.dataset.rendered === 'tides'")
+        owner?.capture(UUID())
+        for _ in 0..<100 where image == nil { try await Task.sleep(for: .milliseconds(50)) }
+        let data = try XCTUnwrap(image)
+        let exported = try CompanionFileExport(content: CompanionContent(kind: "image", name: "Tide Almanac v2.png", bytes: data))
+        XCTAssertEqual(exported.filename, "Tide Almanac v2.png")
+        XCTAssertTrue(exported.bytes.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]))
+        XCTAssertNil(exported.bytes.range(of: Data("clubhouse-artifact://".utf8)))
+        XCTAssertNil(exported.bytes.range(of: Data("window.clubhouse.data".utf8)))
+    }
+
     func testWorksheetRoundTripResetUnsubscribeAndRejectedGuestInputs() async throws {
         try open(["index.html": Data("<!doctype html><body>Worksheet</body>".utf8)])
         try await wait()
@@ -116,7 +130,7 @@ import ClubhouseTransport
             }
             return [missing.exists,stored.revision,read.value.a[3],page.keys[0].key,removed.exists,
                     tombstones.keys[0].deleted,tombstones.clearGeneration,rejected].join('|')
-            """#, arguments: [:], in: nil, in: .page)
+            """#, contentWorld: .page)
         XCTAssertEqual(report as? String, "false|1|🌿|row|false|true|0|6")
         XCTAssertEqual(requests.count, 6)
         owner?.notify(4)
@@ -236,14 +250,14 @@ import ClubhouseTransport
             try { await clubhouse.data.get('fail') } catch(e) {error=String(e)}
             const r=await fetch('./index.html');
             return JSON.stringify([location.href,document.referrer,document.cookie,reply,error,[...r.headers],performance.getEntriesByType('resource').map(e=>e.name)])
-            """, arguments: [:], in: nil, in: .page)
+            """, contentWorld: .page)
         let text = try XCTUnwrap(answer as? String)
         for item in secret.split(separator: " ") { XCTAssertFalse(text.contains(item)) }
         XCTAssertTrue(text.contains("Worksheet unavailable"))
         XCTAssertTrue(text.contains("clubhouse-artifact://"))
         owner?.retire()
         XCTAssertTrue(web.navigationDelegate === CompanionHTMLSandbox.RetiredDelegate.shared)
-        let blocked = try await web.callAsyncJavaScript("try {await clubhouse.data.get('x'); return false} catch {return true}", arguments: [:], in: nil, in: .page)
+        let blocked = try await web.callAsyncJavaScript("try {await clubhouse.data.get('x'); return false} catch {return true}", contentWorld: .page)
         XCTAssertEqual(blocked as? Bool, true)
     }
 }

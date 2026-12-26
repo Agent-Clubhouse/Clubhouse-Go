@@ -89,6 +89,35 @@ import Testing
         }
     }
 
+    @Test func exactFileCountDownloadAndEnvelopeCeilings() async throws {
+        let page = A.Manifest.Entry(name: "index.html", bytes: A.caps.snapshotBytes, digest: digest, contentType: "text/html")
+        let assets = (1...A.caps.files).map { index in
+            A.Manifest.Entry(name: "asset-\(index).js", bytes: 0, digest: digest, contentType: "text/javascript")
+        }
+        let full = manifest([page] + assets.dropLast(), bytes: A.caps.snapshotBytes)
+        try full.validate(id: "one", version: 2)
+        #expect(throws: AnnexTransportError.malformedResponse) {
+            try manifest([page] + assets, bytes: A.caps.snapshotBytes).validate(id: "one", version: 2)
+        }
+        let request = A.Request.asset(id: "one", version: 2, digest: digest, entry: page)
+        #expect(try request.route().maximumBytes == 33_554_432)
+        let overflow = A.Manifest.Entry(name: "index.html", bytes: A.caps.snapshotBytes + 1, digest: digest, contentType: "text/html")
+        #expect(throws: AnnexTransportError.invalidEndpoint) {
+            try A.Request.asset(id: "one", version: 2, digest: digest, entry: overflow).route()
+        }
+        let io = AnnexContractIO([try capabilities(),
+            .init(status: 200, data: Data(repeating: 32, count: A.caps.envelopeBytes + 1)),
+            .init(status: 200, data: Data(repeating: 32, count: 1025))])
+        let transport = try await annexContractTransport(io)
+        _ = try await transport.read(.capabilities)
+        await #expect(throws: AnnexTransportError.responseTooLarge) {
+            try await transport.agentArtifact(.data(id: "one", operation: .get("k")))
+        }
+        await #expect(throws: AnnexTransportError.responseTooLarge) {
+            try await transport.agentArtifact(.asset(id: "one", version: 2, digest: digest, entry: assets[0]))
+        }
+    }
+
     @Test func scopedRESTListingManifestAndVerifiedAssets() async throws {
         let page = Data("abc".utf8), js = Data("def".utf8)
         let files: [A.Manifest.Entry] = [
