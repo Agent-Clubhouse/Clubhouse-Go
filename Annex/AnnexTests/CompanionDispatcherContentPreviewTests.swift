@@ -1,6 +1,8 @@
 import XCTest
 import SwiftUI
 import AVKit
+import AnnexTestSupport
+import ClubhouseTransport
 @testable import ClubhouseGo
 
 /// #1058: a preview sheet opened from Dispatcher chat must survive `CompanionRootView` body evaluations
@@ -75,27 +77,63 @@ import AVKit
         return (service, store, preferences, hosts)
     }
 
-    private func runLifecycle() async throws -> LifecycleOutcome {
-        let clip = try await steadyClip()
-        let (service, store, preferences, initialHosts) = try await makeDispatcherStore(clip: clip)
+    private func mountDispatcher(store: CompanionStore, preferences: CompanionPreferences, churn: RootChurn,
+                                 mediaProbe: CompanionMediaLoadProbe,
+                                 file: StaticString = #filePath, line: UInt = #line) async throws
+        -> (UIWindow, UIViewController, CompanionContentPresenter) {
         let dispatcherTarget = CompanionPreviewService.dispatcherTarget
-        let churn = RootChurn()
+        var appeared = false
         var capturedPresenter: CompanionContentPresenter?
-        var playableCount = 0
-        let mediaProbe = CompanionMediaLoadProbe(finished: { outcome in
-            if case .playable = outcome { playableCount += 1 }
-        })
+        // Stage zero is the owner update behind the representable's ready guard.
+        var presentation: [String: Bool]?
+        let previous = CompanionDispatcherWarmupDiagnostics.observe
+        CompanionDispatcherWarmupDiagnostics.observe = { stage, flags in
+            if stage == 0 { presentation = flags }
+            previous?(stage, flags)
+        }
+        defer { CompanionDispatcherWarmupDiagnostics.observe = previous }
         let host = HostedRoot(churn: churn, store: store, preferences: preferences,
                               presenterProbe: { target, presenter in
                                   if target == dispatcherTarget { capturedPresenter = presenter }
                               },
                               mediaProbe: mediaProbe)
+            .onAppear { appeared = true }
         let (window, controller, close) = try CompanionMediaRouteHarness.host(host, size: churn.size)
         teardown.append(close)
 
-        let mounted = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(10)) { capturedPresenter != nil }
-        XCTAssertTrue(mounted, "Dispatcher chat must mount and publish its content presenter")
-        let presenter = try XCTUnwrap(capturedPresenter)
+        func waitForMount(_ phase: String, _ condition: @escaping @MainActor () -> Bool) async throws {
+            if condition() { return }
+            let start = ContinuousClock.now
+            let outcome = await MainQueueConditionPoll.run(timeout: 10, condition)
+            guard outcome != .met else { return }
+            let elapsed = Int((ContinuousClock.now - start) / .milliseconds(1))
+            _ = try XCTUnwrap(nil as Bool?, """
+                Dispatcher \(phase) \(outcome) after \(elapsed) ms (appeared=\(appeared), isKeyWindow=\(window.isKeyWindow), \
+                attached=\(controller.viewIfLoaded?.window === window), size=\(controller.viewIfLoaded?.bounds.size ?? .zero), \
+                dispatcherPresentationReady=\(presentation != nil), \
+                active=\(presentation?["active"] == true), presented=\(presentation?["presented"] == true), \
+                children=\(controller.children.count), capturedPresenter=\(capturedPresenter != nil))
+                """, file: file, line: line)
+        }
+
+        // Cold root appearance and publication by the child are distinct milestones (#1225, #1325).
+        try await waitForMount("root appearance") {
+            appeared && controller.viewIfLoaded?.window === window && !controller.view.bounds.isEmpty
+        }
+        try await waitForMount("chat presenter publication") { capturedPresenter != nil }
+        return (window, controller, try XCTUnwrap(capturedPresenter, file: file, line: line))
+    }
+
+    private func runLifecycle() async throws -> LifecycleOutcome {
+        let clip = try await steadyClip()
+        let (service, store, preferences, initialHosts) = try await makeDispatcherStore(clip: clip)
+        let churn = RootChurn()
+        var playableCount = 0
+        let mediaProbe = CompanionMediaLoadProbe(finished: { outcome in
+            if case .playable = outcome { playableCount += 1 }
+        })
+        let (window, controller, presenter) = try await mountDispatcher(
+            store: store, preferences: preferences, churn: churn, mediaProbe: mediaProbe)
         presenter.open(.image("video"))
 
         func currentControllers() -> [AVPlayerViewController] {
@@ -152,6 +190,77 @@ import AVKit
                                 missingPlayerSamples: missingSamples)
     }
 
+    private func dispatcherAfterPolling(in container: UIView, content: AnyView) async throws -> CompanionDispatcherPresentationOwner {
+        let time = AnnexManualClock()
+        let start = time.now
+        let clock = AnnexClock(now: { time.now }, sleep: { @concurrent delay in time.advance(by: delay) })
+        let owner = CompanionDispatcherPresentationOwner(clock: clock)
+        owner.anchor.frame = container.bounds
+        container.addSubview(owner.anchor)
+        owner.update(content: content, presented: true, reduceMotion: true)
+        try await waitUntilMet("detached Dispatcher polling to finish") { owner.scheduled == nil }
+        XCTAssertEqual(time.now.timeIntervalSince(start), 120 * 0.016, accuracy: 0.001)
+        XCTAssertNil(owner.hosting)
+        return owner
+    }
+
+    func testLateWindowAttachmentMountsDispatcherAfterPollingEndsWithoutAnotherUpdate() async throws {
+        let container = UIView(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+        var appeared = false
+        let content = AnyView(Text("Dispatcher").onAppear { appeared = true })
+        let owner = try await dispatcherAfterPolling(in: container, content: content)
+        // Attach only the ancestor. SwiftUI sends no second update to the anchor (#1325).
+        let (window, root, close) = try CompanionMediaRouteHarness.host(controller: UIViewController())
+        defer { close() }
+        root.view.addSubview(container)
+        try await waitUntilMet("Dispatcher to appear on late window attachment") {
+            appeared && owner.animator == nil
+        }
+        let hosting = try XCTUnwrap(owner.hosting)
+        XCTAssertTrue(hosting.parent === root)
+        XCTAssertTrue(hosting.view.window === window)
+        XCTAssertFalse(hosting.view.isHidden)
+        XCTAssertTrue(hosting.view.isUserInteractionEnabled)
+        await owner.stop().value
+        XCTAssertNil(hosting.parent)
+    }
+
+    func testLateParentAfterWindowAttachmentMountsDispatcherOnLayout() async throws {
+        // Keep the real window attached while delaying the controller in the responder chain.
+        final class Container: UIView {
+            var parentReady = false
+            override var next: UIResponder? { parentReady ? super.next : nil }
+        }
+        let (window, root, close) = try CompanionMediaRouteHarness.host(controller: UIViewController())
+        defer { close() }
+        let container = Container(frame: root.view.bounds)
+        root.view.addSubview(container)
+        let owner = try await dispatcherAfterPolling(in: container, content: AnyView(Text("Dispatcher")))
+        XCTAssertTrue(owner.anchor.window === window)
+        container.parentReady = true
+        owner.anchor.setNeedsLayout()
+        owner.anchor.layoutIfNeeded()
+        try await waitUntilMet("Dispatcher to mount after parent attachment") { owner.hosting?.parent === root }
+        await owner.stop().value
+    }
+
+    func testSuspensionDisarmsLateWindowAttachment() async throws {
+        let parent = UIViewController()
+        let content = AnyView(Text("Dispatcher"))
+        let owner = try await dispatcherAfterPolling(in: parent.view, content: content)
+        owner.update(content: content, presented: true, reduceMotion: true, active: false)
+        let (window, root, close) = try CompanionMediaRouteHarness.host(controller: UIViewController())
+        defer { close() }
+        root.addChild(parent)
+        root.view.addSubview(parent.view)
+        parent.didMove(toParent: root)
+        window.layoutIfNeeded()
+        XCTAssertTrue(owner.anchor.window === window)
+        XCTAssertNil(owner.scheduled)
+        XCTAssertNil(owner.hosting)
+        await owner.stop().value
+    }
+
     func testDispatcherRootOwnedPreviewSurvivesRootBodyEvaluationsAndRotation() async throws {
         let outcome = try await runLifecycle()
         CompanionMediaRouteHarness.attach("rootOwned: \(outcome)", name: "#1058 root-owned lifecycle", to: self)
@@ -167,20 +276,9 @@ import AVKit
     func testDispatcherRootOwnedPreviewDismissesWhenRichContentTurnsOff() async throws {
         let clip = try await steadyClip()
         let (service, store, preferences, initialHosts) = try await makeDispatcherStore(clip: clip)
-        let dispatcherTarget = CompanionPreviewService.dispatcherTarget
-        let churn = RootChurn()
-        var capturedPresenter: CompanionContentPresenter?
-        let host = HostedRoot(churn: churn, store: store, preferences: preferences,
-                              presenterProbe: { target, presenter in
-                                  if target == dispatcherTarget { capturedPresenter = presenter }
-                              },
-                              mediaProbe: CompanionMediaLoadProbe())
-        let (_, controller, close) = try CompanionMediaRouteHarness.host(host, size: churn.size)
-        teardown.append(close)
-
-        let mounted = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(10)) { capturedPresenter != nil }
-        XCTAssertTrue(mounted)
-        try XCTUnwrap(capturedPresenter).open(.image("video"))
+        let (_, controller, presenter) = try await mountDispatcher(
+            store: store, preferences: preferences, churn: RootChurn(), mediaProbe: CompanionMediaLoadProbe())
+        presenter.open(.image("video"))
 
         let presented = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(15)) {
             !CompanionMediaRouteHarness.playerViewControllers(from: controller).isEmpty && service.contentReads == 1
