@@ -59,6 +59,32 @@ private actor ProbeLog {
     #expect(unreachable == nil)
 }
 
+@Test func rediscoveryDuplicatesCannotExhaustTheProbeBudget() async throws {
+    let log = ProbeLog()
+    let duplicate = try candidate("stale.local.", fingerprint: hostID)
+    let fresh = try candidate("new.local.")
+    let found = await AnnexRediscovery.locate(try remembered(), in: Array(repeating: duplicate, count: AnnexRediscovery.probeLimit) + [fresh]) { endpoint in
+        await log.note(endpoint.host)
+        return endpoint.host == "new.local." ? pin : impostorPin
+    }
+    #expect(found == fresh.endpoint)
+    #expect(await log.probed == ["stale.local.", "new.local."])
+}
+
+@Test(.timeLimit(.minutes(1))) func rediscoveryCancelledDuringGraceDiscardsTheProvisionalWinner() async throws {
+    let clock = AnnexManualClock()
+    let task = Task {
+        await AnnexRediscovery.firstAnswering(try remembered(), routes: [try lan(), try tailnet()], clock: clock.clock) { endpoint in
+            if endpoint.route == .localNetwork { try await clock.clock.sleep(.seconds(10)) }
+            return pin
+        }
+    }
+    await clock.waitForSleeper(due: .milliseconds(120))
+    task.cancel()
+    #expect(try await task.value == nil)
+    #expect(clock.sleeperCount == 0)
+}
+
 @Test func relocatingASavedPairingKeepsItsTrustAndPersistsTheNewAddress() async throws {
     let host = try remembered()
     let identity = try await ephemeralIdentity()

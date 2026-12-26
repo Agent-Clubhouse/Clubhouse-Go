@@ -235,6 +235,8 @@ nonisolated extension AnnexDeferredNetworkSync {
     mutating func hostRepaired(_ hostID: String, replacing incarnation: UUID?) {
         entries.removeValue(forKey: hostID)
         guard let incarnation else { return }
+        // A blocked apply can outlive the bounded record of repairs below. Drop its queued successors now.
+        queue.removeAll { $0.incarnation == incarnation && $0.hostID == hostID }
         repairedIncarnations.append(incarnation)
         if repairedIncarnations.count > Self.maximumRepairedIncarnations {
             repairedIncarnations.removeFirst(repairedIncarnations.count - Self.maximumRepairedIncarnations)
@@ -271,8 +273,10 @@ nonisolated extension AnnexDeferredNetworkSync {
     /// has observed (or its own leave) are kept first; the rest fill the remaining room in a
     /// stable order. Saved journals have their own bound (`AnnexNetworkRemoval.retained`).
     private static func boundedRemovals(_ removals: [AnnexNetworkRemoval], known: Set<String>) -> [AnnexNetworkRemoval] {
-        let actionable = removals.filter { known.contains($0.fingerprint.lowercased()) }
-        let rest = removals.filter { !known.contains($0.fingerprint.lowercased()) }.sorted(by: AnnexNetworkRemoval.precedes)
+        // A first deferred view hasn't been coalesced yet. Repeated or invalid entries must not cost a slot.
+        let valid = AnnexNetworkRemoval.unique(removals).filter(\.isValid)
+        let actionable = valid.filter { known.contains($0.fingerprint.lowercased()) }
+        let rest = valid.filter { !known.contains($0.fingerprint.lowercased()) }.sorted(by: AnnexNetworkRemoval.precedes)
         return Array((actionable + rest).prefix(maximumRemovals))
     }
 }

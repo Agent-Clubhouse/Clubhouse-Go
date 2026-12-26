@@ -132,7 +132,9 @@ nonisolated struct AnnexResumeExchange: Sendable {
         case (_, .accepted) where envelope.isBaseline, (_, .replaying) where envelope.isBaseline: throw Violation()
         case ("resume:ok", .offered) where !socketSurvived:
             guard let payload = envelope.payload, payload["epoch"]?.string == epoch, payload["sessionId"]?.string == sessionID,
-                  covers(from: payload["fromSeq"]?.integer, to: payload["toSeq"]?.integer, after: sinceSequence) else { throw Violation() }
+                  let to = payload["toSeq"]?.integer,
+                  covers(from: payload["fromSeq"]?.integer, to: to, after: sinceSequence) else { throw Violation() }
+            toSequence = to
             capabilitiesMatched = payload["capsMatched"] == .bool(true)
             cursor.resume(at: sinceSequence)
             phase = .accepted
@@ -142,7 +144,8 @@ nonisolated struct AnnexResumeExchange: Sendable {
             if socketSurvived { cursor = live }
             guard envelope.epoch == epoch, let last = cursor.lastSequence,
                   covers(from: envelope.fromSeq, to: envelope.toSeq, after: sinceSequence),
-                  let to = envelope.toSeq, to >= last else { throw Violation() }
+                  // The replay may include more recent events, but cannot shorten the accepted range.
+                  let to = envelope.toSeq, to >= toSequence, to >= last else { throw Violation() }
             toSequence = to
             phase = .replaying
             return .consumed
@@ -152,8 +155,11 @@ nonisolated struct AnnexResumeExchange: Sendable {
             return .finished(.init(epoch: epoch, sinceSequence: sinceSequence, lastSequence: toSequence,
                                    capabilitiesMatched: capabilitiesMatched, socketSurvived: socketSurvived, events: events,
                                    skippedEvents: skippedEvents))
-        case (_, .accepted) where envelope.seq != nil: throw Violation()
+        case ("resume:ok", _), ("replay:start", _), ("replay:end", _): throw Violation()
+        case (_, .accepted) where envelope.seq != nil || envelope.replayed == true: throw Violation()
         case (_, .replaying) where envelope.seq != nil:
+            // A legacy baseline may not have given the cursor an epoch. This exchange always has one.
+            guard envelope.epoch == nil || envelope.epoch == epoch, let sequence = envelope.seq, sequence <= toSequence else { throw Violation() }
             switch cursor.accept(envelope) {
             case .duplicate: return .consumed
             case .awaitSnapshot, .resync: throw Violation()
@@ -164,6 +170,7 @@ nonisolated struct AnnexResumeExchange: Sendable {
             // The desktop fills the place of an event it no longer has or won't send, so the numbering has no holes.
             if envelope.type == "seq:skipped" { skippedEvents = true } else { events.append(envelope) }
             return .consumed
+        case (_, .replaying) where envelope.replayed == true: throw Violation()
         default: return .unrelated
         }
     }

@@ -12,8 +12,10 @@ nonisolated struct CompanionChatBase: Sendable {
 
     /// What the transcript showed when the desktop answered. Only an unmoved transcript may be kept on a 304.
     struct Mark: Equatable, Sendable {
+        let sessionID: String?
         var sequence: Int, queue: Int64, status: CompanionAgentStatus, capabilities: CompanionCapabilities
         init(_ projection: CompanionChatProjector) {
+            sessionID = projection.sessionID
             sequence = projection.lastSequence; queue = projection.queueStateSequence
             status = projection.status; capabilities = projection.capabilities
         }
@@ -46,6 +48,7 @@ nonisolated struct CompanionChatBase: Sendable {
     @concurrent static func read(agentID: String, from start: (base: CompanionChatBase, transcript: CompanionChatProjector)?,
                                  transport: any AnnexTransporting) async throws -> Read {
         if let start, let read = try await tail(agentID: agentID, base: start.base, transcript: start.transcript, transport: transport) { return read }
+        try Task.checkCancellation()
         let page = try await transport.read(.chatHistory(agentID: agentID, sessionID: nil, beforeSeq: nil, limit: openLimit), ifNoneMatch: nil)
         guard let value = page.value else { throw AnnexTransportError.malformedResponse }
         return .page(value, etag: page.etag)
@@ -54,11 +57,13 @@ nonisolated struct CompanionChatBase: Sendable {
     /// Nil when what came back can't be joined to `transcript`.
     private static func tail(agentID: String, base: CompanionChatBase, transcript: CompanionChatProjector,
                              transport: any AnnexTransporting) async throws -> Read? {
-        var after = max(base.sequence, transcript.lastSequence)
+        var after = Int64(max(base.sequence, transcript.lastSequence))
+        var highWater = after
         var validator = Mark(transcript) == base.mark ? base.etag : nil
         var pages: [AnnexJSON] = []
         while pages.count < maximumTailReads {
-            let answer = try await transport.read(.chatTail(agentID: agentID, sessionID: base.sessionID, afterSeq: Int64(after), limit: tailLimit),
+            try Task.checkCancellation()
+            let answer = try await transport.read(.chatTail(agentID: agentID, sessionID: base.sessionID, afterSeq: after, limit: tailLimit),
                                                   ifNoneMatch: validator)
             guard let value = answer.value else { return validator == nil ? nil : .unchanged }
             validator = nil
@@ -70,11 +75,25 @@ nonisolated struct CompanionChatBase: Sendable {
                 if value["gap"] == .bool(true), value["truncated"].boolValue, value["events"].arrayValue.count < openLimit { return nil }
                 return .page(value, etag: answer.etag)
             }
-            guard value["sessionId"]?.string == base.sessionID, value["epoch"]?.string == base.epoch else { return nil }
+            // The projector ignores older events once a newer one is applied. Validate the entire tail before
+            // committing any of it or its validator. Gaps in the numbering are legal for events not sent to phones.
+            guard value["sessionId"]?.string == base.sessionID, value["epoch"]?.string == base.epoch,
+                  value["agentId"] == nil || value["agentId"]?.string == agentID,
+                  value["afterSeq"] == nil || value["afterSeq"]?.integer == after,
+                  value["gap"] != .bool(true), case .array(let events)? = value["events"],
+                  let last = value["lastSeq"]?.integer, last >= highWater,
+                  case .bool(let hasMore)? = value["hasMore"] else { return nil }
+            var next = after
+            for event in events {
+                guard event["sessionId"]?.string == base.sessionID, event["type"]?.string?.isEmpty == false,
+                      let sequence = event["seq"]?.integer, sequence > next, sequence <= last else { return nil }
+                next = sequence
+            }
             pages.append(value)
-            guard value["hasMore"].boolValue else { return .tail(pages, etag: answer.etag) }
-            guard let last = value["events"].arrayValue.last?["seq"]?.integer, last > after else { return nil }
-            after = Int(last)
+            guard hasMore else { return .tail(pages, etag: answer.etag) }
+            guard next > after else { return nil }
+            after = next
+            highWater = last
         }
         return nil
     }

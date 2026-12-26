@@ -29,6 +29,7 @@ struct CompanionPlanLimitsView: View {
     @State private var usageByHost: [String: UsageRead] = [:]
     @State private var days = 1
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var textSize
     private var groups: [CompanionPlanLimitsGroup] { CompanionPlanLimitsGroup.groups(store.hosts) }
     private var refreshKey: String {
         "\(scenePhase == .active)|\(days)|" + store.hosts.map {
@@ -40,11 +41,14 @@ struct CompanionPlanLimitsView: View {
         List {
             if groups.contains(where: { $0.host.connection.canOperate && usageByHost[$0.id]?.summary != nil }) {
                 Section {
-                    Picker("Usage period", selection: $days) {
+                    let period = Picker("Usage period", selection: $days) {
                         Text("Today").tag(1)
                         Text("7 days").tag(7)
                     }
-                    .pickerStyle(.segmented)
+                    Group {
+                        if textSize.isAccessibilitySize { period.pickerStyle(.inline) }
+                        else { period.pickerStyle(.segmented) }
+                    }
                     .accessibilityIdentifier("usage-period")
                 }
             }
@@ -167,6 +171,7 @@ private struct CompanionUsageMachine: View {
     let retainedProviderIDs: Set<String>
     let routing: CompanionHelperPresetsScreen?
     @State private var providerID: String?
+    @Environment(\.dynamicTypeSize) private var textSize
 
     private var activeProvider: CompanionUsageSummaryProvider? { summary.providers.first { $0.id == providerID } }
     private var providers: [CompanionUsageSummaryProvider] {
@@ -176,13 +181,17 @@ private struct CompanionUsageMachine: View {
 
     var body: some View {
         Section {
-            ScrollView(.horizontal) {
-                HStack(spacing: 8) {
-                    tab("Summary", provider: nil)
-                    ForEach(providers) { provider in tab(provider.name, provider: provider.id) }
+            Group {
+                if textSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 8) { providerTabs }
+                } else {
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 8) { providerTabs }
+                    }
+                    .scrollIndicators(.hidden)
                 }
             }
-            .scrollIndicators(.hidden)
+            .accessibilityElement(children: .contain)
             .accessibilityLabel("Usage providers")
             if refreshFailed { usageError(group.id) }
         } header: {
@@ -225,6 +234,11 @@ private struct CompanionUsageMachine: View {
         if summary.days == days, !summary.noLines { attribution }
     }
 
+    @ViewBuilder private var providerTabs: some View {
+        tab("Summary", provider: nil)
+        ForEach(providers) { provider in tab(provider.name, provider: provider.id) }
+    }
+
     private func tab(_ label: String, provider: String?) -> some View {
         let selected = activeProvider?.id == provider
         return Button {
@@ -232,11 +246,15 @@ private struct CompanionUsageMachine: View {
         } label: {
             Text(label)
                 .font(.subheadline.weight(selected ? .semibold : .regular))
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 12)
-                .frame(minHeight: 44)
-                .background(selected ? Color.accentColor.opacity(0.16) : Color.clear, in: Capsule())
+                .frame(minWidth: 44, minHeight: 44)
+                .background(selected ? Color.accentColor.opacity(0.16) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: textSize.isAccessibilitySize ? 12 : 22))
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(showsMachineName ? "\(label) on \(group.host.name)" : label)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("usage-tab-\(group.id)-\(provider ?? "summary")")
     }
