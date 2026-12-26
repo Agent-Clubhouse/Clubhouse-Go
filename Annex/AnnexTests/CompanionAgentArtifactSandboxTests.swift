@@ -99,7 +99,11 @@ import ClubhouseTransport
     }
 
     func testExportCapturesOnlyPassiveViewportPixels() async throws {
+        // Warm up WebKit before the sandbox watchdog starts, then snapshot a visible viewport as the viewer does.
+        try await CompanionHTMLWebKitTestSupport.warmUpIfNeeded(in: self)
         try open(CompanionAgentArtifactFixture.files(id: "tides", version: 2))
+        let unmount = try await CompanionHTMLWebKitTestSupport.mount(XCTUnwrap(view), in: self)
+        defer { unmount() }
         try await wait("document.body.dataset.rendered === 'tides'")
         owner?.capture(UUID())
         for _ in 0..<100 where image == nil { try await Task.sleep(for: .milliseconds(50)) }
