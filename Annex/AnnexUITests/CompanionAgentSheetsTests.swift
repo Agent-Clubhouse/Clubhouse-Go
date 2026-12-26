@@ -1,5 +1,29 @@
 import XCTest
 
+extension ReliableUITestCase {
+    /// A center press can activate the navigation link and open chat instead (#247, #1500).
+    /// Press the visible name inside the expanded row and require its native menu.
+    func juniperSettingsMenuItem(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        let fold = element(app, "fold-quiet-preview-studio-clubhouse")
+        let row = element(app, "agent-preview-studio-juniper")
+        scrollUntilExists(fold, in: app, file: file, line: line)
+        expandFold(fold, revealing: row, in: app, file: file, line: line)
+        XCTAssertTrue(row.waitForExistence(timeout: 15), file: file, line: line)
+        XCTAssertTrue(scrollToWholeRow(row, in: app, file: file, line: line), file: file, line: line)
+        let name = row.staticTexts["Juniper"].firstMatch
+        XCTAssertTrue(name.exists && name.isHittable, file: file, line: line)
+        let frame = name.frame
+        let point = CGPoint(x: frame.midX, y: frame.midY)
+        XCTAssertTrue(row.frame.contains(point), file: file, line: line)
+        XCTContext.runActivity(named: "Long-press Juniper’s name at \(point)") { _ in
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: point.x, dy: point.y)).press(forDuration: 1.2)
+        }
+        let settings = app.buttons["Agent settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5), "The agent row's long-press menu offers its settings", file: file, line: line)
+        return settings
+    }
+}
+
 /// The New agent sheet (#131) and the agent settings sheet (#132) against the preview desktop, which offers
 /// durable create and settings. Preview commands never reach a desktop, so Create and every edit must fail visibly.
 @MainActor
@@ -258,15 +282,7 @@ final class CompanionAgentSheetsTests: ReliableUITestCase {
 
     func testSleepingAgentSettingsOpenFromLongPressAndAreEditable() {
         let app = launch()
-        // Juniper sleeps, so it's in its project's "1 sleeping" fold, as on the desktop.
-        let fold = element(app, "fold-quiet-preview-studio-clubhouse")
-        let juniper = element(app, "agent-preview-studio-juniper")
-        scrollUntilExists(fold, in: app)
-        expandFold(fold, revealing: juniper, in: app)
-        XCTAssertTrue(juniper.waitForExistence(timeout: 15))
-        XCTAssertTrue(scrollToWholeRow(juniper, in: app))
-        let settings = app.buttons["Agent settings"]
-        longPressUntilMenu(juniper, shows: settings, "The agent row's long-press menu offers its settings")
+        let settings = juniperSettingsMenuItem(in: app)
 
         let name = app.textFields["agent-settings-name"]
         waitAndTap(settings, until: element(app, "agent-settings-summary"), timeout: 10)
@@ -302,14 +318,7 @@ final class CompanionAgentSheetsTests: ReliableUITestCase {
     func testOrchestrateSectionShowsThePolicyAndToggles() {
         let app = launch()
         // Juniper orchestrates: the toggle is on and the policy shows in the desktop's words.
-        let fold = element(app, "fold-quiet-preview-studio-clubhouse")
-        let juniper = element(app, "agent-preview-studio-juniper")
-        scrollUntilExists(fold, in: app)
-        expandFold(fold, revealing: juniper, in: app)
-        XCTAssertTrue(juniper.waitForExistence(timeout: 15))
-        XCTAssertTrue(scrollToWholeRow(juniper, in: app))
-        let settings = app.buttons["Agent settings"]
-        longPressUntilMenu(juniper, shows: settings, "The agent row's long-press menu offers its settings")
+        let settings = juniperSettingsMenuItem(in: app)
         waitAndTap(settings, until: app.textFields["agent-settings-name"], timeout: 10)
 
         let orchestrate = app.switches["agent-settings-orchestrate"]
@@ -333,13 +342,20 @@ final class CompanionAgentSheetsTests: ReliableUITestCase {
         XCTAssertTrue(count.contains("3"), "Juniper may run 3 helpers at once: \(count)")
         capture(app, "Orchestrate section")
 
-        // Turning it off goes to the desktop; preview refuses visibly and the toggle and pickers come back.
-        scrollTo(orchestrate, in: app, up: true, maxSwipes: 3)
-        orchestrate.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        // The Form exposes both a row and a native switch. A 50 ms coordinate tap on
+        // the thumb can be lost on a busy simulator (#1499). Press the switch itself once.
+        XCTAssertTrue(scrollUntilExists(orchestrate, in: app, up: false, maxSwipes: 3))
+        XCTAssertTrue(scrollToWholeRow(orchestrate, in: app))
+        let toggle = orchestrate.switches.firstMatch
+        XCTAssertTrue(toggle.exists && toggle.isHittable && toggle.isEnabled)
+        toggle.press(forDuration: 0.25)
+
+        // The refusal sits just below the summary. Swiping past it dismisses the sheet.
+        XCTAssertTrue(scrollTo(element(app, "agent-settings-summary"), in: app, up: false, maxSwipes: 6))
         let error = element(app, "agent-settings-error")
-        scrollUntilExists(error, in: app, up: false, maxSwipes: 6, wait: 0.5)
         XCTAssertTrue(error.waitForExistence(timeout: 5), "A refused change says so")
-        scrollTo(orchestrate, in: app, maxSwipes: 6)
+        XCTAssertEqual(error.label, "Preview only. This action does not contact a desktop.")
+        XCTAssertTrue(scrollTo(orchestrate, in: app, maxSwipes: 6))
         XCTAssertEqual(orchestrate.value as? String, "1", "The toggle goes back to what the desktop has")
     }
 

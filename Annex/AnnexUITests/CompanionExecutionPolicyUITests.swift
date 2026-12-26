@@ -4,13 +4,7 @@ import XCTest
     private func open(_ flags: [String] = [], offered: Bool = true) -> XCUIApplication {
         let arguments = ["--companion-preview", "--companion-preview-light", "--companion-preview-policy-cancel-proof"] + (offered ? ["--companion-preview-execution-policy"] : []) + flags
         let app = launchApp(arguments, attempts: 1)
-        let row = app.descendants(matching: .any).matching(identifier: "agent-preview-studio-juniper").firstMatch
-        let fold = app.descendants(matching: .any).matching(identifier: "fold-quiet-preview-studio-clubhouse").firstMatch
-        scrollUntilExists(fold, in: app)
-        expandFold(fold, revealing: row, in: app)
-        XCTAssertTrue(row.waitForExistence(timeout: 10))
-        let settings = app.buttons["Agent settings"]
-        longPressUntilMenu(row, shows: settings)
+        let settings = juniperSettingsMenuItem(in: app)
         waitAndTap(settings, until: app.descendants(matching: .any).matching(identifier: "agent-settings-summary").firstMatch, attempts: 1)
         XCTAssertTrue(scrollTo(app.buttons[offered ? "agent-settings-sandbox" : "agent-settings-model"], in: app, maxSwipes: 10))
         return app
