@@ -1195,3 +1195,65 @@ func aRefusedInputIsRecognizedByCodeOrMessage(payload: String, isInputRefusal: B
     s.feed("\u{1B}[3J")
     #expect(s.droppedLines == 1_002)
 }
+
+@Test func terminalReusesScrollbackAcrossPromptUpdatesAndScrolling() throws {
+    var previous: CompanionTerminalScreen.Frame?
+    var s = screen((0..<1_003).map { "line \($0)\r\n" }.joined(), rows: 4)
+    func draw(showCursor: Bool = true) -> [[CompanionTerminalScreen.Run]] {
+        let frame = s.frame(showCursor: showCursor, reusing: previous)
+        #expect(frame.lines == s.renderedLines(showCursor: showCursor))
+        #expect(frame.droppedLines == s.droppedLines)
+        previous = frame
+        return frame.lines
+    }
+    let original = draw()
+    #expect(s.scrollback.count == 1_000)
+    s.feed("\u{1B}[32mready")
+    let prompt = draw(showCursor: false)
+    s.feed("\r\none\r\ntwo\r\n")
+    let shifted = draw()
+    #expect(s.droppedLines == 3)
+    try #require(original.count > 3 && prompt.count > 3 && !shifted.isEmpty)
+    // The same nonempty line survives both updates. Equal text alone would also pass after rebuilding it.
+    let reused = original[3].withUnsafeBufferPointer { before in
+        prompt[3].withUnsafeBufferPointer { same in
+            shifted[0].withUnsafeBufferPointer { moved in
+                !before.isEmpty && before.baseAddress == same.baseAddress && same.baseAddress == moved.baseAddress
+            }
+        }
+    }
+    #expect(reused)
+    s.resize(cols: 8, rows: 2)
+    _ = draw()
+    s.feed("\u{1B}[?1049hother")
+    _ = draw()
+    s.feed("\u{1B}[?1049l\u{1B}c")
+    _ = draw()
+    // A selection can pause redraws for more than a full scrollback.
+    s.feed((0..<1_100).map { "log \($0)\r\n" }.joined())
+    #expect(draw().first?.first?.text == "log 99")
+    s.feed("\u{1B}[3J")
+    let cleared = draw()
+    #expect(cleared.count == 2)
+    #expect(cleared.first?.first?.text == "log 1099")
+    s = screen("fresh\r\nshell\r\n", rows: 2)
+    #expect(draw().first?.first?.text == "fresh")
+    #expect(previous?.droppedLines == 0)
+}
+
+@Test func terminalPreservesExactSpellingAcrossDivergingCopiesAndReplacement() throws {
+    var first = screen("start\r\nmiddle\r\n", rows: 2)
+    let shared = first.frame()
+    var second = first
+    first.feed("\u{E9}\r\nend\r\n")
+    second.feed("e\u{301}\r\nend\r\n")
+    #expect(first.scrollback == second.scrollback)
+    let a = first.frame(reusing: shared)
+    let b = second.frame(reusing: a)
+    let before = try #require(a.lines.dropLast(2).last?.first?.text)
+    let after = try #require(b.lines.dropLast(2).last?.first?.text)
+    #expect(before.utf8.elementsEqual("\u{E9}".utf8))
+    #expect(after.utf8.elementsEqual("e\u{301}".utf8))
+    let replacement = screen("other\r\nrows\r\n\u{1B}[31mred\r\nend\r\n", rows: 2)
+    #expect(replacement.frame(reusing: b).lines == replacement.renderedLines())
+}

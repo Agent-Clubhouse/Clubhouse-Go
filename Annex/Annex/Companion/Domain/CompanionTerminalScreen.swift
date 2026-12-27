@@ -44,6 +44,9 @@ struct CompanionTerminalScreen: Sendable {
     private(set) var rows: Int
     private(set) var grid: [[Cell]]
     private(set) var scrollback: [[Cell]] = []
+    // Screens are values. A copy shares this identity until one of the copies adds history.
+    // A frame stores only the UUID value, so it never keeps cells that have scrolled away.
+    private var historyID = NSUUID()
     /// How many of the oldest lines have been removed from scrollback, so a view can tell which lines moved up.
     private(set) var droppedLines = 0
     private(set) var cursorRow = 0
@@ -292,6 +295,7 @@ struct CompanionTerminalScreen: Sendable {
     }
 
     private mutating func pushScrollback<S: Sequence>(_ lines: S) where S.Element == [Cell] {
+        if !isKnownUniquelyReferenced(&historyID) { historyID = NSUUID() }
         scrollback.append(contentsOf: lines)
         let extra = scrollback.count - Self.scrollbackLimit
         if extra > 0 { scrollback.removeFirst(extra); droppedLines += extra }
@@ -441,7 +445,7 @@ struct CompanionTerminalScreen: Sendable {
             for row in 0..<cursorRow { grid[row] = blankRow }
             eraseLine(1)
         case 2: grid = Array(repeating: blankRow, count: rows)
-        case 3: droppedLines += scrollback.count; scrollback = []
+        case 3: droppedLines += scrollback.count; scrollback = []; historyID = NSUUID()
         default: break
         }
     }
@@ -471,16 +475,44 @@ struct CompanionTerminalScreen: Sendable {
 
     // MARK: Output
 
-    /// Scrollback then the screen, with trailing blanks trimmed and the empty rows below the cursor dropped.
-    /// The cursor cell is marked when it's visible.
-    func renderedLines(showCursor: Bool = true) -> [[Run]] {
-        let lastScreenRow = max(cursorRow, grid.lastIndex { $0.contains { !$0.isBlank } } ?? 0)
-        let lines = scrollback + grid.prefix(lastScreenRow + 1)
-        let cursorLine = scrollback.count + cursorRow
-        return lines.enumerated().map { index, row in
-            let cursor = showCursor && cursorVisible && index == cursorLine ? cursorCol : nil
-            return Self.runs(row, cursor: cursor)
+    /// The lines a text view displays, including the spelling of any text that it kept in place.
+    struct Frame: Sendable {
+        fileprivate let historyID: UUID
+        fileprivate let historyCount: Int
+        let droppedLines: Int
+        fileprivate(set) var lines: [[Run]]
+
+        /// Equal text can differ in UTF-16 length. Keep the exact runs still in the text view.
+        mutating func keepPrefix(_ displayed: ArraySlice<[Run]>) {
+            lines.replaceSubrange(0..<displayed.count, with: displayed)
         }
+    }
+
+    /// Surviving scrollback rows are immutable. Reuse their runs from the previous frame,
+    /// render newly scrolled rows once, and redraw the live grid with the current cursor.
+    func frame(showCursor: Bool = true, reusing previous: Frame? = nil) -> Frame {
+        let lastScreenRow = max(cursorRow, grid.lastIndex { $0.contains { !$0.isBlank } } ?? 0)
+        var lines: [[Run]] = []
+        lines.reserveCapacity(scrollback.count + lastScreenRow + 1)
+        let id = historyID as UUID
+        if let previous, previous.historyID == id {
+            let gone = droppedLines - previous.droppedLines
+            if (0..<previous.historyCount).contains(gone) {
+                lines.append(contentsOf: previous.lines[gone..<previous.historyCount])
+            }
+        }
+        for row in scrollback.dropFirst(lines.count) {
+            lines.append(Self.runs(row, cursor: nil))
+        }
+        for index in 0...lastScreenRow {
+            let cursor = showCursor && cursorVisible && index == cursorRow ? cursorCol : nil
+            lines.append(Self.runs(grid[index], cursor: cursor))
+        }
+        return Frame(historyID: id, historyCount: scrollback.count, droppedLines: droppedLines, lines: lines)
+    }
+
+    func renderedLines(showCursor: Bool = true) -> [[Run]] {
+        frame(showCursor: showCursor).lines
     }
 
     private static func runs(_ row: [Cell], cursor: Int?) -> [Run] {
