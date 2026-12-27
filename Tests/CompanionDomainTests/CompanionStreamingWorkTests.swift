@@ -367,48 +367,36 @@ import Testing
         }
     }
 
-    @Test func layoutRetainsOnlyClosedSlicesAndTheirOpenGroupBetweenUpdates() {
-        var layout = CompanionMessageSlices.Layout()
-        let block = CompanionMarkdownBlock.plain(String(repeating: "x", count: 50))
-        let blocks = Array(repeating: block, count: 7)
-        let first = layout.render(blocks, settledCount: 5, streaming: true, messageID: "m", budget: 180)
-        #expect(first.map { $0.blocks.count } == [2, 2, 2, 1])
-        layout.discardTail()
-        #expect(layout.storageCount == 3, "Two closed slices and one piece awaiting more text")
-        let final = layout.render(Array(blocks.prefix(6)), settledCount: 5, streaming: false, messageID: "m", budget: 180)
-        #expect(final.map { $0.blocks.count } == [2, 2, 2])
-        #expect(layout.storageCount == final.count)
-        layout.discardTail()
-        #expect(layout.storageCount == 0)
+    @Test func thePreviousTailCanFillSeveralSlicesAndPartOfAContinuation() throws {
+        let long = CompanionMarkdownBlock.plain(String(repeating: "a", count: 700))
+        let short = CompanionMarkdownBlock.plain("Short")
+        let empty = CompanionMarkdownBlock.quote([])
+        let tail = [empty, short, short, short, short, short, short, short, short, short, short]
+        let first = CompanionMessageSlices.layout([long] + tail, messageID: "m", budget: 350,
+                                                 sharedCount: 0, previous: [], oldTail: [])
+        try #require(first.count == 4)
+        #expect(first[2].continuesBlock && first[2].blocks.count == 7)
+        let next = CompanionMessageSlices.layout([long, .rule], messageID: "m", budget: 350,
+                                                sharedCount: 1, previous: first, oldTail: tail[...])
+        #expect(next.count == 3 && next.last?.isLast == true)
+        #expect(next.last?.continuesBlock == true)
+        #expect(next.last?.blocks == [.plain(String(repeating: "a", count: 80)), .rule])
+        #expect(first.last?.blocks.count == 5)
     }
 
-    @Test func cacheBudgetIncludesTheOpenGroupUntilTheReplyFinishes() {
-        let text = String(repeating: "a", count: 700) + "\n\n"
-        func render(_ cache: CompanionStreamingRenderCache, streaming: Bool) -> [CompanionMessageSlice] {
-            cache.slices(messageID: "budget", text: text, streaming: streaming, budget: 350)
+    @Test func removingAPreviouslyCutTailCannotLeavePiecesBehind() {
+        let prefix = Array(repeating: CompanionMarkdownBlock.rule, count: 6)
+        for old in [CompanionMarkdownBlock.plain(String(repeating: "x", count: 600)),
+                    .plain(String(repeating: " ", count: 600)),
+                    .quote(Array(repeating: .rule, count: 6))] {
+            let first = CompanionMessageSlices.layout(prefix + [old], messageID: "m", budget: 100,
+                                                     sharedCount: 0, previous: [], oldTail: [])
+            let next = CompanionMessageSlices.layout(prefix, messageID: "m", budget: 100,
+                                                    sharedCount: prefix.count, previous: first, oldTail: [old])
+            #expect(next.map { $0.blocks.count } == [2, 2, 2])
+            #expect(next.flatMap(\.blocks) == prefix)
+            #expect(next.last?.isLast == true)
         }
-        let cache = CompanionStreamingRenderCache()
-        let live = render(cache, streaming: true)
-        let liveCost = cache.storage.bytes
-        #expect(render(cache, streaming: false) == live)
-        let finalCost = cache.storage.bytes
-        #expect(finalCost < liveCost)
-
-        let limited = CompanionStreamingRenderCache(maxBytes: finalCost)
-        #expect(render(limited, streaming: true) == live)
-        #expect(limited.storage.entries == 0)
-        #expect(render(limited, streaming: false) == live)
-        #expect(limited.storage.entries == 1)
-
-        let documentOnly = CompanionStreamingRenderCache()
-        _ = render(documentOnly, streaming: true)
-        _ = documentOnly.document(messageID: "budget", text: text, streaming: false)
-        let plain = CompanionStreamingRenderCache()
-        for streaming in [true, false] {
-            _ = plain.document(messageID: "budget", text: text, streaming: streaming)
-        }
-        #expect(documentOnly.storage.bytes == plain.storage.bytes)
-        #expect(render(documentOnly, streaming: false) == live)
     }
 
     @Test func cacheKeepsOnePrefixPerIDWithByteAndEntryLimitsAndHonoursBudgetChanges() {

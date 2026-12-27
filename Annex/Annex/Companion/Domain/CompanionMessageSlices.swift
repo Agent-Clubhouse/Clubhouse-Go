@@ -36,99 +36,76 @@ nonisolated enum CompanionMessageSlices {
         var continuesBlock = false
     }
 
+    /// Resume from the slices of the previous document only when its changing tail
+    /// took exactly one piece per block. A cut can produce zero or several pieces,
+    /// so rebuild if we can't locate the boundary without cutting the old tail again.
+    static func layout(_ blocks: [CompanionMarkdownBlock], messageID: String, budget: Int, sharedCount: Int,
+                       previous: [CompanionMessageSlice], oldTail: ArraySlice<CompanionMarkdownBlock>) -> [CompanionMessageSlice] {
+        var closed = 0
+        var current = Group(blocks: [])
+        var start = 0
+        if sharedCount > 0, previous.count > 1,
+           previous[0].id.utf8.elementsEqual(messageID.utf8),
+           oldTail.allSatisfy({ weight($0) <= budget }) {
+            var toRemove = oldTail.count
+            for index in previous.indices.reversed() {
+                let slice = previous[index]
+                if toRemove < slice.blocks.count {
+                    // Reopen the last settled group. It may start inside a cut
+                    // block, and it may still have room for part of the new tail.
+                    closed = index
+                    current = Group(blocks: Array(slice.blocks.dropLast(toRemove)), continuesBlock: slice.continuesBlock)
+                    start = sharedCount
+                    break
+                }
+                toRemove -= slice.blocks.count
+            }
+        }
+        let groups = split(blocks[start...], budget: budget, startingWith: current)
+        var result: [CompanionMessageSlice] = []
+        result.reserveCapacity(closed + groups.count)
+        result.append(contentsOf: previous.prefix(closed))
+        for (offset, group) in groups.enumerated() {
+            let index = result.count
+            result.append(.init(id: index == 0 ? messageID : "\(messageID)#\(index)", index: index,
+                                isLast: offset == groups.count - 1, continuesBlock: group.continuesBlock, blocks: group.blocks))
+        }
+        return result
+    }
+
     /// Packs blocks in order into groups of at most `budget` weight. A block heavier than the budget is cut into
     /// pieces first; a block that can't be cut (code, a table, a heading) gets a group to itself.
     static func split(_ blocks: [CompanionMarkdownBlock], budget: Int) -> [Group] {
-        var groups: [Group] = []
-        var packer = Packer(budget: budget)
-        packer.add(blocks[...]) { groups.append($0) }
-        groups.append(packer.current)
-        return groups
+        split(blocks[...], budget: budget, startingWith: Group(blocks: []))
     }
 
-    /// Only emit a group when the next piece overflows it. The last group, even an
-    /// empty one, remains open so another chunk can continue to fill it.
-    private struct Packer {
-        let budget: Int
-        private(set) var current = Group(blocks: [])
-        private var weight = 0
-
-        init(budget: Int) { self.budget = budget }
-
-        mutating func add(_ blocks: ArraySlice<CompanionMarkdownBlock>, emit: (Group) -> Void) {
-            for block in blocks {
-                let blockWeight = CompanionMessageSlices.weight(block)
-                if blockWeight <= budget {
-                    append(block, weight: blockWeight, continues: false, emit: emit)
-                } else {
-                    for (index, piece) in cut(block, budget: budget).enumerated() {
-                        append(piece, weight: CompanionMessageSlices.weight(piece), continues: index > 0, emit: emit)
-                    }
-                }
-            }
+    private static func split(_ blocks: ArraySlice<CompanionMarkdownBlock>, budget: Int, startingWith first: Group) -> [Group] {
+        var groups: [Group] = []
+        var current = first
+        var weight = first.blocks.reduce(0) { $0 + self.weight($1) }
+        func flush() {
+            if !current.blocks.isEmpty { groups.append(current) }
+            current = Group(blocks: [])
+            weight = 0
         }
-
-        private mutating func append(_ piece: CompanionMarkdownBlock, weight pieceWeight: Int,
-                                     continues: Bool, emit: (Group) -> Void) {
-            if weight > 0 && weight + pieceWeight > budget {
-                emit(current)
-                current = Group(blocks: [])
-                weight = 0
-            }
+        func append(_ piece: CompanionMarkdownBlock, weight pieceWeight: Int, continues: Bool) {
+            if weight > 0 && weight + pieceWeight > budget { flush() }
             if current.blocks.isEmpty { current.continuesBlock = continues }
             current.blocks.append(piece)
             weight += pieceWeight
         }
-    }
-
-    /// A settled block never changes as a message grows. Retain its completed slices
-    /// and the unfinished group so appends need only pack new blocks. The final
-    /// slice always belongs to the replaceable tail, even for an empty message.
-    struct Layout {
-        private var packer: Packer
-        private var packedBlocks = 0
-        private var closedSlices = 0
-        private var slices: [CompanionMessageSlice] = []
-
-        init(budget: Int = defaultBudget) { packer = Packer(budget: budget) }
-
-        /// Charge for the open group's pieces as well as the rendered slices.
-        var storageCount: Int { slices.count + packer.current.blocks.count }
-
-        mutating func discardTail() {
-            if closedSlices == 0 { slices = [] }
-            else { slices.removeLast(slices.count - closedSlices) }
-        }
-
-        mutating func render(_ blocks: [CompanionMarkdownBlock], settledCount: Int, streaming: Bool,
-                             messageID: String, budget: Int) -> [CompanionMessageSlice] {
-            // A complete result stays valid until the parser discards its tail.
-            if packer.budget == budget, slices.last?.isLast == true { return slices }
-            // Dictionary keys can match a different UTF-8 spelling of the same ID.
-            if packer.budget != budget || slices.first?.id.utf8.elementsEqual(messageID.utf8) == false {
-                self = Layout(budget: budget)
+        for block in blocks {
+            let blockWeight = self.weight(block)
+            if blockWeight <= budget {
+                append(block, weight: blockWeight, continues: false)
+            } else {
+                for (index, piece) in cut(block, budget: budget).enumerated() {
+                    append(piece, weight: self.weight(piece), continues: index > 0)
+                }
             }
-
-            var result: [CompanionMessageSlice] = []
-            swap(&slices, &result)
-            func append(_ group: Group, last: Bool = false) {
-                let index = result.count
-                result.append(.init(id: index == 0 ? messageID : "\(messageID)#\(index)", index: index,
-                                    isLast: last, continuesBlock: group.continuesBlock, blocks: group.blocks))
-            }
-            packer.add(blocks[packedBlocks..<settledCount]) { append($0) }
-            packedBlocks = settledCount
-            closedSlices = result.count
-
-            // Complete the visible result on a copy. Only the settled packing survives.
-            var tail = packer
-            tail.add(blocks[settledCount...]) { append($0) }
-            append(tail.current, last: true)
-            // Keep no extra group for a final render or a prefix that fits in one slice.
-            if !streaming || closedSlices == 0 { self = Layout(budget: budget) }
-            slices = result
-            return result
         }
+        flush()
+        return groups.isEmpty ? [Group(blocks: [])] : groups
     }
 
     /// Roughly how tall a block is, in characters of body text: a line of a code block or a table row counts as a line.
