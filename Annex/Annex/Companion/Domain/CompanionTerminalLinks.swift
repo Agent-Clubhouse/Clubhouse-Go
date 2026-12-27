@@ -23,28 +23,42 @@ extension CompanionTerminalScreen {
     /// the text (joined across rows the screen wrapped, never across a hard newline) or the target of an OSC 8
     /// hyperlink, which is listed by its target rather than by the text drawn over it.
     func links(limit: Int = 8) -> [CompanionTerminalLink] {
-        var found: [(link: CompanionTerminalLink, line: Int, offset: Int)] = []
-        for (lineIndex, line) in logicalLines().enumerated() {
-            var seen: Set<UInt32> = []
-            for (offset, cell) in line.enumerated() where cell.link != 0 && seen.insert(cell.link).inserted {
-                if let target = linkTarget(cell.link), let link = CompanionTerminalLink(target) {
-                    found.append((link, lineIndex, offset))
+        var result: [CompanionTerminalLink] = []
+        var seenTargets: Set<UInt32> = []
+        var previousText = ""
+        var found: [(link: CompanionTerminalLink, offset: Int)] = []
+        for line in logicalLinesNewestFirst() {
+            found.removeAll(keepingCapacity: true)
+            var afterColon = false, mayHaveURL = false
+            for (offset, cell) in line.enumerated() {
+                // A literal "://" needs adjacent colon and slash cells. Most output can
+                // skip building a string, even when it contains paths or timestamps.
+                if afterColon && cell.text == "/" { mayHaveURL = true }
+                afterColon = cell.text == ":"
+                // Keep the first occurrence of each OSC 8 target on its newest line.
+                if cell.link != 0, seenTargets.insert(cell.link).inserted,
+                   let target = linkTarget(cell.link), let link = CompanionTerminalLink(target) {
+                    found.append((link, offset))
                 }
             }
-            let text = line.map(\.text).joined()
-            guard text.contains("://") else { continue }
-            for match in Self.webURL.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
-                guard let range = Range(match.range, in: text),
-                      let link = CompanionTerminalLink(CompanionTextLinks.trimmedWebURL(text[range], before: text[..<range.lowerBound], terminalRules: true)) else { continue }
-                found.append((link, lineIndex, match.range.location))
+            if mayHaveURL {
+                let text = line.map(\.text).joined()
+                // Repeated output can carry new OSC 8 targets even when its visible bytes match.
+                if !previousText.utf8.elementsEqual(text.utf8), text.contains("://") {
+                    previousText = text
+                    for match in Self.webURL.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+                        guard let range = Range(match.range, in: text) else { continue }
+                        let address = CompanionTextLinks.trimmedWebURL(text[range], before: text[..<range.lowerBound], terminalRules: true)
+                        if let link = CompanionTerminalLink(address) { found.append((link, match.range.location)) }
+                    }
+                }
             }
-        }
-        // Later lines first; later on a line first. A link seen again counts where it was last seen.
-        found.sort { ($0.line, $0.offset) > ($1.line, $1.offset) }
-        var result: [CompanionTerminalLink] = []
-        for entry in found where !result.contains(entry.link) {
-            result.append(entry.link)
-            if result.count == limit { break }
+            // Preserve the existing order on a line, including OSC 8 before text at the same offset.
+            found.sort { $0.offset > $1.offset }
+            for entry in found where !result.contains(entry.link) {
+                result.append(entry.link)
+                if result.count == limit { return result }
+            }
         }
         return result
     }

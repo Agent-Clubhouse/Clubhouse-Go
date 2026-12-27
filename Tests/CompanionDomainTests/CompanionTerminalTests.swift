@@ -256,7 +256,7 @@ private func host(terminal: CompanionTerminalSupport?, connection: CompanionConn
 
 /// The screen's text with the rows it wrapped run together.
 @MainActor private func unwrapped(_ session: CompanionTerminalSession) -> String {
-    session.screen.logicalLines().map { $0.map(\.text).joined() }.joined(separator: "\n")
+    session.screen.logicalTextLines.joined(separator: "\n")
 }
 
 @MainActor private func settle() async { for _ in 0..<5 { await Task.yield() } }

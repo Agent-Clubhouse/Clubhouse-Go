@@ -24,7 +24,7 @@ struct CompanionTerminalScreen: Sendable {
         var text: String = " "
         var style = Style()
         /// On a row's last cell: output ran past the last column and autowrapped onto the next row, rather than
-        /// the program ending the line. It's what lets `logicalLines()` join a long URL the screen wrapped.
+        /// the program ending the line. It's what lets `logicalLinesNewestFirst()` join a long URL the screen wrapped.
         var wrapsToNextRow = false
         /// The OSC 8 hyperlink this cell belongs to: an index into the screen's link table, 0 for none.
         var link: UInt32 = 0
@@ -531,34 +531,29 @@ struct CompanionTerminalScreen: Sendable {
         return runs
     }
 
-    /// Scrollback and the screen as logical lines: rows the screen wrapped are joined back into the line the program
-    /// wrote, and a hard newline always starts a new one. A wrapped row keeps its full width, so text split at the
-    /// edge comes out exact; the end of any other row loses its blank cells. While a program holds the alternate
-    /// screen, the main screen it hides comes first and the alternate screen is its own lines.
-    /// Lines wrapped before a resize are not reflowed, so the old wrap points stay where they were.
-    func logicalLines() -> [[Cell]] {
-        var lines: [[Cell]] = []
-        func join(_ rows: [[Cell]]) {
-            var current: [Cell] = []
-            for row in rows {
-                if row.last?.wrapsToNextRow == true {
-                    current += row
-                } else {
-                    current += row.prefix((row.lastIndex { !$0.isBlank } ?? -1) + 1)
-                    lines.append(current)
-                    current = []
-                }
-            }
-            if !current.isEmpty { lines.append(current) }
-            while lines.last?.isEmpty == true { lines.removeLast() }
+    /// Visit the newest logical lines first. Soft wraps join even across the scrollback boundary.
+    /// The alternate screen comes before the hidden main screen. Each drops its
+    /// trailing blank lines. A single-row line borrows its cells and only wrapped lines need a copy.
+    func logicalLinesNewestFirst() -> some Sequence<ArraySlice<Cell>> {
+        let main = scrollback + (primary?.grid ?? grid)
+        let screens = isAlternateScreen ? [grid, main] : [main]
+        return screens.lazy.flatMap { rows in
+            sequence(state: rows.endIndex) { end -> ArraySlice<Cell>? in
+                guard end > 0 else { return nil }
+                end -= 1
+                let last = end
+                let row = rows[last]
+                // A wrap at the bottom can outlive its continuation after a resize.
+                let tail = row.last?.wrapsToNextRow == true
+                    ? row[...] : row.prefix((row.lastIndex { !$0.isBlank } ?? -1) + 1)
+                while end > 0 && rows[end - 1].last?.wrapsToNextRow == true { end -= 1 }
+                guard end < last else { return tail }
+                var line = rows[end]
+                for part in rows[(end + 1)..<last] { line += part }
+                line += tail
+                return line[...]
+            }.drop(while: \.isEmpty)
         }
-        if isAlternateScreen {
-            join(scrollback + (primary?.grid ?? []))
-            join(grid)
-        } else {
-            join(scrollback + grid)
-        }
-        return lines
     }
 
     /// Everything on screen and in scrollback as plain text, for Copy all.
