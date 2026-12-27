@@ -295,18 +295,65 @@ import Testing
         #expect(narrow.flatMap(\.blocks) == wide.flatMap(\.blocks))
     }
 
-    @Test func theLeastRecentlyReadMessageMakesRoom() {
-        let cache = CompanionStreamingRenderCache(maxEntries: 3), counter = StreamWorkCounter()
-        func parses(_ id: String) -> Bool {
-            let before = counter.snapshot.parsed
-            _ = CompanionStreamWork.$record.withValue({ counter.record($0) }) { cache.document(messageID: id, text: "Text of \(id).", streaming: false) }
-            return counter.snapshot.parsed > before
+    /// A cache miss for these nonempty messages must parse some source bytes.
+    private func didParse(_ cache: CompanionStreamingRenderCache, _ id: String, _ text: String, streaming: Bool) -> Bool {
+        let counter = StreamWorkCounter()
+        _ = CompanionStreamWork.$record.withValue({ counter.record($0) }) {
+            cache.document(messageID: id, text: text, streaming: streaming)
         }
+        return counter.snapshot.parsed > 0
+    }
+
+    @Test func theLeastRecentlyReadMessageMakesRoom() {
+        let cache = CompanionStreamingRenderCache(maxEntries: 3)
+        func parses(_ id: String) -> Bool { didParse(cache, id, "Text of \(id).", streaming: false) }
         #expect(["a", "b", "c"].allSatisfy(parses))
         #expect(!parses("a"), "Reading a message again makes it the newest")
         #expect(parses("d"))
         #expect(!parses("a") && !parses("c") && !parses("d"))
         #expect(parses("b"), "It was the oldest when the fourth one arrived")
+    }
+
+    @Test func onlyAnotherStreamCanDisplaceTheOldestLiveRender() {
+        let cache = CompanionStreamingRenderCache(maxEntries: 2)
+        func liveMiss(_ id: String) -> Bool { didParse(cache, id, "Live text.", streaming: true) }
+        #expect(liveMiss("a"))
+        #expect(liveMiss("b"))
+        #expect(!liveMiss("a"))
+        let full = cache.storage.bytes
+        #expect(didParse(cache, "c", "Settled.", streaming: false))
+        #expect(didParse(cache, "c", "Settled.", streaming: false), "The first read could not be admitted")
+        #expect(cache.storage.bytes == full)
+        #expect(liveMiss("d"))
+        #expect(!liveMiss("a"))
+        #expect(!liveMiss("d"))
+        #expect(liveMiss("b"), "The older stream made room for d")
+    }
+
+    @Test func aLargeSettledRenderEvictsMultipleRowsButKeepsTheLiveTail() {
+        let text = String(repeating: "w", count: 64)
+        // Fit one large settled row alongside the stream without coupling this test to the cost formula.
+        let probe = CompanionStreamingRenderCache()
+        _ = probe.document(messageID: "s", text: "stream", streaming: true)
+        let liveBytes = probe.storage.bytes
+        _ = probe.document(messageID: "d", text: text, streaming: false)
+        let limit = probe.storage.bytes
+
+        let cache = CompanionStreamingRenderCache(maxBytes: limit)
+        #expect(didParse(cache, "s", "stream", streaming: true))
+        for id in ["a", "b", "c"] { #expect(didParse(cache, id, id, streaming: false)) }
+        #expect(cache.storage.entries == 4)
+        #expect(didParse(cache, "d", text, streaming: false))
+        #expect(cache.storage.entries == 2)
+        #expect(cache.storage.bytes == limit)
+        #expect(!didParse(cache, "s", "stream", streaming: true))
+        #expect(!didParse(cache, "d", text, streaming: false))
+
+        // Removing d is insufficient for this insert. Reject the new row and account for d only once.
+        #expect(didParse(cache, "e", text + "x", streaming: false))
+        #expect(cache.storage.entries == 1)
+        #expect(cache.storage.bytes == liveBytes)
+        #expect(!didParse(cache, "s", "stream", streaming: true))
     }
 
     @Test func prefixesAreComparedByteForByte() {
