@@ -318,8 +318,10 @@ import Testing
         let cache = CompanionStreamingRenderCache(maxEntries: 2)
         func liveMiss(_ id: String) -> Bool { didParse(cache, id, "Live text.", streaming: true) }
         #expect(liveMiss("a"))
+        #expect(didParse(cache, "c", "Settled.", streaming: false))
         #expect(liveMiss("b"))
-        #expect(!liveMiss("a"))
+        #expect(!liveMiss("b"))
+        #expect(!liveMiss("a"), "The new stream displaced the newer settled row c before stream a")
         let full = cache.storage.bytes
         #expect(didParse(cache, "c", "Settled.", streaming: false))
         #expect(didParse(cache, "c", "Settled.", streaming: false), "The first read could not be admitted")
