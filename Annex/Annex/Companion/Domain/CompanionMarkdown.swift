@@ -78,39 +78,57 @@ nonisolated enum CompanionMarkdown {
     /// While streaming, a trailing block that can still change shape (a table missing rows, a line that may
     /// become a setext underline or a rule) stays plain text until a blank line or the end of the turn settles it.
     static func parse(_ text: String, streaming: Bool = false) -> CompanionMarkdownDocument {
-        let (settled, tail) = streaming ? splitUnsettledTail(text) : (text, nil)
-        var blocks = markup(settled).children.flatMap { Self.blocks(from: $0, imagesAsPlaceholders: false) }
-        if let tail { blocks.append(.plain(tail)) }
+        let split = streaming ? splitUnsettledTail(text) : .init(settled: text)
+        var blocks = markup(split.settled).children.flatMap { Self.blocks(from: $0, imagesAsPlaceholders: false) }
+        if let tail = split.tail { blocks.append(.plain(tail)) }
         return .init(blocks: blocks)
     }
 
     // MARK: Streaming
 
+    struct StreamingSplit {
+        var settled: String
+        var tail: String?
+        /// When recording boundaries, each complete line stores its end byte after the LF
+        /// if it is a blank outside a fence, or zero if it cannot end a prefix.
+        var blankEnds: [Int] = []
+    }
+
     /// Splits off the text after the last blank line when it looks like a block still forming.
     /// An unclosed code fence is left to cmark, which already renders it as a code block to the end.
-    static func splitUnsettledTail(_ text: String) -> (settled: String, tail: String?) {
+    static func splitUnsettledTail(_ text: String, recordBoundaries: Bool = false) -> StreamingSplit {
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        var split = StreamingSplit(settled: text)
+        if recordBoundaries { split.blankEnds = Array(repeating: 0, count: lines.count - 1) }
         var fence: Substring?
         var tailStart = 0
         for (index, line) in lines.enumerated() {
             if !advanceStreamingFence(line, fence: &fence), line.allSatisfy(\.isWhitespace) {
                 tailStart = index + 1
+                // cmark sees only spaces and tabs as blank. Keep broader Swift whitespace
+                // for the plain tail, but never cut into a paragraph starting with it.
+                if index < split.blankEnds.count,
+                   line.utf8.allSatisfy({ $0 == UInt8(ascii: " ") || $0 == UInt8(ascii: "\t") }) {
+                    split.blankEnds[index] = text.utf8.distance(from: text.startIndex, to: line.endIndex) + 1
+                }
             }
         }
-        guard fence == nil, tailStart < lines.count else { return (text, nil) }
+        guard fence == nil, tailStart < lines.count else { return split }
         let tailLines = lines[tailStart...]
         let tail = tailLines.joined(separator: "\n")
-        guard !tail.allSatisfy(\.isWhitespace) else { return (text, nil) }
+        guard !tail.allSatisfy(\.isWhitespace) else { return split }
         let isTable = tailLines.contains { $0.drop { $0 == " " }.hasPrefix("|") }
         let last = tailLines.last.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
         let mayBecomeUnderline = !last.isEmpty && last.allSatisfy { "-=*_ ".contains($0) }
-        guard isTable || mayBecomeUnderline else { return (text, nil) }
-        return (lines[..<tailStart].joined(separator: "\n"), tail)
+        guard isTable || mayBecomeUnderline else { return split }
+        split.settled = lines[..<tailStart].joined(separator: "\n")
+        split.tail = tail
+        return split
     }
 
-    /// Shared with incremental prefix admission: preserve this legacy raw-fence state even
-    /// where cmark treats the same marker as indented code or HTML rather than a code fence.
-    static func advanceStreamingFence(_ line: Substring, fence: inout Substring?) -> Bool {
+    /// Keep the same raw fence state for tail splitting and prefix admission even when
+    /// cmark treats the same marker as indented code or HTML.
+    private static func advanceStreamingFence(_ line: Substring, fence: inout Substring?) -> Bool {
         let trimmed = line.drop { $0 == " " }
         if let open = fence {
             if trimmed.hasPrefix(open) && trimmed.drop(while: { $0 == open.first }).allSatisfy(\.isWhitespace) { fence = nil }
