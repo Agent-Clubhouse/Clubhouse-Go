@@ -325,6 +325,20 @@ nonisolated final class CompanionContentReferenceCache: @unchecked Sendable {
         return true
     }
 
+    /// Prefer a settled entry, then the oldest access within that group. Keep only the
+    /// ranking fields while walking the cache so each comparison avoids copying two results.
+    private func evictionCandidate() -> String? {
+        var oldest: (key: String, streaming: Bool, access: UInt64)?
+        for (key, entry) in entries {
+            if let oldest {
+                if entry.streaming && !oldest.streaming { continue }
+                if entry.streaming == oldest.streaming && entry.lastAccess >= oldest.access { continue }
+            }
+            oldest = (key, entry.streaming, entry.lastAccess)
+        }
+        return oldest?.key
+    }
+
     func references(key: String, text: String, images: [CompanionContentReference], streaming: Bool,
                     compute: () -> [CompanionContentReference]) -> [CompanionContentReference] {
         if let cached = lock.withLock({ () -> [CompanionContentReference]? in
@@ -352,11 +366,7 @@ nonisolated final class CompanionContentReferenceCache: @unchecked Sendable {
             }
             guard maxEntries > 0, cost <= maxBytes else { return }
             while !entries.isEmpty && (entries.count >= maxEntries || retainedBytes + cost > maxBytes) {
-                let nonStreamingVictim = entries.lazy
-                    .filter { !$0.value.streaming }
-                    .min { $0.value.lastAccess < $1.value.lastAccess }?.key
-                let victim = nonStreamingVictim ?? entries.min { $0.value.lastAccess < $1.value.lastAccess }?.key
-                guard let oldest = victim else { break }
+                guard let oldest = evictionCandidate() else { break }
                 retainedBytes -= entries.removeValue(forKey: oldest)?.cost ?? 0
             }
             if entries.count < maxEntries && retainedBytes + cost <= maxBytes {
@@ -374,7 +384,33 @@ extension CompanionContentReference {
     /// While rich previews are unavailable, one hint replaces every link, under the latest eligible row.
     static func hintRowID(in rows: [CompanionTimelineRow], richContentAvailable: Bool) -> String? {
         guard !richContentAvailable else { return nil }
-        return rows.last { !offered(references(in: $0), richContentAvailable: true).isEmpty }?.id
+        return rows.last { row in
+            switch row {
+            case .item(.message(let message)) where message.role != .assistant || !mayContainFile(message.text): return false
+            case .item(.tool(let tool)) where tool.images.isEmpty && !mayContainFile(tool.output ?? ""): return false
+            default: return references(in: row).contains { $0.isOffered(rules: .init()) }
+            }
+        }?.id
+    }
+
+    /// The hint can walk much more history than fits in the row cache. Keep short prose
+    /// out of that cache, even when sentences end in periods. A path needs a separator
+    /// or an extension starting with an ASCII letter. Markdown destinations need neither.
+    private static func mayContainFile(_ text: String) -> Bool {
+        // For long outputs prefer the cache's byte comparison over an extra full scan.
+        guard text.utf8.count <= 1_024 else { return true }
+        var previous: UInt8 = 0
+        for byte in text.utf8 {
+            switch byte {
+            case UInt8(ascii: "/"), UInt8(ascii: "\\"): return true
+            case UInt8(ascii: "(") where previous == UInt8(ascii: "]"): return true
+            case 65...90, 97...122:
+                if previous == UInt8(ascii: ".") { return true }
+            default: break
+            }
+            previous = byte
+        }
+        return false
     }
 }
 
