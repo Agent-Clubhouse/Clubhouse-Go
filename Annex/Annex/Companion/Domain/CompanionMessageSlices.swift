@@ -137,7 +137,7 @@ nonisolated enum CompanionMessageSlices {
         case .paragraph(let text):
             return cut(text, budget: budget - overhead).map { .paragraph($0) }
         case .plain(let text):
-            return cut(AttributedString(text), budget: budget - overhead).map { .plain(String($0.characters)) }
+            return cut(text, spelling: text, budget: budget - overhead) { .plain(String(text[$0])) }
         case .list(let list):
             return cut(list, budget: budget)
         case .quote(let blocks):
@@ -170,42 +170,61 @@ nonisolated enum CompanionMessageSlices {
     /// Cuts text into pieces of at most `budget` characters, preferring a line break, then the end of a sentence,
     /// then a space, in the second half of each piece. Formatting is kept; whitespace at a cut is dropped.
     static func cut(_ text: AttributedString, budget: Int) -> [AttributedString] {
+        cut(text.characters, spelling: String(text.characters), budget: budget) { AttributedString(text[$0]) }
+    }
+
+    private static func cut<Source: Collection, Piece>(
+        _ source: Source, spelling: String, budget: Int, piece: (Range<Source.Index>) -> Piece
+    ) -> [Piece] where Source.Element == Character {
         let budget = max(budget, 80)
-        let characters = Array(text.characters)
-        guard characters.count > budget else { return [text] }
-        var pieces: [AttributedString] = []
-        var start = 0
-        var cursorIndex = text.startIndex
-        var cursorOffset = 0
-        while start < characters.count {
-            var end = min(start + budget, characters.count)
-            if end < characters.count {
-                let floor = start + budget / 2
-                let candidates: [(Character, Character?) -> Bool] = [
-                    { c, _ in c == "\n" },
-                    { c, next in ".!?".contains(c) && (next?.isWhitespace ?? true) },
-                    { c, _ in c.isWhitespace }
-                ]
-                for matches in candidates {
-                    if let cut = (floor..<end).last(where: { matches(characters[$0], $0 + 1 < characters.count ? characters[$0 + 1] : nil) }) {
-                        end = cut + 1
+        guard source.count > budget else { return [piece(source.startIndex..<source.endIndex)] }
+        var pieces: [Piece] = []
+        var cursor = source.startIndex
+        // Iterate the original spelling as a String. Repeatedly reading individual
+        // characters from the attributed view is much slower for long paragraphs.
+        var input = spelling.makeIterator()
+        var window: [Character] = []
+        while true {
+            // Keep one character of lookahead for sentence punctuation at the budget.
+            while window.count <= budget, let c = input.next() { window.append(c) }
+            if window.isEmpty { return pieces }
+            let end = cutPoint(window, budget: budget)
+            var keep = end
+            while keep > 0 && window[keep - 1].isWhitespace { keep -= 1 }
+            if keep > 0 {
+                let upper = source.index(cursor, offsetBy: keep)
+                pieces.append(piece(cursor..<upper))
+                cursor = upper
+            }
+            // Drop whitespace even when it runs beyond the lookahead.
+            var skip = end
+            while skip < window.count && window[skip].isWhitespace { skip += 1 }
+            window.removeFirst(skip)
+            if window.isEmpty {
+                while let c = input.next() {
+                    if !c.isWhitespace {
+                        window.append(c)
                         break
                     }
+                    skip += 1
                 }
             }
-            var pieceEnd = end
-            while pieceEnd > start && characters[pieceEnd - 1].isWhitespace { pieceEnd -= 1 }
-            if pieceEnd > start {
-                let lower = text.characters.index(cursorIndex, offsetBy: start - cursorOffset)
-                let upper = text.characters.index(lower, offsetBy: pieceEnd - start)
-                cursorIndex = upper
-                cursorOffset = pieceEnd
-                pieces.append(AttributedString(text[lower..<upper]))
-            }
-            start = end
-            while start < characters.count && characters[start].isWhitespace { start += 1 }
+            cursor = source.index(cursor, offsetBy: skip - keep)
         }
-        return pieces
+    }
+
+    private static func cutPoint(_ window: [Character], budget: Int) -> Int {
+        guard window.count > budget else { return window.count }
+        var gap, sentence: Int?
+        for i in (budget / 2..<budget).reversed() {
+            let c = window[i]
+            if c == "\n" { return i + 1 }
+            if gap == nil && c.isWhitespace { gap = i + 1 }
+            if sentence == nil, c == "." || c == "!" || c == "?", window[i + 1].isWhitespace {
+                sentence = i + 1
+            }
+        }
+        return sentence ?? gap ?? budget
     }
 
 

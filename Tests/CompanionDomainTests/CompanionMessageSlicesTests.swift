@@ -73,6 +73,64 @@ import Testing
         #expect(pieces.map(plain).joined(separator: " ") == sentences.map { $0.replacingOccurrences(of: "**", with: "") }.joined(separator: " "))
     }
 
+    @Test func punctuationAtTheBudgetUsesOneMoreCharacter() {
+        let left = String(repeating: "a", count: 52)
+        for punctuation in [".", "!", "?"] {
+            let first = left + " " + String(repeating: "b", count: 26) + punctuation
+            let next = "e\u{301} 👨‍👨‍👧‍👧"
+            let separated = CompanionMessageSlices.cut(AttributedString(first + "\u{A0}" + next), budget: 80)
+            #expect(separated.map(plain) == [first, next])
+            let joined = CompanionMessageSlices.cut(AttributedString(first + next), budget: 80)
+            #expect(joined.map(plain) == [left, String(first.dropFirst(53)) + next])
+        }
+    }
+
+    @Test func cutsSkipLongBlankRunsAndKeepLinkedGraphemesInTheRightPiece() throws {
+        let start = String(repeating: "é", count: 50)
+        let blanks = String(repeating: "\t \r\n\u{2002}", count: 600)
+        let unit = "e\u{301}🇨🇦👩🏽‍💻"
+        let end = String(repeating: unit, count: 48)
+        var link = AttributedString(end)
+        let url = try #require(URL(string: "https://example.com/guide"))
+        link.link = url
+        let rich = AttributedString(start + blanks) + link + AttributedString("  ")
+        let parts = CompanionMessageSlices.cut(rich, budget: 80)
+        #expect(parts.map { $0.characters.count } == [50, 80, 64])
+        #expect(parts.first?.runs.first?.link == nil)
+        #expect(parts.dropFirst().allSatisfy { $0.runs.allSatisfy { $0.link == url } })
+        #expect(parts.dropFirst().map(plain).joined().utf8.elementsEqual(end.utf8))
+
+        let raw = CompanionMessageSlices.cut(.plain(start + blanks + end + "  "), budget: 120)
+        #expect(raw == parts.map { .plain(plain($0)) })
+    }
+
+    @Test func shortBlankTextStaysIntactAndLongBlankTextHasNoPieces() {
+        let short = String(repeating: "\r\n", count: 80)
+        #expect(CompanionMessageSlices.cut(.plain(short), budget: 40) == [.plain(short)])
+        #expect(CompanionMessageSlices.cut(.plain(short + " "), budget: 40).isEmpty)
+        #expect(CompanionMessageSlices.cut(AttributedString(""), budget: 0) == [AttributedString("")])
+    }
+
+    @Test func plainCutsPreferALineBreakOverALaterSentenceOrSpace() {
+        let first = String(repeating: "a", count: 44)
+        let rest = "A sentence. One more word " + String(repeating: "z", count: 18)
+        let split = CompanionMessageSlices.cut(.plain(first + "\n" + rest), budget: 120)
+        #expect(split == [.plain(first), .plain(rest)])
+        let crlf = CompanionMessageSlices.cut(.plain(first + "\r\n" + rest), budget: 120)
+        #expect(crlf == [.plain(first + "\r\nA sentence."), .plain("One more word " + String(repeating: "z", count: 18))])
+    }
+
+    @Test func formattingInsideAGraphemeSurvivesACut() {
+        var prefix = AttributedString(String(repeating: "a", count: 79) + "e")
+        var accent = AttributedString("\u{301}")
+        accent.inlinePresentationIntent = .stronglyEmphasized
+        prefix.append(accent)
+        let suffix = AttributedString("🇨🇦 next")
+        let pieces = CompanionMessageSlices.cut(prefix + suffix, budget: 80)
+        #expect(pieces == [prefix, suffix])
+        #expect(pieces.first.map(plain)?.utf8.elementsEqual(plain(prefix).utf8) == true)
+    }
+
     @Test func textWithNoBreaksIsStillCutToTheBudget() {
         let source = String(repeating: "x", count: 5_000)
         let pieces = CompanionMessageSlices.cut(AttributedString(source), budget: 1_000)
