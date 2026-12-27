@@ -176,6 +176,8 @@ import Testing
                 "- one\n\n1" + ". two\n\n> quote\n>\n> continued\n\n    code\n\nNext.",
                 "Paragraph\n\n```swift\n\n| not a table |\nlet values = [1, 2]\n```\n\nAfter.",
                 "Intro\n\n```\nx\n```\n| table |\n|---|\n| y |\n\nDone.",
+                "Use [ref].\n\n\u{FEFF}Again [ref].",
+                "Read [a [b]](guide.md).\n\nNext.\n\n[b]: /inner\n",
                 "Use [ref].\n\n\u{FEFF}Again [ref].\n\n[ref]: target\n",
                 "Intro.\n\nRead [the guide](docs/guide.md) and ![plot](chart.png).\n\nAfter.",
                 "Intro.\n\n| a | b |\n|---|---|\n| [see](doc.md) | [later] |\n\n[later]: /path\n",

@@ -120,9 +120,13 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
             // can, so reparse the entire source as soon as its marker appears. cmark requires
             // adjacent ] and : bytes, even if a combining mark follows the colon. A settled
             // boundary always follows a newline, so it cannot divide this pair.
-            if suffix.utf8.contains("]:".utf8) {
-                referenceDependent = true
-                return full(text, streaming: nextStreaming)
+            var afterBracket = false
+            for byte in suffix.utf8 {
+                if afterBracket && byte == UInt8(ascii: ":") {
+                    referenceDependent = true
+                    return full(text, streaming: nextStreaming)
+                }
+                afterBracket = byte == UInt8(ascii: "]")
             }
             // cmark strips a BOM at the start of its input. At a suffix boundary that
             // scalar belongs to the message, so let cmark see its original position.
