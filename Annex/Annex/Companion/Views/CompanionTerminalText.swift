@@ -13,21 +13,26 @@ struct CompanionTerminalText {
         var fontSize: CGFloat
     }
     private var look: Look?
-    private var lines: [[CompanionTerminalScreen.Run]] = []
-    private var renderer = CompanionTerminalScreen.Renderer()
+    private var frame: CompanionTerminalScreen.Frame?
 
     /// Makes `textView` show `screen`. False when it already did: the text is left alone, which keeps VoiceOver's
     /// reading position.
     mutating func update(_ textView: UITextView, to screen: CompanionTerminalScreen, colors: CompanionTerminalColors,
                          fontSize: CGFloat, showCursor: Bool) -> Bool {
-        let oldLines = lines, gone = screen.droppedLines - renderer.droppedLines
+        let oldLines = frame?.lines ?? [], gone = screen.droppedLines - (frame?.droppedLines ?? 0)
         let newLook = Look(colors: colors, fontSize: fontSize)
-        let newLines = renderer.lines(for: screen, showCursor: showCursor)
-        guard newLook != look || newLines != oldLines else { return false }
+        var next = screen.frame(showCursor: showCursor, reusing: newLook == look ? frame : nil)
+        let newLines = next.lines
+        guard newLook != look || newLines != oldLines else {
+            // Identical output can still have scrolled. Keep the text view's exact spelling.
+            next.keepPrefix(oldLines[...])
+            frame = next
+            return false
+        }
         var kept = 0
         defer {
-            // Kept lines stay as they were: two spellings of an accented letter are equal but differ in length.
-            look = newLook; lines = Array(oldLines.dropFirst(max(0, gone)).prefix(kept) + newLines[kept...])
+            if kept > 0 { next.keepPrefix(oldLines.dropFirst(gone).prefix(kept)) }
+            look = newLook; frame = next
             // Otherwise `contentSize` can still be out of date when the terminal scrolls to the end.
             textView.layoutManager.ensureLayout(for: textView.textContainer)
             textView.setNeedsLayout()
