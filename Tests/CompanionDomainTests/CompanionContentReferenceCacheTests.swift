@@ -231,6 +231,46 @@ import Testing
         #expect(byteBounded.stats.hits == hitsBeforeK2 + 1, "k2 must remain cached after oversized entry rejection")
     }
 
+    @Test func evictionProtectsStreamsUntilOnlyStreamsRemain() {
+        let cache = CompanionContentReferenceCache(maxEntries: 3)
+        func read(_ key: String, streaming: Bool = true) -> Bool {
+            let hits = cache.stats.hits
+            _ = cache.references(key: key, text: key, images: [], streaming: streaming) { [] }
+            return cache.stats.hits > hits
+        }
+
+        for key in ["a", "b", "c"] { #expect(!read(key)) }
+        #expect(read("a"))
+        #expect(!read("d", streaming: false)) // Evict b, the oldest stream.
+        #expect(read("c"))
+        #expect(!read("e")) // Evict d even though a is older.
+        #expect(read("a"))
+        #expect(read("e"))
+        #expect(!read("b"))
+        #expect(!read("d"))
+    }
+
+    @Test func hintLookupAgreesWithFullReferenceScan() {
+        let fallback = CompanionTimelineRow.item(.message(.init(id: "earlier", role: .assistant, text: "See docs/README.md")))
+        let samples = Self.corpus + [
+            "All done. Nothing else to report.", "Read [notes](Makefile)", "See `dir/subdir/target`",
+            "Look at README.MD.", "See `x\\notes.txt`", "A file:\n`docs/café/notes.md`", "Output: /tmp/build.log",
+            "Read [extensionless](%66oo)", "See a.b2", "See e\u{301}.swift", "See a.\u{301}txt", "文档/file.swift",
+            String(repeating: "a", count: 1024) + " src/end.swift"
+        ]
+        for (index, text) in samples.enumerated() {
+            let message = CompanionMessage(id: "same", role: .assistant, text: text, isStreaming: index.isMultiple(of: 2))
+            let tool = CompanionTool(id: "tool", name: "Read", summary: "", output: text, state: .completed)
+            let candidates: [CompanionTimelineRow] = [.item(.message(message)), .item(.tool(tool)), .tools([tool])]
+            for row in candidates {
+                let references = CompanionContentReference.references(in: row)
+                let eligible = !CompanionContentReference.offered(references, richContentAvailable: true).isEmpty
+                let hint = CompanionContentReference.hintRowID(in: [fallback, row], richContentAvailable: false)
+                #expect(hint == (eligible ? row.id : fallback.id), "Sample #\(index) for \(row.id)")
+            }
+        }
+    }
+
     @Test func transcriptStreamingBenchmarkShowsColdAndCachedSpeedup() async {
         // Multi-second synchronous regex benchmark: run on a `.utility` Dispatch thread so
         // small cooperative pools keep servicing concurrent async tests (#1234).
