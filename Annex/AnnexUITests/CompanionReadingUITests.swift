@@ -586,7 +586,7 @@ import UIKit
         }
         let expectedPrefix = String(settledMarker.label.prefix(20))
         UIPasteboard.general.string = "SENTINEL_BEFORE_COPY"
-        let copyAction = app.buttons["Copy message"]
+        let copyAction = app.menuItems["Copy message"]
         var appeared = false
         var attemptsUsed = 0
         for attempt in 1...3 {
@@ -599,9 +599,9 @@ import UIKit
         }
         XCTContext.runActivity(named: "Copy message menu appeared=\(appeared) after \(attemptsUsed) long-press attempt(s)") { _ in }
         NSLog("SETTLED_COPY_LONG_PRESS appeared=%d attempts=%d", appeared ? 1 : 0, attemptsUsed)
-        XCTAssertTrue(appeared, "Long-pressing a settled message while a reply streams must present the Copy message context menu")
+        XCTAssertTrue(appeared, "Long-pressing a settled message while a reply streams must present the Copy message edit menu")
         copyAction.tap()
-        XCTAssertTrue(copyAction.waitForNonExistence(timeout: 3), "Copy message context menu must dismiss after tapping")
+        XCTAssertTrue(copyAction.waitForNonExistence(timeout: 3), "Copy message edit menu must dismiss after tapping")
         // Verify pasteboard contents by pasting inside the same app (avoids the cross-process iOS paste prompt).
         let composer = element(app, "companion-composer")
         XCTAssertTrue(composer.waitForExistence(timeout: 5))

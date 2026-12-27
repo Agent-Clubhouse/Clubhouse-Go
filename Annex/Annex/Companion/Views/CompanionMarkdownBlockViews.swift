@@ -44,8 +44,7 @@ private struct CompanionMarkdownBlockPreviews: ViewModifier, Equatable {
 }
 
 /// The frame around an inline table or code block: a caption with Open and Copy, then the block, scrolling sideways.
-/// Tap anywhere on it to open it full screen; long-press for Open and Copy. The message's own menu stays
-/// on everything else (#180).
+/// Tap to open full screen or long-press for block actions and the original message (#180).
 struct CompanionMarkdownBlockFrame<Content: View>: View {
     let preview: CompanionMarkdownBlockPreview
     var caption: String
@@ -53,6 +52,7 @@ struct CompanionMarkdownBlockFrame<Content: View>: View {
     /// "Show all 14 rows" when the inline preview stops short of the block.
     var showAll: String?
     @ViewBuilder var content: Content
+    @Environment(\.companionCopyMessage) private var message
     @Environment(\.companionMarkdownBlockPresenter) private var presenter
     /// Outside a conversation (no presenter), the block presents its own sheet.
     @State private var local: CompanionMarkdownBlockPreview?
@@ -100,6 +100,7 @@ struct CompanionMarkdownBlockFrame<Content: View>: View {
         .companionTranscriptContextMenu {
             Button("Open", systemImage: "arrow.up.left.and.arrow.down.right", action: open)
             Button(preview.copyTitle, systemImage: "doc.on.doc", action: copy)
+            if let message { CompanionCopyMessageButton(text: message.value) }
         }
         .sheet(item: $local) { preview in
             CompanionMarkdownBlockSheet(preview: preview) { local = nil }
@@ -164,11 +165,11 @@ struct CompanionMarkdownTableGrid: View {
 
     @ViewBuilder private func cell(_ text: AttributedString, column: Int) -> some View {
         let alignment = table.alignments[column]
-        let view = Text(text)
+        let view = (selectable ? Text(companionText: text) : Text(text))
             .multilineTextAlignment(Self.text(alignment))
             .frame(maxWidth: .infinity, alignment: Alignment(horizontal: Self.horizontal(alignment), vertical: .top))
             .accessibilityHidden(!text.runs.contains { $0.link != nil })
-        if selectable { view.textSelection(.enabled) } else { view }
+        if selectable { view.companionSelection() } else { view }
     }
 
     private func rowLabel(index: Int, row: [AttributedString]) -> String {
@@ -337,8 +338,9 @@ struct CompanionMarkdownBlockSheet: View {
                 .padding(16)
         case .code(_, let code):
             // Lines never wrap here; the sheet scrolls sideways instead.
-            Text(highlightedCode ?? AttributedString(code)).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+            Text(companionText: highlightedCode ?? AttributedString(code)).font(.system(.callout, design: .monospaced))
                 .companionExactText(code)
+                .companionSelection()
                 .fixedSize()
                 .accessibilityIdentifier("companion-markdown-code")
                 .padding(16)

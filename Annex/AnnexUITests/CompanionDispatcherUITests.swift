@@ -324,12 +324,15 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         XCTAssertFalse(text(app, containing: "[TASK:").exists)
         XCTAssertFalse(text(app, containing: "updates, oldest first:").exists)
         let part = element(app, "companion-routed-relay-1-1")
-        XCTAssertTrue(bringTranscriptRowIntoView(part, in: app), "Bring the message inside the transcript before copying")
+        // A hittable caption can still leave the text under the approval dock.
+        // Keep the drag and the long press for native selection clear of Latest.
+        XCTAssertTrue(scrollIntoClearArea(part, in: app, maxDrags: 24, travel: 0.7),
+                      "Bring the message inside the transcript before copying")
         XCTContext.runActivity(named: "Copy target frame: \(part.frame)") { _ in }
         capture(app, "Routed burst with four senders")
-        longPressUntilMenu(part, shows: app.buttons["Copy message"])
-        XCTAssertTrue(app.buttons["Copy message"].exists, "Copy remains available on each routed message")
-        app.buttons["Copy message"].tap()
+        longPressUntilMenu(part, shows: app.menuItems["Copy message"])
+        XCTAssertTrue(app.menuItems["Copy message"].exists, "Copy remains available on each routed message")
+        app.menuItems["Copy message"].tap()
         let raw = """
         4 updates, oldest first:
 
@@ -722,6 +725,12 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         bringCaptionIntoView(first, in: app)
         XCTAssertEqual(first.value as? String, "Collapsed", "The fold stays after a Refresh tap")
         XCTAssertFalse(body.exists, "A collapsed part shows no body")
+        let copy = app.buttons["Copy message"]
+        longPressUntilMenu(first, shows: copy)
+        copy.tap()
+        XCTAssertTrue(copy.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(first.value as? String, "Collapsed", "Copy from the caption keeps the fold")
+        XCTAssertFalse(body.exists)
 
         // Expanding the same row shows its own body again.
         expandSender(first)

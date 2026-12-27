@@ -45,6 +45,21 @@ import XCTest
         }
     }
 
+    func testDispatcherLinkDeliversTheExactURLOnceOnFirstTapWhileEditing() {
+        let app = open("dispatcher")
+        let link = app.links["Review PR"].firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 10))
+        let composer = element(app, "companion-composer")
+        composer.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        composer.typeText("Draft beside a web link")
+        XCTAssertTrue(link.isHittable && app.keyboards.firstMatch.exists)
+        link.tap()
+        let receipt = app.staticTexts["mobile-link-open-receipt"]
+        XCTAssertTrue(waitFor(receipt, NSPredicate(format: "label == %@", "opens=1;url=\(destination)"), timeout: 5))
+        XCTAssertEqual(composer.value as? String, "Draft beside a web link")
+    }
+
     func testSavedSentAndReceivedRowsUseTheSameTapRoute() {
         for scenario in ["archive-sent", "archive-received"] {
             let app = open(scenario)

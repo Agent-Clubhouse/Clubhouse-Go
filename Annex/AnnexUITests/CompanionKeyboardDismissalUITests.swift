@@ -289,6 +289,25 @@ import UIKit
         XCTAssertTrue(menu.waitForExistence(timeout: 5), "A new slash word opens the menu")
     }
 
+    func testInlineFileLinkOpensOnFirstTapWhileEditing() {
+        let app = launchApp(["--companion-preview", "--companion-preview-settled-interactions"])
+        let river = element(app, "agent-preview-studio-river")
+        XCTAssertTrue(scrollUntilExists(river, in: app) && scrollTo(river, in: app))
+        let composer = element(app, "companion-composer")
+        waitAndTap(river, until: composer)
+        let link = app.links["Conversation.swift"].firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        focus(composer, in: app)
+        composer.typeText("Draft beside inline text")
+        revealWhileEditing(link, composer: composer, in: app)
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        link.tap()
+        XCTAssertTrue(app.navigationBars["Conversation.swift"].waitForExistence(timeout: 10))
+        let done = app.buttons["companion-preview-done"]
+        waitAndTap(done, untilGone: done)
+        XCTAssertTrue(waitFor(composer, NSPredicate(format: "value == %@", "Draft beside inline text"), timeout: 5))
+    }
+
     func testTranscriptCardContentLinkAndCopyStillWorkWhileEditing() {
         let app = launchApp(["--companion-preview", "--companion-preview-keyboard-interactions"])
         let river = element(app, "agent-preview-studio-river")
@@ -324,7 +343,7 @@ import UIKit
         revealWhileEditing(message, composer: composer, in: app)
         XCTAssertTrue(message.isHittable)
         message.press(forDuration: 1.2)
-        let copy = app.buttons["Copy message"]
+        let copy = app.menuItems["Copy message"]
         XCTAssertTrue(copy.waitForExistence(timeout: 5)); copy.tap()
         XCTAssertTrue(waitFor(composer, NSPredicate(format: "value == %@", "Draft beside a file link"), timeout: 5))
     }
