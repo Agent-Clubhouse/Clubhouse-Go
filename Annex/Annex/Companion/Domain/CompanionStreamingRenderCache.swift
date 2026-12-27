@@ -52,25 +52,29 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
             // explicit per-block overhead also bounds a source containing many tiny blocks.
             entry.cost = (id.utf8.count + entry.source.utf8.count) * 16
                 + (entry.document.blocks.count + entry.settled.count + entry.slices.count) * 128
-            if entry.cost <= maxBytes && maxEntries > 0 {
-                var admitted = true
-                while !entries.isEmpty && (entries.count >= maxEntries || retainedBytes + entry.cost > maxBytes) {
-                    // A transcript walks settled rows before its live tail. Those reads must
-                    // not evict the active stream on every frame. If only streams remain,
-                    // decline a settled insertion rather than displacing a live parse frontier.
-                    let candidate = oldest { $0.streaming != true } ?? (entry.streaming == true ? oldest { _ in true } : nil)
-                    guard let candidate else { admitted = false; break }
-                    retainedBytes -= entries.removeValue(forKey: candidate)?.cost ?? 0
-                }
-                if admitted { entries[id] = entry; retainedBytes += entry.cost }
+            guard entry.cost <= maxBytes, maxEntries > 0 else { return result }
+            while entries.count >= maxEntries || retainedBytes > maxBytes - entry.cost {
+                // A settled transcript walk must not displace the live parse frontier.
+                guard let victim = evictionCandidate(),
+                      entry.streaming == true || entries.values[victim].streaming != true else { return result }
+                retainedBytes -= entries.remove(at: victim).value.cost
             }
+            entries[id] = entry
+            retainedBytes += entry.cost
             return result
         }
     }
 
-    /// The least recently read entry. Called under `lock`, and only to make room.
-    private func oldest(where isCandidate: @escaping (Entry) -> Bool) -> String? {
-        entries.lazy.filter { isCandidate($0.value) }.min { $0.value.lastAccess < $1.value.lastAccess }?.key
+    /// Prefer settled rows, then the least recent access. Compare indices so the minimum
+    /// doesn't carry an entire parsed document and its slices through the scan.
+    /// Use the result before the next mutation, while still holding the lock.
+    private func evictionCandidate() -> Dictionary<String, Entry>.Index? {
+        let values = entries.values
+        return entries.indices.min { lhs, rhs in
+            let a = values[lhs], b = values[rhs]
+            let aLive = a.streaming == true, bLive = b.streaming == true
+            return aLive == bLive ? a.lastAccess < b.lastAccess : bLive
+        }
     }
 
     private struct Entry {
