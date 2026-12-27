@@ -102,6 +102,38 @@ import Testing
         let rows = CompanionTimelineFolding.rows(for: [.message(message), .tool(tool)])
         #expect(rows.map(\.id) == ["routed:relay:0", "routed:relay:1", "routed:relay:2", "activity:tool:tool"])
     }
+    @Test func failureFoldingCountsOnlyNonblankLinesAndKeepsTheLastSpelling() {
+        func failure(_ output: String?) -> CompanionTool {
+            CompanionTool(id: "failed", name: "Build", summary: "", output: output, state: .failed)
+        }
+        for empty: String? in [nil, "", "\n \n\t\n\u{2002}\n\u{00A0}\n"] {
+            #expect(failure(empty).outputOpenByDefault)
+            #expect(failure(empty).outputPreview.isEmpty)
+        }
+        let last = "\t  e\u{301} ⚠️  \t"
+        let report = String(repeating: "warning\n \n", count: 5) + last + "\n\n\u{2002}\n\n"
+        let short = failure(report)
+        let long = failure("one more\n" + report)
+        #expect(short.outputOpenByDefault)
+        #expect(!long.outputOpenByDefault)
+        #expect(short.outputPreview.utf8.elementsEqual(last.utf8))
+        #expect(long.outputPreview.utf8.elementsEqual(last.utf8))
+        #expect(!failure(" \u{301}\n" + report).outputOpenByDefault)
+    }
+
+    @Test func toolLogTailMatchesSplittingOnTheLineFeedCharacter() {
+        let inputs = ["\n", "\r\n", "\r", " \n\u{2028}\n", "\u{85}", "e\u{301}", "🚧", "\0", "\r\r\n"]
+        for separator in inputs {
+            for ending in inputs {
+                let output = String(repeating: "run" + separator, count: 7) + "last" + ending
+                let tool = CompanionTool(id: "exit", name: "Run", summary: "", output: output, state: .completed, exitCode: 1)
+                let lines = output.split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                #expect(tool.outputOpenByDefault == (lines.count <= 6))
+                #expect(tool.outputPreview.utf8.elementsEqual((lines.last ?? "").utf8))
+            }
+        }
+    }
+
     @Test func failureOutputPolicyKeepsStatusVisibleAndBoundsLongOutput() {
         let short = CompanionTool(id: "short", name: "Run", summary: "", output: "one\ntwo", state: .failed)
         let long = CompanionTool(id: "long", name: "Run", summary: "", output: "1\n2\n3\n4\n5\n6\nFailure", state: .failed)
