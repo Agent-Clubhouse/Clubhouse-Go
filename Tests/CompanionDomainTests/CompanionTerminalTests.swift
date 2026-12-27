@@ -1228,8 +1228,14 @@ func aRefusedInputIsRecognizedByCodeOrMessage(payload: String, isInputRefusal: B
     _ = draw()
     s.feed("\u{1B}[?1049l\u{1B}c")
     _ = draw()
+    // During a selection, more than a full history can arrive between redraws.
+    s.feed(String(repeating: "log\r\n", count: 1_100))
+    _ = draw()
     s.feed("\u{1B}[3J")
     #expect(draw().count == 1)
+    s = screen("fresh\r\nshell\r\n", rows: 2)
+    #expect(draw().first?.first?.text == "fresh")
+    #expect(renderer.droppedLines == 0)
 }
 
 @Test func terminalRendererKeepsTheExactSpellingWhenHistoryIsReplaced() throws {

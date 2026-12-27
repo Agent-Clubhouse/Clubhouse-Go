@@ -44,6 +44,9 @@ struct CompanionTerminalScreen: Sendable {
     private(set) var rows: Int
     private(set) var grid: [[Cell]]
     private(set) var scrollback: [[Cell]] = []
+    // Screens are values. A copy shares this identity until one of the copies adds history.
+    // A renderer stores only the UUID value, so it never keeps cells that have scrolled away.
+    private var historyID = NSUUID()
     /// How many of the oldest lines have been removed from scrollback, so a view can tell which lines moved up.
     private(set) var droppedLines = 0
     private(set) var cursorRow = 0
@@ -292,6 +295,7 @@ struct CompanionTerminalScreen: Sendable {
     }
 
     private mutating func pushScrollback<S: Sequence>(_ lines: S) where S.Element == [Cell] {
+        if !isKnownUniquelyReferenced(&historyID) { historyID = NSUUID() }
         scrollback.append(contentsOf: lines)
         let extra = scrollback.count - Self.scrollbackLimit
         if extra > 0 { scrollback.removeFirst(extra); droppedLines += extra }
@@ -441,7 +445,7 @@ struct CompanionTerminalScreen: Sendable {
             for row in 0..<cursorRow { grid[row] = blankRow }
             eraseLine(1)
         case 2: grid = Array(repeating: blankRow, count: rows)
-        case 3: droppedLines += scrollback.count; scrollback = []
+        case 3: droppedLines += scrollback.count; scrollback = []; historyID = NSUUID()
         default: break
         }
     }
@@ -480,32 +484,24 @@ struct CompanionTerminalScreen: Sendable {
     /// A text view redraws the grid as output arrives. Rows already in scrollback cannot change,
     /// so keep their runs for as long as the screen keeps those rows.
     struct Renderer: Sendable {
-        private var rows: [[Cell]] = []
+        private var historyID: UUID?
         private var history: [[Run]] = []
         private(set) var droppedLines = 0
 
         mutating func lines(for screen: CompanionTerminalScreen, showCursor: Bool = true) -> [[Run]] {
             let gone = screen.droppedLines - droppedLines
+            let id = screen.historyID as UUID
+            if id != historyID || gone < 0 || gone >= history.count {
+                history = []
+            } else if gone > 0 {
+                history.removeFirst(gone)
+            }
+            historyID = id
             droppedLines = screen.droppedLines
-            if !Self.sharesStorage(rows, screen.scrollback) {
-                history = screen.scrollback.enumerated().map { index, row in
-                    let old = index + gone
-                    if rows.indices.contains(old), Self.sharesStorage(rows[old], row) { return history[old] }
-                    return CompanionTerminalScreen.runs(row, cursor: nil)
-                }
-                rows = screen.scrollback
+            for row in screen.scrollback.dropFirst(history.count) {
+                history.append(CompanionTerminalScreen.runs(row, cursor: nil))
             }
             return history + screen.renderedGrid(showCursor: showCursor)
-        }
-
-        /// A replacement screen may have the same line numbers, and equal strings can have
-        /// different UTF-8. Compare the live buffers while both arrays own them. A copy just
-        /// costs a fresh render. No address survives either closure.
-        private static func sharesStorage<T>(_ a: [T], _ b: [T]) -> Bool {
-            guard a.count == b.count else { return false }
-            return a.withUnsafeBufferPointer { left in
-                b.withUnsafeBufferPointer { right in left.baseAddress == right.baseAddress }
-            }
         }
     }
 
