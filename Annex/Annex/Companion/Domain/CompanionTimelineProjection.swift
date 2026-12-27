@@ -26,17 +26,15 @@ import Foundation
     func rows(for conversation: CompanionConversation) -> [CompanionTimelineRow] {
         guard revision != conversation.itemsRevision else { return rows }
         rows = CompanionTimelineFolding.rows(for: conversation.items, collapseDesktopQuestions: true)
-        let indices = Dictionary(conversation.items.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { _, last in last })
         assistantIndices = [:]
         toolIndices = [:]
-        for (index, row) in rows.enumerated() {
-            if case .item(.message(let message)) = row, message.role == .assistant,
-               let itemIndex = indices[row.id], Self.isBoundary(message) {
+        for index in rows.indices {
+            if case .item(.message(let message)) = rows[index], message.role == .assistant,
+               Self.isBoundary(message), let itemIndex = conversation.lastMessageIndex(withID: message.id) {
                 assistantIndices[message.id] = (index, itemIndex)
-            }
-            if case .activity(let parts) = row {
-                for (partIndex, part) in parts.enumerated() {
-                    if case .tool(let tool) = part, let itemIndex = indices["tool:\(tool.id)"] {
+            } else if case .activity(let parts) = rows[index] {
+                for partIndex in parts.indices {
+                    if case .tool(let tool) = parts[partIndex], let itemIndex = conversation.lastToolIndex(withID: tool.id) {
                         toolIndices[tool.id] = (index, itemIndex, partIndex)
                     }
                 }

@@ -2,6 +2,75 @@ import Testing
 @testable import CompanionDomain
 
 @MainActor struct CompanionTimelineProjectionTests {
+    @Test func sourceIndicesKeepFirstAndLastMatchesSeparateAcrossCopiesAndReordering() {
+        let id = "shared-é", otherSpelling = "shared-e\u{301}"
+        let first = CompanionMessage(id: id, role: .assistant, text: "First")
+        let last = CompanionMessage(id: otherSpelling, role: .assistant, text: "Last")
+        let firstTool = CompanionTool(id: id, name: "Read", summary: "One", state: .running)
+        let lastTool = CompanionTool(id: otherSpelling, name: "Read", summary: "Two", state: .running)
+        let original = CompanionConversation(items: [
+            .message(first), .tool(firstTool), .notice(id: id, text: "Notice"), .message(last), .tool(lastTool)
+        ])
+        var copy = original
+        copy.appendTextDelta(messageID: otherSpelling, text: " delta")
+        copy.upsertTool(.init(id: id, name: "Read", summary: "Updated", state: .completed))
+        copy.upsertAssistant(.init(id: id, role: .assistant, text: "Replaced"))
+        #expect(copy.lastMessageIndex(withID: otherSpelling) == 3)
+        #expect(copy.lastToolIndex(withID: id) == 4)
+        #expect(copy.lastMessage(withID: id)?.text == "Replaced")
+        #expect(copy.tool(withID: id)?.summary == "Two")
+        copy.items.reverse()
+        #expect(copy.lastMessageIndex(withID: id) == 4)
+        #expect(copy.lastToolIndex(withID: otherSpelling) == 3)
+        #expect(copy.lastMessage(withID: id)?.text == "First delta")
+        #expect(copy.tool(withID: id)?.summary == "Updated")
+        #expect(original.lastMessageIndex(withID: otherSpelling) == 3)
+        #expect(original.lastMessage(withID: id)?.text == "Last")
+        #expect(original.lastToolIndex(withID: id) == 4)
+        #expect(original.items[1] == .tool(firstTool))
+    }
+
+    @Test func foldedToolsAndMessagesUseTheLastSourcePositionOfTheirOwnKind() {
+        let id = "shared"
+        let first = CompanionMessage(id: id, role: .assistant, text: "A")
+        let last = CompanionMessage(id: id, role: .assistant, text: "B")
+        let tool = CompanionTool(id: id, name: "Search", summary: "First", state: .running)
+        var second = CompanionTool(id: id, name: "Read", summary: "Second", state: .running)
+        var conversation = CompanionConversation(items: [
+            .message(first), .tool(tool), .message(.init(id: "gap", role: .assistant, text: "")),
+            .tool(second), .message(last), .notice(id: id, text: "Notice")
+        ])
+        let projection = CompanionTimelineProjection()
+        let held = projection.rows(for: conversation)
+        #expect(held.count == 4)
+        let beforeTool = conversation.itemsRevision
+        second.output = "Latest output"
+        conversation.items[3] = .tool(second)
+        projection.updateTool(id, previousRevision: beforeTool, conversation: conversation)
+        let beforeReply = conversation.itemsRevision
+        conversation.upsertAssistant(.init(id: id, role: .assistant, text: "Latest reply"))
+        projection.updateAssistant(id, previousRevision: beforeReply, conversation: conversation)
+        #expect(projection.rows(for: conversation) == CompanionTimelineFolding.rows(for: conversation.items))
+        #expect(projection.regroupedItemCount == 6)
+        #expect(projection.toolUpdateCount == 1 && projection.assistantUpdateCount == 1)
+        #expect(held != projection.rows(for: conversation))
+    }
+
+    @Test func aMovedSourceItemStillRequiresFoldingAgain() {
+        var conversation = CompanionConversation(items: [
+            .message(.init(id: "reply", role: .assistant, text: "Ready")),
+            .notice(id: "n", text: "Moved")
+        ])
+        let projection = CompanionTimelineProjection()
+        _ = projection.rows(for: conversation)
+        let before = conversation.itemsRevision
+        conversation.items.swapAt(0, 1)
+        projection.updateAssistant("reply", previousRevision: before, conversation: conversation)
+        #expect(projection.assistantUpdateCount == 0)
+        #expect(projection.rows(for: conversation) == CompanionTimelineFolding.rows(for: conversation.items))
+        #expect(projection.regroupedItemCount == 4)
+    }
+
     @Test func removingAHostReleasesItsBookmarkViewportAndProjection() {
         let store = CompanionStore(service: CompanionPreviewService())
         let hosts = CompanionPreviewService.hosts(now: .now, dispatcher: true)
