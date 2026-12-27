@@ -144,8 +144,10 @@ private struct CompanionArchivedSessionView: View {
             CompanionActivityCard(parts: parts, expansion: store.transcriptExpansion(for: target, sessionID: session.id))
         case .row(.routed(let message, let index)):
             CompanionRoutedFragmentView(message: message, index: index, expansion: store.transcriptExpansion(for: target, sessionID: session.id))
+                .modifier(CompanionMessageImageLinks(message, archived: true))
         case .slice(let message, let slice):
             CompanionMessageView(message: message, slice: slice, expansion: store.transcriptExpansion(for: target, sessionID: session.id))
+                .modifier(CompanionMessageImageLinks(message, archived: true))
             if slice.isLast && message.role == .assistant {
                 CompanionContentLinks(references: CompanionContentReference.references(in: .message(message)))
             }
@@ -156,6 +158,7 @@ private struct CompanionArchivedSessionView: View {
         switch item {
         case .message(let message):
             CompanionMessageView(message: archived(message), expansion: store.transcriptExpansion(for: target, sessionID: session.id))
+                .modifier(CompanionMessageImageLinks(message, archived: true))
             CompanionContentLinks(references: CompanionContentReference.references(in: item))
         case .tool(let tool):
             CompanionToolCard(tool: tool, expansion: store.transcriptExpansion(for: target, sessionID: session.id).state(key: "tool:\(tool.id)"))

@@ -70,6 +70,8 @@ final class CompanionImageAttachmentUITests: ReliableUITestCase {
         XCTAssertTrue(done.waitForExistence(timeout: 5), "Tapping the image opens the preview")
         let sentImageRegion = app.scrollViews["Image you sent"]
         XCTAssertTrue(sentImageRegion.waitForExistence(timeout: 5), "The phone's own copy shows without a desktop")
+        XCTAssertFalse(app.staticTexts["companion-gallery-position"].exists)
+        XCTAssertFalse(app.buttons["companion-gallery-next"].exists)
         let previewImage = sentImageRegion.images.firstMatch
         XCTAssertTrue(previewImage.exists, "The labelled region must contain the actual sent image")
         XCTAssertTrue(previewImage.isHittable, "The sent image must be visible in its preview")

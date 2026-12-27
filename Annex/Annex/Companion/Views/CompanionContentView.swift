@@ -24,6 +24,7 @@ struct CompanionContentPresenter: Equatable {
     /// The displayed conversation's own snapshot hints, including negotiated any-path support.
     var fileLinkRules = CompanionFileLinkRules()
     var open: @MainActor (CompanionContentReference) -> Void
+    var openGallery: (@MainActor (CompanionImageGallery) -> Void)? = nil
     var fileStats = Set<CompanionRawPath>()
     var statScope: CompanionFileStatScope?
     var statRevision: UInt64 = 0
@@ -50,6 +51,11 @@ struct CompanionContentPresenter: Equatable {
     var loadImage: @MainActor (CompanionMessageImage) async -> Data? = { $0.local?.data }
     var cachedImageBytes: (@MainActor (CompanionMessageImage) -> CompanionImageBytes?)? = nil
     var loadImageBytes: (@MainActor (CompanionMessageImage) async -> CompanionImageBytes?)? = nil
+
+    @MainActor func open(_ reference: CompanionContentReference, gallery: CompanionImageGallery?) {
+        if let gallery, let openGallery { openGallery(gallery) }
+        else { open(reference) }
+    }
 
     @MainActor func resolvedCachedImage(_ image: CompanionMessageImage) -> (data: Data, box: CompanionImageBytes?)? {
         if let local = image.local { return (local.data, local) }
@@ -145,6 +151,38 @@ struct CompanionContentPresenter: Equatable {
     }
 }
 
+/// Live rows carry a stable lookup key across streaming deltas. Archives have their
+/// own snapshot and must never search the live transcript for a matching path.
+nonisolated enum CompanionGallerySource: Equatable, Sendable {
+    case live(id: String, generation: UUID)
+    case archive(CompanionMessage)
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        switch (lhs, rhs) {
+        case let (.live(a, x), .live(b, y)): a == b && x == y
+        case let (.archive(a), .archive(b)):
+            a.id == b.id && a.role == b.role && a.streamRevision == b.streamRevision && a.images == b.images
+        default: false
+        }
+    }
+}
+
+/// Value snapshot plus a weak gate. A retained sheet cannot authorize new page
+/// reads after the conversation, archive, trust or permission scope changes.
+struct CompanionImageGalleryRequest: Sendable {
+    let gallery: CompanionImageGallery
+    weak var relay: CompanionOpenURLRelay?
+    let statScope: CompanionFileStatScope?
+    let permission: String?
+    let epoch: UUID
+}
+
+struct CompanionContentSelection: Identifiable, Sendable {
+    let id = UUID()
+    let reference: CompanionContentReference
+    let gallery: CompanionImageGalleryRequest?
+}
+
 /// Root-owned preview request so a sheet opened from Dispatcher chat survives
 /// `CompanionDispatcherPresentation`'s child `UIHostingController.rootView` updates (#1058).
 struct CompanionRootContentPreviewRequest: Identifiable {
@@ -152,6 +190,7 @@ struct CompanionRootContentPreviewRequest: Identifiable {
     let reference: CompanionContentReference
     let target: CompanionTarget
     let archiveLinkRules: CompanionFileLinkRules?
+    var gallery: CompanionImageGalleryRequest? = nil
     let loaded: @MainActor (CompanionContent) async -> Void
 }
 
@@ -181,6 +220,7 @@ extension EnvironmentValues {
     /// Stable `OpenURLAction` relay installed by `CompanionStableOpenURLModifier` so child hosting
     /// controllers (settled transcript history) can bridge `\.openURL` without invalidating rows (Refs #1313).
     @Entry var companionOpenURLRelay: CompanionOpenURLRelay? = nil
+    @Entry var companionGallerySource: CompanionGallerySource? = nil
     #if DEBUG
     /// Test-only observation of the mounted conversation's content presenter. Absent in Release builds.
     @Entry var companionContentPresenterProbe: (@MainActor (CompanionTarget, CompanionContentPresenter) -> Void)? = nil
@@ -200,7 +240,7 @@ extension View {
 /// scope change (store, host/project/agent, archive session, or live/archive mode) retires the old
 /// relay and creates a fresh one (Refs #1264).
 ///
-/// Owns `selected`, `details` and `detailsEpoch` directly so no stored closure captures
+/// Owns `selection`, `details` and `detailsEpoch` directly so no stored closure captures
 /// `CompanionContentPreviews` or a SwiftUI `@State` `Binding`. Fails closed when retired or once
 /// its weak `CompanionStore` is released.
 @MainActor @Observable final class CompanionOpenURLRelay {
@@ -213,7 +253,8 @@ extension View {
 
     @ObservationIgnored let scope: Scope
     @ObservationIgnored let presentationID: UUID = UUID()
-    var selected: CompanionContentReference? = nil
+    var selection: CompanionContentSelection? = nil
+    var selected: CompanionContentReference? { selection?.reference }
     var fullEvent: CompanionEventReference? = nil
     var rawDetails: [CompanionRawPath: CompanionContentChipDetails] = [:]
     var details: [String: CompanionContentChipDetails] {
@@ -284,7 +325,7 @@ extension View {
         store = nil
         openExternalURL = nil
         rootPreview = nil
-        selected = nil
+        selection = nil
         fullEvent = nil
         detailsLoading = false
         for task in detailTasks.values { task.cancel() }
@@ -353,13 +394,28 @@ extension View {
 
     func invalidateDetails() {
         clearDetails()
-        selected = nil
+        selection = nil
+    }
+
+    private func statScope(in store: CompanionStore) -> CompanionFileStatScope? {
+        store.fileStatScope(for: scope.target, rules: archiveLinkRules, sessionID: scope.archiveSessionID)
+    }
+
+    func isCurrent(_ request: CompanionImageGalleryRequest, store: CompanionStore) -> Bool {
+        guard request.relay === self, liveStore === store else { return false }
+        return statScope(in: store) == request.statScope
+            && store.hostMetadata(for: scope.target)?.contentPermissionScope == request.permission
     }
 
     @discardableResult
-    func openPreview(_ reference: CompanionContentReference, expectedScope: Scope? = nil) -> Bool {
+    func openPreview(_ reference: CompanionContentReference, expectedScope: Scope? = nil,
+                     gallery: CompanionImageGallery? = nil) -> Bool {
         if let expectedScope, expectedScope != scope { return false }
         guard let currentStore = liveStore else { return false }
+        let request = gallery.map {
+            CompanionImageGalleryRequest(gallery: $0, relay: self, statScope: statScope(in: currentStore),
+                permission: currentStore.hostMetadata(for: scope.target)?.contentPermissionScope, epoch: detailsEpoch)
+        }
         if let rootPreview {
             let currentArchiveLinkRules = archiveLinkRules
             let expected = scope
@@ -368,6 +424,7 @@ extension View {
                 reference: reference,
                 target: scope.target,
                 archiveLinkRules: currentArchiveLinkRules,
+                gallery: request,
                 loaded: { [weak self, weak currentStore] content in
                     guard let self, let currentStore else { return }
                     await self.remember(
@@ -381,7 +438,7 @@ extension View {
                 }
             ))
         } else {
-            selected = reference
+            selection = .init(reference: reference, gallery: request)
         }
         return true
     }
@@ -408,11 +465,46 @@ extension View {
         rawDetails[CompanionRawPath(reference.id)] = detail
     }
 
-    func handle(_ url: URL) -> OpenURLAction.Result {
+    private func message(for source: CompanionGallerySource?) -> CompanionMessage? {
+        guard let store = liveStore else { return nil }
+        switch source {
+        case .live(let id, let generation):
+            guard !scope.isArchive, let message = store.transcriptConversation(for: scope.target).lastMessage(withID: id),
+                  message.streamRevision.generation == generation else { return nil }
+            return message
+        case .archive(let message): return scope.isArchive ? message : nil
+        case nil: return nil
+        }
+    }
+
+    /// Called only on a tap. Only assistant prose has file chips. User messages
+    /// can also contain explicit Markdown links alongside their attachment tiles.
+    private func confirmedLinks(in message: CompanionMessage) -> [CompanionContentReference] {
+        guard let store = liveStore, store.richContentAvailable(for: scope.target) else { return [] }
+        let paths = store.confirmedRawFilePaths(in: statScope(in: store))
+        guard !paths.isEmpty else { return [] }
+        let references = message.role == .assistant
+            ? CompanionContentReference.references(in: .message(message))
+            : CompanionContentReference.files(in: message.text).filter { if case .link = $0 { true } else { false } }
+        return references.filter { $0.isOffered(rules: rules) && $0.statConfirmed(confirmedPaths: paths, windows: rules.windows) }
+    }
+
+    func attachmentLinks(in source: CompanionGallerySource?) -> [CompanionContentReference] {
+        guard let message = message(for: source), message.role == .user else { return [] }
+        return confirmedLinks(in: message)
+    }
+
+    func handle(_ url: URL, source: CompanionGallerySource? = nil) -> OpenURLAction.Result {
         guard liveStore != nil else { return .discarded }
         let reference = CompanionContentReference.link(url.absoluteString)
         if !CompanionContentReference.linkPaths(url.absoluteString, windows: rules.windows).isEmpty {
-            return openPreview(reference, expectedScope: scope) ? .handled : .discarded
+            var gallery: CompanionImageGallery?
+            if CompanionImageGallery.isImage(reference, windows: rules.windows), let message = message(for: source) {
+                gallery = CompanionImageGallery(opening: reference, confirmed: confirmedLinks(in: message),
+                    windows: rules.windows, attachments: message.role == .user ? message.images : [],
+                    richContentAvailable: liveStore?.richContentAvailable(for: scope.target) == true)
+            }
+            return openPreview(gallery?.initialReference ?? reference, expectedScope: scope, gallery: gallery) ? .handled : .discarded
         }
         // External web/mail links keep their system behavior. Anchors,
         // network/device paths and other schemes never navigate on iOS.
@@ -461,15 +553,45 @@ extension View {
 /// non-`Equatable` `OpenURLAction` closure struct (Refs #1264).
 struct CompanionStableOpenURLModifier: ViewModifier, Equatable {
     let relay: CompanionOpenURLRelay
+    var source: CompanionGallerySource? = nil
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        ObjectIdentifier(lhs.relay) == ObjectIdentifier(rhs.relay)
+        ObjectIdentifier(lhs.relay) == ObjectIdentifier(rhs.relay) && lhs.source == rhs.source
     }
 
     func body(content: Content) -> some View {
-        content
-            .environment(\.openURL, relay.action)
-            .environment(\.companionOpenURLRelay, relay)
+        if let source {
+            // Only the message subtree needs a scoped URL action. The outer
+            // transcript and the settled host retain the relay's stable action.
+            content
+                .environment(\.openURL, OpenURLAction { [weak relay] url in
+                    relay?.handle(url, source: source) ?? .discarded
+                })
+                .environment(\.companionGallerySource, source)
+        } else {
+            content
+                .environment(\.openURL, relay.action)
+                .environment(\.companionOpenURLRelay, relay)
+        }
+    }
+}
+
+struct CompanionMessageImageLinks: ViewModifier, Equatable {
+    let source: CompanionGallerySource
+    @Environment(\.companionOpenURLRelay) private var relay
+
+    init(_ message: CompanionMessage, archived: Bool = false) {
+        source = archived ? .archive(message) : .live(id: message.id, generation: message.streamRevision.generation)
+    }
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.source == rhs.source }
+
+    func body(content: Content) -> some View {
+        if let relay {
+            content.modifier(CompanionStableOpenURLModifier(relay: relay, source: source))
+        } else {
+            content
+        }
     }
 }
 
@@ -530,6 +652,11 @@ private struct CompanionContentPreviews: ViewModifier {
         let open: @MainActor (CompanionContentReference) -> Void = { [weak relay] (reference: CompanionContentReference) -> Void in
             guard let relay else { return }
             _ = relay.openPreview(reference, expectedScope: originScope)
+        }
+        let openGallery: @MainActor (CompanionImageGallery) -> Void = { [weak relay, weak store] gallery in
+            guard let relay, let store,
+                  store.fileStatScope(for: target, rules: archiveLinkRules, sessionID: archiveSessionID) == scope else { return }
+            relay.openPreview(gallery.initialReference, expectedScope: originScope, gallery: gallery)
         }
         let requestStats: @MainActor ([String]) async -> Void = { [weak relay, weak store] (paths: [String]) async -> Void in
             guard !renderOnly, let scope, let relay, !relay.isRetired, relay.scope == originScope,
@@ -637,7 +764,7 @@ private struct CompanionContentPreviews: ViewModifier {
             renderOnly: renderOnly
         )
         return CompanionContentPresenter(actionSource: source, richContentAvailable: store.richContentAvailable(for: target),
-            fileLinkRules: rules, open: open,
+            fileLinkRules: rules, open: open, openGallery: openGallery,
             fileStats: store.confirmedRawFilePaths(in: scope), statScope: scope,
             statRevision: store.fileStatRevision(in: scope), requestStats: requestStats,
             rawDetails: relay.rawDetails, loadingDetailReferences: relay.loadingDetailReferences,
@@ -738,15 +865,17 @@ private struct CompanionContentPreviews: ViewModifier {
             .sheet(item: $relay.fullEvent) { reference in
                 CompanionFullEventReview(reference: reference, target: target, store: store)
             }
-            .sheet(item: $relay.selected) { reference in
+            .sheet(item: $relay.selection) { selection in
+                let reference = selection.reference
                 let sheetEpoch = activeRelay.detailsEpoch
                 CompanionContentView(
                     reference: reference,
                     store: store,
                     target: target,
                     archiveLinkRules: archiveLinkRules,
+                    gallery: selection.gallery,
                     loaded: { await activeRelay.remember($0, for: reference, store: store, archiveLinkRules: archiveLinkRules, expectedScope: relayScope, expectedEpoch: sheetEpoch) }
-                ) { activeRelay.selected = nil }
+                ) { activeRelay.selection = nil }
             }
     }
     private struct RawCompletedHTMLPaths: Equatable {
@@ -794,7 +923,7 @@ struct CompanionContentLinks: View {
                 let rawPaths = paths.map(CompanionRawPath.init)
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(confirmed, id: \.rawPathKey) { reference in
-                        CompanionContentChip(reference: reference, presenter: presenter)
+                        CompanionContentChip(reference: reference, presenter: presenter, confirmed: confirmed)
                     }
                 }
                 // Only materialized timeline rows request metadata. Pending paths add no AX nodes.
@@ -827,12 +956,31 @@ struct CompanionContentView: View {
     let store: CompanionStore
     let target: CompanionTarget
     let archiveLinkRules: CompanionFileLinkRules?
+    var gallery: CompanionImageGalleryRequest? = nil
     let loaded: @MainActor (CompanionContent) async -> Void
     let close: () -> Void
     var body: some View {
         NavigationStack {
-            CompanionContentPage(source: .reference(reference), store: store, target: target, archiveLinkRules: archiveLinkRules, loaded: loaded, close: close)
-                .id(reference)
+            if let request = gallery {
+                CompanionImageGalleryView(request: request, close: close) { page in
+                    if request.relay?.isCurrent(request, store: store) == true {
+                        let item = request.gallery.references[page.index]
+                        CompanionContentPage(source: .reference(item), store: store, target: target,
+                            archiveLinkRules: archiveLinkRules, galleryPage: page, loaded: { content in
+                                await request.relay?.remember(content, for: item, store: store,
+                                    archiveLinkRules: archiveLinkRules, expectedEpoch: request.epoch)
+                            }, close: close)
+                    } else {
+                        ContentUnavailableView("Preview expired", systemImage: "lock",
+                            description: Text("Open the image again from the conversation."))
+                            .modifier(CompanionPreviewChrome(page: page, title: "Image", zoomed: false, close: close))
+                    }
+                }
+            } else {
+                CompanionContentPage(source: .reference(reference), store: store, target: target,
+                    archiveLinkRules: archiveLinkRules, loaded: { await loaded($0) }, close: close)
+                    .id(reference)
+            }
         }
     }
 }
@@ -848,6 +996,11 @@ private struct CompanionContentPage: View {
     let store: CompanionStore
     let target: CompanionTarget
     let archiveLinkRules: CompanionFileLinkRules?
+    var galleryPage: CompanionGalleryPage? = nil
+    private var currentScope: Bool {
+        guard let request = galleryPage?.request else { return true }
+        return request.relay?.isCurrent(request, store: store) == true
+    }
     let loaded: @MainActor (CompanionContent) async -> Void
     let close: () -> Void
     private var reference: CompanionContentReference {
@@ -859,6 +1012,10 @@ private struct CompanionContentPage: View {
     @State private var imageZoomScale: Double = CompanionImageZoomMath.minimumZoomScale
     @State private var htmlZoomScale: Double = CompanionHTMLZoom.minimumScale
     @State private var zoomResetToken = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @State private var showingImageDetails = false
     @State private var showsCheckerboard = false
     @State private var savingToPhotos = false
     @State private var savedToPhotos = false
@@ -947,6 +1104,12 @@ private struct CompanionContentPage: View {
         if case .localImage = reference { return "Image you sent" }
         return "Chat image from your computer"
     }
+    private var zoomLabel: String? {
+        if let label = CompanionImageZoomMath.zoomBadgeLabel(for: imageZoomScale) { return label }
+        // Even a slight pinch above 1.01 locks paging. Keep Reset reachable.
+        guard galleryPage != nil, imageZoomScale > CompanionImageZoomMath.zoomedThreshold else { return nil }
+        return String(format: "%.2f×", imageZoomScale)
+    }
     private var originLabel: String {
         "\(store.hostMetadata(for: target)?.name ?? "Computer") • \(store.agent(for: target)?.name ?? target.agentID)"
     }
@@ -959,26 +1122,49 @@ private struct CompanionContentPage: View {
         }
         return "\(content.typeLabel) • \(content.sizeLabel)"
     }
-    @ViewBuilder private func visualMetadataBar(for content: CompanionContent) -> some View {
+    private var compactGallery: Bool {
+        galleryPage != nil && (dynamicTypeSize.isAccessibilitySize || verticalSizeClass == .compact)
+    }
+    private var imageNotice: String? {
+        if image != nil, case .localImage = reference {
+            return "This is the processed image you sent. The original photo isn't available here."
+        }
+        if isSVGPreview { return "SVG preview • scripts and external resources are blocked" }
+        return nil
+    }
+    @ViewBuilder private func visualMetadataBar(for content: CompanionContent, height: CGFloat) -> some View {
         let summary = CompanionImageZoomMath.summaryLine(
             metadata: image != nil ? imageMetadata : nil,
             fallbackType: isSVGPreview ? "SVG" : content.typeLabel,
             sizeLabel: content.sizeLabel
         )
         HStack(alignment: .center, spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(summary)
+            if compactGallery {
+                Button {
+                    showingImageDetails.toggle()
+                } label: {
+                    ViewThatFits(in: .horizontal) {
+                        Label("Info", systemImage: "info.circle").fixedSize()
+                        Image(systemName: "info.circle")
+                    }
                     .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .accessibilityIdentifier("companion-content-metadata")
-                Text(originLabel)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .accessibilityIdentifier("companion-content-origin")
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityLabel(showingImageDetails ? "Hide image details" : "Show image details")
+                .accessibilityIdentifier("companion-gallery-info")
+            } else {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(summary)
+                        .font(.caption)
+                        .accessibilityIdentifier("companion-content-metadata")
+                    Text(originLabel)
+                        .font(.caption2)
+                        .accessibilityIdentifier("companion-content-origin")
+                }
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
             }
             Spacer(minLength: 8)
             // Zero-width hidden reference keeps bar height invariant across Dynamic Type sizes when the zoom pill appears or disappears.
@@ -991,9 +1177,11 @@ private struct CompanionContentPage: View {
                 .clipped()
                 .hidden()
                 .accessibilityHidden(true)
-            if image != nil, let zoomLabel = CompanionImageZoomMath.zoomBadgeLabel(for: imageZoomScale) {
+            if image != nil || galleryPage != nil, let zoomLabel {
                 Button {
-                    imageZoomScale = CompanionImageZoomMath.minimumZoomScale
+                    if galleryPage == nil || reduceMotion || UIAccessibility.isReduceMotionEnabled {
+                        imageZoomScale = CompanionImageZoomMath.minimumZoomScale
+                    }
                     zoomResetToken &+= 1
                 } label: {
                     Text(zoomLabel)
@@ -1013,6 +1201,7 @@ private struct CompanionContentPage: View {
             } label: {
                 Image(systemName: showsCheckerboard ? "checkerboard.rectangle" : "square")
                     .font(.subheadline)
+                    .dynamicTypeSize(...(compactGallery ? DynamicTypeSize.xxxLarge : .accessibility5))
                     .frame(width: 32, height: 32)
                     .background(.thinMaterial, in: Circle())
                     .frame(minWidth: 44, minHeight: 44)
@@ -1025,78 +1214,87 @@ private struct CompanionContentPage: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 2)
+        if compactGallery, showingImageDetails {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(content.name).fontWeight(.medium)
+                    Text(summary).accessibilityIdentifier("companion-content-metadata")
+                    Text(originLabel).accessibilityIdentifier("companion-content-origin")
+                    if let imageNotice { Text(imageNotice) }
+                }
+                .font(.caption)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+            }
+            .frame(maxHeight: height * 0.4)
+            .accessibilityIdentifier("companion-gallery-details")
+        }
     }
+    @ViewBuilder private func imageActions(_ image: UIImage, content: CompanionContent) -> some View {
+        Button {
+            if let gif = CompanionAnimatedImage.pasteboardGIF(for: image, original: content.bytes) {
+                UIPasteboard.general.setData(gif, forPasteboardType: UTType.gif.identifier)
+            } else {
+                UIPasteboard.general.image = image
+            }
+        } label: {
+            Label("Copy image", systemImage: "doc.on.doc").frame(maxWidth: .infinity)
+        }
+        if canExport(content) {
+            Button {
+                Task { await saveToPhotos(content) }
+            } label: {
+                Label(savedToPhotos ? "Saved" : "Save to Photos",
+                      systemImage: savedToPhotos ? "checkmark" : "square.and.arrow.down")
+                    .frame(maxWidth: .infinity)
+            }
+            .disabled(savingToPhotos)
+            .accessibilityIdentifier("companion-save-to-photos")
+        }
+    }
+
+    @ViewBuilder private var exportActions: some View {
+        Button {
+            prepareExport(sharing: false)
+        } label: {
+            Label("Save to Files", systemImage: "folder.badge.plus").frame(maxWidth: .infinity)
+        }
+        Button {
+            prepareExport(sharing: true)
+        } label: {
+            Label("Share", systemImage: "square.and.arrow.up").frame(maxWidth: .infinity)
+        }
+    }
+
     @ViewBuilder private func visualActionBar(for content: CompanionContent) -> some View {
-        let exportable = canExport(content)
+        let exportable = canExport(content) && content.kind == "image"
         VStack(alignment: .leading, spacing: 8) {
-            if let image {
-                HStack(spacing: 8) {
-                    Button {
-                        // An animated GIF copies as its GIF bytes, not a still first frame.
-                        if let gif = CompanionAnimatedImage.pasteboardGIF(for: image, original: content.bytes) {
-                            UIPasteboard.general.setData(gif, forPasteboardType: UTType.gif.identifier)
-                        } else {
-                            UIPasteboard.general.image = image
-                        }
-                    } label: {
-                        Label("Copy image", systemImage: "doc.on.doc")
-                            .frame(maxWidth: .infinity)
-                    }
+            if galleryPage != nil {
+                HStack(spacing: 4) {
+                    if let image { imageActions(image, content: content) }
                     if exportable {
-                        Button {
-                            Task { await saveToPhotos(content) }
-                        } label: {
-                            Label(savedToPhotos ? "Saved" : "Save to Photos",
-                                  systemImage: savedToPhotos ? "checkmark" : "square.and.arrow.down")
-                                .frame(maxWidth: .infinity)
+                        if image != nil {
+                            Button { presentFile(.quickLook) } label: {
+                                Label("Quick Look", systemImage: "eye").frame(maxWidth: .infinity)
+                            }
                         }
-                        .disabled(savingToPhotos)
-                        .accessibilityIdentifier("companion-save-to-photos")
+                        exportActions
                     }
                 }
-                .buttonStyle(.bordered)
+                .labelStyle(.iconOnly)
+                .buttonStyle(CompanionGalleryActionStyle())
+            } else if let image {
+                HStack(spacing: 8) { imageActions(image, content: content) }.buttonStyle(.bordered)
                 if exportable {
-                    HStack(spacing: 8) {
-                        Button {
-                            prepareExport(sharing: false)
-                        } label: {
-                            Label("Save to Files", systemImage: "folder.badge.plus")
-                                .frame(maxWidth: .infinity)
-                        }
-                        Button {
-                            prepareExport(sharing: true)
-                        } label: {
-                            Label("Share", systemImage: "square.and.arrow.up")
-                                .frame(maxWidth: .infinity)
-                        }
-                    }
-                    .buttonStyle(.bordered)
+                    HStack(spacing: 8) { exportActions }.buttonStyle(.bordered)
                 }
-                if case .localImage = reference {
-                    Text("This is the processed image you sent. The original photo isn't available here.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            } else if isSVGPreview {
-                Text("SVG preview • scripts and external resources are blocked")
+            }
+            if !compactGallery, let imageNotice {
+                Text(imageNotice)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                if exportable, content.kind == "image" {
-                    HStack(spacing: 8) {
-                        Button {
-                            prepareExport(sharing: false)
-                        } label: {
-                            Label("Save to Files", systemImage: "folder.badge.plus")
-                                .frame(maxWidth: .infinity)
-                        }
-                        Button {
-                            prepareExport(sharing: true)
-                        } label: {
-                            Label("Share", systemImage: "square.and.arrow.up")
-                                .frame(maxWidth: .infinity)
-                        }
-                    }
-                    .buttonStyle(.bordered)
+                if isSVGPreview, galleryPage == nil, exportable {
+                    HStack(spacing: 8) { exportActions }.buttonStyle(.bordered)
                 }
             }
         }
@@ -1139,6 +1337,7 @@ private struct CompanionContentPage: View {
         } else if let image {
             CompanionZoomableImageView(
                 image: image,
+                inGallery: galleryPage != nil,
                 pixelSize: imageMetadata?.pixelSize,
                 showsCheckerboard: showsCheckerboard,
                 imageAccessibilityLabel: imageAccessibilityLabel,
@@ -1165,13 +1364,20 @@ private struct CompanionContentPage: View {
                 .accessibilityIdentifier("companion-pdf-preview")
         } else if content.kind != "pdf", content.mimeType == "image/svg+xml", let bytes = content.bytes {
             // SVG is an image resource, never an executable document.
-            ZStack {
-                if showsCheckerboard {
-                    CompanionCheckerboardBackdrop()
+            if galleryPage != nil {
+                CompanionZoomableImageView(image: nil, svg: bytes, inGallery: true, pixelSize: nil,
+                    showsCheckerboard: showsCheckerboard, imageAccessibilityLabel: "SVG image preview",
+                    resetToken: zoomResetToken, onZoomScaleChange: { imageZoomScale = $0 })
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ZStack {
+                    if showsCheckerboard {
+                        CompanionCheckerboardBackdrop()
+                    }
+                    CompanionSVGImage(bytes: bytes)
                 }
-                CompanionSVGImage(bytes: bytes)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
             visualActionBar(for: content)
         } else if content.kind != "pdf", let text = content.text {
             textPreview(text, for: content)
@@ -1260,7 +1466,7 @@ private struct CompanionContentPage: View {
 
     var body: some View {
         // Typed arguments: left to inference, this modifier chain took over a second to type-check.
-        let title: String = content?.name ?? "Computer preview"
+        let title: String = content?.name ?? (galleryPage == nil ? "Computer preview" : "Image")
         // SwiftUI may clear the presentation binding before delivering the save result.
         let save = pendingSave
         let document = save.map(PreviewDocument.init)
@@ -1288,7 +1494,7 @@ private struct CompanionContentPage: View {
                 }
                 if let content, !compactHTML {
                     if isVisualPreview {
-                        visualMetadataBar(for: content)
+                        visualMetadataBar(for: content, height: geometry.size.height)
                     } else {
                         Text(metadataLine(for: content))
                             .font(.caption).foregroundStyle(.secondary)
@@ -1309,13 +1515,12 @@ private struct CompanionContentPage: View {
             }.padding(edgeToEdge ? 0 : 20).frame(maxWidth: isVisualPreview ? .infinity : 900).frame(maxWidth: .infinity).frame(height: geometry.size.height)
         }
         .privacySensitive()
-        .interactiveDismissDisabled(CompanionFilePreview.shouldDisableInteractiveDismiss(
-            imageZoomScale: imageZoomScale, htmlZoomScale: htmlZoomScale
-        ))
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
-        .companionSheetChrome(kind: .readOnly, dismissIdentifier: "companion-preview-done", onDismiss: close)
-        .task(id: source) { if loadedSource != source { await load() } }
+        .modifier(CompanionPreviewChrome(page: galleryPage, title: title,
+            zoomed: CompanionFilePreview.shouldDisableInteractiveDismiss(
+                imageZoomScale: imageZoomScale, htmlZoomScale: htmlZoomScale), close: close))
+        .task(id: galleryPage?.selected == false ? nil : source) {
+            if galleryPage?.selected != false, loadedSource != source { await load() }
+        }
         .fileExporter(isPresented: $pendingSave.isPresent(), document: document,
                       contentType: save?.contentType ?? .data, defaultFilename: save?.filename) { result in
             switch save {
@@ -1348,7 +1553,8 @@ private struct CompanionContentPage: View {
             // A read or decode still running ends stale, so the page must be free to load again when it returns.
             // What it already set goes too: a picture still being decoded would read as a format this device can't
             // show. A finished page keeps its content, because a folder's links are what show the page pushed from it.
-            if loading { content = nil }
+            if loading || galleryPage != nil { content = nil }
+            if galleryPage != nil { image = nil; imageMetadata = nil }
             loadID = UUID(); loading = false; loadedSource = nil; pdf = nil; clearPlayback()
         }
     }
@@ -1427,7 +1633,7 @@ private struct CompanionContentPage: View {
     }
 
     private func load() async {
-        guard !loading else { return }
+        guard (!loading || galleryPage != nil), galleryPage?.selected != false, currentScope else { return }
         let id = UUID(); loadID = id
         loading = true; error = nil; linkError = nil; content = nil; image = nil; imageMetadata = nil
         imageZoomScale = CompanionImageZoomMath.minimumZoomScale; showsCheckerboard = false
@@ -1442,18 +1648,35 @@ private struct CompanionContentPage: View {
             case .reference(let reference): try await store.content(reference, target: target, fileLinkRules: archiveLinkRules)
             case .entry(let path): try await store.linkContent(path, target: target)
             }
-            guard !Task.isCancelled, loadID == id else { return }
-            content = value
-            loadedSource = source
+            guard !Task.isCancelled, loadID == id, currentScope else { return }
+            if galleryPage != nil {
+                // A file can move or change kind between stat and tap. Never spin
+                // up another document viewer or player inside an image page.
+                guard !value.tooLarge, !value.truncated,
+                      max(value.size ?? 0, value.bytes?.count ?? 0) <= CompanionContent.maximumPreviewBytes else {
+                    throw CompanionContentError.unavailable("This image exceeds the preview limit. Open it on your computer.")
+                }
+                guard value.folder == nil, value.zipListing == nil, value.kind != "pdf",
+                      value.kind == "image" || value.mimeType == "image/svg+xml",
+                      let bytes = value.bytes, !bytes.isEmpty else {
+                    throw CompanionContentError.unavailable("This file isn't available as an image.")
+                }
+            }
+            // Publish a gallery page only once its decode has completed. A
+            // cancelled swipe back during decode must be able to start again.
+            if galleryPage == nil {
+                content = value
+                loadedSource = source
+            }
             await loaded(value)
-            guard !Task.isCancelled, loadID == id else { return }
+            guard !Task.isCancelled, loadID == id, currentScope else { return }
             if value.kind == "image", value.mimeType != "image/svg+xml", let bytes = value.bytes {
                 let result = await Task.detached(priority: .userInitiated) { () -> (image: UIImage?, metadata: CompanionImageMetadata?) in
                     let metadata = CompanionImageMetadata.extract(from: bytes)
                     let decoded = CompanionImageThumbnail.decode(bytes, maxPixelSize: 4096)
                     return (decoded, metadata)
                 }.value
-                guard !Task.isCancelled, loadID == id else { return }
+                guard !Task.isCancelled, loadID == id, currentScope else { return }
                 guard let decoded = result.image else { throw CompanionServiceError.unavailable("The image cannot be decoded safely.") }
                 image = decoded
                 imageMetadata = result.metadata
@@ -1481,6 +1704,10 @@ private struct CompanionContentPage: View {
                 player = created
                 probe?.finished(.playable(file))
 
+            }
+            if galleryPage != nil {
+                content = value
+                loadedSource = source
             }
         } catch let error as CompanionLinkError {
             if let ownFile { discard(ownFile) }
@@ -1612,10 +1839,11 @@ struct CompanionPDFPreview: UIViewRepresentable {
     }
 }
 
-private struct CompanionSVGImage: UIViewRepresentable {
+struct CompanionSVGImage: UIViewRepresentable {
     let bytes: Data
     func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeUIView(context: Context) -> WKWebView {
+    func makeUIView(context: Context) -> WKWebView { Self.makeWebView() }
+    static func makeWebView() -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.defaultWebpagePreferences.allowsContentJavaScript = false
@@ -1629,6 +1857,9 @@ private struct CompanionSVGImage: UIViewRepresentable {
     func updateUIView(_ view: WKWebView, context: Context) {
         guard context.coordinator.loadedBytes != bytes else { return }
         context.coordinator.loadedBytes = bytes
+        Self.load(bytes, in: view)
+    }
+    static func load(_ bytes: Data, in view: WKWebView) {
         let html = "<meta name='viewport' content='width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=8.0, user-scalable=yes'><meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'none'; connect-src 'none'; frame-src 'none'; base-uri 'none'\"><style>html,body{margin:0;padding:0;width:100%;height:100%;background:transparent;display:flex;align-items:center;justify-content:center}img{width:100%;height:100%;object-fit:contain;display:block}</style><img alt='Chat image' src='data:image/svg+xml;base64,\(bytes.base64EncodedString())'>"
         view.loadHTMLString(html, baseURL: nil)
     }

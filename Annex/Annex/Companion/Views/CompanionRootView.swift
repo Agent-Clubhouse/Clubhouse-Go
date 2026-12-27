@@ -109,7 +109,7 @@ struct CompanionRootView: View {
         }
         .sheet(item: $contentPreview, onDismiss: resumeDispatcherLaunch) { request in
             CompanionContentView(reference: request.reference, store: store, target: request.target,
-                                 archiveLinkRules: request.archiveLinkRules, loaded: request.loaded) {
+                                 archiveLinkRules: request.archiveLinkRules, gallery: request.gallery, loaded: request.loaded) {
                 contentPreview = nil
             }
             .companionTheme(preferences.theme(forHost: request.target.hostID, metadata: store.hostMetadata(forHostID: request.target.hostID)))

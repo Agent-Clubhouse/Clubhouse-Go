@@ -2339,6 +2339,7 @@ private struct CompanionLiveSliceRow: View {
             slice: resolved.slice,
             expansion: expansion
         ).equatable()
+        .modifier(CompanionMessageImageLinks(resolved.message))
         if resolved.slice.isLast && resolved.message.role == .assistant {
             CompanionContentLinks(references: CompanionContentReference.references(in: .message(resolved.message)))
         }
@@ -2453,6 +2454,7 @@ struct CompanionTranscriptEntryRow: View, Equatable {
             slice: slice,
             expansion: expansion
         ).equatable()
+        .modifier(CompanionMessageImageLinks(message))
     }
 
     @ViewBuilder private func timelineRow(
@@ -2472,6 +2474,7 @@ struct CompanionTranscriptEntryRow: View, Equatable {
         case .activity(let parts): CompanionActivityCard(parts: parts, expansion: expansion).equatable()
         case .routed(let message, let index):
             CompanionRoutedFragmentView(message: message, index: index, expansion: expansion)
+                .modifier(CompanionMessageImageLinks(message))
         }
     }
 
