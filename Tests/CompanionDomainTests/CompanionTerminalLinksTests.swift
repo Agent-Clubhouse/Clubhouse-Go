@@ -193,6 +193,29 @@ func aWrappedURLIsExactWhenItsHeadHasScrolledIntoScrollback(cols: Int) {
     #expect(lines == ["tail", "", "alt", "end", "", "main"])
 }
 
+@Test func shrinkingTheTerminalCanLeaveAFullWidthWrapAtTheBottom() {
+    var screen = linkScreen("ab  c\u{1B}[H", cols: 4, rows: 3)
+    #expect(screen.logicalTextLines == ["ab  c"])
+    screen.resize(cols: 4, rows: 1)
+    #expect(screen.grid.last?.last?.wrapsToNextRow == true)
+    #expect(screen.logicalTextLines == ["ab  "])
+}
+
+@Test(arguments: ["🌻", "e\u{301}"])
+func mixedTerminalLinksKeepTheExistingUnicodeOffsetOrder(prefix: String) {
+    let shown = "https://a.test/r"
+    let target = "https://b.test/open"
+    let hyperlink = "\u{1B}]8;;\(target)\u{7}open\u{1B}]8;;\u{7}"
+    // Each prefix occupies one cell and two UTF-16 units. The text match uses its UTF-16
+    // offset, while the OSC 8 target uses its cell offset and wins a tie.
+    func links(_ count: Int) -> [String] {
+        let line = String(repeating: prefix, count: count) + " \(shown) " + hyperlink
+        return linkScreen(line, cols: 80).links().map(\.text)
+    }
+    #expect(links(shown.utf16.count + 1) == [target, shown])
+    #expect(links(shown.utf16.count + 2) == [shown, target])
+}
+
 @Test func wrappedRowsAreMarkedWhereAutowrapMovesOn() {
     let screen = linkScreen("abcdef", cols: 4, rows: 3)
     #expect(screen.grid[0].last?.wrapsToNextRow == true)

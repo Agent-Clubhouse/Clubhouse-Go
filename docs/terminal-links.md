@@ -4,13 +4,15 @@ A person runs `claude` → `/login` in a phone-spawned shell, opens the address,
 into the same shell. Backgrounding Go disconnects it, and the desktop then ends every shell the phone spawned, so the
 page must be opened without leaving the app.
 
-- **Detection** (`CompanionTerminalScreen.logicalLines()`, `links()` in `CompanionTerminalLinks.swift`): the last cell of
-  a row carries `wrapsToNextRow` when autowrap moved output onto the next row. Wrapped rows are joined into one logical
-  line, so an address wrapped over several rows comes out exact; a hard newline always starts a new line. Scrollback and
-  the screen are both searched (with the alternate screen, the main screen it hides comes first). Rows wrapped before a
-  resize are not reflowed. Row edits that make two rows stop following one another (insert/delete line, a scrolling region)
-  clear the wrap mark on the row before the change. Addresses end at whitespace, quotes, brackets, box-drawing characters and invisible format characters (a link that contains one is refused); trailing sentence
-  punctuation, unbalanced closing brackets and Markdown `*`/`_` emphasis the address was wrapped in are trimmed.
+- **Detection** starts with the newest logical line. `CompanionTerminalScreen.logicalLinesNewestFirst()` visits the
+  alternate screen first when it is active, then the main screen and its scrollback. `links()` in
+  `CompanionTerminalLinks.swift` stops once it has the requested number of distinct addresses (eight by default).
+  The last cell of a row carries `wrapsToNextRow` when autowrap moved output onto the next row. The scanner joins
+  these rows so an address survives a soft wrap, even at the scrollback boundary. A hard newline always starts a
+  new line. A resize does not reflow existing lines. Inserting, deleting or scrolling rows clears the wrap mark where
+  the rows stop following one another. Addresses end at whitespace, quotes, brackets, box-drawing characters or
+  invisible format characters. The scanner trims sentence punctuation, unmatched closing brackets and surrounding
+  Markdown emphasis marks.
 - **OSC 8 hyperlinks** are parsed: only complete `http(s)` targets are kept (up to 1024 distinct per screen; an OSC string
   over 2048 bytes is dropped, never trusted). A hyperlink is listed by its target, never by the text drawn over it. Other
   OSC sequences are unchanged.
