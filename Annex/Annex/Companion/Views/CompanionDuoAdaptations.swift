@@ -259,7 +259,7 @@ struct CompanionDuoWorkspace<Tabs: View, Detail: View>: View {
             .companionTheme(preferences.theme(forHost: target.hostID, metadata: store.hostMetadata(for: target)))
         case .file(let request):
             CompanionContentView(reference: request.reference, store: store, target: request.target,
-                                 archiveLinkRules: request.archiveLinkRules, loaded: request.loaded) {
+                                 archiveLinkRules: request.archiveLinkRules, gallery: request.gallery, loaded: request.loaded) {
                 presentation.inspector = nil
             }
             .id(request.id)

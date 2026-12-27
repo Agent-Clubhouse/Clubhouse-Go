@@ -310,3 +310,69 @@ import UniformTypeIdentifiers
         )
     }
 }
+
+@Suite struct CompanionImageGalleryTests {
+    @Test func attachmentsSkipUnavailablePreferLocalAndKeepRepeatedMediaDistinct() {
+        let images: [CompanionMessageImage] = [
+            .init(id: "missing"), .init(id: "one", mediaRef: "shared"),
+            .init(id: "two", mediaRef: "echo", local: CompanionImageBytes(Data([1]))),
+            .init(id: "three", mediaRef: "shared")
+        ]
+        let gallery = CompanionImageGallery(opening: .image("shared"), confirmed: [], attachments: images,
+                                            richContentAvailable: true, tappedAttachmentID: "three")
+        #expect(gallery?.references == [.image("shared"), .localImage("two"), .image("shared")])
+        #expect(gallery?.initialIndex == 2)
+        #expect(CompanionImageGallery(opening: .localImage("two"), confirmed: [], attachments: images,
+                                      tappedAttachmentID: "two") == nil)
+        #expect(CompanionImageGallery(opening: .image("shared"), confirmed: [], attachments: images,
+                                      richContentAvailable: true, tappedAttachmentID: "missing") == nil)
+    }
+
+    @Test func confirmedImagesKeepMessageOrderAndExcludeOtherFilesAndWebLinks() {
+        let message = CompanionMessage(id: "m", role: .assistant,
+            text: "[last](z.PNG) `notes.pdf` [private](/private.png) `motion.gif` [first](a%20b.jpg#zoom) [web](https://example.org/e.png) `missing.bmp` `motion.gif`")
+        let paths: Set<String> = ["z.PNG", "notes.pdf", "/private.png", "motion.gif", "a b.jpg"]
+        let offered = CompanionContentReference.offered(CompanionContentReference.references(in: .message(message)), richContentAvailable: true)
+        let confirmed = offered.filter { $0.statConfirmed(confirmedPaths: paths) }
+        let gallery = CompanionImageGallery(opening: .file("motion.gif"), confirmed: confirmed)
+        #expect(gallery?.references == [.link("z.PNG"), .file("motion.gif"), .link("a%20b.jpg#zoom")])
+        #expect(gallery?.initialIndex == 1)
+        for other in [CompanionContentReference.file("notes.pdf"), .file("missing.bmp"), .link("/private.png")] {
+            #expect(CompanionImageGallery(opening: other, confirmed: confirmed) == nil)
+        }
+        #expect(CompanionImageGallery(opening: .link("z.PNG"), confirmed: [.link("z.PNG"), .file("notes.pdf")]) == nil)
+    }
+
+    @Test func pathsStayByteExactAndInlineURLCanBeEncoded() {
+        let first = CompanionContentReference.link("café.png")
+        let second = CompanionContentReference.link("cafe\u{301}.png")
+        let confirmed = [first, second, .link("space here.jpeg")]
+        #expect(CompanionImageGallery(opening: first, confirmed: confirmed)?.initialIndex == 0)
+        #expect(CompanionImageGallery(opening: second, confirmed: confirmed)?.initialIndex == 1)
+        #expect(CompanionImageGallery(opening: .link("space%20here.jpeg"), confirmed: confirmed)?.initialIndex == 2)
+        #expect(CompanionImageGallery(opening: .link("other.jpeg"), confirmed: confirmed) == nil)
+    }
+
+    @Test func filenameUsedAsMarkdownLabelAndDestinationOnlyCountsOnce() {
+        let confirmed = CompanionContentReference.files(in: "[zen.png](zen.png) [blue.png](blue.png)")
+        let gallery = CompanionImageGallery(opening: .link("blue.png"), confirmed: confirmed)
+        #expect(gallery?.references.map(\.label) == ["zen.png", "blue.png"])
+        #expect(gallery?.initialReference == .link("blue.png"))
+        #expect(gallery?.initialIndex == 1)
+        #expect(CompanionImageGallery(opening: .link("blue.png"),
+                                      confirmed: [.file("blue.png"), .link("blue.png")]) == nil)
+    }
+
+    @Test func supportedTypesAndMixedAttachmentAndLink() {
+        for ext in ["png", "JPG", "jpeg", "GIF", "webp", "heic", "heif", "bmp", "tif", "tiff", "ico", "svg"] {
+            #expect(CompanionImageGallery.isImage(.file("folder/file.\(ext)")))
+        }
+        for path in ["a.zip", "a.mp4", "a.swift", "a.html", "x.png.md", "a.png/", "a.mp3", "notes.md#example.png", "https://example.org/image.png"] {
+            #expect(!CompanionImageGallery.isImage(.link(path)))
+        }
+        let mixed = CompanionImageGallery(opening: .link("a.svg"), confirmed: [.link("a.svg")],
+            attachments: [.init(id: "one", mediaRef: "media")], richContentAvailable: true)
+        #expect(mixed?.references == [.image("media"), .link("a.svg")])
+        #expect(mixed?.initialIndex == 1)
+    }
+}

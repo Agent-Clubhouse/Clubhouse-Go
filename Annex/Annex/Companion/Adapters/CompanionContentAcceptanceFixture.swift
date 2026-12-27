@@ -56,6 +56,21 @@ import UniformTypeIdentifiers
         return data
     }()
     static var history: CompanionHistory {
+        if ProcessInfo.processInfo.arguments.contains("--companion-preview-gallery-attachments") {
+            let images = (1...4).map { index in
+                CompanionMessageImage(id: "tile-\(index)", mimeType: "image/png", name: "Tile \(index).png",
+                                      local: CompanionImageBytes(CompanionSampleImage.png(index: index)))
+            }
+            return .init(items: [.message(.init(id: "gallery-tiles", role: .user, text: "", images: images))])
+        }
+        if ProcessInfo.processInfo.arguments.contains("--companion-preview-gallery-links") {
+            return .init(items: [.message(.init(id: "gallery-links", role: .assistant,
+                text: "[First](zen.png) [Second](blue.png) `arch.svg` `delta.png` `sample.md` `absent.png`"))])
+        }
+        if ProcessInfo.processInfo.arguments.contains("--companion-preview-gallery-errors") {
+            return .init(items: [.message(.init(id: "gallery-errors", role: .assistant,
+                text: "`zen.png` `large.png` `broken.png` `gone.png` `delta.png`"))])
+        }
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-html-chat") {
             return .init(items: [.message(.init(id: "html-chat-acceptance", role: .assistant,
                 text: "Synthetic HTML files: `a-cdn-chart.html`, `b-web-font-image.html`, `c-inline-report.html`, `d-agent-dashboard.html`."))], fileLinkRules: .init(anyPath: true))
@@ -102,6 +117,8 @@ import UniformTypeIdentifiers
     /// The desktop's chat-link answers for the links above and the entries of the folders it lists.
     static func resolve(_ href: String) -> CompanionLinkTarget {
         switch href {
+        case "zen.png", "blue.png", "arch.svg", "delta.png", "large.png", "broken.png", "gone.png":
+            return .file(path: href, name: href, kind: "image", size: nil)
         case _ where CompanionHTMLFixtureSample.sources[href] != nil:
             return .file(path: href, name: href, kind: "text", size: CompanionHTMLFixtureSample.sources[href]!.utf8.count)
         case "sample.zip", "paths.zip", "limited.zip", "sample.wav", "sample.mp4", "partial.wav", "invalid.wav":
@@ -139,6 +156,15 @@ import UniformTypeIdentifiers
     static func content(path: String) throws -> CompanionContent {
         let name = (path as NSString).lastPathComponent
         switch path {
+        case "zen.png", "blue.png", "delta.png":
+            return .init(kind: "image", name: name, mimeType: "image/png",
+                         bytes: CompanionSampleImage.png(index: path == "zen.png" ? 0 : path == "blue.png" ? 1 : 3))
+        case "arch.svg":
+            let vector = #"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="48" fill="purple"/></svg>"#
+            return .init(kind: "image", name: name, mimeType: "image/svg+xml", bytes: Data(vector.utf8))
+        case "large.png": return .init(kind: "image", name: name, tooLarge: true)
+        case "broken.png": return .init(kind: "image", name: name, mimeType: "image/png", bytes: Data([1]))
+        case "gone.png": throw CompanionLinkError.missing(hostName: "Studio Mac")
         case _ where CompanionHTMLFixtureSample.sources[path] != nil:
             let text = CompanionHTMLFixtureSample.sources[path]!
             return .init(kind: "text", name: name, mimeType: "text/html", size: text.utf8.count, text: text)

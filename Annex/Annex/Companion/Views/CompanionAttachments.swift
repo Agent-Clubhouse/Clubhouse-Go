@@ -125,7 +125,7 @@ struct CompanionMessageImages: View {
         VStack(alignment: .trailing, spacing: 8) {
             ForEach(rows, id: \.first?.id) { row in
                 HStack(spacing: 8) {
-                    ForEach(row) { CompanionMessageImageTile(image: $0) }
+                    ForEach(row) { CompanionMessageImageTile(image: $0, siblings: images) }
                 }
             }
         }
@@ -134,6 +134,9 @@ struct CompanionMessageImages: View {
 
 private struct CompanionMessageImageTile: View {
     let image: CompanionMessageImage
+    let siblings: [CompanionMessageImage]
+    @Environment(\.companionOpenURLRelay) private var relay
+    @Environment(\.companionGallerySource) private var source
     @Environment(\.companionContentPresenter) private var presenter
     @Environment(\.companionPalette) private var palette
     @Environment(\.companionSettledLayoutInvalidator) private var settledLayoutInvalidator
@@ -153,9 +156,15 @@ private struct CompanionMessageImageTile: View {
     }
 
     private var reference: CompanionContentReference? {
-        if image.local != nil { return .localImage(image.id) }
-        if let reference = image.mediaRef, presenter?.richContentAvailable == true { return .image(reference) }
-        return nil
+        CompanionImageGallery.attachment(image, richContentAvailable: presenter?.richContentAvailable == true)
+    }
+
+    private func open() {
+        guard let reference, let presenter else { return }
+        let gallery = CompanionImageGallery(opening: reference, confirmed: relay?.attachmentLinks(in: source) ?? [],
+            windows: presenter.fileLinkRules.windows, attachments: siblings,
+            richContentAvailable: presenter.richContentAvailable, tappedAttachmentID: image.id)
+        presenter.open(reference, gallery: gallery)
     }
 
     private var displayed: (data: Data, box: CompanionImageBytes?)? {
@@ -168,12 +177,12 @@ private struct CompanionMessageImageTile: View {
     var body: some View {
         #if DEBUG
         let _ = {
-            if let probe = CompanionSettledEnvironmentProbe.onSettledImageTile, let ref = reference, let presenter {
-                probe(image.id) { presenter.open(ref) }
+            if let probe = CompanionSettledEnvironmentProbe.onSettledImageTile, reference != nil, presenter != nil {
+                probe(image.id, open)
             }
         }()
         #endif
-        Button { if let reference { presenter?.open(reference) } } label: {
+        Button(action: open) {
             Group {
                 if let item = displayed {
                     CompanionImageThumbnail(

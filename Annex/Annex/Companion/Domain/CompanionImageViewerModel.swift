@@ -198,3 +198,81 @@ nonisolated enum CompanionImageZoomMath {
         return parts.joined(separator: " · ")
     }
 }
+
+/// A tap freezes just the openable references in this message. Indexes distinguish
+/// repeated attachments even when the desktop assigned them the same media ref.
+nonisolated struct CompanionImageGallery: Sendable {
+    let references: [CompanionContentReference]
+    let initialIndex: Int
+    var initialReference: CompanionContentReference { references[initialIndex] }
+
+    static func attachment(_ image: CompanionMessageImage, richContentAvailable: Bool) -> CompanionContentReference? {
+        if image.local != nil { return .localImage(image.id) }
+        guard richContentAvailable, let mediaRef = image.mediaRef else { return nil }
+        return .image(mediaRef)
+    }
+
+    /// File candidates have already passed this message's offer and stat checks.
+    /// Use the same lexical forms as the resolver, never a phone file lookup.
+    static func isImage(_ reference: CompanionContentReference, windows: Bool = false) -> Bool {
+        func imagePath(_ path: String) -> Bool {
+            guard !path.hasSuffix("/"), !path.hasSuffix("\\") else { return false }
+            return switch (path as NSString).pathExtension.lowercased() {
+            case "png", "apng", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp", "tif", "tiff", "ico", "svg", "avif": true
+            default: false
+            }
+        }
+        switch reference {
+        case .image, .localImage: return true
+        case .file(let path): return imagePath(CompanionContentReference.pathWithoutLocation(path))
+        case .link(let href):
+            // A fragment such as notes.md#example.png isn't an image extension.
+            let path = String(href.prefix { $0 != "#" })
+            return CompanionContentReference.linkPaths(path, windows: windows).contains(where: imagePath)
+        }
+    }
+
+    init?(opening reference: CompanionContentReference, confirmed: [CompanionContentReference],
+          windows: Bool = false, attachments: [CompanionMessageImage] = [],
+          richContentAvailable: Bool = false, tappedAttachmentID: String? = nil) {
+        guard Self.isImage(reference, windows: windows) else { return nil }
+        var pages: [CompanionContentReference] = []
+        var tappedIndex: Int?
+        for image in attachments {
+            guard let page = Self.attachment(image, richContentAvailable: richContentAvailable) else { continue }
+            if image.id == tappedAttachmentID { tappedIndex = pages.count }
+            pages.append(page)
+        }
+        // [photo.png](photo.png) can yield both a file and a link chip. Both
+        // use the same desktop resolver. Retain the tapped spelling and kind.
+        var paths: [CompanionRawPath: Int] = [:]
+        var encodedMatch: (Int, CompanionContentReference)?
+        for candidate in confirmed where Self.isImage(candidate, windows: windows) {
+            var index = pages.count
+            switch candidate {
+            case .file(let path), .link(let path):
+                let key = CompanionRawPath(path)
+                if let existing = paths[key] { index = existing }
+                else { paths[key] = index }
+            case .image, .localImage: break
+            }
+            if index == pages.count { pages.append(candidate) }
+            guard tappedAttachmentID == nil, tappedIndex == nil else { continue }
+            if CompanionRawPath.sameUTF8(candidate.id, reference.id) {
+                pages[index] = candidate
+                tappedIndex = index
+            } else if encodedMatch == nil, case .link(let url) = reference, case .link(let href) = candidate,
+                      let encoded = URL(string: href)?.absoluteString, CompanionRawPath.sameUTF8(encoded, url) {
+                // Markdown's URL initializer can percent-encode the literal chip href.
+                encodedMatch = (index, candidate)
+            }
+        }
+        if tappedIndex == nil, let (index, candidate) = encodedMatch {
+            pages[index] = candidate
+            tappedIndex = index
+        }
+        guard pages.count > 1, let tappedIndex else { return nil }
+        references = pages
+        initialIndex = tappedIndex
+    }
+}

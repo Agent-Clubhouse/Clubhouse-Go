@@ -143,7 +143,8 @@ nonisolated enum CompanionContentReference: Hashable, Sendable, Identifiable {
         switch item {
         case .message(let message) where message.role == .assistant:
             return cache.references(key: "msg:\(message.id)", text: message.text, images: [], streaming: message.isStreaming) {
-                unique(files(in: message.text))
+                // The scanner already deduplicates. Keep the first mention order for image paging.
+                files(in: message.text)
             }
         case .tool(let tool):
             let output = tool.output ?? ""

@@ -48,13 +48,15 @@ struct CompanionContentChipDetails: Equatable {
 struct CompanionContentChip: View {
     let reference: CompanionContentReference
     let presenter: CompanionContentPresenter
+    let confirmed: [CompanionContentReference]
     /// Exact UTF-8 byte key of `reference.id` so canonically equal but byte-distinct file paths
     /// (e.g. NFC vs NFD) invalidate SwiftUI's field diff and chip task identity (#1229).
     private let rawReference: CompanionRawPath
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.companionEntryViewportVisibility) private var entryViewportVisibility
     @Environment(\.companionSettledLayoutInvalidator) private var settledLayoutInvalidator
-    init(reference: CompanionContentReference, presenter: CompanionContentPresenter) {
+    init(reference: CompanionContentReference, presenter: CompanionContentPresenter, confirmed: [CompanionContentReference] = []) {
+        self.confirmed = confirmed
         self.reference = reference
         self.presenter = presenter
         self.rawReference = CompanionRawPath(reference.id)
@@ -106,6 +108,11 @@ struct CompanionContentChip: View {
         if htmlPreview { return "Preview of \(reference.label)" }
         return reference.label + (detail?.animated == true ? ", Animated GIF" : "")
     }
+    private func open() {
+        let gallery = CompanionImageGallery(opening: reference, confirmed: confirmed, windows: presenter.fileLinkRules.windows)
+        presenter.open(reference, gallery: gallery)
+    }
+
     private func triggerLoadDetails() {
         if presenter.hasHoistedDetailsLoader {
             presenter.requestLoadDetails(reference)
@@ -122,7 +129,7 @@ struct CompanionContentChip: View {
         let loadDetails: (@MainActor () -> Void)? = (detail == nil && !isHTML) ? { @MainActor in
             if hoisted { requestHoisted(ref) } else { requestedBinding.wrappedValue = true }
         } : nil
-        CompanionContentChipProbe.record?(reference, { presenter.open(reference) }, loadDetails)
+        CompanionContentChipProbe.record?(reference, open, loadDetails)
     }
     #endif
     var body: some View {
@@ -134,7 +141,7 @@ struct CompanionContentChip: View {
         let loadingDetails = isLoadingDetails
         let identity = thumbnailIdentity
         return HStack(spacing: 8) {
-            Button { presenter.open(reference) } label: {
+            Button(action: open) {
                 HStack(spacing: 10) {
                     if let bytes = currentThumbnail ?? detail?.thumbnail, let image = UIImage(data: bytes) {
                         Image(uiImage: image).resizable().scaledToFit().frame(width: currentThumbnail == nil ? 48 : 120, height: currentThumbnail == nil ? 48 : 160)

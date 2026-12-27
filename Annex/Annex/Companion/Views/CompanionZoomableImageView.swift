@@ -1,10 +1,13 @@
 import SwiftUI
 import UIKit
+import WebKit
 
 /// Native `UIScrollView`-backed image viewer with smooth pinch-to-zoom, double-tap zoom-to-point/reset,
 /// inertial pan, adaptive checkerboard transparency backdrop, and full animated-GIF playback support.
 struct CompanionZoomableImageView: UIViewRepresentable {
-    let image: UIImage
+    let image: UIImage?
+    var svg: Data? = nil
+    var inGallery = false
     let pixelSize: CGSize?
     let showsCheckerboard: Bool
     let imageAccessibilityLabel: String
@@ -28,6 +31,8 @@ struct CompanionZoomableImageView: UIViewRepresentable {
 
         scrollView.configure(
             image: image,
+            svg: svg,
+            inGallery: inGallery,
             pixelSize: pixelSize,
             showsCheckerboard: showsCheckerboard,
             reduceMotion: reduceMotion,
@@ -40,6 +45,8 @@ struct CompanionZoomableImageView: UIViewRepresentable {
         context.coordinator.onZoomScaleChange = onZoomScaleChange
         let imageChanged = scrollView.configure(
             image: image,
+            svg: svg,
+            inGallery: inGallery,
             pixelSize: pixelSize,
             showsCheckerboard: showsCheckerboard,
             reduceMotion: reduceMotion,
@@ -51,10 +58,13 @@ struct CompanionZoomableImageView: UIViewRepresentable {
         if context.coordinator.lastResetToken != resetToken {
             context.coordinator.lastResetToken = resetToken
             let animated = !reduceMotion && !UIAccessibility.isReduceMotionEnabled
+            // A gallery must keep its gesture lock until the reset animation
+            // actually crosses the zoom threshold, including interrupted resets.
+            let reportAnimation = inGallery && animated
             scrollView.isProgrammaticLayout = true
-            scrollView.resetZoom(animated: animated, suppressCallbacks: animated)
+            scrollView.resetZoom(animated: animated, suppressCallbacks: !reportAnimation)
             scrollView.isProgrammaticLayout = false
-            context.coordinator.recordReportedZoom(CompanionImageZoomMath.minimumZoomScale)
+            if !reportAnimation { context.coordinator.recordReportedZoom(CompanionImageZoomMath.minimumZoomScale) }
         }
     }
 
@@ -155,6 +165,9 @@ final class CompanionZoomableImageScrollView: UIScrollView {
     private let staticImageView = UIImageView()
     private var animatedImageView: CompanionAnimatedImageUIView?
 
+    private var svgView: WKWebView?
+    private var svgBytes: Data?
+    private var inGallery = false
     private var currentImage: UIImage?
     private var metadataPixelSize: CGSize?
     private var showsCheckerboard = false
@@ -216,25 +229,57 @@ final class CompanionZoomableImageScrollView: UIScrollView {
         }
     }
 
+    // At fit, leave one-finger drags to the pager or the sheet. The pinch
+    // recognizer stays enabled and zoomed pans belong entirely to this view.
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if inGallery, gestureRecognizer === panGestureRecognizer,
+           panGestureRecognizer.numberOfTouches < 2, !isZooming,
+           Double(zoomScale) <= CompanionImageZoomMath.zoomedThreshold { return false }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+
     /// Returns `true` when the displayed `UIImage` instance changed and zoom was reset to `1.0×`.
     @discardableResult
     func configure(
-        image: UIImage,
+        image: UIImage?,
+        svg: Data? = nil,
+        inGallery: Bool = false,
         pixelSize: CGSize?,
         showsCheckerboard: Bool,
         reduceMotion: Bool,
         imageAccessibilityLabel: String
     ) -> Bool {
-        let imageChanged = currentImage !== image
+        let imageChanged = currentImage !== image || svgBytes != svg
+        self.inGallery = inGallery
         currentImage = image
+        svgBytes = svg
         metadataPixelSize = pixelSize
         self.showsCheckerboard = showsCheckerboard
         prefersReducedMotion = reduceMotion
         backdropView.isHidden = !showsCheckerboard
         accessibilityLabel = imageAccessibilityLabel
 
-        let isAnimated = (image.images?.count ?? 0) > 1
-        if isAnimated {
+        if let svg {
+            // Same sandboxed, non-scriptable image as the standalone preview.
+            // Only the outer zoom view handles touches, never WebKit's scroller.
+            if imageChanged {
+                let web = svgView ?? CompanionSVGImage.makeWebView()
+                web.frame = contentView.bounds
+                web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                web.isUserInteractionEnabled = false
+                web.accessibilityElementsHidden = true
+                contentView.addSubview(web)
+                CompanionSVGImage.load(svg, in: web)
+                svgView = web
+            }
+        } else {
+            svgView?.removeFromSuperview()
+            svgView = nil
+        }
+        contentView.isAccessibilityElement = svg != nil
+        contentView.accessibilityTraits = .image
+        contentView.accessibilityLabel = svg != nil ? imageAccessibilityLabel : nil
+        if let image, (image.images?.count ?? 0) > 1 {
             staticImageView.isHidden = true
             staticImageView.image = nil
             staticImageView.isAccessibilityElement = false
@@ -260,12 +305,12 @@ final class CompanionZoomableImageScrollView: UIScrollView {
                 existing.removeFromSuperview()
                 animatedImageView = nil
             }
-            staticImageView.isHidden = false
+            staticImageView.isHidden = image == nil
             staticImageView.image = image
-            staticImageView.isAccessibilityElement = true
+            staticImageView.isAccessibilityElement = image != nil
             staticImageView.accessibilityTraits = .image
             staticImageView.accessibilityLabel = imageAccessibilityLabel
-            staticImageView.accessibilityValue = image.companionAnimationOmitted ? CompanionAnimationPolicy.omittedDescription : nil
+            staticImageView.accessibilityValue = image?.companionAnimationOmitted == true ? CompanionAnimationPolicy.omittedDescription : nil
         }
 
         if imageChanged {
@@ -372,7 +417,7 @@ final class CompanionZoomableImageScrollView: UIScrollView {
     }
 
     private func relayoutForViewportChange(from oldViewport: CGSize, to newViewport: CGSize) {
-        let fit = CompanionImageZoomMath.fitSize(imageSize: aspectSourceSize, viewportSize: newViewport)
+        let fit = svgView == nil ? CompanionImageZoomMath.fitSize(imageSize: aspectSourceSize, viewportSize: newViewport) : newViewport
         guard fit.width > 0, fit.height > 0 else { return }
 
         let wasZoomed = oldViewport != .zero && Double(zoomScale) > CompanionImageZoomMath.zoomedThreshold
