@@ -119,16 +119,15 @@ struct CompanionMessageView: View, Equatable {
             }
         }
         .accessibilityElement(children: .contain)
-        .companionTranscriptContextMenu {
-            Button("Copy message", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.text }
-        }
+        .accessibilityAction(named: "Copy message") { UIPasteboard.general.string = message.text }
+        .environment(\.companionCopyMessage, .init(value: message.text))
         }
     }
 
     @ViewBuilder private var richText: some View {
         if let slice {
-            CompanionMarkdownBlocks(blocks: slice.blocks, depth: 0,
-                                    source: CompanionExactSource(text: message.text, pending: slice.awaitingUpdate))
+            CompanionSelectableMarkdown(blocks: slice.blocks, slice: .init(messageID: message.id, slice: slice),
+                                        source: CompanionExactSource(text: message.text, pending: slice.awaitingUpdate))
                 .frame(maxWidth: .infinity, alignment: .leading)
         } else {
             CompanionRichText(text: message.text, isStreaming: message.isStreaming, messageID: "message:\(message.id)")
@@ -157,9 +156,10 @@ struct CompanionMessageView: View, Equatable {
             .font(.caption).foregroundStyle(.secondary)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("companion-message-source")
+            .companionTranscriptContextMenu { CompanionCopyMessageButton(text: message.text) }
             if !message.images.isEmpty { CompanionMessageImages(images: message.images) }
             if !text.isEmpty || message.images.isEmpty {
-                Text(CompanionMarkdown.literal(text)).textSelection(.enabled).companionExactText(text)
+                Text(companionText: CompanionMarkdown.literal(text)).companionExactText(text).companionSelection()
                     .padding(.horizontal, 14).padding(.vertical, 10)
                     .background(Color(palette.tintSoft), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             }
@@ -301,14 +301,16 @@ struct CompanionSentPartView: View {
         if part.fromClubhouse {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) { Text("Clubhouse"); timestamp }
-                Text(CompanionMarkdown.literal(part.text)).textSelection(.enabled).companionExactText(part.text)
+                    .companionTranscriptContextMenu { CompanionCopyMessageButton(text: message.text) }
+                Text(companionText: CompanionMarkdown.literal(part.text)).companionExactText(part.text)
+                    .companionSelection()
             }
             .font(.caption).foregroundStyle(.secondary)
             .accessibilityElement(children: hasLinks ? .contain : .ignore)
             .accessibilityLabel(hasLinks ? "Clubhouse" : "Clubhouse: \(part.text)")
             .accessibilityValue(accessibilityMetadata.joined(separator: ", "))
             .accessibilityIdentifier(identifier)
-            .companionTranscriptContextMenu { copyMessage }
+            .environment(\.companionCopyMessage, .init(value: message.text))
         } else {
             HStack(alignment: .top, spacing: 8) {
                 if let identity {
@@ -336,7 +338,7 @@ struct CompanionSentPartView: View {
                         .accessibilityValue(open ? (["Expanded"] + accessibilityMetadata).joined(separator: ", ") : "Collapsed")
                         .accessibilityHint(open ? "Collapse message" : "Expand message")
                         .accessibilityIdentifier(identifier)
-                        .companionTranscriptContextMenu { copyMessage }
+                        .companionTranscriptContextMenu { CompanionCopyMessageButton(text: message.text) }
                         if open && !part.text.isEmpty {
                             bubble.accessibilityIdentifier("companion-routed-body-\(message.id)-\(index)")
                         }
@@ -345,13 +347,13 @@ struct CompanionSentPartView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 6) { Text(caption); timestamp }
                             .font(.caption).foregroundStyle(.secondary)
+                            .companionTranscriptContextMenu { CompanionCopyMessageButton(text: message.text) }
                         if !part.text.isEmpty { bubble }
                     }
                     .accessibilityElement(children: hasLinks ? .contain : .ignore)
                     .accessibilityLabel(hasLinks ? caption : "\(name): \(part.text)")
                     .accessibilityValue(accessibilityMetadata.joined(separator: ", "))
                     .accessibilityIdentifier(identifier)
-                    .companionTranscriptContextMenu { copyMessage }
                 }
             }
         }
@@ -370,15 +372,12 @@ struct CompanionSentPartView: View {
                 #if DEBUG
                 let _ = CompanionRoutedLinkProbe.record?("literal:\(message.id):\(index)", literal.runs.compactMap { $0.link?.absoluteString })
                 #endif
-                Text(literal).textSelection(.enabled).companionExactText(part.text)
+                Text(companionText: literal).companionExactText(part.text).companionSelection()
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
         .background(Color(palette.tintSoft), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .companionTranscriptContextMenu { copyMessage }
-    }
-    private var copyMessage: some View {
-        Button("Copy message", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.text }
+        .environment(\.companionCopyMessage, .init(value: message.text))
     }
 }
 
@@ -416,8 +415,47 @@ struct CompanionRichText: View {
             CompanionRoutedLinkProbe.record?(messageID, urls)
         }
         #endif
-        return CompanionMarkdownBlocks(blocks: blocks, depth: 0, source: CompanionExactSource(text: text))
+        return CompanionSelectableMarkdown(blocks: blocks, source: CompanionExactSource(text: text))
             .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Keep the same SwiftUI layout and accessibility elements. Code, tables and rules
+/// interrupt the selection surface, while headings, lists and quotes share one.
+private struct CompanionSelectableMarkdown: View {
+    let blocks: [CompanionMarkdownBlock]
+    var slice: CompanionSelectionSlice?
+    let source: CompanionExactSource
+
+    private var groups: [Range<Int>] {
+        var result: [Range<Int>] = []
+        var start = 0
+        for (index, block) in blocks.enumerated() {
+            switch block {
+            case .code, .table, .rule:
+                if start < index { result.append(start..<index) }
+                result.append(index..<(index + 1))
+                start = index + 1
+            default: break
+            }
+        }
+        if start < blocks.count { result.append(start..<blocks.count) }
+        return result
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(groups, id: \.lowerBound) { group in
+                switch blocks[group.lowerBound] {
+                case .code, .table, .rule:
+                    CompanionMarkdownBlockView(block: blocks[group.lowerBound], depth: 0, source: source)
+                default:
+                    CompanionMarkdownBlocks(blocks: Array(blocks[group]), depth: 0, source: source)
+                        .companionSelection(slice: slice?.portion(group, total: blocks.count))
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -443,12 +481,18 @@ struct CompanionMarkdownBlockView: View {
     let block: CompanionMarkdownBlock
     let depth: Int
     var source = CompanionExactSource()
+    // File previews mount blocks individually and keep their own selection policy.
+    @ViewBuilder private func prose(_ text: AttributedString) -> some View {
+        if source.text.isEmpty { Text(text).textSelection(.enabled) }
+        else { Text(companionText: text) }
+    }
+
     var body: some View {
         switch block {
         case .paragraph(let text):
-            Text(text).textSelection(.enabled).companionExactText(text).frame(maxWidth: .infinity, alignment: .leading)
+            prose(text).companionExactText(text).frame(maxWidth: .infinity, alignment: .leading)
         case .heading(let level, let text):
-            Text(text).font(Self.headingFont(level)).textSelection(.enabled).companionExactText(text)
+            prose(text).font(Self.headingFont(level)).companionExactText(text)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, level <= 2 ? 4 : 0)
                 .accessibilityAddTraits(.isHeader)
@@ -470,7 +514,7 @@ struct CompanionMarkdownBlockView: View {
         case .table(let table):
             CompanionMarkdownTableView(table: table, source: source)
         case .plain(let text):
-            Text(text).textSelection(.enabled).companionExactText(text).frame(maxWidth: .infinity, alignment: .leading)
+            prose(AttributedString(text)).companionExactText(text).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -506,9 +550,9 @@ struct CompanionMarkdownListView: View {
                 .foregroundStyle(checkbox == .checked ? Color.accentColor : .secondary)
                 .accessibilityLabel(checkbox == .checked ? "Done" : "Not done")
         } else if let start = list.start {
-            Text("\(start + index).").monospacedDigit().foregroundStyle(.secondary)
+            Text(companionText: AttributedString("\(start + index)."), marker: true).monospacedDigit().foregroundStyle(.secondary)
         } else {
-            Text(["•", "◦", "▪"][depth % 3]).foregroundStyle(.secondary).accessibilityHidden(true)
+            Text(companionText: AttributedString(["•", "◦", "▪"][depth % 3]), marker: true).foregroundStyle(.secondary).accessibilityHidden(true)
         }
     }
 }
@@ -586,14 +630,17 @@ struct CompanionToolCard: View, Equatable {
     }
     private var detail: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if !tool.summary.isEmpty { Text(tool.summary).font(.callout.monospaced()).textSelection(.enabled).companionExactText(tool.summary) }
+            if !tool.summary.isEmpty {
+                Text(companionText: AttributedString(tool.summary)).font(.callout.monospaced())
+                    .companionExactText(tool.summary).companionSelection()
+            }
             output
             ForEach(tool.cutEvents) { reference in CompanionFullEventButton(reference: reference) }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
     @ViewBuilder private var output: some View {
         if let result = tool.output, !result.isEmpty {
-            Text(result).font(.callout.monospaced()).textSelection(.enabled).companionExactText(result)
+            Text(companionText: AttributedString(result)).font(.callout.monospaced()).companionExactText(result).companionSelection()
                 .accessibilityIdentifier("companion-tool-output-\(tool.id)")
         }
     }
