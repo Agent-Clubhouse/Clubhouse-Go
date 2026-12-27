@@ -143,46 +143,60 @@ struct CompanionTerminalScreen: Sendable {
     // MARK: Input
 
     mutating func feed(_ text: String) {
-        for scalar in text.unicodeScalars { process(scalar) }
-    }
-
-    private mutating func process(_ scalar: Unicode.Scalar) {
-        switch state {
-        case .ground: ground(scalar)
-        case .escape: escape(scalar)
-        case .charset: state = .ground
-        case .csi(let buffer):
-            switch scalar.value {
-            case 0x1B: state = .escape
-            case 0x18, 0x1A: state = .ground
-            case 0x40...0x7E: state = .ground; csi(buffer, final: Character(scalar))
-            case 0x20...0x3F:
-                // A runaway sequence is dropped rather than buffered forever.
-                state = buffer.count > 64 ? .ground : .csi(buffer + String(Character(scalar)))
-            default: ground(scalar, controlsOnly: true)
+        var input = text.unicodeScalars.makeIterator()
+        var next = input.next()
+        while let scalar = next {
+            switch state {
+            case .ground where Self.isPrintable(scalar):
+                next = printRun(startingWith: scalar, input: &input)
+                continue
+            case .ground: control(scalar)
+            case .escape: escape(scalar)
+            case .charset: state = .ground
+            case .csi(let buffer):
+                switch scalar.value {
+                case 0x1B: state = .escape
+                case 0x18, 0x1A: state = .ground
+                case 0x40...0x7E: state = .ground; csi(buffer, final: Character(scalar))
+                case 0x20...0x3F:
+                    // CSI collects only ASCII, so its byte count is its character count.
+                    state = buffer.utf8.count > 64 ? .ground : .csi(buffer + String(scalar))
+                default: control(scalar)
+                }
+            case .string(var buffer, let isOSC):
+                switch scalar.value {
+                case 0x07: finishString(buffer, isOSC: isOSC)
+                case 0x1B: state = .stringEscape(buffer, isOSC: isOSC)
+                case 0x18, 0x1A: state = .ground
+                default:
+                    // Ignore other strings. Keep the first scalar past the byte limit
+                    // so finishString can still reject a truncated hyperlink.
+                    if isOSC, buffer.utf8.count <= Self.stringLimit {
+                        state = .ground // release the associated string before appending
+                        buffer.unicodeScalars.append(scalar)
+                        state = .string(buffer, isOSC: true)
+                    }
+                }
+            case .stringEscape(let buffer, let isOSC):
+                guard scalar == "\\" else {
+                    // A stray ESC cancels the string. Reprocess this scalar as ordinary input.
+                    state = .ground
+                    continue
+                }
+                finishString(buffer, isOSC: isOSC)
             }
-        case .string(let buffer, let isOSC):
-            switch scalar.value {
-            case 0x07: finishString(buffer, isOSC: isOSC)
-            case 0x1B: state = .stringEscape(buffer, isOSC: isOSC)
-            case 0x18, 0x1A: state = .ground
-            default: state = .string(buffer.utf8.count > Self.stringLimit ? buffer : buffer + String(Character(scalar)), isOSC: isOSC)
-            }
-        case .stringEscape(let buffer, let isOSC):
-            if scalar == "\\" { finishString(buffer, isOSC: isOSC) } else { state = .ground; process(scalar) }
+            next = input.next()
         }
     }
 
-    private mutating func ground(_ scalar: Unicode.Scalar, controlsOnly: Bool = false) {
+    private mutating func control(_ scalar: Unicode.Scalar) {
         switch scalar.value {
         case 0x1B: state = .escape
         case 0x0D: cursorCol = 0; pendingWrap = false
         case 0x0A, 0x0B, 0x0C: lineFeed()
         case 0x08: if cursorCol > 0 { cursorCol -= 1 }; pendingWrap = false
         case 0x09: cursorCol = min((cursorCol / 8 + 1) * 8, cols - 1); pendingWrap = false
-        case 0x00...0x1F, 0x7F: break
-        case 0x80...0x9F: break
-        default: if !controlsOnly { printScalar(scalar) }
+        default: break
         }
     }
 
@@ -229,25 +243,48 @@ struct CompanionTerminalScreen: Sendable {
 
     // MARK: Printing
 
-    private mutating func printScalar(_ scalar: Unicode.Scalar) {
-        // Combining marks, variation selectors and joiners belong to the character before them.
-        if Self.isCombining(scalar) {
-            let col = pendingWrap ? cursorCol : cursorCol - 1
-            if col >= 0 { grid[cursorRow][col].text.unicodeScalars.append(scalar) }
-            return
-        }
+    private static func isPrintable(_ scalar: Unicode.Scalar) -> Bool {
+        (0x20...0x7E).contains(scalar.value) || scalar.value >= 0xA0
+    }
+
+    /// Borrow one row until a control or a full line returns us to the parser.
+    /// Return the first unconsumed scalar, which may start the next row.
+    private mutating func printRun(
+        startingWith first: Unicode.Scalar, input: inout String.UnicodeScalarView.Iterator
+    ) -> Unicode.Scalar? {
         if pendingWrap {
-            pendingWrap = false
+            // A combining mark belongs to the last cell and leaves its wrap pending.
+            if !first.isASCII, Self.isCombining(first) {
+                grid[cursorRow][cursorCol].text.unicodeScalars.append(first)
+                return input.next()
+            }
             if autowrap {
-                // The row goes on below, not ends: remember it so a wrapped URL can be put back together.
                 grid[cursorRow][cols - 1].wrapsToNextRow = true
-                cursorCol = 0; lineFeed()
+                cursorCol = 0
+                lineFeed()
             }
         }
-        let text = String(Character(scalar))
-        grid[cursorRow][cursorCol] = Cell(text: text, style: style, link: activeLink)
-        lastPrinted = text
-        if cursorCol == cols - 1 { pendingWrap = true } else { cursorCol += 1 }
+        var column = cursorCol
+        var next: Unicode.Scalar? = first
+        var last: Unicode.Scalar?
+        func write(to row: inout [Cell], style: Style, link: UInt32) {
+            while column < row.count, let scalar = next, Self.isPrintable(scalar) {
+                if !scalar.isASCII, Self.isCombining(scalar) {
+                    if column > 0 { row[column - 1].text.unicodeScalars.append(scalar) }
+                } else {
+                    row[column] = Cell(text: String(scalar), style: style, link: link)
+                    column += 1
+                    last = scalar
+                }
+                next = input.next()
+            }
+        }
+        write(to: &grid[cursorRow], style: style, link: activeLink)
+        // REP repeats the original scalar without any following combining marks.
+        if let last { lastPrinted = String(last) }
+        pendingWrap = column == cols
+        cursorCol = pendingWrap ? cols - 1 : column
+        return next
     }
 
     private static func isCombining(_ scalar: Unicode.Scalar) -> Bool {
