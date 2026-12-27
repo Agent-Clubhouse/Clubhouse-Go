@@ -212,6 +212,7 @@ func mixedTerminalLinksKeepTheExistingUnicodeOffsetOrder(prefix: String) {
         let line = String(repeating: prefix, count: count) + " \(shown) " + hyperlink
         return linkScreen(line, cols: 80).links().map(\.text)
     }
+    #expect(links(shown.utf16.count) == [target, shown])
     #expect(links(shown.utf16.count + 1) == [target, shown])
     #expect(links(shown.utf16.count + 2) == [shown, target])
 }

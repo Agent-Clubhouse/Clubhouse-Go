@@ -13,9 +13,9 @@ page must be opened without leaving the app.
   the rows stop following one another. Addresses end at whitespace, quotes, brackets, box-drawing characters or
   invisible format characters. The scanner trims sentence punctuation, unmatched closing brackets and surrounding
   Markdown emphasis marks.
-- **OSC 8 hyperlinks** are parsed: only complete `http(s)` targets are kept (up to 1024 distinct per screen; an OSC string
-  over 2048 bytes is dropped, never trusted). A hyperlink is listed by its target, never by the text drawn over it. Other
-  OSC sequences are unchanged.
+- **OSC 8 hyperlinks** appear under their full HTTP or HTTPS target. An invisible format character anywhere in
+  the target causes the scanner to reject the entire target. A screen keeps up to 1,024 distinct targets and
+  discards OSC strings longer than 2,048 bytes. Other OSC sequences are unchanged.
 - **UI**: a Links button appears in the terminal's toolbar when links exist (`terminal-links`). The sheet lists the newest
   links (`terminal-link-open-N`, `terminal-link-copy-N`). Open shows the address in `SFSafariViewController`, presented
   over full screen with UIKit so the terminal never leaves the hierarchy; the scene stays active, so the connection and the
