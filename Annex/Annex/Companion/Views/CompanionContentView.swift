@@ -577,17 +577,24 @@ struct CompanionStableOpenURLModifier: ViewModifier, Equatable {
 }
 
 struct CompanionMessageImageLinks: ViewModifier, Equatable {
-    let source: CompanionGallerySource
+    let source: CompanionGallerySource?
     @Environment(\.companionOpenURLRelay) private var relay
 
     init(_ message: CompanionMessage, archived: Bool = false) {
+        // Only Markdown destinations can produce confirmed inline links.
+        // Keep ordinary rows on the inherited action. Bound the check and
+        // never scan a growing reply or change its subtree on every append.
+        guard message.isStreaming || message.streamRevision.byteCount > 1_024 || message.text.contains("](") else {
+            source = nil
+            return
+        }
         source = archived ? .archive(message) : .live(id: message.id, generation: message.streamRevision.generation)
     }
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.source == rhs.source }
 
     func body(content: Content) -> some View {
-        if let relay {
+        if let source, let relay {
             content.modifier(CompanionStableOpenURLModifier(relay: relay, source: source))
         } else {
             content

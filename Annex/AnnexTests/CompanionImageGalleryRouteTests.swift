@@ -86,6 +86,114 @@ import XCTest
         XCTAssertNil(request)
     }
 
+    @MainActor @Observable final class StreamingRow {
+        var message: CompanionMessage
+        init(_ message: CompanionMessage) { self.message = message }
+    }
+
+    func testMessageURLConsumerStaysSettledThroughStreamingAndFollowsTheParentRelay() async throws {
+        @MainActor final class Reads {
+            var rowBodies = 0
+            var samples: [(relayID: UUID?, action: OpenURLAction)] = []
+        }
+        struct URLReader: View, Equatable {
+            let reads: Reads
+            @Environment(\.openURL) private var openURL
+            @Environment(\.companionOpenURLRelay) private var relay
+            nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.reads === rhs.reads }
+
+            var body: some View {
+                let _ = reads.samples.append((relay?.presentationID, openURL))
+                Text("Settled links")
+            }
+        }
+
+        struct Rows: View {
+            let driver: StreamingRow
+            let unscoped: Reads
+            let reads: Reads
+            var body: some View {
+                let _ = reads.rowBodies += 1
+                VStack {
+                    URLReader(reads: unscoped).equatable()
+                    URLReader(reads: reads).equatable()
+                        .modifier(CompanionMessageImageLinks(driver.message))
+                }
+            }
+        }
+        let service = SettledHostMockService()
+        let message = CompanionMessage(id: "links", role: .assistant, text: "[One](zen.png) [Two](blue.png)")
+        service.customHistoryItems = [.message(message)]
+        service.confirmedPaths = ["zen.png", "blue.png"]
+        let target = CompanionPreviewService.target
+        var hosts = CompanionPreviewService.hosts(now: .now)
+        let index = try XCTUnwrap(hosts.firstIndex { $0.id == target.hostID })
+        let store = CompanionStore(service: service)
+        store.apply(.hosts(hosts))
+        await store.load(target)
+        defer { store.shutdown() }
+        let reads = Reads()
+        let unscoped = Reads()
+        var request: CompanionRootContentPreviewRequest?
+        let root = CompanionRootContentPreviewAction(open: { request = $0 }, dismissForTarget: { _ in })
+        let driver = StreamingRow(message)
+        let row = Rows(driver: driver, unscoped: unscoped, reads: reads)
+            .companionContentPreviews(store: store, target: target)
+            .environment(\.companionRootContentPreview, root)
+        let (_, controller, close) = try CompanionMediaRouteHarness.host(row)
+        defer { close() }
+        let ready = await CompanionMediaRouteHarness.waitUntil { !reads.samples.isEmpty && !unscoped.samples.isEmpty }
+        XCTAssertTrue(ready)
+        // Allow the key window to activate before sampling the mounted row.
+        try await Task.sleep(for: .milliseconds(150))
+        driver.message.appendStreamingText(" warm-up")
+        controller.view.setNeedsLayout()
+        controller.view.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(100))
+        let first = try XCTUnwrap(reads.samples.last)
+        let relayID = try XCTUnwrap(first.relayID)
+        let initialReads = reads.samples.count
+        let initialUnscopedReads = unscoped.samples.count
+        // A streaming row can rebuild repeatedly with the same relay and message.
+        // Its descendants must keep their existing URL action throughout.
+        for step in 1...40 {
+            let before = reads.rowBodies
+            driver.message.appendStreamingText(" more")
+            controller.view.setNeedsLayout()
+            controller.view.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(25))
+            let updated = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(1)) { reads.rowBodies > before }
+            guard updated else { return XCTFail("No row rebuild on step \(step)") }
+        }
+        XCTAssertEqual(unscoped.samples.count, initialUnscopedReads)
+        XCTAssertEqual(reads.samples.count, initialReads, "A stable message and relay must not replace the settled URL action")
+
+        // iOS 26 can refresh both environment readers when the presenter's
+        // computer name changes. The message scope must add no refreshes.
+        var rebuilds = 0
+        let previous = CompanionConversationBuildProbe.recordContentPreviews
+        defer { CompanionConversationBuildProbe.recordContentPreviews = previous }
+        CompanionConversationBuildProbe.recordContentPreviews = { if $0 == target { rebuilds += 1 } }
+        for step in 1...40 {
+            let before = rebuilds
+            hosts[index].name = "Studio \(step)"
+            store.apply(.hosts(hosts))
+            controller.view.setNeedsLayout()
+            controller.view.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(25))
+            let updated = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(1)) { rebuilds > before }
+            guard updated else { return XCTFail("No preview rebuild on step \(step)") }
+        }
+        XCTAssertGreaterThanOrEqual(rebuilds, 40)
+        XCTAssertEqual(reads.samples.count - initialReads, unscoped.samples.count - initialUnscopedReads)
+        XCTAssertTrue((reads.samples + unscoped.samples).allSatisfy { $0.relayID == relayID })
+        let scope = try XCTUnwrap(store.fileStatScope(for: target))
+        await store.requestFileStats(service.confirmedPaths, in: scope)
+        first.action(try XCTUnwrap(URL(string: "blue.png")))
+        XCTAssertEqual(request?.gallery?.relay?.presentationID, relayID)
+        XCTAssertEqual(request?.gallery?.gallery.initialIndex, 1, "The original action still opens this message's gallery")
+    }
+
     func testSandboxedSVGDrawsInsideTheGallery() async throws {
         let service = CompanionMediaRouteService()
         let svg = #"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><rect width="20" height="20" fill="magenta"/></svg>"#
@@ -124,6 +232,7 @@ import XCTest
         let scope = try XCTUnwrap(store.fileStatScope(for: target))
         await store.requestFileStats(service.confirmedPaths + ["unknown.png"], in: scope)
         let live = relay(store, target)
+        XCTAssertNil(CompanionMessageImageLinks(.init(id: "plain", role: .assistant, text: "Plain text")).source)
         let modifier = CompanionStableOpenURLModifier(relay: live, source: CompanionMessageImageLinks(first).source)
         var appending = first
         appending.appendStreamingText(" `last.gif`")

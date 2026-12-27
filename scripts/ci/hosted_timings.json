@@ -51,7 +51,7 @@
   "CompanionHomeVisibilityTests": 98.4,
   "CompanionHostsFanoutLagTests": 21.2,
   "CompanionIconDecoderTests": 0.1,
-  "CompanionImageGalleryRouteTests": 2.7,
+  "CompanionImageGalleryRouteTests": 6.0,
   "CompanionImageThumbnailSizePolicyTests": 0.2,
   "CompanionKeyboardObservationTests": 42.6,
   "CompanionLargeCatalogTests": 4.0,
