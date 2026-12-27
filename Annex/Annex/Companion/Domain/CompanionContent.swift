@@ -32,39 +32,81 @@ nonisolated enum CompanionContentReference: Hashable, Sendable, Identifiable {
     /// Bounded path candidates in prose, code spans and Markdown links. The desktop must confirm
     /// metadata before a candidate becomes a chip; preview bytes still require an explicit tap.
     static func files(in text: String) -> [Self] {
-        // Most transcript prose contains no path candidate. Avoid per-word regex/URL work there.
-        guard text.contains(".") || text.contains("/") || text.contains("\\") || text.contains("`") || text.contains("]("),
+        let limit = 64 * 1024
+        let sample = text.utf8.count <= limit ? text : String(text.prefix(limit))
+        // The byte scan only rules out impossible candidates. Check the likely
+        // marker first. If it belongs to a larger grapheme, keep the original
+        // whole-message check for another marker, even beyond the scan limit.
+        guard let marker = likelyFileMarker(in: sample),
+              sample.contains(marker) || hasFileMarker(text),
               let regex = filePattern else { return [] }
-        let bounded = String(text.prefix(64 * 1024)) as NSString
-        var seen = Set<String>(); var checked = Set<[UInt8]>(); var result: [Self] = []
-        for match in regex.matches(in: bounded as String, range: NSRange(location: 0, length: bounded.length)).prefix(4096) {
+        let bounded = sample as NSString
+        struct Candidate: Hashable {
+            let syntax: Int
+            let bytes: [UInt8]
+        }
+        var seen = Set<String>()
+        var checked = Set<Candidate>()
+        var result: [Self] = []
+        // Count filtered tokens too. Stop at the existing limit so long outputs
+        // don't allocate thousands of unused match objects.
+        var remaining = 4096
+        regex.enumerateMatches(in: sample, range: NSRange(location: 0, length: bounded.length)) { match, _, stop in
+            guard let match else { return }
+            remaining -= 1
+            if remaining == 0 { stop.pointee = true }
             let isLink = match.range(at: 2).location != NSNotFound
             let index = isLink ? 2 : (match.range(at: 1).location != NSNotFound ? 1 : 3)
             // A path always has a separator or an extension, so most words need no String or path checks.
-            guard isLink || hasPathCharacter(bounded, in: match.range(at: index)) else { continue }
+            guard isLink || hasPathCharacter(bounded, in: match.range(at: index)) else { return }
             var value = bounded.substring(with: match.range(at: index))
             if index == 3 {
-                while value.first == "*" { value.removeFirst() }
-                while let last = value.last, ".,:;!?*".contains(last) { value.removeLast() }
+                var token = value[...]
+                while token.first == "*" { token.removeFirst() }
+                while let last = token.last, ".,:;!?*".contains(last) { token.removeLast() }
+                value = String(token)
             }
             // Logs often repeat a path; the same text in the same syntax always gets the same answer. Bytes, because
             // String treats two spellings of an accented letter as equal and the file name pattern doesn't.
-            guard checked.insert(Array("\(index)\(value)".utf8)).inserted else { continue }
+            guard checked.insert(.init(syntax: index, bytes: Array(value.utf8))).inserted else { return }
             let reference: Self
             if isLink {
-                guard !linkPaths(value).isEmpty else { continue }
+                guard !linkPaths(value).isEmpty else { return }
                 reference = .link(value)
             } else {
                 let path = Self.pathWithoutLocation(value)
                 guard isValidFilePath(path), isInsideAgentFolders(path) || isAbsolute(path) || isHomeRelative(path),
-                      Self.looksLikePath(path, explicit: index == 1) else { continue }
+                      Self.looksLikePath(path, explicit: index == 1) else { return }
                 reference = .file(Self.file(value).markdownLineTarget == nil ? path : value)
             }
-            guard seen.insert(reference.id).inserted else { continue }
+            guard seen.insert(reference.id).inserted else { return }
             result.append(reference)
         }
         return result
     }
+
+    private static func hasFileMarker(_ text: String) -> Bool {
+        text.contains(".") || text.contains("/") || text.contains("\\") || text.contains("`") || text.contains("](")
+    }
+
+    /// File paths need a separator or a dot followed by an ASCII letter.
+    /// Markdown links can also point to files without an extension.
+    private static func likelyFileMarker(in text: String) -> String? {
+        var previous: UInt8 = 0
+        for byte in text.utf8 {
+            switch byte {
+            case UInt8(ascii: "/"): return "/"
+            case UInt8(ascii: "\\"): return "\\"
+            case UInt8(ascii: "(") where previous == UInt8(ascii: "]"): return "]("
+            case 65...90, 97...122:
+                if previous == UInt8(ascii: ".") { return "." }
+            default: break
+            }
+            previous = byte
+        }
+        return nil
+    }
+
     private static func hasPathCharacter(_ text: NSString, in range: NSRange) -> Bool {
         (range.location..<NSMaxRange(range)).contains {
             switch text.character(at: $0) { case 0x2E, 0x2F, 0x5C: true; default: false } // . / \
@@ -395,23 +437,10 @@ extension CompanionContentReference {
     }
 
     /// The hint can walk much more history than fits in the row cache. Keep short prose
-    /// out of that cache, even when sentences end in periods. A path needs a separator
-    /// or an extension starting with an ASCII letter. Markdown destinations need neither.
+    /// out of that cache, even when sentences end in periods.
     private static func mayContainFile(_ text: String) -> Bool {
         // For long outputs prefer the cache's byte comparison over an extra full scan.
-        guard text.utf8.count <= 1_024 else { return true }
-        var previous: UInt8 = 0
-        for byte in text.utf8 {
-            switch byte {
-            case UInt8(ascii: "/"), UInt8(ascii: "\\"): return true
-            case UInt8(ascii: "(") where previous == UInt8(ascii: "]"): return true
-            case 65...90, 97...122:
-                if previous == UInt8(ascii: ".") { return true }
-            default: break
-            }
-            previous = byte
-        }
-        return false
+        text.utf8.count > 1_024 || likelyFileMarker(in: text) != nil
     }
 }
 

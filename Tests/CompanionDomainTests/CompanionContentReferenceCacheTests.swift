@@ -122,6 +122,49 @@ import Testing
         """,
     ]
 
+    @Test func fileScanCountsFilteredTokensAndStopsAfterTheLastAllowedMatch() {
+        let filler = String(repeating: "word ", count: 4_094)
+        let text = "First.md " + filler + "Last.md Extra.md"
+        #expect(CompanionContentReference.files(in: text) == [.file("First.md"), .file("Last.md")])
+        let skipped = String(repeating: "word ", count: 4_096)
+        #expect(CompanionContentReference.files(in: skipped + "Outside.md").isEmpty)
+    }
+
+    @Test func fileScanUsesACharacterLimitAndPreservesDecoratedTokens() {
+        let file = "README.md"
+        let marker = "e\u{301}"
+        let count = 65_536 - file.count - 1
+        let prefix = String(repeating: marker, count: count)
+        let title = String(repeating: "*", count: 1_024) + file + "**!"
+        #expect(CompanionContentReference.files(in: title) == [.file(file)])
+        let text = prefix + " " + file
+        #expect(text.count == 65_536)
+        #expect(CompanionContentReference.files(in: text) == [.file(file)])
+        #expect(CompanionContentReference.files(in: " " + text).isEmpty)
+    }
+
+    @Test func byteMarkersDoNotChangeUnicodeLinkEligibility() {
+        let target = "\u{301}file"
+        let source = "[x](" + target + ")" + String(repeating: " ", count: 65_536)
+        // The combining mark joins the opening parenthesis. The legacy guard
+        // only admits this link when another delimiter occurs in the message.
+        #expect(CompanionContentReference.files(in: source).isEmpty)
+        #expect(CompanionContentReference.files(in: source + ".") == [.link(target)])
+        #expect(CompanionContentReference.files(in: "[build](Makefile)") == [.link("Makefile")])
+    }
+
+    @Test func candidateDeduplicationIncludesSyntaxAndExactBytes() {
+        // The bare token fails, but the same code span and Markdown target both qualify.
+        let mixed = "a/b `a/b` [x](a/b) `a/b`"
+        #expect(CompanionContentReference.files(in: mixed) == [.file("a/b"), .link("a/b")])
+
+        // Only the decomposed name starts with an ASCII letter.
+        let decomposed = "e\u{301}x.md"
+        let names = CompanionContentReference.files(in: "éx.md " + decomposed)
+        #expect(names.count == 1)
+        #expect(names.first?.id.utf8.elementsEqual(("file:" + decomposed).utf8) == true)
+    }
+
     @Test func precompiledRegexesMatchLegacyScannerExactlyAcrossCorpus() {
         for (index, sample) in Self.corpus.enumerated() {
             let legacy = LegacyScanner.files(in: sample)
