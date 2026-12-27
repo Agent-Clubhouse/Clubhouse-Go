@@ -116,13 +116,20 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
                 return full(text, streaming: nextStreaming)
             }
             let suffix = Self.suffix(text, after: settledBytes)
+            if suffix.contains("]:") {
+                referenceDependent = true
+                return full(text, streaming: nextStreaming)
+            }
             let split = nextStreaming ? CompanionMarkdown.splitUnsettledTail(suffix) : (settled: suffix, tail: nil as String?)
             let markup = AnnexTelemetry.shared.measurePerformance(.markdownParse, textBytes: split.settled.utf8.count) {
                 CompanionMarkdown.markup(split.settled)
             }
             let children = Array(markup.children)
-            if suffix.contains("]:") || children.contains(where: Self.hasUnresolvedReference)
-                || split.tail?.contains("[") == true {
+            // A partial inline link looks like an unresolved reference until its destination
+            // arrives. Only check for unresolved references in blocks we would freeze.
+            // The remaining blocks and plain tail are reparsed on every append.
+            let boundary = nextStreaming ? Self.boundary(in: suffix, children: children) : (bytes: 0, children: 0)
+            if children.prefix(boundary.children).contains(where: Self.hasUnresolvedReference) {
                 referenceDependent = true
                 return full(text, streaming: nextStreaming)
             }
@@ -140,12 +147,9 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
             var blocks = settled + perChild.flatMap { $0 }
             if let tail = split.tail { blocks.append(.plain(tail)) }
             document = .init(blocks: blocks)
-            if nextStreaming {
-                let boundary = Self.boundary(in: suffix, children: children)
-                if boundary.bytes > 0 {
-                    settled.append(contentsOf: perChild.prefix(boundary.children).flatMap { $0 })
-                    settledBytes += boundary.bytes
-                }
+            if boundary.bytes > 0 {
+                settled.append(contentsOf: perChild.prefix(boundary.children).flatMap { $0 })
+                settledBytes += boundary.bytes
             }
             source = text; streaming = nextStreaming; budget = nil; slices = []
             return document

@@ -108,6 +108,24 @@ import Testing
         }
     }
 
+    @Test func splitInlineLinksKeepUsingTheSettledPrefix() async throws {
+        try await offCooperativePool("split-links") {
+            let counter = StreamWorkCounter()
+            let id = "split-inline"
+            var text = "An introduction.\n\n"
+            for index in 0..<32 {
+                for chunk in ["See [the café", " guide](docs/guide-\(index).md).\n\n", "Next **step**.\n\n"] {
+                    text += chunk
+                    try check(text, id: id, streaming: true, counter: counter)
+                }
+            }
+            try check(text, id: id, streaming: false, counter: counter)
+            let work = counter.snapshot
+            #expect(work.parsed > 0 && work.parsed <= 3 * text.utf8.count)
+            #expect(work.fallbacks == 0)
+        }
+    }
+
     @Test func sampledOracleCatchesDeliberatelyBrokenRenders() throws {
         let sampled = Self.oracleSampleIndices(count: 401)
         #expect(sampled.contains(0))
@@ -144,6 +162,10 @@ import Testing
                 "- one\n\n1" + ". two\n\n> quote\n>\n> continued\n\n    code\n\nNext.",
                 "Paragraph\n\n```swift\n\n| not a table |\nlet values = [1, 2]\n```\n\nAfter.",
                 "Intro\n\n```\nx\n```\n| table |\n|---|\n| y |\n\nDone.",
+                "Intro.\n\nRead [the guide](docs/guide.md) and ![plot](chart.png).\n\nAfter.",
+                "Intro.\n\n| a | b |\n|---|---|\n| [see](doc.md) | [later] |\n\n[later]: /path\n",
+                "Intro.\n\n- [first](notes.md)\n- [late][ref]\n\nAfter.\n\n[ref]: /target\n",
+                "Intro.\n\nNext [ref]\n\n[ref]: /target\n\nUse [ref].",
                 "Use [later] and ![image][later].\n\nText.\n\n[later]: https://example.com \"Title\"\n",
                 "First.\n\n> [id]: /path\n\nUse [id].\n\nLast.",
                 "A <details>\n\n<details>\n<summary>More</summary>\n\ninside\n\n</details>\n\nAfter.",
