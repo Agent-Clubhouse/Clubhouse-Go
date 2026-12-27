@@ -49,6 +49,61 @@ private func screen(_ text: String, cols: Int = 20, rows: Int = 5) -> CompanionT
     #expect(s.plainText() == "abcde\n12345\n6")
 }
 
+@Test func printableRunsKeepStyleLinksAndMarksAcrossDeferredWrap() {
+    let esc = "\u{1B}"
+    var s = screen("\(esc)[31m\(esc)]8;;https://example.com/\u{07}ABCe", cols: 4, rows: 2)
+    s.feed("\u{301}")
+    #expect(s.cursorRow == 0 && s.cursorCol == 3)
+    #expect(s.grid[0][3].text.utf8.elementsEqual("e\u{301}".utf8))
+    s.feed("x\u{301}\(esc)[2b\(esc)]8;;\u{07}\(esc)[0m!")
+    #expect(s.grid[0][3].wrapsToNextRow)
+    #expect(s.grid[1].map(\.text).joined().utf8.elementsEqual("x\u{301}xx!".utf8))
+    #expect(s.grid[0].allSatisfy { $0.link == 1 && $0.style.foreground == .indexed(1) })
+    #expect(s.grid[1].prefix(3).allSatisfy { $0.link == 1 && $0.style.foreground == .indexed(1) })
+    #expect(s.grid[1][3].link == 0 && s.grid[1][3].style == .init())
+}
+
+@Test func aSingleColumnCanOverwriteThenResumeWrapping() {
+    var s = screen("\u{1B}[?7lABe\u{301}", cols: 1, rows: 2)
+    #expect(s.cursorRow == 0 && s.grid[0][0].text.utf8.elementsEqual("e\u{301}".utf8))
+    s.feed("\u{1B}[?7hZ")
+    #expect(s.cursorRow == 1 && s.grid[1][0].text == "Z")
+    #expect(s.grid[0][0].wrapsToNextRow)
+}
+
+@Test func splitCSIOnlyCountsParameterBytesAndDropsARunawaySequence() {
+    var s = screen("\u{1B}[3")
+    s.feed("🌲1mred")
+    #expect(s.plainText() == "red" && s.grid[0][0].style.foreground == .indexed(1))
+
+    var fitting = screen("\u{1B}[" + String(repeating: ";", count: 65))
+    var oversized = fitting
+    fitting.feed("mready")
+    oversized.feed(";mready")
+    #expect(fitting.plainText() == "ready" && oversized.plainText() == "mready")
+}
+
+@Test func aStringTerminatorSplitAcrossReadsCanFinishOrCancel() {
+    var s = screen("\u{1B}]2;Title\u{1B}")
+    var cancelled = s
+    s.feed("\\shown")
+    cancelled.feed("Xshown\u{1B}Pignored\u{1B}\\!")
+    #expect(s.title == "Title" && s.plainText() == "shown")
+    #expect(cancelled.title == nil && cancelled.plainText() == "Xshown!")
+}
+
+@Test func splitTerminalHyperlinksRejectAScalarPastTheByteLimit() {
+    let prefix = "https://example.com/"
+    let target = prefix + String(repeating: "a", count: CompanionTerminalScreen.stringLimit - 3 - prefix.utf8.count)
+    var fitting = screen("\u{1B}]8;;" + target)
+    var oversized = fitting
+    fitting.feed("\u{07}label")
+    oversized.feed("é\u{07}label")
+    #expect(fitting.linkTargets == [target] && fitting.grid[0][0].link == 1)
+    #expect(oversized.linkTargets.isEmpty && oversized.grid[0][0].link == 0)
+    #expect(fitting.plainText() == "label" && oversized.plainText() == "label")
+}
+
 @Test func linesScrolledOffTheTopGoToScrollback() {
     let s = screen((1...7).map { "row \($0)" }.joined(separator: "\r\n"), rows: 3)
     #expect(s.scrollback.count == 4)
