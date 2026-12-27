@@ -185,9 +185,11 @@ nonisolated enum CompanionMarkdown {
     }
 
     nonisolated private static func table(_ table: Table, imagesAsPlaceholders: Bool) -> CompanionMarkdownTable {
-        let header = Array(table.head.cells).map { inline($0.children, imagesAsPlaceholders: imagesAsPlaceholders) }
-        let rows = table.body.rows.map { row in Array(row.cells).map { inline($0.children, imagesAsPlaceholders: imagesAsPlaceholders) } }
-        let count = max(table.columnAlignments.count, header.count, rows.map(\.count).max() ?? 0)
+        let header: [AttributedString] = table.head.cells.map { inline($0.children, imagesAsPlaceholders: imagesAsPlaceholders) }
+        let rows: [[AttributedString]] = table.body.rows.map { row in
+            row.cells.map { inline($0.children, imagesAsPlaceholders: imagesAsPlaceholders) }
+        }
+        let count = max(table.columnAlignments.count, header.count, rows.lazy.map(\.count).max() ?? 0)
         let alignments = (0..<count).map { index -> CompanionMarkdownTable.Alignment in
             guard index < table.columnAlignments.count else { return .leading }
             switch table.columnAlignments[index] {
@@ -197,65 +199,89 @@ nonisolated enum CompanionMarkdown {
             }
         }
         func padded(_ cells: [AttributedString]) -> [AttributedString] {
-            cells + Array(repeating: AttributedString(), count: max(0, count - cells.count))
+            guard cells.count < count else { return cells }
+            return cells + Array(repeating: AttributedString(), count: count - cells.count)
         }
         return .init(alignments: alignments, header: padded(header), rows: rows.map(padded), markdown: table.format())
     }
 
     // MARK: Inline
 
-    nonisolated static func inline(_ children: some Sequence<Markup>, intent: InlinePresentationIntent = [], link: URL? = nil, imagesAsPlaceholders: Bool = false) -> AttributedString {
-        var result = AttributedString()
-        var container = AttributeContainer()
-        if !intent.isEmpty { container.inlinePresentationIntent = intent }
-        if let link { container.link = link }
-        appendInline(children, into: &result, intent: intent, link: link, container: container, imagesAsPlaceholders: imagesAsPlaceholders)
-        return result
+    nonisolated private static func inline(_ children: some Sequence<Markup>, imagesAsPlaceholders: Bool) -> AttributedString {
+        var result: AttributedString?
+        appendInline(children, into: &result, attributes: AttributeContainer(), imagesAsPlaceholders: imagesAsPlaceholders)
+        return result ?? AttributedString()
     }
 
-    nonisolated private static func appendInline(_ children: some Sequence<Markup>, into result: inout AttributedString,
-                                                 intent: InlinePresentationIntent, link: URL?, container: AttributeContainer,
-                                                 imagesAsPlaceholders: Bool) {
-        for child in children {
-            switch child {
-            case let text as Markdown.Text:
-                result.append(AttributedString(text.string, attributes: container))
-            case is SoftBreak, is LineBreak:
-                result.append(AttributedString("\n", attributes: container))
-            case let code as InlineCode:
-                var next = container; next.inlinePresentationIntent = intent.union(.code)
-                result.append(AttributedString(code.code, attributes: next))
-            case let strong as Strong:
-                let nextIntent = intent.union(.stronglyEmphasized)
-                var next = container; next.inlinePresentationIntent = nextIntent
-                appendInline(strong.children, into: &result, intent: nextIntent, link: link, container: next, imagesAsPlaceholders: imagesAsPlaceholders)
-            case let emphasis as Emphasis:
-                let nextIntent = intent.union(.emphasized)
-                var next = container; next.inlinePresentationIntent = nextIntent
-                appendInline(emphasis.children, into: &result, intent: nextIntent, link: link, container: next, imagesAsPlaceholders: imagesAsPlaceholders)
-            case let strike as Strikethrough:
-                let nextIntent = intent.union(.strikethrough)
-                var next = container; next.inlinePresentationIntent = nextIntent
-                appendInline(strike.children, into: &result, intent: nextIntent, link: link, container: next, imagesAsPlaceholders: imagesAsPlaceholders)
-            case let anchor as Markdown.Link:
-                let resolved = anchor.destination.flatMap(URL.init(string:)) ?? link
-                var next = container; if let resolved { next.link = resolved }
-                appendInline(anchor.children, into: &result, intent: intent, link: resolved, container: next, imagesAsPlaceholders: imagesAsPlaceholders)
-            case let image as Markdown.Image:
-                // Images are not loaded inline; the alt text (or the source) keeps the meaning.
-                let alt = image.plainText
-                let text = imagesAsPlaceholders ? "[Image not shown: \(alt.isEmpty ? "inline image" : alt)]" : (alt.isEmpty ? image.source ?? "" : alt)
-                var next = container; if imagesAsPlaceholders { next.link = nil }
-                result.append(AttributedString(text, attributes: next))
-            case let html as InlineHTML:
-                result.append(AttributedString(html.rawHTML, attributes: container))
-            case let symbol as SymbolLink:
-                var next = container; next.inlinePresentationIntent = intent.union(.code)
-                result.append(AttributedString(symbol.destination ?? "", attributes: next))
-            default:
-                appendInline(child.children, into: &result, intent: intent, link: link, container: container, imagesAsPlaceholders: imagesAsPlaceholders)
+    nonisolated private static func appendInline(
+        _ children: some Sequence<Markup>, into result: inout AttributedString?,
+        attributes: AttributeContainer, imagesAsPlaceholders: Bool
+    ) {
+        func styled(_ style: InlinePresentationIntent) -> AttributeContainer {
+            var next = attributes
+            next.inlinePresentationIntent = (attributes.inlinePresentationIntent ?? []).union(style)
+            return next
+        }
+        func descend(_ child: Markup, _ next: AttributeContainer) {
+            appendInline(child.children, into: &result, attributes: next, imagesAsPlaceholders: imagesAsPlaceholders)
+        }
+        // The first run is often the entire paragraph or cell.
+        func emit(_ text: String, _ style: AttributeContainer) {
+            let run = AttributedString(text, attributes: style)
+            if result == nil {
+                result = run
+            } else {
+                result?.append(run)
             }
         }
+
+        // Text and breaks at this level share the same attributes. Convert the
+        // entire run together, stopping before any child with its own formatting.
+        var pending = ""
+        func flush() {
+            guard !pending.isEmpty else { return }
+            emit(pending, attributes)
+            pending = ""
+        }
+        for child in children {
+            if let text = child as? Markdown.Text {
+                pending += text.string
+                continue
+            }
+            if child is SoftBreak || child is LineBreak {
+                pending += "\n"
+                continue
+            }
+            flush()
+            switch child {
+            case let code as InlineCode:
+                emit(code.code, styled(.code))
+            case is Strong:
+                descend(child, styled(.stronglyEmphasized))
+            case is Emphasis:
+                descend(child, styled(.emphasized))
+            case is Strikethrough:
+                descend(child, styled(.strikethrough))
+            case let anchor as Markdown.Link:
+                var next = attributes
+                if let url = anchor.destination.flatMap(URL.init(string:)) { next.link = url }
+                descend(child, next)
+            case let image as Markdown.Image:
+                // Show the alt text or source in place of the image.
+                let alt = image.plainText
+                let text = imagesAsPlaceholders ? "[Image not shown: \(alt.isEmpty ? "inline image" : alt)]" : (alt.isEmpty ? image.source ?? "" : alt)
+                var next = attributes
+                if imagesAsPlaceholders { next.link = nil }
+                emit(text, next)
+            case let html as InlineHTML:
+                emit(html.rawHTML, attributes)
+            case let symbol as SymbolLink:
+                emit(symbol.destination ?? "", styled(.code))
+            default:
+                descend(child, attributes)
+            }
+        }
+        flush()
     }
 
     private final class Box: NSObject {

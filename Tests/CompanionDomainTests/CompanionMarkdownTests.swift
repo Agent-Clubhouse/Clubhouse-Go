@@ -53,6 +53,101 @@ import ClubhouseTransport
         #expect(plain(text) == "done")
     }
 
+    @Test func plainTextKeepsDecodedScalarsAndHasNoInlineAttributes() throws {
+        let source = "Cafe\u{301} &amp; tea \\* 🧑🏽‍💻"
+        let expected = "Cafe\u{301} & tea * 🧑🏽‍💻"
+        let rendered = blocks("# \(source)\n\n\(source)\n\n- \(source)")
+        try #require(rendered.count == 3)
+        guard case .heading(1, let title) = rendered[0], case .paragraph(let paragraph) = rendered[1],
+              case .list(let list) = rendered[2], case .paragraph(let item) = list.items.first?.blocks.first else {
+            Issue.record("Expected a heading, paragraph and list item")
+            return
+        }
+        for text in [title, paragraph, item] {
+            #expect(plain(text).utf8.elementsEqual(expected.utf8))
+            #expect(text == AttributedString(expected))
+            #expect(text.runs.allSatisfy { $0.link == nil && $0.inlinePresentationIntent == nil })
+        }
+    }
+
+    @Test func tableCellsWithASingleRichChildKeepTheirOwnStyleAndLink() throws {
+        let source = """
+        | Plain | **Heading** | Empty |
+        |:------|:-----------:|------:|
+        | Café | [guide](https://example.com) | *italic* |
+        | **bold** | | |
+        | Last |
+        """
+        guard case .table(let table) = blocks(source).first else {
+            Issue.record("Expected a table")
+            return
+        }
+        try #require(table.header.count == 3 && table.rows.map(\.count) == [3, 3, 3])
+        #expect(table.header[1].runs.first?.inlinePresentationIntent == .stronglyEmphasized)
+        #expect(table.rows[0][0] == AttributedString("Café"))
+        #expect(table.rows[0][1].runs.first?.link == URL(string: "https://example.com"))
+        #expect(table.rows[0][2].runs.first?.inlinePresentationIntent == .emphasized)
+        #expect(table.rows[1][0].runs.first?.inlinePresentationIntent == .stronglyEmphasized)
+        #expect(table.rows[1].map(plain) == ["bold", "", ""])
+        #expect(table.rows[2].map(plain) == ["Last", "", ""])
+    }
+
+    @Test func previewPlaceholdersKeepAdjacentLinksInTableCells() throws {
+        let source = """
+        | Image |
+        |---|
+        | ![diagram](drawing.png) |
+        | [left ![map](map.png) right](https://example.com) |
+        """
+        let file = CompanionMarkdownFilePreview(source: source)
+        guard case .table(let chat) = blocks(source).first,
+              case .block(.table(let preview)) = file.elements.first else {
+            Issue.record("Expected chat and file preview tables")
+            return
+        }
+        #expect(chat.rows.first?.first == AttributedString("diagram"))
+        #expect(preview.rows.first?.first == AttributedString("[Image not shown: diagram]"))
+        let cell = try #require(preview.rows.last?.first)
+        let runs = Array(cell.runs)
+        try #require(runs.count == 3)
+        #expect(runs.map { String(cell[$0.range].characters) } == ["left ", "[Image not shown: map]", " right"])
+        #expect(runs[0].link == URL(string: "https://example.com"))
+        #expect(runs[1].link == nil)
+        #expect(runs[2].link == runs[0].link)
+    }
+
+    @Test func firstLinkedAndStyledRunDoesNotLeakIntoLaterRuns() throws {
+        let source = "[**e\u{301}**](https://example.com) followed by *two*"
+        guard case .paragraph(let text) = blocks(source).first else {
+            Issue.record("Expected a paragraph")
+            return
+        }
+        let runs = Array(text.runs)
+        try #require(runs.count == 3)
+        #expect(plain(text).utf8.elementsEqual("e\u{301} followed by two".utf8))
+        #expect(runs[0].link == URL(string: "https://example.com"))
+        #expect(runs[0].inlinePresentationIntent == .stronglyEmphasized)
+        #expect(runs[1].link == nil && runs[1].inlinePresentationIntent == nil)
+        #expect(runs[2].link == nil && runs[2].inlinePresentationIntent == .emphasized)
+    }
+
+    @Test func wrappedTextKeepsLinkBoundariesAndSpelling() throws {
+        let source = "start\ne\u{301}  \n[**one\ntwo** and *three*](Guide.md)\nend"
+        guard case .paragraph(let text) = blocks(source).first else {
+            Issue.record("Expected a paragraph")
+            return
+        }
+        let runs = Array(text.runs)
+        try #require(runs.count == 5)
+        #expect(plain(text).utf8.elementsEqual("start\ne\u{301}\none\ntwo and three\nend".utf8))
+        #expect(runs.map { String(text[$0.range].characters) } == ["start\ne\u{301}\n", "one\ntwo", " and ", "three", "\nend"])
+        #expect(runs.first?.link == nil && runs.last?.link == nil)
+        #expect(runs[1...3].allSatisfy { $0.link == URL(string: "Guide.md") })
+        #expect(runs[1].inlinePresentationIntent == .stronglyEmphasized)
+        #expect(runs[2].inlinePresentationIntent == nil)
+        #expect(runs[3].inlinePresentationIntent == .emphasized)
+    }
+
     @Test func tablesRespectColumnAlignmentAndPadShortRows() {
         let source = """
         | Name | Count | Status |
