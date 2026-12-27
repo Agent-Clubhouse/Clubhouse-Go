@@ -356,11 +356,36 @@ enum CompanionActivityPart: Identifiable, Sendable, Equatable {
 extension CompanionTool {
     var isFailure: Bool { state == .failed || (exitCode.map { $0 != 0 } ?? false) }
     var requiresAttention: Bool { isFailure || awaitsApproval }
-    private var nonemptyOutputLines: [Substring] {
-        (output ?? "").split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    /// Only the last nonblank line and the existence of a seventh matter to a failure card.
+    /// As with split(separator: "\n"), a CRLF pair is one Character and doesn't split a line.
+    private func outputLine(fromEnd offset: Int) -> Substring? {
+        guard let output else { return nil }
+        let whitespace = CharacterSet.whitespacesAndNewlines
+        var remaining = offset
+        let scalars = output.unicodeScalars
+        var end = scalars.endIndex
+        var i = end
+        var hasText = false
+        while i > scalars.startIndex {
+            let next = i
+            scalars.formIndex(before: &i)
+            let scalar = scalars[i]
+            if scalar == "\n", i == scalars.startIndex || scalars[scalars.index(before: i)] != "\r" {
+                if hasText {
+                    remaining -= 1
+                    if remaining == 0 { return output[next..<end] }
+                }
+                hasText = false
+                end = i
+            } else if !hasText && !whitespace.contains(scalar) {
+                hasText = true
+            }
+        }
+        return hasText && remaining == 1 ? output[..<end] : nil
     }
-    var outputOpenByDefault: Bool { awaitsApproval || (isFailure && nonemptyOutputLines.count <= 6) }
-    var outputPreview: String { nonemptyOutputLines.last.map(String.init) ?? "" }
+
+    var outputOpenByDefault: Bool { awaitsApproval || (isFailure && outputLine(fromEnd: 7) == nil) }
+    var outputPreview: String { outputLine(fromEnd: 1).map(String.init) ?? "" }
 }
 
 /// The desktop's folding (`buildStreamBlocks`, `exploreLabel` in `view-model.ts`).
