@@ -116,16 +116,28 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
                 return full(text, streaming: nextStreaming)
             }
             let suffix = Self.suffix(text, after: settledBytes)
+            // A partial link or a literal bracket cannot change earlier blocks. A definition
+            // can, so reparse the entire source as soon as its marker appears. cmark requires
+            // adjacent ] and : bytes, even if a combining mark follows the colon. A settled
+            // boundary always follows a newline, so it cannot divide this pair.
+            var afterBracket = false
+            for byte in suffix.utf8 {
+                if afterBracket && byte == UInt8(ascii: ":") {
+                    referenceDependent = true
+                    return full(text, streaming: nextStreaming)
+                }
+                afterBracket = byte == UInt8(ascii: "]")
+            }
+            // cmark strips a BOM at the start of its input. At a suffix boundary that
+            // scalar belongs to the message, so let cmark see its original position.
+            if settledBytes > 0 && suffix.utf8.starts(with: "\u{FEFF}".utf8) {
+                return full(text, streaming: nextStreaming)
+            }
             let split = nextStreaming ? CompanionMarkdown.splitUnsettledTail(suffix) : (settled: suffix, tail: nil as String?)
             let markup = AnnexTelemetry.shared.measurePerformance(.markdownParse, textBytes: split.settled.utf8.count) {
                 CompanionMarkdown.markup(split.settled)
             }
             let children = Array(markup.children)
-            if suffix.contains("]:") || children.contains(where: Self.hasUnresolvedReference)
-                || split.tail?.contains("[") == true {
-                referenceDependent = true
-                return full(text, streaming: nextStreaming)
-            }
             // Markup.format() is context-sensitive: for example a table emits two
             // leading newlines when it has a preceding sibling. Parsing the suffix
             // alone loses that context after a prefix settles. Reparent for conversion
@@ -170,15 +182,6 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
             }) { return suffix }
             CompanionStreamWork.record?(.scannedBytes(text.utf8.count))
             return String(decoding: text.utf8.dropFirst(offset), as: UTF8.self)
-        }
-
-        private static func hasUnresolvedReference(_ node: Markup) -> Bool {
-            switch node {
-            case is CodeBlock, is InlineCode, is HTMLBlock, is InlineHTML, is Markdown.Link, is Markdown.Image:
-                return false
-            case let text as Markdown.Text: return text.string.contains("[")
-            default: return node.children.contains(where: hasUnresolvedReference)
-            }
         }
 
         /// Only freeze top-level blocks across a complete blank line. Lists, quotes, code and HTML
