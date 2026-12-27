@@ -137,7 +137,9 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
             if settledBytes > 0 && suffix.utf8.starts(with: "\u{FEFF}".utf8) {
                 return full(text, streaming: nextStreaming)
             }
-            let split = nextStreaming ? CompanionMarkdown.splitUnsettledTail(suffix) : (settled: suffix, tail: nil as String?)
+            let split = nextStreaming
+                ? CompanionMarkdown.splitUnsettledTail(suffix, recordBoundaries: true)
+                : .init(settled: suffix)
             let markup = AnnexTelemetry.shared.measurePerformance(.markdownParse, textBytes: split.settled.utf8.count) {
                 CompanionMarkdown.markup(split.settled)
             }
@@ -157,7 +159,7 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
             if let tail = split.tail { blocks.append(.plain(tail)) }
             document = .init(blocks: blocks)
             if nextStreaming {
-                let boundary = Self.boundary(in: suffix, children: children)
+                let boundary = Self.boundary(in: split.blankEnds, children: children)
                 if boundary.bytes > 0 {
                     settled.append(contentsOf: perChild.prefix(boundary.children).flatMap { $0 })
                     settledBytes += boundary.bytes
@@ -193,39 +195,27 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
         /// is complete. A partial `1` / `-` must never prematurely settle the preceding list.
         /// Keeping the suffix on this same blank-line boundary also preserves the legacy
         /// splitUnsettledTail behavior (including its deliberately plain table/underline tail).
-        private static func boundary(in source: String, children: [Markup]) -> (bytes: Int, children: Int) {
-            let lines = source.split(separator: "\n", omittingEmptySubsequences: false)
-            var starts = [0]
-            for line in lines.dropLast() { starts.append(starts.last! + line.utf8.count + 1) }
-            var fence: Substring?
-            var closedFenceBefore = [true]
-            for line in lines.dropLast() {
-                _ = CompanionMarkdown.advanceStreamingFence(line, fence: &fence)
-                closedFenceBefore.append(fence == nil)
-            }
-            var result = (bytes: 0, children: 0)
-            for (index, node) in children.enumerated() {
+        private static func boundary(in blankEnds: [Int], children: [Markup]) -> (bytes: Int, children: Int) {
+            // Work backwards to the latest safe cut. Each gap is searched at most once.
+            for index in children.indices.reversed() {
+                let node = children[index]
                 guard let end = node.range?.upperBound.line, end > 0 else { continue }
                 let next = index + 1 < children.count ? children[index + 1] : nil
-                let nextLine = next?.range?.lowerBound.line ?? (lines.count + 1)
+                let nextLine = next?.range?.lowerBound.line ?? (blankEnds.count + 1)
                 // splitUnsettledTail may leave an open code/HTML node at parsed EOF
                 // while the suffix contains more blank lines and a deliberately plain
                 // tail. Its source range and raw-fence state cannot prove it ended.
                 if node is OrderedList || node is UnorderedList || node is BlockQuote
                     || node is CodeBlock || node is HTMLBlock {
-                    guard next != nil, nextLine < lines.count else { continue }
+                    guard nextLine <= blankEnds.count else { continue }
                 }
-                guard end < nextLine, end < lines.count else { continue }
-                // Source locations are 1-based; `end` therefore indexes the following line.
-                // A final empty EOF fragment is not a completed blank line.
-                for blank in end..<min(nextLine - 1, lines.count - 1) where lines[blank].allSatisfy(\.isWhitespace) {
-                    var cut = blank + 1
-                    while cut < lines.count - 1 && lines[cut].allSatisfy(\.isWhitespace) { cut += 1 }
-                    guard closedFenceBefore[cut] else { continue }
-                    result = (starts[cut], index + 1)
+                // cmark uses 1-based lines. Exclude the next block and the partial EOF line.
+                let limit = min(nextLine - 1, blankEnds.count)
+                if end < limit, let cut = blankEnds[end..<limit].last(where: { $0 != 0 }) {
+                    return (cut, index + 1)
                 }
             }
-            return result
+            return (0, 0)
         }
     }
 }

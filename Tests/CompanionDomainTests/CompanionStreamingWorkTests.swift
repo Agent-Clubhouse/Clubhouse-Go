@@ -126,6 +126,44 @@ import Testing
         }
     }
 
+    @Test func recordedBlankEndsUseUTF8OffsetsAndExcludeFencesAndIncompleteLines() {
+        let prefix = "É\n \t\n"
+        let complete = prefix + "~~~\n\n~~~\n\n"
+        let source = complete + "\t"
+        let split = CompanionMarkdown.splitUnsettledTail(source, recordBoundaries: true)
+        #expect(split.blankEnds == [0, prefix.utf8.count, 0, 0, 0, complete.utf8.count])
+        #expect(CompanionMarkdown.splitUnsettledTail(source).blankEnds.isEmpty)
+    }
+
+    @Test func aLongBlankRunLeavesOnlyTheFollowingBlockToParseOnAppend() throws {
+        let gap = String(repeating: " \t\n", count: 4_096)
+        let cache = CompanionStreamingRenderCache()
+        var message = CompanionMessage(id: "long-gap", role: .assistant, text: "Café.\n" + gap + "Ne", isStreaming: true)
+        let initial = cache.slices(messageID: message.id, text: message.text, streaming: true,
+                                   budget: 350, revision: message.streamRevision)
+        try assertMatchesOracle(initial, source: message.text, id: message.id, streaming: true)
+
+        message.appendStreamingText("xt.")
+        let counter = StreamWorkCounter()
+        let next = CompanionStreamWork.$record.withValue({ counter.record($0) }) {
+            cache.slices(messageID: message.id, text: message.text, streaming: true, budget: 350, revision: message.streamRevision)
+        }
+        try assertMatchesOracle(next, source: message.text, id: message.id, streaming: true)
+        #expect(counter.snapshot.parsed == "Next.".utf8.count)
+        #expect(counter.snapshot.fallbacks == 0)
+    }
+
+    @Test func blankLinesPreserveWhitespaceAtTheStartOfTheNextParagraph() throws {
+        // Swift treats these as whitespace, but cmark keeps them in the next paragraph.
+        for (i, space) in ["\u{0B}", "\u{0C}", "\u{85}", "\u{A0}", "\u{2003}", "\u{2028}", "\u{3000}"].enumerated() {
+            let id = "markdown-space-\(i)"
+            let start = "Before.\n\n \t\n\(space)\nNext"
+            try check(start, id: id, streaming: true)
+            try check(start + " **word**.", id: id, streaming: true)
+            try check(start + " **word**.", id: id, streaming: false)
+        }
+    }
+
     @Test func definitionMarkersAreRecognizedByBytesAcrossStreamUpdates() throws {
         for mark in ["\u{301}", "\u{FE0F}", "\u{200D}", ""] {
             let cache = CompanionStreamingRenderCache()
