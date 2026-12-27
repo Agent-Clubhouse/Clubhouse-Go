@@ -474,11 +474,45 @@ struct CompanionTerminalScreen: Sendable {
     /// Scrollback then the screen, with trailing blanks trimmed and the empty rows below the cursor dropped.
     /// The cursor cell is marked when it's visible.
     func renderedLines(showCursor: Bool = true) -> [[Run]] {
+        scrollback.map { Self.runs($0, cursor: nil) } + renderedGrid(showCursor: showCursor)
+    }
+
+    /// A text view redraws the grid as output arrives. Rows already in scrollback cannot change,
+    /// so keep their runs for as long as the screen keeps those rows.
+    struct Renderer: Sendable {
+        private var rows: [[Cell]] = []
+        private var history: [[Run]] = []
+        private(set) var droppedLines = 0
+
+        mutating func lines(for screen: CompanionTerminalScreen, showCursor: Bool = true) -> [[Run]] {
+            let gone = screen.droppedLines - droppedLines
+            droppedLines = screen.droppedLines
+            if !Self.sharesStorage(rows, screen.scrollback) {
+                history = screen.scrollback.enumerated().map { index, row in
+                    let old = index + gone
+                    if rows.indices.contains(old), Self.sharesStorage(rows[old], row) { return history[old] }
+                    return CompanionTerminalScreen.runs(row, cursor: nil)
+                }
+                rows = screen.scrollback
+            }
+            return history + screen.renderedGrid(showCursor: showCursor)
+        }
+
+        /// A replacement screen may have the same line numbers, and equal strings can have
+        /// different UTF-8. Compare the live buffers while both arrays own them. A copy just
+        /// costs a fresh render. No address survives either closure.
+        private static func sharesStorage<T>(_ a: [T], _ b: [T]) -> Bool {
+            guard a.count == b.count else { return false }
+            return a.withUnsafeBufferPointer { left in
+                b.withUnsafeBufferPointer { right in left.baseAddress == right.baseAddress }
+            }
+        }
+    }
+
+    private func renderedGrid(showCursor: Bool) -> [[Run]] {
         let lastScreenRow = max(cursorRow, grid.lastIndex { $0.contains { !$0.isBlank } } ?? 0)
-        let lines = scrollback + grid.prefix(lastScreenRow + 1)
-        let cursorLine = scrollback.count + cursorRow
-        return lines.enumerated().map { index, row in
-            let cursor = showCursor && cursorVisible && index == cursorLine ? cursorCol : nil
+        return grid.prefix(lastScreenRow + 1).enumerated().map { index, row in
+            let cursor = showCursor && cursorVisible && index == cursorRow ? cursorCol : nil
             return Self.runs(row, cursor: cursor)
         }
     }

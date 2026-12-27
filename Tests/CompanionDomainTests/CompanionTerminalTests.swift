@@ -1195,3 +1195,56 @@ func aRefusedInputIsRecognizedByCodeOrMessage(payload: String, isInputRefusal: B
     s.feed("\u{1B}[3J")
     #expect(s.droppedLines == 1_002)
 }
+
+@Test func terminalRendererReusesScrollbackAcrossPromptUpdatesAndScrolling() throws {
+    var renderer = CompanionTerminalScreen.Renderer()
+    var s = screen((0..<1_003).map { "line \($0)\r\n" }.joined(), rows: 4)
+    func draw(showCursor: Bool = true) -> [[CompanionTerminalScreen.Run]] {
+        let lines = renderer.lines(for: s, showCursor: showCursor)
+        #expect(lines == s.renderedLines(showCursor: showCursor))
+        #expect(renderer.droppedLines == s.droppedLines)
+        return lines
+    }
+    let original = draw()
+    #expect(s.scrollback.count == 1_000)
+    s.feed("\u{1B}[32mready")
+    let prompt = draw(showCursor: false)
+    s.feed("\r\none\r\ntwo\r\n")
+    let shifted = draw()
+    #expect(renderer.droppedLines == 3)
+    try #require(original.count > 3 && prompt.count > 3 && !shifted.isEmpty)
+    // The same nonempty line survives both updates. Equal text alone would also pass after rebuilding it.
+    let reused = original[3].withUnsafeBufferPointer { before in
+        prompt[3].withUnsafeBufferPointer { same in
+            shifted[0].withUnsafeBufferPointer { moved in
+                !before.isEmpty && before.baseAddress == same.baseAddress && same.baseAddress == moved.baseAddress
+            }
+        }
+    }
+    #expect(reused)
+    s.resize(cols: 8, rows: 2)
+    _ = draw()
+    s.feed("\u{1B}[?1049hother")
+    _ = draw()
+    s.feed("\u{1B}[?1049l\u{1B}c")
+    _ = draw()
+    s.feed("\u{1B}[3J")
+    #expect(draw().count == 1)
+}
+
+@Test func terminalRendererKeepsTheExactSpellingWhenHistoryIsReplaced() throws {
+    var renderer = CompanionTerminalScreen.Renderer()
+    var first = screen("start\r\n", rows: 2)
+    var second = first
+    first.feed("\u{E9}\r\nend\r\n")
+    second.feed("e\u{301}\r\nend\r\n")
+    #expect(first.scrollback == second.scrollback)
+    let a = renderer.lines(for: first)
+    let b = renderer.lines(for: second)
+    let before = try #require(a.dropFirst().first?.first?.text)
+    let after = try #require(b.dropFirst().first?.first?.text)
+    #expect(before.utf8.elementsEqual("\u{E9}".utf8))
+    #expect(after.utf8.elementsEqual("e\u{301}".utf8))
+    let replacement = screen("other\r\n\u{1B}[31mred\r\nend\r\n", rows: 2)
+    #expect(renderer.lines(for: replacement) == replacement.renderedLines())
+}
