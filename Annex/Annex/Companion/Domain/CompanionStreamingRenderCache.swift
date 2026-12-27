@@ -124,6 +124,11 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
                 referenceDependent = true
                 return full(text, streaming: nextStreaming)
             }
+            // cmark strips a BOM at the start of its input. At a suffix boundary that
+            // scalar belongs to the message, so let cmark see its original position.
+            if settledBytes > 0 && suffix.utf8.starts(with: "\u{FEFF}".utf8) {
+                return full(text, streaming: nextStreaming)
+            }
             let split = nextStreaming ? CompanionMarkdown.splitUnsettledTail(suffix) : (settled: suffix, tail: nil as String?)
             let markup = AnnexTelemetry.shared.measurePerformance(.markdownParse, textBytes: split.settled.utf8.count) {
                 CompanionMarkdown.markup(split.settled)
