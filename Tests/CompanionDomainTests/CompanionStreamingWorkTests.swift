@@ -313,6 +313,92 @@ import Testing
         }
     }
 
+    @Test func settledSlicesResumeWithTheirPartlyFilledContinuation() throws {
+        let cache = CompanionStreamingRenderCache()
+        let id = "resumed"
+        var message = CompanionMessage(id: id, role: .assistant, text: "", isStreaming: true)
+        var first: [CompanionMessageSlice] = []
+        for (i, delta) in [String(repeating: "a", count: 700) + "\n\n", "Short.", "\n\n",
+                           String(repeating: "b", count: 300), "\n\nTail.", ""].enumerated() {
+            message.appendStreamingText(delta)
+            if delta.isEmpty { message.isStreaming = false }
+            let slices = cache.slices(messageID: id, text: message.text, streaming: message.isStreaming,
+                                      budget: 350, revision: message.streamRevision)
+            try assertMatchesOracle(slices, source: message.text, id: id, streaming: message.isStreaming)
+            if i == 0 {
+                first = slices
+                try #require(first.count == 3)
+                #expect(first.last?.continuesBlock == true)
+            } else {
+                try #require(slices.count >= 3)
+                #expect(slices[2].continuesBlock && slices[2].blocks.count == 2)
+                #expect(first[2].isLast && first[2].blocks.count == 1)
+            }
+        }
+    }
+
+    @Test func aBudgetChangeOrLateDefinitionCanReplaceClosedSlices() throws {
+        let cache = CompanionStreamingRenderCache()
+        let id = "changed"
+        let source = "See [ref].\n\n" + String(repeating: "Next **paragraph**.\n\n", count: 22)
+        let original = cache.slices(messageID: id, text: source, streaming: true, budget: 350)
+        #expect(original.count > 2)
+        let wide = cache.slices(messageID: id, text: source, streaming: true, budget: 4_000)
+        #expect(wide.count == 1 && wide[0].blocks == original.flatMap(\.blocks))
+        _ = cache.slices(messageID: id, text: source, streaming: true, budget: 350)
+        _ = cache.document(messageID: id, text: source + "Later.\n\n", streaming: true)
+        for text in [source + "Later.\n\nSee [ref].", source + "Later.\n\nSee [ref].\n\n[ref]: /guide",
+                     "A shorter reply.\n\nEnd."] {
+            let actual = cache.slices(messageID: id, text: text, streaming: true, budget: 350)
+            try assertMatchesOracle(actual, source: text, id: id, streaming: true)
+        }
+    }
+
+    @Test func rebuiltSlicesKeepTheRequestedIDSpelling() {
+        let cache = CompanionStreamingRenderCache()
+        let text = String(repeating: "Block.\n\n", count: 23)
+        _ = cache.slices(messageID: "café", text: text, streaming: true, budget: 350)
+        let id = "cafe\u{301}"
+        let slices = cache.slices(messageID: id, text: text + "Last.", streaming: true, budget: 350)
+        #expect(slices.count > 2)
+        for (index, slice) in slices.enumerated() {
+            let expected = index == 0 ? id : "\(id)#\(index)"
+            #expect(slice.id.utf8.elementsEqual(expected.utf8))
+        }
+    }
+
+    @Test func thePreviousTailCanFillSeveralSlicesAndPartOfAContinuation() throws {
+        let long = CompanionMarkdownBlock.plain(String(repeating: "a", count: 700))
+        let short = CompanionMarkdownBlock.plain("Short")
+        let empty = CompanionMarkdownBlock.quote([])
+        let tail = [empty, short, short, short, short, short, short, short, short, short, short]
+        let first = CompanionMessageSlices.layout([long] + tail, messageID: "m", budget: 350,
+                                                 sharedCount: 0, previous: [], oldTail: [])
+        try #require(first.count == 4)
+        #expect(first[2].continuesBlock && first[2].blocks.count == 7)
+        let next = CompanionMessageSlices.layout([long, .rule], messageID: "m", budget: 350,
+                                                sharedCount: 1, previous: first, oldTail: tail[...])
+        #expect(next.count == 3 && next.last?.isLast == true)
+        #expect(next.last?.continuesBlock == true)
+        #expect(next.last?.blocks == [.plain(String(repeating: "a", count: 80)), .rule])
+        #expect(first.last?.blocks.count == 5)
+    }
+
+    @Test func removingAPreviouslyCutTailCannotLeavePiecesBehind() {
+        let prefix = Array(repeating: CompanionMarkdownBlock.rule, count: 6)
+        for old in [CompanionMarkdownBlock.plain(String(repeating: "x", count: 600)),
+                    .plain(String(repeating: " ", count: 600)),
+                    .quote(Array(repeating: .rule, count: 6))] {
+            let first = CompanionMessageSlices.layout(prefix + [old], messageID: "m", budget: 100,
+                                                     sharedCount: 0, previous: [], oldTail: [])
+            let next = CompanionMessageSlices.layout(prefix, messageID: "m", budget: 100,
+                                                    sharedCount: prefix.count, previous: first, oldTail: [old])
+            #expect(next.map { $0.blocks.count } == [2, 2, 2])
+            #expect(next.flatMap(\.blocks) == prefix)
+            #expect(next.last?.isLast == true)
+        }
+    }
+
     @Test func cacheKeepsOnePrefixPerIDWithByteAndEntryLimitsAndHonoursBudgetChanges() {
         let cache = CompanionStreamingRenderCache(maxBytes: 16_384, maxEntries: 2)
         for i in 1...30 {

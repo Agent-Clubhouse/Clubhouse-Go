@@ -23,18 +23,20 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
     var storage: (entries: Int, bytes: Int) { lock.withLock { (entries.count, retainedBytes) } }
 
     func document(messageID: String, text: String, streaming: Bool) -> CompanionMarkdownDocument {
-        access(messageID) { $0.render(text, streaming: streaming) }
+        access(messageID) { entry in
+            entry.render(text, streaming: streaming)
+            return entry.document
+        }
     }
 
     func slices(messageID: String, text: String, streaming: Bool, budget: Int, revision: CompanionStreamRevision? = nil) -> [CompanionMessageSlice] {
         access(messageID) { entry in
-            let document = entry.render(text, streaming: streaming, revision: revision)
+            let previous = entry.budget == budget ? entry.slices : []
+            let oldBlocks = entry.document.blocks
+            let shared = entry.render(text, streaming: streaming, revision: revision)
             if entry.budget != budget {
-                let groups = CompanionMessageSlices.split(document.blocks, budget: budget)
-                entry.slices = groups.enumerated().map { index, group in
-                    CompanionMessageSlice(id: index == 0 ? messageID : "\(messageID)#\(index)", index: index,
-                        isLast: index == groups.count - 1, continuesBlock: group.continuesBlock, blocks: group.blocks)
-                }
+                entry.slices = CompanionMessageSlices.layout(entry.document.blocks, messageID: messageID, budget: budget,
+                    sharedCount: shared, previous: previous, oldTail: oldBlocks.dropFirst(shared))
                 entry.budget = budget
             }
             return entry.slices
@@ -90,18 +92,21 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
         var cost: Int = 0
         var lastAccess: UInt64 = 0
 
-        mutating func render(_ text: String, streaming nextStreaming: Bool, revision nextRevision: CompanionStreamRevision? = nil) -> CompanionMarkdownDocument {
+        /// On a changed render, return how many original blocks the new document reused.
+        /// An exact hit keeps its slices. A full parse or replacement shares no blocks.
+        @discardableResult
+        mutating func render(_ text: String, streaming nextStreaming: Bool, revision nextRevision: CompanionStreamRevision? = nil) -> Int {
             defer { revision = nextRevision }
             let appending: Bool
             if let nextRevision {
                 // Only the message mutation site can advance this witness. Source replacements
                 // get a fresh generation, even if String equality considers their UTF-8 equal.
                 precondition(nextRevision.byteCount == text.utf8.count)
-                if revision == nextRevision && streaming == nextStreaming { return document }
+                if revision == nextRevision && streaming == nextStreaming { return 0 }
                 appending = revision?.isExtended(by: nextRevision) ?? false
             } else {
                 CompanionStreamWork.record?(.scannedBytes(source.utf8.count))
-                if streaming == nextStreaming && source.utf8.count == text.utf8.count && text.hasExactPrefix(source) { return document }
+                if streaming == nextStreaming && source.utf8.count == text.utf8.count && text.hasExactPrefix(source) { return 0 }
                 CompanionStreamWork.record?(.scannedBytes(source.utf8.count))
                 appending = text.hasExactPrefix(source)
             }
@@ -155,6 +160,7 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
                 conversionChildren = Array(context.children.dropFirst())
             } else { conversionChildren = children }
             let perChild = conversionChildren.map { CompanionMarkdown.blocks(from: $0, imagesAsPlaceholders: false) }
+            let shared = settled.count
             var blocks = settled + perChild.flatMap { $0 }
             if let tail = split.tail { blocks.append(.plain(tail)) }
             document = .init(blocks: blocks)
@@ -166,17 +172,17 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
                 }
             }
             source = text; streaming = nextStreaming; budget = nil; slices = []
-            return document
+            return shared
         }
 
-        private mutating func full(_ text: String, streaming nextStreaming: Bool) -> CompanionMarkdownDocument {
+        private mutating func full(_ text: String, streaming nextStreaming: Bool) -> Int {
             CompanionStreamWork.record?(.fallback)
             settled = []; settledBytes = 0
             document = AnnexTelemetry.shared.measurePerformance(.markdownParse, textBytes: text.utf8.count) {
                 CompanionMarkdown.parse(text, streaming: nextStreaming)
             }
             source = text; streaming = nextStreaming; budget = nil; slices = []
-            return document
+            return 0
         }
 
         /// Native UTF-8 storage gives direct suffix access without walking the settled

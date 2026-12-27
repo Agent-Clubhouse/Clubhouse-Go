@@ -36,12 +36,53 @@ nonisolated enum CompanionMessageSlices {
         var continuesBlock = false
     }
 
+    /// Resume from the slices of the previous document only when its changing tail
+    /// took exactly one piece per block. A cut can produce zero or several pieces,
+    /// so rebuild if we can't locate the boundary without cutting the old tail again.
+    static func layout(_ blocks: [CompanionMarkdownBlock], messageID: String, budget: Int, sharedCount: Int,
+                       previous: [CompanionMessageSlice], oldTail: ArraySlice<CompanionMarkdownBlock>) -> [CompanionMessageSlice] {
+        var closed = 0
+        var current = Group(blocks: [])
+        var start = 0
+        if sharedCount > 0, previous.count > 1,
+           previous[0].id.utf8.elementsEqual(messageID.utf8),
+           oldTail.allSatisfy({ weight($0) <= budget }) {
+            var toRemove = oldTail.count
+            for index in previous.indices.reversed() {
+                let slice = previous[index]
+                if toRemove < slice.blocks.count {
+                    // Reopen the last settled group. It may start inside a cut
+                    // block, and it may still have room for part of the new tail.
+                    closed = index
+                    current = Group(blocks: Array(slice.blocks.dropLast(toRemove)), continuesBlock: slice.continuesBlock)
+                    start = sharedCount
+                    break
+                }
+                toRemove -= slice.blocks.count
+            }
+        }
+        let groups = split(blocks[start...], budget: budget, startingWith: current)
+        var result: [CompanionMessageSlice] = []
+        result.reserveCapacity(closed + groups.count)
+        result.append(contentsOf: previous.prefix(closed))
+        for (offset, group) in groups.enumerated() {
+            let index = result.count
+            result.append(.init(id: index == 0 ? messageID : "\(messageID)#\(index)", index: index,
+                                isLast: offset == groups.count - 1, continuesBlock: group.continuesBlock, blocks: group.blocks))
+        }
+        return result
+    }
+
     /// Packs blocks in order into groups of at most `budget` weight. A block heavier than the budget is cut into
     /// pieces first; a block that can't be cut (code, a table, a heading) gets a group to itself.
     static func split(_ blocks: [CompanionMarkdownBlock], budget: Int) -> [Group] {
+        split(blocks[...], budget: budget, startingWith: Group(blocks: []))
+    }
+
+    private static func split(_ blocks: ArraySlice<CompanionMarkdownBlock>, budget: Int, startingWith first: Group) -> [Group] {
         var groups: [Group] = []
-        var current = Group(blocks: [])
-        var weight = 0
+        var current = first
+        var weight = first.blocks.reduce(0) { $0 + self.weight($1) }
         func flush() {
             if !current.blocks.isEmpty { groups.append(current) }
             current = Group(blocks: [])
