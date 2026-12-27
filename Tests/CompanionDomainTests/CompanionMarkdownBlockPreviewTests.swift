@@ -80,6 +80,25 @@ import Testing
         #expect(CompanionMarkdownZoom.clamped(.nan) == 1)
     }
 
+    @Test func codeHeightAndPreviewKeepTheSameBlankLinesAndLineEndings() {
+        let limit = CompanionMarkdownInlineLimit.codeLines
+        let lines = ["", "é", "e\u{301}", "👩🏽‍💻", "\r", "x\r\ny", "\u{2028}", "end"]
+        let repeated = (0..<40).map { lines[$0 % lines.count] }
+        var inputs = ["", "\n", String(repeating: "\n", count: limit), String(repeating: "x\r\n", count: 100)]
+        for count in [limit - 1, limit, limit + 1, 40] {
+            inputs.append(String(repeating: "é\n", count: count - 1) + "👩🏽‍💻")
+            let prefix = repeated.prefix(count).joined(separator: "\n")
+            inputs += [prefix, prefix + "\n", prefix + "\n\u{301}", prefix + "\r\nend"]
+        }
+        for input in inputs {
+            let expected = input.split(separator: "\n", omittingEmptySubsequences: false)
+            let preview = CompanionMarkdownInlineLimit.code(input)
+            #expect(preview.shown.utf8.elementsEqual(expected.prefix(limit).joined(separator: "\n").utf8))
+            #expect(preview.hiddenLines == max(0, expected.count - limit))
+            #expect(CompanionMarkdownInlineLimit.codeLinesForLayout(input) == min(expected.count, limit + 1))
+        }
+    }
+
     @Test func longCodeShowsItsFirstLinesInline() {
         let code = (1...40).map { "line \($0)" }.joined(separator: "\n")
         let (shown, hidden) = CompanionMarkdownInlineLimit.code(code)

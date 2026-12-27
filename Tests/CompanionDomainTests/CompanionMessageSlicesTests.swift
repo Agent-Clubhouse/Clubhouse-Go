@@ -101,6 +101,21 @@ import Testing
         #expect(expectedStart == 81)
     }
 
+    @Test func unevenListPiecesKeepTheirNumberingAndContinuationBetweenParagraphs() {
+        let items = [10, 10, 20, 150, 40, 15, 5].map { count in
+            CompanionMarkdownList.Item(checkbox: nil, blocks: [.paragraph(AttributedString(String(repeating: "x", count: count)))])
+        }
+        let list = CompanionMarkdownBlock.list(.init(start: 42, items: items))
+        let groups = CompanionMessageSlices.split([.paragraph("Intro"), list, .paragraph("End")], budget: 100)
+        let pieces = groups.flatMap(\.blocks).compactMap { block -> CompanionMarkdownList? in
+            if case .list(let piece) = block { return piece }
+            return nil
+        }
+        #expect(pieces.map(\.start) == [42, 44, 45, 46, 47])
+        #expect(pieces.flatMap(\.items) == items)
+        #expect(groups.map(\.continuesBlock) == [false, false, true, true, true, true, false])
+    }
+
     @Test func aLongBulletListStaysBulleted() {
         let source = (1...80).map { _ in "- " + (1...20).map { word in "item\(word)" }.joined(separator: " ") }.joined(separator: "\n")
         let pieces = CompanionMessageSlices.cut(CompanionMarkdown.parse(source).blocks[0], budget: 1_200)

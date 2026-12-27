@@ -89,13 +89,39 @@ struct CompanionMarkdownTableGeometry: Equatable, Sendable {
 /// screen; the conversation's lazy stack could stall re-estimating rows that tall (#180).
 enum CompanionMarkdownInlineLimit {
     static let tableRows = 8
-    static let codeLines = 15
+    nonisolated static let codeLines = 15
+
+    // Swift treats CRLF as one Character, so split(separator: "\n") ignores it.
+    // Every other LF is a safe slice boundary and starts a line, even at EOF.
+    private nonisolated static func scanCode(_ source: String, countHidden: Bool) -> (lines: Int, shownEnd: String.Index?) {
+        var lines = 1
+        var shownEnd: String.Index?
+        var previous: UInt8 = 0
+        let bytes = source.utf8
+        for index in bytes.indices {
+            let byte = bytes[index]
+            if byte == UInt8(ascii: "\n"), previous != UInt8(ascii: "\r") {
+                lines += 1
+                if lines == codeLines + 1 {
+                    shownEnd = index
+                    if !countHidden { break }
+                }
+            }
+            previous = byte
+        }
+        return (lines, shownEnd)
+    }
+
+    /// Count at most one extra row for the "Show all" control.
+    nonisolated static func codeLinesForLayout(_ source: String) -> Int {
+        scanCode(source, countHidden: false).lines
+    }
 
     /// The first `codeLines` lines, and how many more there are.
     static func code(_ code: String) -> (shown: String, hiddenLines: Int) {
-        let lines = code.split(separator: "\n", omittingEmptySubsequences: false)
-        guard lines.count > codeLines else { return (code, 0) }
-        return (lines.prefix(codeLines).joined(separator: "\n"), lines.count - codeLines)
+        let result = scanCode(code, countHidden: true)
+        guard let end = result.shownEnd else { return (code, 0) }
+        return (String(code[..<end]), result.lines - codeLines)
     }
 
     /// How many of the table's rows show inline.

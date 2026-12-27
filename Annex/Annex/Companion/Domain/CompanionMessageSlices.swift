@@ -47,14 +47,20 @@ nonisolated enum CompanionMessageSlices {
             current = Group(blocks: [])
             weight = 0
         }
+        func append(_ piece: CompanionMarkdownBlock, weight pieceWeight: Int, continues: Bool) {
+            if weight > 0 && weight + pieceWeight > budget { flush() }
+            if current.blocks.isEmpty { current.continuesBlock = continues }
+            current.blocks.append(piece)
+            weight += pieceWeight
+        }
         for block in blocks {
-            let pieces = self.weight(block) > budget ? cut(block, budget: budget) : [block]
-            for (index, piece) in pieces.enumerated() {
-                let pieceWeight = self.weight(piece)
-                if weight > 0 && weight + pieceWeight > budget { flush() }
-                if current.blocks.isEmpty && index > 0 { current.continuesBlock = true }
-                current.blocks.append(piece)
-                weight += pieceWeight
+            let blockWeight = self.weight(block)
+            if blockWeight <= budget {
+                append(block, weight: blockWeight, continues: false)
+            } else {
+                for (index, piece) in cut(block, budget: budget).enumerated() {
+                    append(piece, weight: self.weight(piece), continues: index > 0)
+                }
             }
         }
         flush()
@@ -72,7 +78,7 @@ nonisolated enum CompanionMessageSlices {
         case .quote(let blocks): blocks.reduce(0) { $0 + weight($1) }
         // Inline, long code and tables show their start, then Show all (#180); table rows often wrap to two lines.
         case .code(_, let code):
-            overhead * 2 + lineWeight * min(code.split(separator: "\n", omittingEmptySubsequences: false).count, CompanionMarkdownInlineLimit.codeLines + 1)
+            overhead * 2 + lineWeight * CompanionMarkdownInlineLimit.codeLinesForLayout(code)
         case .table(let table): overhead * 2 + lineWeight * 2 * min(table.rows.count + 1, CompanionMarkdownInlineLimit.tableRows + 1)
         }
     }
@@ -92,12 +98,7 @@ nonisolated enum CompanionMessageSlices {
         case .plain(let text):
             return cut(AttributedString(text), budget: budget - overhead).map { .plain(String($0.characters)) }
         case .list(let list):
-            return chunks(list.items, budget: budget, weight: itemWeight).reduce(into: []) { pieces, items in
-                let start = list.start.map { $0 + pieces.reduce(0) { count, piece in
-                    if case .list(let list) = piece { count + list.items.count } else { count }
-                } }
-                pieces.append(.list(.init(start: start, items: items)))
-            }
+            return cut(list, budget: budget)
         case .quote(let blocks):
             return split(blocks, budget: budget).map { .quote($0.blocks) }
         case .heading, .rule, .code, .table:
@@ -105,19 +106,24 @@ nonisolated enum CompanionMessageSlices {
         }
     }
 
-    /// Splits `items` in order into runs of at most `budget` weight; an item heavier than that has a run to itself.
-    private static func chunks<T>(_ items: [T], budget: Int, weight: (T) -> Int) -> [[T]] {
-        var runs: [[T]] = []
-        var run: [T] = []
-        var total = 0
-        for item in items {
-            let itemWeight = weight(item)
-            if !run.isEmpty && total + itemWeight > budget { runs.append(run); run = []; total = 0 }
-            run.append(item)
-            total += itemWeight
+    /// Start each numbered piece at its offset in the original list.
+    private static func cut(_ list: CompanionMarkdownList, budget: Int) -> [CompanionMarkdownBlock] {
+        var pieces: [CompanionMarkdownBlock] = []
+        var first = 0, total = 0
+        func flush(until end: Int) {
+            guard first < end else { return }
+            let start = list.start.map { $0 + first }
+            pieces.append(.list(.init(start: start, items: Array(list.items[first..<end]))))
+            first = end
+            total = 0
         }
-        if !run.isEmpty { runs.append(run) }
-        return runs
+        for (index, item) in list.items.enumerated() {
+            let weight = itemWeight(item)
+            if total + weight > budget { flush(until: index) }
+            total += weight
+        }
+        flush(until: list.items.count)
+        return pieces
     }
 
     /// Cuts text into pieces of at most `budget` characters, preferring a line break, then the end of a sentence,
