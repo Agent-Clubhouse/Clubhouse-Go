@@ -114,7 +114,7 @@ import Testing
             let id = "split-inline"
             var text = "An introduction.\n\n"
             for index in 0..<32 {
-                for chunk in ["See [the café", " guide](docs/guide-\(index).md).\n\n", "Next **step**.\n\n"] {
+                for chunk in ["See [the café", " guide](docs/guide-\(index).md).\n\n", "Inspect array[0] at **step** \(index).\n\n"] {
                     text += chunk
                     try check(text, id: id, streaming: true, counter: counter)
                 }
@@ -123,6 +123,20 @@ import Testing
             let work = counter.snapshot
             #expect(work.parsed > 0 && work.parsed <= 3 * text.utf8.count)
             #expect(work.fallbacks == 0)
+        }
+    }
+
+    @Test func definitionMarkersAreRecognizedByBytesAcrossStreamUpdates() throws {
+        for mark in ["\u{301}", "\u{FE0F}", "\u{200D}", ""] {
+            let cache = CompanionStreamingRenderCache()
+            var message = CompanionMessage(id: "reference", role: .assistant, text: "", isStreaming: true)
+            for delta in ["[ref]:\(mark)x\n\nUse [ref].\n\n", "Again [ref].", ""] {
+                if delta.isEmpty { message.isStreaming = false }
+                else { message.appendStreamingText(delta) }
+                let actual = cache.slices(messageID: message.id, text: message.text, streaming: message.isStreaming,
+                                          budget: 350, revision: message.streamRevision)
+                try assertMatchesOracle(actual, source: message.text, id: message.id, streaming: message.isStreaming)
+            }
         }
     }
 
