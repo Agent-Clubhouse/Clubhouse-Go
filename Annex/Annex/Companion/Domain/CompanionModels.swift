@@ -1014,8 +1014,8 @@ struct CompanionConversation: Equatable, Sendable {
     private mutating func rebuildMessageIndices() {
         messageIndices = [:]
         toolIndices = [:]
-        for (index, item) in items.enumerated() {
-            switch item {
+        for index in items.indices {
+            switch items[index] {
             case .message(let message):
                 CompanionStreamWork.record?(.messageIDComparison)
                 let first = messageIndices[message.id]?.first ?? index
@@ -1029,9 +1029,13 @@ struct CompanionConversation: Equatable, Sendable {
         }
     }
 
+    // The row projection and direct lookups must agree on the last matching source item.
+    func lastMessageIndex(withID id: String) -> Int? { messageIndices[id]?.last }
+    func lastToolIndex(withID id: String) -> Int? { toolIndices[id]?.last }
+
     /// The latest tool with this id, without scanning unrelated history (Refs #1241).
     func tool(withID id: String) -> CompanionTool? {
-        guard let index = toolIndices[id]?.last, case .tool(let tool) = items[index] else { return nil }
+        guard let index = lastToolIndex(withID: id), case .tool(let tool) = items[index] else { return nil }
         return tool
     }
 
@@ -1055,12 +1059,12 @@ struct CompanionConversation: Equatable, Sendable {
     }
     /// The role of the message `upsertAssistant` would replace.
     func lastRole(ofMessage id: String) -> CompanionMessage.Role? {
-        guard let index = messageIndices[id]?.last, case .message(let message) = items[index] else { return nil }
+        guard let index = lastMessageIndex(withID: id), case .message(let message) = items[index] else { return nil }
         return message.role
     }
     /// The latest message with this id and its index, without reading unrelated history (Refs #1252).
     func lastMessageEntry(withID id: String) -> (index: Int, message: CompanionMessage)? {
-        guard let index = messageIndices[id]?.last, case .message(let message) = items[index] else { return nil }
+        guard let index = lastMessageIndex(withID: id), case .message(let message) = items[index] else { return nil }
         return (index, message)
     }
 
