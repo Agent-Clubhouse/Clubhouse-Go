@@ -23,21 +23,18 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
     var storage: (entries: Int, bytes: Int) { lock.withLock { (entries.count, retainedBytes) } }
 
     func document(messageID: String, text: String, streaming: Bool) -> CompanionMarkdownDocument {
-        access(messageID) { $0.render(text, streaming: streaming) }
+        access(messageID) { entry in
+            // A document-only finish has no final slice render to release the open group.
+            if !streaming && entry.streaming == true { entry.layout = .init() }
+            return entry.render(text, streaming: streaming)
+        }
     }
 
     func slices(messageID: String, text: String, streaming: Bool, budget: Int, revision: CompanionStreamRevision? = nil) -> [CompanionMessageSlice] {
         access(messageID) { entry in
             let document = entry.render(text, streaming: streaming, revision: revision)
-            if entry.budget != budget {
-                let groups = CompanionMessageSlices.split(document.blocks, budget: budget)
-                entry.slices = groups.enumerated().map { index, group in
-                    CompanionMessageSlice(id: index == 0 ? messageID : "\(messageID)#\(index)", index: index,
-                        isLast: index == groups.count - 1, continuesBlock: group.continuesBlock, blocks: group.blocks)
-                }
-                entry.budget = budget
-            }
-            return entry.slices
+            return entry.layout.render(document.blocks, settledCount: entry.settled.count, streaming: streaming,
+                                       messageID: messageID, budget: budget)
         }
     }
 
@@ -51,7 +48,7 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
             // The multiplier charges source plus rendered strings/attributes and slice copies;
             // explicit per-block overhead also bounds a source containing many tiny blocks.
             entry.cost = (id.utf8.count + entry.source.utf8.count) * 16
-                + (entry.document.blocks.count + entry.settled.count + entry.slices.count) * 128
+                + (entry.document.blocks.count + entry.settled.count + entry.layout.storageCount) * 128
             guard entry.cost <= maxBytes, maxEntries > 0 else { return result }
             while entries.count >= maxEntries || retainedBytes > maxBytes - entry.cost {
                 // A settled transcript walk must not displace the live parse frontier.
@@ -84,8 +81,7 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
         var settled: [CompanionMarkdownBlock] = []
         var settledBytes: Int = 0
         var document: CompanionMarkdownDocument = .init(blocks: [])
-        var budget: Int?
-        var slices: [CompanionMessageSlice] = []
+        var layout = CompanionMessageSlices.Layout()
         var referenceDependent: Bool = false
         var cost: Int = 0
         var lastAccess: UInt64 = 0
@@ -107,6 +103,7 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
             }
             if !appending {
                 settled = []; settledBytes = 0; referenceDependent = false
+                layout = .init()
             }
             // Reference definitions can alter ANY earlier inline; never reuse a prefix then.
             // CR/CRLF source positions and an unbounded compound tail also use the legacy parser.
@@ -165,7 +162,8 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
                     settledBytes += boundary.bytes
                 }
             }
-            source = text; streaming = nextStreaming; budget = nil; slices = []
+            source = text; streaming = nextStreaming
+            layout.discardTail()
             return document
         }
 
@@ -175,7 +173,8 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
             document = AnnexTelemetry.shared.measurePerformance(.markdownParse, textBytes: text.utf8.count) {
                 CompanionMarkdown.parse(text, streaming: nextStreaming)
             }
-            source = text; streaming = nextStreaming; budget = nil; slices = []
+            source = text; streaming = nextStreaming
+            layout = .init()
             return document
         }
 
