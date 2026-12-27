@@ -14,6 +14,13 @@ private func linkScreen(_ text: String, cols: Int, rows: Int = 24) -> CompanionT
     return screen
 }
 
+extension CompanionTerminalScreen {
+    /// Transcript fixtures compare lines in display order.
+    var logicalTextLines: [String] {
+        logicalLinesNewestFirst().map { $0.map(\.text).joined() }.reversed()
+    }
+}
+
 @Test func syntheticLoginURLIsLongEnoughToWrapSeveralRows() {
     #expect(syntheticURL.count > 200 && syntheticURL.count / 40 >= 5)
 }
@@ -72,6 +79,47 @@ func aWrappedURLIsExactWhenItsHeadHasScrolledIntoScrollback(cols: Int) {
     #expect(screen.links(limit: 1).map(\.text) == ["https://a.example.test/1"])
 }
 
+@Test func aTerminalLinkLimitCountsDistinctAddressesFromTheEnd() {
+    let addresses = (0..<12).map { "https://example.test/\($0)" }
+    let screen = linkScreen((addresses + [addresses[7], addresses[7]]).joined(separator: "\r\n"), cols: 15, rows: 3)
+    let newest = [addresses[7]] + addresses.reversed().filter { $0 != addresses[7] }
+    #expect(screen.links().map(\.text) == Array(newest.prefix(8)))
+    #expect(screen.links(limit: 2).map(\.text) == Array(newest.prefix(2)))
+    #expect(screen.links(limit: 0).map(\.text) == newest)
+    #expect(screen.links(limit: -1).map(\.text) == newest)
+}
+
+@Test func repeatedTerminalTextStillContributesDistinctHyperlinks() {
+    let displayed = "https://shown.example.test/path"
+    let a = "https://target.example.test/first"
+    let b = "https://target.example.test/second"
+    func linked(_ label: String, to target: String) -> String {
+        "\u{1B}]8;;\(target)\u{7}\(label)\u{1B}]8;;\u{7}"
+    }
+    // Each row has a target at the same offset as a visible URL. The newest row wins.
+    let repeated = linkScreen(linked(displayed, to: a) + "\r\n" + linked(displayed, to: b), cols: 9, rows: 3)
+    #expect(repeated.links().map(\.text) == [b, displayed, a])
+    #expect(repeated.links(limit: 1).map(\.text) == [b])
+
+    // The same target is ranked at its first cell on the line, even if drawn again later.
+    let line = linked("one", to: a) + " " + displayed + " " + linked("two", to: a)
+    #expect(linkScreen(line, cols: 20).links().map(\.text) == [displayed, a])
+}
+
+@Test func aTerminalURLMarkerMayStraddleEitherWrap() {
+    let url = "https://a.test/log"
+    for columns in [6, 7] {
+        #expect(linkScreen(url, cols: columns, rows: 1).links().map(\.text) == [url])
+    }
+}
+
+@Test func terminalLinksPreserveDistinctURLSpellings() {
+    let composed = "https://example.test/\u{e9}"
+    let decomposed = "https://example.test/e\u{301}"
+    let screen = linkScreen(composed + "\r\n" + decomposed, cols: 40)
+    #expect(screen.links().map { Array($0.text.utf8) } == [Array(decomposed.utf8), Array(composed.utf8)])
+}
+
 @Test func punctuationAndFramesAroundAnAddressAreNotPartOfIt() {
     let screen = linkScreen("(see https://a.example.test/x_(y).) and \"https://b.example.test/q?a=1\", then \u{2502} https://c.example.test/z \u{2502}", cols: 120)
     #expect(Set(screen.links().map(\.text)) == ["https://a.example.test/x_(y)", "https://b.example.test/q?a=1", "https://c.example.test/z"])
@@ -124,9 +172,9 @@ func aWrappedURLIsExactWhenItsHeadHasScrolledIntoScrollback(cols: Int) {
     #expect(linkScreen("\u{1B}]8;;https://a.example.test/x with space\u{07}a\u{1B}]8;;\u{07}", cols: 40).links().isEmpty)
 }
 
-@Test func textAfterTheHyperlinkEndsIsNotLinked() {
+@Test func textAfterTheHyperlinkEndsIsNotLinked() throws {
     let screen = linkScreen("\u{1B}]8;;https://a.example.test/x\u{07}in\u{1B}]8;;\u{07}out", cols: 40)
-    let cells = screen.logicalLines()[0]
+    let cells = try #require(screen.logicalLinesNewestFirst().reversed().first)
     #expect(cells.prefix(2).allSatisfy { $0.link != 0 } && cells.dropFirst(2).allSatisfy { $0.link == 0 })
 }
 
@@ -138,17 +186,24 @@ func aWrappedURLIsExactWhenItsHeadHasScrolledIntoScrollback(cols: Int) {
 
 // MARK: Wrapped rows
 
+@Test func readingLogicalLinesBackwardsTrimsEachScreenSeparately() {
+    var screen = linkScreen("main\r\n\r\nend\r\n", cols: 10, rows: 6)
+    screen.feed("\u{1B}[?1049h\u{1B}[Halt\r\n\r\ntail\r\n")
+    let lines = screen.logicalLinesNewestFirst().map { $0.map(\.text).joined() }
+    #expect(lines == ["tail", "", "alt", "end", "", "main"])
+}
+
 @Test func wrappedRowsAreMarkedWhereAutowrapMovesOn() {
     let screen = linkScreen("abcdef", cols: 4, rows: 3)
     #expect(screen.grid[0].last?.wrapsToNextRow == true)
     #expect(screen.grid[1].last?.wrapsToNextRow == false)
-    #expect(screen.logicalLines().map { $0.map(\.text).joined() } == ["abcdef"])
+    #expect(screen.logicalTextLines == ["abcdef"])
 }
 
 @Test func aNewlineAfterAFullRowDoesNotMarkItWrapped() {
     let screen = linkScreen("abcd\r\nef", cols: 4, rows: 3)
     #expect(screen.grid[0].last?.wrapsToNextRow == false)
-    #expect(screen.logicalLines().map { $0.map(\.text).joined() } == ["abcd", "ef"])
+    #expect(screen.logicalTextLines == ["abcd", "ef"])
 }
 
 @Test func erasingTheEndOfAWrappedRowUnmarksIt() {
@@ -169,7 +224,7 @@ func aWrappedURLIsExactWhenItsHeadHasScrolledIntoScrollback(cols: Int) {
     var screen = linkScreen("https://x.example.test/abcdefghijk\r\nNEXT", cols: 30, rows: 6)
     #expect(screen.links().map(\.text) == ["https://x.example.test/abcdefghijk"])
     screen.feed("\u{1B}[2;1H\u{1B}[1M")
-    #expect(screen.logicalLines().map { $0.map(\.text).joined() } == ["https://x.example.test/abcdefg", "NEXT"], "The deleted row's line ended where it did")
+    #expect(screen.logicalTextLines == ["https://x.example.test/abcdefg", "NEXT"], "The deleted row's line ended where it did")
     #expect(screen.links().map(\.text) == ["https://x.example.test/abcdefg"], "Not https://x.example.test/abcdefgNEXT")
 }
 
@@ -179,7 +234,7 @@ func aWrappedURLIsExactWhenItsHeadHasScrolledIntoScrollback(cols: Int) {
     var screen = linkScreen("\u{1B}[1;5r\u{1B}[4;1Hhttps://x.example.test/abcdefghijk\u{1B}[6;1HFOOTER", cols: 30, rows: 6)
     #expect(screen.links().map(\.text) == ["https://x.example.test/abcdefghijk"])
     screen.feed("\u{1B}[1;1H\u{1B}[1L")
-    #expect(screen.logicalLines().last.map { $0.map(\.text).joined() } == "FOOTER")
+    #expect(screen.logicalTextLines.last == "FOOTER")
     #expect(screen.links().map(\.text) == ["https://x.example.test/abcdefg"], "Not https://x.example.test/abcdefgFOOTER")
 }
 
