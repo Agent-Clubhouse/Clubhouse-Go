@@ -17,8 +17,16 @@ nonisolated enum CompanionHTMLPreviewPolicy {
     }
     /// The preview never loads remote content; people leave the sandbox for the browser instead. Nothing can turn it on.
     static let csp = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts"
+    /// With siblings, passive content may also come from this page's own throwaway origin, which the app answers itself.
+    /// Scripts, frames and connections stay as closed as without.
+    static func csp(siblings origin: CompanionHTMLSiblingOrigin?) -> String {
+        guard let origin else { return csp }
+        return csp.components(separatedBy: "; ").map { directive in
+            ["style-src ", "img-src ", "font-src ", "media-src "].contains(where: directive.hasPrefix) ? directive + " " + origin.value : directive
+        }.joined(separator: "; ")
+    }
     /// These are ordinary content rules, not a claim of OS-level denial for WebRTC.
-    static func rules(documentURL: URL) throws -> String {
+    static func rules(documentURL: URL, siblings origin: CompanionHTMLSiblingOrigin? = nil) throws -> String {
         var rules: [[String: Any]] = [["trigger": ["url-filter": ".*"], "action": ["type": "block"]]]
         func allow(_ pattern: String) { rules.append(["trigger": ["url-filter": pattern], "action": ["type": "ignore-previous-rules"]]) }
         allow("^" + NSRegularExpression.escapedPattern(for: documentURL.absoluteString) + "$")
@@ -27,8 +35,21 @@ nonisolated enum CompanionHTMLPreviewPolicy {
         for scheme in ["data", "blob"] {
             rules.append(["trigger": ["url-filter": "^" + scheme + ":", "resource-type": ["image", "font", "media"]], "action": ["type": "ignore-previous-rules"]])
         }
+        if let origin {
+            rules.append(["trigger": ["url-filter": "^" + NSRegularExpression.escapedPattern(for: origin.folderURL),
+                                      "resource-type": ["image", "media", "font", "style-sheet"]], "action": ["type": "ignore-previous-rules"]])
+        }
         return String(decoding: try JSONSerialization.data(withJSONObject: rules), as: UTF8.self)
     }
+    /// The page's CSP sandbox drops `target="_blank"` links before the app hears of them. On a person's own click, aim the
+    /// link at this page instead, where the app cancels it and may open the file itself. Runs in its own world, without a bridge.
+    static let retargetTappedLinks = #"""
+    addEventListener('click', event => {
+      if (!event.isTrusted) return;
+      const link = event.composedPath().find(node => node instanceof Element && node.matches('a[href], area[href]'));
+      if (link) link.setAttribute('target', '_self');
+    }, true);
+    """#
     /// Installed at document start in every frame, in the page world, with no app/IPC bridge.
     static let disableRealtime = #"""
     (() => {

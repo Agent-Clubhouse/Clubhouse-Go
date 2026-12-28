@@ -9,7 +9,14 @@ import WebKit
     var ownerID = UUID()
     var zoomResetToken: Int = 0
     var onZoomScaleChange: (@MainActor @Sendable (CGFloat) -> Void)? = nil
-    func makeCoordinator() -> Coordinator { Coordinator(ownerID: ownerID, stopped: stopped, onZoomScaleChange: onZoomScaleChange) }
+    /// Files beside the page, for a page opened from the desktop. Without it the page is a single document.
+    var siblings: Siblings? = nil
+    struct Siblings {
+        let source: CompanionHTMLSiblingSource
+        /// A link the person tapped, resolved to a real desktop path inside the page's folder. The page itself never navigates.
+        let open: @MainActor (Result<String, any Error>) -> Void
+    }
+    func makeCoordinator() -> Coordinator { Coordinator(ownerID: ownerID, stopped: stopped, onZoomScaleChange: onZoomScaleChange, siblings: siblings) }
     func makeUIView(context: Context) -> WKWebView { Self.makeWebView(coordinator: context.coordinator) }
     static func configureZoom(on scrollView: UIScrollView) {
         let minScale = CGFloat(CompanionHTMLZoom.minimumScale)
@@ -34,6 +41,10 @@ import WebKit
         configuration.ignoresViewportScaleLimits = scripts
         configuration.userContentController = WKUserContentController()
         configuration.userContentController.addUserScript(.init(source: CompanionHTMLPreviewPolicy.disableRealtime, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        if scripts, coordinator.openSibling != nil {
+            configuration.userContentController.addUserScript(.init(source: CompanionHTMLPreviewPolicy.retargetTappedLinks, injectionTime: .atDocumentStart,
+                                                                    forMainFrameOnly: true, in: .world(name: "clubhouse-html-links")))
+        }
         configuration.setURLSchemeHandler(documentHandler ?? coordinator.document, forURLScheme: CompanionHTMLPreviewPolicy.scheme)
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = coordinator; view.uiDelegate = coordinator
@@ -58,19 +69,33 @@ import WebKit
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) { coordinator.retire() }
 
     @MainActor final class Document: NSObject, WKURLSchemeHandler {
+        /// One sibling request WebKit is still waiting on.
+        private struct SiblingRequest {
+            let id = UUID()
+            let task: any WKURLSchemeTask
+        }
         var url: URL?
         var data: Data?
         var csp = ""
         var served = false
         var retiredRuleIdentifiers: [String] = []
+        var origin: CompanionHTMLSiblingOrigin?
+        let siblings: CompanionHTMLSiblingLoader?
+        private var requests: [ObjectIdentifier: SiblingRequest] = [:]
+        init(siblings: CompanionHTMLSiblingLoader? = nil) { self.siblings = siblings }
         // The configuration retains this scheme handler at least as long as its WKWebView.
         // Never isolated deinit: iOS 26.0 aborts releasing one inside a task-local scope (#1129).
         nonisolated deinit {
-            Task { @MainActor [retiredRuleIdentifiers] in
+            Task { @MainActor [retiredRuleIdentifiers, requests] in
                 for identifier in retiredRuleIdentifiers { WKContentRuleListStore.default().removeContentRuleList(forIdentifier: identifier) { _ in } }
+                withExtendedLifetime(requests) {}
             }
         }
         func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
+            if served, urlSchemeTask.request.url != url, let siblings, let origin, urlSchemeTask.request.httpMethod == "GET",
+               let requested = urlSchemeTask.request.url, let path = origin.relativePath(for: requested) {
+                serve(path, at: requested, from: siblings, to: urlSchemeTask); return
+            }
             guard !served, let url, urlSchemeTask.request.url == url, urlSchemeTask.request.httpMethod == "GET", let data,
                   let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: [
                     "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": csp, "Referrer-Policy": "no-referrer", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"
@@ -78,7 +103,38 @@ import WebKit
             served = true
             urlSchemeTask.didReceive(response); urlSchemeTask.didReceive(data); urlSchemeTask.didFinish()
         }
-        func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {}
+        func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {
+            guard let request = requests.removeValue(forKey: ObjectIdentifier(urlSchemeTask)) else { return }
+            siblings?.cancel(request.id)
+        }
+        private func serve(_ path: String, at url: URL, from siblings: CompanionHTMLSiblingLoader, to task: any WKURLSchemeTask) {
+            // WebKit raises an exception for any call on a task it has stopped, so only a request still listed here is
+            // ever answered, and it leaves the list first.
+            let key = ObjectIdentifier(task), request = SiblingRequest(task: task)
+            requests[key] = request
+            siblings.load(path, id: request.id) { [weak self] result in
+                guard let self, self.requests[key]?.id == request.id else { return }
+                self.requests[key] = nil
+                guard case .success(let asset) = result else { task.didFailWithError(URLError(.noPermissionsToReadFile)); return }
+                let answer = asset.response(range: task.request.value(forHTTPHeaderField: "Range"))
+                guard let response = HTTPURLResponse(url: url, statusCode: answer.status, httpVersion: "HTTP/1.1", headerFields: answer.headers) else {
+                    task.didFailWithError(URLError(.badServerResponse)); return
+                }
+                task.didReceive(response)
+                if !answer.body.isEmpty { task.didReceive(answer.body) }
+                task.didFinish()
+            }
+        }
+        /// Ends every unanswered sibling request, for a page that is being replaced or retired.
+        func endSiblingRequests() {
+            let ending = requests
+            requests = [:]
+            for request in ending.values {
+                siblings?.cancel(request.id)
+                request.task.didFailWithError(URLError(.cancelled))
+            }
+        }
+        var siblingRequestCount: Int { requests.count }
     }
 
     /// Owns no page, callback or view; a lingering retired WKWebView keeps unconditional native denial.
@@ -103,7 +159,7 @@ import WebKit
     }
 
     @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, UIScrollViewDelegate {
-        let document = Document()
+        let document: Document
         weak var webView: WKWebView?
         let stopped: @MainActor (String) -> Void
         var onZoomScaleChange: (@MainActor @Sendable (CGFloat) -> Void)?
@@ -133,12 +189,16 @@ import WebKit
         private static weak var active: Coordinator?
         private let ownerID: UUID
         private var admitted = false
+        private(set) var openSibling: (@MainActor (Result<String, any Error>) -> Void)?
+        private var siblingLink: Task<Void, Never>?
         init(ownerID: UUID = UUID(), stopped: @escaping @MainActor (String) -> Void,
              onZoomScaleChange: (@MainActor @Sendable (CGFloat) -> Void)? = nil,
+             siblings: Siblings? = nil,
              compileRules: @escaping RuleCompiler = { identifier, source in
                  try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: source)
              }) {
             self.ownerID = ownerID; self.stopped = stopped; self.onZoomScaleChange = onZoomScaleChange; self.compileRules = compileRules
+            document = Document(siblings: siblings.map { CompanionHTMLSiblingLoader($0.source) }); openSibling = siblings?.open
         }
         func resetZoom(animated: Bool) {
             guard !retired, let scrollView = webView?.scrollView else { return }
@@ -199,7 +259,9 @@ import WebKit
             // pending probe and original deadline across any number of setup generations.
             heartbeat?.cancel(); heartbeat = nil
             currentNavigation = nil
-            document.url = nil; document.data = nil; document.served = false
+            document.url = nil; document.data = nil; document.served = false; document.origin = nil
+            document.endSiblingRequests()
+            siblingLink?.cancel(); siblingLink = nil
             awaitingCommit = true
             armSetupWatchdog()
             // A reused view can still be executing its old document during isolation setup.
@@ -208,10 +270,11 @@ import WebKit
                 guard let self, let webView = self.webView else { return }
                 do {
                     let data = try CompanionHTMLPreviewPolicy.document(source)
-                    let url = URL(string: "\(CompanionHTMLPreviewPolicy.scheme)://\(UUID().uuidString)/document")!
+                    let origin = self.document.siblings.map { _ in CompanionHTMLSiblingOrigin() }
+                    let url = origin?.documentURL ?? URL(string: "\(CompanionHTMLPreviewPolicy.scheme)://\(UUID().uuidString)/document")!
                     let identifier = "companion-html-" + UUID().uuidString
                     self.ruleIdentifiers.append(identifier)
-                    let rules = try await self.compileRules(identifier, CompanionHTMLPreviewPolicy.rules(documentURL: url))
+                    let rules = try await self.compileRules(identifier, CompanionHTMLPreviewPolicy.rules(documentURL: url, siblings: origin))
                     guard !self.retired, self.generation == generation, let rules else {
                         WKContentRuleListStore.default().removeContentRuleList(forIdentifier: identifier) { _ in }
                         return
@@ -220,7 +283,7 @@ import WebKit
                     controller.add(rules) // Add the replacement deny policy before removing its predecessor.
                     for previous in self.appliedRules { controller.remove(previous) }
                     self.appliedRules = [rules]
-                    self.document.url = url; self.document.data = data; self.document.csp = CompanionHTMLPreviewPolicy.csp; self.document.served = false
+                    self.document.url = url; self.document.data = data; self.document.csp = CompanionHTMLPreviewPolicy.csp(siblings: origin); self.document.served = false; self.document.origin = origin
                     self.allowedInitial = url
                     self.currentNavigation = webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
                 } catch { guard !self.retired, self.generation == generation else { return }; self.stop("HTML isolation could not be configured. Source remains available.") }
@@ -296,9 +359,24 @@ import WebKit
                   navigationAction.request.url == initial, navigationAction.targetFrame?.isMainFrame == true else {
                 deniedNavigations += 1
                 if navigationAction.shouldPerformDownload { deniedDownloads += 1 }
+                openTappedSibling(navigationAction)
                 decisionHandler(.cancel); return
             }
             allowedInitial = nil; decisionHandler(.allow)
+        }
+        /// The navigation is already refused. A tapped link to a file beside the page may open in the app's own viewer instead.
+        private func openTappedSibling(_ action: WKNavigationAction) {
+            // A script's `link.click()` is `.linkActivated` too. WebKit reports a button only for a trusted click.
+            guard !retired, let openSibling, let siblings = document.siblings, action.navigationType == .linkActivated,
+                  !action.buttonNumber.isEmpty, action.sourceFrame.isMainFrame,
+                  let url = action.request.url, let path = document.origin?.relativePath(for: url) else { return }
+            siblingLink?.cancel()
+            siblingLink = Task { [weak self] in
+                let result: Result<String, any Error>
+                do { result = .success(try await siblings.file(path)) } catch { result = .failure(error) }
+                guard let self, !Task.isCancelled, !self.retired else { return }
+                openSibling(result)
+            }
         }
         func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
             decisionHandler(!retired && navigationResponse.isForMainFrame && navigationResponse.response.url == document.url && navigationResponse.canShowMIMEType ? .allow : .cancel)
@@ -332,7 +410,9 @@ import WebKit
             webView?.stopLoading()
             // UIKit may retain a transitioning/retired view. Its deny policy must outlive this owner.
             webView?.navigationDelegate = RetiredDelegate.shared; webView?.uiDelegate = RetiredDelegate.shared
-            document.data = nil; document.url = nil
+            document.data = nil; document.url = nil; document.origin = nil
+            document.endSiblingRequests(); document.siblings?.retire()
+            siblingLink?.cancel(); siblingLink = nil; openSibling = nil
             document.retiredRuleIdentifiers.append(contentsOf: ruleIdentifiers)
             ruleIdentifiers.removeAll(); appliedRules.removeAll(); current = nil
             // Leave content rules and the all-frame hardening installed until WKWebView deallocation.

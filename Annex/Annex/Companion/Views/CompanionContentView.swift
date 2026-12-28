@@ -1004,6 +1004,8 @@ private struct CompanionContentPage: View {
     let target: CompanionTarget
     let archiveLinkRules: CompanionFileLinkRules?
     var galleryPage: CompanionGalleryPage? = nil
+    /// Shared by an HTML page and the HTML pages opened from it, so each takes over from the last without a warning.
+    var htmlOwner: UUID? = nil
     private var currentScope: Bool {
         guard let request = galleryPage?.request else { return true }
         return request.relay?.isCurrent(request, store: store) == true
@@ -1041,6 +1043,9 @@ private struct CompanionContentPage: View {
     @State private var pendingSave: PendingSave?
     @State private var activeSheet: PreviewSheet?
     @State private var exportError: String?
+    /// A file beside this HTML page, opened from a link in it.
+    @State private var openSibling: String?
+    @State private var ownHTMLOwner = UUID()
 
     private enum PendingSave: Sendable {
         case artifact(CompanionArtifactExport)
@@ -1309,11 +1314,33 @@ private struct CompanionContentPage: View {
         .padding(.top, 8)
         .padding(.bottom, 12)
     }
+    /// The same desktop route and access checks as opening this page's own file.
+    private var htmlSiblings: CompanionHTMLSiblingSource? {
+        let document: String
+        switch source {
+        case .entry(let path): document = path
+        case .reference(let reference):
+            switch reference.markdownLineTarget?.reference ?? reference {
+            case .file(let path), .link(let path): document = path
+            case .image, .localImage: return nil
+            }
+        }
+        return .init(document: document, windows: store.fileLinkRules(for: target).windows,
+                     resolve: { [store, target] in try await store.resolveLink($0, target: target) },
+                     read: { [store, target] in try await store.linkContent($0, target: target, admit: $1) })
+    }
     @ViewBuilder private func textPreview(_ text: String, for content: CompanionContent) -> some View {
         if CompanionMarkdownFilePreview.isMarkdown(content) {
             CompanionMarkdownFileView(text: text, line: reference.markdownLineTarget?.line, truncated: content.truncated)
         } else if compactHTML {
-            CompanionHTMLFileView(content: content, origin: originLabel, onZoomScaleChange: { htmlZoomScale = $0 })
+            CompanionHTMLFileView(content: content, origin: originLabel, onZoomScaleChange: { htmlZoomScale = $0 },
+                                  siblings: htmlSiblings, owner: htmlOwner ?? ownHTMLOwner, openSibling: { openSibling = $0 },
+                                  covered: openSibling.map { ["html", "htm"].contains(($0 as NSString).pathExtension.lowercased()) } ?? false)
+                .navigationDestination(item: $openSibling) { path in
+                    CompanionContentPage(source: .entry(path), store: store, target: target, archiveLinkRules: archiveLinkRules,
+                                         htmlOwner: htmlOwner ?? ownHTMLOwner, loaded: { _ in }, close: close)
+                        .id(path)
+                }
         } else if CompanionSyntaxPreview.isSupportedFileName(content.name) {
             CompanionStructuredFileView(content: content)
         } else {
@@ -1550,7 +1577,7 @@ private struct CompanionContentPage: View {
         } message: { Text(photoSaveMessage) }
         .onDisappear {
             // Keep the source mounted while a system presentation covers this page.
-            guard pendingSave == nil, !savingToPhotos, activeSheet == nil else { return }
+            guard pendingSave == nil, !savingToPhotos, activeSheet == nil, openSibling == nil else { return }
             photoConfirmationTask?.cancel()
             photoConfirmationTask = nil
             // A cover (the player's own full screen, a system sheet) also fires onDisappear. Tearing media

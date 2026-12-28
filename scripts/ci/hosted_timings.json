@@ -43,6 +43,7 @@
   "CompanionHTMLMemoryTests": 10.8,
   "CompanionHTMLNetworkTests": 18.5,
   "CompanionHTMLSandboxTests": 29.7,
+  "CompanionHTMLSiblingTests": 9.0,
   "CompanionHTMLThumbnailLifecycleTests": 18.2,
   "CompanionHTMLThumbnailTests": 10.2,
   "CompanionHelperMessagePresentationTests": 0.0,

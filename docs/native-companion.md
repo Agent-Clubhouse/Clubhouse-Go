@@ -25,6 +25,13 @@ placeholders or literal source. Inline/nested images show labeled placeholders. 
 JSX components, directives, math and diagrams have no executable renderer. Source remains available for unsupported
 syntax. This policy is file-only; chat rendering and the pinned desktop contract/fixtures are unchanged.
 
+An HTML file opened from the desktop runs in an isolated page that can show passive files beside it: images, media, fonts
+and stylesheets, never scripts, pages or data. The page names a path under its own throwaway origin; the phone asks the
+desktop to resolve it (`/link`) and reads it (`/content`) only if the real path is inside the HTML file's real folder, so
+`..` and symlinks can't leave it. Those are two requests, so a file swapped on the desktop between them isn't caught.
+A tapped link to a file in that folder opens in the app's own viewer; the page never navigates, and a script can't open
+one. Current desktops send no bytes for font files. Chat card thumbnails load no other files.
+
 PDF, image and other binary previews hold at most 8 MiB of decoded bytes (`CompanionContent.maximumPreviewBytes`,
 12 MiB encoded on the wire). PDFKit opens the bytes in memory with no document URL, and only for content the desktop
 marks `pdf`, never because of a MIME type. A locked, empty or unreadable PDF shows why it can't open; the phone

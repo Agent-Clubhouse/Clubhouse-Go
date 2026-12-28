@@ -55,7 +55,22 @@ import UniformTypeIdentifiers
         data.append(Data(repeating: 128, count: 8000))
         return data
     }()
+    /// A saved page and the files beside it (`--companion-preview-html-siblings`).
+    static let siblingFolder = "/Users/river/clubhouse/report"
+    static let siblingPages = [
+        "report.html": """
+        <h1>Report</h1><p id="picture">Picture waiting</p><img src="shots/open.png" width="160" alt="" onload="document.getElementById('picture').textContent='Picture loaded'">
+        <p><a href="verification.txt">Read verification</a></p><p><a href="positions.json" download>Download positions</a></p>
+        <p><a target="_blank" href="shots/open.png">Original picture</a></p><p><a href="appendix.html">Appendix</a></p><p><a href="outside.txt">Outside</a></p>
+        """,
+        "appendix.html": "<h1>Appendix page</h1>"
+    ]
+    static let siblingTexts = ["verification.txt": "Synthetic verification", "positions.json": "{\"positions\":[1,2]}"]
     static var history: CompanionHistory {
+        if ProcessInfo.processInfo.arguments.contains("--companion-preview-html-siblings") {
+            return .init(items: [.message(.init(id: "html-siblings-acceptance", role: .assistant,
+                text: "Synthetic saved page: `\(siblingFolder)/report.html`."))], fileLinkRules: .init(anyPath: true))
+        }
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-gallery-attachments") {
             let images = (1...4).map { index in
                 CompanionMessageImage(id: "tile-\(index)", mimeType: "image/png", name: "Tile \(index).png",
@@ -116,6 +131,12 @@ import UniformTypeIdentifiers
     }
     /// The desktop's chat-link answers for the links above and the entries of the folders it lists.
     static func resolve(_ href: String) -> CompanionLinkTarget {
+        if href.hasPrefix(siblingFolder + "/") {
+            let name = String(href.dropFirst(siblingFolder.count + 1))
+            if name == "outside.txt" { return .file(path: homeText, name: "home.txt", kind: "text", size: nil) }
+            let kind = name == "shots/open.png" ? "image" : siblingPages[name] != nil || siblingTexts[name] != nil ? "text" : nil
+            return kind.map { .file(path: href, name: (name as NSString).lastPathComponent, kind: $0, size: nil) } ?? .missing
+        }
         switch href {
         case "zen.png", "blue.png", "arch.svg", "delta.png", "large.png", "broken.png", "gone.png":
             return .file(path: href, name: href, kind: "image", size: nil)
@@ -155,6 +176,10 @@ import UniformTypeIdentifiers
     }
     static func content(path: String) throws -> CompanionContent {
         let name = (path as NSString).lastPathComponent
+        if path.hasPrefix(siblingFolder + "/") {
+            if name == "open.png" { return .init(kind: "image", name: name, mimeType: "image/png", bytes: CompanionSampleImage.png(index: 1)) }
+            if let text = siblingPages[name] ?? siblingTexts[name] { return .init(kind: "text", name: name, size: text.utf8.count, text: text) }
+        }
         switch path {
         case "zen.png", "blue.png", "delta.png":
             return .init(kind: "image", name: name, mimeType: "image/png",
