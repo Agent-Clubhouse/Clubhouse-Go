@@ -5,12 +5,17 @@ import AnnexTestSupport
 @testable import CompanionDomain
 
 @MainActor private final class Spec10DecisionService: CompanionService {
-    var responses: [(approvalID: String, optionID: String)] = []
+    var responses: [(approvalID: String, optionID: String, reviewedDigest: String?)] = []
+    var fullEventValue: AnnexFullEvent?
     func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws {
-        responses.append((approvalID, optionID))
+        responses.append((approvalID, optionID, nil))
     }
     func respond(to approvalID: String, optionID: String, reviewedDigest: String?, target: CompanionTarget, clientCommandID: String) async throws {
-        responses.append((approvalID, optionID))
+        responses.append((approvalID, optionID, reviewedDigest))
+    }
+    func fullEvent(_ reference: CompanionEventReference, target: CompanionTarget) async throws -> AnnexFullEvent {
+        guard let fullEventValue else { throw CompanionServiceError.unavailable("No full event configured") }
+        return fullEventValue
     }
 }
 
@@ -122,6 +127,138 @@ import AnnexTestSupport
                 kind: .permission(agentID: "writer", sessionID: "sess-1", requestID: requestID, optionID: "allow_once", reviewedDigest: "not-a-digest")
             ).encoded()
         }
+    }
+
+    @Test func storeBlocksAllowingIncompleteReviewUntilExactFullEventIsAcknowledged() async throws {
+        let fixture = try BehaviorSpecFixtures.json(Self.fixtureName)
+        let review = try #require(BehaviorSpecFixtures.array(fixture["browserReview"])?.first)
+        let requestID = try #require(review["inputs"]?["requestId"]?.string)
+        let expression = try #require(review["inputs"]?["review"]?["expression"]?.string)
+        let digest = "sha256:" + String(repeating: "c", count: 64)
+
+        let service = Spec10DecisionService()
+        let store = CompanionStore(service: service)
+        defer { store.shutdown() }
+
+        let allow = CompanionApprovalOption(id: "allow_once", label: "Allow once", kind: .allowOnce)
+        let deny = CompanionApprovalOption(id: "reject_once", label: "Decline", kind: .rejectOnce)
+        let fullEventPayload: AnnexJSON = .object([
+            "agentId": .string(target.agentID),
+            "sessionId": .string("sess-1"),
+            "seq": .integer(7),
+            "type": .string("permission_request"),
+            "data": .object([
+                "requestId": .string(requestID),
+                "expression": .string(expression)
+            ])
+        ])
+        let truncatedEventPayload: AnnexJSON = .object([
+            "agentId": .string(target.agentID),
+            "sessionId": .string("sess-1"),
+            "seq": .integer(7),
+            "type": .string("permission_request"),
+            "truncated": .object(["fields": .array([.string("data.expression")])]),
+            "data": .object([
+                "requestId": .string(requestID),
+                "expression": .string(expression)
+            ])
+        ])
+        let reference = try #require(CompanionEventReference(event: truncatedEventPayload))
+        let incomplete = CompanionApproval(
+            id: requestID,
+            toolName: "browser_eval",
+            summary: "Run expression on page",
+            title: "Run expression",
+            resolution: .pending,
+            options: [allow, deny],
+            eventReference: reference,
+            requestedAt: Date(timeIntervalSince1970: 2_000)
+        )
+        let agent = CompanionAgent(id: target, name: "Writer", subtitle: "", status: .approval, capabilities: [.approve])
+        let host = CompanionHost(
+            id: target.hostID,
+            name: "Desk",
+            endpoint: "",
+            connection: .connected,
+            projects: [.init(id: target.projectID, name: "Project", agents: [agent])],
+            controlEpoch: "ep-10"
+        )
+        store.apply(.hosts([host]))
+        store.apply(.timeline(target, items: [.approval(incomplete)], sequence: 7, reset: true, sessionID: "sess-1"))
+
+        // Without full-event review, allowing is blocked by CompanionStore's incomplete-review gate.
+        #expect(incomplete.isIncomplete == true)
+        #expect(store.canApprove(incomplete, target: target) == false)
+        #expect(await store.respond(incomplete, option: allow, target: target) == .notSent(.reviewRequired))
+        #expect(service.responses.isEmpty)
+
+        // A mismatched event reference must not unlock approval.
+        let wrongEventPayload: AnnexJSON = .object([
+            "agentId": .string(target.agentID),
+            "sessionId": .string("sess-1"),
+            "seq": .integer(8),
+            "type": .string("permission_request"),
+            "truncated": .object(["fields": .array([.string("data.expression")])]),
+            "data": .object([
+                "requestId": .string(requestID),
+                "expression": .string(expression)
+            ])
+        ])
+        let wrongRef = try #require(CompanionEventReference(event: wrongEventPayload))
+        let fullData = try JSONEncoder().encode(AnnexJSON.object([
+            "version": .integer(1),
+            "agentId": .string(target.agentID),
+            "sessionId": .string("sess-1"),
+            "seq": .integer(7),
+            "digest": .string(digest),
+            "event": fullEventPayload
+        ]))
+        let full = try AnnexFullEvent(data: fullData, agentID: target.agentID, sessionID: "sess-1", sequence: 7)
+        service.fullEventValue = full
+        _ = try await store.fetchFullEvent(reference, target: target)
+        #expect(store.acknowledgeFullReview(full, reference: wrongRef, target: target) == false)
+        #expect(store.canApprove(incomplete, target: target) == false)
+
+        // Acknowledging the exact matching full event unlocks allow and passes its digest to the service.
+        #expect(store.acknowledgeFullReview(full, reference: reference, target: target) == true)
+        #expect(store.canApprove(incomplete, target: target) == true)
+        #expect(await store.respond(incomplete, option: allow, target: target) == .attempted)
+        #expect(service.responses.count == 1)
+        #expect(service.responses[0].approvalID == requestID)
+        #expect(service.responses[0].optionID == allow.id)
+        #expect(service.responses[0].reviewedDigest == digest)
+
+        // Denying a separate incomplete request remains allowed without a full review.
+        let denyRequestID = "\(requestID)-deny"
+        let denyTruncatedPayload: AnnexJSON = .object([
+            "agentId": .string(target.agentID),
+            "sessionId": .string("sess-1"),
+            "seq": .integer(8),
+            "type": .string("permission_request"),
+            "truncated": .object(["fields": .array([.string("data.expression")])]),
+            "data": .object([
+                "requestId": .string(denyRequestID),
+                "expression": .string(expression)
+            ])
+        ])
+        let denyRef = try #require(CompanionEventReference(event: denyTruncatedPayload))
+        let incompleteForDeny = CompanionApproval(
+            id: denyRequestID,
+            toolName: "browser_eval",
+            summary: "Run expression on page",
+            title: "Run expression",
+            resolution: .pending,
+            options: [allow, deny],
+            eventReference: denyRef,
+            requestedAt: Date(timeIntervalSince1970: 2_001)
+        )
+        store.apply(.timeline(target, items: [.approval(incompleteForDeny)], sequence: 8, reset: true, sessionID: "sess-1"))
+        #expect(store.canApprove(incompleteForDeny, target: target) == false)
+        #expect(await store.respond(incompleteForDeny, option: deny, target: target) == .attempted)
+        try #require(service.responses.count == 2)
+        #expect(service.responses[1].approvalID == denyRequestID)
+        #expect(service.responses[1].optionID == deny.id)
+        #expect(service.responses[1].reviewedDigest == nil)
     }
 
     @Test func swipedAnswerCanBeUndoneAndIsRetiredAcrossReconnect() async {

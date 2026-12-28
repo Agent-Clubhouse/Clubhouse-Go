@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import Testing
 import AnnexTestSupport
 @testable import ClubhouseTransport
@@ -151,8 +154,7 @@ private actor AttachmentSpecIO: AnnexIO {
         let io = AttachmentSpecIO([
             Self.capabilities(maxImageBytes: 3_932_160, maxFileBytes: 20_971_520, maxCount: 10),
             AnnexHTTPResponse(status: contentStatus, data: Data(#"{"error":"\#(contentRefusal)"}"#.utf8)),
-            AnnexHTTPResponse(status: 409, data: Data(#"{"error":"\#(capRefusal)"}"#.utf8)),
-            AnnexHTTPResponse(status: 409, data: Data(#"{"error":"attachment_unavailable"}"#.utf8))
+            AnnexHTTPResponse(status: 409, data: Data(#"{"error":"\#(capRefusal)"}"#.utf8))
         ])
         let transport = try await Self.makeTransport(io)
         _ = try await transport.read(.capabilities)
@@ -164,11 +166,10 @@ private actor AttachmentSpecIO: AnnexIO {
         #expect(uploadRequest.url?.path(percentEncoded: true) == "/api/v1/mobile/agents/\(ownerAgent)/attachments")
         #expect(uploadRequest.value(forHTTPHeaderField: "Content-Type") == declaredType)
 
-        // Capability change and staged-upload unavailability (ownership mismatch / host restart) are enforced by the host.
+        // Upload-time capability refusal when the destination agent cannot accept images.
+        // Send-time refusals after staging (`images_not_supported`, `attachment_unavailable`, `not_chat`)
+        // are exercised on `CompanionLiveService.send(_:)` in `BehaviorSpec08ChatAttachmentsDomainTests`.
         await #expect(throws: AnnexTransportError.rejected(status: 409, code: capRefusal)) {
-            try await transport.upload(agentID: ownerAgent, data: Data([0x89, 0x50, 0x4E, 0x47]), mimeType: declaredType)
-        }
-        await #expect(throws: AnnexTransportError.rejected(status: 409, code: "attachment_unavailable")) {
             try await transport.upload(agentID: ownerAgent, data: Data([0x89, 0x50, 0x4E, 0x47]), mimeType: declaredType)
         }
     }

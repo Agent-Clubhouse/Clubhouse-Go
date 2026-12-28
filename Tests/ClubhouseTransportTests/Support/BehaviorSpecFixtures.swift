@@ -2,8 +2,9 @@ import Foundation
 import ClubhouseTransport
 
 /// Shared loader for Desktop-mirrored Gherkin specs and JSON fixtures in repo-root `specs/`.
-/// Resolves paths via `#filePath` so both `ClubhouseTransportTests` and `CompanionDomainTests`
-/// work identically under macOS and Linux SwiftPM with zero `Package.swift` resource churn.
+/// Resolves paths via `#filePath` on the full macOS SwiftPM lane (`ClubhouseTransportTests` and
+/// `CompanionDomainTests`) with zero `Package.swift` resource churn. Linux portable CI runs its
+/// separate allowlist (`scripts/ci/linux/scope.json`) and does not copy `specs/`.
 public enum BehaviorSpecFixtures {
     public static let sourceCommit = "feb854667145a50719967bf480204c711662ee94"
 

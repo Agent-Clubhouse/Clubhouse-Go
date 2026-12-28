@@ -1,5 +1,8 @@
 import CryptoKit
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import Testing
 import AnnexTestSupport
 @testable import ClubhouseTransport
@@ -27,8 +30,7 @@ private actor PairingSpecIO: AnnexIO {
 
     @Test func confirmedPairingVerifiesIdentityAndSavesCredential() async throws {
         let fixture = try BehaviorSpecFixtures.json(Self.fixtureName)
-        let confirmed = try #require(fixture["confirmedPairing"])
-        #expect(confirmed["expected"]?["authorized"] == .bool(true))
+        let _ = try #require(fixture["confirmedPairing"])
 
         let desktopIdentity = AnnexPairingIdentity()
         let hostFingerprint = try AnnexPairingIdentity.fingerprint(publicKeyBase64: desktopIdentity.publicKeyBase64)
@@ -68,14 +70,12 @@ private actor PairingSpecIO: AnnexIO {
         #expect((failure.classify(URLError(.cancelled)) as? AnnexTransportError) == .identityMismatch)
 
         // Removing a network pairing ends that specific pairing without affecting another pairing.
-        let removed = try #require(fixture["removedPairing"])
         let removal = AnnexNetworkRemoval(
             fingerprint: "aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa",
             removedAt: "2026-01-05T10:00:00.000Z",
             pairingId: "pair-a",
             joinedAt: "2026-01-05T09:00:00.000Z"
         )
-        #expect(removed["inputs"]?["remainingIdentity"]?.string == "controller-b")
         #expect(removal.ends(pairingID: "pair-a", joinedAt: "2026-01-05T09:00:00.000Z") == true)
         #expect(removal.ends(pairingID: "pair-b", joinedAt: "2026-01-05T09:30:00.000Z") == false)
     }

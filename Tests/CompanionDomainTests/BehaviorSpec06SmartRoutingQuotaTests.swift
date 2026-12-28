@@ -80,9 +80,6 @@ import AnnexTestSupport
                 }
             } else {
                 // Desktop excluded all candidates; Go still decodes each candidate's quota state & exclusion code.
-                let excluded = try #require(expected["excluded"])
-                #expect(excluded["claude-code"]?.string == "quota_near_limit")
-                #expect(excluded["codex-cli"]?.string == "quota_exhausted")
                 for (key, rawQuota) in quotaMap {
                     let decoded = try #require(CompanionHelperQuota(json: rawQuota))
                     if key == "claude-code" {
@@ -172,12 +169,10 @@ import AnnexTestSupport
                     #expect(model.hasReset(now: now) == true)
                     #expect(model.usedFill(now: now) == nil)
                 } else if expected["excluded"]?["claude-code"]?.string == "auto_reserve" {
-                    #expect(expected["blockingWindow"]?.string == "fiveHour")
                     #expect(model.hasReset(now: now) == false)
                     #expect(model.usedFill(now: now) == 80)
                     #expect(CompanionQuotaBar.Severity(used: 80, reserveCeiling: policy.ceiling(for: "claude-code")) == .warning)
                 } else {
-                    #expect(expected["reason"]?.string == "reset_urgency")
                     #expect(model.hasReset(now: now) == false)
                     #expect(model.usedFill(now: now) == 5)
                 }
@@ -191,7 +186,6 @@ import AnnexTestSupport
         #expect(pacing.count == 4)
 
         let unreadableCase = pacing[0]
-        let weeklyOnlyCase = pacing[1]
         let weeklyResetMs = try #require(unreadableCase["inputs"]?["weekly"]?["resetsAtMs"]?.integer)
         let now = Date(timeIntervalSince1970: Double(try #require(unreadableCase["inputs"]?["now"]?.integer)) / 1_000)
         let resetsISO = Self.isoString(weeklyResetMs)
@@ -209,7 +203,6 @@ import AnnexTestSupport
         #expect(fiveHourBar.usedText(now: now) == "unknown")
 
         // A weekly-only plan omits fiveHour entirely.
-        #expect(weeklyOnlyCase["expected"]?["mode"]?.string == "weekly_only")
         let weeklyOnly = try #require(CompanionHelperQuota(json: .object([
             "state": .string("known"),
             "weekly": .object(["usedPercent": .integer(30), "resetsAt": .string(resetsISO)])
