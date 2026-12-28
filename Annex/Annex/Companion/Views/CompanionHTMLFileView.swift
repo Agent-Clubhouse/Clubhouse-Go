@@ -5,6 +5,12 @@ struct CompanionHTMLFileView: View {
     let content: CompanionContent
     var origin: String? = nil
     var onZoomScaleChange: ((Double) -> Void)? = nil
+    var siblings: CompanionHTMLSiblingSource? = nil
+    var owner: UUID? = nil
+    /// Opens a tapped link's file, by its real desktop path.
+    var openSibling: (String) -> Void = { _ in }
+    /// Another HTML file is open on top. Only one page may run at a time, so this one starts again when it returns.
+    var covered = false
     @State private var showingInfo = false
     @State private var sourceMode = false
     @State private var reason: String?
@@ -12,10 +18,20 @@ struct CompanionHTMLFileView: View {
     @State private var ownerID = UUID()
     @State private var zoomScale = CompanionHTMLZoom.minimumScale
     @State private var zoomResetToken = 0
+    @State private var linkProblem: String?
 
     private func updateZoom(_ scale: Double) {
         zoomScale = scale
         onZoomScaleChange?(scale)
+    }
+
+    private func openLink(_ link: Result<String, any Error>) {
+        switch link {
+        case .success(let path): openSibling(path)
+        case .failure(let error as CompanionHTMLSiblingError):
+            linkProblem = error == .refused ? "Only files in the same folder as this page can open from it." : "This page has loaded too many files."
+        case .failure(let error): linkProblem = error.localizedDescription
+        }
     }
 
     var body: some View {
@@ -44,6 +60,8 @@ struct CompanionHTMLFileView: View {
                     Text("Show Source").frame(minHeight: 44)
                 }
                 Spacer(minLength: 0)
+            } else if covered {
+                Color.clear
             } else {
                 let showsZoomPill = CompanionHTMLZoom.shouldShowResetPill(zoomScale)
                 CompanionHTMLSandbox(
@@ -52,9 +70,10 @@ struct CompanionHTMLFileView: View {
                         reason = $0
                         updateZoom(CompanionHTMLZoom.minimumScale)
                     },
-                    ownerID: ownerID,
+                    ownerID: owner ?? ownerID,
                     zoomResetToken: zoomResetToken,
-                    onZoomScaleChange: { updateZoom(Double($0)) }
+                    onZoomScaleChange: { updateZoom(Double($0)) },
+                    siblings: siblings.map { .init(source: $0, open: openLink) }
                 )
                 .id(retry)
                 .frame(maxHeight: .infinity)
@@ -101,6 +120,10 @@ struct CompanionHTMLFileView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Remote content is blocked. Inline scripts and styles run in the preview sandbox.")
                                 .font(.caption).foregroundStyle(.secondary)
+                            if siblings != nil {
+                                Text("Images, media and styles in this file's folder load from your computer.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                             Text("Remote loading is unavailable in this version. Open full view to load remote libraries, fonts, images or data outside the preview sandbox.")
                                 .font(.caption).foregroundStyle(.secondary)
                                 .accessibilityIdentifier("companion-html-remote-disabled")
@@ -122,6 +145,9 @@ struct CompanionHTMLFileView: View {
             }
             .presentationDetents([.large])
         }
+        .alert("Couldn't open this link", isPresented: $linkProblem.isPresent()) {
+            Button("OK", role: .cancel) { linkProblem = nil }
+        } message: { Text(linkProblem ?? "") }
         .onChange(of: sourceMode) { _, isSource in
             if isSource { updateZoom(CompanionHTMLZoom.minimumScale) }
         }

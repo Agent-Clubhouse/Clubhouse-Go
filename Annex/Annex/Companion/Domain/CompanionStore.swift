@@ -868,17 +868,31 @@ import Observation
     }
     /// A chat link, a code-span path, or an entry of a folder the desktop listed, resolved on the desktop first (`chatLinks` v1).
     /// Entries skip the conversation's path hints: the desktop listed them and still authorizes every read.
-    func linkContent(_ href: String, target: CompanionTarget, maximumFileBytes: Int? = nil) async throws -> CompanionContent {
+    /// `admit` may refuse the desktop's resolved target before anything is read; the read then uses exactly that target's path.
+    func linkContent(_ href: String, target: CompanionTarget, maximumFileBytes: Int? = nil,
+                     admit: @MainActor (CompanionLinkTarget) throws -> Void = { _ in }) async throws -> CompanionContent {
+        let host = try linkHost(for: target)
+        return try await CompanionContentReference.open(link: href, hostName: host.name, maximumFileBytes: maximumFileBytes, resolve: {
+            let resolved = try await service.resolveLink($0, target: target)
+            try admit(resolved)
+            return resolved
+        }, load: { reference in
+            if let maximumFileBytes { return try await service.content(reference, target: target, maximumBytes: maximumFileBytes) }
+            return try await service.content(reference, target: target)
+        })
+    }
+    /// What a link names on the desktop, without reading it.
+    func resolveLink(_ href: String, target: CompanionTarget) async throws -> CompanionLinkTarget {
+        _ = try linkHost(for: target)
+        return try await service.resolveLink(href, target: target)
+    }
+    private func linkHost(for target: CompanionTarget) throws -> CompanionHost {
         guard let host = host(for: target), host.connection.canOperate else { throw CompanionServiceError.unavailable("Reconnect to your computer to view this content.") }
         guard host.richContentAvailable == true else {
             throw CompanionServiceError.unavailable(richContentUnavailableMessage(for: target))
         }
         guard host.canControl else { throw CompanionServiceError.noControl }
-        return try await CompanionContentReference.open(link: href, hostName: host.name, maximumFileBytes: maximumFileBytes, resolve: { try await service.resolveLink($0, target: target) },
-                                                        load: { reference in
-            if let maximumFileBytes { return try await service.content(reference, target: target, maximumBytes: maximumFileBytes) }
-            return try await service.content(reference, target: target)
-        })
+        return host
     }
     func richContentAvailable(for target: CompanionTarget) -> Bool { hostMetadata(for: target)?.richContentAvailable == true }
     func richContentUnavailableMessage(for target: CompanionTarget) -> String {

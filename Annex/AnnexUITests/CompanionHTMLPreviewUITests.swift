@@ -143,6 +143,36 @@ import CryptoKit
             app.buttons["companion-preview-done"].tap()
         }
     }
+    func testTappedLinksBesideASavedPageOpenInTheAppAndReturnToIt() {
+        let app = launchApp(["--companion-preview", "--companion-preview-content-acceptance", "--companion-preview-html-siblings", "--companion-preview-html-sandbox"], attempts: 1)
+        let river = app.descendants(matching: .any).matching(identifier: "agent-preview-studio-river").firstMatch
+        XCTAssertTrue(scrollUntilExists(river, in: app) && scrollTo(river, in: app))
+        waitAndTap(river, until: app.descendants(matching: .any).matching(identifier: "companion-composer").firstMatch)
+        let chip = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label CONTAINS %@", "report.html")).firstMatch
+        XCTAssertTrue(chip.waitForExistence(timeout: 10)); XCTAssertTrue(revealChatChip(chip, in: app))
+        let report = app.navigationBars["report.html"]
+        tapChatChip(chip, until: report, in: app)
+        let page = app.webViews.firstMatch
+        XCTAssertTrue(page.staticTexts["Picture loaded"].waitForExistence(timeout: 15))
+        capture(app, "Saved page with its picture")
+        for (link, file) in [("Read verification", "verification.txt"), ("Download positions", "positions.json"), ("Original picture", "open.png"), ("Appendix", "appendix.html")] {
+            let element = page.links[link]
+            XCTAssertTrue(element.waitForExistence(timeout: 15), link)
+            element.tap()
+            let opened = app.navigationBars[file]
+            XCTAssertTrue(opened.waitForExistence(timeout: 10), "\(link) should open \(file)")
+            if file == "appendix.html" { XCTAssertTrue(app.webViews.staticTexts["Appendix page"].waitForExistence(timeout: 15)) }
+            capture(app, "Opened \(file)")
+            opened.buttons.element(boundBy: 0).tap()
+            XCTAssertTrue(report.waitForExistence(timeout: 10))
+            XCTAssertTrue(page.staticTexts["Picture loaded"].waitForExistence(timeout: 15), "The page is still there after \(file)")
+            XCTAssertFalse(app.staticTexts["companion-html-unavailable"].exists)
+        }
+        page.links["Outside"].tap()
+        XCTAssertTrue(app.alerts["Couldn't open this link"].waitForExistence(timeout: 10))
+        app.alerts.buttons["OK"].tap()
+        XCTAssertTrue(report.exists)
+    }
     func testFileInputNeverOpensTheNativeFileChooser() {
         let app = launchGallery(); open("file-input-probe.html", app: app)
         let file = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Choose file for probe")).firstMatch
