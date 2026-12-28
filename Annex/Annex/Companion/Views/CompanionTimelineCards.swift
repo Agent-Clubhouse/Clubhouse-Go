@@ -174,7 +174,7 @@ struct CompanionMessageView: View, Equatable {
     @ViewBuilder private var queueStatus: some View {
         if let state = message.queueState {
             VStack(alignment: .trailing, spacing: 8) {
-                Label(queueLabel(state), systemImage: state == .removed ? "minus.circle" : "clock.arrow.circlepath")
+                Label(queueLabel(state), systemImage: queueSymbol(state))
                     .font(.caption).foregroundStyle(.secondary)
                 if state == .queued, case .live(let store, let target, true) = actions {
                     Button("Remove from queue", systemImage: "minus.circle") {
@@ -223,12 +223,22 @@ struct CompanionMessageView: View, Equatable {
         default: .secondary
         }
     }
+    private func queueSymbol(_ state: CompanionMessage.QueueState) -> String {
+        switch state {
+        case .removed: "minus.circle"
+        case .failed: "exclamationmark.circle"
+        case .deliveryUnknown: "questionmark.circle"
+        case .queued, .dispatching, .delivered, .submitted: "clock.arrow.circlepath"
+        }
+    }
     private func queueLabel(_ state: CompanionMessage.QueueState) -> String {
         switch state {
         case .queued: "Queued for the next turn"
         case .dispatching: "Sending to the agent"
         case .delivered: "Delivered to the agent"
-        case .failed: "Queue delivery unknown — refresh before sending again"
+        case .failed: "Not delivered"
+        case .deliveryUnknown(durable: true): "Queue delivery unknown — refresh before sending again"
+        case .deliveryUnknown(durable: false): "Queue delivery unknown (record not saved) — refresh before sending again"
         case .removed: "Removed from queue"
         case .submitted: "Follow-up submitted"
         }

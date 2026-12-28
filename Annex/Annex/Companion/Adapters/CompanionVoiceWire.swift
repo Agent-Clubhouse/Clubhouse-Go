@@ -81,6 +81,43 @@ nonisolated enum CompanionVoiceWire {
         try decodedAnswer(from: response).answer
     }
 
+    /// `GET /api/v1/mobile/voice/session/{id}/summary` (`VoiceBrokerSummaryAnswer`).
+    static func summary(from response: AnnexHTTPResponse) throws -> CompanionVoiceSummaryStatus {
+        guard (200...299).contains(response.status) else { throw failure(from: response) }
+        guard let body = try? JSONDecoder().decode(AnnexJSON.self, from: response.data),
+              let status = body["status"]?.string else {
+            throw CompanionVoiceFailure.unknown(code: "malformed_response")
+        }
+        switch status {
+        case "pending": return .pending
+        case "unavailable": return .unavailable
+        case "written":
+            guard let text = body["summary"]?.string, !text.isEmpty else {
+                throw CompanionVoiceFailure.unknown(code: "malformed_response")
+            }
+            return .written(String(text.prefix(64_000)))
+        default:
+            throw CompanionVoiceFailure.unknown(code: "malformed_response")
+        }
+    }
+
+    /// `GET /api/v1/mobile/voice/session/{id}/transcript?cursor=` (`VoiceBrokerTranscriptPage`).
+    static func transcriptPage(from response: AnnexHTTPResponse) throws -> CompanionVoiceTranscriptPage {
+        guard (200...299).contains(response.status) else { throw failure(from: response) }
+        guard let body = try? JSONDecoder().decode(AnnexJSON.self, from: response.data),
+              case .array(let rawTurns)? = body["turns"] else {
+            throw CompanionVoiceFailure.unknown(code: "malformed_response")
+        }
+        let turns: [CompanionVoiceTranscriptTurn] = rawTurns.compactMap { entry in
+            guard let who = first(entry, ["speaker", "role", "from"])?.string,
+                  let speaker = speaker(who),
+                  let text = entry["text"]?.string else { return nil }
+            return .init(at: entry["at"].flatMap(date), speaker: speaker, text: String(text.prefix(8_000)))
+        }
+        let nextCursor = body["nextCursor"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+        return .init(turns: turns, nextCursor: nextCursor)
+    }
+
     /// `GET voice/catalog` (#1061): callable only for HTTP 200 with `availability.voice.enabled === true`, this
     /// phone's disclosure version and no reasons. An explicit provider reason shows disabled Call; other refusals hide it. `providers[]` and
     /// `availability.voice.provider` are not read. Only fixed values leave this function, never host text.
@@ -156,6 +193,7 @@ nonisolated enum CompanionVoiceWire {
         case "failed", "replayed": .startFailed
         case "not_found": .updateDesktop
         case "session_gone": .sessionGone
+        case "cursor_expired": .cursorExpired
         case "renegotiate_unsupported": .renegotiateUnsupported
         // Any resume guard failure; its optional `reason` is for the computer's logs only and is not read here.
         case "resume_refused": .resumeRefused
@@ -224,6 +262,9 @@ nonisolated enum CompanionVoiceWire {
             guard kind == "approval" || kind == "permission",
                   let agent = first(payload, ["agentId", "agentID", "agent_id", "agent"])?.string, !agent.isEmpty, agent.utf8.count <= 256 else { return nil }
             return .attention(agentID: agent, sessionID: session)
+        case "summary_ready":
+            guard let session, !session.isEmpty else { return nil }
+            return .summaryReady(sessionID: session, messageID: first(payload, ["messageId", "messageID", "message_id"])?.string)
         default: return nil
         }
     }
@@ -290,6 +331,8 @@ nonisolated struct CompanionVoicePairingBinding: Hashable, Sendable {
     private nonisolated struct SessionKey: Hashable, Sendable { let hostID: String; let sessionID: String }
     /// The pairing each known session started on, newest last. Only that pairing may PUT, resume or DELETE it.
     private var sessions: [(key: SessionKey, binding: CompanionVoicePairingBinding)] = []
+    /// Bounded pairing memory for ended sessions' after-call summary/transcript reads (only valid while that exact pairing stays current).
+    private var afterCallSessions: [(key: SessionKey, binding: CompanionVoicePairingBinding)] = []
     /// Unacknowledged DELETEs, oldest first. Value-only and bounded, just like known sessions.
     private var pendingHangUps: [(key: SessionKey, binding: CompanionVoicePairingBinding)] = []
     private var startGeneration: [String: UInt64] = [:]
@@ -314,6 +357,14 @@ nonisolated struct CompanionVoicePairingBinding: Hashable, Sendable {
     /// Group calls (#5189): the pairing a session this broker started is bound to. Its group routes go only over
     /// that pairing (the send checks it is still current).
     func pairing(hostID: String, sessionID: String) -> CompanionVoicePairingBinding? { bound(hostID, sessionID) }
+
+    /// After-call records belong only to the pairing that started the session, while that exact pairing is still current.
+    func afterCallPairing(hostID: String, sessionID: String) -> CompanionVoicePairingBinding? {
+        let key = SessionKey(hostID: hostID, sessionID: sessionID)
+        guard let recorded = afterCallSessions.last(where: { $0.key == key })?.binding,
+              binding(hostID) == recorded else { return nil }
+        return recorded
+    }
 
     func invalidatePendingStarts(hostID: String) { startGeneration[hostID, default: 0] &+= 1 }
 
@@ -350,8 +401,12 @@ nonisolated struct CompanionVoicePairingBinding: Hashable, Sendable {
         catch { throw CompanionVoiceWire.failure(from: error) }
         let session = try CompanionVoiceWire.session(from: response)
         if let previous = request.resumeOf { forget(hostID, previous) }
-        sessions.append((SessionKey(hostID: hostID, sessionID: session.sessionID), current))
+        let key = SessionKey(hostID: hostID, sessionID: session.sessionID)
+        sessions.append((key, current))
         if sessions.count > Self.maximumSessions { sessions.removeFirst(sessions.count - Self.maximumSessions) }
+        afterCallSessions.removeAll { $0.key == key }
+        afterCallSessions.append((key, current))
+        if afterCallSessions.count > Self.maximumSessions { afterCallSessions.removeFirst(afterCallSessions.count - Self.maximumSessions) }
         return session
     }
 
@@ -415,5 +470,36 @@ nonisolated struct CompanionVoicePairingBinding: Hashable, Sendable {
 
     private func forget(_ hostID: String, _ sessionID: String) {
         sessions.removeAll { $0.key == SessionKey(hostID: hostID, sessionID: sessionID) }
+    }
+}
+
+/// Live after-call summary and transcript reader over the paired host's `/api/v1/mobile/voice/session/{id}/summary`
+/// and `/transcript` routes. Enforces pairing binding: a replacement pairing or unknown session fails closed with `.sessionGone`.
+@MainActor final class CompanionLiveVoiceSummarySource: CompanionVoiceSummarySource {
+    nonisolated deinit {}
+    var isAvailable: Bool { true }
+    private let pairing: @MainActor (String, String) -> CompanionVoicePairingBinding?
+    private let send: @MainActor (CompanionVoicePairingBinding, AnnexVoiceRoute) async throws -> AnnexHTTPResponse
+
+    init(pairing: @escaping @MainActor (String, String) -> CompanionVoicePairingBinding?,
+         send: @escaping @MainActor (CompanionVoicePairingBinding, AnnexVoiceRoute) async throws -> AnnexHTTPResponse) {
+        self.pairing = pairing
+        self.send = send
+    }
+
+    func summary(hostID: String, sessionID: String) async throws -> CompanionVoiceSummaryStatus {
+        guard let bound = pairing(hostID, sessionID) else { throw CompanionVoiceFailure.sessionGone }
+        let response: AnnexHTTPResponse
+        do { response = try await send(bound, .summary(sessionID: sessionID)) }
+        catch { throw CompanionVoiceWire.failure(from: error) }
+        return try CompanionVoiceWire.summary(from: response)
+    }
+
+    func transcript(hostID: String, sessionID: String, cursor: String?) async throws -> CompanionVoiceTranscriptPage {
+        guard let bound = pairing(hostID, sessionID) else { throw CompanionVoiceFailure.sessionGone }
+        let response: AnnexHTTPResponse
+        do { response = try await send(bound, .transcript(sessionID: sessionID, cursor: cursor)) }
+        catch { throw CompanionVoiceWire.failure(from: error) }
+        return try CompanionVoiceWire.transcriptPage(from: response)
     }
 }

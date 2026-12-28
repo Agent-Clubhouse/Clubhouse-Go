@@ -1325,7 +1325,7 @@ private struct CompanionContentPage: View {
             case .image, .localImage: return nil
             }
         }
-        return .init(document: document, windows: store.fileLinkRules(for: target).windows,
+        return .init(document: document, windows: (archiveLinkRules ?? store.fileLinkRules(for: target)).windows,
                      resolve: { [store, target] in try await store.resolveLink($0, target: target) },
                      read: { [store, target] in try await store.linkContent($0, target: target, admit: $1) })
     }

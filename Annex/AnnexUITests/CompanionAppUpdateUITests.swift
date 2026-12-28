@@ -125,14 +125,13 @@ import XCTest
         }
     }
 
-    func testDispatcherOffOffersExplicitEnableBeforeRequestingRestart() {
+    func testDispatcherOffCanRequestRestartWithoutEnablingDispatcher() {
         let app = openUpdate(dispatcherOff: true)
-        XCTAssertFalse(app.buttons["app-update-request"].exists)
-        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "needs the Dispatcher on")).firstMatch.exists)
+        let request = app.buttons["app-update-request"]
+        XCTAssertTrue(request.exists, "Human app-update requests belong to the app even when Dispatcher is off")
+        XCTAssertFalse(app.buttons["app-update-enable-dispatcher"].exists)
         capture(app, "Desktop update - Dispatcher off")
-        waitAndTap(app.buttons["app-update-enable-dispatcher"], until: app.buttons["app-update-request"])
-        XCTAssertFalse(app.buttons["app-update-restart-now"].exists, "Enabling is not a restart request or approval")
-        waitAndTap(app.buttons["app-update-request"], until: app.staticTexts["app-update-working-agents"])
+        waitAndTap(request, until: app.staticTexts["app-update-working-agents"])
     }
 
     func testSettingsWithoutUpdateShowsPlainVersionAndDestructiveForgetKeepsItsConfirmation() {

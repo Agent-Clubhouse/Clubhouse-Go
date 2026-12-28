@@ -89,7 +89,7 @@ struct DesktopRefusal: CustomTestStringConvertible, Sendable {
 
     @Test func everyReasonHasDistinctFixedText() {
         let all: [CompanionVoiceFailure] = [.voiceOff, .keyMissing, .disclosureRequired, .busy, .rateLimited(retryAfterSeconds: 30),
-            .notPaired, .sessionGone, .renegotiateUnsupported, .resumeRefused, .updateDesktop, .dispatcherOff, .notAllowed,
+            .notPaired, .sessionGone, .cursorExpired, .renegotiateUnsupported, .resumeRefused, .updateDesktop, .dispatcherOff, .notAllowed,
             .requestRejected, .startFailed, .microphoneDenied, .audioUnavailable, .network, .unknown(code: nil)]
         #expect(Set(all.map(\.message)).count == all.count)
     }
@@ -98,12 +98,15 @@ struct DesktopRefusal: CustomTestStringConvertible, Sendable {
     /// computer is shown.
     @Test func unknownAndMalformedRefusalsUseGenericFixedText() {
         let marker = "SERVER-TEXT-MARKER"
-        for (status, body) in [(409, #"{"code":"brand_new_code","message":"\#(marker)"}"#), (410, #"{"code":"cursor_expired","message":"\#(marker)"}"#),
+        for (status, body) in [(409, #"{"code":"brand_new_code","message":"\#(marker)"}"#), (410, #"{"code":"future_gone_code","message":"\#(marker)"}"#),
                                (500, "not json \(marker)"), (400, "{}"), (409, #"{"code":["x"],"message":"\#(marker)"}"#),
                                (409, #"{"code":"<b>\#(marker)</b>"}"#)] {
             let failure = CompanionVoiceWire.failure(from: AnnexHTTPResponse(status: status, data: Data(body.utf8), retryAfter: nil))
             #expect(failure.message == (status == 409 && body.contains("brand_new_code") ? marker : "Voice couldn't start."), "\(status) \(body)")
         }
+        // Known cursor_expired keeps its fixed local text and never echoes host wording.
+        let expired = CompanionVoiceWire.failure(from: AnnexHTTPResponse(status: 410, data: Data(#"{"code":"cursor_expired","message":"\#(marker)"}"#.utf8), retryAfter: nil))
+        #expect(expired == .cursorExpired && !expired.message.contains(marker))
         #expect(CompanionVoiceFailure.unknown(code: "brand_new_code").message == "Voice couldn't start.")
         // Negative control on the generic text: a known code keeps its own reason.
         #expect(CompanionVoiceWire.failure(from: AnnexHTTPResponse(status: 409, data: Data(#"{"code":"dispatcher_off"}"#.utf8), retryAfter: nil)).message

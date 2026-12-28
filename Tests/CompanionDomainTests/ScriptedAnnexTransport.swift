@@ -228,7 +228,7 @@ actor ScriptedAnnexTransport: AnnexTransporting {
         case .start: return .init(status: 200, data: Data(#"{"sessionId":"\#(voiceTag)-\#(number)","answerSdp":"v=0 \#(voiceTag)-answer-\#(number)"}"#.utf8))
         case .reoffer: return .init(status: 200, data: Data(#"{"answerSdp":"v=0 \#(voiceTag)-reanswer-\#(number)"}"#.utf8))
         case .hangUp: return .init(status: 204, data: Data())
-        case .catalog, .catalogWithProviderReason, .groupHosts, .groupPrepareAdd, .groupAdd, .groupSnapshot, .groupControl:
+        case .summary, .transcript, .catalog, .catalogWithProviderReason, .groupHosts, .groupPrepareAdd, .groupAdd, .groupSnapshot, .groupControl:
             return .init(status: 404, data: Data())
         }
     }

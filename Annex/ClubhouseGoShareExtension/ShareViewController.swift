@@ -218,26 +218,7 @@ nonisolated enum ShareIntake {
         let encoding: String.Encoding = type.conforms(to: .utf16PlainText) ? .utf16 : .utf8
         guard let string = String(data: data, encoding: encoding) else { throw CompanionShareIssue.invalidFile }
         guard type == .html else { return string }
-        // Never load a web view, scripts, stylesheets or remote images to recover a quotation.
-        // A linear pass also bounds work on malformed snippets containing many unmatched "<"s.
-        var text = "", tag = "", hidden: String?
-        var inside = false
-        for character in string {
-            if character == "<" { inside = true; tag = "" }
-            else if inside && character == ">" {
-                inside = false
-                let name = tag.prefix { !$0.isWhitespace }.lowercased()
-                if let current = hidden {
-                    if name == "/" + current { hidden = nil }
-                } else if ["script", "style", "head"].contains(name) { hidden = name }
-                else if ["br", "br/", "/p", "/div", "/li"].contains(name) { text.append("\n") }
-            } else if inside { tag.append(character) }
-            else if hidden == nil { text.append(character) }
-        }
-        return text
-            .replacingOccurrences(of: "&nbsp;", with: " ").replacingOccurrences(of: "&quot;", with: "\"")
-            .replacingOccurrences(of: "&lt;", with: "<").replacingOccurrences(of: "&gt;", with: ">")
-            .replacingOccurrences(of: "&amp;", with: "&")
+        return CompanionShareHTMLSnippet.plainText(from: string)
     }
 }
 #endif

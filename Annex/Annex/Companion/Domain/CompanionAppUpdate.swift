@@ -64,7 +64,8 @@ extension CompanionHost {
                 && $0.update?.version == request.version
         }
     }
+    /// Desktop owns human/app update requests (`__app__`) independently of Dispatcher state (#4042).
     var canRequestAppUpdate: Bool {
-        appUpdate?.canRequest == true && dispatcher?.enabled == true && dispatcher?.liveAgent != nil
+        canControl && appUpdate?.canRequest == true
     }
 }

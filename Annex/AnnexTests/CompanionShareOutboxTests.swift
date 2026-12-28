@@ -25,7 +25,7 @@ import ClubhouseTransport
             NSItemProvider(object: try XCTUnwrap(NSURL(string: "https://example.org/share"))),
             NSItemProvider(object: "Plain text" as NSString),
             provider(.rtf, name: nil, data: Data(#"{\rtf1\ansi Rich \b text\b0}"#.utf8)),
-            provider(.html, name: nil, data: Data("<p>A &amp; B</p><script>private()</script>".utf8)),
+            provider(.html, name: nil, data: Data("<p>A &amp; B</p><!-- if x > y --><span>OK</span><script>private()</script><!-- unclosed > secret".utf8)),
             provider(.png, name: "Photo.png", data: image),
             provider(.pdf, name: "Report.pdf", data: pdf),
             provider(.data, name: "Data.bin", data: Data([0, 1, 2]))
@@ -36,7 +36,10 @@ import ClubhouseTransport
         XCTAssertTrue(draft.text.contains("Plain text"))
         XCTAssertTrue(draft.text.contains("Rich text"))
         XCTAssertTrue(draft.text.contains("A & B"))
+        XCTAssertTrue(draft.text.contains("OK"))
         XCTAssertFalse(draft.text.contains("private()"))
+        XCTAssertFalse(draft.text.contains("y -->"))
+        XCTAssertFalse(draft.text.contains("secret"))
         XCTAssertEqual(draft.files.map(\.attachment.filename), ["Photo.png", "Report.pdf", "Data.bin"])
         let target = CompanionShareTarget(id: .init(hostID: "computer", dispatcherAgentID: "agent"),
                                           computer: "Studio", dispatcher: "Dispatcher", online: false)

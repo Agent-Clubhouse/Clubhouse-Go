@@ -14,6 +14,8 @@ extension CompanionUsageSummary {
             throw AnnexTransportError.malformedResponse
         }
         self.init(days: days, since: since,
+                  coverageStart: json["coverageStart"]?.nonEmptyString,
+                  partialHistory: json["partialHistory"]?.boolOrNil,
                   providers: try providers.map(CompanionUsageSummaryProvider.init(json:)),
                   roles: try roles.map(CompanionUsageRoleRow.init(json:)),
                   otherProviders: try otherProviders.map(OtherProvider.init(json:)),

@@ -180,6 +180,106 @@ nonisolated struct CompanionShareIndex: Codable, Equatable, Sendable {
     }
 }
 
+/// Linear-time HTML snippet-to-plain-text extractor for Share Extension intake.
+/// Never loads a web view, scripts, stylesheets, comments or remote images.
+nonisolated enum CompanionShareHTMLSnippet {
+    static func plainText(from html: String) -> String {
+        let scalars = html.unicodeScalars
+        let end = scalars.endIndex
+        var out = String.UnicodeScalarView()
+        out.reserveCapacity(scalars.count)
+        var i = scalars.startIndex
+        var hidden: String?
+
+        func matchASCII(_ token: StaticString, at start: String.UnicodeScalarView.Index) -> String.UnicodeScalarView.Index? {
+            token.withUTF8Buffer { bytes in
+                var cursor = start
+                for byte in bytes {
+                    guard cursor < end, scalars[cursor].value == UInt32(byte) else { return nil }
+                    scalars.formIndex(after: &cursor)
+                }
+                return cursor
+            }
+        }
+
+        func isASCIIWhitespace(_ scalar: Unicode.Scalar) -> Bool {
+            scalar == " " || scalar == "\t" || scalar == "\n" || scalar == "\r" || scalar.value == 0x0C
+        }
+
+        while i < end {
+            let scalar = scalars[i]
+            if scalar == "<" {
+                // Strip HTML comments (including embedded '>' and unclosed comments) in normal flow and <head>.
+                if (hidden == nil || hidden == "head"), let afterOpen = matchASCII("<!--", at: i) {
+                    i = afterOpen
+                    if i < end, scalars[i] == ">" {
+                        scalars.formIndex(after: &i)
+                        continue
+                    }
+                    if let afterAbrupt = matchASCII("->", at: i) {
+                        i = afterAbrupt
+                        continue
+                    }
+                    while i < end {
+                        if let afterClose = matchASCII("-->", at: i) ?? matchASCII("--!>", at: i) {
+                            i = afterClose
+                            break
+                        }
+                        scalars.formIndex(after: &i)
+                    }
+                    continue
+                }
+                // Parse a tag linearly, restarting if another '<' appears before '>'.
+                scalars.formIndex(after: &i)
+                let tagStart = i
+                var closed = false
+                while i < end {
+                    let current = scalars[i]
+                    if current == ">" {
+                        closed = true
+                        break
+                    }
+                    if current == "<" {
+                        break
+                    }
+                    scalars.formIndex(after: &i)
+                }
+                guard closed else { continue }
+                let tagEnd = i
+                scalars.formIndex(after: &i)
+                var nameEnd = tagStart
+                while nameEnd < tagEnd, !isASCIIWhitespace(scalars[nameEnd]) {
+                    scalars.formIndex(after: &nameEnd)
+                }
+                let name = String(scalars[tagStart..<nameEnd]).lowercased()
+                if let current = hidden {
+                    if name == "/" + current { hidden = nil }
+                } else if name == "script" || name == "style" || name == "head" {
+                    hidden = name
+                } else if name == "br" || name == "br/" || name == "/p" || name == "/div" || name == "/li" {
+                    out.append("\n")
+                }
+            } else if hidden == nil {
+                if scalar == "&" {
+                    if let next = matchASCII("&nbsp;", at: i) { out.append(" "); i = next }
+                    else if let next = matchASCII("&quot;", at: i) { out.append("\""); i = next }
+                    else if let next = matchASCII("&apos;", at: i) ?? matchASCII("&#39;", at: i) { out.append("'"); i = next }
+                    else if let next = matchASCII("&lt;", at: i) { out.append("<"); i = next }
+                    else if let next = matchASCII("&gt;", at: i) { out.append(">"); i = next }
+                    else if let next = matchASCII("&amp;", at: i) { out.append("&"); i = next }
+                    else { out.append(scalar); scalars.formIndex(after: &i) }
+                } else {
+                    out.append(scalar)
+                    scalars.formIndex(after: &i)
+                }
+            } else {
+                scalars.formIndex(after: &i)
+            }
+        }
+        return String(out)
+    }
+}
+
 #if !SHARE_EXTENSION
 /// Small, equality-checked projection so unrelated catalog/status churn cannot trigger more drains.
 struct CompanionShareCatalog: Equatable, Sendable {

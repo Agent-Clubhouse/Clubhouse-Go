@@ -106,30 +106,14 @@ struct CompanionAppUpdateView: View {
                                 .disabled(!host.connection.canOperate || store.appUpdateInFlight.contains(hostID))
                             }
                         }
-                        if update.canRequest, let version = update.availableVersion {
-                            if host.canRequestAppUpdate {
-                                Button("Restart to update to \(version)") {
-                                    CompanionUIActions.record(.restartForUpdate, on: .desktopUpdate)
-                                    Task { await store.requestAppUpdate(hostID: hostID) }
-                                }
-                                .buttonStyle(.borderedProminent).companionProminentLabel().controlSize(.large)
-                                .accessibilityIdentifier("app-update-request")
-                                .disabled(!host.connection.canOperate || store.appUpdateInFlight.contains(hostID))
-                            } else {
-                                Text("Requesting a restart needs the Dispatcher on and available. You can also use the computer update banner.")
-                                if let dispatcher = host.dispatcher, !dispatcher.enabled {
-                                    if let blocker = dispatcher.turnOnBlocker { Text(blocker) }
-                                    else {
-                                        Button("Turn on Dispatcher") {
-                                            CompanionUIActions.record(.toggleDispatcher, on: .desktopUpdate)
-                                            Task { await store.setDispatcher(enabled: true, hostID: hostID) }
-                                        }
-                                        .accessibilityIdentifier("app-update-enable-dispatcher")
-                                        .disabled(!host.connection.canOperate || store.dispatcherSwitching.contains(hostID))
-                                    }
-                                }
-                                CompanionNoticeLabel.at(.dispatcher(hostID: hostID), in: store, style: .red)
+                        if update.canRequest, let version = update.availableVersion, host.canRequestAppUpdate {
+                            Button("Restart to update to \(version)") {
+                                CompanionUIActions.record(.restartForUpdate, on: .desktopUpdate)
+                                Task { await store.requestAppUpdate(hostID: hostID) }
                             }
+                            .buttonStyle(.borderedProminent).companionProminentLabel().controlSize(.large)
+                            .accessibilityIdentifier("app-update-request")
+                            .disabled(!host.connection.canOperate || store.appUpdateInFlight.contains(hostID))
                         }
                         if let outcome = host.appUpdateOutcome { Text(outcome) }
                     }

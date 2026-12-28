@@ -5,15 +5,14 @@ import ClubhouseTransport
 #endif
 
 // After-call summary and transcript (#1024). The computer's broker is the only writer: it keeps the summary and the
-// transcript, and there is no audio anywhere. The phone only reads them for a call it made, keeps what it read in
-// memory while the card is on screen, and stores nothing.
+// transcript, and there is no audio anywhere. The phone only reads them for a call it made on the same pairing,
+// keeps what it read in memory while the card is on screen, and stores nothing.
 //
-// TODO(contract): everything below the protocol is shaped on a PROPOSED broker contract that isn't agreed yet:
-//   GET /api/v1/mobile/voice/session/{id}/summary → {sessionId, status: pending|written|unavailable, summary?, endedAt, endReason}
+// Desktop contract (`src/main/services/annex-voice-routes.ts` & `src/shared/voice-broker.ts`):
+//   GET /api/v1/mobile/voice/session/{id}/summary → {sessionId, status: pending|written|unavailable, summary?, endedAt?, endReason?}
 //   GET /api/v1/mobile/voice/session/{id}/transcript?cursor= → {sessionId, turns: [{at, speaker, text}], nextCursor?}
-//   unknown, foreign, expired or archived ids → session_gone (no distinction).
-// Until there's an exact doc and review, the live source is "not available": the phone sends no request and shows
-// no card. Only the DEBUG mock implements it. Open: summary_ready delivery, heartbeat, cursor expiry semantics.
+//   Event: voice.summary_ready { sessionId, messageId? }
+//   Unknown, foreign, expired or re-paired ids → session_gone; expired cursor → cursor_expired (re-read from start once).
 
 nonisolated enum CompanionVoiceSummaryStatus: Equatable, Sendable {
     /// The computer is still writing it.
@@ -105,7 +104,17 @@ protocol CompanionVoiceSummarySource: AnyObject {
         let current = generation
         card = .init(hostID: record.hostID, sessionID: sessionID, summary: .loading)
         transcript = .notLoaded
-        polling = Task { [weak self] in await self?.readSummary(generation: current) }
+        polling = Task { [weak self] in await self?.readSummary(generation: current, maxReads: Self.summaryReads) }
+    }
+
+    /// `voice.summary_ready` on the paired event stream: trigger an immediate summary read if this card is still waiting.
+    func summaryReady(hostID: String, sessionID: String) {
+        guard source.isAvailable, let card, card.hostID == hostID, card.sessionID == sessionID,
+              card.summary == .loading || card.summary == .pending else { return }
+        polling?.cancel()
+        generation += 1
+        let current = generation
+        polling = Task { [weak self] in await self?.readSummary(generation: current, maxReads: 2) }
     }
 
     /// The card was closed: forget everything read for it.
@@ -116,11 +125,10 @@ protocol CompanionVoiceSummarySource: AnyObject {
         transcript = .notLoaded
     }
 
-    /// A bounded number of reads while the computer is still writing. TODO(contract): `voice.summary_ready` would
-    /// trigger a single read instead; it's proposed, not agreed.
-    private func readSummary(generation current: Int) async {
+    /// A bounded number of reads while the computer is still writing; `voice.summary_ready` wakes this immediately.
+    private func readSummary(generation current: Int, maxReads: Int) async {
         guard let card else { return }
-        for read in 0..<Self.summaryReads {
+        for read in 0..<maxReads {
             if read > 0 {
                 do { try await clock.sleep(Self.summaryReadInterval) } catch { return }
             }
@@ -128,7 +136,9 @@ protocol CompanionVoiceSummarySource: AnyObject {
             let status: CompanionVoiceSummaryStatus
             do { status = try await source.summary(hostID: card.hostID, sessionID: card.sessionID) } catch {
                 guard current == generation else { return }
-                if (error as? CompanionVoiceFailure) == .sessionGone { self.card?.summary = .gone; return }
+                let failure = error as? CompanionVoiceFailure
+                if failure == .sessionGone || failure == .notPaired { self.card?.summary = .gone; return }
+                if failure == .updateDesktop, self.card?.summary == .loading { self.clear(); return }
                 continue
             }
             guard current == generation else { return }
@@ -143,8 +153,7 @@ protocol CompanionVoiceSummarySource: AnyObject {
         self.card?.summary = .unavailable
     }
 
-    /// View transcript, then each "Show more". An expired cursor isn't distinguished yet.
-    /// TODO(contract): on cursor expiry, re-read from the start once.
+    /// View transcript, then each "Show more". On `cursor_expired`, re-read from the start once.
     func loadTranscript() async {
         guard let card, card.summary != .gone else { return }
         let cursor: String?
@@ -166,7 +175,23 @@ protocol CompanionVoiceSummarySource: AnyObject {
             transcript = .loaded(turns, nextCursor: turns.count < Self.maximumTurns ? page.nextCursor : nil)
         } catch {
             guard current == generation else { return }
-            if (error as? CompanionVoiceFailure) == .sessionGone { self.card?.summary = .gone }
+            let failure = error as? CompanionVoiceFailure
+            if failure == .cursorExpired, cursor != nil {
+                do {
+                    let fresh = try await source.transcript(hostID: card.hostID, sessionID: card.sessionID, cursor: nil)
+                    guard current == generation else { return }
+                    let turns = Array(fresh.turns.prefix(Self.maximumTurns))
+                    transcript = .loaded(turns, nextCursor: turns.count < Self.maximumTurns ? fresh.nextCursor : nil)
+                    return
+                } catch {
+                    guard current == generation else { return }
+                    let retryFailure = error as? CompanionVoiceFailure
+                    if retryFailure == .sessionGone || retryFailure == .notPaired { self.card?.summary = .gone }
+                    transcript = .failed
+                    return
+                }
+            }
+            if failure == .sessionGone || failure == .notPaired { self.card?.summary = .gone }
             transcript = existing.isEmpty ? .failed : .loaded(existing, nextCursor: cursor)
         }
     }

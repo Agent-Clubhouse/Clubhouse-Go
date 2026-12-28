@@ -599,7 +599,35 @@ nonisolated struct CompanionMessageImage: Identifiable, Sendable, Equatable {
 }
 
 nonisolated struct CompanionMessage: Identifiable, Sendable, Equatable {
-    enum QueueState: String, Sendable { case queued, dispatching, delivered, failed, removed, submitted }
+    enum QueueState: Equatable, Sendable {
+        case queued, dispatching, delivered, failed
+        /// Runtime could not confirm whether a handed-off message reached the agent (`delivery_unknown`).
+        /// `durable == false` means the desktop's durable ledger has not yet committed the record.
+        case deliveryUnknown(durable: Bool)
+        case removed, submitted
+
+        static var deliveryUnknown: Self { .deliveryUnknown(durable: true) }
+
+        var isDeliveryUnknown: Bool {
+            if case .deliveryUnknown = self { return true }
+            return false
+        }
+
+        /// Mirrors Desktop `isFencedAfterDeliveryUnknown` (`src/shared/chat/queue-state.ts`).
+        var isFencedAfterDeliveryUnknown: Bool {
+            switch self {
+            case .removed, .deliveryUnknown: false
+            case .queued, .dispatching, .delivered, .failed, .submitted: true
+            }
+        }
+
+        var isTerminal: Bool {
+            switch self {
+            case .delivered, .failed, .deliveryUnknown, .removed: true
+            case .queued, .dispatching, .submitted: false
+            }
+        }
+    }
     enum Role: String, Sendable { case user, assistant, system }
     enum Delivery: Equatable, Sendable {
         case confirmed, sending, accepted, failed(String), uncertain(String)

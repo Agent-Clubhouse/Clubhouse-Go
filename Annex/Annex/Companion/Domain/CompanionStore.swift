@@ -3098,32 +3098,50 @@ import Observation
                 }
             }
         case .timeline(let target, let incoming, let sequence, let reset, let sessionID, _):
+            let previousItems = conversation(for: target).items
+            let sessionChanged = sessionID != nil && conversation(for: target).sessionID != sessionID
             let replacesTimeline = reset || conversation(for: target).sessionID != sessionID
             if replacesTimeline { clearFullReviews(target) }
             if !reset, let previous = conversation(for: target).lastSequence, sequence < previous { return }
-            let items = Self.carryingLocalImages(incoming, from: conversation(for: target).items)
+            let items = Self.carryingLocalImages(incoming, from: previousItems)
             let commandIDs = Set(items.compactMap { item -> String? in
                 if case .message(let message) = item { return message.clientCommandID }; return nil
             })
-            let local = conversation(for: target).items.filter { item in
+            // Only newly arrived untagged messages (absent from the previous timeline) can satisfy a waking-send echo,
+            // and each echo consumes at most one local send (1-to-1).
+            var consumedEchoIDs = Set(previousItems.map(\.id))
+            let local = previousItems.filter { item in
                 guard case .message(let message) = item, let commandID = message.clientCommandID else { return false }
-                return message.delivery != .confirmed && !commandIDs.contains(commandID) && !Self.echoes(message, in: items)
+                guard message.delivery != .confirmed && !commandIDs.contains(commandID) else { return false }
+                if canMatchUntaggedEcho(message, target: target, sessionChanged: sessionChanged),
+                   let matchedID = Self.echoMatchID(for: message, in: items, excluding: consumedEchoIDs) {
+                    consumedEchoIDs.insert(matchedID)
+                    return false
+                }
+                return true
             }
-            let previous = Dictionary(conversation(for: target).items.map { ($0.id, $0) }, uniquingKeysWith: { _, newer in newer })
+            let previous = Dictionary(previousItems.map { ($0.id, $0) }, uniquingKeysWith: { _, newer in newer })
             let merged = items.map { item -> CompanionTimelineItem in
                 guard let old = previous[item.id] else { return item }
                 if case .approval(let incoming) = item, incoming.resolution == .pending,
                    case .approval(let existing) = old, existing.resolution != .pending { return old }
                 if case .question(let incoming) = item, incoming.resolution == .pending,
                    case .question(let existing) = old, existing.resolution != .pending { return old }
-                if case .message(var incoming) = item, incoming.queueState == .queued,
-                   case .message(let existing) = old, existing.queueState == .removed, !reset {
-                    incoming.queueState = .removed
-                    return .message(incoming)
+                if case .message(var incoming) = item, case .message(let existing) = old, !reset {
+                    if existing.queueState == .removed, incoming.queueState == .queued {
+                        incoming.queueState = .removed
+                        return .message(incoming)
+                    }
+                    if case .deliveryUnknown(let existingDurable) = existing.queueState {
+                        if case .deliveryUnknown(let incomingDurable) = incoming.queueState, !existingDurable && incomingDurable {
+                            return .message(incoming)
+                        }
+                        incoming.queueState = existing.queueState
+                        return .message(incoming)
+                    }
                 }
                 return item
             }
-            let previousItems = conversation(for: target).items
             let finalItems = merged + local
             // Usage, turn and session events republish the same rows. Writing them again would give the chat a new
             // `itemsRevision` and rebuild its whole transcript. Text that differs only in Unicode composition counts as the same.
@@ -3352,14 +3370,39 @@ import Observation
         return true
     }
 
-    /// A message that wakes a sleeping agent starts its session, and the desktop's copy of it carries no
-    /// client command id. That copy, same text and no id, stands in for the phone's unconfirmed one.
-    static func echoes(_ local: CompanionMessage, in items: [CompanionTimelineItem]) -> Bool {
-        local.role == .user && items.contains { item in
-            guard case .message(let incoming) = item else { return false }
-            return incoming.role == .user && incoming.clientCommandID == nil && incoming.id != local.id && incoming.text == local.text
-                && incoming.images.count == local.images.count
+    private static func isPendingUntaggedEchoDelivery(_ delivery: CompanionMessage.Delivery) -> Bool {
+        switch delivery {
+        case .sending, .uploading, .accepted, .uncertain: true
+        case .confirmed, .failed: false
         }
+    }
+
+    private func canMatchUntaggedEcho(_ local: CompanionMessage, target: CompanionTarget, sessionChanged: Bool) -> Bool {
+        guard local.role == .user, let commandID = local.clientCommandID,
+              Self.isPendingUntaggedEchoDelivery(local.delivery) else { return false }
+        if sessionChanged { return true }
+        if sendRequests[commandID]?.wakeChoice != nil { return true }
+        if let status = agent(for: target)?.status, [.sleeping, .stopped, .starting].contains(status) { return true }
+        return false
+    }
+
+    /// A message that wakes a sleeping agent starts its session, and the desktop's copy of it carries no
+    /// client command id. That copy, same text and no id, stands in for the phone's unconfirmed one —
+    /// only for a pending (non-confirmed, non-failed) send and only against newly arrived, unconsumed echoes.
+    static func echoMatchID(for local: CompanionMessage, in items: [CompanionTimelineItem],
+                            excluding excludedIDs: Set<String> = []) -> String? {
+        guard local.role == .user, local.clientCommandID != nil,
+              Self.isPendingUntaggedEchoDelivery(local.delivery) else { return nil }
+        return items.first { item in
+            guard !excludedIDs.contains(item.id), case .message(let incoming) = item else { return false }
+            return incoming.role == .user && incoming.clientCommandID == nil && incoming.id != local.id
+                && incoming.text == local.text && incoming.images.count == local.images.count
+        }?.id
+    }
+
+    static func echoes(_ local: CompanionMessage, in items: [CompanionTimelineItem],
+                       excluding excludedIDs: Set<String> = []) -> Bool {
+        echoMatchID(for: local, in: items, excluding: excludedIDs) != nil
     }
 
     /// The desktop's echo replaces the phone's bubble. Each image keeps the phone's copy, so it still shows
@@ -3405,10 +3448,14 @@ import Observation
         var items = conversation(for: target).items
         CompanionStreamWork.record?(.historyItemsRead(items.count))
         let item = Self.carryingLocalImages([incoming], from: items)[0]
-        if case .message(let incoming) = item, incoming.role == .user, incoming.clientCommandID == nil {
-            items.removeAll { existing in
-                guard case .message(let local) = existing, local.clientCommandID != nil, local.delivery != .confirmed else { return false }
+        let isNewItem = !items.contains { $0.id == item.id }
+        if isNewItem, case .message(let incoming) = item, incoming.role == .user, incoming.clientCommandID == nil {
+            if let matchIndex = items.firstIndex(where: { existing in
+                guard case .message(let local) = existing,
+                      canMatchUntaggedEcho(local, target: target, sessionChanged: false) else { return false }
                 return Self.echoes(local, in: [item])
+            }) {
+                items.remove(at: matchIndex)
             }
         }
         // Reconcile optimistic sends using the server-echoed client command ID.
