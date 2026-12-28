@@ -14,6 +14,14 @@ private let clear = CompanionSlashCommand(name: "clear", startOnly: true)
 private let review = CompanionSlashCommand(name: "review", inputHint: "<pr>")
 private let commands = [compact, clear, review, .init(name: "Code-review")]
 
+// Tests express carets in Characters. The editor already supplies a String.Index.
+extension CompanionSlashMenu {
+    static func token(in text: String, caret: Int) -> CompanionSlashToken? {
+        guard caret >= 0, let index = text.index(text.startIndex, offsetBy: caret, limitedBy: text.endIndex) else { return nil }
+        return token(in: text, at: index)
+    }
+}
+
 /// The draft with `|` marking the caret.
 private func token(_ marked: String) -> CompanionSlashToken? {
     let caret = marked.distance(from: marked.startIndex, to: marked.firstIndex(of: "|")!)
@@ -44,6 +52,49 @@ struct CompanionSlashTokenTests {
         }
         #expect(cache.computationCount == 4, "Canonical equality must not reuse offsets/query from different bytes")
         #expect(CompanionComposerText(text: "é") != CompanionComposerText(text: "e\u{301}"))
+    }
+
+    @MainActor @Test func bridgedDraftEditsKeepExactQueryBytes() throws {
+        let cache = CompanionSlashTokenCache()
+        let prefix = String(repeating: "Notes 👩🏽‍💻\n", count: 64)
+        for query in ["ré", "re\u{301}", "re\u{300}", "a\u{301}\u{323}", "a\u{323}\u{301}", "ré"] {
+            let native = prefix + "/" + query
+            let draft = NSString(string: native) as String
+            let previous = cache.computationCount
+            for text in [draft, draft, NSString(string: native) as String, native] {
+                let word = try #require(cache.token(in: text, caret: .end))
+                #expect(word.query.utf8.elementsEqual(query.utf8))
+                #expect(word.start == prefix.count && word.end == native.count)
+            }
+            #expect(cache.computationCount == previous + 1)
+        }
+    }
+
+    @MainActor @Test func aSlashInsideAGraphemeDoesNotBecomeAPathSeparator() throws {
+        let cache = CompanionSlashTokenCache()
+        // U+0600 joins the following slash. Only the first slash stands alone.
+        let draft = "/a\u{0600}/x "
+        let caret = draft.index(after: draft.startIndex)
+        let middle = try #require(cache.token(in: draft, caret: .selection(caret..<caret)))
+        #expect(middle == .init(start: 0, end: 4, query: ""))
+        let end = draft.index(before: draft.endIndex)
+        let whole = try #require(cache.token(in: draft, caret: .selection(end..<end)))
+        #expect(whole.query.utf8.elementsEqual("a\u{0600}/x".utf8))
+        #expect(cache.token(in: "/a/x", caret: .end) == nil)
+        #expect(cache.token(in: "/\u{301}re", caret: .end) == nil)
+    }
+
+    @MainActor @Test func pickingInsideAPastedDraftPreservesTheCaretAndBytes() throws {
+        let prefix = String(repeating: "É 👩🏽‍💻 e\u{301} 🇨🇦\r\n", count: 512)
+        let suffix = " \u{0600}text \u{301}e\u{301}"
+        let draft = prefix + "/revision" + suffix
+        let index = draft.index(draft.startIndex, offsetBy: prefix.count + 3)
+        let cache = CompanionSlashTokenCache()
+        let word = try #require(cache.token(in: draft, caret: .selection(index..<index)))
+        #expect(word == .init(start: prefix.count, end: prefix.count + 9, query: "re"))
+        let picked = CompanionSlashMenu.pick(review, text: draft, token: word)
+        #expect(picked.text.utf8.elementsEqual((prefix + "/review" + suffix).utf8))
+        #expect(picked.caret == prefix.count + 8)
     }
 
     @Test func aSlashWordAtTheStartOrAfterWhitespaceIsAToken() {
