@@ -4,7 +4,18 @@ import Foundation
 /// character offsets belong to the exact bytes instead, without allocating an array each edit.
 struct CompanionComposerText: Equatable, Sendable {
     let text: String
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.text.utf8.elementsEqual(rhs.text.utf8) }
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        if lhs.text.isContiguousUTF8, rhs.text.isContiguousUTF8 {
+            return CompanionRawPath.sameUTF8(lhs.text, rhs.text)
+        }
+        if !lhs.text.isContiguousUTF8, !rhs.text.isContiguousUTF8 {
+            if (lhs.text as NSString) === (rhs.text as NSString) { return true }
+            guard lhs.text.utf16.count == rhs.text.utf16.count else { return false }
+        }
+        // Counting a bridged string's UTF-8 bytes can transcode the whole draft.
+        // Compare as we go so a change at the start can stop immediately.
+        return lhs.text.utf8.elementsEqual(rhs.text.utf8)
+    }
 }
 
 /// A selection bookmark can outlive the text it came from. Keep offsets, never old String indices.
