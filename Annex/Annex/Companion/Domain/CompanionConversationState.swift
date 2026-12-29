@@ -11,12 +11,12 @@ nonisolated struct CompanionConversationDecisionState: Equatable, Sendable {
     var decisionItems: [CompanionTimelineItem]
     var approvalsByID: [String: CompanionApproval]
 
-    init(sessionID: String?, isLoading: Bool, requiresResync: Bool, error: String? = nil, decisionItems: [CompanionTimelineItem]) {
-        self.sessionID = sessionID
-        self.isLoading = isLoading
-        self.requiresResync = requiresResync
-        self.error = error
-        self.decisionItems = decisionItems
+    init(_ chrome: CompanionConversationChrome) {
+        sessionID = chrome.sessionID
+        isLoading = chrome.isLoading
+        requiresResync = chrome.requiresResync
+        error = chrome.error
+        decisionItems = chrome.decisionItems
         var byID: [String: CompanionApproval] = [:]
         for case .approval(let approval) in decisionItems where byID[approval.id] == nil {
             byID[approval.id] = approval
@@ -173,9 +173,7 @@ nonisolated struct CompanionConversations: Sendable {
         self.meta = value.map(SnapshotMeta.init)
         let initialChrome = CompanionConversationChrome(value ?? .init())
         chrome = initialChrome
-        decisionState = .init(sessionID: initialChrome.sessionID, isLoading: initialChrome.isLoading,
-                              requiresResync: initialChrome.requiresResync, error: initialChrome.error,
-                              decisionItems: initialChrome.decisionItems)
+        decisionState = .init(initialChrome)
         latestMessageAt = value.flatMap { Self.latestMessageTime(in: $0.items) }
         reconcileCompletedToolFilePaths(in: value?.items ?? [])
     }
@@ -218,6 +216,7 @@ nonisolated struct CompanionConversations: Sendable {
            meta.requiresResync == next.requiresResync, meta.sessionID == next.sessionID { return }
         var nextChrome: CompanionConversationChrome
         var nextLatest = latestMessageAt
+        var rebuiltDecisions = false
         let itemsUnchanged = meta != nil && next != nil && meta?.itemsRevision == next?.itemsRevision
         if itemsUnchanged, let next {
             // Sequence, load and error writes leave the history alone.
@@ -244,6 +243,8 @@ nonisolated struct CompanionConversations: Sendable {
             nextChrome.activity = .init(items: next.items, approvals: chrome.activity.approvals)
         } else {
             nextChrome = .init(next ?? .init())
+            // Only a full projection can replace the decision array. Narrow updates keep its exact bytes.
+            rebuiltDecisions = true
             nextLatest = next.flatMap { Self.latestMessageTime(in: $0.items) }
         }
         if !itemsUnchanged {
@@ -291,23 +292,18 @@ nonisolated struct CompanionConversations: Sendable {
         meta = next.map(SnapshotMeta.init)
         // `@Observable` skips notifications for canonically equal values, so a respelled (NFC/NFD)
         // approval or question is published with an explicit mutation (Refs #1287).
-        let sameDecisionText = Self.sameDecisionText(chrome.decisionItems, nextChrome.decisionItems)
+        let sameDecisionText = !rebuiltDecisions || Self.sameDecisionText(chrome.decisionItems, nextChrome.decisionItems)
         if chrome != nextChrome { chrome = nextChrome }
         else if !sameDecisionText { withMutation(keyPath: \.chrome) { chrome = nextChrome } }
         if nextChrome.sessionID != decisionState.sessionID
             || nextChrome.isLoading != decisionState.isLoading
             || nextChrome.requiresResync != decisionState.requiresResync
             || nextChrome.error != decisionState.error
-            || nextChrome.decisionItems != decisionState.decisionItems {
-            decisionState = .init(sessionID: nextChrome.sessionID, isLoading: nextChrome.isLoading,
-                                  requiresResync: nextChrome.requiresResync, error: nextChrome.error,
-                                  decisionItems: nextChrome.decisionItems)
+            || (rebuiltDecisions && nextChrome.decisionItems != decisionState.decisionItems) {
+            decisionState = .init(nextChrome)
         } else if !sameDecisionText {
             withMutation(keyPath: \.decisionState) {
-                decisionState = CompanionConversationDecisionState(
-                    sessionID: nextChrome.sessionID, isLoading: nextChrome.isLoading,
-                    requiresResync: nextChrome.requiresResync, error: nextChrome.error,
-                    decisionItems: nextChrome.decisionItems)
+                decisionState = CompanionConversationDecisionState(nextChrome)
             }
         }
         if latestMessageAt != nextLatest { latestMessageAt = nextLatest }
