@@ -159,17 +159,10 @@ struct CompanionHomeProjectActivity: Equatable, Sendable {
     /// Recent ranks any-member running first, then max recorded recency; ties keep catalog order.
     static func ordered(_ entries: [CompanionProjectEntry],
                         recordedProjectActivity: (CompanionProjectTarget) -> Date?) -> [CompanionProjectEntry] {
-        let activity = entries.map { Self(entry: $0, recordedProjectActivity: recordedProjectActivity) }
-        return entries.indices.sorted { lhs, rhs in
-            let a = activity[lhs], b = activity[rhs]
-            if a.isRunning != b.isRunning { return a.isRunning }
-            switch (a.lastActivity, b.lastActivity) {
-            case let (x?, y?) where x != y: return x > y
-            case (.some, nil): return true
-            case (nil, .some): return false
-            default: return lhs < rhs
-            }
-        }.map { entries[$0] }
+        CompanionProjectOrdering.newestFirst(entries) { entry in
+            let activity = Self(entry: entry, recordedProjectActivity: recordedProjectActivity)
+            return (activity.isRunning, activity.lastActivity)
+        }
     }
 }
 

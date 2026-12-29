@@ -593,27 +593,15 @@ extension CompanionStore {
 
     /// An agent's latest activity: the desktop's `lastActivityAt`, or a newer message in its loaded conversation.
     func lastActivity(of agent: CompanionAgent) -> Date? {
-        [agent.lastActivity, conversationState(for: agent.id).latestMessageAt].compactMap { $0 }.max()
-    }
-
-    /// The latest activity of any agent in the project.
-    func lastActivity(for project: CompanionProjectTarget) -> Date? {
-        host(for: .init(hostID: project.hostID, projectID: project.projectID, agentID: ""))?
-            .projects.first { $0.id == project.projectID }?.agents.compactMap { lastActivity(of: $0) }.max()
+        guard let latest = conversationState(for: agent.id).latestMessageAt else { return agent.lastActivity }
+        guard let recorded = agent.lastActivity else { return latest }
+        return recorded < latest ? latest : recorded
     }
 
     /// Every agent, those waiting on you first, then by last activity, then in desktop order.
     func agentsNeedsYouFirst() -> [CompanionAgent] {
-        let activity = Dictionary(allAgents.map { ($0.id, lastActivity(of: $0)) }, uniquingKeysWith: { first, _ in first })
-        return allAgents.enumerated().sorted { lhs, rhs in
-            let left = lhs.element, right = rhs.element
-            if left.status.needsYou != right.status.needsYou { return left.status.needsYou }
-            switch (activity[left.id] ?? nil, activity[right.id] ?? nil) {
-            case let (a?, b?) where a != b: return a > b
-            case (.some, nil): return true
-            case (nil, .some): return false
-            default: return lhs.offset < rhs.offset
-            }
-        }.map(\.element)
+        let agents = allAgents
+        let activity = Dictionary(agents.map { ($0.id, lastActivity(of: $0)) }, uniquingKeysWith: { first, _ in first })
+        return CompanionProjectOrdering.newestFirst(agents) { ($0.status.needsYou, activity[$0.id] ?? nil) }
     }
 }

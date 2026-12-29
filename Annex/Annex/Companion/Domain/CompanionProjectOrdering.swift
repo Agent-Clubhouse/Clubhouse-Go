@@ -49,7 +49,7 @@ enum CompanionProjectOrdering {
         case .alphabetical:
             return alphabetical(entries, name: \.project.name)
         case .recent:
-            return newestFirst(entries) { $0.members.compactMap { lastActivity($0.id) }.max() }
+            return newestFirst(entries) { (priority: false, date: $0.members.compactMap { lastActivity($0.id) }.max()) }
         case .custom:
             return CompanionListHold.apply(entries, order: customOrder, id: \.orderKey)
         }
@@ -62,12 +62,15 @@ enum CompanionProjectOrdering {
             .map { items[$0] }
     }
 
-    /// Most recent first. Items with no activity go last, and ties keep the given order.
-    static func newestFirst<T>(_ items: [T], activity: (T) -> Date?) -> [T] {
-        let dates = items.map(activity)
+    /// Prioritized items first, then newest activity. Missing dates come last within a group.
+    /// Resolve each key once in catalog order and move indices so ties keep that order.
+    static func newestFirst<T>(_ items: [T], rank: (T) -> (priority: Bool, date: Date?)) -> [T] {
+        let keys = items.map(rank)
         return items.indices.sorted { lhs, rhs in
-            switch (dates[lhs], dates[rhs]) {
-            case let (a?, b?) where a != b: return a > b
+            let a = keys[lhs], b = keys[rhs]
+            if a.priority != b.priority { return a.priority }
+            switch (a.date, b.date) {
+            case let (x?, y?) where x != y: return x > y
             case (.some, nil): return true
             case (nil, .some): return false
             default: return lhs < rhs
@@ -81,7 +84,7 @@ enum CompanionProjectOrdering {
 enum CompanionAgentOrdering {
     static func ordered(_ agents: [CompanionAgent], sort: CompanionProjectSort, lastActivity: (CompanionAgent) -> Date?) -> [CompanionAgent] {
         switch sort {
-        case .recent: return CompanionProjectOrdering.newestFirst(agents, activity: lastActivity)
+        case .recent: return CompanionProjectOrdering.newestFirst(agents) { (priority: false, date: lastActivity($0)) }
         case .alphabetical:
             return CompanionProjectOrdering.alphabetical(agents, name: \.name)
         case .custom: return agents
