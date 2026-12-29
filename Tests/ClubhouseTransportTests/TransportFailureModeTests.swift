@@ -368,6 +368,14 @@ private func collect(_ stream: AsyncThrowingStream<AnnexTransportEvent, Error>, 
     }
     return seen
 }
+
+private func firstTerminalFrame(_ stream: AsyncStream<AnnexTerminalEvent>) async -> AnnexEnvelope? {
+    for await event in stream {
+        if case .frame(let frame) = event { return frame }
+    }
+    return nil
+}
+
 private func isFailed(_ event: AnnexTransportEvent) -> Bool { if case .connection(.failed) = event { true } else { false } }
 private func reconnectAttempts(_ events: [AnnexTransportEvent]) -> [Int] {
     events.compactMap { if case .connection(.reconnecting(let attempt, _)) = $0 { attempt } else { nil } }
@@ -956,17 +964,14 @@ private let snapshotFailure = #"{"type":"error","payload":{"message":"snapshot_f
     let clock = SignallingClock(signalling: io.changes)
     let transport = try await liveTransport(io, clock: clock.clock)
     let stream = await transport.events()
-    var terminalStream = await transport.terminalEvents().makeAsyncIterator()
+    let terminalStream = await transport.terminalEvents()
     try await transport.connect()
     let events = try await collect(stream) { if case .message(let frame) = $0 { frame.type == "fixture:end" } else { false } }
     let errors = events.compactMap { event -> AnnexEnvelope? in
         guard case .message(let frame) = event, frame.type == "error" else { return nil }; return frame
     }
     #expect(errors.count == 3, "Unrelated errors and snapshot_failed after a snapshot remain ordinary messages")
-    var terminalFrame: AnnexEnvelope?
-    while let event = await terminalStream.next() {
-        if case .frame(let frame) = event { terminalFrame = frame; break }
-    }
+    let terminalFrame = await firstTerminalFrame(terminalStream)
     #expect(terminalFrame?.payload?["op"]?.string == "pty:spawn")
     #expect(reconnectAttempts(events).isEmpty)
     try await settle(on: io.changes) { clock.sleeperCount >= 1 }
@@ -1225,12 +1230,9 @@ private func attachFrame(bytes: Int) -> Data {
         let events = await transport.events(), terminals = await transport.terminalEvents()
         try await transport.connect()
         if bytes < 16 * 1024 * 1024 {
-            for await frame in terminals {
-                if case .frame(let e) = frame {
-                    #expect(e.type == "pty:attach:ack")
-                    #expect(e.payload?["buffer"]?.string?.utf8.count == bytes); break
-                }
-            }
+            let frame = await firstTerminalFrame(terminals)
+            #expect(frame?.type == "pty:attach:ack")
+            #expect(frame?.payload?["buffer"]?.string?.utf8.count == bytes)
         } else {
             let frames = try await collect(events) { if case .connection(.retrying) = $0 { true } else { false } }
             #expect(frames.contains { if case .connection(.retrying(_, let delay, .responseTooLarge)) = $0 { delay >= 30 } else { false } })
@@ -1270,7 +1272,8 @@ private func attachFrame(bytes: Int) -> Data {
     let before = try await collect(stream) { if case .message(let e) = $0 { e.type == "fixture:before-snapshot" } else { false } }
     #expect(before.contains(.message(reply)))
     #expect(!before.contains { if case .resyncRequired = $0 { true } else { false } })
-    for await frame in terminals { if case .frame(let e) = frame { #expect(e == ack); break } }
+    let first = await firstTerminalFrame(terminals)
+    #expect(first == ack)
     let receipt = try await transport.execute(.init(commandID: "c", epoch: "epoch1", kind: .interrupt(agentID: "a", sessionID: "s")))
     #expect(receipt.status == .completed, "WS message claiming failure cannot resolve/override an HTTP command receipt")
     await io.sockets.first?.push(initialSnapshot)
