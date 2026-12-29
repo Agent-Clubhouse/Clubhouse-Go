@@ -213,6 +213,25 @@ struct CompanionThemeTests {
         #expect(store.agentsNeedsYouFirst().map(\.name) == ["dated", "same", "copy"])
     }
 
+    @Test func recentKeepsAdjacentDatesDistinctAndReadsEachRowOnce() {
+        let earlier = Date(timeIntervalSinceReferenceDate: 1)
+        let later = Date(timeIntervalSinceReferenceDate: TimeInterval(1).nextUp)
+        let agents = ["first", "second", "latest", "unknown"].map { agent($0, .idle) }
+        var visits: [String] = []
+        func ordered(_ rows: [CompanionAgent]) -> [CompanionAgent] {
+            CompanionAgentOrdering.ordered(rows, sort: .recent) { row in
+                visits.append(row.name)
+                return row.name == "unknown" ? nil : row.name == "latest" ? later : earlier
+            }
+        }
+        let recent = ordered(agents)
+        #expect(recent.map(\.name) == ["latest", "first", "second", "unknown"])
+        #expect(visits == agents.map(\.name))
+        visits.removeAll()
+        #expect(ordered(recent) == recent)
+        #expect(visits == recent.map(\.name))
+    }
+
     @Test func needsYouAgentsListFirst() {
         let working = agent("working", .working), asking = agent("asking", .waiting)
         #expect(store([working, asking]).agentsNeedsYouFirst().map(\.name) == ["asking", "working"])
