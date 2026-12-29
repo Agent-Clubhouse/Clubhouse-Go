@@ -164,7 +164,41 @@ struct CompanionHost: Identifiable, Sendable, Equatable {
     }
     var dispatcherDisplayName: String { dispatcherAgent?.displayName ?? CompanionDispatcher.name }
     /// Every listed agent, including the enabled Dispatcher.
-    var allAgents: [CompanionAgent] { projects.flatMap(\.agents) + (dispatcherAgent.map { [$0] } ?? []) }
+    var allAgents: [CompanionAgent] {
+        // A single project can share its array until a Dispatcher needs to be appended.
+        if projects.count <= 1 {
+            var agents = projects.first?.agents ?? []
+            if let dispatcher = dispatcherAgent {
+                agents.reserveCapacity(agents.count + 1)
+                agents.append(dispatcher)
+            }
+            return agents
+        }
+        var agents: [CompanionAgent] = []
+        agents.reserveCapacity(agentCapacity)
+        appendAgents(to: &agents)
+        return agents
+    }
+
+    /// Reserve one slot for an enabled Dispatcher even while its record is loading.
+    private var agentCapacity: Int {
+        projects.reduce(dispatcher?.isVisible == true ? 1 : 0) { $0 + $1.agents.count }
+    }
+
+    private func appendAgents(to agents: inout [CompanionAgent]) {
+        for project in projects { agents.append(contentsOf: project.agents) }
+        if let dispatcher = dispatcherAgent { agents.append(dispatcher) }
+    }
+
+    /// Append each desktop directly so the store never has to copy per-desktop lists.
+    static func listedAgents(in hosts: [Self]) -> [CompanionAgent] {
+        if hosts.count == 1, let host = hosts.first { return host.allAgents }
+        var agents: [CompanionAgent] = []
+        agents.reserveCapacity(hosts.reduce(0) { $0 + $1.agentCapacity })
+        for host in hosts { host.appendAgents(to: &agents) }
+        return agents
+    }
+
     /// The agent behind a target: in its project, or the Dispatcher.
     func agent(for target: CompanionTarget) -> CompanionAgent? {
         if let agent = dispatcherAgent, agent.id == target { return agent }

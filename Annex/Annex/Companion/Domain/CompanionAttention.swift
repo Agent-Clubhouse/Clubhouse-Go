@@ -481,7 +481,7 @@ extension CompanionStore {
     }
 
     /// Every agent on every desktop, the Dispatchers included.
-    var allAgents: [CompanionAgent] { hosts.flatMap(\.allAgents) }
+    var allAgents: [CompanionAgent] { CompanionHost.listedAgents(in: hosts) }
 
     /// The approval to pin above the composer: the oldest pending one the agent can answer from here.
     func pinnedApproval(for target: CompanionTarget) -> CompanionApproval? {

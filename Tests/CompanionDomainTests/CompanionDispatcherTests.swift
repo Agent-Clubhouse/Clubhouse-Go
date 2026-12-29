@@ -217,6 +217,44 @@ private let dispatcherTarget = CompanionTarget(hostID: fixtureHostID, projectID:
                      dispatcher: .init(enabled: enabled, agent: agent))
     }
 
+    @MainActor @Test func listingAgentsKeepsTheDispatcherAfterEachHostAndReturnsAValueSnapshot() throws {
+        var first = host()
+        let worker = first.projects[0].agents[0]
+        first.projects.append(.init(id: "empty", name: "Empty", agents: []))
+        var second = worker
+        second.name = "Second"
+        second.id.projectID = "extra"
+        var duplicate = second
+        duplicate.name = "Same target"
+        first.projects.append(.init(id: "extra", name: "Extra", agents: [second, duplicate]))
+        var other = host(enabled: false)
+        other.id = "other"
+        other.projects[0].agents[0].id.hostID = other.id
+        other.projects[0].agents[0].name = "Other Mac"
+        other.dispatcher = nil
+        other.connection = .offline
+
+        let store = CompanionStore(service: CompanionPreviewService())
+        defer { store.stop() }
+        #expect(store.allAgents.isEmpty)
+        store.apply(.hosts([first, other]))
+        let dispatcher = try #require(first.dispatcherAgent)
+        let expected = [worker, second, duplicate, dispatcher] + other.projects[0].agents
+        let listed = store.allAgents
+        store.apply(.hosts([other]))
+        #expect(listed == expected)
+        var single = store.allAgents
+        #expect(single == other.projects[0].agents)
+        try #require(single.count == 1)
+        single[0].name = "Local change"
+        #expect(store.allAgents.first?.name == "Other Mac")
+        var alone = first
+        alone.projects.removeAll()
+        #expect(alone.allAgents == [dispatcher])
+        alone.dispatcher?.agent = nil
+        #expect(alone.allAgents.isEmpty)
+    }
+
     @Test func theDispatcherIsAnAgentButNeverAProject() {
         let host = host()
         #expect(host.projects.map(\.id) == ["project"])
