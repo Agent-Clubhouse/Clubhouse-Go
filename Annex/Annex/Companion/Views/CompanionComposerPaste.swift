@@ -113,7 +113,8 @@ struct CompanionComposerPasteHook: UIViewRepresentable {
             }
             guard !isDisabled else { item.setNoResult(); return }
             let plainText: String?
-            if provider.canLoadObject(ofClass: NSString.self) {
+            if CompanionImagePaste.hasExplicitPlainText(in: provider.registeredTypeIdentifiers),
+               provider.canLoadObject(ofClass: NSString.self) {
                 plainText = await withCheckedContinuation { continuation in
                     _ = provider.loadObject(ofClass: NSString.self) { value, _ in continuation.resume(returning: value as? String) }
                 }
@@ -524,11 +525,20 @@ struct CompanionComposerPasteHook: UIViewRepresentable {
             if types.contains(htmlType) || types.contains(rtfType) { hasRichItem = true }
             let set = IndexSet(integer: index)
             let hasPlain = hasExplicitPlainText(in: types)
-            let itemPlain: String? = hasPlain ? (
-                pasteboardString(for: utf8PlainType, in: pasteboard, itemSet: set)
-                ?? pasteboardString(for: plainType, in: pasteboard, itemSet: set)
-                ?? (singleTextItem ? pasteboard.string : nil)
-            ) : nil
+            let itemPlain: String?
+            if hasPlain {
+                itemPlain = pasteboardString(for: utf8PlainType, in: pasteboard, itemSet: set)
+                    ?? pasteboardString(for: plainType, in: pasteboard, itemSet: set)
+                    ?? (singleTextItem ? pasteboard.string : nil)
+            } else if types.contains(htmlType) {
+                let htmlData = pasteboardData(for: htmlType, in: pasteboard, itemSet: set)
+                itemPlain = CompanionRichTextPaste.plainText(htmlData: htmlData, rtfData: nil, plainText: nil)
+            } else if types.contains(rtfType) {
+                let rtfData = pasteboardData(for: rtfType, in: pasteboard, itemSet: set)
+                itemPlain = CompanionRichTextPaste.plainText(htmlData: nil, rtfData: rtfData, plainText: nil)
+            } else {
+                itemPlain = nil
+            }
             if let itemPlain, !itemPlain.isEmpty {
                 parts.append(itemPlain)
             }
@@ -542,7 +552,7 @@ struct CompanionComposerPasteHook: UIViewRepresentable {
     /// Distinguishes explicit `public.utf8-plain-text` / `public.plain-text` from UIKit's lazy `PBItem`
     /// coercion chain (`public.html` -> `com.apple.flat-rtfd` -> `public.rtf` -> `public.utf8-plain-text`),
     /// which would execute WebKit's HTML reader on untrusted or oversize HTML-only pasteboard items.
-    private static func hasExplicitPlainText(in types: [String]) -> Bool {
+    static func hasExplicitPlainText(in types: [String]) -> Bool {
         let utf8Plain = UTType.utf8PlainText.identifier
         let plain = UTType.plainText.identifier
         guard let plainIdx = types.firstIndex(where: { $0 == utf8Plain || $0 == plain }) else { return false }

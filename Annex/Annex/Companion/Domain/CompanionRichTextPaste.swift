@@ -13,7 +13,9 @@ nonisolated enum CompanionRichTextPaste {
     static let maxOutputBytes = 1024 * 1024
 
     /// Converts pasteboard rich payloads into Markdown, preferring HTML over RTF.
-    /// Returns `nil` if no rich conversion should override `plainText`.
+    /// When `plainText` is provided, returns `nil` if no semantic rich conversion should override it.
+    /// When `plainText` is `nil` (HTML-only or RTF-only pasteboard) and input is valid & within bounds,
+    /// returns converted Markdown or pure-Swift extracted plain text so valid small pastes are never dropped.
     static func markdown(htmlData: Data?, rtfData: Data?, plainText: String? = nil) -> String? {
         if let htmlData, !htmlData.isEmpty {
             guard htmlData.count <= maxInputBytes else { return nil }
@@ -29,6 +31,53 @@ nonisolated enum CompanionRichTextPaste {
             }
         }
         return nil
+    }
+
+    /// Extracts clean bounded plain text from HTML or RTF without invoking WebKit/`NSAttributedString`.
+    /// Used by "Paste and Match Style" when explicit plain text is absent on the pasteboard.
+    static func plainText(htmlData: Data?, rtfData: Data?, plainText: String? = nil) -> String? {
+        if let plainText, !plainText.isEmpty { return plainText }
+        if let htmlData, !htmlData.isEmpty {
+            guard htmlData.count <= maxInputBytes else { return nil }
+            if let html = decodeHTMLString(from: htmlData),
+               let extracted = self.plainText(fromHTML: html) {
+                return extracted
+            }
+        }
+        if let rtfData, !rtfData.isEmpty {
+            guard rtfData.count <= maxInputBytes else { return nil }
+            if let extracted = self.plainText(fromRTF: rtfData) {
+                return extracted
+            }
+        }
+        return nil
+    }
+
+    /// Extracts clean bounded plain text from an HTML string, or returns `nil` if oversize/empty/unparseable.
+    static func plainText(fromHTML html: String) -> String? {
+        guard !html.isEmpty, html.utf8.count <= maxInputBytes else { return nil }
+        let withoutBOM = html.hasPrefix("\u{FEFF}") ? String(html.dropFirst()) : html
+        let cleaned = stripCFHTMLPreamble(withoutBOM)
+        guard let document = HTMLParser.parse(cleaned) else { return nil }
+        guard let rendered = HTMLRenderer.render(document) else { return nil }
+        let trimmed = trimDocumentWhitespace(rendered.plainText)
+        guard !trimmed.isEmpty, trimmed.utf8.count <= maxOutputBytes else { return nil }
+        return trimmed
+    }
+
+    /// Extracts clean bounded plain text from RTF data, or returns `nil` if oversize/malformed/empty.
+    static func plainText(fromRTF rtfData: Data) -> String? {
+        guard !rtfData.isEmpty, rtfData.count <= maxInputBytes else { return nil }
+        guard let rendered = RTFConverter.convert(Array(rtfData)) else { return nil }
+        let trimmed = trimDocumentWhitespace(rendered.plainText)
+        guard !trimmed.isEmpty, trimmed.utf8.count <= maxOutputBytes else { return nil }
+        return trimmed
+    }
+
+    /// Convenience overload for extracting plain text from an RTF string.
+    static func plainText(fromRTF rtf: String) -> String? {
+        guard !rtf.isEmpty, rtf.utf8.count <= maxInputBytes else { return nil }
+        return plainText(fromRTF: Data(rtf.utf8))
     }
 
     /// Converts an HTML string into safe Markdown, or returns `nil` to fall back to `plainText`.
@@ -57,13 +106,20 @@ nonisolated enum CompanionRichTextPaste {
     // MARK: - Finalization & Input Decoding
 
     private static func finalize(_ rendered: RenderedOutput, plainText: String?) -> String? {
-        guard rendered.hasSemanticFormatting else { return nil }
-        let trimmed = trimDocumentWhitespace(rendered.markdown)
-        guard !trimmed.isEmpty, trimmed.utf8.count <= maxOutputBytes else { return nil }
-        if let plainText {
-            let normalizedPlain = normalizeLineEndings(plainText).trimmingCharacters(in: .whitespacesAndNewlines)
-            if normalizedPlain == trimmed { return nil }
+        if rendered.hasSemanticFormatting {
+            let trimmed = trimDocumentWhitespace(rendered.markdown)
+            guard !trimmed.isEmpty, trimmed.utf8.count <= maxOutputBytes else { return nil }
+            if let plainText {
+                let normalizedPlain = normalizeLineEndings(plainText).trimmingCharacters(in: .whitespacesAndNewlines)
+                if normalizedPlain == trimmed { return nil }
+            }
+            return trimmed
         }
+        // Unformatted or raw-code rich payload: preserve caller's `plainText` verbatim if present;
+        // if no `plainText` exists (HTML-only or RTF-only pasteboard), return pure-Swift extracted text.
+        guard plainText == nil else { return nil }
+        let trimmed = trimDocumentWhitespace(rendered.plainText)
+        guard !trimmed.isEmpty, trimmed.utf8.count <= maxOutputBytes else { return nil }
         return trimmed
     }
 
@@ -247,6 +303,7 @@ nonisolated enum CompanionRichTextPaste {
 
     private struct RenderedOutput {
         var markdown: String
+        var plainText: String
         var hasSemanticFormatting: Bool
     }
 
@@ -770,7 +827,7 @@ nonisolated enum CompanionRichTextPaste {
         var msoListLevel: Int? = nil
         var msoListIgnore: Bool = false
         var displayNone: Bool = false
-        var whiteSpacePre: Bool = false
+        var whiteSpacePre: Bool? = nil
 
         static func parse(_ raw: String) -> CSSStyle {
             var style = CSSStyle()
@@ -824,6 +881,8 @@ nonisolated enum CompanionRichTextPaste {
                 case "white-space":
                     if lower == "pre" || lower == "pre-wrap" || lower == "break-spaces" {
                         style.whiteSpacePre = true
+                    } else if lower == "normal" || lower == "nowrap" || lower == "collapse" {
+                        style.whiteSpacePre = false
                     }
                 default:
                     break
@@ -1390,20 +1449,24 @@ nonisolated enum CompanionRichTextPaste {
             let blocks = coalesceBlocks(rawBlocks, ctx: &ctx)
             guard !blocks.isEmpty else { return nil }
 
+            let plain = renderPlainBlocks(blocks)
+
             // Raw code / IDE syntax-highlighted protection:
             // If ALL visible text came from font-family monospace (e.g. VS Code/Terminal)
             // with NO structural Markdown elements (headings, lists, blockquotes, tables, explicit <pre>/<code>, safe links),
-            // return nil so raw plainText is preserved untouched.
+            // mark as non-semantic so raw plainText is preserved (or extracted plain text if HTML-only).
             if ctx.sawFontMonoText && !ctx.sawNonMonoText && !ctx.hasStructuralSemantic && !ctx.hasExplicitCodeTag && !ctx.hasSafeLink {
-                return nil
+                return RenderedOutput(markdown: "", plainText: plain, hasSemanticFormatting: false)
             }
 
             let hasSemantic = ctx.hasStructuralSemantic || ctx.hasProseFormatting || ctx.hasExplicitCodeTag ||
                 ctx.hasSafeLink || (ctx.sawFontMonoText && ctx.sawNonMonoText)
-            guard hasSemantic else { return nil }
+            if !hasSemantic {
+                return RenderedOutput(markdown: "", plainText: plain, hasSemanticFormatting: false)
+            }
 
             let rendered = renderBlocks(blocks, listIndentPrefix: "", inQuote: false)
-            return RenderedOutput(markdown: rendered, hasSemanticFormatting: true)
+            return RenderedOutput(markdown: rendered, plainText: plain, hasSemanticFormatting: true)
         }
 
         private static func computeStyle(for element: HTMLElement, inherited: InheritedStyle) -> (InheritedStyle, CSSStyle) {
@@ -1447,7 +1510,7 @@ nonisolated enum CompanionRichTextPaste {
             if let it = css.italic { style.italic = it }
             if let st = css.lineThrough { style.strike = st }
             if let mono = css.monospace { style.fontMono = mono }
-            if css.whiteSpacePre { style.preserveNewlines = true }
+            if let wsPre = css.whiteSpacePre { style.preserveNewlines = wsPre }
             if let pt = css.fontSizePt { style.fontSizePt = pt }
 
             return (style, css)
@@ -1566,7 +1629,7 @@ nonisolated enum CompanionRichTextPaste {
                          "details", "summary", "center", "nav", "fieldset", "legend", "form", "dialog", "hgroup", "search":
                         flushInline()
                         // Check if this div/p is a `white-space: pre` + monospace block (e.g. VS Code / Google Docs code).
-                        if css.whiteSpacePre && style.fontMono && !containsBlockChild(el) {
+                        if css.whiteSpacePre == true && style.fontMono && !containsBlockChild(el) {
                             let raw = extractRawText(el)
                             if !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                 ctx.sawFontMonoText = true
@@ -2045,21 +2108,98 @@ nonisolated enum CompanionRichTextPaste {
             }
         }
 
+        private static func renderPlainPieces(_ pieces: [InlinePiece]) -> String {
+            let stripped = pieces.map { piece -> InlinePiece in
+                switch piece {
+                case .lineBreak: return .lineBreak
+                case .text(let s, _): return .text(s, InlineFormat())
+                }
+            }
+            return renderInlinePieces(stripped)
+        }
+
+        private static func renderPlainBlocks(_ blocks: [Block]) -> String {
+            var parts: [String] = []
+            var i = 0
+            while i < blocks.count {
+                if case .wordListItem = blocks[i] {
+                    var lines: [String] = []
+                    while i < blocks.count, case .wordListItem(_, _, let content) = blocks[i] {
+                        let text = renderPlainPieces(content)
+                        if !text.isEmpty { lines.append(text) }
+                        i += 1
+                    }
+                    if !lines.isEmpty { parts.append(lines.joined(separator: "\n")) }
+                    continue
+                }
+                switch blocks[i] {
+                case .blankMonoLine, .horizontalRule:
+                    break
+                case .paragraph(let pieces, _, _, let allFontMono):
+                    let text = allFontMono ? extractPlainInline(pieces) : renderPlainPieces(pieces)
+                    if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { parts.append(text) }
+                case .heading(_, let pieces):
+                    let text = renderPlainPieces(pieces).replacingOccurrences(of: "\n", with: " ")
+                    if !text.isEmpty { parts.append(text) }
+                case .codeBlock(let code, _, _):
+                    var normalized = normalizeLineEndings(code).replacingOccurrences(of: "\u{00A0}", with: " ")
+                    if normalized.hasPrefix("\n") { normalized.removeFirst() }
+                    if normalized.hasSuffix("\n") { normalized.removeLast() }
+                    if !normalized.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { parts.append(normalized) }
+                case .blockquote(let inner):
+                    let text = renderPlainBlocks(inner)
+                    if !text.isEmpty { parts.append(text) }
+                case .list(_, _, let items):
+                    var lines: [String] = []
+                    for item in items {
+                        let text = renderPlainBlocks(item.blocks)
+                        if !text.isEmpty { lines.append(text) }
+                    }
+                    if !lines.isEmpty { parts.append(lines.joined(separator: "\n")) }
+                case .table(let headers, let rows):
+                    var lines: [String] = []
+                    let allRows = [headers] + rows
+                    for row in allRows {
+                        let line = row.map { $0.replacingOccurrences(of: "\\|", with: "|") }.joined(separator: " ")
+                            .trimmingCharacters(in: .whitespaces)
+                        if !line.isEmpty { lines.append(line) }
+                    }
+                    if !lines.isEmpty { parts.append(lines.joined(separator: "\n")) }
+                case .wordListItem:
+                    break
+                }
+                i += 1
+            }
+            return parts.joined(separator: "\n")
+        }
+
         private static func renderBlocks(_ blocks: [Block], listIndentPrefix: String, inQuote: Bool) -> String {
             var parts: [String] = []
             var i = 0
             while i < blocks.count {
                 if case .wordListItem = blocks[i] {
-                    // Group consecutive Word list paragraphs into one tight list block.
+                    // Group consecutive Word list paragraphs into one tight list block with CommonMark parent-marker indentation.
                     var lines: [String] = []
                     var counters: [Int: Int] = [:]
+                    var childIndentAfterLevel: [Int: Int] = [:]
                     var prevLevel = -1
                     while i < blocks.count, case .wordListItem(let level, let marker, let content) = blocks[i] {
+                        let text = renderInlinePieces(content)
+                        guard !text.isEmpty else { i += 1; continue }
                         if level < prevLevel {
                             counters = counters.filter { $0.key <= level }
                         }
+                        childIndentAfterLevel = childIndentAfterLevel.filter { $0.key < level }
                         prevLevel = level
-                        let indent = listIndentPrefix + String(repeating: "  ", count: level)
+                        let relativeIndent: Int
+                        if level == 0 {
+                            relativeIndent = 0
+                        } else if let parentLevel = childIndentAfterLevel.keys.max(), let parentEnd = childIndentAfterLevel[parentLevel] {
+                            relativeIndent = parentEnd + max(0, level - 1 - parentLevel) * 2
+                        } else {
+                            relativeIndent = level * 2
+                        }
+                        let indent = listIndentPrefix + String(repeating: " ", count: relativeIndent)
                         let prefix: String
                         switch marker {
                         case .unordered:
@@ -2069,12 +2209,12 @@ nonisolated enum CompanionRichTextPaste {
                             counters[level] = nextNum
                             prefix = "\(nextNum). "
                         }
-                        let text = renderInlinePieces(content)
+                        childIndentAfterLevel[level] = relativeIndent + prefix.count
                         let indented = indentContinuation(text, width: indent.count + prefix.count)
                         lines.append("\(indent)\(prefix)\(indented)")
                         i += 1
                     }
-                    parts.append(lines.joined(separator: "\n"))
+                    if !lines.isEmpty { parts.append(lines.joined(separator: "\n")) }
                     continue
                 }
 
@@ -2096,6 +2236,7 @@ nonisolated enum CompanionRichTextPaste {
 
                 case .blockquote(let inner):
                     let renderedInner = renderBlocks(inner, listIndentPrefix: "", inQuote: true)
+                    guard !renderedInner.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { break }
                     let quoted = renderedInner
                         .split(separator: "\n", omittingEmptySubsequences: false)
                         .map { line -> String in
@@ -2113,17 +2254,10 @@ nonisolated enum CompanionRichTextPaste {
                         if offset < prevOffset {
                             counters = counters.filter { $0.key <= offset }
                         }
-                        prevOffset = offset
                         let extraIndentUnit = ordered ? "   " : "  "
                         let indent = listIndentPrefix + String(repeating: extraIndentUnit, count: offset)
-                        let marker: String
-                        if ordered {
-                            let nextNum = (counters[offset] ?? 0) + 1
-                            counters[offset] = nextNum
-                            marker = "\(nextNum). "
-                        } else {
-                            marker = "- "
-                        }
+                        let nextNum = (counters[offset] ?? 0) + 1
+                        let marker = ordered ? "\(nextNum). " : "- "
                         let checkboxPrefix: String
                         if let checked = item.checkbox {
                             checkboxPrefix = checked ? "[x] " : "[ ] "
@@ -2131,7 +2265,11 @@ nonisolated enum CompanionRichTextPaste {
                             checkboxPrefix = ""
                         }
                         let renderedItem = renderListItem(item.blocks, indent: indent, marker: marker, checkboxPrefix: checkboxPrefix)
-                        if !renderedItem.isEmpty { lines.append(renderedItem) }
+                        if !renderedItem.isEmpty {
+                            prevOffset = offset
+                            if ordered { counters[offset] = nextNum }
+                            lines.append(renderedItem)
+                        }
                     }
                     if !lines.isEmpty { parts.append(lines.joined(separator: "\n")) }
 
@@ -2323,6 +2461,7 @@ nonisolated enum CompanionRichTextPaste {
             case cp1252
             case macRoman
             case utf8
+            case unsupported
         }
 
         private enum Destination {
@@ -2645,6 +2784,10 @@ nonisolated enum CompanionRichTextPaste {
                                 case .macRoman:
                                     flushPendingSurrogate()
                                     emitText(String(macRomanScalar(val)))
+                                case .unsupported:
+                                    if val >= 0x80 { return nil }
+                                    flushPendingSurrogate()
+                                    emitText(String(UnicodeScalar(val)))
                                 }
                             }
                         case 92, 123, 125: // \\, \{, \}
@@ -2762,7 +2905,8 @@ nonisolated enum CompanionRichTextPaste {
                     case "ansicpg":
                         if param == 65001 { codepage = .utf8 }
                         else if param == 10000 { codepage = .macRoman }
-                        else { codepage = .cp1252 }
+                        else if param == 1252 || param == 20127 { codepage = .cp1252 }
+                        else { codepage = .unsupported }
                     case "mac": codepage = .macRoman
                     case "ansi", "pc", "pca": codepage = .cp1252
                     case "deff":
@@ -2874,6 +3018,7 @@ nonisolated enum CompanionRichTextPaste {
                     if let ascii = String(bytes: rawChunk, encoding: .utf8) {
                         emitText(ascii)
                     } else {
+                        if codepage == .unsupported { return nil }
                         var s = String()
                         s.reserveCapacity(rawChunk.count)
                         for chByte in rawChunk {
@@ -2931,24 +3076,22 @@ nonisolated enum CompanionRichTextPaste {
                 }
             }
 
+            let plainOutput = renderRTFPlainText(filteredParagraphs)
+
             // Raw code / Xcode / Terminal protection:
-            // 1. All-monospace RTF with NO structural Markdown elements or safe links -> return nil.
-            // 2. Xcode Default (Light/Dark) RTF where doc comments (`///`, `//`, `/*`, `*/`, `* `) use a
-            //    proportional font (e.g. HelveticaNeue) mixed with monospace code lines -> return nil.
+            // 1. All-monospace RTF with NO structural Markdown elements or safe links -> preserve raw text.
+            // 2. Xcode Default (Light/Dark) RTF where doc comments (`///`, `//`, `/* ... */`, trailing `///`)
+            //    use a proportional font (e.g. HelveticaNeue) mixed with monospace code lines -> preserve raw text.
             if docSawMono && !hasStructural && !hasSafeLink {
-                if !docSawNonMono { return nil }
-                let nonMonoParagraphs = nonEmpty.filter { $0.sawNonMono }
-                if !nonMonoParagraphs.isEmpty && nonMonoParagraphs.allSatisfy({ p in
-                    let text = extractRTFPlain(p.pieces).trimmingCharacters(in: .whitespacesAndNewlines)
-                    return text.hasPrefix("///") || text.hasPrefix("//") || text.hasPrefix("/*") ||
-                           text.hasPrefix("*/") || text.hasPrefix("* ") || text == "*"
-                }) {
-                    return nil
+                if !docSawNonMono || isXcodeCodeWithDocComments(nonEmpty) {
+                    return RenderedOutput(markdown: "", plainText: plainOutput, hasSemanticFormatting: false)
                 }
             }
 
             let hasSemantic = hasStructural || hasProseFormatting || hasSafeLink || (docSawMono && docSawNonMono)
-            guard hasSemantic else { return nil }
+            if !hasSemantic {
+                return RenderedOutput(markdown: "", plainText: plainOutput, hasSemanticFormatting: false)
+            }
 
             // Render paragraphs into GFM Markdown.
             var blocks: [String] = []
@@ -2960,7 +3103,7 @@ nonisolated enum CompanionRichTextPaste {
                     continue
                 }
 
-                // Group contiguous list paragraphs.
+                // Group contiguous list paragraphs with CommonMark parent-marker indentation.
                 if p.isListItem {
                     var listRun: [Paragraph] = []
                     while idx < filteredParagraphs.count && !filteredParagraphs[idx].isBlankMono && filteredParagraphs[idx].isListItem {
@@ -2969,9 +3112,12 @@ nonisolated enum CompanionRichTextPaste {
                     }
                     let minIndent = listRun.map(\.leftIndent).min() ?? 0
                     var counters: [Int: Int] = [:]
+                    var childIndentAfterLevel: [Int: Int] = [:]
                     var prevDepth = -1
                     var lines: [String] = []
                     for item in listRun {
+                        let rendered = renderInlinePieces(item.pieces).trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !rendered.isEmpty else { continue }
                         let depth: Int
                         if let explicitLvl = item.listLevel {
                             depth = explicitLvl
@@ -2983,7 +3129,16 @@ nonisolated enum CompanionRichTextPaste {
                         if depth < prevDepth {
                             counters = counters.filter { $0.key <= depth }
                         }
+                        childIndentAfterLevel = childIndentAfterLevel.filter { $0.key < depth }
                         prevDepth = depth
+                        let indentSpaces: Int
+                        if depth == 0 {
+                            indentSpaces = 0
+                        } else if let parentDepth = childIndentAfterLevel.keys.max(), let parentEnd = childIndentAfterLevel[parentDepth] {
+                            indentSpaces = parentEnd + max(0, depth - 1 - parentDepth) * 2
+                        } else {
+                            indentSpaces = depth * 2
+                        }
                         let kind = item.listMarkerText.map(classifyListMarker) ?? .unordered
                         let prefix: String
                         switch kind {
@@ -2994,9 +3149,8 @@ nonisolated enum CompanionRichTextPaste {
                             counters[depth] = nextNum
                             prefix = "\(nextNum). "
                         }
-                        let indent = String(repeating: "  ", count: depth)
-                        let rendered = renderInlinePieces(item.pieces).trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !rendered.isEmpty else { continue }
+                        childIndentAfterLevel[depth] = indentSpaces + prefix.count
+                        let indent = String(repeating: " ", count: indentSpaces)
                         lines.append("\(indent)\(prefix)\(rendered)")
                     }
                     if !lines.isEmpty { blocks.append(lines.joined(separator: "\n")) }
@@ -3061,7 +3215,83 @@ nonisolated enum CompanionRichTextPaste {
             }
 
             guard !blocks.isEmpty else { return nil }
-            return RenderedOutput(markdown: blocks.joined(separator: "\n\n"), hasSemanticFormatting: true)
+            return RenderedOutput(markdown: blocks.joined(separator: "\n\n"), plainText: plainOutput, hasSemanticFormatting: true)
+        }
+
+        private static func renderRTFPlainText(_ paragraphs: [Paragraph]) -> String {
+            var lines: [String] = []
+            for p in paragraphs {
+                if p.isBlankMono {
+                    lines.append("")
+                } else {
+                    lines.append(extractRTFPlain(p.pieces))
+                }
+            }
+            return lines.joined(separator: "\n")
+        }
+
+        /// Detects Xcode Default (Light/Dark) RTF where doc comments (`///`, `//`, trailing `///`,
+        /// and multi-line `/** ... */` blocks with unstarred body lines) use a proportional font
+        /// alongside monospace code lines.
+        private static func isXcodeCodeWithDocComments(_ paragraphs: [Paragraph]) -> Bool {
+            var inBlockComment = false
+            var sawNonMonoPiece = false
+
+            func advanceBlockCommentState(_ text: String) {
+                let chars = Array(text)
+                var idx = 0
+                while idx + 1 < chars.count {
+                    if !inBlockComment {
+                        if chars[idx] == "/" && chars[idx + 1] == "*" {
+                            inBlockComment = true
+                            idx += 2
+                            continue
+                        }
+                        if chars[idx] == "/" && chars[idx + 1] == "/" {
+                            // Rest of line is a line comment, not opening a block comment.
+                            return
+                        }
+                    } else {
+                        if chars[idx] == "*" && chars[idx + 1] == "/" {
+                            inBlockComment = false
+                            idx += 2
+                            continue
+                        }
+                    }
+                    idx += 1
+                }
+            }
+
+            for p in paragraphs {
+                var lineHasLineComment = false
+                for piece in p.pieces {
+                    switch piece {
+                    case .lineBreak:
+                        lineHasLineComment = false
+                    case .text(let s, let fmt):
+                        let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if fmt.code {
+                            if !trimmed.isEmpty {
+                                advanceBlockCommentState(s)
+                            }
+                            continue
+                        }
+                        guard !trimmed.isEmpty else { continue }
+                        sawNonMonoPiece = true
+                        let startsLikeComment = trimmed.hasPrefix("///") || trimmed.hasPrefix("//") ||
+                            trimmed.hasPrefix("/*") || trimmed.hasPrefix("*/") ||
+                            trimmed.hasPrefix("* ") || trimmed == "*"
+                        if !inBlockComment && !lineHasLineComment && !startsLikeComment {
+                            return false
+                        }
+                        if !inBlockComment && (trimmed.hasPrefix("///") || trimmed.hasPrefix("//")) {
+                            lineHasLineComment = true
+                        }
+                        advanceBlockCommentState(s)
+                    }
+                }
+            }
+            return sawNonMonoPiece
         }
 
         private static func extractRTFPlain(_ pieces: [InlinePiece]) -> String {

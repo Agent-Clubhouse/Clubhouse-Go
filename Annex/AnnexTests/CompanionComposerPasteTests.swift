@@ -488,23 +488,55 @@ import UniformTypeIdentifiers
         #expect(composer.becomeFirstResponder())
         composer.selectedRange = NSRange(location: 4, length: 0)
 
-        // Valid HTML-only pasteboard (no plain-text item) converts cleanly on `paste`.
+        // Valid HTML-only pasteboard (no explicit plain-text item) converts cleanly on `paste`.
         UIPasteboard.general.setItems([[UTType.html.identifier: Data("<p> <b>added</b></p>".utf8)]])
         composer.paste(nil)
         #expect(composer.text == "Keep**added**")
         #expect(box.text == "Keep**added**")
 
-        // `pasteAndMatchStyle` on HTML-only pasteboard (no plain text) is a safe no-op (never hands HTML to UIKit).
+        // `pasteAndMatchStyle` on small valid HTML-only pasteboard extracts pure-Swift plain text without WebKit.
         composer.pasteAndMatchStyle(nil)
-        #expect(composer.text == "Keep**added**")
+        #expect(composer.text == "Keep**added**added")
+        #expect(box.text == "Keep**added**added")
 
-        // Oversize HTML-only pasteboard (> 256 KiB, no plain text) is a safe no-op on both `paste` and `pasteAndMatchStyle`.
+        // Oversize HTML-only pasteboard (> 256 KiB, no explicit plain text) is a safe no-op on both `paste` and `pasteAndMatchStyle`.
         let oversizeHTML = String(repeating: "<p><b>oversize</b></p>", count: 14_000)
         UIPasteboard.general.setItems([[UTType.html.identifier: Data(oversizeHTML.utf8)]])
         composer.paste(nil)
         composer.pasteAndMatchStyle(nil)
-        #expect(composer.text == "Keep**added**")
-        #expect(box.text == "Keep**added**")
+        #expect(composer.text == "Keep**added**added")
+        #expect(box.text == "Keep**added**added")
+    }
+
+    @Test func htmlOnlyAndRTFOnlyUnformattedPasteAndMatchStyleExtractPlainText() throws {
+        let (composer, box, window, previous) = try observedComposer()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); UIPasteboard.general.items = [] }
+
+        #expect(composer.becomeFirstResponder())
+
+        // HTML-only unformatted prose inserts cleanly on both `paste` and `pasteAndMatchStyle`.
+        UIPasteboard.general.setItems([[UTType.html.identifier: Data("<p>Hello there</p>".utf8)]])
+        composer.paste(nil)
+        #expect(composer.text == "Hello there")
+        #expect(box.text == "Hello there")
+
+        composer.text = ""
+        composer.pasteAndMatchStyle(nil)
+        #expect(composer.text == "Hello there")
+        #expect(box.text == "Hello there")
+
+        // RTF-only plain prose and monospace code insert cleanly on both `paste` and `pasteAndMatchStyle`.
+        composer.text = ""
+        let monoRTF = #"{\rtf1\ansi{\fonttbl\f0\fmodern Menlo;}\f0 let x = a * b}"#
+        UIPasteboard.general.setItems([[UTType.rtf.identifier: Data(monoRTF.utf8)]])
+        composer.paste(nil)
+        #expect(composer.text == "let x = a * b")
+        #expect(box.text == "let x = a * b")
+
+        composer.text = ""
+        composer.pasteAndMatchStyle(nil)
+        #expect(composer.text == "let x = a * b")
+        #expect(box.text == "let x = a * b")
     }
 
     @Test func multiItemPasteboardPreservesAllTextItems() throws {

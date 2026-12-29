@@ -625,4 +625,82 @@ struct CompanionRichTextPasteTests {
         let unterminatedComment = "<!--[if !supportLists]--><b>Still here</b>"
         #expect(CompanionRichTextPaste.markdown(fromHTML: unterminatedComment) == "**Still here**")
     }
+
+    // MARK: - Delta Review Regression Tests (P2-1, P2-2, P2-3, P3)
+
+    @Test func htmlOnlyAndRTFOnlyUnformattedAndPlainTextExtraction() {
+        // HTML-only (`plainText == nil`) returns extracted text for unformatted prose & all-monospace code.
+        #expect(CompanionRichTextPaste.markdown(fromHTML: "<p>Hello there</p>", plainText: nil) == "Hello there")
+        #expect(CompanionRichTextPaste.markdown(fromHTML: "<p>Hello there</p>", plainText: "Hello there") == nil)
+        let monoHTML = #"<div style="font-family: Menlo; white-space: pre">let x = a * b</div>"#
+        #expect(CompanionRichTextPaste.markdown(fromHTML: monoHTML, plainText: nil) == "let x = a * b")
+        #expect(CompanionRichTextPaste.markdown(fromHTML: monoHTML, plainText: "let x = a * b") == nil)
+
+        // RTF-only (`plainText == nil`) returns extracted text for plain prose & all-monospace code.
+        #expect(CompanionRichTextPaste.markdown(fromRTF: #"{\rtf1\ansi Hello RTF}"#, plainText: nil) == "Hello RTF")
+        let monoRTF = #"{\rtf1\ansi{\fonttbl\f0\fmodern Menlo;}\f0 let x = a * b}"#
+        #expect(CompanionRichTextPaste.markdown(fromRTF: monoRTF, plainText: nil) == "let x = a * b")
+        #expect(CompanionRichTextPaste.markdown(fromRTF: monoRTF, plainText: "let x = a * b") == nil)
+
+        // Pure-Swift `plainText(...)` extracts unformatted text for Paste and Match Style and rejects oversize input.
+        let richHTML = Data("<p><strong>Bold</strong> and <a href=\"https://example.com\">link</a></p>".utf8)
+        #expect(CompanionRichTextPaste.plainText(htmlData: richHTML, rtfData: nil, plainText: nil) == "Bold and link")
+        let richRTF = Data(#"{\rtf1\ansi \b Bold\b0  and \i italic\i0}"#.utf8)
+        #expect(CompanionRichTextPaste.plainText(htmlData: nil, rtfData: richRTF, plainText: nil) == "Bold and italic")
+        let oversize = Data(String(repeating: "<p><b>x</b></p>", count: 20_000).utf8)
+        #expect(CompanionRichTextPaste.plainText(htmlData: oversize, rtfData: nil, plainText: nil) == nil)
+    }
+
+    @Test func wordAndRTFOrderedToUnorderedListsUseCommonMarkParentMarkerWidth() {
+        let wordHTML = """
+        <p class="MsoListParagraph" style="mso-list:l0 level1 lfo1"><span style="mso-list:Ignore">1. </span>One</p>
+        <p class="MsoListParagraph" style="mso-list:l0 level2 lfo1"><span style="mso-list:Ignore">· </span>Nested</p>
+        <p class="MsoListParagraph" style="mso-list:l0 level1 lfo1"><span style="mso-list:Ignore">2. </span>Two</p>
+        <p class="MsoListParagraph" style="mso-list:l0 level1 lfo1"><span style="mso-list:Ignore">10. </span>Ten</p>
+        <p class="MsoListParagraph" style="mso-list:l0 level2 lfo1"><span style="mso-list:Ignore">· </span>Deep</p>
+        """
+        #expect(CompanionRichTextPaste.markdown(fromHTML: wordHTML) == "1. One\n   - Nested\n2. Two\n10. Ten\n    - Deep")
+
+        let rtfList = #"""
+        {\rtf1\ansi{\fonttbl\f0 Helvetica;}
+        \pard\ls1\ilvl0{\listtext 1.\tab}One\par
+        \pard\ls1\ilvl1{\listtext •\tab}Nested\par
+        \pard\ls1\ilvl0{\listtext 2.\tab}Two\par
+        \pard\ls1\ilvl0{\listtext 10.\tab}Ten\par
+        \pard\ls1\ilvl1{\listtext •\tab}Deep\par
+        }
+        """#
+        #expect(CompanionRichTextPaste.markdown(fromRTF: rtfList) == "1. One\n   - Nested\n2. Two\n10. Ten\n    - Deep")
+    }
+
+    @Test func xcodeDefaultLightTrailingAndMultilineDocCommentsStayRawCode() {
+        // Case 1: trailing `/// Doc` in proportional font on the same line as monospace code.
+        let trailingRTF = #"{\rtf1\ansi{\fonttbl\f0\fmodern SFMono-Regular;\f1\fswiss HelveticaNeue;}\pard\f0 case b \f1 /// Doc\par\pard\f0 case c\par}"#
+        let trailingPlain = "case b /// Doc\ncase c"
+        #expect(CompanionRichTextPaste.markdown(fromRTF: trailingRTF, plainText: trailingPlain) == nil)
+
+        // Case 2: multi-line `/** ... */` doc comment where interior body lines lack leading `*`.
+        let blockCommentRTF = #"{\rtf1\ansi{\fonttbl\f0\fmodern SFMono-Regular;\f1\fswiss HelveticaNeue;}\pard\f1 /**\par\pard\f1 Body line without star\par\pard\f1 */\par\pard\f0 \b func\b0  foo() \{\}\par}"#
+        let blockCommentPlain = "/**\nBody line without star\n*/\nfunc foo() {}"
+        #expect(CompanionRichTextPaste.markdown(fromRTF: blockCommentRTF, plainText: blockCommentPlain) == nil)
+    }
+
+    @Test func unsupportedRTFCodepageWhiteSpaceNormalResetAndEmptyListOrQuote() {
+        // Unsupported RTF codepage (`\ansicpg1251`) with high-byte `\'hh` falls back to plainText (no mojibake).
+        let cyrillicRTF = #"{\rtf1\ansi\ansicpg1251 \b \'cf\'f0\b0}"#
+        #expect(CompanionRichTextPaste.markdown(fromRTF: cyrillicRTF, plainText: "Пр") == nil)
+        // Same codepage with only `\uN` Unicode escapes still works safely.
+        let unicodeRTF = #"{\rtf1\ansi\ansicpg1251 \b \u1055?\u1088?\b0}"#
+        #expect(CompanionRichTextPaste.markdown(fromRTF: unicodeRTF, plainText: "Пр") == "**Пр**")
+
+        // CSS `white-space: normal` resets newline preservation inside a `white-space: pre-wrap` parent.
+        let wsReset = "<div style=\"white-space: pre-wrap\">Line 1\n<span style=\"white-space: normal\"><b>a</b>\nb</span></div>"
+        #expect(CompanionRichTextPaste.markdown(fromHTML: wsReset) == "Line 1\n**a** b")
+
+        // Empty `<li>` does not advance `<ol>` numbering.
+        #expect(CompanionRichTextPaste.markdown(fromHTML: "<ol><li>a</li><li></li><li>b</li></ol>") == "1. a\n2. b")
+
+        // Empty `<blockquote>` does not emit a stray `>`.
+        #expect(CompanionRichTextPaste.markdown(fromHTML: "<blockquote><p>   </p></blockquote><p><b>After</b></p>") == "**After**")
+    }
 }
