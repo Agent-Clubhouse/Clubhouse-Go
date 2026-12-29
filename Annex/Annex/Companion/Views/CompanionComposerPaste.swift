@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import ObjectiveC
+import UniformTypeIdentifiers
 
 /// Lets the composer take pasted images. SwiftUI's vertical `TextField` is a `UITextView`, which offers Paste only
 /// for text unless it edits rich text, so this finds the one it sits behind and registers it: Paste is then offered
@@ -78,18 +79,95 @@ struct CompanionComposerPasteHook: UIViewRepresentable {
                     return
                 }
                 let used = await handle(items.map(\.itemProvider))
+                guard !isDisabled else {
+                    for item in items { item.setNoResult() }
+                    return
+                }
                 for (index, item) in items.enumerated() {
-                    if index < used.count && used[index] { item.setNoResult() } else { await Self.insertPlainText(item) }
+                    if index < used.count && used[index] {
+                        item.setNoResult()
+                    } else {
+                        await insertText(item)
+                    }
                 }
             }
         }
 
-        private static func insertPlainText(_ item: UITextPasteItem) async {
-            guard item.itemProvider.canLoadObject(ofClass: NSString.self) else { return item.setNoResult() }
-            let text: String? = await withCheckedContinuation { continuation in
-                _ = item.itemProvider.loadObject(ofClass: NSString.self) { value, _ in continuation.resume(returning: value as? String) }
+        private func insertText(_ item: UITextPasteItem) async {
+            guard !isDisabled else { item.setNoResult(); return }
+            let provider = item.itemProvider
+            // Never request `public.rtf` when `public.html` is already present: UIKit lazily synthesizes
+            // `public.rtf` from `public.html` via WebKit/NSAttributedString, which can stall and would
+            // parse untrusted HTML outside our pure-Swift converter.
+            let hasHTML = provider.hasItemConformingToTypeIdentifier(UTType.html.identifier)
+            let hasRTF = !hasHTML && provider.hasItemConformingToTypeIdentifier(UTType.rtf.identifier)
+            let htmlData: Data?
+            let rtfData: Data?
+            if hasHTML {
+                htmlData = await Self.loadBoundedData(from: provider, type: .html)
+                rtfData = nil
+            } else if hasRTF {
+                htmlData = nil
+                rtfData = await Self.loadBoundedData(from: provider, type: .rtf)
+            } else {
+                htmlData = nil
+                rtfData = nil
             }
-            if let text { item.setResult(string: text) } else { item.setNoResult() }
+            guard !isDisabled else { item.setNoResult(); return }
+            let isRich = hasHTML || hasRTF
+            let plainText: String?
+            if (!isRich || CompanionImagePaste.hasExplicitPlainText(in: provider.registeredTypeIdentifiers)),
+               provider.canLoadObject(ofClass: NSString.self) {
+                plainText = await withCheckedContinuation { continuation in
+                    _ = provider.loadObject(ofClass: NSString.self) { value, _ in continuation.resume(returning: value as? String) }
+                }
+            } else {
+                plainText = nil
+            }
+            // Re-check voice-lock immediately before committing the drop result after all awaits.
+            guard !isDisabled else { item.setNoResult(); return }
+            if let markdown = CompanionRichTextPaste.markdown(htmlData: htmlData, rtfData: rtfData, plainText: plainText) {
+                item.setResult(string: markdown)
+            } else if let plainText {
+                item.setResult(string: plainText)
+            } else {
+                item.setNoResult()
+            }
+        }
+
+        private static func loadBoundedData(from provider: NSItemProvider, type: UTType) async -> Data? {
+            guard provider.hasItemConformingToTypeIdentifier(type.identifier) else { return nil }
+            let maxBytes = CompanionRichTextPaste.maxInputBytes
+            // Prefer file representation so oversize payloads can be rejected by file size before loading into RAM.
+            let fileOutcome: (handled: Bool, data: Data?) = await withCheckedContinuation { continuation in
+                _ = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in
+                    guard let url else {
+                        continuation.resume(returning: (false, nil))
+                        return
+                    }
+                    let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
+                    if let size, size > maxBytes {
+                        continuation.resume(returning: (true, nil))
+                        return
+                    }
+                    guard let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+                          data.count <= maxBytes else {
+                        continuation.resume(returning: (true, nil))
+                        return
+                    }
+                    continuation.resume(returning: (true, data))
+                }
+            }
+            if fileOutcome.handled { return fileOutcome.data }
+            return await withCheckedContinuation { continuation in
+                _ = provider.loadDataRepresentation(for: type) { data, _ in
+                    if let data, data.count <= maxBytes {
+                        continuation.resume(returning: data)
+                    } else {
+                        continuation.resume(returning: nil)
+                    }
+                }
+            }
         }
     }
 
@@ -265,6 +343,7 @@ struct CompanionComposerPasteHook: UIViewRepresentable {
         guard type != UITextView.self, patched.insert(ObjectIdentifier(type)).inserted else { return }
         patchCanPerformAction(type)
         patchPaste(type)
+        patchPasteAndMatchStyle(type)
         patchAccessibilityEscape(type)
         patchHardwareReturn(type)
         patchSoftwareReturn(type)
@@ -274,7 +353,7 @@ struct CompanionComposerPasteHook: UIViewRepresentable {
     private static let formatting: Set<Selector> = [
         #selector(UIResponder.toggleBoldface(_:)), #selector(UIResponder.toggleItalics(_:)), #selector(UIResponder.toggleUnderline(_:)),
         #selector(UIResponder.increaseSize(_:)), #selector(UIResponder.decreaseSize(_:)),
-        #selector(UIResponder.updateTextAttributes(conversionHandler:)), #selector(UIResponder.pasteAndMatchStyle(_:)),
+        #selector(UIResponder.updateTextAttributes(conversionHandler:)),
         // The edit menu's Format item.
         NSSelectorFromString("_showTextFormattingOptions:")
     ]
@@ -295,6 +374,10 @@ struct CompanionComposerPasteHook: UIViewRepresentable {
                            // Only detection such as `hasImages` works on another app's pasteboard before the person pastes.
                            return textView.isEditable && UIPasteboard.general.hasImages ? true : nil
                        }) { return decision }
+                    if action == #selector(UIResponder.pasteAndMatchStyle(_:)),
+                       MainActor.assumeIsolated({ coordinator.isDisabled || !textView.isEditable }) {
+                        return false
+                    }
                 }
                 return original(object, selector, action, sender)
             }
@@ -325,12 +408,184 @@ struct CompanionComposerPasteHook: UIViewRepresentable {
                     coordinator.pasting = true
                     defer { coordinator.pasting = false }
                     textView.allowsEditingTextAttributes = false
-                    original(object, selector, sender)
-                    textView.allowsEditingTextAttributes = true
+                    defer { textView.allowsEditingTextAttributes = true }
+                    switch resolvePaste(from: UIPasteboard.general) {
+                    case .handled(let resolved):
+                        if let resolved, !resolved.isEmpty { textView.insertText(resolved) }
+                        return
+                    case .fallThrough:
+                        original(object, selector, sender)
+                    }
                 }
             }
             return block
         }
+    }
+
+    private static func patchPasteAndMatchStyle(_ type: AnyClass) {
+        let selector = #selector(UIResponder.pasteAndMatchStyle(_:))
+        swizzle(selector, in: type, as: (@convention(c) (AnyObject, Selector, Any?) -> Void).self) { original in
+            let block: @convention(block) (AnyObject, Any?) -> Void = { object, sender in
+                MainActor.assumeIsolated {
+                    guard let textView = object as? UITextView, let coordinator = coordinator(for: textView) else {
+                        return original(object, selector, sender)
+                    }
+                    if coordinator.isDisabled || !textView.isEditable { return }
+                    coordinator.pasting = true
+                    defer { coordinator.pasting = false }
+                    textView.allowsEditingTextAttributes = false
+                    defer { textView.allowsEditingTextAttributes = true }
+                    switch resolvePlainPaste(from: UIPasteboard.general) {
+                    case .handled(let plain):
+                        if let plain, !plain.isEmpty { textView.insertText(plain) }
+                        return
+                    case .fallThrough:
+                        original(object, selector, sender)
+                    }
+                }
+            }
+            return block
+        }
+    }
+
+    private enum PasteResolution {
+        /// Pasteboard contained rich HTML/RTF (or resolved plain items); insert text (or no-op if nil) and never call UIKit `original`.
+        case handled(String?)
+        /// Pasteboard had no rich HTML/RTF on any non-image item; allow UIKit `original` passthrough.
+        case fallThrough
+    }
+
+    /// Resolves all non-image pasteboard items when any item carries `public.html` or `public.rtf`.
+    /// Never falls through to UIKit `original(...)` when rich types are present (even if plain text is absent
+    /// or input is oversize), ensuring untrusted HTML/RTF is never handed to UIKit/WebKit.
+    private static func resolvePaste(from pasteboard: UIPasteboard) -> PasteResolution {
+        let htmlType = UTType.html.identifier
+        let rtfType = UTType.rtf.identifier
+        let utf8PlainType = UTType.utf8PlainText.identifier
+        let plainType = UTType.plainText.identifier
+
+        // Inspect per-item type identifiers without calling `pasteboard.items`, which would eagerly
+        // materialize UIKit-synthesized `public.rtf` / `com.apple.flat-rtfd` via WebKit on untrusted HTML.
+        guard let itemTypes = pasteboard.types(forItemSet: nil), !itemTypes.isEmpty else { return .fallThrough }
+        let nonImageIndices = itemTypes.indices.filter { CompanionPastedImages.imageType(in: itemTypes[$0]) == nil }
+        guard !nonImageIndices.isEmpty else { return .fallThrough }
+        let hasRichItem = nonImageIndices.contains { idx in
+            itemTypes[idx].contains(htmlType) || itemTypes[idx].contains(rtfType)
+        }
+        guard hasRichItem else { return .fallThrough }
+
+        let singleTextItem = nonImageIndices.count == 1
+        var parts: [String] = []
+        for index in nonImageIndices {
+            let types = itemTypes[index]
+            let set = IndexSet(integer: index)
+            let hasPlain = hasExplicitPlainText(in: types)
+            let itemPlain: String? = hasPlain ? (
+                pasteboardString(for: utf8PlainType, in: pasteboard, itemSet: set)
+                ?? pasteboardString(for: plainType, in: pasteboard, itemSet: set)
+                ?? (singleTextItem ? pasteboard.string : nil)
+            ) : nil
+            if types.contains(htmlType) {
+                let htmlData = pasteboardData(for: htmlType, in: pasteboard, itemSet: set)
+                if let resolved = CompanionRichTextPaste.markdown(htmlData: htmlData, rtfData: nil, plainText: itemPlain) ?? itemPlain,
+                   !resolved.isEmpty {
+                    parts.append(resolved)
+                }
+            } else if types.contains(rtfType) {
+                let rtfData = pasteboardData(for: rtfType, in: pasteboard, itemSet: set)
+                if let resolved = CompanionRichTextPaste.markdown(htmlData: nil, rtfData: rtfData, plainText: itemPlain) ?? itemPlain,
+                   !resolved.isEmpty {
+                    parts.append(resolved)
+                }
+            } else if let itemPlain, !itemPlain.isEmpty {
+                parts.append(itemPlain)
+            }
+        }
+        return .handled(parts.isEmpty ? nil : parts.joined(separator: "\n"))
+    }
+
+    /// Resolves raw plain text across all non-image pasteboard items for `pasteAndMatchStyle(_:)`.
+    /// If rich HTML/RTF is present with no explicit plain-text representation, returns `.handled(nil)` (no-op)
+    /// rather than falling through to UIKit `original(...)` or invoking UIKit's WebKit HTML->text coercion.
+    private static func resolvePlainPaste(from pasteboard: UIPasteboard) -> PasteResolution {
+        let htmlType = UTType.html.identifier
+        let rtfType = UTType.rtf.identifier
+        let utf8PlainType = UTType.utf8PlainText.identifier
+        let plainType = UTType.plainText.identifier
+
+        guard let itemTypes = pasteboard.types(forItemSet: nil), !itemTypes.isEmpty else {
+            if let string = pasteboard.string { return .handled(string) }
+            return .fallThrough
+        }
+        let nonImageIndices = itemTypes.indices.filter { CompanionPastedImages.imageType(in: itemTypes[$0]) == nil }
+        guard !nonImageIndices.isEmpty else { return .handled(nil) }
+
+        let singleTextItem = nonImageIndices.count == 1
+        var parts: [String] = []
+        var hasRichItem = false
+        for index in nonImageIndices {
+            let types = itemTypes[index]
+            if types.contains(htmlType) || types.contains(rtfType) { hasRichItem = true }
+            let set = IndexSet(integer: index)
+            let hasPlain = hasExplicitPlainText(in: types)
+            let itemPlain: String?
+            if hasPlain {
+                itemPlain = pasteboardString(for: utf8PlainType, in: pasteboard, itemSet: set)
+                    ?? pasteboardString(for: plainType, in: pasteboard, itemSet: set)
+                    ?? (singleTextItem ? pasteboard.string : nil)
+            } else if types.contains(htmlType) {
+                let htmlData = pasteboardData(for: htmlType, in: pasteboard, itemSet: set)
+                itemPlain = CompanionRichTextPaste.plainText(htmlData: htmlData, rtfData: nil, plainText: nil)
+            } else if types.contains(rtfType) {
+                let rtfData = pasteboardData(for: rtfType, in: pasteboard, itemSet: set)
+                itemPlain = CompanionRichTextPaste.plainText(htmlData: nil, rtfData: rtfData, plainText: nil)
+            } else {
+                itemPlain = nil
+            }
+            if let itemPlain, !itemPlain.isEmpty {
+                parts.append(itemPlain)
+            }
+        }
+        if !parts.isEmpty {
+            return .handled(parts.joined(separator: "\n"))
+        }
+        return hasRichItem ? .handled(nil) : .fallThrough
+    }
+
+    /// Distinguishes explicit `public.utf8-plain-text` / `public.plain-text` from UIKit's lazy `PBItem`
+    /// coercion chain (`public.html` -> `com.apple.flat-rtfd` -> `public.rtf` -> `public.utf8-plain-text`),
+    /// which would execute WebKit's HTML reader on untrusted or oversize HTML-only pasteboard items.
+    static func hasExplicitPlainText(in types: [String]) -> Bool {
+        let utf8Plain = UTType.utf8PlainText.identifier
+        let plain = UTType.plainText.identifier
+        guard let plainIdx = types.firstIndex(where: { $0 == utf8Plain || $0 == plain }) else { return false }
+        if let htmlIdx = types.firstIndex(of: UTType.html.identifier),
+           let rtfdIdx = types.firstIndex(of: "com.apple.flat-rtfd"),
+           let rtfIdx = types.firstIndex(of: UTType.rtf.identifier),
+           htmlIdx < rtfdIdx, rtfdIdx < rtfIdx, rtfIdx < plainIdx {
+            return false
+        }
+        return true
+    }
+
+    private static func pasteboardData(for typeIdentifier: String, in pasteboard: UIPasteboard, itemSet: IndexSet?) -> Data? {
+        if let data = pasteboard.data(forPasteboardType: typeIdentifier, inItemSet: itemSet)?.first { return data }
+        if let value = pasteboard.values(forPasteboardType: typeIdentifier, inItemSet: itemSet)?.first {
+            if let data = value as? Data { return data }
+            if let string = value as? String { return Data(string.utf8) }
+        }
+        return nil
+    }
+
+    private static func pasteboardString(for typeIdentifier: String, in pasteboard: UIPasteboard, itemSet: IndexSet?) -> String? {
+        if let value = pasteboard.values(forPasteboardType: typeIdentifier, inItemSet: itemSet)?.first {
+            if let string = value as? String { return string }
+            if let data = value as? Data { return String(data: data, encoding: .utf8) }
+        }
+        if let data = pasteboard.data(forPasteboardType: typeIdentifier, inItemSet: itemSet)?.first {
+            return String(data: data, encoding: .utf8)
+        }
+        return nil
     }
 
     private static func patchAccessibilityEscape(_ type: AnyClass) {
