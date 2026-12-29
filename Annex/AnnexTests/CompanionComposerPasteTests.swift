@@ -457,4 +457,123 @@ import UniformTypeIdentifiers
         #expect(box.text == "**Safe** click")
     }
 
+    @Test func undoAfterRichPasteRevertsInsertedMarkdown() throws {
+        let (composer, box, window, previous) = try observedComposer(initialText: "Start ")
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); UIPasteboard.general.items = [] }
+
+        #expect(composer.becomeFirstResponder())
+        composer.selectedRange = NSRange(location: 6, length: 0)
+        composer.undoManager?.removeAllActions()
+
+        let html = "<p><strong>Bold</strong></p>"
+        UIPasteboard.general.setItems([[
+            UTType.html.identifier: Data(html.utf8),
+            UTType.utf8PlainText.identifier: "Bold"
+        ]])
+
+        composer.paste(nil)
+        #expect(composer.text == "Start **Bold**")
+        #expect(box.text == "Start **Bold**")
+        #expect(composer.undoManager?.canUndo == true)
+
+        composer.undoManager?.undo()
+        #expect(composer.text == "Start ")
+        #expect(box.text == "Start ")
+    }
+
+    @Test func htmlOnlyPasteboardValidAndOversizeNeverFallsThroughToUIKit() throws {
+        let (composer, box, window, previous) = try observedComposer(initialText: "Keep")
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); UIPasteboard.general.items = [] }
+
+        #expect(composer.becomeFirstResponder())
+        composer.selectedRange = NSRange(location: 4, length: 0)
+
+        // Valid HTML-only pasteboard (no plain-text item) converts cleanly on `paste`.
+        UIPasteboard.general.setItems([[UTType.html.identifier: Data("<p> <b>added</b></p>".utf8)]])
+        composer.paste(nil)
+        #expect(composer.text == "Keep**added**")
+        #expect(box.text == "Keep**added**")
+
+        // `pasteAndMatchStyle` on HTML-only pasteboard (no plain text) is a safe no-op (never hands HTML to UIKit).
+        composer.pasteAndMatchStyle(nil)
+        #expect(composer.text == "Keep**added**")
+
+        // Oversize HTML-only pasteboard (> 256 KiB, no plain text) is a safe no-op on both `paste` and `pasteAndMatchStyle`.
+        let oversizeHTML = String(repeating: "<p><b>oversize</b></p>", count: 14_000)
+        UIPasteboard.general.setItems([[UTType.html.identifier: Data(oversizeHTML.utf8)]])
+        composer.paste(nil)
+        composer.pasteAndMatchStyle(nil)
+        #expect(composer.text == "Keep**added**")
+        #expect(box.text == "Keep**added**")
+    }
+
+    @Test func multiItemPasteboardPreservesAllTextItems() throws {
+        let (composer, box, window, previous) = try observedComposer()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); UIPasteboard.general.items = [] }
+
+        UIPasteboard.general.setItems([
+            [UTType.utf8PlainText.identifier: "First plain"],
+            [UTType.html.identifier: Data("<p><strong>Second rich</strong></p>".utf8), UTType.utf8PlainText.identifier: "Second rich"],
+            [UTType.utf8PlainText.identifier: "Third plain"]
+        ])
+
+        composer.paste(nil)
+
+        let expected = "First plain\n**Second rich**\nThird plain"
+        #expect(composer.text == expected)
+        #expect(box.text == expected)
+    }
+
+    private final class FakeTextPasteItem: NSObject, UITextPasteItem {
+        let itemProvider: NSItemProvider
+        var localObject: Any? = nil
+        var defaultAttributes: [NSAttributedString.Key: Any] = [:]
+        var stringResult: String?
+        var noResultCalled = false
+
+        init(itemProvider: NSItemProvider) {
+            self.itemProvider = itemProvider
+        }
+
+        func setResult(string: String) { stringResult = string }
+        func setResult(attributedString: NSAttributedString) { stringResult = attributedString.string }
+        func setResult(attachment: NSTextAttachment) {}
+        func setNoResult() { noResultCalled = true }
+        func setDefaultResult() {}
+    }
+
+    @Test func dropReChecksVoiceLockAfterAsyncAwait() async throws {
+        let (composer, _, window, previous) = try observedComposer()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+
+        var coordinatorRef: CompanionComposerPasteHook.Coordinator?
+        let coordinator = CompanionComposerPasteHook.Coordinator(
+            handle: { providers in
+                // Simulate voice-lock engaging while drop handling is awaiting.
+                coordinatorRef?.isDisabled = true
+                return providers.map { _ in false }
+            },
+            dismissKeyboard: nil,
+            isDisabled: false
+        )
+        coordinatorRef = coordinator
+
+        let html = Data("<p><b>Dropped</b></p>".utf8)
+        let provider = NSItemProvider()
+        provider.registerDataRepresentation(forTypeIdentifier: UTType.html.identifier, visibility: .all) { completion in
+            completion(html, nil)
+            return nil
+        }
+        provider.registerObject("Dropped" as NSString, visibility: .all)
+        let item = FakeTextPasteItem(itemProvider: provider)
+
+        coordinator.textPasteConfigurationSupporting(composer, transform: item)
+        for _ in 0..<50 where !item.noResultCalled && item.stringResult == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        #expect(item.noResultCalled, "Drop must abort with setNoResult() when voice-lock engages mid-await")
+        #expect(item.stringResult == nil)
+    }
+
 }

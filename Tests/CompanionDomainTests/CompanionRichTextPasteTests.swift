@@ -107,8 +107,8 @@ struct CompanionRichTextPasteTests {
           - Nested bullet
 
         1. Step one
-          1. Sub-step A
-          2. Sub-step B
+           1. Sub-step A
+           2. Sub-step B
         2. Step two
         """
         #expect(CompanionRichTextPaste.markdown(fromHTML: html) == expected)
@@ -515,5 +515,114 @@ struct CompanionRichTextPasteTests {
         #expect(CompanionRichTextPaste.maxInputBytes == 256 * 1024)
         #expect(CompanionRichTextPaste.markdown(fromHTML: s8HTML, plainText: s8Plain) == nil)
         #expect(resolve(html: s8HTML, plainText: s8Plain) == s8Plain)
+    }
+
+    // MARK: - Review Regression Tests (P1, P2, P3)
+
+    @Test func ariaLevelIntegerExtremesNeverOverflow() {
+        let minHTML = "<ul><li aria-level=\"-9223372036854775808\">Min level</li></ul>"
+        let maxHTML = "<ul><li aria-level=\"9223372036854775807\">Max level</li></ul>"
+        #expect(CompanionRichTextPaste.markdown(fromHTML: minHTML) == "- Min level")
+        #expect(CompanionRichTextPaste.markdown(fromHTML: maxHTML) == "                - Max level")
+    }
+
+    @Test func adversarialWideAndTallTableStaysBounded() {
+        // 1 wide row (400 cells) + 200 single-cell rows = 80,000 padded cells if naive, exceeding the 4,096 cell cap.
+        let wideRow = "<tr>" + String(repeating: "<td>c</td>", count: 400) + "</tr>"
+        let tallRows = String(repeating: "<tr><td>r</td></tr>", count: 200)
+        let html = "<table>\(wideRow)\(tallRows)</table><p><b>Done</b></p>"
+        let md = CompanionRichTextPaste.markdown(fromHTML: html)
+        #expect(md != nil)
+        #expect(md?.contains("| --- |") == false, "Adversarial matrix must degrade cleanly rather than padding to 80,000 GFM cells")
+        #expect(md?.hasSuffix("**Done**") == true)
+    }
+
+    @Test func leadingLineBreaksAndRepeatedRTFRunsStayLinear() {
+        let manyHTMLBreaks = "<p>" + String(repeating: "<br>", count: 32_000) + "<b>hi</b></p>"
+        #expect(CompanionRichTextPaste.markdown(fromHTML: manyHTMLBreaks) == "**hi**")
+
+        let manyRTFBreaks = "{\\rtf1\\ansi " + String(repeating: "\\line ", count: 32_000) + "\\b hi\\b0}"
+        #expect(CompanionRichTextPaste.markdown(fromRTF: manyRTFBreaks) == "**hi**")
+    }
+
+    @Test func linkLabelInjectionAndUnmatchedBackticksCannotBreakOut() {
+        let backslashBreakout = #"<p><a href="https://good.example">x\](javascript:alert(1)) [y</a></p>"#
+        let md1 = CompanionRichTextPaste.markdown(fromHTML: backslashBreakout)
+        #expect(md1 == #"[x\\\](javascript:alert(1)) \[y](https://good.example)"#)
+
+        let backtickBreakout = #"<p><a href="https://good.example">`x](javascript:alert(1))</a></p>"#
+        let md2 = CompanionRichTextPaste.markdown(fromHTML: backtickBreakout)
+        #expect(md2 == #"[\`x\](javascript:alert(1))](https://good.example)"#)
+
+        let genuineCodeInLink = #"<p><a href="https://good.example">run <code>a[0]</code></a></p>"#
+        let md3 = CompanionRichTextPaste.markdown(fromHTML: genuineCodeInLink)
+        #expect(md3 == #"[run `a[0]`](https://good.example)"#)
+    }
+
+    @Test func genericContainerBlocksAndRTFTableCellsNeverJoinWords() {
+        let detailsHTML = "<details><summary><b>Toggle</b></summary><p>One</p><p>Two</p></details>"
+        #expect(CompanionRichTextPaste.markdown(fromHTML: detailsHTML) == "**Toggle**\n\nOne\n\nTwo")
+
+        let customHTML = "<custom-card><p><b>Alpha</b></p><p>Beta</p></custom-card>"
+        #expect(CompanionRichTextPaste.markdown(fromHTML: customHTML) == "**Alpha**\n\nBeta")
+
+        let rtfTable = #"{\rtf1\ansi \b Name\b0\cell Age\cell\row Bob\cell 42\cell\row}"#
+        #expect(CompanionRichTextPaste.markdown(fromRTF: rtfTable) == "**Name** | Age\n\nBob | 42")
+    }
+
+    @Test func listNonLiChildrenAndTableCaptionsArePreserved() {
+        let wrappedList = "<ul><div><li>Wrapped A</li><li>Wrapped B</li></div><p>Note</p></ul>"
+        #expect(CompanionRichTextPaste.markdown(fromHTML: wrappedList) == "- Wrapped A\n- Wrapped B\n- Note")
+
+        let captionedTable = "<table><caption><b>Metrics</b></caption><tr><th>K</th><th>V</th></tr><tr><td>a</td><td>1</td></tr></table>"
+        #expect(CompanionRichTextPaste.markdown(fromHTML: captionedTable) == "**Metrics**\n\n| K | V |\n| --- | --- |\n| a | 1 |")
+    }
+
+    @Test func customMonoFontsXcodeLightDocCommentsAndMonoBlankLines() {
+        let geistMono = #"<div style="font-family: 'Geist Mono', monospace; white-space: pre;"><div><span style="font-style:italic">// raw_comment *stars*</span></div></div>"#
+        #expect(CompanionRichTextPaste.markdown(fromHTML: geistMono, plainText: "// raw_comment *stars*") == nil)
+
+        // Xcode Default (Light) uses HelveticaNeue for `///` doc comments mixed with SFMono code lines.
+        let xcodeLightRTF = #"{\rtf1\ansi{\fonttbl\f0\fmodern SFMono-Regular;\f1\fswiss HelveticaNeue;}\pard\f1 /// Adds values.\par\pard\f0 \b func\b0  add(a: Int) -> Int \{\par\pard\f0 \par\pard\f0     return a + 1\par\pard\f0 \}}"#
+        let xcodeLightPlain = "/// Adds values.\nfunc add(a: Int) -> Int {\n\n    return a + 1\n}"
+        #expect(CompanionRichTextPaste.markdown(fromRTF: xcodeLightRTF, plainText: xcodeLightPlain) == nil)
+
+        // Mixed HTML document preserves blank lines inside coalesced monospace blocks.
+        let mixedHTML = #"<h2>Code</h2><div style="font-family: Menlo">let a = 1</div><div style="font-family: Menlo"><br></div><div style="font-family: Menlo">let b = 2</div>"#
+        #expect(CompanionRichTextPaste.markdown(fromHTML: mixedHTML) == "## Code\n\n```\nlet a = 1\n\nlet b = 2\n```")
+
+        // Mixed RTF document preserves blank lines inside coalesced monospace blocks.
+        let mixedRTF = #"{\rtf1\ansi{\fonttbl\f0\fswiss Helvetica;\f1\fmodern Menlo;}\pard\f0\fs36\b Code\b0\par\pard\f1\fs24 let a = 1\par\pard\f1\fs24 \par\pard\f1\fs24 let b = 2\par}"#
+        #expect(CompanionRichTextPaste.markdown(fromRTF: mixedRTF) == "## Code\n\n```\nlet a = 1\n\nlet b = 2\n```")
+    }
+
+    @Test func whiteSpacePreWrapPreservesIntentionalNewlines() {
+        let html = "<div style=\"white-space: pre-wrap\">Line 1 <b>bold</b>\nLine 2\nLine 3</div>"
+        #expect(CompanionRichTextPaste.markdown(fromHTML: html) == "Line 1 **bold**\nLine 2\nLine 3")
+    }
+
+    @Test func orderedListNestedIndentationFollowsCommonMarkMarkerWidth() {
+        let oneDigit = "<ol><li>First<ul><li>Nested</li></ul></li><li>Second</li></ol>"
+        #expect(CompanionRichTextPaste.markdown(fromHTML: oneDigit) == "1. First\n   - Nested\n2. Second")
+
+        let twoDigit = "<ol start=\"10\"><li>Tenth<ul><li>Nested</li></ul></li></ol>"
+        #expect(CompanionRichTextPaste.markdown(fromHTML: twoDigit) == "10. Tenth\n    - Nested")
+
+        let unordered = "<ul><li>First<ul><li>Nested</li></ul></li></ul>"
+        #expect(CompanionRichTextPaste.markdown(fromHTML: unordered) == "- First\n  - Nested")
+    }
+
+    @Test func rtfHardeningAndUnterminatedWordConditionalComment() {
+        // RTF `\uN` fallback skipping must stop at group close `}`.
+        let rtfGroupClose = #"{\rtf1\ansi {\b\u8217}text here}"#
+        #expect(CompanionRichTextPaste.markdown(fromRTF: rtfGroupClose) == "**’**text here")
+
+        // RTF `\v` hidden text must be skipped.
+        let rtfHidden = #"{\rtf1\ansi \b Visible\b0 {\v hidden secret} end}"#
+        #expect(CompanionRichTextPaste.markdown(fromRTF: rtfHidden) == "**Visible** end")
+
+        // Unterminated Word conditional comment must not swallow the rest of the HTML document.
+        let unterminatedComment = "<!--[if !supportLists]--><b>Still here</b>"
+        #expect(CompanionRichTextPaste.markdown(fromHTML: unterminatedComment) == "**Still here**")
     }
 }
