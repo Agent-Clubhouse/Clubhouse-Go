@@ -16,22 +16,32 @@ No regex step definitions and no third-party Cucumber/Gherkin runner are used.
 
 ## Mirrored Domains & Binding Status
 
+All **13 of 13** Go-applicable domains are bound.
+
 | Domain | Scope | Feature Files | Fixture | Wave | SwiftPM Binding Status |
 | --- | --- | --- | --- | --- | --- |
 | 05 · Helper presets & Auto rules | Shared | `helper-presets-and-requests.feature`, `helper-auto-rules.feature` | `helper-presets-and-auto-rules.json` | Wave 1 | Bound (`BehaviorSpec05HelperPresetsTests.swift`) |
 | 06 · Smart routing & quota pacing | Shared | `smart-routing-selection.feature`, `quota-pacing-and-reserves.feature` | `smart-routing-and-quota-pacing.json` | Wave 1 | Bound (`BehaviorSpec06SmartRoutingQuotaTests.swift`) |
-| 07 · Chat streaming & recovery | Shared | `chat-streaming-and-queuing.feature`, `chat-reconnect-recovery.feature` | `chat-streaming-and-recovery.json` | Wave 2 | Mirrored; pending Wave 2 binding |
+| 07 · Chat streaming & recovery | Shared | `chat-streaming-and-queuing.feature`, `chat-reconnect-recovery.feature` | `chat-streaming-and-recovery.json` | Wave 2 | Bound (`BehaviorSpec07ChatStreamingRecoveryTests.swift`) — tracks known `session_ended` drift |
 | 08 · Chat attachments & limits | Shared | `chat-attachments-desktop.feature`, `chat-attachments-paired-uploads.feature` | `chat-attachments-and-limits.json` | Wave 1 | Bound (`BehaviorSpec08ChatAttachmentsTests.swift`, `BehaviorSpec08ChatAttachmentsDomainTests.swift`) |
-| 09 · File, gallery & HTML previews | Shared | `file-and-gallery-previews.feature`, `html-preview-sandbox-and-source.feature`, `artifact-preview-isolation.feature` | `files-galleries-and-html-previews.json` | Wave 2 | Mirrored; pending Wave 2 binding |
+| 09 · File, gallery & HTML previews | Shared | `file-and-gallery-previews.feature`, `html-preview-sandbox-and-source.feature`, `artifact-preview-isolation.feature` | `files-galleries-and-html-previews.json` | Wave 2 | Bound (`BehaviorSpec09FilesGalleriesHTMLTests.swift`) |
 | 10 · Approvals & permission gating | Shared | `approvals-and-policy-checks.feature`, `cross-device-approval-reconciliation.feature` | `approvals-and-permission-gating.json` | Wave 1 | Bound (`BehaviorSpec10ApprovalsTests.swift`) |
 | 15 · Annex pairing & sync | Shared | `annex-pairing-and-trust.feature`, `annex-sync-and-reconnect.feature` | `annex-pairing-and-sync.json` | Wave 1 | Bound (`BehaviorSpec15AnnexPairingSyncTests.swift`) — tracks known `needs_pairing` drift |
 | 16 · Paired remote control | Shared | `paired-remote-commands.feature`, `paired-command-receipts-and-reconciliation.feature` | `paired-remote-control.json` | Wave 1 | Bound (`BehaviorSpec16PairedRemoteControlTests.swift`, `BehaviorSpec16QueueRemovalDomainTests.swift`) |
-| 17 · Go navigation & drafts | Go | `go-navigation-and-drafts.feature`, `go-needs-you-triage.feature` | `go-navigation-and-conversations.json` | Wave 2 | Mirrored; pending Wave 2 binding |
-| 18 · Go Share Extension & outbox | Go | `go-share-extension-intake.feature`, `go-share-offline-outbox.feature` | `go-share-extension-and-outbox.json` | Wave 2 | Mirrored; pending Wave 2 binding |
-| 19 · Voice calls | Shared | `voice-call-availability-and-consent.feature`, `voice-call-session-and-after-call.feature` | `voice-calls.json` | Wave 2 | Mirrored; pending Wave 2 binding |
+| 17 · Go navigation & drafts | Go | `go-navigation-and-drafts.feature`, `go-needs-you-triage.feature` | `go-navigation-and-conversations.json` | Wave 2 | Bound (`BehaviorSpec17GoNavigationConversationsTests.swift`) |
+| 18 · Go Share Extension & outbox | Go | `go-share-extension-intake.feature`, `go-share-offline-outbox.feature` | `go-share-extension-and-outbox.json` | Wave 2 | Bound (`BehaviorSpec18GoShareOutboxTests.swift`) |
+| 19 · Voice calls | Shared | `voice-call-availability-and-consent.feature`, `voice-call-session-and-after-call.feature` | `voice-calls.json` | Wave 2 | Bound (`BehaviorSpec19VoiceCallsTests.swift`) |
 | 20 · Group projects & federation | Shared | `group-project-board-and-authority.feature`, `group-project-membership-and-identity.feature`, `federated-dispatchers.feature` | `group-projects-and-federation.json` | Wave 1 | Bound (`BehaviorSpec20GroupProjectsFederationTests.swift`) |
-| 22 · Updates, diagnostics & telemetry | Shared | `app-updates-and-approvals.feature`, `usage-attribution-and-diagnostics.feature`, `telemetry-opt-in-and-export.feature` | `updates-diagnostics-and-telemetry.json` | Wave 2 | Mirrored; pending Wave 2 binding |
+| 22 · Updates, diagnostics & telemetry | Shared | `app-updates-and-approvals.feature`, `usage-attribution-and-diagnostics.feature`, `telemetry-opt-in-and-export.feature` | `updates-diagnostics-and-telemetry.json` | Wave 2 | Bound (`BehaviorSpec22UpdatesDiagnosticsTelemetryTests.swift`) |
 
 ## Known Wave 1 Contract Drift
 
 - **Domain 15 (`olderPairing`):** `AnnexHTTPValidation.error(_:)` in `Annex/Annex/Transport/AnnexHTTPValidation.swift` only preserves `"peer_not_paired"` on HTTP 401 and collapses `"needs_pairing"` to `.unauthorized`; `AnnexIO.swift` likewise only matches close reason `"peer_not_paired"` on WebSocket close `4401`; `CompanionLiveService.swift` only invokes `onNetworkRefusal` for `.rejected(status: 401, code: "peer_not_paired", message: _)`. Go still treats `.unauthorized` as a non-retryable pairing failure (`"Pair this computer again to restore access."`), while `BehaviorSpec15AnnexPairingSyncTests.swift` keeps the exact `"needs_pairing"` code assertion wrapped in `withKnownIssue` until production code is updated.
+
+## Known Wave 2 Contract Drift
+
+- **Domain 07 (`session_ended`):** Desktop `src/shared/chat/session-folds.ts` clears pending permissions and questions when a session ends; Go's `CompanionChatProjector.endSession` leaves those question and approval rows `.pending`. Nothing is sent for them in the tested state, but they still read as waiting. `BehaviorSpec07ChatStreamingRecoveryTests.swift` keeps both exact assertions wrapped in `withKnownIssue` until production code is updated.
+
+## Limits of the Wave 2 Bindings
+
+SwiftPM does not compile the app's views or the share extension's sheet, so the search predicate in `CompanionSearchView` and `ShareViewController` are not exercised here. Desktop-host-only clauses (for example usage de-duplication, pausing a telemetry destination and answering a local installer prompt) are noted inline in the binding files.
