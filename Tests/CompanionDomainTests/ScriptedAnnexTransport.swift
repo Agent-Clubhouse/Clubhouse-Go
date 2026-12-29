@@ -393,6 +393,7 @@ struct AnnexReadRouteRecord: Sendable, Equatable {
     var limit: Int?
     var afterSeq: Int64?
     var cursor: String?
+    var beforeSeq: Int64?
     init(_ route: AnnexReadRoute) {
         name = ScriptedAnnexTransport.key(route)
         switch route {
@@ -400,7 +401,7 @@ struct AnnexReadRouteRecord: Sendable, Equatable {
         case .handoffTargets(let agent, _, _): agentID = agent
         case .chatContent(_, let ref, let path): mediaRef = ref; filePath = path
         case .chatLink(_, let link): href = link
-        case .chatHistory(_, let session, _, let limit): sessionID = session; self.limit = limit
+        case .chatHistory(_, let session, let before, let limit): sessionID = session; beforeSeq = before; self.limit = limit
         case .chatTail(_, let session, let after, let limit): sessionID = session; afterSeq = after; self.limit = limit
         case .helperRouting(let project, let agent): projectID = project; agentID = agent
         default: break
