@@ -228,6 +228,50 @@ struct CompanionIdentityTests {
 }
 
 struct CompanionHomeRecentSessionTests {
+    @Test func heldRanksAreReadOnceAndPreserveCatalogOrderForTies() {
+        let items = ["new-1", "A-1", "B-1", "new-2", "A-2", "C-1", "B-2", "new-3"]
+        var reads = 0
+        let result = CompanionListHold.apply(items, order: ["gone", "B", "A", "B", "C"]) { item in
+            reads += 1
+            return String(item.prefix(1))
+        }
+        #expect(reads == items.count)
+        #expect(result == ["B-1", "B-2", "A-1", "A-2", "C-1", "new-1", "new-2", "new-3"])
+        #expect(CompanionListHold.apply(result, order: ["B", "A", "C"]) { String($0.prefix(1)) } == result)
+        #expect(CompanionListHold.apply(items, order: [], id: \.self) == items)
+        #expect(CompanionListHold.apply(["one"], order: ["one"], id: \.self) == ["one"])
+    }
+
+    @Test func holdKeepsAllFoldsAndTheFirstGroupForADuplicateProject() throws {
+        let list = entries([("p1", [agent("active"), agent("sleeping", .sleeping), agent("done", .completed, quick: true)])])
+        let visible = try #require(layout(list, sort: .custom).projects.first)
+        var duplicate = visible
+        duplicate.tree = .init(active: [], sleeping: [], finishedQuick: [])
+        let snapshot = CompanionHomeLayout(projects: [visible], idle: [duplicate]).hold
+        #expect(snapshot.projects == [visible.entry.orderKey, duplicate.entry.orderKey])
+        #expect(snapshot.agents[visible.id]?.map(\.agentID) == ["active", "sleeping", "done"])
+    }
+
+    @Test func customAndAlphabeticalOrdersPreserveLinkedAndNameTies() {
+        let names = ["Kit 10", "Kit 2", "Kit 2", "Kit 1"]
+        var projects = entries([("a", []), ("b", []), ("c", []), ("d", [])])
+        for i in projects.indices { projects[i].project.name = names[i] }
+        projects[1].linkID = "shared"
+        projects[2].linkID = "shared"
+        let keys = ["removed", projects[1].orderKey, projects[0].orderKey, projects[1].orderKey]
+        let custom = CompanionProjectOrdering.ordered(projects, sort: .custom, customOrder: keys, lastActivity: { _ in nil })
+        #expect(custom.map(\.id.projectID) == ["b", "c", "a", "d"])
+        let byName = CompanionProjectOrdering.ordered(projects, sort: .alphabetical, customOrder: [], lastActivity: { _ in nil })
+        #expect(byName.map(\.id.projectID) == ["d", "b", "c", "a"])
+        let agents = projects.map { project in
+            var value = agent(project.project.id)
+            value.name = project.project.name
+            return value
+        }
+        let sorted = CompanionAgentOrdering.ordered(agents, sort: .alphabetical, lastActivity: \.lastActivity)
+        #expect(sorted.map(\.id.agentID) == ["d", "b", "c", "a"])
+    }
+
     @Test func heldRecentSkipsActivitySortingAndUpdatesLiveStatus() throws {
         let original = entries([("p1", [agent("a", activity: ago(minutes: 5)), agent("b", activity: ago(minutes: 1))])])
         let snapshot = layout(original).hold

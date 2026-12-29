@@ -175,7 +175,15 @@ struct CompanionProjectGroup: Identifiable, Sendable, Equatable {
     /// Quick agents that have finished their task: "N finished quick agents".
     var finishedQuick: [CompanionAgent] { tree.finishedQuick.map(\.agent) }
     var id: CompanionProjectTarget { entry.id }
-    var isEmpty: Bool { agents.isEmpty && sleeping.isEmpty && finishedQuick.isEmpty }
+
+    fileprivate var agentOrder: [CompanionTarget] {
+        var ids: [CompanionTarget] = []
+        ids.reserveCapacity(tree.active.count + tree.sleeping.count + tree.finishedQuick.count)
+        for rows in [tree.active, tree.sleeping, tree.finishedQuick] {
+            for row in rows { ids.append(row.id) }
+        }
+        return ids
+    }
 }
 
 /// The order a list was in when the person started touching it. While held, rows keep their place and
@@ -185,9 +193,13 @@ struct CompanionListHold: Sendable, Equatable {
     var agents: [CompanionProjectTarget: [CompanionTarget]]
 
     static func apply<T, ID: Hashable>(_ items: [T], order: [ID], id: (T) -> ID) -> [T] {
-        let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
-        let held = items.filter { rank[id($0)] != nil }.sorted { rank[id($0)]! < rank[id($1)]! }
-        return held + items.filter { rank[id($0)] == nil }
+        guard items.count > 1, !order.isEmpty else { return items }
+        let rank = Dictionary(order.enumerated().lazy.map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        // Compute each ID once. The stable sort keeps duplicate IDs and new peers
+        // in catalog order, including when the saved order itself has duplicates.
+        let ranks = items.map { rank[id($0)] ?? order.count }
+        guard ranks.indices.dropFirst().contains(where: { ranks[$0 - 1] > ranks[$0] }) else { return items }
+        return items.indices.sorted { ranks[$0] < ranks[$1] }.map { items[$0] }
     }
 }
 
@@ -198,9 +210,9 @@ struct CompanionHomeLayout: Sendable, Equatable {
     var idle: [CompanionProjectGroup]
 
     var hold: CompanionListHold {
-        let all = projects + idle
+        let all = [projects, idle].joined()
         return .init(projects: all.map(\.entry.orderKey),
-                     agents: Dictionary(all.map { ($0.id, ($0.agents + $0.sleeping + $0.finishedQuick).map(\.id)) }, uniquingKeysWith: { first, _ in first }))
+                     agents: Dictionary(all.lazy.map { ($0.id, $0.agentOrder) }, uniquingKeysWith: { first, _ in first }))
     }
 
     static func build(_ entries: [CompanionProjectEntry], sort: CompanionProjectSort, customOrder: [String],

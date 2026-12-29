@@ -45,26 +45,21 @@ enum CompanionProjectOrdering {
     /// Your order follows `customOrder`; projects not in it yet go to the end in desktop order.
     static func ordered(_ entries: [CompanionProjectEntry], sort: CompanionProjectSort, customOrder: [String],
                         lastActivity: (CompanionProjectTarget) -> Date?) -> [CompanionProjectEntry] {
-        let indexed = Array(entries.enumerated())
         switch sort {
         case .alphabetical:
-            return indexed.sorted { lhs, rhs in
-                let order = lhs.element.project.name.localizedStandardCompare(rhs.element.project.name)
-                return order == .orderedSame ? lhs.offset < rhs.offset : order == .orderedAscending
-            }.map(\.element)
+            return alphabetical(entries, name: \.project.name)
         case .recent:
             return newestFirst(entries) { $0.members.compactMap { lastActivity($0.id) }.max() }
         case .custom:
-            let position = Dictionary(customOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
-            return indexed.sorted { lhs, rhs in
-                switch (position[lhs.element.orderKey], position[rhs.element.orderKey]) {
-                case let (a?, b?): return a < b
-                case (.some, nil): return true
-                case (nil, .some): return false
-                case (nil, nil): return lhs.offset < rhs.offset
-                }
-            }.map(\.element)
+            return CompanionListHold.apply(entries, order: customOrder, id: \.orderKey)
         }
+    }
+
+    /// Move indices during the stable sort, keeping equal names in catalog order.
+    static func alphabetical<T>(_ items: [T], name: (T) -> String) -> [T] {
+        let names = items.map(name)
+        return items.indices.sorted { names[$0].localizedStandardCompare(names[$1]) == .orderedAscending }
+            .map { items[$0] }
     }
 
     /// Most recent first. Items with no activity go last, and ties keep the given order.
@@ -88,10 +83,7 @@ enum CompanionAgentOrdering {
         switch sort {
         case .recent: return CompanionProjectOrdering.newestFirst(agents, activity: lastActivity)
         case .alphabetical:
-            return agents.enumerated().sorted { lhs, rhs in
-                let order = lhs.element.name.localizedStandardCompare(rhs.element.name)
-                return order == .orderedSame ? lhs.offset < rhs.offset : order == .orderedAscending
-            }.map(\.element)
+            return CompanionProjectOrdering.alphabetical(agents, name: \.name)
         case .custom: return agents
         }
     }
