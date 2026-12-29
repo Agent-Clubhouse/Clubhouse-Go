@@ -453,4 +453,67 @@ struct CompanionRichTextPasteTests {
         let bigUnclosedScript = "<script>" + String(repeating: "a", count: 200_000)
         #expect(CompanionRichTextPaste.markdown(fromHTML: bigUnclosedScript, plainText: "") == nil)
     }
+
+    // MARK: - Desktop Portable 8-Scenario Parity (`Agent-Clubhouse/Clubhouse` PR #6801)
+
+    @Test func desktopPortableEightScenariosMatchExactly() {
+        func resolve(html: String, plainText: String, asPlainText: Bool = false) -> String {
+            if asPlainText { return plainText }
+            return CompanionRichTextPaste.markdown(fromHTML: html, plainText: plainText) ?? plainText
+        }
+
+        // 1. Apple Notes rich text paste with sibling nested `<ul>` inside `<ul>`
+        let s1 = resolve(
+            html: "<h2>Sprint Notes</h2><p>Ship <b>bold</b>, <i>italic</i>, and <s>old</s> items.</p><ul><li>Prepare rollout</li><ul><li>Verify alerts</li></ul><li>Notify team</li></ul>",
+            plainText: "Sprint Notes\nShip bold, italic, and old items.\nPrepare rollout\nVerify alerts\nNotify team"
+        )
+        #expect(s1 == "## Sprint Notes\n\nShip **bold**, *italic*, and ~~old~~ items.\n\n- Prepare rollout\n  - Verify alerts\n- Notify team")
+
+        // 2. Microsoft Word paste with Windows CF_HTML header prefix, MsoNormal, `<o:p>`, and table with `<br>`
+        let s2 = resolve(
+            html: "Version:0.9\r\nStartHTML:00000097\r\nEndHTML:00000999\r\n<html><head><style>p.MsoNormal{margin:0;}</style></head><body><!--StartFragment--><p class=\"MsoNormal\">See&nbsp;<a href=\"https://example.com/spec\">Spec</a><o:p>&nbsp;</o:p></p><table><thead><tr><th style=\"font-weight:bold\">Service</th><th>Owner | Team</th></tr></thead><tbody><tr><td><p class=\"MsoNormal\">API<o:p>&nbsp;</o:p></p></td><td><p>Core<br>Platform</p></td></tr></tbody></table><!--EndFragment--></body></html>",
+            plainText: "See Spec\nService Owner | Team\nAPI Core Platform"
+        )
+        #expect(s2 == "See [Spec](https://example.com/spec)\n\n| Service | Owner \\| Team |\n| --- | --- |\n| API | Core Platform |")
+
+        // 3. Google Docs non-bold document wrapper
+        let s3 = resolve(
+            html: "<meta charset=\"utf-8\"><b style=\"font-weight:normal;\" id=\"docs-internal-guid-1\"><p><span style=\"font-weight:400;\">Review the </span><span style=\"font-weight:700;\">launch checklist</span><span style=\"font-weight:400;\"> with </span><span style=\"font-style:italic;font-weight:400;\">care</span><span style=\"font-weight:400;\"> and open </span><a href=\"https://docs.example.com/launch\"><span style=\"font-weight:400;\">docs</span></a><span style=\"font-weight:400;\">.</span></p></b>",
+            plainText: "Review the launch checklist with care and open docs."
+        )
+        #expect(s3 == "Review the **launch checklist** with *care* and open [docs](https://docs.example.com/launch).")
+
+        // 4. Web and Slack rich paste (links, inline code, fenced ts, nested blockquote, hr)
+        let s4 = resolve(
+            html: "<p>Check <a href=\"https://example.com/guide\">Guide</a> and run <code>npm test</code></p><pre><code class=\"language-ts\">const ok = true;\n</code></pre><blockquote><p>Outer</p><blockquote><p>Inner</p></blockquote></blockquote><hr><p>Done</p>",
+            plainText: "Check Guide and run npm test\nconst ok = true;\nOuter\nInner\nDone"
+        )
+        #expect(s4 == "Check [Guide](https://example.com/guide) and run `npm test`\n\n```ts\nconst ok = true;\n```\n\n> Outer\n>\n> > Inner\n\n---\n\nDone")
+
+        // 5. Code editor & terminal syntax-highlighted paste preserves raw plain text verbatim
+        let s5HTML = "<meta charset=\"utf-8\"><div style=\"color:#d4d4d4;background-color:#1e1e1e;font-family:Menlo, Monaco, monospace;white-space:pre;\"><div><span style=\"color:#569cd6;font-weight:bold;\">const</span><span style=\"color:#d4d4d4;\"> count_total = a * b;</span></div><div><span style=\"color:#6a9955;font-style:italic;\">// keep_raw *stars*</span></div></div>"
+        let s5Plain = "const count_total = a * b;\n// keep_raw *stars*"
+        #expect(CompanionRichTextPaste.markdown(fromHTML: s5HTML, plainText: s5Plain) == nil)
+        #expect(resolve(html: s5HTML, plainText: s5Plain) == s5Plain)
+
+        // 6. Malicious HTML and unsafe link schemes stripped cleanly
+        let s6 = resolve(
+            html: "<script>alert(1)</script><iframe src=\"https://evil.example\"></iframe><svg onload=\"alert(1)\"><text>bad</text></svg><p>Click <a href=\"javascript:alert(1)\">bad</a>, <a href=\"data:text/html,hi\">data</a>, and <a href=\"https://safe.example/doc\">safe</a>.<img src=\"https://evil.example/pixel.png\" onerror=\"alert(1)\"></p>",
+            plainText: "Click bad, data, and safe."
+        )
+        #expect(s6 == "Click bad, data, and [safe](https://safe.example/doc).")
+
+        // 7. Paste-as-plain-text (`asPlainText = true`) and unformatted HTML fallback preserve literal syntax
+        let s7Plain = "foo_bar *keep* # heading **bold** arr[0]"
+        #expect(resolve(html: "<h1>Ignored Heading</h1><p><strong>Ignored Bold</strong></p>", plainText: s7Plain, asPlainText: true) == s7Plain)
+        #expect(CompanionRichTextPaste.markdown(fromHTML: "<div>\(s7Plain)</div>", plainText: s7Plain) == nil)
+
+        // 8. Oversize clipboard HTML (14000 * "<p><b>oversize</b></p>" = 308,000 bytes > 256 KiB) falls back safely
+        let s8HTML = String(repeating: "<p><b>oversize</b></p>", count: 14_000)
+        let s8Plain = "plain fallback for oversize clipboard"
+        #expect(s8HTML.utf8.count == 308_000)
+        #expect(CompanionRichTextPaste.maxInputBytes == 256 * 1024)
+        #expect(CompanionRichTextPaste.markdown(fromHTML: s8HTML, plainText: s8Plain) == nil)
+        #expect(resolve(html: s8HTML, plainText: s8Plain) == s8Plain)
+    }
 }

@@ -7,7 +7,7 @@ import Foundation
 /// `http:`, `https:`, and `mailto:`, and returns `nil` when plain text should be preserved untouched
 /// (such as plain prose, IDE/Terminal syntax-highlighted code, or user-authored Markdown).
 nonisolated enum CompanionRichTextPaste {
-    static let maxInputBytes = 512 * 1024
+    static let maxInputBytes = 256 * 1024
     static let maxNestingDepth = 64
     static let maxNodeCount = 65_536
     static let maxOutputBytes = 1024 * 1024
@@ -34,7 +34,8 @@ nonisolated enum CompanionRichTextPaste {
     /// Converts an HTML string into safe Markdown, or returns `nil` to fall back to `plainText`.
     static func markdown(fromHTML html: String, plainText: String? = nil) -> String? {
         guard !html.isEmpty, html.utf8.count <= maxInputBytes else { return nil }
-        let cleaned = html.hasPrefix("\u{FEFF}") ? String(html.dropFirst()) : html
+        let withoutBOM = html.hasPrefix("\u{FEFF}") ? String(html.dropFirst()) : html
+        let cleaned = stripCFHTMLPreamble(withoutBOM)
         guard let document = HTMLParser.parse(cleaned) else { return nil }
         guard let rendered = HTMLRenderer.render(document) else { return nil }
         return finalize(rendered, plainText: plainText)
@@ -87,6 +88,47 @@ nonisolated enum CompanionRichTextPaste {
             result.unicodeScalars.append(cp1252Scalar(byte))
         }
         return result
+    }
+
+    /// Strips Windows `CF_HTML` clipboard preamble (`Version:0.9\r\nStartHTML:...\r\n...`)
+    /// so header metadata never leaks as text before `<html>` or `<!--StartFragment-->`.
+    private static func stripCFHTMLPreamble(_ html: String) -> String {
+        let bytes = Array(html.utf8)
+        var i = 0
+        while i < bytes.count && isASCIIWhitespace(bytes[i]) { i += 1 }
+        let versionPrefix = Array("version:".utf8)
+        guard i + versionPrefix.count <= bytes.count else { return html }
+        for offset in 0..<versionPrefix.count {
+            if lowercaseASCII(bytes[i + offset]) != versionPrefix[offset] { return html }
+        }
+        var sawCFHeader = false
+        var lineStart = i
+        while lineStart < bytes.count {
+            var lineEnd = lineStart
+            while lineEnd < bytes.count && bytes[lineEnd] != 10 && bytes[lineEnd] != 13 {
+                lineEnd += 1
+            }
+            var trimmedStart = lineStart
+            while trimmedStart < lineEnd && (bytes[trimmedStart] == 32 || bytes[trimmedStart] == 9) {
+                trimmedStart += 1
+            }
+            if trimmedStart < lineEnd && bytes[trimmedStart] == 60 { // '<'
+                return sawCFHeader ? String(decoding: bytes[trimmedStart...], as: UTF8.self) : html
+            }
+            let line = String(decoding: bytes[trimmedStart..<lineEnd], as: UTF8.self).lowercased()
+            if line.hasPrefix("starthtml:") || line.hasPrefix("endhtml:") ||
+               line.hasPrefix("startfragment:") || line.hasPrefix("endfragment:") ||
+               line.hasPrefix("sourceurl:") {
+                sawCFHeader = true
+            } else if !line.hasPrefix("version:") && !line.isEmpty {
+                return html
+            }
+            var next = lineEnd
+            if next < bytes.count && bytes[next] == 13 { next += 1 }
+            if next < bytes.count && bytes[next] == 10 { next += 1 }
+            lineStart = next
+        }
+        return html
     }
 
     private static func normalizeLineEndings(_ text: String) -> String {
@@ -1657,6 +1699,9 @@ nonisolated enum CompanionRichTextPaste {
                 var meta = InlineBufferMeta()
                 let (cellStyle, _) = computeStyle(for: cell, inherited: inherited)
                 collectCellInline(from: cell.children, inherited: cellStyle, into: &pieces, meta: &meta, ctx: &ctx)
+                if cell.tag == "th" && meta.allBold {
+                    pieces = stripOuterBold(pieces)
+                }
                 let rendered = renderInlinePieces(pieces)
                     .replacingOccurrences(of: "\n", with: " ")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
