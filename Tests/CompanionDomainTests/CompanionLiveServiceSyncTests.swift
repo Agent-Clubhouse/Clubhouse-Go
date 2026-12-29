@@ -247,7 +247,7 @@ import Testing
         let agents = try #require(harness.host?.projects.first?.agents)
         #expect(!agents.contains { $0.id.agentID == "durable-2" })
         let quick = try #require(agents.first { $0.id.agentID == "q5" })
-        #expect(quick.isQuick && quick.status == .working && quick.subtitle == "Write the docs")
+        #expect(quick.isQuick && quick.status == .idle && quick.subtitle == "Write the docs")
 
         // Spawned again (the desktop re-announces it): one entry, the latest.
         await harness.transport.emit(.message(.init(type: "agent:spawned", payload: .object([

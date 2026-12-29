@@ -391,8 +391,99 @@ private let dispatcherTarget = CompanionTarget(hostID: fixtureHostID, projectID:
         try await harness.waitUntil { harness.store.agent(for: dispatcherTarget)?.status == .failed }
         await harness.transport.emit(.message(.init(type: "agent:status", payload: .object(["id": .string(dispatcherID), "status": .string("running")]))))
         try await Task.sleep(for: .milliseconds(150))
-        #expect(harness.store.agent(for: dispatcherTarget)?.status == .working, "The snapshot's tool error or permission doesn't stay")
+        #expect(harness.store.agent(for: dispatcherTarget)?.status == .idle, "The snapshot's tool error or permission doesn't stay")
         #expect(harness.store.agent(for: dispatcherTarget)?.detail == nil)
+    }
+
+    // MARK: Awake is not working
+
+    private func startWithOpenDispatcherChat() async throws -> LiveServiceHarness {
+        let harness = try await startWithDispatcher()
+        try await sendSnapshot(harness, dispatcher: dispatcherSnapshot(detailed: .null))
+        try await harness.waitUntil { harness.host?.dispatcher?.agent != nil }
+        await harness.transport.setRead("chat", LiveServiceHarness.chatSnapshot(session: "d1"))
+        await harness.store.load(dispatcherTarget)
+        #expect(harness.store.conversation(for: dispatcherTarget).isLoaded)
+        return harness
+    }
+
+    private func sendStatus(_ harness: LiveServiceHarness, detailed: AnnexJSON? = nil) async {
+        var payload: [String: AnnexJSON] = ["agentId": .string(dispatcherID), "status": .string("running")]
+        if let detailed { payload["detailedStatus"] = detailed }
+        await harness.transport.emit(.message(.init(type: "agent:status", payload: .object(payload))))
+    }
+
+    /// Frames are handled in order: once this message shows, the frames sent before it have been applied.
+    private func flush(_ harness: LiveServiceHarness, sequence: Int64) async throws {
+        await harness.transport.emit(.message(.init(type: "chat:event", payload: .object([
+            "agentId": .string(dispatcherID),
+            "event": LiveServiceHarness.chatEvent("d1", sequence: sequence, type: "user_message",
+                                                  data: ["messageId": .string("flush\(sequence)"), "text": .string("flush")]),
+        ]))))
+        try await harness.waitUntil { harness.store.conversation(for: dispatcherTarget).items.contains { $0.id == "message:flush\(sequence)" } }
+    }
+
+    private func startTurn(_ harness: LiveServiceHarness) async throws {
+        await harness.transport.emit(.message(.init(type: "chat:event", payload: .object([
+            "agentId": .string(dispatcherID),
+            "event": .object(["sessionId": .string("d1"), "seq": .integer(2), "type": .string("turn_started"),
+                              "ts": .integer(1_760_000_000_000), "data": .object([:])]),
+        ]))))
+        try await harness.waitUntil { harness.store.agent(for: dispatcherTarget)?.status == .working }
+        #expect(harness.store.agent(for: dispatcherTarget)?.turnStartedAt != nil)
+    }
+
+    /// The desktop drops a finished turn's "Idle" detail after 30 s and keeps reporting the agent as `running`.
+    @Test func anIdleDispatcherIsIdleBeforeAndAfterACatalogRebuild() async throws {
+        let harness = try await startWithDispatcher()
+        defer { harness.stop() }
+        try await sendSnapshot(harness, dispatcher: dispatcherSnapshot(detailed: .null))
+        try await harness.waitUntil { harness.host?.dispatcher?.agent != nil }
+        #expect(harness.store.agent(for: dispatcherTarget)?.status == .idle)
+        try await harness.refreshCatalog()
+        #expect(harness.store.agent(for: dispatcherTarget)?.status == .idle)
+    }
+
+    @Test func anAwakeSignalLeavesAnIdleChatIdle() async throws {
+        let harness = try await startWithOpenDispatcherChat()
+        defer { harness.stop() }
+        #expect(harness.store.agent(for: dispatcherTarget)?.status == .idle)
+        await sendStatus(harness)
+        try await flush(harness, sequence: 2)
+        #expect(harness.store.agent(for: dispatcherTarget)?.status == .idle)
+    }
+
+    @Test(arguments: [nil, AnnexJSON.null]) func anAwakeSignalLeavesAWorkingChatWorking(detailed: AnnexJSON?) async throws {
+        let harness = try await startWithOpenDispatcherChat()
+        defer { harness.stop() }
+        try await startTurn(harness)
+        await sendStatus(harness, detailed: detailed)
+        try await flush(harness, sequence: 3)
+        #expect(harness.store.agent(for: dispatcherTarget)?.status == .working)
+        #expect(harness.store.agent(for: dispatcherTarget)?.turnStartedAt != nil)
+    }
+
+    @Test func anAwakeSignalClearsAToolError() async throws {
+        let harness = try await startWithOpenDispatcherChat()
+        defer { harness.stop() }
+        await sendStatus(harness, detailed: .object(["state": .string("tool_error"), "message": .string("Bash failed")]))
+        try await harness.waitUntil { harness.store.agent(for: dispatcherTarget)?.status == .failed }
+        await sendStatus(harness)
+        try await harness.waitUntil { harness.store.agent(for: dispatcherTarget)?.status == .idle }
+        try await flush(harness, sequence: 2)
+        #expect(harness.store.agent(for: dispatcherTarget)?.status == .idle)
+        #expect(harness.store.agent(for: dispatcherTarget)?.detail == nil)
+    }
+
+    @Test func anIdleDetailEndsTheTurnAndItsClock() async throws {
+        let harness = try await startWithOpenDispatcherChat()
+        defer { harness.stop() }
+        try await startTurn(harness)
+        await sendStatus(harness, detailed: .object(["state": .string("idle"), "message": .string("Idle")]))
+        try await harness.waitUntil { harness.store.agent(for: dispatcherTarget)?.status == .idle }
+        try await flush(harness, sequence: 3)
+        #expect(harness.store.agent(for: dispatcherTarget)?.status == .idle)
+        #expect(harness.store.agent(for: dispatcherTarget)?.turnStartedAt == nil)
     }
 
     @Test(arguments: [true, false]) func aStoppedDispatcherRechecksWakePermissionWithoutReopening(canStart: Bool) async throws {

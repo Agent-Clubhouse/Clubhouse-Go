@@ -205,7 +205,8 @@ import Testing
         defer { h.stop() }
         let before = await Self.passes(h)
         await h.transport.failAgents(Self.failure, forProject: "p2")
-        await h.transport.emit(.message(.init(type: "agent:status", payload: .object(["id": .string("a2"), "status": .string("running")]))))
+        await h.transport.emit(.message(.init(type: "agent:status", payload: .object([
+            "id": .string("a2"), "status": .string("running"), "detailedStatus": .object(["state": .string("working")])]))))
         try await h.waitUntil { h.host?.catalogRefreshFailed == true }
         #expect(h.host?.connection == .connected)
         #expect(h.host?.projects.first { $0.id == "p2" }?.agents.first?.status == .working)

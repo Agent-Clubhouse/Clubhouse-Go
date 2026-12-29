@@ -2854,8 +2854,14 @@ import ClubhouseTransport
                         if projections[target] != nil, !readOnly.contains(target) {
                             Task { [weak self] in await self?.refreshWakePermission(for: target) }
                         }
-                    } else if !pendingInteraction || (status != .working && status != .idle) {
-                        projections[target]?.status = status
+                    } else if Self.isAwakeSignal(payload) {
+                        // It doesn't say what the agent is doing: an awake chat keeps its status, and one left
+                        // starting or failed is now idle.
+                        if projections[target]?.status == .starting || projections[target]?.status == .failed {
+                            applyStatus(.idle, to: target, pendingInteraction: false)
+                        }
+                    } else {
+                        applyStatus(status, to: target, pendingInteraction: pendingInteraction)
                     }
                 }
                 // Show the new status now, from the cached catalog row; the slow safety refresh fills in the rest. A
@@ -3628,6 +3634,13 @@ import ClubhouseTransport
         return rawState
     }
 
+    /// A status event's status on an open chat. A turn that's over keeps no start time.
+    private func applyStatus(_ status: CompanionAgentStatus, to target: CompanionTarget, pendingInteraction: Bool) {
+        guard !pendingInteraction || (status != .working && status != .idle) else { return }
+        projections[target]?.status = status
+        if status != .working && status != .approval && status != .waiting { projections[target]?.turnStartedAt = nil }
+    }
+
     private func refreshWakePermission(for target: CompanionTarget) async {
         let detailedStart = CompanionDetailedPerformance.begin(); CompanionDetailedPerformance.refresh(.wakePermission, .started)
         defer { CompanionDetailedPerformance.refresh(.wakePermission, .completed, since: detailedStart) }
@@ -3858,6 +3871,11 @@ import ClubhouseTransport
     }
     /// The agent a status event names; some desktop status events say `agentId`.
     nonisolated static func statusAgentID(_ payload: AnnexJSON) -> String? { payload["id"]?.string ?? payload["agentId"]?.string }
+    /// A `running` status with no detailed status (`onAgentDisplayState`): only that the process is awake.
+    nonisolated static func isAwakeSignal(_ payload: AnnexJSON) -> Bool {
+        if case .object? = payload["detailedStatus"] { return false }
+        return payload["status"]?.string == "running"
+    }
     /// The lifecycle fields a status event carries, as a catalog row names them.
     nonisolated static let statusFields = ["status", "detailedStatus", "lastActivityAt"]
 
