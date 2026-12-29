@@ -237,10 +237,10 @@ private actor FailureSocket: AnnexWebSocket {
     private let receiveFailure: Error?
     private let ack: Ack
     private(set) var sent: [AnnexJSON] = []
-    init(extra: [String], sendFailure: Error?, ack: Ack, initial: [String]? = nil, receiveFailure: Error? = nil, changes: StateChanges, observation: SocketObservation) {
+    init(messages: [Data], sendFailure: Error?, ack: Ack, receiveFailure: Error? = nil, changes: StateChanges, observation: SocketObservation) {
         self.changes = changes
         self.observation = observation
-        messages = (initial ?? [#"{"type":"snapshot","payload":{"lastSeq":0,"projects":[],"agents":{}}}"#]).map { Data($0.utf8) } + extra.map { Data($0.utf8) }
+        self.messages = messages
         self.sendFailure = sendFailure; self.ack = ack
         self.receiveFailure = receiveFailure
     }
@@ -290,6 +290,8 @@ private actor FailureSocket: AnnexWebSocket {
 
 }
 
+private func wireFrames(_ messages: String...) -> [Data] { messages.map { Data($0.utf8) } }
+
 private actor FailureSessionIO: AnnexIO {
     let identity = AnnexPairingIdentity()
     /// Signalled after every change to this IO's or its sockets' observable state.
@@ -298,21 +300,21 @@ private actor FailureSessionIO: AnnexIO {
     /// Nil answers 404, as the oldest desktops do.
     private var capabilities: String?
     private var openFailures: [Error]
-    private let firstExtra: [String]
-    private let firstInitial: [String]?
     private let firstSendFailure: Error?
     private let ack: FailureSocket.Ack
-    private let sessionInitials: [[String]]
+    /// One queue per successful open. An explicit empty queue keeps its socket waiting.
+    /// An omitted queue starts with the usual snapshot.
+    private let sessionInitials: [[Data]]
     private let sessionReceiveFailures: [AnnexTransportError]
     private(set) var sockets: [FailureSocket] = []
     private(set) var openAttempts = 0
     private(set) var paths: [String] = []
     func update(capabilities: String?) { self.capabilities = capabilities }
-    init(capabilities: String? = failureCapabilities, openFailures: [Error] = [], firstExtra: [String] = [],
-         firstSendFailure: Error? = nil, ack: FailureSocket.Ack = .none, firstInitial: [String]? = nil,
-         sessionInitials: [[String]] = [], sessionReceiveFailures: [AnnexTransportError] = []) {
-        self.capabilities = capabilities; self.openFailures = openFailures; self.firstExtra = firstExtra
-        self.firstSendFailure = firstSendFailure; self.ack = ack; self.firstInitial = firstInitial
+    init(capabilities: String? = failureCapabilities, openFailures: [Error] = [],
+         firstSendFailure: Error? = nil, ack: FailureSocket.Ack = .none,
+         sessionInitials: [[Data]] = [], sessionReceiveFailures: [AnnexTransportError] = []) {
+        self.capabilities = capabilities; self.openFailures = openFailures
+        self.firstSendFailure = firstSendFailure; self.ack = ack
         self.sessionInitials = sessionInitials; self.sessionReceiveFailures = sessionReceiveFailures
     }
     func perform(_ request: URLRequest) throws -> AnnexHTTPResponse {
@@ -337,10 +339,10 @@ private actor FailureSessionIO: AnnexIO {
         if !openFailures.isEmpty { throw openFailures.removeFirst() }
         let first = sockets.isEmpty
         let index = sockets.count
-        let initial = sessionInitials.indices.contains(index) ? sessionInitials[index] : (first ? firstInitial : nil)
+        let initial = sessionInitials.indices.contains(index) ? sessionInitials[index] : wireFrames(initialSnapshot)
         let failure = sessionReceiveFailures.indices.contains(index) ? sessionReceiveFailures[index] : nil
-        let socket = FailureSocket(extra: first ? firstExtra : [], sendFailure: first ? firstSendFailure : nil,
-                                   ack: ack, initial: initial, receiveFailure: failure, changes: changes,
+        let socket = FailureSocket(messages: initial, sendFailure: first ? firstSendFailure : nil,
+                                   ack: ack, receiveFailure: failure, changes: changes,
                                    observation: first ? firstSocketObservation : SocketObservation())
         sockets.append(socket)
         changes.signal()
@@ -366,13 +368,21 @@ private func collect(_ stream: AsyncThrowingStream<AnnexTransportEvent, Error>, 
     }
     return seen
 }
+
+private func firstTerminalFrame(_ stream: AsyncStream<AnnexTerminalEvent>) async -> AnnexEnvelope? {
+    for await event in stream {
+        if case .frame(let frame) = event { return frame }
+    }
+    return nil
+}
+
 private func isFailed(_ event: AnnexTransportEvent) -> Bool { if case .connection(.failed) = event { true } else { false } }
 private func reconnectAttempts(_ events: [AnnexTransportEvent]) -> [Int] {
     events.compactMap { if case .connection(.reconnecting(let attempt, _)) = $0 { attempt } else { nil } }
 }
 
 @Test(.timeLimit(.minutes(1))) func malformedFrameFailsClosedWithoutReconnecting() async throws {
-    let io = FailureSessionIO(firstExtra: ["this is not json"])
+    let io = FailureSessionIO(sessionInitials: [wireFrames(initialSnapshot, "this is not json")])
     let transport = try await liveTransport(io)
     let stream = await transport.events()
     try await transport.connect()
@@ -384,7 +394,7 @@ private func reconnectAttempts(_ events: [AnnexTransportEvent]) -> [Int] {
 }
 
 @Test(.timeLimit(.minutes(1))) func snapshotFromAnotherEpochFailsClosed() async throws {
-    let io = FailureSessionIO(firstExtra: [#"{"type":"snapshot","epoch":"other-epoch","payload":{"lastSeq":0}}"#])
+    let io = FailureSessionIO(sessionInitials: [wireFrames(initialSnapshot, #"{"type":"snapshot","epoch":"other-epoch","payload":{"lastSeq":0}}"#)])
     let transport = try await liveTransport(io)
     let stream = await transport.events()
     try await transport.connect()
@@ -395,7 +405,7 @@ private func reconnectAttempts(_ events: [AnnexTransportEvent]) -> [Int] {
 }
 
 @Test(.timeLimit(.minutes(1))) func replayGapMidStreamForcesResyncAndReconnect() async throws {
-    let io = FailureSessionIO(firstExtra: [#"{"type":"chat:event","seq":1}"#, #"{"type":"chat:event","seq":5}"#])
+    let io = FailureSessionIO(sessionInitials: [wireFrames(initialSnapshot, #"{"type":"chat:event","seq":1}"#, #"{"type":"chat:event","seq":5}"#)])
     let transport = try await liveTransport(io)
     let stream = await transport.events()
     try await transport.connect()
@@ -874,7 +884,7 @@ private let initialSnapshot = #"{"type":"snapshot","payload":{"lastSeq":0,"proje
 private let snapshotFailure = #"{"type":"error","payload":{"message":"snapshot_failed"}}"#
 
 @Test(.timeLimit(.minutes(1))) func snapshotFailureKeepsCommandsUsableDuringGraceThenRecoversThroughBackoff() async throws {
-    let io = FailureSessionIO(firstInitial: [snapshotFailure])
+    let io = FailureSessionIO(sessionInitials: [wireFrames(snapshotFailure)])
     let clock = SignallingClock(signalling: io.changes)
     let transport = try await liveTransport(io, clock: clock.clock)
     let stream = await transport.events()
@@ -905,7 +915,7 @@ private let snapshotFailure = #"{"type":"error","payload":{"message":"snapshot_f
 }
 
 @Test(.timeLimit(.minutes(1))) func aSameSocketSnapshotCancelsSnapshotFailureGrace() async throws {
-    let io = FailureSessionIO(firstInitial: [snapshotFailure])
+    let io = FailureSessionIO(sessionInitials: [wireFrames(snapshotFailure)])
     let clock = SignallingClock(signalling: io.changes)
     let transport = try await liveTransport(io, clock: clock.clock)
     let stream = await transport.events()
@@ -929,7 +939,7 @@ private let snapshotFailure = #"{"type":"error","payload":{"message":"snapshot_f
 }
 
 @Test(.timeLimit(.minutes(1))) func silenceAloneDoesNotPutASlowInitialSnapshotOnADeadline() async throws {
-    let io = FailureSessionIO(firstInitial: [])
+    let io = FailureSessionIO(sessionInitials: [[]])
     let clock = SignallingClock(signalling: io.changes)
     let transport = try await liveTransport(io, clock: clock.clock)
     let stream = await transport.events()
@@ -950,21 +960,18 @@ private let snapshotFailure = #"{"type":"error","payload":{"message":"snapshot_f
 @Test(.timeLimit(.minutes(1))) func otherErrorsAndTerminalErrorsKeepTheirRoutingAroundTheFirstSnapshot() async throws {
     let other = #"{"type":"error","payload":{"message":"other_error"}}"#
     let terminal = #"{"type":"error","payload":{"op":"pty:spawn","message":"snapshot_failed"}}"#
-    let io = FailureSessionIO(firstInitial: [other, terminal, initialSnapshot, snapshotFailure, other, #"{"type":"fixture:end"}"#])
+    let io = FailureSessionIO(sessionInitials: [wireFrames(other, terminal, initialSnapshot, snapshotFailure, other, #"{"type":"fixture:end"}"#)])
     let clock = SignallingClock(signalling: io.changes)
     let transport = try await liveTransport(io, clock: clock.clock)
     let stream = await transport.events()
-    var terminalStream = await transport.terminalEvents().makeAsyncIterator()
+    let terminalStream = await transport.terminalEvents()
     try await transport.connect()
     let events = try await collect(stream) { if case .message(let frame) = $0 { frame.type == "fixture:end" } else { false } }
     let errors = events.compactMap { event -> AnnexEnvelope? in
         guard case .message(let frame) = event, frame.type == "error" else { return nil }; return frame
     }
     #expect(errors.count == 3, "Unrelated errors and snapshot_failed after a snapshot remain ordinary messages")
-    var terminalFrame: AnnexEnvelope?
-    while let event = await terminalStream.next() {
-        if case .frame(let frame) = event { terminalFrame = frame; break }
-    }
+    let terminalFrame = await firstTerminalFrame(terminalStream)
     #expect(terminalFrame?.payload?["op"]?.string == "pty:spawn")
     #expect(reconnectAttempts(events).isEmpty)
     try await settle(on: io.changes) { clock.sleeperCount >= 1 }
@@ -1050,21 +1057,32 @@ func aDesktopBefore043IsNeverOpenedAndConnectsByItselfOnceUpdated(capabilities: 
     #expect(await io.openAttempts == 2)
 }
 
-private func metadataSnapshot(bytes: Int) -> String {
+/// Fill each gap between JSON fragments with `bytes` copies of ASCII `x`.
+/// Bulk filling avoids tying up a cooperative worker with millions of individual appends.
+private func paddedFrame(_ fragments: [String], bytes: Int) -> Data {
+    let size = fragments.reduce((fragments.count - 1) * bytes) { $0 + $1.utf8.count }
+    var data = Data(repeating: UInt8(ascii: "x"), count: size)
+    var start = 0
+    for fragment in fragments {
+        let end = start + fragment.utf8.count
+        data.replaceSubrange(start..<end, with: fragment.utf8)
+        start = end + bytes
+    }
+    return data
+}
+
+private func metadataSnapshot(bytes: Int) -> Data {
     let prefix = #"{"type":"snapshot","payload":{"lastSeq":0,"padding":""#
     let suffix = #""}}"#
-    // The same bytes as String(repeating: "x", count:), built with one memset: that appends per element, and
-    // at 16 MB held a cooperative-pool thread for seconds on a loaded runner.
-    let padding = String(decoding: Data(repeating: UInt8(ascii: "x"), count: bytes - prefix.utf8.count - suffix.utf8.count), as: UTF8.self)
-    return prefix + padding + suffix
+    return paddedFrame([prefix, suffix], bytes: bytes - prefix.utf8.count - suffix.utf8.count)
 }
 
 @Test(.timeLimit(.minutes(1)), arguments: [false, true], [false, true])
 func transportEnforcesItsByteLimitBeforeDecodingAndAcceptsTheBoundary(refresh: Bool, oversized: Bool) async throws {
     let limit = 16 * 1024 * 1024
     let frame = metadataSnapshot(bytes: limit + (oversized ? 1 : 0))
-    #expect(frame.utf8.count == limit + (oversized ? 1 : 0))
-    let io = FailureSessionIO(firstInitial: (refresh ? [initialSnapshot] : []) + [frame])
+    #expect(frame.count == limit + (oversized ? 1 : 0))
+    let io = FailureSessionIO(sessionInitials: [(refresh ? wireFrames(initialSnapshot) : []) + [frame]])
     let clock = AnnexManualClock()
     let telemetry = AnnexTelemetry(); telemetry.setEnabled(true)
     let transport = try await liveTransport(io, telemetry: telemetry, clock: clock.clock, backoff: AnnexBackoff())
@@ -1133,7 +1151,7 @@ func transportEnforcesItsByteLimitBeforeDecodingAndAcceptsTheBoundary(refresh: B
 // A 30-second snapshot_failed grace is startup, not a healthy connection.
 @Test(.timeLimit(.minutes(1))) func persistentSnapshotFailureGraceKeepsIncreasingTheAttemptCounter() async throws {
     let clock = AnnexManualClock()
-    let io = FailureSessionIO(sessionInitials: [[snapshotFailure], [snapshotFailure]])
+    let io = FailureSessionIO(sessionInitials: Array(repeating: wireFrames(snapshotFailure), count: 2))
     let transport = try await liveTransport(io, clock: clock.clock, backoff: AnnexBackoff())
     let stream = await transport.events()
     try await transport.connect()
@@ -1151,13 +1169,36 @@ func transportEnforcesItsByteLimitBeforeDecodingAndAcceptsTheBoundary(refresh: B
     await transport.disconnect()
 }
 
+private func toolFrame(replayed: Bool, duplicateRawOutput: Bool, bytes: Int) -> Data {
+    var fields = [#"{"type":"chat:event","seq":1,"replayed":\#(replayed),"payload":{"agentId":"a","event":{"seq":1,"type":"tool_call_update","data":{"toolCallId":"t","output":""#]
+    if duplicateRawOutput { fields.append(#"","rawOutput":""#) }
+    fields.append(#""}}}}"#)
+    return paddedFrame(fields, bytes: bytes)
+}
+
+private func attachFrame(bytes: Int) -> Data {
+    paddedFrame([#"{"type":"pty:attach:ack","payload":{"agentId":"a","buffer":""#,
+                 #"","cols":120,"rows":40}}"#], bytes: bytes)
+}
+
+@Test func budgetFixturesKeepTheWireBytesOnBothSidesOfEachField() {
+    let duplicate = toolFrame(replayed: true, duplicateRawOutput: true, bytes: 3)
+    let single = toolFrame(replayed: false, duplicateRawOutput: false, bytes: 2)
+    #expect(duplicate == Data(#"{"type":"chat:event","seq":1,"replayed":true,"payload":{"agentId":"a","event":{"seq":1,"type":"tool_call_update","data":{"toolCallId":"t","output":"xxx","rawOutput":"xxx"}}}}"#.utf8))
+    #expect(single == Data(#"{"type":"chat:event","seq":1,"replayed":false,"payload":{"agentId":"a","event":{"seq":1,"type":"tool_call_update","data":{"toolCallId":"t","output":"xx"}}}}"#.utf8))
+    #expect(attachFrame(bytes: 2) == Data(#"{"type":"pty:attach:ack","payload":{"agentId":"a","buffer":"xx","cols":120,"rows":40}}"#.utf8))
+    let empty = Data(#"{"type":"snapshot","payload":{"lastSeq":0,"padding":""}}"#.utf8)
+    #expect(metadataSnapshot(bytes: empty.count) == empty)
+}
+
 @Suite(.serialized) struct OutboundFrameBudgetReviewTests {
     @Test(.timeLimit(.minutes(2)), arguments: [false, true], [false, true])
     func anOversizedToolFrameRetriesSlowlyAndNeedsAFreshCheckpoint(replayed: Bool, duplicateRawOutput: Bool) async throws {
-        let text = String(repeating: "x", count: 20 * 1024 * 1024)
-        let frame = #"{"type":"chat:event","seq":1,"replayed":\#(replayed),"payload":{"agentId":"a","event":{"seq":1,"type":"tool_call_update","data":{"toolCallId":"t","output":"\#(text)"\#(duplicateRawOutput ? ",\"rawOutput\":\"" + text + "\"" : "")}}}}"#
+        let frame = toolFrame(replayed: replayed, duplicateRawOutput: duplicateRawOutput, bytes: 20 * 1024 * 1024)
         let clock = AnnexManualClock()
-        let io = FailureSessionIO(sessionInitials: Array(repeating: [initialSnapshot, frame], count: 3) + [[#"{"type":"snapshot","payload":{"lastSeq":1,"projects":[],"agents":{}}}"#]])
+        let stale = [Data(initialSnapshot.utf8), frame]
+        let fresh = wireFrames(#"{"type":"snapshot","payload":{"lastSeq":1,"projects":[],"agents":{}}}"#)
+        let io = FailureSessionIO(sessionInitials: Array(repeating: stale, count: 3) + [fresh])
         let transport = try await liveTransport(io, clock: clock.clock, backoff: AnnexBackoff())
         let events = await transport.events()
         try await transport.connect()
@@ -1176,35 +1217,32 @@ func transportEnforcesItsByteLimitBeforeDecodingAndAcceptsTheBoundary(refresh: B
         let socket = try #require(await io.sockets.last)
         try await settle(on: io.changes) { await socket.sent.contains { $0["type"]?.string == "mobile:replay" && $0["since"]?.integer == 1 } }
         #expect(await io.openAttempts == 4)
-        print("Tool frame replayed=\(replayed) duplicateRawOutput=\(duplicateRawOutput), bytes=\(frame.utf8.count): stale checkpoint0 repeats slow retry \(delays); fresh checkpoint1 advances/replays since1 and escapes")
+        print("Tool frame replayed=\(replayed) duplicateRawOutput=\(duplicateRawOutput), bytes=\(frame.count): stale checkpoint0 repeats slow retry \(delays); fresh checkpoint1 advances/replays since1 and escapes")
         await transport.disconnect()
     }
 
     @Test(.timeLimit(.minutes(2)), arguments: [1_247_805, 26 * 1024 * 1024, 66 * 1024 * 1024])
     func attachAcknowledgmentUsesTheSameFrameBudget(bytes: Int) async throws {
-        let ack = #"{"type":"pty:attach:ack","payload":{"agentId":"a","buffer":"\#(String(repeating: "x", count: bytes))","cols":120,"rows":40}}"#
-        let io = FailureSessionIO(firstInitial: [initialSnapshot, ack])
+        let ack = attachFrame(bytes: bytes)
+        let io = FailureSessionIO(sessionInitials: [[Data(initialSnapshot.utf8), ack]])
         let clock = AnnexManualClock()
         let transport = try await liveTransport(io, clock: clock.clock, backoff: AnnexBackoff())
         let events = await transport.events(), terminals = await transport.terminalEvents()
         try await transport.connect()
         if bytes < 16 * 1024 * 1024 {
-            for await frame in terminals {
-                if case .frame(let e) = frame {
-                    #expect(e.type == "pty:attach:ack")
-                    #expect(e.payload?["buffer"]?.string?.utf8.count == bytes); break
-                }
-            }
+            let frame = await firstTerminalFrame(terminals)
+            #expect(frame?.type == "pty:attach:ack")
+            #expect(frame?.payload?["buffer"]?.string?.utf8.count == bytes)
         } else {
             let frames = try await collect(events) { if case .connection(.retrying) = $0 { true } else { false } }
             #expect(frames.contains { if case .connection(.retrying(_, let delay, .responseTooLarge)) = $0 { delay >= 30 } else { false } })
         }
-        print("PTY attach buffer=\(bytes) frame=\(ack.utf8.count): \(bytes < 16 * 1024 * 1024 ? "delivered" : "socket closes, slow retry")")
+        print("PTY attach buffer=\(bytes) frame=\(ack.count): \(bytes < 16 * 1024 * 1024 ? "delivered" : "socket closes, slow retry")")
         await transport.disconnect()
     }
 
     @Test(.timeLimit(.minutes(1))) func HTTPCommandCompletesWhileInitialSnapshotAndWebSocketRepliesAreHeld() async throws {
-        let io = FailureSessionIO(firstInitial: [])
+        let io = FailureSessionIO(sessionInitials: [[]])
         let transport = try await liveTransport(io)
         try await transport.connect()
         try await settle(on: io.changes) { await io.openAttempts == 1 }
@@ -1225,15 +1263,17 @@ func transportEnforcesItsByteLimitBeforeDecodingAndAcceptsTheBoundary(refresh: B
     #expect(cursor.lastSequence == nil)
     #expect(cursor.accept(AnnexEnvelope(type: "snapshot", lastSeq: 0)) == .deliver)
     #expect(cursor.lastSequence == 0)
-    func wire(_ e: AnnexEnvelope) throws -> String { String(decoding: try JSONEncoder().encode(e), as: UTF8.self) }
-    let io = FailureSessionIO(firstInitial: [try wire(reply), try wire(ack), #"{"type":"fixture:before-snapshot"}"#])
+    let encoder = JSONEncoder()
+    let messages = try [encoder.encode(reply), encoder.encode(ack), Data(#"{"type":"fixture:before-snapshot"}"#.utf8)]
+    let io = FailureSessionIO(sessionInitials: [messages])
     let transport = try await liveTransport(io)
     let stream = await transport.events(), terminals = await transport.terminalEvents()
     try await transport.connect()
     let before = try await collect(stream) { if case .message(let e) = $0 { e.type == "fixture:before-snapshot" } else { false } }
     #expect(before.contains(.message(reply)))
     #expect(!before.contains { if case .resyncRequired = $0 { true } else { false } })
-    for await frame in terminals { if case .frame(let e) = frame { #expect(e == ack); break } }
+    let first = await firstTerminalFrame(terminals)
+    #expect(first == ack)
     let receipt = try await transport.execute(.init(commandID: "c", epoch: "epoch1", kind: .interrupt(agentID: "a", sessionID: "s")))
     #expect(receipt.status == .completed, "WS message claiming failure cannot resolve/override an HTTP command receipt")
     await io.sockets.first?.push(initialSnapshot)
@@ -1244,7 +1284,7 @@ func transportEnforcesItsByteLimitBeforeDecodingAndAcceptsTheBoundary(refresh: B
 
 @Test(.timeLimit(.minutes(1))) func watchdogFailureAtFifteenSecondsStartsThirtySecondGraceAndKeepsRepliesFlowing() async throws {
     let clock = AnnexManualClock()
-    let io = FailureSessionIO(firstInitial: [])
+    let io = FailureSessionIO(sessionInitials: [[]])
     let transport = try await liveTransport(io, clock: clock.clock, backoff: AnnexBackoff())
     let events = await transport.events()
     try await transport.connect()
