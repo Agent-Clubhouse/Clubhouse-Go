@@ -293,6 +293,38 @@ import Testing
         #expect(!read("d"))
     }
 
+    @Test func replacingAReferenceRespectsChargeSpellingAndMovedSlots() {
+        let cache = CompanionContentReferenceCache(maxBytes: 19, maxEntries: 3)
+        func read(_ key: String, _ text: String, live: Bool = false) -> Bool {
+            let hits = cache.stats.hits
+            let result = cache.references(key: key, text: text, images: [], streaming: live) { [.file(text)] }
+            #expect(result.first?.id.utf8.elementsEqual(("file:" + text).utf8) == true)
+            return cache.stats.hits > hits
+        }
+
+        // 4 + 3 + 3 bytes. A miss on an equivalent key changes both key and payload lengths.
+        #expect(!read("\u{e9}", "x"))
+        #expect(!read("b", "b", live: true))
+        #expect(!read("c", "c"))
+        #expect(cache.stats.bytes == 10)
+        #expect(!read("e\u{301}", "12345"))
+        #expect(cache.stats.bytes == 19)
+        #expect(read("c", "c", live: true))
+        #expect(read("b", "b", live: true))
+        #expect(!read("d", "d"))
+        #expect(cache.stats.bytes == 9)
+        #expect(read("c", "c"))
+        // An oversized update removes its old entry without evicting a neighbour.
+        #expect(!read("d", "1234567890"))
+        #expect(cache.stats.bytes == 6)
+        #expect(read("b", "b"))
+        #expect(read("c", "c"))
+        cache.clear()
+        #expect(cache.stats.entries == 0 && cache.stats.bytes == 0)
+        #expect(!read("b", "b"))
+        #expect(cache.stats.hits == 0 && cache.stats.misses == 1)
+    }
+
     @Test func hintLookupAgreesWithFullReferenceScan() {
         let fallback = CompanionTimelineRow.item(.message(.init(id: "earlier", role: .assistant, text: "See docs/README.md")))
         let samples = Self.corpus + [

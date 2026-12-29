@@ -482,6 +482,32 @@ import Testing
         #expect(!didParse(cache, "s", "stream", streaming: true))
     }
 
+    @Test func refreshingALiveRenderCanMoveTheRowThatOwnsAnOlderStream() {
+        let first = "\u{e9}", second = "e\u{301}"
+        let text = String(repeating: "b", count: 60)
+        let probe = CompanionStreamingRenderCache()
+        _ = probe.document(messageID: second, text: text, streaming: true)
+        _ = probe.document(messageID: "hot", text: "Hot.", streaming: true)
+        let limit = probe.storage.bytes
+
+        let cache = CompanionStreamingRenderCache(maxBytes: limit)
+        #expect(didParse(cache, first, "A", streaming: true))
+        #expect(didParse(cache, "settled", "B", streaming: false))
+        #expect(didParse(cache, "hot", "Hot.", streaming: true))
+        #expect(cache.storage.entries == 3)
+        #expect(didParse(cache, second, text, streaming: true))
+        #expect(cache.storage.entries == 2 && cache.storage.bytes == limit)
+        #expect(!didParse(cache, "hot", "Hot.", streaming: true))
+        #expect(!didParse(cache, second, text, streaming: true))
+
+        // Settling while growing cannot evict the other stream. The old parse is gone.
+        #expect(didParse(cache, second, text + "!", streaming: false))
+        #expect(cache.storage.entries == 1)
+        #expect(!didParse(cache, "hot", "Hot.", streaming: true))
+        #expect(didParse(cache, second, text, streaming: true))
+        #expect(cache.storage.bytes == limit)
+    }
+
     @Test func prefixesAreComparedByteForByte() {
         #expect("caf\u{E9} text".hasExactPrefix("caf\u{E9}") && "same".hasExactPrefix("same") && "x".hasExactPrefix(""))
         #expect(!"caf\u{E9}".hasExactPrefix("cafe\u{301}") && !"cafe\u{301}".hasExactPrefix("caf\u{E9}"))
