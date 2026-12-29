@@ -70,6 +70,29 @@ struct CompanionSlashTokenTests {
         }
     }
 
+    #if canImport(Darwin)
+    @MainActor @Test func selectionDoesNotReuseAnIndexAcrossStorageEncodings() throws {
+        let cache = CompanionSlashTokenCache()
+        let native = "é /review " + String(repeating: "café 🙂\n", count: 64)
+        let bridged = NSString(string: native) as String
+        try #require(native.isContiguousUTF8 && !bridged.isContiguousUTF8)
+        #expect(CompanionComposerText(text: native) == CompanionComposerText(text: bridged))
+
+        // The first é takes two UTF-8 bytes but only one UTF-16 code unit.
+        // The offset 5 therefore means after "r" in one draft and after "re" in the other.
+        let r = native.index(native.startIndex, offsetBy: 4)
+        let re = bridged.index(bridged.startIndex, offsetBy: 5)
+        #expect(cache.token(in: native, caret: .selection(r..<r))?.query == "r")
+        #expect(cache.token(in: bridged, caret: .selection(re..<re))?.query == "re")
+        #expect(cache.token(in: native, caret: .selection(r..<r))?.query == "r")
+        #expect(cache.computationCount == 3)
+
+        let changed = NSString(string: "è" + native.dropFirst()) as String
+        #expect(CompanionComposerText(text: changed) != CompanionComposerText(text: bridged))
+        #expect(CompanionComposerText(text: changed) != CompanionComposerText(text: native))
+    }
+    #endif
+
     @MainActor @Test func aSlashInsideAGraphemeDoesNotBecomeAPathSeparator() throws {
         let cache = CompanionSlashTokenCache()
         // U+0600 joins the following slash. Only the first slash stands alone.

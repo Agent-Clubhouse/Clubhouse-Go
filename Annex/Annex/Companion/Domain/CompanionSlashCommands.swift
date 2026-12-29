@@ -71,9 +71,17 @@ nonisolated struct CompanionSlashToken: Sendable, Equatable {
     private var value: CompanionSlashToken?
     private(set) var computationCount = 0
 
+    private func matches(_ draft: CompanionComposerText, caret: Caret) -> Bool {
+        guard let previous = text, self.caret == caret else { return false }
+        // Equal raw indices can point at different Characters in UTF-8 and UTF-16.
+        if case .selection = caret,
+           previous.text.isContiguousUTF8 != draft.text.isContiguousUTF8 { return false }
+        return previous == draft
+    }
+
     func token(in text: String, caret: Caret) -> CompanionSlashToken? {
         let exact = CompanionComposerText(text: text)
-        if self.text == exact, self.caret == caret { return value }
+        if matches(exact, caret: caret) { return value }
         self.text = exact
         self.caret = caret
         computationCount += 1

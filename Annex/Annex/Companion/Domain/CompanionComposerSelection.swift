@@ -5,13 +5,16 @@ import Foundation
 struct CompanionComposerText: Equatable, Sendable {
     let text: String
     static func == (lhs: Self, rhs: Self) -> Bool {
-        // A bridged draft can require transcoding even to count its UTF-8 bytes.
-        // Try the shared object and UTF-16 length before comparing the spelling.
+        if lhs.text.isContiguousUTF8, rhs.text.isContiguousUTF8 {
+            return CompanionRawPath.sameUTF8(lhs.text, rhs.text)
+        }
         if !lhs.text.isContiguousUTF8, !rhs.text.isContiguousUTF8 {
             if (lhs.text as NSString) === (rhs.text as NSString) { return true }
             guard lhs.text.utf16.count == rhs.text.utf16.count else { return false }
         }
-        return CompanionRawPath.sameUTF8(lhs.text, rhs.text)
+        // Counting a bridged string's UTF-8 bytes can transcode the whole draft.
+        // Compare as we go so a change at the start can stop immediately.
+        return lhs.text.utf8.elementsEqual(rhs.text.utf8)
     }
 }
 
