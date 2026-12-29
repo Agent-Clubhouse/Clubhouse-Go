@@ -492,6 +492,7 @@ nonisolated struct CompanionVoicePairingBinding: Hashable, Sendable {
         let response: AnnexHTTPResponse
         do { response = try await send(bound, .summary(sessionID: sessionID)) }
         catch { throw CompanionVoiceWire.failure(from: error) }
+        guard pairing(hostID, sessionID) == bound else { throw CompanionVoiceFailure.sessionGone }
         return try CompanionVoiceWire.summary(from: response)
     }
 
@@ -500,6 +501,7 @@ nonisolated struct CompanionVoicePairingBinding: Hashable, Sendable {
         let response: AnnexHTTPResponse
         do { response = try await send(bound, .transcript(sessionID: sessionID, cursor: cursor)) }
         catch { throw CompanionVoiceWire.failure(from: error) }
+        guard pairing(hostID, sessionID) == bound else { throw CompanionVoiceFailure.sessionGone }
         return try CompanionVoiceWire.transcriptPage(from: response)
     }
 }

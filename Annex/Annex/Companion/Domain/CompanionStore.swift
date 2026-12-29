@@ -3099,8 +3099,11 @@ import Observation
             }
         case .timeline(let target, let incoming, let sequence, let reset, let sessionID, _):
             let previousItems = conversation(for: target).items
-            let sessionChanged = sessionID != nil && conversation(for: target).sessionID != sessionID
-            let replacesTimeline = reset || conversation(for: target).sessionID != sessionID
+            let previousSessionID = conversation(for: target).sessionID
+            // Only a known -> different known session change counts as a wake session transition; an initial
+            // nil -> known snapshot on an already-running chat must not enable untagged text echo suppression.
+            let sessionChanged = previousSessionID != nil && sessionID != nil && previousSessionID != sessionID
+            let replacesTimeline = reset || previousSessionID != sessionID
             if replacesTimeline { clearFullReviews(target) }
             if !reset, let previous = conversation(for: target).lastSequence, sequence < previous { return }
             let items = Self.carryingLocalImages(incoming, from: previousItems)

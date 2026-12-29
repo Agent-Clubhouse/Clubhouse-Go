@@ -88,7 +88,12 @@ protocol CompanionVoiceSummarySource: AnyObject {
 
     private let source: any CompanionVoiceSummarySource
     private let clock: AnnexClock
-    private var generation = 0
+    /// Incremented only when the card itself is created, replaced or cleared; fences both summary and transcript loads.
+    private var cardGeneration = 0
+    /// Incremented whenever a summary poll is replaced (including by `voice.summary_ready`) without fencing transcript loads.
+    private var summaryGeneration = 0
+    /// True only when the server explicitly returned `unavailable`, distinguishing it from polling timeout exhaustion.
+    private var summaryConfirmedUnavailable = false
     private var polling: Task<Void, Never>?
 
     init(source: any CompanionVoiceSummarySource, clock: AnnexClock = .live) {
@@ -100,56 +105,77 @@ protocol CompanionVoiceSummarySource: AnyObject {
     func callFinalized(_ record: CompanionVoiceCallRecord) {
         guard source.isAvailable, let sessionID = record.lastSessionID else { return }
         clear()
-        generation += 1
-        let current = generation
+        cardGeneration += 1
+        summaryGeneration += 1
+        summaryConfirmedUnavailable = false
+        let currentCard = cardGeneration
+        let currentSummary = summaryGeneration
         card = .init(hostID: record.hostID, sessionID: sessionID, summary: .loading)
         transcript = .notLoaded
-        polling = Task { [weak self] in await self?.readSummary(generation: current, maxReads: Self.summaryReads) }
+        polling = Task { [weak self] in
+            await self?.readSummary(cardGeneration: currentCard, summaryGeneration: currentSummary, maxReads: Self.summaryReads)
+        }
     }
 
-    /// `voice.summary_ready` on the paired event stream: trigger an immediate summary read if this card is still waiting.
+    /// `voice.summary_ready` on the paired event stream: trigger an immediate summary read if this card is still waiting
+    /// or timed out locally without an explicit server `unavailable`, without disturbing an in-flight transcript load.
     func summaryReady(hostID: String, sessionID: String) {
-        guard source.isAvailable, let card, card.hostID == hostID, card.sessionID == sessionID,
-              card.summary == .loading || card.summary == .pending else { return }
+        guard source.isAvailable, let card, card.hostID == hostID, card.sessionID == sessionID else { return }
+        let canWake = card.summary == .loading || card.summary == .pending
+            || (card.summary == .unavailable && !summaryConfirmedUnavailable)
+        guard canWake else { return }
         polling?.cancel()
-        generation += 1
-        let current = generation
-        polling = Task { [weak self] in await self?.readSummary(generation: current, maxReads: 2) }
+        summaryGeneration += 1
+        let currentCard = cardGeneration
+        let currentSummary = summaryGeneration
+        polling = Task { [weak self] in
+            await self?.readSummary(cardGeneration: currentCard, summaryGeneration: currentSummary, maxReads: 2)
+        }
     }
 
     /// The card was closed: forget everything read for it.
     func clear() {
-        generation += 1
+        cardGeneration += 1
+        summaryGeneration += 1
+        summaryConfirmedUnavailable = false
         polling?.cancel(); polling = nil
         card = nil
         transcript = .notLoaded
     }
 
     /// A bounded number of reads while the computer is still writing; `voice.summary_ready` wakes this immediately.
-    private func readSummary(generation current: Int, maxReads: Int) async {
+    private func readSummary(cardGeneration currentCard: Int, summaryGeneration currentSummary: Int, maxReads: Int) async {
         guard let card else { return }
         for read in 0..<maxReads {
             if read > 0 {
                 do { try await clock.sleep(Self.summaryReadInterval) } catch { return }
             }
-            guard current == generation else { return }
+            guard currentCard == cardGeneration, currentSummary == summaryGeneration else { return }
             let status: CompanionVoiceSummaryStatus
             do { status = try await source.summary(hostID: card.hostID, sessionID: card.sessionID) } catch {
-                guard current == generation else { return }
+                guard currentCard == cardGeneration, currentSummary == summaryGeneration else { return }
                 let failure = error as? CompanionVoiceFailure
                 if failure == .sessionGone || failure == .notPaired { self.card?.summary = .gone; return }
                 if failure == .updateDesktop, self.card?.summary == .loading { self.clear(); return }
                 continue
             }
-            guard current == generation else { return }
+            guard currentCard == cardGeneration, currentSummary == summaryGeneration else { return }
             switch status {
-            case .written(let text): self.card?.summary = .written(text); return
-            case .unavailable: self.card?.summary = .unavailable; return
-            case .pending: self.card?.summary = .pending
+            case .written(let text):
+                summaryConfirmedUnavailable = false
+                self.card?.summary = .written(text)
+                return
+            case .unavailable:
+                summaryConfirmedUnavailable = true
+                self.card?.summary = .unavailable
+                return
+            case .pending:
+                self.card?.summary = .pending
             }
         }
-        guard current == generation else { return }
-        // Still not written after the bounded reads: say so; the transcript stays readable.
+        guard currentCard == cardGeneration, currentSummary == summaryGeneration else { return }
+        // Still not written after the bounded reads: say so (without marking explicit server refusal, so a late
+        // `voice.summary_ready` can still wake and fetch it); the transcript stays readable.
         self.card?.summary = .unavailable
     }
 
@@ -166,25 +192,25 @@ protocol CompanionVoiceSummarySource: AnyObject {
         case .notLoaded, .failed:
             cursor = nil; existing = []
         }
-        let current = generation
+        let currentCard = cardGeneration
         transcript = .loading
         do {
             let page = try await source.transcript(hostID: card.hostID, sessionID: card.sessionID, cursor: cursor)
-            guard current == generation else { return }
+            guard currentCard == cardGeneration else { return }
             let turns = Array((existing + page.turns).prefix(Self.maximumTurns))
             transcript = .loaded(turns, nextCursor: turns.count < Self.maximumTurns ? page.nextCursor : nil)
         } catch {
-            guard current == generation else { return }
+            guard currentCard == cardGeneration else { return }
             let failure = error as? CompanionVoiceFailure
             if failure == .cursorExpired, cursor != nil {
                 do {
                     let fresh = try await source.transcript(hostID: card.hostID, sessionID: card.sessionID, cursor: nil)
-                    guard current == generation else { return }
+                    guard currentCard == cardGeneration else { return }
                     let turns = Array(fresh.turns.prefix(Self.maximumTurns))
                     transcript = .loaded(turns, nextCursor: turns.count < Self.maximumTurns ? fresh.nextCursor : nil)
                     return
                 } catch {
-                    guard current == generation else { return }
+                    guard currentCard == cardGeneration else { return }
                     let retryFailure = error as? CompanionVoiceFailure
                     if retryFailure == .sessionGone || retryFailure == .notPaired { self.card?.summary = .gone }
                     transcript = .failed

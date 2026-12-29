@@ -736,21 +736,26 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     // MARK: Lifecycle teardown (security: never leave a session running without its owner)
 
     /// The voice setting was turned off.
-    func settingDisabled() { stopOnPhone() }
+    func settingDisabled() { stopOnPhone(); afterCall.clear() }
     /// A computer was forgotten or its session pairing ended.
-    func hostRemoved(_ id: String) { if hostID == id { stopOnPhone() } }
+    func hostRemoved(_ id: String) {
+        if hostID == id { stopOnPhone() }
+        if afterCall.card?.hostID == id { afterCall.clear() }
+    }
     /// The computer was paired again (a new pairing incarnation) during this call. Ends it with the same local
     /// semantics as removal (transcript cleared, media released, finalized once) but sends no DELETE: the old
     /// session must never go out over the new pairing, and the old credential is already replaced, so the
     /// computer's session lease ends it. Never resumes or starts a fresh call; the person starts a new one.
     /// A route-only relocation of the same pairing never calls this.
     func pairingReplaced(_ id: String) {
-        guard hostID == id else { return }
-        switch phase {
-        case .connecting, .live, .reconnecting: finish(.ended(.stoppedOnPhone))
-        case .disclosure: dismiss()
-        default: break
+        if hostID == id {
+            switch phase {
+            case .connecting, .live, .reconnecting: finish(.ended(.stoppedOnPhone))
+            case .disclosure: dismiss()
+            default: break
+            }
         }
+        if afterCall.card?.hostID == id { afterCall.clear() }
     }
     /// The app went to the background.
     /// - Disclosure showing (not accepted): it is dismissed. Nothing has been requested, captured or sent; a

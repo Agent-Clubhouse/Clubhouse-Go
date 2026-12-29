@@ -220,10 +220,16 @@ nonisolated struct CompanionChatProjector {
                             return
                         }
                         if let current = message.queueState, current.isTerminal {
-                            // A row abandoned only by local session end may still be reconciled by a late explicit delivered event.
-                            if current == .failed && wasSettledBySessionEnd && state == .delivered {
-                                clearSettledMark = true
-                                message.queueState = .delivered
+                            // A row abandoned only by local session end may still be reconciled by a late explicit
+                            // delivered or delivery_unknown transition, and an explicit failed transition promotes it
+                            // to an authoritative failure so a later delivered cannot override it.
+                            if current == .failed && wasSettledBySessionEnd {
+                                if state == .delivered || state.isDeliveryUnknown {
+                                    clearSettledMark = true
+                                    message.queueState = state
+                                } else if state == .failed {
+                                    clearSettledMark = true
+                                }
                             }
                             clearContent = true
                             return
@@ -425,6 +431,7 @@ nonisolated struct CompanionChatProjector {
         let queued = data["delivery"]?.string == "queued"
         // queuedWith has meaning only for queued delivery. In particular, Annex steer events stay separate.
         let itemID = queued ? data["queuedWith"]?.string ?? messageID : messageID
+        if queued, terminalRemovedIDs.contains(itemID) || terminalRemovedIDs.contains(messageID) { return }
         if let existing = message(id: itemID) {
             if existing.queueState?.isDeliveryUnknown == true { return }
             if queued, existing.queueState?.isTerminal == true { return }

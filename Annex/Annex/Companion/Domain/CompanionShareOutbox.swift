@@ -189,7 +189,8 @@ nonisolated enum CompanionShareHTMLSnippet {
         var out = String.UnicodeScalarView()
         out.reserveCapacity(scalars.count)
         var i = scalars.startIndex
-        var hidden: String?
+        var inHead = false
+        var rawTextTag: String?
 
         func matchASCII(_ token: StaticString, at start: String.UnicodeScalarView.Index) -> String.UnicodeScalarView.Index? {
             token.withUTF8Buffer { bytes in
@@ -206,11 +207,44 @@ nonisolated enum CompanionShareHTMLSnippet {
             scalar == " " || scalar == "\t" || scalar == "\n" || scalar == "\r" || scalar.value == 0x0C
         }
 
+        func matchRawCloseTag(_ tag: String, at start: String.UnicodeScalarView.Index) -> String.UnicodeScalarView.Index? {
+            var cursor = start
+            guard cursor < end, scalars[cursor] == "<" else { return nil }
+            scalars.formIndex(after: &cursor)
+            guard cursor < end, scalars[cursor] == "/" else { return nil }
+            scalars.formIndex(after: &cursor)
+            for byte in tag.utf8 {
+                guard cursor < end else { return nil }
+                let value = scalars[cursor].value
+                let lower = (value >= 65 && value <= 90) ? value + 32 : value
+                guard lower == UInt32(byte) else { return nil }
+                scalars.formIndex(after: &cursor)
+            }
+            guard cursor < end else { return nil }
+            let boundary = scalars[cursor]
+            guard boundary == ">" || boundary == "/" || isASCIIWhitespace(boundary) else { return nil }
+            while cursor < end, scalars[cursor] != ">" {
+                scalars.formIndex(after: &cursor)
+            }
+            if cursor < end { scalars.formIndex(after: &cursor) }
+            return cursor
+        }
+
         while i < end {
+            if let rawTag = rawTextTag {
+                if scalars[i] == "<", let afterClose = matchRawCloseTag(rawTag, at: i) {
+                    rawTextTag = nil
+                    i = afterClose
+                } else {
+                    scalars.formIndex(after: &i)
+                }
+                continue
+            }
+
             let scalar = scalars[i]
             if scalar == "<" {
-                // Strip HTML comments (including embedded '>' and unclosed comments) in normal flow and <head>.
-                if (hidden == nil || hidden == "head"), let afterOpen = matchASCII("<!--", at: i) {
+                // Strip HTML comments (including embedded '>' and unclosed comments) outside raw-text elements.
+                if let afterOpen = matchASCII("<!--", at: i) {
                     i = afterOpen
                     if i < end, scalars[i] == ">" {
                         scalars.formIndex(after: &i)
@@ -229,37 +263,44 @@ nonisolated enum CompanionShareHTMLSnippet {
                     }
                     continue
                 }
-                // Parse a tag linearly, restarting if another '<' appears before '>'.
+                // Parse a tag linearly, respecting quoted attribute values and restarting on unquoted '<'.
                 scalars.formIndex(after: &i)
                 let tagStart = i
+                var nameEnd = tagStart
+                while nameEnd < end, !isASCIIWhitespace(scalars[nameEnd]),
+                      scalars[nameEnd] != ">", scalars[nameEnd] != "<" {
+                    scalars.formIndex(after: &nameEnd)
+                }
+                i = nameEnd
+                var quote: Unicode.Scalar?
                 var closed = false
                 while i < end {
                     let current = scalars[i]
-                    if current == ">" {
+                    if let activeQuote = quote {
+                        if current == activeQuote { quote = nil }
+                    } else if current == "\"" || current == "'" {
+                        quote = current
+                    } else if current == ">" {
                         closed = true
                         break
-                    }
-                    if current == "<" {
+                    } else if current == "<" {
                         break
                     }
                     scalars.formIndex(after: &i)
                 }
                 guard closed else { continue }
-                let tagEnd = i
                 scalars.formIndex(after: &i)
-                var nameEnd = tagStart
-                while nameEnd < tagEnd, !isASCIIWhitespace(scalars[nameEnd]) {
-                    scalars.formIndex(after: &nameEnd)
-                }
                 let name = String(scalars[tagStart..<nameEnd]).lowercased()
-                if let current = hidden {
-                    if name == "/" + current { hidden = nil }
-                } else if name == "script" || name == "style" || name == "head" {
-                    hidden = name
-                } else if name == "br" || name == "br/" || name == "/p" || name == "/div" || name == "/li" {
+                if name == "script" || name == "style" {
+                    rawTextTag = name
+                } else if name == "head" {
+                    inHead = true
+                } else if name == "/head" {
+                    inHead = false
+                } else if !inHead && (name == "br" || name == "br/" || name == "/p" || name == "/div" || name == "/li") {
                     out.append("\n")
                 }
-            } else if hidden == nil {
+            } else if !inHead {
                 if scalar == "&" {
                     if let next = matchASCII("&nbsp;", at: i) { out.append(" "); i = next }
                     else if let next = matchASCII("&quot;", at: i) { out.append("\""); i = next }

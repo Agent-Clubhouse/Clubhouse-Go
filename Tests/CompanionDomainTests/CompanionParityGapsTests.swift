@@ -21,6 +21,14 @@ struct CompanionShareHTMLSnippetTests {
         #expect(CompanionShareHTMLSnippet.plainText(from: "<!-- a > b --!>OK") == "OK")
         #expect(CompanionShareHTMLSnippet.plainText(from: "<head><!-- </head> --><title>Hidden</title></head><p>Body</p>") == "Body\n")
         #expect(CompanionShareHTMLSnippet.plainText(from: "<script>const s = \"<!--\";</script><p>Shown</p>") == "Shown\n")
+        // P2-1: raw-text <script>/<style> nested inside <head> must not treat literal "<!--" as an HTML comment.
+        #expect(CompanionShareHTMLSnippet.plainText(from: "<head><script>const x = \"<!--\";</script></head><p>Visible</p>") == "Visible\n")
+        #expect(CompanionShareHTMLSnippet.plainText(from: "<head><style>/* <!-- */</style></head><p>Visible</p>") == "Visible\n")
+        // P2-1: quoted '<' and '>' inside opening tag attributes must not terminate or restart the tag scan.
+        #expect(CompanionShareHTMLSnippet.plainText(from: "<script title=\"a < b\">hidden text</script>Visible") == "Visible")
+        #expect(CompanionShareHTMLSnippet.plainText(from: "<script title='a > b < c'>hidden</script>Visible") == "Visible")
+        #expect(CompanionShareHTMLSnippet.plainText(from: "<div title=\"a > b\" data-k='c < d'>Shown</div>") == "Shown\n")
+        #expect(CompanionShareHTMLSnippet.plainText(from: "<script>const s = \"</scripture>\";</script>After") == "After")
     }
 
     @Test func decodesEntitiesInOnePassWithoutDoubleUnescaping() {
@@ -167,6 +175,63 @@ struct CompanionQueueDeliveryUnknownParityTests {
         #expect(p.queuedMessageIDs.isEmpty)
     }
 
+    @Test func localSessionEndAbandonmentReconcilesLateDeliveryUnknownAndLocksExplicitFailure() {
+        // P2-2a: local abandonment followed by runtime delivery_unknown (e.g. durable replay) reconciles to delivery_unknown.
+        for useWireForm in [false, true] {
+            var p = CompanionChatProjector()
+            p.apply(event("session_started", 1, ["capabilities": .object(["queue": .string("client")])]))
+            p.apply(user("q1", 2))
+            p.apply(queueState(3, ids: ["q1"], status: "dispatching"))
+            p.apply(event("session_ended", 4, ["reason": .string("stopped")]))
+            #expect(message("q1", in: p)?.queueState == .failed)
+            if useWireForm {
+                p.apply(queueState(5, ids: ["q1"], status: "failed", reason: "delivery_unknown"))
+            } else {
+                p.apply(queueState(5, ids: ["q1"], status: "delivery_unknown"))
+            }
+            #expect(message("q1", in: p)?.queueState == .deliveryUnknown(durable: true))
+            // Once reconciled to delivery_unknown, a later delivered is fenced.
+            p.apply(queueState(6, ids: ["q1"], status: "delivered"))
+            #expect(message("q1", in: p)?.queueState == .deliveryUnknown(durable: true))
+        }
+
+        // P2-2b: explicit failed after local abandonment clears the local-settlement mark so later delivered cannot override it.
+        var p = CompanionChatProjector()
+        p.apply(event("session_started", 1, ["capabilities": .object(["queue": .string("client")])]))
+        p.apply(user("q1", 2))
+        p.apply(queueState(3, ids: ["q1"], status: "dispatching"))
+        p.apply(event("session_ended", 4, ["reason": .string("stopped")]))
+        #expect(message("q1", in: p)?.queueState == .failed)
+        p.apply(queueState(5, ids: ["q1"], status: "failed"))
+        p.apply(queueState(6, ids: ["q1"], status: "delivered"))
+        #expect(message("q1", in: p)?.queueState == .failed, "Explicit runtime failure must not be overridden by a later delivered")
+    }
+
+    @Test func lateQueuedUserMessageCannotRecreateARemovedRow() {
+        // P2-3: both direct queued user_message and queuedWith joins targeting a removed ID stay ignored.
+        for useLegacyRemoval in [false, true] {
+            var p = CompanionChatProjector()
+            p.apply(event("session_started", 1, ["capabilities": .object(["queue": .string("client")])]))
+            p.apply(user("r1", 2))
+            p.apply(queueState(3, ids: ["r1"], status: "queued", waiting: ["r1"]))
+            if useLegacyRemoval {
+                p.apply(event("queue_removed", 4, ["messageIds": .array([.string("r1")])]))
+            } else {
+                p.apply(queueState(4, ids: ["r1"], status: "removed", waiting: []))
+            }
+            #expect(message("r1", in: p) == nil)
+
+            p.apply(user("r1", 5, delivery: "queued", text: "Late duplicate"))
+            p.apply(event("user_message", 6, [
+                "messageId": .string("join-1"), "queuedWith": .string("r1"), "delivery": .string("queued"),
+                "content": .array([.object(["type": .string("text"), "text": .string("Late join")])]),
+            ]))
+            #expect(message("r1", in: p) == nil)
+            #expect(message("join-1", in: p) == nil)
+            #expect(p.queuedMessageIDs.isEmpty)
+        }
+    }
+
     @MainActor @Test func timelineFoldingKeepsDeliveryUnknownRowsVisible() {
         let short = CompanionRoutedMessagePart(sender: .init(name: "Builder"), text: "Done")
         for state in [CompanionMessage.QueueState.deliveryUnknown(durable: true), .deliveryUnknown(durable: false)] {
@@ -259,6 +324,21 @@ struct CompanionQueueDeliveryUnknownParityTests {
         // A genuinely new untagged echo matches pending, never the definitely failed send.
         store.apply(.upsert(target, .message(.init(id: "m-2", role: .user, text: "hello")), sequence: 3))
         #expect(store.conversation(for: target).items.map(\.id) == ["message:m-1", "message:local-fail", "message:m-2"])
+    }
+
+    @Test func initialNilToKnownSessionSnapshotOnRunningChatDoesNotDiscardPendingSend() {
+        // P2-4: conversation starts with sessionID == nil on a running chat; initial snapshot arriving with sessionID "s1"
+        // and an untagged history message matching the pending send must NOT be treated as a wake session transition.
+        let (store, target) = makeStore(status: .working)
+        let local = CompanionTimelineItem.message(.init(id: "local-1", role: .user, text: "Check the report",
+                                                        delivery: .sending, clientCommandID: "cmd-running"))
+        store.apply(.upsert(target, local, sequence: nil))
+        #expect(store.conversation(for: target).sessionID == nil)
+
+        let historyMatch = CompanionTimelineItem.message(.init(id: "hist-1", role: .user, text: "Check the report"))
+        store.apply(.timeline(target, items: [historyMatch], sequence: 5, reset: true, sessionID: "s1"))
+        #expect(store.conversation(for: target).sessionID == "s1")
+        #expect(store.conversation(for: target).items.map(\.id) == ["message:hist-1", "message:local-1"])
     }
 }
 
@@ -419,6 +499,126 @@ struct CompanionQueueDeliveryUnknownParityTests {
         let afterCall = CompanionVoiceAfterCall(source: source, clock: clock.clock)
         afterCall.callFinalized(.init(hostID: "host-a", sessionIDs: ["vb_old"], outcome: .ended(.hangup)))
         try await waitUntil { afterCall.card == nil }
+    }
+
+    @Test func voiceSummaryReadyDoesNotStallInFlightTranscriptAndWakesPostTimeoutCard() async throws {
+        // P2-5a: summary_ready arriving while a transcript load is in flight must not leave transcript stuck in .loading.
+        let clock = AnnexManualClock(origin: Date(timeIntervalSince1970: 1_800_000_000))
+        @MainActor final class GatedSource: CompanionVoiceSummarySource {
+            nonisolated deinit {}
+            var isAvailable: Bool { true }
+            var summaryQueue: [CompanionVoiceSummaryStatus] = []
+            var summaryReadCount = 0
+            var transcriptStarted = false
+            var transcriptContinuation: CheckedContinuation<CompanionVoiceTranscriptPage, Error>?
+            func summary(hostID: String, sessionID: String) async throws -> CompanionVoiceSummaryStatus {
+                summaryReadCount += 1
+                return summaryQueue.isEmpty ? .pending : summaryQueue.removeFirst()
+            }
+            func transcript(hostID: String, sessionID: String, cursor: String?) async throws -> CompanionVoiceTranscriptPage {
+                transcriptStarted = true
+                return try await withCheckedThrowingContinuation { transcriptContinuation = $0 }
+            }
+        }
+        let gated = GatedSource()
+        gated.summaryQueue = [.pending, .written("Arrived mid-transcript.")]
+        let afterCall = CompanionVoiceAfterCall(source: gated, clock: clock.clock)
+        afterCall.callFinalized(.init(hostID: "host-a", sessionIDs: ["vb_1"], outcome: .ended(.hangup)))
+        try await waitUntil { afterCall.card?.summary == .pending }
+
+        let transcriptTask = Task { await afterCall.loadTranscript() }
+        try await waitUntil { gated.transcriptStarted && afterCall.transcript == .loading }
+        afterCall.summaryReady(hostID: "host-a", sessionID: "vb_1")
+        try await waitUntil { afterCall.card?.summary == .written("Arrived mid-transcript.") }
+
+        let turns = [CompanionVoiceTranscriptTurn(at: nil, speaker: .person, text: "Hello")]
+        gated.transcriptContinuation?.resume(returning: .init(turns: turns, nextCursor: nil))
+        await transcriptTask.value
+        #expect(afterCall.transcript == .loaded(turns, nextCursor: nil), "summary_ready must not invalidate an in-flight transcript load")
+
+        // P2-5b: polling timeout exhaustion sets .unavailable, yet a later voice.summary_ready still wakes and fetches.
+        let timedOut = GatedSource()
+        timedOut.summaryQueue = Array(repeating: .pending, count: CompanionVoiceAfterCall.summaryReads) + [.written("Late summary.")]
+        let cardAfterTimeout = CompanionVoiceAfterCall(source: timedOut, clock: clock.clock)
+        cardAfterTimeout.callFinalized(.init(hostID: "host-a", sessionIDs: ["vb_2"], outcome: .ended(.hangup)))
+        for _ in 1..<CompanionVoiceAfterCall.summaryReads {
+            await clock.waitForSleepers()
+            clock.advance(by: CompanionVoiceAfterCall.summaryReadInterval)
+        }
+        try await waitUntil { cardAfterTimeout.card?.summary == .unavailable }
+        cardAfterTimeout.summaryReady(hostID: "host-a", sessionID: "vb_2")
+        try await waitUntil { cardAfterTimeout.card?.summary == .written("Late summary.") }
+
+        // Explicit server .unavailable stays settled and ignores a redundant summary_ready.
+        let explicit = GatedSource()
+        explicit.summaryQueue = [.unavailable, .written("Should not be fetched")]
+        let confirmedCard = CompanionVoiceAfterCall(source: explicit, clock: clock.clock)
+        confirmedCard.callFinalized(.init(hostID: "host-a", sessionIDs: ["vb_3"], outcome: .ended(.hangup)))
+        try await waitUntil { confirmedCard.card?.summary == .unavailable }
+        let readsBefore = explicit.summaryReadCount
+        confirmedCard.summaryReady(hostID: "host-a", sessionID: "vb_3")
+        for _ in 0..<10 { await Task.yield() }
+        #expect(explicit.summaryReadCount == readsBefore && confirmedCard.card?.summary == .unavailable)
+    }
+
+    @Test func liveVoiceAfterCallRejectsInFlightResponseAfterPairingRetiresAndClearsEndedCard() async throws {
+        // P2-6a: pairing retired while summary and transcript requests are in flight must throw .sessionGone post-await.
+        var currentBinding: CompanionVoicePairingBinding? = .init(hostID: "host-a", incarnation: UUID(), epoch: UUID())
+        var pendingReply: CheckedContinuation<AnnexHTTPResponse, Error>?
+        var startReplies = [
+            AnnexHTTPResponse(status: 200, data: Data(#"{"sessionId":"vb_1","answerSdp":"v=0"}"#.utf8)),
+            AnnexHTTPResponse(status: 204, data: Data()),
+            AnnexHTTPResponse(status: 200, data: Data(#"{"sessionId":"vb_2","answerSdp":"v=0"}"#.utf8)),
+            AnnexHTTPResponse(status: 204, data: Data()),
+        ]
+        let broker = CompanionLiveVoiceBroker(binding: { $0 == "host-a" ? currentBinding : nil }) { _, _, _ in
+            startReplies.removeFirst()
+        }
+        let session = try await broker.start(hostID: "host-a", .init(offerSDP: "v=0", clientSessionID: "c1", disclosureVersion: 1, resumeOf: nil))
+        await broker.hangUp(hostID: "host-a", sessionID: session.sessionID)
+
+        let source = CompanionLiveVoiceSummarySource(pairing: { broker.afterCallPairing(hostID: $0, sessionID: $1) }) { _, _ in
+            try await withCheckedThrowingContinuation { pendingReply = $0 }
+        }
+
+        let summaryTask = Task { try await source.summary(hostID: "host-a", sessionID: "vb_1") }
+        try await waitUntil { pendingReply != nil }
+        // Retire the pairing while the summary HTTP response is still in flight.
+        currentBinding = .init(hostID: "host-a", incarnation: UUID(), epoch: UUID())
+        pendingReply?.resume(returning: .init(status: 200, data: Data(#"{"sessionId":"vb_1","status":"written","summary":"Old secret"}"#.utf8)))
+        pendingReply = nil
+        await #expect(throws: CompanionVoiceFailure.sessionGone) { _ = try await summaryTask.value }
+
+        // Same post-await fence for transcript reads when the pairing is removed mid-flight.
+        let session2 = try await broker.start(hostID: "host-a", .init(offerSDP: "v=0", clientSessionID: "c2", disclosureVersion: 1, resumeOf: nil))
+        await broker.hangUp(hostID: "host-a", sessionID: session2.sessionID)
+        let transcriptTask = Task { try await source.transcript(hostID: "host-a", sessionID: session2.sessionID, cursor: nil) }
+        try await waitUntil { pendingReply != nil }
+        currentBinding = nil
+        pendingReply?.resume(returning: .init(status: 200, data: Data(#"{"sessionId":"\#(session2.sessionID)","turns":[{"at":"2026-12-28T10:00:00Z","speaker":"person","text":"Private"}]}"#.utf8)))
+        pendingReply = nil
+        await #expect(throws: CompanionVoiceFailure.sessionGone) { _ = try await transcriptTask.value }
+
+        // P2-6b: pairingReplaced and hostRemoved clear an already-open ended after-call card on the controller.
+        let mockSummary = CompanionMockVoiceSummarySource()
+        mockSummary.summaryResults = [.status(.written("Done."))]
+        let controller = CompanionVoiceController(
+            broker: CompanionMockVoiceBroker(), makePeer: { CompanionMockVoicePeer() },
+            audio: CompanionMockVoiceAudio(), pathMonitor: CompanionMockVoicePath(),
+            disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion),
+            summarySource: mockSummary
+        )
+        controller.afterCall.callFinalized(.init(hostID: "host-a", sessionIDs: ["vb_open"], outcome: .ended(.hangup)))
+        try await waitUntil { controller.afterCall.card?.summary == .written("Done.") }
+        controller.pairingReplaced("host-a")
+        #expect(controller.afterCall.card == nil)
+
+        mockSummary.summaryResults = [.status(.written("Done 2."))]
+        controller.afterCall.callFinalized(.init(hostID: "host-a", sessionIDs: ["vb_open_2"], outcome: .ended(.hangup)))
+        try await waitUntil { controller.afterCall.card?.summary == .written("Done 2.") }
+        controller.hostRemoved("host-a")
+        #expect(controller.afterCall.card == nil)
+        controller.shutdown()
     }
 }
 
