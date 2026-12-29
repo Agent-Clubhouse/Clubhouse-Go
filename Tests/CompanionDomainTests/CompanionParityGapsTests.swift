@@ -29,6 +29,11 @@ struct CompanionShareHTMLSnippetTests {
         #expect(CompanionShareHTMLSnippet.plainText(from: "<script title='a > b < c'>hidden</script>Visible") == "Visible")
         #expect(CompanionShareHTMLSnippet.plainText(from: "<div title=\"a > b\" data-k='c < d'>Shown</div>") == "Shown\n")
         #expect(CompanionShareHTMLSnippet.plainText(from: "<script>const s = \"</scripture>\";</script>After") == "After")
+        // P2-A: apostrophe inside an unquoted attribute value must not open a quoted string.
+        #expect(CompanionShareHTMLSnippet.plainText(from: "<div data-name=O'Reilly>Visible</div>") == "Visible\n")
+        #expect(CompanionShareHTMLSnippet.plainText(from: "<div data-a = 'x > y' data-b=foo\"bar>Keep</div>") == "Keep\n")
+        // P2-A: HTML5 script-data escaped / double-escaped state keeps script hidden until closing </script> outside double-escaped.
+        #expect(CompanionShareHTMLSnippet.plainText(from: "<head><script><!--<script></script></head>old script text--></script></head>Visible") == "Visible")
     }
 
     @Test func decodesEntitiesInOnePassWithoutDoubleUnescaping() {
@@ -598,6 +603,39 @@ struct CompanionQueueDeliveryUnknownParityTests {
         pendingReply?.resume(returning: .init(status: 200, data: Data(#"{"sessionId":"\#(session2.sessionID)","turns":[{"at":"2026-12-28T10:00:00Z","speaker":"person","text":"Private"}]}"#.utf8)))
         pendingReply = nil
         await #expect(throws: CompanionVoiceFailure.sessionGone) { _ = try await transcriptTask.value }
+
+        // P2-B: throwing send (credentialMissing / disconnected) after mid-flight pairing retirement still throws .sessionGone.
+        var throwReplies = [
+            AnnexHTTPResponse(status: 200, data: Data(#"{"sessionId":"vb_3","answerSdp":"v=0"}"#.utf8)),
+            AnnexHTTPResponse(status: 204, data: Data()),
+            AnnexHTTPResponse(status: 200, data: Data(#"{"sessionId":"vb_4","answerSdp":"v=0"}"#.utf8)),
+            AnnexHTTPResponse(status: 204, data: Data()),
+        ]
+        var throwBinding: CompanionVoicePairingBinding? = .init(hostID: "host-a", incarnation: UUID(), epoch: UUID())
+        let throwBroker = CompanionLiveVoiceBroker(binding: { $0 == "host-a" ? throwBinding : nil }) { _, _, _ in
+            throwReplies.removeFirst()
+        }
+        var throwPending: CheckedContinuation<AnnexHTTPResponse, Error>?
+        let throwSource = CompanionLiveVoiceSummarySource(pairing: { throwBroker.afterCallPairing(hostID: $0, sessionID: $1) }) { _, _ in
+            try await withCheckedThrowingContinuation { throwPending = $0 }
+        }
+        let s3 = try await throwBroker.start(hostID: "host-a", .init(offerSDP: "v=0", clientSessionID: "c3", disclosureVersion: 1, resumeOf: nil))
+        await throwBroker.hangUp(hostID: "host-a", sessionID: s3.sessionID)
+        let summaryThrowTask = Task { try await throwSource.summary(hostID: "host-a", sessionID: s3.sessionID) }
+        try await waitUntil { throwPending != nil }
+        throwBinding = .init(hostID: "host-a", incarnation: UUID(), epoch: UUID())
+        throwPending?.resume(throwing: AnnexTransportError.credentialMissing)
+        throwPending = nil
+        await #expect(throws: CompanionVoiceFailure.sessionGone) { _ = try await summaryThrowTask.value }
+
+        let s4 = try await throwBroker.start(hostID: "host-a", .init(offerSDP: "v=0", clientSessionID: "c4", disclosureVersion: 1, resumeOf: nil))
+        await throwBroker.hangUp(hostID: "host-a", sessionID: s4.sessionID)
+        let transcriptThrowTask = Task { try await throwSource.transcript(hostID: "host-a", sessionID: s4.sessionID, cursor: nil) }
+        try await waitUntil { throwPending != nil }
+        throwBinding = nil
+        throwPending?.resume(throwing: AnnexTransportError.disconnected)
+        throwPending = nil
+        await #expect(throws: CompanionVoiceFailure.sessionGone) { _ = try await transcriptThrowTask.value }
 
         // P2-6b: pairingReplaced and hostRemoved clear an already-open ended after-call card on the controller.
         let mockSummary = CompanionMockVoiceSummarySource()

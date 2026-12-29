@@ -183,6 +183,9 @@ nonisolated struct CompanionShareIndex: Codable, Equatable, Sendable {
 /// Linear-time HTML snippet-to-plain-text extractor for Share Extension intake.
 /// Never loads a web view, scripts, stylesheets, comments or remote images.
 nonisolated enum CompanionShareHTMLSnippet {
+    private enum ScriptState { case normal, escaped, doubleEscaped }
+    private enum AttrState { case beforeName, name, afterName, beforeValue, unquotedValue, quoted(Unicode.Scalar) }
+
     static func plainText(from html: String) -> String {
         let scalars = html.unicodeScalars
         let end = scalars.endIndex
@@ -191,6 +194,7 @@ nonisolated enum CompanionShareHTMLSnippet {
         var i = scalars.startIndex
         var inHead = false
         var rawTextTag: String?
+        var scriptState: ScriptState = .normal
 
         func matchASCII(_ token: StaticString, at start: String.UnicodeScalarView.Index) -> String.UnicodeScalarView.Index? {
             token.withUTF8Buffer { bytes in
@@ -205,6 +209,23 @@ nonisolated enum CompanionShareHTMLSnippet {
 
         func isASCIIWhitespace(_ scalar: Unicode.Scalar) -> Bool {
             scalar == " " || scalar == "\t" || scalar == "\n" || scalar == "\r" || scalar.value == 0x0C
+        }
+
+        func matchRawOpenTag(_ tag: String, at start: String.UnicodeScalarView.Index) -> String.UnicodeScalarView.Index? {
+            var cursor = start
+            guard cursor < end, scalars[cursor] == "<" else { return nil }
+            scalars.formIndex(after: &cursor)
+            for byte in tag.utf8 {
+                guard cursor < end else { return nil }
+                let value = scalars[cursor].value
+                let lower = (value >= 65 && value <= 90) ? value + 32 : value
+                guard lower == UInt32(byte) else { return nil }
+                scalars.formIndex(after: &cursor)
+            }
+            guard cursor < end else { return nil }
+            let boundary = scalars[cursor]
+            guard boundary == ">" || boundary == "/" || isASCIIWhitespace(boundary) else { return nil }
+            return cursor
         }
 
         func matchRawCloseTag(_ tag: String, at start: String.UnicodeScalarView.Index) -> String.UnicodeScalarView.Index? {
@@ -232,6 +253,56 @@ nonisolated enum CompanionShareHTMLSnippet {
 
         while i < end {
             if let rawTag = rawTextTag {
+                if rawTag == "script" {
+                    switch scriptState {
+                    case .normal:
+                        if scalars[i] == "<" {
+                            if let afterCommentOpen = matchASCII("<!--", at: i) {
+                                scriptState = .escaped
+                                i = afterCommentOpen
+                                continue
+                            }
+                            if let afterClose = matchRawCloseTag("script", at: i) {
+                                rawTextTag = nil
+                                scriptState = .normal
+                                i = afterClose
+                                continue
+                            }
+                        }
+                    case .escaped:
+                        if let afterCommentClose = matchASCII("-->", at: i) {
+                            scriptState = .normal
+                            i = afterCommentClose
+                            continue
+                        }
+                        if scalars[i] == "<" {
+                            if let afterOpen = matchRawOpenTag("script", at: i) {
+                                scriptState = .doubleEscaped
+                                i = afterOpen
+                                continue
+                            }
+                            if let afterClose = matchRawCloseTag("script", at: i) {
+                                rawTextTag = nil
+                                scriptState = .normal
+                                i = afterClose
+                                continue
+                            }
+                        }
+                    case .doubleEscaped:
+                        if let afterCommentClose = matchASCII("-->", at: i) {
+                            scriptState = .normal
+                            i = afterCommentClose
+                            continue
+                        }
+                        if scalars[i] == "<", let afterClose = matchRawCloseTag("script", at: i) {
+                            scriptState = .escaped
+                            i = afterClose
+                            continue
+                        }
+                    }
+                    scalars.formIndex(after: &i)
+                    continue
+                }
                 if scalars[i] == "<", let afterClose = matchRawCloseTag(rawTag, at: i) {
                     rawTextTag = nil
                     i = afterClose
@@ -263,7 +334,8 @@ nonisolated enum CompanionShareHTMLSnippet {
                     }
                     continue
                 }
-                // Parse a tag linearly, respecting quoted attribute values and restarting on unquoted '<'.
+                // Parse a tag linearly, entering quoted-value mode only at the start of an attribute value
+                // (after '=' + optional whitespace) so apostrophes inside unquoted values never open a quote.
                 scalars.formIndex(after: &i)
                 let tagStart = i
                 var nameEnd = tagStart
@@ -272,20 +344,61 @@ nonisolated enum CompanionShareHTMLSnippet {
                     scalars.formIndex(after: &nameEnd)
                 }
                 i = nameEnd
-                var quote: Unicode.Scalar?
+                var attrState: AttrState = .beforeName
                 var closed = false
                 while i < end {
                     let current = scalars[i]
-                    if let activeQuote = quote {
-                        if current == activeQuote { quote = nil }
-                    } else if current == "\"" || current == "'" {
-                        quote = current
-                    } else if current == ">" {
-                        closed = true
-                        break
-                    } else if current == "<" {
-                        break
+                    switch attrState {
+                    case .quoted(let activeQuote):
+                        if current == activeQuote { attrState = .beforeName }
+                    case .beforeValue:
+                        if isASCIIWhitespace(current) {
+                            break
+                        } else if current == "\"" || current == "'" {
+                            attrState = .quoted(current)
+                        } else if current == ">" {
+                            closed = true
+                        } else if current == "<" {
+                            break
+                        } else {
+                            attrState = .unquotedValue
+                        }
+                        if closed || current == "<" { break }
+                    case .unquotedValue:
+                        if isASCIIWhitespace(current) {
+                            attrState = .beforeName
+                        } else if current == ">" {
+                            closed = true
+                        }
+                    case .beforeName:
+                        if current == ">" {
+                            closed = true
+                        } else if !isASCIIWhitespace(current) && current != "/" && current != "<" {
+                            attrState = .name
+                        }
+                    case .name:
+                        if current == "=" {
+                            attrState = .beforeValue
+                        } else if isASCIIWhitespace(current) {
+                            attrState = .afterName
+                        } else if current == ">" {
+                            closed = true
+                        }
+                    case .afterName:
+                        if current == "=" {
+                            attrState = .beforeValue
+                        } else if current == ">" {
+                            closed = true
+                        } else if !isASCIIWhitespace(current) && current != "<" {
+                            attrState = .name
+                        }
                     }
+                    if closed { break }
+                    if case .quoted = attrState {
+                        scalars.formIndex(after: &i)
+                        continue
+                    }
+                    if current == "<" { break }
                     scalars.formIndex(after: &i)
                 }
                 guard closed else { continue }
@@ -293,6 +406,7 @@ nonisolated enum CompanionShareHTMLSnippet {
                 let name = String(scalars[tagStart..<nameEnd]).lowercased()
                 if name == "script" || name == "style" {
                     rawTextTag = name
+                    scriptState = .normal
                 } else if name == "head" {
                     inHead = true
                 } else if name == "/head" {
