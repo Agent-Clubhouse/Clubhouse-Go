@@ -303,19 +303,76 @@ nonisolated extension String {
     }
 }
 
+/// A row in either transcript cache. Each cache still owns its dictionary and lock.
+nonisolated protocol CompanionTranscriptCacheEntry {
+    var cost: Int { get }
+
+    /// Remove one row to admit this one. Return its cost or nil if all candidates are protected.
+    func evict(from rows: inout [String: Self]) -> Int?
+}
+
+extension Dictionary where Key == String, Value: CompanionTranscriptCacheEntry {
+    /// Call under the cache lock. If a row outgrows its budget or the key changes
+    /// spelling, remove it before applying the usual limits and eviction policy.
+    nonisolated mutating func updateTranscript<Result>(
+        _ key: String, default make: @autoclosure () -> Value,
+        bytes: inout Int, maxBytes: Int, maxEntries: Int,
+        _ body: (inout Value) -> Result
+    ) -> Result {
+        let result: Result
+        var entry: Value
+        if let i = index(forKey: key) {
+            bytes -= values[i].cost
+            result = body(&values[i])
+            let cost = values[i].cost
+            if bytes <= maxBytes - cost, keys[i].hasSameScalars(as: key) {
+                bytes += cost
+                return result
+            }
+            entry = remove(at: i).value
+        } else {
+            entry = make()
+            result = body(&entry)
+        }
+
+        guard maxEntries > 0, entry.cost <= maxBytes else { return result }
+        while count >= maxEntries || bytes > maxBytes - entry.cost {
+            guard let removed = entry.evict(from: &self) else { return result }
+            bytes -= removed
+        }
+        self[key] = entry
+        bytes += entry.cost
+        return result
+    }
+}
+
 /// Bounded LRU per-item cache of `CompanionContentReference.references(in:)` results (#1223).
 /// Stores only Sendable value entries behind an `NSLock` so settled transcript rows are scanned once
 /// rather than on every streaming update; exact UTF-8 byte equality guards against same-ID text reuse
 /// and canonical-equivalence collisions.
 nonisolated final class CompanionContentReferenceCache: @unchecked Sendable {
     nonisolated deinit {}
-    private struct Entry {
+    private struct Entry: CompanionTranscriptCacheEntry {
         var text: String
         var images: [CompanionContentReference]
         var references: [CompanionContentReference]
         var streaming: Bool
         var cost: Int
         var lastAccess: UInt64
+
+        /// Prefer settled rows. Only keep ranking fields while scanning the references.
+        func evict(from rows: inout [String: Self]) -> Int? {
+            var oldest: (key: String, streaming: Bool, access: UInt64)?
+            for (key, entry) in rows {
+                if let oldest {
+                    if entry.streaming && !oldest.streaming { continue }
+                    if entry.streaming == oldest.streaming && entry.lastAccess >= oldest.access { continue }
+                }
+                oldest = (key, entry.streaming, entry.lastAccess)
+            }
+            guard let oldest else { return nil }
+            return rows.removeValue(forKey: oldest.key)?.cost
+        }
     }
     private let lock: NSLock = NSLock()
     private var entries: [String: Entry] = [:]
@@ -368,33 +425,17 @@ nonisolated final class CompanionContentReferenceCache: @unchecked Sendable {
         return true
     }
 
-    /// Prefer a settled entry, then the oldest access within that group. Keep only the
-    /// ranking fields while walking the cache so each comparison avoids copying two results.
-    private func evictionCandidate() -> String? {
-        var oldest: (key: String, streaming: Bool, access: UInt64)?
-        for (key, entry) in entries {
-            if let oldest {
-                if entry.streaming && !oldest.streaming { continue }
-                if entry.streaming == oldest.streaming && entry.lastAccess >= oldest.access { continue }
-            }
-            oldest = (key, entry.streaming, entry.lastAccess)
-        }
-        return oldest?.key
-    }
-
     func references(key: String, text: String, images: [CompanionContentReference], streaming: Bool,
                     compute: () -> [CompanionContentReference]) -> [CompanionContentReference] {
         if let cached = lock.withLock({ () -> [CompanionContentReference]? in
-            guard var existing = entries[key],
-                  existing.text.utf8.count == text.utf8.count,
-                  text.hasExactPrefix(existing.text),
-                  Self.sameReferences(existing.images, images) else { return nil }
+            guard let index = entries.index(forKey: key),
+                  text.hasSameScalars(as: entries.values[index].text),
+                  Self.sameReferences(entries.values[index].images, images) else { return nil }
             accessClock &+= 1
-            existing.lastAccess = accessClock
-            existing.streaming = streaming
-            entries[key] = existing
+            entries.values[index].lastAccess = accessClock
+            entries.values[index].streaming = streaming
             hits += 1
-            return existing.references
+            return entries.values[index].references
         }) {
             return cached
         }
@@ -404,20 +445,11 @@ nonisolated final class CompanionContentReferenceCache: @unchecked Sendable {
             + computed.reduce(0) { $0 + Self.referenceBytes($1) }
         lock.withLock {
             misses += 1
-            if let old = entries.removeValue(forKey: key) {
-                retainedBytes -= old.cost
-            }
-            guard maxEntries > 0, cost <= maxBytes else { return }
-            while !entries.isEmpty && (entries.count >= maxEntries || retainedBytes + cost > maxBytes) {
-                guard let oldest = evictionCandidate() else { break }
-                retainedBytes -= entries.removeValue(forKey: oldest)?.cost ?? 0
-            }
-            if entries.count < maxEntries && retainedBytes + cost <= maxBytes {
-                accessClock &+= 1
-                entries[key] = Entry(text: text, images: images, references: computed,
-                                     streaming: streaming, cost: cost, lastAccess: accessClock)
-                retainedBytes += cost
-            }
+            if maxEntries > 0, cost <= maxBytes { accessClock &+= 1 }
+            let row = Entry(text: text, images: images, references: computed,
+                            streaming: streaming, cost: cost, lastAccess: accessClock)
+            entries.updateTranscript(key, default: row, bytes: &retainedBytes,
+                                     maxBytes: maxBytes, maxEntries: maxEntries) { $0 = row }
         }
         return computed
     }

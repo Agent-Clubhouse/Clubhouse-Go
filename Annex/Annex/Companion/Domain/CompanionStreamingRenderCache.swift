@@ -45,41 +45,20 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
 
     private func access<Result>(_ id: String, body: (inout Entry) -> Result) -> Result {
         lock.withLock {
-            var entry = entries.removeValue(forKey: id) ?? Entry()
-            retainedBytes -= entry.cost
             accessClock &+= 1
-            entry.lastAccess = accessClock
-            let result = body(&entry)
-            // The multiplier charges source plus rendered strings/attributes and slice copies;
-            // explicit per-block overhead also bounds a source containing many tiny blocks.
-            entry.cost = (id.utf8.count + entry.source.utf8.count) * 16
-                + (entry.document.blocks.count + entry.settled.count + entry.slices.count) * 128
-            guard entry.cost <= maxBytes, maxEntries > 0 else { return result }
-            while entries.count >= maxEntries || retainedBytes > maxBytes - entry.cost {
-                // A settled transcript walk must not displace the live parse frontier.
-                guard let victim = evictionCandidate(),
-                      entry.streaming == true || entries.values[victim].streaming != true else { return result }
-                retainedBytes -= entries.remove(at: victim).value.cost
+            return entries.updateTranscript(id, default: Entry(), bytes: &retainedBytes,
+                                            maxBytes: maxBytes, maxEntries: maxEntries) { entry in
+                entry.lastAccess = accessClock
+                let result = body(&entry)
+                // Charge source, rendered strings and slices, plus overhead for many tiny blocks.
+                entry.cost = (id.utf8.count + entry.source.utf8.count) * 16
+                    + (entry.document.blocks.count + entry.settled.count + entry.slices.count) * 128
+                return result
             }
-            entries[id] = entry
-            retainedBytes += entry.cost
-            return result
         }
     }
 
-    /// Prefer settled rows, then the least recent access. Compare indices so the minimum
-    /// doesn't carry an entire parsed document and its slices through the scan.
-    /// Use the result before the next mutation, while still holding the lock.
-    private func evictionCandidate() -> Dictionary<String, Entry>.Index? {
-        let values = entries.values
-        return entries.indices.min { lhs, rhs in
-            let a = values[lhs], b = values[rhs]
-            let aLive = a.streaming == true, bLive = b.streaming == true
-            return aLive == bLive ? a.lastAccess < b.lastAccess : bLive
-        }
-    }
-
-    private struct Entry {
+    private struct Entry: CompanionTranscriptCacheEntry {
         var source: String = ""
         var revision: CompanionStreamRevision?
         var streaming: Bool?
@@ -91,6 +70,18 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
         var referenceDependent: Bool = false
         var cost: Int = 0
         var lastAccess: UInt64 = 0
+
+        /// Compare indices so the scan doesn't retain an extra document. A settled
+        /// transcript walk must never displace a live parse.
+        func evict(from rows: inout [String: Self]) -> Int? {
+            let victim = rows.indices.min { i, j in
+                let a = rows.values[i], b = rows.values[j]
+                let aLive = a.streaming == true, bLive = b.streaming == true
+                return aLive == bLive ? a.lastAccess < b.lastAccess : bLive
+            }
+            guard let victim, streaming == true || rows.values[victim].streaming != true else { return nil }
+            return rows.remove(at: victim).value.cost
+        }
 
         /// On a changed render, return how many original blocks the new document reused.
         /// An exact hit keeps its slices. A full parse or replacement shares no blocks.
@@ -106,7 +97,7 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
                 appending = revision?.isExtended(by: nextRevision) ?? false
             } else {
                 CompanionStreamWork.record?(.scannedBytes(source.utf8.count))
-                if streaming == nextStreaming && source.utf8.count == text.utf8.count && text.hasExactPrefix(source) { return 0 }
+                if streaming == nextStreaming && text.hasSameScalars(as: source) { return 0 }
                 CompanionStreamWork.record?(.scannedBytes(source.utf8.count))
                 appending = text.hasExactPrefix(source)
             }
