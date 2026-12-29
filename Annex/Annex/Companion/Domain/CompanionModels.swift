@@ -164,28 +164,38 @@ struct CompanionHost: Identifiable, Sendable, Equatable {
     }
     var dispatcherDisplayName: String { dispatcherAgent?.displayName ?? CompanionDispatcher.name }
     /// Every listed agent, including the enabled Dispatcher.
-    var allAgents: [CompanionAgent] { Self.listedAgents(in: CollectionOfOne(self)) }
-
-    /// A single project can share its array. Otherwise reserve space for every project agent
-    /// and up to one agent per visible Dispatcher, preserving desktop catalog order.
-    static func listedAgents(in hosts: some Collection<CompanionHost>) -> [CompanionAgent] {
-        if hosts.count == 1, let host = hosts.first, host.projects.count <= 1 {
-            var agents = host.projects.first?.agents ?? []
-            if let dispatcher = host.dispatcherAgent {
+    var allAgents: [CompanionAgent] {
+        // A single project can share its array until a Dispatcher needs to be appended.
+        if projects.count <= 1 {
+            var agents = projects.first?.agents ?? []
+            if let dispatcher = dispatcherAgent {
                 agents.reserveCapacity(agents.count + 1)
                 agents.append(dispatcher)
             }
             return agents
         }
         var agents: [CompanionAgent] = []
-        agents.reserveCapacity(hosts.reduce(0) { n, host in
-            let dispatcherSlots = host.dispatcher?.isVisible == true ? 1 : 0
-            return host.projects.reduce(n + dispatcherSlots) { $0 + $1.agents.count }
-        })
-        for host in hosts {
-            for project in host.projects { agents.append(contentsOf: project.agents) }
-            if let dispatcher = host.dispatcherAgent { agents.append(dispatcher) }
-        }
+        agents.reserveCapacity(agentCapacity)
+        appendAgents(to: &agents)
+        return agents
+    }
+
+    /// Reserve one slot for an enabled Dispatcher even while its record is loading.
+    private var agentCapacity: Int {
+        projects.reduce(dispatcher?.isVisible == true ? 1 : 0) { $0 + $1.agents.count }
+    }
+
+    private func appendAgents(to agents: inout [CompanionAgent]) {
+        for project in projects { agents.append(contentsOf: project.agents) }
+        if let dispatcher = dispatcherAgent { agents.append(dispatcher) }
+    }
+
+    /// Append each desktop directly so the store never has to copy per-desktop lists.
+    static func listedAgents(in hosts: [Self]) -> [CompanionAgent] {
+        if hosts.count == 1, let host = hosts.first { return host.allAgents }
+        var agents: [CompanionAgent] = []
+        agents.reserveCapacity(hosts.reduce(0) { $0 + $1.agentCapacity })
+        for host in hosts { host.appendAgents(to: &agents) }
         return agents
     }
 
