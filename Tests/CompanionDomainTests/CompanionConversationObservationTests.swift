@@ -81,6 +81,33 @@ import Testing
         }
     }
 
+    @Test func streamAndToolUpdatesPreserveDecisionsUntilARespelledQuestionArrives() {
+        let store = CompanionStore(service: CompanionPreviewService())
+        defer { store.stop() }
+        func question(_ label: String) -> CompanionTimelineItem {
+            .question(.init(id: "ask", prompts: [.init(id: "prompt", text: "Choose",
+                options: [.init(id: "a", label: label)], allowsMultiple: false, allowsFreeText: false)]))
+        }
+        let original = "caf\u{00E9}", replacement = "cafe\u{0301}"
+        let approval = CompanionApproval(id: "approved", toolName: "Edit", summary: "Earlier", resolution: .allowed)
+        store.apply(.timeline(a, items: [.approval(approval), question(original),
+            .message(.init(id: "live", role: .assistant, text: "Hello", isStreaming: true))],
+            sequence: 1, reset: true, sessionID: "current"))
+        let changes = ConversationInvalidations()
+        withObservationTracking { _ = store.conversationDecisions(for: a) } onChange: { changes.record() }
+        store.apply(.textDelta(a, messageID: "live", text: " world", sequence: 2))
+        store.apply(.upsert(a, .tool(.init(id: "tool", name: "Read", summary: "", state: .running)), sequence: 3))
+        store.apply(.streamFinished(a, messageID: "live", sequence: 4))
+        #expect(changes.count == 0)
+        #expect(store.conversationDecisions(for: a).approvalsByID[approval.id] == approval)
+        store.apply(.upsert(a, question(replacement), sequence: 5))
+        #expect(changes.count == 1)
+        for items in [store.conversationDecisions(for: a).decisionItems, store.conversationChrome(for: a).decisionItems] {
+            guard case .question(let value)? = items.last else { Issue.record("Missing question"); continue }
+            #expect(value.prompts.first?.options.first?.label.utf8.elementsEqual(replacement.utf8) == true)
+        }
+    }
+
     @Test func targetAndChromeObservationsIgnoreUnrelatedStreamText() {
         let store = CompanionStore(service: CompanionPreviewService())
         defer { store.stop() }
