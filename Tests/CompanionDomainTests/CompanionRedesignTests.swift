@@ -169,10 +169,27 @@ struct CompanionThemeTests {
         other.hostID = "different"
         var expired = request("expired")
         expired.expiresAt = now
+        host.helperRequests = [expired]
+        #expect(store.helperRequests(on: host, now: now).isEmpty)
+        host.helperRequests = [other]
+        #expect(store.helperRequests(on: host, now: now).isEmpty)
+        host.helperRequests = [request("one")]
+        #expect(store.helperRequests(on: host, now: now).map(\.id) == ["one"])
         host.helperRequests = [request("first"), request("wrong project", for: "p1"), expired, other, request("last")]
         #expect(store.helperRequests(on: host, now: now).map(\.id) == ["first", "last"])
         host.helperRequests = [expired, request("first"), request("last")]
         #expect(store.helperRequests(on: host, now: now).map(\.id) == ["first", "last"])
+
+        var dispatcher = agent("b", .idle, project: CompanionDispatcher.defaultProjectID)
+        dispatcher.isDispatcher = true
+        host.dispatcher = .init(enabled: true, agent: dispatcher)
+        let start = request("global", for: CompanionDispatcher.defaultProjectID)
+        host.helperRequests = [start]
+        #expect(store.helperRequests(on: host, now: now).map(\.id) == ["global"])
+        host.helperRequests.append(request("local"))
+        #expect(store.helperRequests(on: host, now: now).map(\.id) == ["global", "local"])
+        host.dispatcher?.enabled = false
+        #expect(store.helperRequests(on: host, now: now).map(\.id) == ["local"])
         host.canControl = false
         #expect(store.helperRequests(on: host, now: now).isEmpty)
     }

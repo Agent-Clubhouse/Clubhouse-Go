@@ -551,16 +551,22 @@ extension CompanionStore {
 
     private func activeRequests<T>(_ requests: [T], on host: CompanionHost, target: (T) -> CompanionTarget, expired: (T) -> Bool) -> [T] {
         guard host.canControl, !requests.isEmpty else { return [] }
-        // Only the targets of pending requests matter. Stop when every one has a listed agent.
-        var missing = Set(requests.map(target))
-        projects: for project in host.projects {
-            for agent in project.agents {
-                missing.remove(agent.id)
-                if missing.isEmpty { break projects }
+        // Look for one target directly. For a batch, index just the listed IDs once.
+        let dispatcher = host.dispatcher?.liveAgent?.id
+        if requests.count == 1 {
+            let id = target(requests[0])
+            let listed = id == dispatcher || host.projects.contains { project in
+                project.agents.contains { $0.id == id }
             }
+            return listed && !expired(requests[0]) ? requests : []
         }
-        if !missing.isEmpty, let dispatcher = host.dispatcherAgent { missing.remove(dispatcher.id) }
-        return requests.filter { !missing.contains(target($0)) && !expired($0) }
+        let size = host.projects.reduce(0) { $0 + $1.agents.count }
+        var listed = Set<CompanionTarget>(minimumCapacity: size + 1)
+        for project in host.projects {
+            for agent in project.agents { listed.insert(agent.id) }
+        }
+        if let dispatcher { listed.insert(dispatcher) }
+        return requests.filter { listed.contains(target($0)) && !expired($0) }
     }
 
     /// A desktop's waiting grant requests, when it can take answers: unexpired ones whose agent is listed.
