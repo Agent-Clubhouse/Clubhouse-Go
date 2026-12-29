@@ -87,12 +87,12 @@ private func dispose(_ id: String = "hdispose_1", at seconds: TimeInterval = 60,
         #expect(items.map(\.agent.name) == ["Planner", "Planner", "Docs"])
         #expect(items[0].prompt == "Wire the IPC")
         #expect(Set(items.map(\.id)).count == 3, "An agent's own wait and its helper request are separate entries")
-        #expect(store.needsYouCount == 3)
+        #expect(store.needsYouBadgeCount == 3)
     }
 
     @Test func hiddenWithoutTheCapabilityOfflineExpiredOrUnlisted() {
         #expect(makeStore([start()], capable: false).0.attentionItems(now: now).isEmpty)
-        #expect(makeStore([start()], capable: false).0.needsYouCount == 0)
+        #expect(makeStore([start()], capable: false).0.needsYouBadgeCount == 0)
         #expect(makeStore([start()], connection: .offline).0.attentionItems(now: now).isEmpty)
         #expect(makeStore([start(expires: -1)]).0.attentionItems(now: now).isEmpty)
         #expect(makeStore([dispose()], agents: [agent("planner")]).0.attentionItems(now: now).isEmpty)

@@ -339,7 +339,7 @@ import ClubhouseTransport
     @MainActor @Test func badgeUsesNeedsYouRuleIncludingConnectionAndHelpers() {
         let store = CompanionStore(service: CompanionPreviewService())
         store.apply(.hosts([host("a", status: .waiting), host("b", status: .approval), host("c", connection: .offline, status: .failed)]))
-        #expect(store.needsYouCount == 2)
+        #expect(store.needsYouBadgeCount == 2)
         var helping = host(status: .working)
         helping.canControl = true
         var request = CompanionPreviewService.helperRequests[0]
@@ -348,10 +348,10 @@ import ClubhouseTransport
         request.requesterID = "dispatcher"
         helping.helperRequests = [request]
         store.apply(.hosts([helping]))
-        #expect(store.needsYouCount == 1)
+        #expect(store.needsYouBadgeCount == 1)
         helping.helperRequests[0].expiresAt = .distantPast
         store.apply(.hosts([helping]))
-        #expect(store.needsYouCount == 0)
+        #expect(store.needsYouBadgeCount == 0)
     }
 
     @MainActor @Test func preferencesRestoreEveryLastTabAndIgnoreTheRemovedStartScreen() throws {

@@ -345,7 +345,7 @@ import Testing
         #expect(h.host?.isFreshening == false)
         // Even though the active agent already appears in Needs you, the quiet Updating… state stays until Tier 2 or fallback completes.
         #expect(h.store.attentionItems().map(\.agent.id.agentID) == ["agent"])
-        #expect(CompanionAttentionAvailability(hosts: h.store.hosts).connectionSummary == CompanionHomeSummary.fresheningLabel)
+        #expect(CompanionAttentionAvailability.connectionSummary(in: h.store.hosts) == CompanionHomeSummary.fresheningLabel)
         #expect(!CompanionConnectionNotice(hosts: h.store.hosts).isVisible)
 
         if usesFallback {
@@ -357,7 +357,7 @@ import Testing
         try await whole(h)
 
         #expect(h.host?.hasLoadedCatalog == true)
-        #expect(CompanionAttentionAvailability(hosts: h.store.hosts).connectionSummary == nil)
+        #expect(CompanionAttentionAvailability.connectionSummary(in: h.store.hosts) == nil)
         let items = h.store.attentionItems()
         #expect(items.contains { $0.helperRequest?.id == "hreq-sleeping" && $0.agent.id.agentID == "napper" })
         #expect(items.contains { $0.grantRequest?.id == "greq-sleeping" && $0.agent.id.agentID == "napper" })
@@ -440,7 +440,7 @@ import Testing
         let warm = host(connection)
         let store = CompanionStore(service: CompanionPreviewService())
         store.hosts = [warm]
-        #expect(warm.isFreshening && store.attentionItems().map(\.agent.name) == ["Asking"] && store.needsYouCount == 1)
+        #expect(warm.isFreshening && store.attentionItems().map(\.agent.name) == ["Asking"] && store.needsYouBadgeCount == 1)
         #expect(!store.canOperate(.init(hostID: "mac", projectID: "p", agentID: "asking")), "Shown, but not answerable yet")
         #expect(CompanionHomeSummary(hosts: [warm], needsYou: 1).accessibilityLabel == "0 working, 1 needs you, Updating…")
         #expect(!CompanionConnectionNotice(hosts: [warm]).isVisible)

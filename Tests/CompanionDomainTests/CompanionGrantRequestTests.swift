@@ -129,7 +129,7 @@ private func ask(_ id: String = "grant_ask", at seconds: TimeInterval = 60) -> C
         #expect(items.filter { $0.grantRequest != nil }.allSatisfy { $0.helperRequest == nil && $0.id.hasPrefix("grant:") && $0.prompt == nil })
         #expect(items.first { $0.grantRequest?.id == "grant_ask" }?.detail == "Asks for Change app settings on the app.")
         #expect(items.count == 3, "The CLI approval stays its own item")
-        #expect(store.needsYouCount == 3)
+        #expect(store.needsYouBadgeCount == 3)
         #expect(store.grantRequests(for: agent("planner").id, now: now).map(\.id) == ["grant_ask", "grant_call"])
         #expect(store.grantRequests(for: agent("docs").id, now: now).isEmpty, "A CLI request is not a Clubhouse grant")
     }
@@ -158,11 +158,11 @@ private func ask(_ id: String = "grant_ask", at seconds: TimeInterval = 60) -> C
 
     @Test func hiddenWithoutTheCapabilityOfflineExpiredOrForAnUnlistedAgent() {
         #expect(makeStore([call()], capable: false).0.attentionItems(now: now).isEmpty)
-        #expect(makeStore([call()], capable: false).0.needsYouCount == 0)
-        #expect(makeStore([call()], connection: .offline).0.needsYouCount == 0)
+        #expect(makeStore([call()], capable: false).0.needsYouBadgeCount == 0)
+        #expect(makeStore([call()], connection: .offline).0.needsYouBadgeCount == 0)
         let expired = call(expires: -1)
         let (store, _) = makeStore([expired, call("grant_other", agentID: "gone")])
-        #expect(store.attentionItems(now: now).isEmpty && store.needsYouCount == 0)
+        #expect(store.attentionItems(now: now).isEmpty && store.needsYouBadgeCount == 0)
         #expect(!store.canAnswer(expired))
         let target = agent("planner").id
         #expect(makeStore([call()], capable: false).0.grantRequests(for: target, now: now).isEmpty)
@@ -180,7 +180,7 @@ private func ask(_ id: String = "grant_ask", at seconds: TimeInterval = 60) -> C
         let (store, _) = makeStore([request], dispatcher: dispatcherAgent)
         let item = store.attentionItems(now: now).first
         #expect(item?.grantRequest == request && item?.agent.id == dispatcherAgent.id && item?.projectName == CompanionDispatcher.name)
-        #expect(store.needsYouCount == 1)
+        #expect(store.needsYouBadgeCount == 1)
         #expect(store.grantRequests(for: dispatcherAgent.id, now: now) == [request])
     }
 
@@ -294,7 +294,7 @@ private func ask(_ id: String = "grant_ask", at seconds: TimeInterval = 60) -> C
         await store.answer(call(), with: .allowOnce)
         await store.answer(ask(), with: .decline)
         #expect(service.answers.map(\.id) == ["grant_call", "grant_ask"] && service.answers.map(\.answer) == [.allowOnce, .decline])
-        #expect(store.hosts[0].grantRequests.isEmpty && store.needsYouCount == 0)
+        #expect(store.hosts[0].grantRequests.isEmpty && store.needsYouBadgeCount == 0)
         await store.answer(call(), with: .allowOnce)
         #expect(service.answers.count == 2, "An answered request can't be answered again")
     }
@@ -312,7 +312,7 @@ private func ask(_ id: String = "grant_ask", at seconds: TimeInterval = 60) -> C
 
         await store.answer(needsYouRequest, with: .allowLasting)
         #expect(store.grantRequests(for: target).isEmpty && store.attentionItems().isEmpty)
-        #expect(store.needsYouCount == 0 && !store.canAnswer(needsYouRequest))
+        #expect(store.needsYouBadgeCount == 0 && !store.canAnswer(needsYouRequest))
         await store.answer(chatRequest, with: .decline)
         #expect(service.answers.map(\.answer) == [.allowOnce, .allowLasting])
     }

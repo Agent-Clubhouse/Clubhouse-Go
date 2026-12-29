@@ -101,12 +101,12 @@ private func state(_ helpers: [AnnexJSON]) -> AnnexJSON {
         let item = try #require(h.store.attentionItems().first { $0.dispatcherHelperPermission != nil })
         #expect(item.agent.name == "Dispatcher helper", "No suffix is added to the desktop's label")
         #expect(item.cardHeadline == "Run npm test" && item.cardToolName == "Bash")
-        #expect(h.store.needsYouCount == 1)
+        #expect(h.store.needsYouBadgeCount == 1)
 
         await h.transport.setRead("agentState", state([]))
         await h.transport.emit(.message(.init(type: "permission:response", payload: .object(["agentId": .string("helper-1")]))))
         try await h.waitUntil { helperItems(h).isEmpty }
-        #expect(h.store.needsYouCount == 0)
+        #expect(h.store.needsYouBadgeCount == 0)
     }
 
     @Test func helperRowsNeverListAsAgents() async throws {
@@ -119,7 +119,7 @@ private func state(_ helpers: [AnnexJSON]) -> AnnexJSON {
         #expect(h.store.agent(for: permission.agentTarget) == nil)
         #expect(h.host?.projects.flatMap(\.agents).contains { $0.id.agentID == "helper-1" } == false)
         #expect(h.store.homeAttentionItems().allSatisfy { $0.dispatcherHelperPermission == nil }, "Home lists agents only")
-        #expect(h.store.needsYouCount == 1, "The badge still counts it")
+        #expect(h.store.needsYouBadgeCount == 1, "The badge still counts it")
         #expect(await h.transport.chatReads.isEmpty, "Helpers have no chat to read")
     }
 
@@ -130,7 +130,7 @@ private func state(_ helpers: [AnnexJSON]) -> AnnexJSON {
         try await h.refreshCatalog()
         #expect(h.host?.dispatcherHelperPermissions.isEmpty == true)
         #expect(helperItems(h).isEmpty)
-        #expect(h.store.needsYouCount == 0)
+        #expect(h.store.needsYouBadgeCount == 0)
         #expect(await agentStateReads(h) == 0, "Nothing reads helper rows")
         let row = try #require(CompanionDispatcherHelperPermission.list(from: state([helperRow("helper-1", requestID: "req-1", title: "x")]), hostID: h.target.hostID).first)
         #expect(await serviceErrorKind { try await h.service.answerDispatcherHelperPermission(row, allow: false) } == .unavailable)

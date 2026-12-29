@@ -124,7 +124,74 @@ struct CompanionThemeTests {
         #expect(items.map(\.agent.name) == ["unknown", "old", "mid", "new"])
         #expect(items.last?.kind == .approval(approval("a")))
         #expect(items.first { $0.agent.name == "mid" }?.kind == .failure)
-        #expect(store.needsYouCount == 4)
+        #expect(store.needsYouBadgeCount == 4)
+    }
+
+    @Test func equalWaitsKeepDesktopOrderAcrossRequestsAndAgents() {
+        let since = Date(timeIntervalSince1970: 100)
+        var asked = agent("asked", .waiting), failed = agent("failed", .failed)
+        asked.detail = .init(state: "needs_permission", since: since)
+        failed.detail = .init(state: "tool_error", since: since)
+        let unknown = agent("unknown", .approval)
+        let store = store([asked, unknown, failed])
+        defer { store.stop() }
+        var host = store.hosts[0]
+        host.canControl = true
+        host.helperRequests = [
+            .init(id: "start", hostID: "mac", projectID: "p1", kind: .start, requesterID: "asked",
+                  requesterName: "Asked", helperName: "helper", requestedAt: since, summary: "Start helper")
+        ]
+        host.grantRequests = [
+            .init(id: "access", hostID: "mac", projectID: "p1", kind: .grant, agentID: "asked",
+                  agentName: "Asked", actionLabels: ["Read"], summary: "Read", requestedAt: since, answers: [.decline])
+        ]
+        store.apply(.hosts([host]))
+        let items = store.attentionItems(now: since)
+        #expect(items.map(\.agent.name) == ["unknown", "asked", "asked", "asked", "failed"])
+        #expect(items.compactMap(\.helperRequest).map(\.id) == ["start"])
+        #expect(items.compactMap(\.grantRequest).map(\.id) == ["access"])
+        #expect(items.dropFirst().first?.helperRequest?.id == "start")
+        #expect(items.dropFirst(2).first?.grantRequest?.id == "access")
+        #expect(store.needsYouBadgeCount == items.count)
+    }
+
+    @Test func requestRowsKeepEachUnexpiredMatchInOrderForTheFullTarget() {
+        let now = Date(timeIntervalSinceReferenceDate: 100)
+        let store = store([agent("a", .idle), agent("b", .idle, project: "p2")], projects: ["p1", "p2"])
+        defer { store.stop() }
+        var host = store.hosts[0]
+        host.canControl = true
+        func request(_ id: String, for project: String = "p2") -> CompanionHelperRequest {
+            .init(id: id, hostID: "mac", projectID: project, kind: .start, requesterID: "b",
+                  requesterName: "B", helperName: "Helper", summary: "Start")
+        }
+        var other = request("other")
+        other.hostID = "different"
+        var expired = request("expired")
+        expired.expiresAt = now
+        host.helperRequests = [expired]
+        #expect(store.helperRequests(on: host, now: now).isEmpty)
+        host.helperRequests = [other]
+        #expect(store.helperRequests(on: host, now: now).isEmpty)
+        host.helperRequests = [request("one")]
+        #expect(store.helperRequests(on: host, now: now).map(\.id) == ["one"])
+        host.helperRequests = [request("first"), request("wrong project", for: "p1"), expired, other, request("last")]
+        #expect(store.helperRequests(on: host, now: now).map(\.id) == ["first", "last"])
+        host.helperRequests = [expired, request("first"), request("last")]
+        #expect(store.helperRequests(on: host, now: now).map(\.id) == ["first", "last"])
+
+        var dispatcher = agent("b", .idle, project: CompanionDispatcher.defaultProjectID)
+        dispatcher.isDispatcher = true
+        host.dispatcher = .init(enabled: true, agent: dispatcher)
+        let start = request("global", for: CompanionDispatcher.defaultProjectID)
+        host.helperRequests = [start]
+        #expect(store.helperRequests(on: host, now: now).map(\.id) == ["global"])
+        host.helperRequests.append(request("local"))
+        #expect(store.helperRequests(on: host, now: now).map(\.id) == ["global", "local"])
+        host.dispatcher?.enabled = false
+        #expect(store.helperRequests(on: host, now: now).map(\.id) == ["local"])
+        host.canControl = false
+        #expect(store.helperRequests(on: host, now: now).isEmpty)
     }
 
     @Test func offlineDesktopsAreLeftToTheirReconnectCard() {
@@ -135,7 +202,7 @@ struct CompanionThemeTests {
             .init(id: "laptop", name: "Laptop", endpoint: "", connection: .offline, projects: [.init(id: "p1", name: "P1", agents: [away])]),
         ]))
         #expect(store.attentionItems().map(\.agent.name) == ["here"])
-        #expect(store.needsYouCount == 1)
+        #expect(store.needsYouBadgeCount == 1)
         for state in [CompanionConnection.reconnecting, .synchronizing, .failed("lost")] {
             store.apply(.hosts([.init(id: "laptop", name: "Laptop", endpoint: "", connection: state, projects: [.init(id: "p1", name: "P1", agents: [away])])]))
             #expect(store.attentionItems().isEmpty, "\(state)")
