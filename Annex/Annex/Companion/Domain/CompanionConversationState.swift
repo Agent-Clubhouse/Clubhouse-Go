@@ -303,7 +303,7 @@ nonisolated struct CompanionConversations: Sendable {
             decisionState = .init(nextChrome)
         } else if !sameDecisionText {
             withMutation(keyPath: \.decisionState) {
-                decisionState = .init(nextChrome)
+                decisionState = CompanionConversationDecisionState(nextChrome)
             }
         }
         if latestMessageAt != nextLatest { latestMessageAt = nextLatest }
