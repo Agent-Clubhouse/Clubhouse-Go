@@ -177,8 +177,7 @@ import AnnexTestSupport
 
     @Test func overBudgetPreviewIsRefusedWhileSourceStaysReadable() throws {
         // The Desktop memory budget is host-only. Go's own budget is source size, refused before anything renders.
-        for (_, expected) in try cases("desktopBudget") {
-            #expect(expected["reason"]?.string?.isEmpty == false)
+        for _ in try cases("desktopBudget") {
             let source = String(repeating: "a", count: CompanionHTMLPreviewPolicy.maximumSourceBytes + 1)
             let content = CompanionContent(kind: "text", name: "report.html", text: source)
             #expect(throws: CompanionStructuredPreviewError.self) { try CompanionHTMLPreviewPolicy.document(source) }

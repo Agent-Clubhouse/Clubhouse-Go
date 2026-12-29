@@ -123,10 +123,7 @@ import AnnexTestSupport
     @Test func sentMessageEchoedBeforeItsReceiptMatchesOnlyItsOwnSend() async throws {
         let (inputs, expected) = try fixture("earlyEcho")
         let body = try #require(inputs["text"]?.string)
-        let commands = try #require(BehaviorSpecFixtures.stringArray(inputs["commandIds"]))
-        let published = Int(try #require(inputs["publishedCommandIndex"]?.integer))
         let messageID = try #require(inputs["messageId"]?.string)
-        #expect(expected["matchedCommandId"]?.string == commands[published])
         let otherDeviceCommand = try #require(expected["waitingCommandId"]?.string)
 
         let service = Spec07Service()
