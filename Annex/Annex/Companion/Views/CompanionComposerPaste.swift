@@ -99,12 +99,14 @@ struct CompanionComposerPasteHook: UIViewRepresentable {
             // Never request `public.rtf` when `public.html` is already present: UIKit lazily synthesizes
             // `public.rtf` from `public.html` via WebKit/NSAttributedString, which can stall and would
             // parse untrusted HTML outside our pure-Swift converter.
+            let hasHTML = provider.hasItemConformingToTypeIdentifier(UTType.html.identifier)
+            let hasRTF = !hasHTML && provider.hasItemConformingToTypeIdentifier(UTType.rtf.identifier)
             let htmlData: Data?
             let rtfData: Data?
-            if provider.hasItemConformingToTypeIdentifier(UTType.html.identifier) {
+            if hasHTML {
                 htmlData = await Self.loadBoundedData(from: provider, type: .html)
                 rtfData = nil
-            } else if provider.hasItemConformingToTypeIdentifier(UTType.rtf.identifier) {
+            } else if hasRTF {
                 htmlData = nil
                 rtfData = await Self.loadBoundedData(from: provider, type: .rtf)
             } else {
@@ -112,8 +114,9 @@ struct CompanionComposerPasteHook: UIViewRepresentable {
                 rtfData = nil
             }
             guard !isDisabled else { item.setNoResult(); return }
+            let isRich = hasHTML || hasRTF
             let plainText: String?
-            if CompanionImagePaste.hasExplicitPlainText(in: provider.registeredTypeIdentifiers),
+            if (!isRich || CompanionImagePaste.hasExplicitPlainText(in: provider.registeredTypeIdentifiers)),
                provider.canLoadObject(ofClass: NSString.self) {
                 plainText = await withCheckedContinuation { continuation in
                     _ = provider.loadObject(ofClass: NSString.self) { value, _ in continuation.resume(returning: value as? String) }

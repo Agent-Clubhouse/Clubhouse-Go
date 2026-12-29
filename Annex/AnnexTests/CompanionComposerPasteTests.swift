@@ -608,4 +608,27 @@ import UniformTypeIdentifiers
         #expect(item.stringResult == nil)
     }
 
+    @Test func nonRichURLDropStillInsertsURLString() async throws {
+        let (composer, _, window, previous) = try observedComposer()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+
+        let coordinator = CompanionComposerPasteHook.Coordinator(
+            handle: { providers in providers.map { _ in false } },
+            dismissKeyboard: nil,
+            isDisabled: false
+        )
+
+        let url = try #require(NSURL(string: "https://example.com/a"))
+        let provider = NSItemProvider(object: url)
+        let item = FakeTextPasteItem(itemProvider: provider)
+
+        coordinator.textPasteConfigurationSupporting(composer, transform: item)
+        for _ in 0..<50 where !item.noResultCalled && item.stringResult == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        #expect(!item.noResultCalled)
+        #expect(item.stringResult == "https://example.com/a")
+    }
+
 }
