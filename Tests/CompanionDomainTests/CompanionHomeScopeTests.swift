@@ -33,6 +33,34 @@ struct CompanionHomeScopeTests {
         #expect(CompanionHomeScope(hosts: [first, second], selectedHostID: nil).projects([entry]) == [entry])
     }
 
+    @Test func multipleCopiesOnTheSelectedDesktopKeepTheirOwnTargetAndAgentOrder() throws {
+        let first = host("one"), second = host("two")
+        var extra = second.projects[0]
+        extra.id = "other"
+        extra.name = "Another copy"
+        extra.agents[0].id.projectID = extra.id
+        let members = [
+            CompanionProjectMember(host: second, project: extra),
+            .init(host: first, project: first.projects[0]),
+            .init(host: second, project: second.projects[0])
+        ]
+        var merged = first.projects[0]
+        merged.name = "Shared project"
+        merged.agents = members.flatMap(\.project.agents)
+        let shared = CompanionProjectEntry(host: first, project: merged, linkedMembers: members, linkID: "group")
+        let solo = CompanionProjectEntry(host: second, project: second.projects[0])
+        let scope = CompanionHomeScope(hosts: [first, second], selectedHostID: second.id)
+        var listed = scope.projects([shared, solo])
+        #expect(listed.count == 2 && listed.last == solo)
+        let item = try #require(listed.first)
+        #expect(item.id == members[0].id && item.orderKey == shared.orderKey)
+        #expect(item.project.name == "Shared project")
+        #expect(item.linkedMembers == [members[0], members[2]])
+        #expect(item.project.agents.map(\.id) == [extra.agents[0].id, second.projects[0].agents[0].id])
+        listed[0].project.agents.removeAll()
+        #expect(shared.project.agents.count == 3 && extra.agents.count == 1)
+    }
+
     @Test func offlineDesktopRemainsAValidScopeWithoutOperableAuthority() {
         let first = host("one"), offline = host("two", connection: .offline)
         let scope = CompanionHomeScope(hosts: [first, offline], selectedHostID: "two")
