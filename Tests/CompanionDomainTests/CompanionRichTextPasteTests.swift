@@ -1,0 +1,456 @@
+import Foundation
+import Testing
+@testable import CompanionDomain
+
+struct CompanionRichTextPasteTests {
+
+    // MARK: - Plain-Text & Raw Code / Existing-Markdown Protection
+
+    @Test func plainTextOnlyPasteboardReturnsNil() {
+        #expect(CompanionRichTextPaste.markdown(htmlData: nil, rtfData: nil, plainText: "Hello world") == nil)
+        #expect(CompanionRichTextPaste.markdown(htmlData: Data(), rtfData: Data(), plainText: "Hello world") == nil)
+    }
+
+    @Test func plainHTMLWrappersPreserveRawPlainText() {
+        let html = """
+        <div style="color: #222; font-family: -apple-system, sans-serif;">
+          <span>Check foo_bar, a * b, a[0], and #12</span>
+        </div>
+        """
+        #expect(CompanionRichTextPaste.markdown(fromHTML: html, plainText: "Check foo_bar, a * b, a[0], and #12") == nil)
+    }
+
+    @Test func vsCodeSyntaxHighlightedHTMLPreservesRawPlainText() {
+        let plain = "func foo_bar(a: Int, b: Int) -> Int {\n    // a * b + arr[0]\n    return a * b\n}"
+        let html = """
+        <meta charset='utf-8'>
+        <div style="color: #d4d4d4; background-color: #1e1e1e; font-family: Menlo, Monaco, 'Courier New', monospace; font-size: 12px; white-space: pre;">
+          <div><span style="color: #569cd6; font-weight: bold;">func</span><span style="color: #d4d4d4;"> </span><span style="color: #dcdcaa;">foo_bar</span>(a: Int, b: Int) -&gt; Int {</div>
+          <div>    <span style="color: #6a9955; font-style: italic;">// a * b + arr[0]</span></div>
+          <div>    <span style="color: #c586c0;">return</span> a * b</div>
+          <div>}</div>
+        </div>
+        """
+        #expect(CompanionRichTextPaste.markdown(fromHTML: html, plainText: plain) == nil)
+    }
+
+    @Test func xcodeSyntaxHighlightedRTFPreservesRawPlainText() {
+        let plain = "func foo_bar() { let x = a[0] * b }"
+        let rtf = #"{\rtf1\ansi\ansicpg1252{\fonttbl\f0\fmodern\fcharset0 Menlo-Regular;}{\colortbl;\red0\green0\blue255;\red0\green128\blue0;}\f0\fs24 \cf1\b func\b0  foo_bar() \{ \cf2\i let\i0  x = a[0] * b \}}"#
+        #expect(CompanionRichTextPaste.markdown(fromRTF: rtf, plainText: plain) == nil)
+
+        // Large-font monospace code (e.g. 18pt Terminal/Xcode or UIKit-synthesized RTF) must never become a heading.
+        let largeMonoRTF = #"{\rtf1\ansi{\fonttbl\f0\fmodern Menlo;}\f0\fs36 let foo_bar = a * b[0]}"#
+        #expect(CompanionRichTextPaste.markdown(fromRTF: largeMonoRTF, plainText: "let foo_bar = a * b[0]") == nil)
+
+        // Plain iOS 17pt (\fs34) system body RTF must never become a heading.
+        let iosBodyRTF = #"{\rtf1\ansi{\fonttbl\f0\fswiss Helvetica;}\f0\fs34 Plain iOS body text}"#
+        #expect(CompanionRichTextPaste.markdown(fromRTF: iosBodyRTF, plainText: "Plain iOS body text") == nil)
+
+        // Large-font all-monospace HTML must never become a heading.
+        let largeMonoHTML = #"<div style="font-family: Menlo, monospace; font-size: 24px">let foo_bar = a * b[0]</div>"#
+        #expect(CompanionRichTextPaste.markdown(fromHTML: largeMonoHTML, plainText: "let foo_bar = a * b[0]") == nil)
+    }
+
+    @Test func userAuthoredMarkdownInPlainHTMLOrRTFIsUntouched() {
+        let md = "**already** [md](https://example.com) and `code` and foo_bar"
+        let html = "<div>\(md)</div>"
+        let rtf = "{\\rtf1\\ansi \(md)}"
+        #expect(CompanionRichTextPaste.markdown(fromHTML: html, plainText: md) == nil)
+        #expect(CompanionRichTextPaste.markdown(fromRTF: rtf, plainText: md) == nil)
+    }
+
+    @Test func ordinaryProsePunctuationIsNotBackslashEscaped() {
+        let html = "<p>Use <strong>foo_bar</strong> with a * b, items[0], and #1.</p>"
+        let md = CompanionRichTextPaste.markdown(fromHTML: html, plainText: "Use foo_bar with a * b, items[0], and #1.")
+        #expect(md == "Use **foo_bar** with a * b, items[0], and #1.")
+    }
+
+    // MARK: - Google Docs
+
+    @Test func googleDocsNormalWeightBWrapperNeverBoldsPlainPaste() {
+        let html = """
+        <meta charset="utf-8">
+        <b style="font-weight:normal;" id="docs-internal-guid-12345678-aaaa-bbbb-cccc-1234567890ab">
+          <p dir="ltr" style="line-height:1.38;margin-top:0pt;margin-bottom:0pt;">
+            <span style="font-size:11pt;font-family:Arial,sans-serif;font-weight:400;font-style:normal;">Just plain text from Docs.</span>
+          </p>
+        </b>
+        """
+        #expect(CompanionRichTextPaste.markdown(fromHTML: html, plainText: "Just plain text from Docs.") == nil)
+    }
+
+    @Test func googleDocsFormattingSpansAndNestedAriaLevelLists() {
+        let html = """
+        <meta charset="utf-8">
+        <b style="font-weight:normal;" id="docs-internal-guid-abcdef01-2345-6789-abcd-ef0123456789">
+          <h1 dir="ltr"><span style="font-size:20pt;font-weight:700;">Launch Notes</span></h1>
+          <p dir="ltr"><span style="font-weight:400;">Ship </span><span style="font-weight:700;">fast </span><span style="font-weight:700;">safely</span><span style="font-weight:400;">, with </span><span style="font-style:italic;">care</span><span style="font-weight:400;">, not </span><span style="text-decoration:line-through;">hacks</span><span style="font-weight:400;">, via </span><span style="font-family:'Courier New',monospace;">swift test</span><span style="font-weight:400;">.</span></p>
+          <ul>
+            <li dir="ltr" aria-level="1"><p><span>Top bullet</span></p></li>
+            <li dir="ltr" aria-level="2"><p><span>Nested bullet</span></p></li>
+          </ul>
+          <ol>
+            <li dir="ltr" aria-level="1"><p><span>Step one</span></p></li>
+            <li dir="ltr" aria-level="2"><p><span>Sub-step A</span></p></li>
+            <li dir="ltr" aria-level="2"><p><span>Sub-step B</span></p></li>
+            <li dir="ltr" aria-level="1"><p><span>Step two</span></p></li>
+          </ol>
+        </b>
+        """
+        let expected = """
+        # Launch Notes
+
+        Ship **fast safely**, with *care*, not ~~hacks~~, via `swift test`.
+
+        - Top bullet
+          - Nested bullet
+
+        1. Step one
+          1. Sub-step A
+          2. Sub-step B
+        2. Step two
+        """
+        #expect(CompanionRichTextPaste.markdown(fromHTML: html) == expected)
+    }
+
+    // MARK: - Apple Notes (HTML & RTF)
+
+    @Test func appleNotesHTMLHeadingsInlineFormattingNestedListsAndMonospace() {
+        let html = """
+        <div><span style="font-size: 28px"><b>Weekly Plan</b></span></div>
+        <div><br></div>
+        <div>Review <b>priority</b>, <i>scope</i>, and <s>old tasks</s> in <a href="https://example.com/plan">the doc</a>.</div>
+        <div>Run <span style="font-family: Menlo">git status</span> first.</div>
+        <ul>
+          <li>Design</li>
+          <ul>
+            <li>Wire paste hook</li>
+            <li>Add tests</li>
+          </ul>
+          <li>Verify</li>
+        </ul>
+        """
+        let expected = """
+        # Weekly Plan
+
+        Review **priority**, *scope*, and ~~old tasks~~ in [the doc](https://example.com/plan).
+
+        Run `git status` first.
+
+        - Design
+          - Wire paste hook
+          - Add tests
+        - Verify
+        """
+        #expect(CompanionRichTextPaste.markdown(fromHTML: html) == expected)
+    }
+
+    @Test func appleNotesRTFHeadingsListsLinksUnicodeAndMonospace() {
+        let rtf = #"""
+        {\rtf1\ansi\ansicpg1252\cocoartf2761
+        {\fonttbl\f0\fswiss\fcharset0 Helvetica;\f1\fmodern\fcharset0 Menlo-Regular;}
+        {\colortbl;\red255\green255\blue255;\red0\green0\blue255;}
+        {\*\expandedcolortbl;;\cssrgb\c0\c0\c100000;}
+        {\info{\author Secret Metadata}}
+        {\pict\pngblip 89504E470D0A1A0A}
+        \pard\f0\fs48\b Release Checklist\b0\par
+        \pard\f0\fs24 Check \b bold\b0 , \i italic\i0 , \strike old\strike0 , \f1 cmd_run\f0 , caf\'e9, and \u-10179?\u-8640? in {\field{\*\fldinst{HYPERLINK "https://example.com/docs(v2)"}}{\fldrslt Docs}}.\par
+        \pard\li720\ls1\ilvl0{\listtext	•	}First item\par
+        \pard\li1440\ls1\ilvl1{\listtext	◦	}Nested item\par
+        \pard\li720\ls2\ilvl0{\listtext	1.	}One\par
+        \pard\li720\ls2\ilvl0{\listtext	2.	}Two\par
+        }
+        """#
+        let expected = """
+        # Release Checklist
+
+        Check **bold**, *italic*, ~~old~~, `cmd_run`, café, and 🙀 in [Docs](https://example.com/docs%28v2%29).
+
+        - First item
+          - Nested item
+        1. One
+        2. Two
+        """
+        #expect(CompanionRichTextPaste.markdown(fromRTF: rtf) == expected)
+    }
+
+    @Test func rtfMacRomanAndUTF8CodepagesAndPnTextLists() {
+        let macRTF = #"{\rtf1\mac\deff0{\fonttbl{\f0 Helvetica;}}\b Caf\'8e\b0}"#
+        #expect(CompanionRichTextPaste.markdown(fromRTF: macRTF) == "**Café**")
+
+        let utf8RTF = #"{\rtf1\ansi\ansicpg65001{\fonttbl{\f0 Helvetica;}}\i \u8212?\'e2\'9c\'93\i0}"#
+        #expect(CompanionRichTextPaste.markdown(fromRTF: utf8RTF) == "*—✓*")
+
+        let pnList = #"{\rtf1\ansi{\fonttbl{\f0 Arial;}}\pard\li360{\pntext \'b7\tab}Alpha\par\pard\li720{\pntext o\tab}Beta\par\pard Normal tail\par}"#
+        #expect(CompanionRichTextPaste.markdown(fromRTF: pnList) == "- Alpha\n  - Beta\n\nNormal tail")
+    }
+
+    @Test func rtfMultiLineMonospaceBlockInMixedDocumentBecomesFencedCode() {
+        let rtf = #"{\rtf1\ansi{\fonttbl{\f0 Helvetica;}{\f1\fmodern Menlo;}}\pard\f0\fs36\b Snippet\b0\par\pard\f1\fs24 let a = 1\par\pard\f1\fs24 let b = 2\par}"#
+        let expected = """
+        ## Snippet
+
+        ```
+        let a = 1
+        let b = 2
+        ```
+        """
+        #expect(CompanionRichTextPaste.markdown(fromRTF: rtf) == expected)
+    }
+
+    // MARK: - Microsoft Word
+
+    @Test func wordHeadingsConditionalCommentsMsoListsAndTables() {
+        let html = """
+        <html>
+        <head>
+        <style>p.MsoNormal { margin: 0; }</style>
+        <!--[if gte mso 9]><xml><w:WordDocument><w:View>Normal</w:View></w:WordDocument></xml><![endif]-->
+        </head>
+        <body>
+        <p class="MsoHeading1">Spec Overview<o:p></o:p></p>
+        <p class="MsoNormal">Read <a href="https://example.com/spec">the spec</a>.<o:p>&nbsp;</o:p></p>
+        <p class="MsoListParagraphCxSpFirst" style="mso-list:l0 level1 lfo1">
+          <!--[if !supportLists]><span style="mso-list:Ignore">·<span>&nbsp;&nbsp;</span></span><![endif]-->Bullet one<o:p></o:p>
+        </p>
+        <p class="MsoListParagraphCxSpMiddle" style="mso-list:l0 level2 lfo1">
+          <![if !supportLists]><span style="mso-list:Ignore">o<span>&nbsp;&nbsp;</span></span><![endif]>Nested bullet<o:p></o:p>
+        </p>
+        <p class="MsoListParagraphCxSpLast" style="mso-list:l1 level1 lfo2">
+          <!--[if !supportLists]--><span style="mso-list:Ignore">1.<span>&nbsp;&nbsp;</span></span><!--[endif]-->Ordered item<o:p></o:p>
+        </p>
+        <table>
+          <tr><td><p class="MsoNormal"><b>Key</b></p></td><td><p class="MsoNormal"><b>Value</b></p></td></tr>
+          <tr><td><p class="MsoNormal">a|b</p></td><td><p class="MsoNormal">42</p></td></tr>
+        </table>
+        </body>
+        </html>
+        """
+        let expected = """
+        # Spec Overview
+
+        Read [the spec](https://example.com/spec).
+
+        - Bullet one
+          - Nested bullet
+        1. Ordered item
+
+        | **Key** | **Value** |
+        | --- | --- |
+        | a\\|b | 42 |
+        """
+        #expect(CompanionRichTextPaste.markdown(fromHTML: html) == expected)
+    }
+
+    // MARK: - Web HTML
+
+    @Test func webRichHTMLBlocksCodeFencesBlockquotesListsHRAndTables() {
+        let html = """
+        <h2>API Guide</h2>
+        <p>Use<strong> bold </strong>and <em>italic</em>, <del>removed</del>, and <code>`tick`</code>.</p>
+        <pre><code class="language-swift">let fence = "```"\nprint(fence)\n</code></pre>
+        <blockquote>
+          <p>Outer quote</p>
+          <blockquote><p>Nested quote</p></blockquote>
+        </blockquote>
+        <ol start="5">
+          <li>Fifth</li>
+          <li>Sixth</li>
+        </ol>
+        <hr>
+        <table>
+          <thead><tr><th>Name</th><th>Expr</th></tr></thead>
+          <tbody><tr><td>OR</td><td>a | b</td></tr></tbody>
+        </table>
+        """
+        let expected = """
+        ## API Guide
+
+        Use **bold** and *italic*, ~~removed~~, and `` `tick` ``.
+
+        ````swift
+        let fence = "```"
+        print(fence)
+        ````
+
+        > Outer quote
+        >
+        > > Nested quote
+
+        5. Fifth
+        6. Sixth
+
+        ---
+
+        | Name | Expr |
+        | --- | --- |
+        | OR | a \\| b |
+        """
+        #expect(CompanionRichTextPaste.markdown(fromHTML: html) == expected)
+    }
+
+    @Test func complexColspanTableDegradesGracefullyWithoutBrokenGFM() {
+        let html = """
+        <table>
+          <tr><th colspan="2">Summary</th></tr>
+          <tr><td><b>Left</b></td><td>Right</td></tr>
+        </table>
+        """
+        let md = CompanionRichTextPaste.markdown(fromHTML: html)
+        #expect(md == "Summary\n\n**Left** | Right")
+    }
+
+    @Test func singlePassHTMLEntityDecodingNoDoubleUnescapingAndSurrogateRejection() {
+        let html = "<p><strong>&amp;lt;script&amp;gt;</strong> &#147;smart&#148; &#x2014; &#0; &#xD800; &copy; &unknown;</p>"
+        let md = CompanionRichTextPaste.markdown(fromHTML: html)
+        #expect(md == "**&lt;script&gt;** “smart” — &#0; &#xD800; © &unknown;")
+    }
+
+    @Test func safeLinkDestinationEncodingAndLabelBracketEscaping() {
+        let html = #"<p>See <a href="https://example.com/a (b)/doc v1">Ref [1]</a> or <a href="mailto:team@example.com">Email</a>.</p>"#
+        let md = CompanionRichTextPaste.markdown(fromHTML: html)
+        #expect(md == #"See [Ref \[1\]](https://example.com/a%20%28b%29/doc%20v1) or [Email](mailto:team@example.com)."#)
+    }
+
+    // MARK: - Security: Malicious HTML & Unsafe Link Schemes
+
+    @Test func dangerousTagsAndRemoteImagesAreStripped() {
+        let html = """
+        <html>
+        <head>
+          <base href="https://evil.example/">
+          <meta http-equiv="refresh" content="0;url=https://evil.example/">
+          <link rel="stylesheet" href="https://evil.example/a.css">
+          <style>body { background: url(https://evil.example/track.png); }</style>
+        </head>
+        <body>
+          <script>var x = "<b>INJECTED</b>"; fetch("https://evil.example");</script>
+          <noscript><p><b>NOSCRIPT</b></p></noscript>
+          <template><p><b>TEMPLATE</b></p></template>
+          <svg onload="alert(1)"><text>SVG_TEXT</text><svg><text>NESTED</text></svg></svg>
+          <iframe src="https://evil.example/frame">IFRAME_TEXT</iframe>
+          <object data="https://evil.example/obj">OBJ_TEXT</object>
+          <embed src="https://evil.example/emb">
+          <p>Safe <b>content</b><img src="https://evil.example/pixel.png" alt="tracker"> here.</p>
+          <!--><b>After short comment</b>
+        </body>
+        </html>
+        """
+        let md = CompanionRichTextPaste.markdown(fromHTML: html)
+        #expect(md == "Safe **content** here.\n\n**After short comment**")
+        #expect(md?.contains("INJECTED") == false)
+        #expect(md?.contains("NOSCRIPT") == false)
+        #expect(md?.contains("TEMPLATE") == false)
+        #expect(md?.contains("SVG_TEXT") == false)
+        #expect(md?.contains("IFRAME_TEXT") == false)
+        #expect(md?.contains("OBJ_TEXT") == false)
+        #expect(md?.contains("evil.example") == false)
+        #expect(md?.contains("![") == false)
+    }
+
+    @Test func unsafeLinkSchemesDegradeCleanlyToVisibleText() {
+        let unsafeHrefs = [
+            "javascript:alert(1)",
+            "JAVASCRIPT:alert(1)",
+            "  javascript:alert(1)  ",
+            "j a v a s c r i p t:alert(1)",
+            "java\tscript:alert(1)",
+            "java\nscript:alert(1)",
+            "&#106;avascript:alert(1)",
+            "&#x6a;avascript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "vbscript:msgbox(1)",
+            "file:///etc/passwd",
+            "tel:+15551234567",
+            "clubhouse://agent/123",
+            "//evil.example/protocol-relative",
+            "/relative/path",
+            "../parent/path",
+            "http://",
+            "mailto:   "
+        ]
+        for href in unsafeHrefs {
+            // Standalone unsafe link has no semantic formatting -> falls back to plain text (nil).
+            let solo = "<a href=\"\(href)\">Click me</a>"
+            #expect(CompanionRichTextPaste.markdown(fromHTML: solo, plainText: "Click me") == nil, "Solo unsafe href should not emit link: \(href)")
+
+            // Inside formatted paragraph -> degrades cleanly to visible text, no link destination.
+            let mixed = "<p><b>Keep</b> <a href=\"\(href)\">Click me</a></p>"
+            let md = CompanionRichTextPaste.markdown(fromHTML: mixed)
+            #expect(md == "**Keep** Click me", "Mixed unsafe href should degrade to visible text: \(href)")
+        }
+    }
+
+    @Test func unsafeRTFHyperlinkDegradesToVisibleText() {
+        let rtf = #"{\rtf1\ansi \b Bold\b0  {\field{\*\fldinst{HYPERLINK "javascript:alert(1)"}}{\fldrslt Click me}}}"#
+        #expect(CompanionRichTextPaste.markdown(fromRTF: rtf) == "**Bold** Click me")
+
+        let soloUnsafe = #"{\rtf1\ansi {\field{\*\fldinst{HYPERLINK "file:///etc/passwd"}}{\fldrslt secret}}}"#
+        #expect(CompanionRichTextPaste.markdown(fromRTF: soloUnsafe, plainText: "secret") == nil)
+    }
+
+    // MARK: - Bounds & Malformed Inputs
+
+    @Test func oversizeInputsReturnNil() {
+        let bigHTML = "<p><b>" + String(repeating: "a", count: CompanionRichTextPaste.maxInputBytes + 1) + "</b></p>"
+        #expect(CompanionRichTextPaste.markdown(fromHTML: bigHTML) == nil)
+        #expect(CompanionRichTextPaste.markdown(htmlData: Data(bigHTML.utf8), rtfData: nil, plainText: "fallback") == nil)
+
+        let bigRTF = "{\\rtf1\\ansi \\b " + String(repeating: "a", count: CompanionRichTextPaste.maxInputBytes + 1) + "}"
+        #expect(CompanionRichTextPaste.markdown(fromRTF: bigRTF) == nil)
+        #expect(CompanionRichTextPaste.markdown(htmlData: nil, rtfData: Data(bigRTF.utf8), plainText: "fallback") == nil)
+    }
+
+    @Test func deeplyNestedHTMLAndRTFReturnNil() {
+        let openDivs = String(repeating: "<div>", count: CompanionRichTextPaste.maxNestingDepth + 5)
+        let closeDivs = String(repeating: "</div>", count: CompanionRichTextPaste.maxNestingDepth + 5)
+        let deepHTML = "\(openDivs)<b>hello</b>\(closeDivs)"
+        #expect(CompanionRichTextPaste.markdown(fromHTML: deepHTML, plainText: "hello") == nil)
+
+        let openBraces = String(repeating: "{", count: CompanionRichTextPaste.maxNestingDepth + 5)
+        let closeBraces = String(repeating: "}", count: CompanionRichTextPaste.maxNestingDepth + 5)
+        let deepRTF = "{\\rtf1\\ansi \(openBraces)\\b hello\(closeBraces)}"
+        #expect(CompanionRichTextPaste.markdown(fromRTF: deepRTF, plainText: "hello") == nil)
+    }
+
+    @Test func malformedRTFAndHTMLFallbackSafely() {
+        #expect(CompanionRichTextPaste.markdown(fromRTF: "not rtf at all", plainText: "plain") == nil)
+        #expect(CompanionRichTextPaste.markdown(fromRTF: #"{\rtf1\ansi \b unclosed brace"#, plainText: "unclosed") == nil)
+        #expect(CompanionRichTextPaste.markdown(fromRTF: #"{\rtf1\ansi \b extra}}"#, plainText: "extra") == nil)
+
+        // Unclosed script / comment / tag finish cleanly in linear time.
+        #expect(CompanionRichTextPaste.markdown(fromHTML: "<script>unclosed script <b>nope</b>", plainText: "p") == nil)
+        #expect(CompanionRichTextPaste.markdown(fromHTML: "<!-- unclosed comment <b>nope</b>", plainText: "p") == nil)
+        #expect(CompanionRichTextPaste.markdown(fromHTML: "<p><b>Unclosed bold") == "**Unclosed bold**")
+    }
+
+    @Test func htmlPreferredOverRTFWithFallbackAndBOMSupport() {
+        let htmlWithBOM = Data([0xEF, 0xBB, 0xBF]) + Data("<p><strong>From HTML</strong></p>".utf8)
+        let rtf = Data(#"{\rtf1\ansi \i From RTF\i0}"#.utf8)
+        #expect(CompanionRichTextPaste.markdown(htmlData: htmlWithBOM, rtfData: rtf, plainText: "From HTML") == "**From HTML**")
+
+        // When HTML carries no semantic formatting, valid RTF can still convert if RTF has semantic formatting.
+        let plainHTML = Data("<div>From RTF</div>".utf8)
+        #expect(CompanionRichTextPaste.markdown(htmlData: plainHTML, rtfData: rtf, plainText: "From RTF") == "*From RTF*")
+
+        // UTF-16 LE BOM HTML data decodes cleanly.
+        let utf16HTML = "<p><strong>UTF16</strong></p>".data(using: .utf16LittleEndian)!
+        let bomUTF16 = Data([0xFF, 0xFE]) + utf16HTML
+        #expect(CompanionRichTextPaste.markdown(htmlData: bomUTF16, rtfData: nil, plainText: "UTF16") == "**UTF16**")
+    }
+
+    @Test func adjacentDelimitersCheckboxesAndLinearPathologicalInputs() {
+        #expect(CompanionRichTextPaste.markdown(fromHTML: "<p><b>foo</b><i>bar</i> and <b><i>both</i></b></p>") == "**foo**_bar_ and ***both***")
+        #expect(CompanionRichTextPaste.markdown(fromHTML: "<p><span style=\"font-style:oblique\">ob</span> <span style=\"text-decoration-line:line-through\">st</span></p>") == "*ob* ~~st~~")
+        #expect(CompanionRichTextPaste.markdown(fromHTML: "<ul><li><input type=\"checkbox\" checked> Done</li><li><input type=\"checkbox\"> Todo</li></ul>") == "- [x] Done\n- [ ] Todo")
+
+        // Pathological inputs stay bounded and linear-time (no quadratic backtracking).
+        let manyAngles = String(repeating: "<", count: 100_000)
+        #expect(CompanionRichTextPaste.markdown(fromHTML: manyAngles, plainText: manyAngles) == nil)
+        let manyAmps = String(repeating: "&", count: 100_000)
+        #expect(CompanionRichTextPaste.markdown(fromHTML: manyAmps, plainText: manyAmps) == nil)
+        let bigUnclosedScript = "<script>" + String(repeating: "a", count: 200_000)
+        #expect(CompanionRichTextPaste.markdown(fromHTML: bigUnclosedScript, plainText: "") == nil)
+    }
+}
