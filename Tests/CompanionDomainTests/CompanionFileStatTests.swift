@@ -25,6 +25,7 @@ import Testing
     try #require(native.isContiguousUTF8 && !bridged.isContiguousUTF8)
     let original = CompanionRawPath(native)
     let other = CompanionRawPath(bridged)
+    #expect(other.string.isContiguousUTF8)
     #expect(Set([original, other]).count == 1)
     #expect(other.string.utf8.elementsEqual(native.utf8))
     #expect(original.hexKey == other.hexKey)

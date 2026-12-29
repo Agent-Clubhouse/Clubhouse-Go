@@ -97,8 +97,10 @@ struct CompanionFileStatCache: Sendable {
     var confirmedRawPaths: Set<CompanionRawPath> { positives }
     var confirmedPaths: Set<String> { Set(positives.map(\.string)) }
     func hasAnswer(_ path: String, revision requested: UInt64? = nil) -> Bool {
-        let key = CompanionRawPath(path)
-        return positives.contains(key) || misses[key].map { $0 >= (requested ?? revision) } == true
+        hasAnswer(CompanionRawPath(path), revision: requested ?? revision)
+    }
+    private func hasAnswer(_ key: CompanionRawPath, revision requested: UInt64) -> Bool {
+        positives.contains(key) || misses[key].map { $0 >= requested } == true
     }
     func isConfirmed(_ path: String) -> Bool { positives.contains(CompanionRawPath(path)) }
     func authority(for paths: [String]) -> [CompanionRawPath: UUID] {
@@ -116,7 +118,7 @@ struct CompanionFileStatCache: Sendable {
         var batchCanonical: Set<String> = []
         for path in paths {
             let key = CompanionRawPath(path)
-            guard !hasAnswer(path, revision: requested) && pending[key] == nil else { continue }
+            guard !hasAnswer(key, revision: requested) && pending[key] == nil else { continue }
             guard batchCanonical.insert(path).inserted else { continue }
             if lastAttemptRevision[key].map({ $0 >= requested }) == true { continue }
             let recent = (attempts[key] ?? []).filter { now - $0 < 60 }
@@ -135,7 +137,7 @@ struct CompanionFileStatCache: Sendable {
     func nextAdmissionDeadline(_ paths: [String], revision requested: UInt64, now: TimeInterval) -> TimeInterval? {
         paths.compactMap { path -> TimeInterval? in
             let key = CompanionRawPath(path)
-            guard !hasAnswer(path, revision: requested), pending[key] == nil,
+            guard !hasAnswer(key, revision: requested), pending[key] == nil,
                   lastAttemptRevision[key].map({ $0 < requested }) ?? true else { return nil }
             let recent = (attempts[key] ?? []).filter { now - $0 < 60 }
             guard recent.count >= 3 else { return nil }
