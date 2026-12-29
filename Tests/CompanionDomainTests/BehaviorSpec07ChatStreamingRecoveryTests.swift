@@ -470,7 +470,10 @@ import AnnexTestSupport
         await transcript.loadEarlier()
         #expect(messages(transcript.items).map(\.text) == texts)
         #expect(transcript.nextBeforeSequence == nil)
-        #expect(await h.transport.readRoutes.filter { $0.name == "chatHistory" }.map(\.sessionID) == ["old", "old"])
+        let pageReads = await h.transport.readRoutes.filter { $0.name == "chatHistory" }
+        #expect(pageReads.map(\.sessionID) == ["old", "old"])
+        // The first page asks for the newest entries; the older one continues from the cursor that page returned.
+        #expect(pageReads.map(\.beforeSeq) == [nil, 3])
         #expect(h.store.conversation(for: h.target).sessionID == "new")
     }
 }

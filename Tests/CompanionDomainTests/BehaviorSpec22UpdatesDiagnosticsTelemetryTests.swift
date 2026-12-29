@@ -107,11 +107,16 @@ struct BehaviorSpec22UpdatesDiagnosticsTelemetryTests {
             let percent = try #require(inputs["percent"])
             let desktop = try await Spec22Desktop.start(update: update("none", current: current, available: nil, progress: .integer(0)))
             defer { desktop.live.stop() }
-            // The person's own check starts it; the Desktop reports progress while it runs.
-            await desktop.live.transport.enqueue(.completed(
-                update("downloading", current: current, available: available, progress: percent)))
-            await desktop.live.store.checkAppUpdate(hostID: LiveServiceHarness.hostID)
+            // The person's own check starts it, and its receipt is held while the Desktop reports progress.
+            await desktop.live.transport.enqueue(.heldCompleted(
+                update("downloading", current: current, available: available, progress: .integer(0))))
+            let checking = Task { await desktop.live.store.checkAppUpdate(hostID: LiveServiceHarness.hostID) }
+            try await desktop.live.waitUntil {
+                guard let command = await desktop.live.transport.executed.first else { return false }
+                return await desktop.live.transport.isCommandHeld(command.commandID)
+            }
             #expect(await desktop.commands() == [.checkAppUpdate])
+            await desktop.push(update("downloading", current: current, available: available, progress: percent))
             try await desktop.live.waitUntil { desktop.live.host?.appUpdate?.state == .downloading }
 
             let shown = try #require(desktop.live.host?.appUpdate)
@@ -123,6 +128,14 @@ struct BehaviorSpec22UpdatesDiagnosticsTelemetryTests {
             #expect((shown.request == nil) == (expected["request"] == .null))
             #expect(CompanionAppUpdateText.status(shown) == "Downloading \(available): 42.5%")
             #expect(desktop.live.host?.canRequestAppUpdate == false)
+            #expect(desktop.live.store.appUpdateChecksInFlight.contains(LiveServiceHarness.hostID))
+            #expect(desktop.live.host?.appUpdateApproval == nil && desktop.live.host?.grantRequests.isEmpty == true)
+
+            // The receipt's older figures do not replace the progress already shown.
+            await desktop.live.transport.releaseCommand()
+            await checking.value
+            #expect(desktop.live.store.appUpdateChecksInFlight.isEmpty)
+            #expect(desktop.live.host?.appUpdate == shown)
 
             await desktop.push(update("ready", current: current, available: available))
             try await desktop.live.waitUntil { desktop.live.host?.appUpdate?.state == .ready }
@@ -285,8 +298,8 @@ struct BehaviorSpec22UpdatesDiagnosticsTelemetryTests {
     /// The expected sentences are Desktop's `periodText` and `partialHistoryText` (`usage-format.ts`).
     @Test func partialUsageHistoryIsLabelledAsALowerBound() throws {
         let day = try #require(try cases("usage").first?.inputs["day"]?.string)
-        let later = "2026-12-30"
-        #expect(later > day)
+        let dates = Date.ISO8601FormatStyle().year().month().day()
+        let later = try dates.parse(day).addingTimeInterval(2 * 86_400).formatted(dates)
         let lead = "Some turns since \(day) (UTC) may be missing, so these totals are a lower bound."
         func summary(_ extra: [String: AnnexJSON], recorded: Bool = true) throws -> CompanionUsageSummary {
             var fields: [String: AnnexJSON] = [

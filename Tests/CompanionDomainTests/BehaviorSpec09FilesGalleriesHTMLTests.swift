@@ -299,15 +299,23 @@ import AnnexTestSupport
         #expect(completions == 0 && loader.cachedBytes == 0)
     }
 
+    /// Swiping between pages is a view, as is the `WKURLSchemeHandler` that serves artifact files; SwiftPM compiles
+    /// neither. These tests bind the gallery model and the artifact policy those views call.
     @Test func theGalleryStartsAtTheOpenedImageAndEndsAtTheLast() throws {
-        // The names a received message offers: the recognized images as media, the text files as paths.
-        let offered = try #require(try cases("htmlNames").first)
-        let names = try #require(BehaviorSpecFixtures.stringArray(offered.inputs["names"]))
+        let image = try #require(try cases("imageTypes").first)
+        let received = try #require(image.inputs["name"]?.string)
+        let mimeType = try #require(image.expected["mimeType"]?.string)
+        // Files named for the type the fixture's bytes really are.
+        let stem = (received as NSString).deletingPathExtension
+        let type = try #require(mimeType.split(separator: "/").last.map(String.init))
+        let images: [CompanionContentReference] = [
+            .file("\(stem).\(type)"), .file("shots/\(stem).\(type)"), .file("\(stem).\(type.uppercased())")]
         let text = try #require(try cases("receivedText").last?.inputs["name"]?.string)
-        let images = names.map { CompanionContentReference.image($0) }
-        let gallery = try #require(CompanionImageGallery(opening: images[1], confirmed: [.file(text)] + images))
-        #expect(gallery.references == images)
+        let confirmed = [.file(text), .file(received)] + images
+        let gallery = try #require(CompanionImageGallery(opening: images[1], confirmed: confirmed))
+        #expect(gallery.references == images, "The text file and the misnamed file are not pages")
         #expect(gallery.initialIndex == 1 && gallery.initialReference == images[1])
-        #expect(CompanionImageGallery(opening: .file(text), confirmed: [.file(text)] + images) == nil)
+        #expect(gallery.references.last == images.last)
+        #expect(CompanionImageGallery(opening: .file(text), confirmed: confirmed) == nil)
     }
 }
