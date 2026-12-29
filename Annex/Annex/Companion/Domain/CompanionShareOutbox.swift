@@ -183,7 +183,16 @@ nonisolated struct CompanionShareIndex: Codable, Equatable, Sendable {
 /// Linear-time HTML snippet-to-plain-text extractor for Share Extension intake.
 /// Never loads a web view, scripts, stylesheets, comments or remote images.
 nonisolated enum CompanionShareHTMLSnippet {
-    private enum ScriptState { case normal, escaped, doubleEscaped }
+    /// WHATWG HTML5 §13.2.5.6 & §13.2.5.15–31 script data state machine.
+    private enum ScriptState {
+        case data
+        case escaped
+        case escapedDash
+        case escapedDashDash
+        case doubleEscaped
+        case doubleEscapedDash
+        case doubleEscapedDashDash
+    }
     private enum AttrState { case beforeName, name, afterName, beforeValue, unquotedValue, quoted(Unicode.Scalar) }
 
     static func plainText(from html: String) -> String {
@@ -194,7 +203,7 @@ nonisolated enum CompanionShareHTMLSnippet {
         var i = scalars.startIndex
         var inHead = false
         var rawTextTag: String?
-        var scriptState: ScriptState = .normal
+        var scriptState: ScriptState = .data
 
         func matchASCII(_ token: StaticString, at start: String.UnicodeScalarView.Index) -> String.UnicodeScalarView.Index? {
             token.withUTF8Buffer { bytes in
@@ -211,11 +220,17 @@ nonisolated enum CompanionShareHTMLSnippet {
             scalar == " " || scalar == "\t" || scalar == "\n" || scalar == "\r" || scalar.value == 0x0C
         }
 
-        func matchRawOpenTag(_ tag: String, at start: String.UnicodeScalarView.Index) -> String.UnicodeScalarView.Index? {
+        /// Matches `<script` or `</script` followed by a single HTML5 delimiter (ASCII whitespace, `/`, or `>`)
+        /// and consumes ONLY through that delimiter byte (WHATWG §13.2.5.26 / §13.2.5.31).
+        func matchScriptDelimiterTag(closing: Bool, at start: String.UnicodeScalarView.Index) -> String.UnicodeScalarView.Index? {
             var cursor = start
             guard cursor < end, scalars[cursor] == "<" else { return nil }
             scalars.formIndex(after: &cursor)
-            for byte in tag.utf8 {
+            if closing {
+                guard cursor < end, scalars[cursor] == "/" else { return nil }
+                scalars.formIndex(after: &cursor)
+            }
+            for byte in "script".utf8 {
                 guard cursor < end else { return nil }
                 let value = scalars[cursor].value
                 let lower = (value >= 65 && value <= 90) ? value + 32 : value
@@ -223,8 +238,9 @@ nonisolated enum CompanionShareHTMLSnippet {
                 scalars.formIndex(after: &cursor)
             }
             guard cursor < end else { return nil }
-            let boundary = scalars[cursor]
-            guard boundary == ">" || boundary == "/" || isASCIIWhitespace(boundary) else { return nil }
+            let delimiter = scalars[cursor]
+            guard delimiter == ">" || delimiter == "/" || isASCIIWhitespace(delimiter) else { return nil }
+            scalars.formIndex(after: &cursor)
             return cursor
         }
 
@@ -254,53 +270,101 @@ nonisolated enum CompanionShareHTMLSnippet {
         while i < end {
             if let rawTag = rawTextTag {
                 if rawTag == "script" {
+                    let current = scalars[i]
                     switch scriptState {
-                    case .normal:
-                        if scalars[i] == "<" {
-                            if let afterCommentOpen = matchASCII("<!--", at: i) {
-                                scriptState = .escaped
-                                i = afterCommentOpen
-                                continue
-                            }
-                            if let afterClose = matchRawCloseTag("script", at: i) {
-                                rawTextTag = nil
-                                scriptState = .normal
-                                i = afterClose
-                                continue
-                            }
-                        }
-                    case .escaped:
-                        if let afterCommentClose = matchASCII("-->", at: i) {
-                            scriptState = .normal
-                            i = afterCommentClose
-                            continue
-                        }
-                        if scalars[i] == "<" {
-                            if let afterOpen = matchRawOpenTag("script", at: i) {
-                                scriptState = .doubleEscaped
+                    case .data:
+                        if current == "<" {
+                            // §13.2.5.18–19: `<!--` enters scriptDataEscapedDashDash so `<!-->` and `<!--->` close back to .data.
+                            if let afterOpen = matchASCII("<!--", at: i) {
+                                scriptState = .escapedDashDash
                                 i = afterOpen
                                 continue
                             }
                             if let afterClose = matchRawCloseTag("script", at: i) {
                                 rawTextTag = nil
-                                scriptState = .normal
+                                scriptState = .data
                                 i = afterClose
                                 continue
                             }
                         }
-                    case .doubleEscaped:
-                        if let afterCommentClose = matchASCII("-->", at: i) {
-                            scriptState = .normal
-                            i = afterCommentClose
-                            continue
+                        scalars.formIndex(after: &i)
+                    case .escaped:
+                        if current == "-" {
+                            scriptState = .escapedDash
+                            scalars.formIndex(after: &i)
+                        } else if current == "<" {
+                            if let afterClose = matchRawCloseTag("script", at: i) {
+                                rawTextTag = nil
+                                scriptState = .data
+                                i = afterClose
+                            } else if let afterDoubleOpen = matchScriptDelimiterTag(closing: false, at: i) {
+                                scriptState = .doubleEscaped
+                                i = afterDoubleOpen
+                            } else {
+                                scalars.formIndex(after: &i)
+                            }
+                        } else {
+                            scalars.formIndex(after: &i)
                         }
-                        if scalars[i] == "<", let afterClose = matchRawCloseTag("script", at: i) {
+                    case .escapedDash:
+                        if current == "-" {
+                            scriptState = .escapedDashDash
+                            scalars.formIndex(after: &i)
+                        } else if current == "<" {
                             scriptState = .escaped
-                            i = afterClose
-                            continue
+                        } else {
+                            scriptState = .escaped
+                            scalars.formIndex(after: &i)
+                        }
+                    case .escapedDashDash:
+                        if current == "-" {
+                            scalars.formIndex(after: &i)
+                        } else if current == ">" {
+                            scriptState = .data
+                            scalars.formIndex(after: &i)
+                        } else if current == "<" {
+                            scriptState = .escaped
+                        } else {
+                            scriptState = .escaped
+                            scalars.formIndex(after: &i)
+                        }
+                    case .doubleEscaped:
+                        if current == "-" {
+                            scriptState = .doubleEscapedDash
+                            scalars.formIndex(after: &i)
+                        } else if current == "<" {
+                            if let afterDoubleClose = matchScriptDelimiterTag(closing: true, at: i) {
+                                scriptState = .escaped
+                                i = afterDoubleClose
+                            } else {
+                                scalars.formIndex(after: &i)
+                            }
+                        } else {
+                            scalars.formIndex(after: &i)
+                        }
+                    case .doubleEscapedDash:
+                        if current == "-" {
+                            scriptState = .doubleEscapedDashDash
+                            scalars.formIndex(after: &i)
+                        } else if current == "<" {
+                            scriptState = .doubleEscaped
+                        } else {
+                            scriptState = .doubleEscaped
+                            scalars.formIndex(after: &i)
+                        }
+                    case .doubleEscapedDashDash:
+                        if current == "-" {
+                            scalars.formIndex(after: &i)
+                        } else if current == ">" {
+                            scriptState = .data
+                            scalars.formIndex(after: &i)
+                        } else if current == "<" {
+                            scriptState = .doubleEscaped
+                        } else {
+                            scriptState = .doubleEscaped
+                            scalars.formIndex(after: &i)
                         }
                     }
-                    scalars.formIndex(after: &i)
                     continue
                 }
                 if scalars[i] == "<", let afterClose = matchRawCloseTag(rawTag, at: i) {
@@ -406,7 +470,7 @@ nonisolated enum CompanionShareHTMLSnippet {
                 let name = String(scalars[tagStart..<nameEnd]).lowercased()
                 if name == "script" || name == "style" {
                     rawTextTag = name
-                    scriptState = .normal
+                    scriptState = .data
                 } else if name == "head" {
                     inHead = true
                 } else if name == "/head" {

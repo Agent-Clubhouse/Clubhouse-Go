@@ -34,6 +34,11 @@ struct CompanionShareHTMLSnippetTests {
         #expect(CompanionShareHTMLSnippet.plainText(from: "<div data-a = 'x > y' data-b=foo\"bar>Keep</div>") == "Keep\n")
         // P2-A: HTML5 script-data escaped / double-escaped state keeps script hidden until closing </script> outside double-escaped.
         #expect(CompanionShareHTMLSnippet.plainText(from: "<head><script><!--<script></script></head>old script text--></script></head>Visible") == "Visible")
+        // WHATWG HTML5 §13.2.5.15–31 script-data abrupt opener overlap & single-delimiter double-escape boundaries.
+        #expect(CompanionShareHTMLSnippet.plainText(from: "<script><!--><script></script>Visible") == "Visible")
+        #expect(CompanionShareHTMLSnippet.plainText(from: "<script><!---><script></script>Visible") == "Visible")
+        #expect(CompanionShareHTMLSnippet.plainText(from: "<script><!--<script></script --><script></script>Visible") == "Visible")
+        #expect(CompanionShareHTMLSnippet.plainText(from: "<script><!--<script></script <script></script>hidden marker--></script>Visible") == "Visible")
     }
 
     @Test func decodesEntitiesInOnePassWithoutDoubleUnescaping() {
