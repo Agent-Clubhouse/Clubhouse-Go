@@ -77,7 +77,7 @@ struct CompanionHomeSummaryTests {
         let store = CompanionStore(service: CompanionPreviewService())
         var hosts = CompanionPreviewService.hosts(now: now)
         store.apply(.hosts(hosts))
-        let original = CompanionHomeSummary(hosts: store.hosts, needsYou: store.needsYouCount)
+        let original = CompanionHomeSummary(hosts: store.hosts, needsYou: store.needsYouBadgeCount)
         #expect(original.working == 1 && original.needsYou == 1)
         for project in hosts[0].projects.indices {
             for agent in hosts[0].projects[project].agents.indices where hosts[0].projects[project].agents[agent].status == .working {
@@ -85,11 +85,11 @@ struct CompanionHomeSummaryTests {
             }
         }
         store.apply(.hosts(hosts))
-        let changed = CompanionHomeSummary(hosts: store.hosts, needsYou: store.needsYouCount)
+        let changed = CompanionHomeSummary(hosts: store.hosts, needsYou: store.needsYouBadgeCount)
         #expect(changed.working == 0 && changed.attentionLabel == "2 need you")
         hosts[0].connection = .offline
         store.apply(.hosts(hosts))
-        #expect(CompanionHomeSummary(hosts: store.hosts, needsYou: store.needsYouCount).needsYou == 0)
+        #expect(CompanionHomeSummary(hosts: store.hosts, needsYou: store.needsYouBadgeCount).needsYou == 0)
     }
 }
 

@@ -240,7 +240,7 @@ import Testing
         var (clock, store, hosts, _) = makeExpiringGrantFixture()
         #expect(store.needsYouBadgeCount == 2)
         #expect(store.dispatcherNeedsYouBadgeCount == 1)
-        #expect(store.needsYouCount(now: clock.clock.now()) == 2)
+        #expect(store.attentionItems(now: clock.clock.now()).count == 2)
 
         nonisolated(unsafe) var hostsFired = 0
         nonisolated(unsafe) var badgeFired = 0
@@ -260,7 +260,7 @@ import Testing
         #expect(dispatcherBadgeFired == 1, "Expired dispatcher grant must update and publish dispatcherNeedsYouBadgeCount")
         #expect(store.needsYouBadgeCount == 0)
         #expect(store.dispatcherNeedsYouBadgeCount == 0)
-        #expect(store.needsYouCount(now: clock.clock.now()) == 0)
+        #expect(store.attentionItems(now: clock.clock.now()).count == 0)
     }
 
     @Test func unexpiredGrantResnapshotPublishesNoBadgeInvalidation() {

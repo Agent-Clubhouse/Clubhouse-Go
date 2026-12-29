@@ -37,27 +37,20 @@ struct CompanionDecisionNotice: Identifiable, Equatable, Sendable {
 /// What Needs you cannot currently know. Cached requests from these desktops stay out of the action list.
 struct CompanionAttentionAvailability {
     struct UnavailableHost: Identifiable, Equatable {
-        var id: String
-        var name: String
-        var title: String
-        var isConnecting: Bool
-        var retryHostID: String? { isConnecting ? nil : id }
-        static let detail = "Pending items are unknown until this computer is ready."
+        let id: String
+        let isConnecting: Bool
     }
 
-    var unavailableHosts: [UnavailableHost]
-    /// Quiet status beside the Needs you request count: unavailable computer(s), or `"Updating…"` while a host
-    /// is quietly freshening or awaiting Tier 2 / its complete catalog (`!hasLoadedCatalog`). Nil when complete.
-    var connectionSummary: String?
-    var emptyTitle: String
-    var emptyDetail: String
-    var emptySystemImage: String
+    let unavailableHosts: [UnavailableHost]
+    let emptyTitle: String
+    let emptyDetail: String
+    let emptySystemImage: String
 
-    init(hosts: [CompanionHost], now: Date = Date()) {
-        unavailableHosts = hosts.filter { !$0.showsCurrentWork }.map { host in
-            .init(id: host.id, name: host.name, title: host.connectionSentence(now: now), isConnecting: host.connection.isRecovering)
+    init(hosts: [CompanionHost]) {
+        // The connection banner owns desktop labels, last-seen text and retry targets.
+        unavailableHosts = hosts.compactMap { host in
+            host.showsCurrentWork ? nil : UnavailableHost(id: host.id, isConnecting: host.connection.isRecovering)
         }
-        connectionSummary = Self.connectionSummary(in: hosts)
         if hosts.isEmpty {
             (emptyTitle, emptyDetail, emptySystemImage) = ("No computers paired", "Pair a computer to see what needs you.", "desktopcomputer")
         } else if !unavailableHosts.isEmpty {
@@ -65,7 +58,7 @@ struct CompanionAttentionAvailability {
         } else if hosts.contains(where: { !$0.hasLoadedCatalog || $0.isFreshening }) {
             (emptyTitle, emptyDetail, emptySystemImage) = ("No requests to show", "Computer information is still loading. Pending items may be missing.", "arrow.triangle.2.circlepath")
         } else {
-            let working = hosts.flatMap(\.allAgents).filter { $0.status == .working }.count
+            let working = CompanionHomeSummary(hosts: hosts, needsYou: 0).working
             (emptyTitle, emptyDetail, emptySystemImage) = ("All caught up",
                 working == 0 ? "Nothing is waiting on you." : "\(working) agents are working. They'll show up here when they need you.",
                 "checkmark.circle")
@@ -549,28 +542,25 @@ extension CompanionStore {
                 }
             }
         }
-        return items.enumerated().sorted { lhs, rhs in
-            let left = lhs.element, right = rhs.element
-            // Oldest first; an agent with no start time sorts as the oldest, as on the desktop.
-            let leftSince = left.since ?? .distantPast, rightSince = right.since ?? .distantPast
-            return leftSince == rightSince ? lhs.offset < rhs.offset : leftSince < rightSince
-        }.map(\.element)
-    }
-
-    /// The Needs you badge: agents waiting on you on a connected desktop, helper and grant requests, and Dispatcher
-    /// helpers' permission requests.
-    var needsYouCount: Int { needsYouCount(now: clock.now()) }
-
-    func needsYouCount(now: Date) -> Int {
-        let operable = hosts.filter(\.showsCurrentWork)
-        return operable.flatMap(\.allAgents).filter { $0.status.needsYou }.count
-            + operable.reduce(0) { $0 + helperRequests(on: $1, now: now).count + grantRequests(on: $1, now: now).count + $1.dispatcherHelperPermissions.count }
+        // Keep the existing missing-date sentinel. Ties stay in desktop order.
+        guard items.count > 1 else { return items }
+        let dates = items.map { ($0.since ?? .distantPast).timeIntervalSinceReferenceDate }
+        if dates.indices.dropFirst().allSatisfy({ dates[$0 - 1] <= dates[$0] }) { return items }
+        return items.indices.sorted { dates[$0] < dates[$1] }.map { items[$0] }
     }
 
     private func activeRequests<T>(_ requests: [T], on host: CompanionHost, target: (T) -> CompanionTarget, expired: (T) -> Bool) -> [T] {
-        guard host.canControl else { return [] }
-        let listed = Set(host.allAgents.map(\.id))
-        return requests.filter { listed.contains(target($0)) && !expired($0) }
+        guard host.canControl, !requests.isEmpty else { return [] }
+        // Only the targets of pending requests matter. Stop when every one has a listed agent.
+        var missing = Set(requests.map(target))
+        projects: for project in host.projects {
+            for agent in project.agents {
+                missing.remove(agent.id)
+                if missing.isEmpty { break projects }
+            }
+        }
+        if !missing.isEmpty, let dispatcher = host.dispatcherAgent { missing.remove(dispatcher.id) }
+        return requests.filter { !missing.contains(target($0)) && !expired($0) }
     }
 
     /// A desktop's waiting grant requests, when it can take answers: unexpired ones whose agent is listed.

@@ -264,7 +264,7 @@ private actor LiveTestTransport: AnnexTransporting {
         let sent = try #require(await transport.executedCommands.last)
         #expect(sent.kind == .helperApprove(requestID: "hdispose_1", force: true))
         try await waitUntil { store.hosts.first?.helperRequests.isEmpty == true }
-        #expect(store.needsYouCount == 0)
+        #expect(store.needsYouBadgeCount == 0)
     }
 
     /// Working helpers send status continuously. Each patched status event used to cost a full catalog pass (every

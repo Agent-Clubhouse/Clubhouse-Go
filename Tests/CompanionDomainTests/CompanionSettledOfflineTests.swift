@@ -290,9 +290,9 @@ import Testing
         let recovering = CompanionRecoveryStatus(connection: .reconnecting, isLoading: false, requiresResync: false, error: nil, lastSeen: seen)
         #expect(recovering.isInProgress && recovering.headline(hostName: "Studio Mac", now: now) == "Reconnecting…")
 
-        let attention = try #require(CompanionAttentionAvailability(hosts: [host], now: now).unavailableHosts.first)
-        #expect(!attention.isConnecting && attention.retryHostID == host.id)
-        #expect(attention.title == "Studio Mac is offline · last seen 4h ago")
+        let attention = try #require(CompanionAttentionAvailability(hosts: [host]).unavailableHosts.first)
+        #expect(!attention.isConnecting && attention.id == host.id)
+        #expect(host.connectionSentence(now: now) == notice.title)
 
         let group = CompanionPlanLimitsGroup(host: host)
         #expect(!group.canRead && group.canRetryConnection)

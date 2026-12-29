@@ -244,7 +244,7 @@ private let dispatcherTarget = CompanionTarget(hostID: fixtureHostID, projectID:
         #expect(store.agent(for: dispatcherTarget)?.isDispatcher == true && store.isDispatcher(dispatcherTarget))
         let items = store.attentionItems()
         #expect(items.map(\.agent.id) == [dispatcherTarget] && items.first?.projectName == "Dispatcher")
-        #expect(store.needsYouCount == 1)
+        #expect(store.needsYouBadgeCount == 1)
         #expect(store.agentsNeedsYouFirst().first?.id == dispatcherTarget)
         #expect(store.reviewEntries.first?.projectName == "Dispatcher")
         #expect(store.projectEntries.map(\.project.id) == ["project"], "Home's projects, pins, idle rules and spawn never see it")

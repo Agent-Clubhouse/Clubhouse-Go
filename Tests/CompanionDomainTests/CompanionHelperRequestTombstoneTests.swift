@@ -292,7 +292,7 @@ private func snapshotHelperJSON(
         // Raw list carrying the stale request proves the tombstone was pruned, while expiry blocks it everywhere.
         #expect(store.hosts[0].helperRequests == [request])
         #expect(store.attentionItems(now: clock.now).isEmpty)
-        #expect(store.needsYouCount == 0)
+        #expect(store.needsYouBadgeCount == 0)
         #expect(!store.canAnswer(request))
         await store.answer(request, approve: true)
         #expect(service.answers.count == 1)
