@@ -3,6 +3,45 @@ import Testing
 @testable import ClubhouseTransport
 @testable import CompanionDomain
 
+@Test func fileStatKeysCompareTheEntireSpellingAndKeepTheSameHex() {
+    let prefix = String(repeating: "folder/", count: 35)
+    let spellings = ["", "\0", "a\0b", "é", "e\u{301}", "目录/🙂.txt",
+                     prefix + "é", prefix + "e\u{301}", prefix + "e\u{301}\0"]
+    let keys = spellings.map(CompanionRawPath.init)
+    #expect(Set(keys).count == spellings.count)
+    for (key, text) in zip(keys, spellings) {
+        let independent = String(decoding: Array(text.utf8), as: UTF8.self)
+        #expect(key.string.utf8.elementsEqual(text.utf8))
+        #expect(Set([key]).contains(CompanionRawPath(independent)))
+        #expect(key.hexKey == Data(text.utf8).lowercaseHex)
+    }
+}
+
+#if canImport(Darwin)
+@Test func fileStatKeysAgreeAcrossNativeAndBridgedStorage() throws {
+    let prefix = String(repeating: "目录/🙂/", count: 20)
+    let native = prefix + "cafe\u{301}.md"
+    let bridged = NSString(string: native) as String
+    try #require(native.isContiguousUTF8 && !bridged.isContiguousUTF8)
+    let original = CompanionRawPath(native)
+    let other = CompanionRawPath(bridged)
+    #expect(Set([original, other]).count == 1)
+    #expect(other.string.utf8.elementsEqual(native.utf8))
+    #expect(original.hexKey == other.hexKey)
+
+    let respelled = prefix + "café.md"
+    var cache = CompanionFileStatCache()
+    let token = cache.begin()
+    let batch = cache.nextBatch([bridged, respelled], generation: token)
+    #expect(batch.map { Array($0.utf8) } == [Array(native.utf8)])
+    cache.complete(batch, confirmed: [native], generation: token)
+    #expect(cache.isConfirmed(bridged))
+    #expect(!cache.isConfirmed(respelled))
+    let next = cache.nextBatch([respelled], generation: token)
+    #expect(next.map { Array($0.utf8) } == [Array(respelled.utf8)])
+}
+#endif
+
 @Test func statCacheRequiresConfirmationAndDeduplicatesBoundedBatches() {
     var cache = CompanionFileStatCache()
     let generation = cache.begin()

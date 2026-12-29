@@ -14,20 +14,14 @@ import ClubhouseTransport
 /// Prevents Swift canonical Unicode `String` equality/hashing from conflating byte-distinct
 /// paths such as NFC `"caf\u{00E9}.html"` and NFD `"cafe\u{0301}.html"`.
 nonisolated struct CompanionRawPath: Hashable, Sendable {
-    let string: String
-    let utf8Bytes: Data
+    private let key: CompanionExactIdentifier
+    var string: String { key.rawValue }
 
     init(_ string: String) {
-        self.string = string
-        self.utf8Bytes = Data(string.utf8)
-    }
-
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.utf8Bytes == rhs.utf8Bytes
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(utf8Bytes)
+        // Share native storage, including long transcript text. Convert a bridged string
+        // once so repeated hashing and comparisons need no UTF-16 traversal.
+        let value = string.isContiguousUTF8 ? string : String(decoding: Array(string.utf8), as: UTF8.self)
+        key = CompanionExactIdentifier(value)
     }
 
     /// Exact raw UTF-8 byte equality with an O(1) shared-buffer pointer fast path and `memcmp`
@@ -52,7 +46,7 @@ nonisolated struct CompanionRawPath: Hashable, Sendable {
 
     /// Collision-free ASCII encoding of the raw UTF-8 bytes for string-keyed caches.
     var hexKey: String {
-        utf8Bytes.lowercaseHex
+        string.utf8.withContiguousStorageIfAvailable { $0.lowercaseHex } ?? string.utf8.lowercaseHex
     }
 }
 
