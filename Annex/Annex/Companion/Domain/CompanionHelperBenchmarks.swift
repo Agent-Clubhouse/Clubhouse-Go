@@ -351,16 +351,20 @@ nonisolated struct CompanionHelperParetoView: Sendable, Equatable {
         var regressions: [Regression] = []
         lazy var patterns = CompanionModelIdentity.Patterns()
         for (id, provider) in Self.providers(in: routing) where !hiddenProviders.contains(id) {
+            let supported = CompanionBenchmarkCatalog.providers.contains(id)
             func selection(_ name: String) -> CompanionBenchmarkDataset.Selection? {
                 .init(name, resolvedID: provider.resolvedModelIDs[name], using: patterns)
             }
             let own = CompanionHelperLevel.allCases.map { level in
                 let choice = provider.cells[level.rawValue]?.effective
-                let model = choice.flatMap { selection($0.model) }
+                // Unknown providers only need parsing to fill in a missing effort label.
+                let model = choice.flatMap { supported || $0.effort == nil ? selection($0.model) : nil }
                 let effort = choice?.effort ?? model?.embeddedEffort
                 return Preset(provider: id, level: level, model: choice?.model, effort: effort,
                               match: dataset.match(provider: id, model: model, effort: effort))
             }
+            presets += own
+            guard supported else { continue }
             var indexes: [String: Int] = [:]
             func plot(_ match: CompanionBenchmarkMatch, level: CompanionHelperLevel?) {
                 guard let entry = match.entry, let score = entry.scorePct, let cost = entry.costUSDPerTask else { return }
@@ -387,7 +391,6 @@ nonisolated struct CompanionHelperParetoView: Sendable, Equatable {
                       newCost > oldCost, newScore <= oldScore else { continue }
                 regressions.append(.init(provider: id, from: from.level, to: to.level, isFlat: newScore == oldScore))
             }
-            presets += own
         }
         self.presets = presets
         self.marks = marks

@@ -94,6 +94,9 @@ import Testing
         #expect(data.match(provider: "antigravity-cli", model: .init("gemini-4-neon-high"), effort: nil).entry?.scorePct == 46.2)
         let swe = try dataset("swe-bench-verified-mini").match(provider: "codex-cli", model: .init("gpt-5.2"), effort: nil)
         #expect(kind(swe) == .effortDefault && swe.entry?.effort == "high")
+        var duplicate = try dataset("swe-bench-verified-mini")
+        duplicate.entries.append(try #require(swe.entry))
+        #expect(duplicate.match(provider: "codex-cli", model: .init("gpt-5.2"), effort: nil) == .unbenchmarked(.ambiguous))
     }
 
     @Test func neverGuessesAMatch() throws {
@@ -122,6 +125,20 @@ import Testing
         let live = CompanionBenchmarkDataset.Selection("opus-low", resolvedID: "claude-opus-5-6-high", using: patterns)
         #expect(data.match(provider: "claude-code", model: live, effort: nil) == .matched(.alias, row))
         #expect(data.match(provider: "claude-code", model: live, effort: "low") == .unbenchmarked(.effortNotBenchmarked))
+    }
+
+    @Test func unknownProvidersKeepPresetLabelsWithoutPlottingTheirOffers() throws {
+        var provider = claude(["easy": cell("opus", "low"), "medium": cell("opus-high", nil),
+                               "hard": cell("?", nil)], models: offered)
+        provider.resolvedModelIDs["opus-high"] = "bad id"
+        provider.resolvedModelIDs["?"] = "bad id"
+        let data = try dataset()
+        let view = CompanionHelperParetoView(routing: routing(["future-cli": provider]), dataset: data)
+        #expect(view.presets.map(\.effort) == [nil, "low", "high", nil, nil])
+        #expect(view.presets.allSatisfy { $0.match == .unbenchmarked(.unknownProvider) })
+        #expect(view.marks.isEmpty && view.regressions.isEmpty && view.frontiers.isEmpty)
+        let invalid = CompanionBenchmarkDataset.Selection("?", resolvedID: "bad id")
+        #expect(data.match(provider: "claude-code", model: invalid, effort: nil) == .unbenchmarked(.noEffectiveModel))
     }
 
     @Test func offeredEffortsKeepFirstAppearanceAfterPresets() throws {
