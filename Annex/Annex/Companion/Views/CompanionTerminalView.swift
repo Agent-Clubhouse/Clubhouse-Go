@@ -707,8 +707,6 @@ final class CompanionTerminalUIView: UIView, UITextViewDelegate, UIGestureRecogn
 
     // MARK: VoiceOver
 
-    private var outputLines: [String] { session.screen.plainText().components(separatedBy: "\n") }
-
     /// Looks at new output after it settles, at a limited rate, and only while VoiceOver is on.
     private func scheduleAnnouncement() {
         guard isVoiceOverRunning() else {
@@ -729,7 +727,7 @@ final class CompanionTerminalUIView: UIView, UITextViewDelegate, UIGestureRecogn
     func announceNewOutput() {
         // While VoiceOver is still speaking, output isn't looked at, so what arrives meanwhile is read as one.
         guard isVoiceOverRunning(), window != nil, speaking == nil else { return }
-        guard let text = output.observe(outputLines, typing: Date().timeIntervalSince(lastTyped) < 2) else { return }
+        guard let text = output.observe(session.screen.speechLines.all, typing: Date().timeIntervalSince(lastTyped) < 2) else { return }
         lastAnnouncement = Date()
         speak(text, immediate: false)
     }
@@ -738,8 +736,9 @@ final class CompanionTerminalUIView: UIView, UITextViewDelegate, UIGestureRecogn
     func readLatestOutput() -> Bool {
         announceTask?.cancel(); announceTask = nil
         // What is read now is not announced again.
-        _ = output.observe(outputLines)
-        speak(CompanionTerminalOutputTracker.latestOutput(session.screen.readableLines) ?? "No output yet", immediate: true)
+        let lines = session.screen.speechLines
+        _ = output.observe(lines.all)
+        speak(CompanionTerminalOutputTracker.latestOutput(lines.latest) ?? "No output yet", immediate: true)
         return true
     }
 

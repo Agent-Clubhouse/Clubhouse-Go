@@ -129,6 +129,29 @@ import UIKit
                                         userInfo: [UIAccessibility.announcementStringValueUserInfoKey: text])
     }
 
+    @Test func readingAfterAClearDoesNotAnnounceHistoryAgain() throws {
+        let (window, view, session, _) = try terminal(.agentPTY(target))
+        defer { window.isHidden = true }
+        var spoken: [String] = []
+        view.isVoiceOverRunning = { true }
+        view.announce = { text, _ in spoken.append(text) }
+        view.announceNewOutput()
+
+        let count = session.screen.rows + CompanionTerminalOutputTracker.window
+        session.apply(.output(String(repeating: "earlier output\r\n", count: count)))
+        session.apply(.output("\u{1B}[2J\u{1B}[Hresult"))
+        #expect(session.screen.scrollback.count >= CompanionTerminalOutputTracker.window)
+        view.readLatestOutput()
+        #expect(spoken == ["result"])
+
+        finish("result")
+        view.announceNewOutput()
+        #expect(spoken == ["result"])
+        session.apply(.output("\r\nnext step"))
+        view.announceNewOutput()
+        #expect(spoken == ["result", "next step"])
+    }
+
     @Test func unchangedOutputIsNotReplacedAndLatestOutputIsRead() throws {
         let (window, view, session, _) = try terminal(.agentPTY(target))
         defer { window.isHidden = true }
