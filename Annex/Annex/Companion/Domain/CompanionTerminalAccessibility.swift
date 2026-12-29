@@ -124,10 +124,10 @@ struct CompanionTerminalOutputTracker: Sendable {
 }
 
 extension CompanionTerminalScreen {
-    /// The lines "Read latest output" reads from. While output fills the screen its history is part of it; a screen
-    /// that was cleared and hasn't filled again is read alone, not the older output above it.
-    var readableLines: [String] {
-        let lines = plainText().components(separatedBy: "\n")
-        return cursorRow == rows - 1 ? lines : Array(lines.dropFirst(scrollback.count))
+    /// Announcements compare the tail including history. After a clear, "Read latest output"
+    /// reads only the live grid until the cursor reaches the bottom again.
+    var speechLines: (all: [String], latest: [String]) {
+        let (lines, visible) = plainLines(limit: CompanionTerminalOutputTracker.window)
+        return cursorRow == rows - 1 ? (lines, lines) : (lines, Array(lines.suffix(visible)))
     }
 }

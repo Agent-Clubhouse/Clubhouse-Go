@@ -20,7 +20,7 @@ private func screen(_ text: String, cols: Int = 20, rows: Int = 5) -> CompanionT
 
 @Test func sgrColorsAndAttributes() {
     let s = screen("\u{1B}[1;31mred\u{1B}[0m \u{1B}[38;5;208mo\u{1B}[48;2;1;2;3mx\u{1B}[94mb")
-    let runs = s.renderedLines(showCursor: false)[0]
+    let runs = s.frame(showCursor: false).lines[0]
     #expect(runs[0] == .init(text: "red", style: .init(foreground: .indexed(1), bold: true)))
     #expect(runs[1].text == " " && runs[1].style == .init())
     #expect(runs[2].style.foreground == .indexed(208))
@@ -133,7 +133,7 @@ private func screen(_ text: String, cols: Int = 20, rows: Int = 5) -> CompanionT
     s.feed("\u{1B}")
     s.feed("[3")
     s.feed("2mgreen")
-    #expect(s.renderedLines(showCursor: false)[0][0].style.foreground == .indexed(2))
+    #expect(s.frame(showCursor: false).lines[0][0].style.foreground == .indexed(2))
     #expect(s.plainText() == "green")
 }
 
@@ -166,7 +166,7 @@ private func screen(_ text: String, cols: Int = 20, rows: Int = 5) -> CompanionT
 
 @Test func theCursorCellIsMarked() {
     let s = screen("ab")
-    let runs = s.renderedLines()[0]
+    let runs = s.frame().lines[0]
     #expect(runs.last == .init(text: " ", style: .init(), isCursor: true))
 }
 
@@ -1256,7 +1256,7 @@ func aRefusedInputIsRecognizedByCodeOrMessage(payload: String, isInputRefusal: B
     var s = screen((0..<1_003).map { "line \($0)\r\n" }.joined(), rows: 4)
     func draw(showCursor: Bool = true) -> [[CompanionTerminalScreen.Run]] {
         let frame = s.frame(showCursor: showCursor, reusing: previous)
-        #expect(frame.lines == s.renderedLines(showCursor: showCursor))
+        #expect(frame.lines == s.frame(showCursor: showCursor).lines)
         #expect(frame.droppedLines == s.droppedLines)
         previous = frame
         return frame.lines
@@ -1310,5 +1310,5 @@ func aRefusedInputIsRecognizedByCodeOrMessage(payload: String, isInputRefusal: B
     #expect(before.utf8.elementsEqual("\u{E9}".utf8))
     #expect(after.utf8.elementsEqual("e\u{301}".utf8))
     let replacement = screen("other\r\nrows\r\n\u{1B}[31mred\r\nend\r\n", rows: 2)
-    #expect(replacement.frame(reusing: b).lines == replacement.renderedLines())
+    #expect(replacement.frame(reusing: b).lines == replacement.frame().lines)
 }

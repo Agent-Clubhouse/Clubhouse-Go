@@ -548,10 +548,6 @@ struct CompanionTerminalScreen: Sendable {
         return Frame(historyID: id, historyCount: scrollback.count, droppedLines: droppedLines, lines: lines)
     }
 
-    func renderedLines(showCursor: Bool = true) -> [[Run]] {
-        frame(showCursor: showCursor).lines
-    }
-
     private static func runs(_ row: [Cell], cursor: Int?) -> [Run] {
         let lastContent = row.lastIndex { !$0.isBlank } ?? -1
         let end = max(lastContent, cursor ?? -1)
@@ -593,10 +589,34 @@ struct CompanionTerminalScreen: Sendable {
         }
     }
 
+    /// Walk backwards to skip trailing blank rows before applying the speech window.
+    /// Only the live grid contributes to the visible count, even with an alternate screen.
+    func plainLines(limit: Int) -> (all: [String], visible: Int) {
+        var lines: [String] = []
+        func collect(_ rows: [[Cell]]) {
+            for row in rows.reversed() {
+                guard lines.count < limit else { return }
+                guard let last = row.lastIndex(where: { !$0.isBlank }) else {
+                    if !lines.isEmpty { lines.append("") }
+                    continue
+                }
+                var line = ""
+                line.reserveCapacity(last + 1)
+                for i in 0...last { line += row[i].text }
+                lines.append(line)
+            }
+        }
+        collect(grid)
+        let visible = lines.count
+        collect(scrollback)
+        // Splitting an empty Copy all string yields one empty component.
+        if lines.isEmpty && limit > 0 { return ([""], scrollback.isEmpty ? 1 : 0) }
+        lines.reverse()
+        return (lines, visible)
+    }
+
     /// Everything on screen and in scrollback as plain text, for Copy all.
     func plainText() -> String {
-        var lines = renderedLines(showCursor: false).map { $0.map(\.text).joined() }
-        while lines.last?.isEmpty == true { lines.removeLast() }
-        return lines.joined(separator: "\n")
+        plainLines(limit: .max).all.joined(separator: "\n")
     }
 }

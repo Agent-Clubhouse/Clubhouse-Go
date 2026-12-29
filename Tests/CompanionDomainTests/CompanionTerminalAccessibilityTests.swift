@@ -102,9 +102,38 @@ private let advance = 0.6
     var screen = CompanionTerminalScreen(cols: 20, rows: 4)
     screen.feed("old 1\r\nold 2\r\nold 3\r\nold 4\r\nold 5\r\nnew")
     // A full screen reads on into its scrollback.
-    #expect(CompanionTerminalOutputTracker.latestOutput(screen.readableLines)?.hasPrefix("old 1") == true)
+    #expect(CompanionTerminalOutputTracker.latestOutput(screen.speechLines.latest)?.hasPrefix("old 1") == true)
     screen.feed("\u{1B}[2J\u{1B}[Hfresh")
-    #expect(CompanionTerminalOutputTracker.latestOutput(screen.readableLines) == "fresh")
+    #expect(CompanionTerminalOutputTracker.latestOutput(screen.speechLines.latest) == "fresh")
+}
+
+@Test func terminalSpeechTakesItsWindowAfterDroppingTrailingEmptyRows() {
+    var screen = CompanionTerminalScreen(cols: 30, rows: 4)
+    let n = CompanionTerminalOutputTracker.window + 10
+    let records = (0..<n).map { "row \($0)" }
+    screen.feed(records.joined(separator: "\r\n") + "\r\n\r\n")
+    let output = screen.speechLines
+    #expect(output.all == Array(records.suffix(CompanionTerminalOutputTracker.window)))
+    #expect(output.latest == output.all)
+    #expect(screen.plainText() == records.joined(separator: "\n"))
+    screen.feed("\u{1B}[2J\u{1B}[H")
+    let cleared = screen.speechLines
+    #expect(!cleared.all.isEmpty)
+    #expect(cleared.latest.isEmpty)
+    #expect(CompanionTerminalOutputTracker.latestOutput(cleared.latest) == nil)
+    screen.feed("live")
+    #expect(screen.speechLines.latest == ["live"])
+    #expect(screen.speechLines.all.count == CompanionTerminalOutputTracker.window)
+    #expect(screen.speechLines.all.last == "live")
+}
+
+@Test func copyingTerminalTextKeepsStyledSpacesBlankRowsAndExactSpelling() {
+    var screen = CompanionTerminalScreen(cols: 16, rows: 6)
+    #expect(screen.plainText().isEmpty)
+    screen.feed("\r\ne\u{301} \u{1B}[31m  \u{1B}[0m  \r\n\r\né\r\n")
+    let expected = ["", "e\u{301}   ", "", "é"]
+    #expect(screen.plainText().utf8.elementsEqual(expected.joined(separator: "\n").utf8))
+    #expect(screen.speechLines.all.map { Array($0.utf8) } == expected.map { Array($0.utf8) })
 }
 
 @Test func zoomStopsWhereTheTextStopsChanging() {
